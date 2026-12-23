@@ -215,7 +215,7 @@ final class PageReplay {
         let offset = Affine2D(translationX: -origin.x, y: -origin.y)
         var placement = try matrix.compose(.init(translationX: origin.x, y: origin.y))
         var local = offset
-        let paint: RasterPaint
+        let paint: Paint
         switch brush {
         case .solid(let color):
             paint = .solid(color.faded(opacity))

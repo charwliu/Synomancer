@@ -10,7 +10,7 @@ import EBookRenderer
 import EBookSystemRenderer
 
 func textSample(_ style: CSSComputedStyle, parent: FontRequest, context: CSSLengthContext,
-                paint: Paint, transform: Affine2D,
+                paint: GraphicsCore.Paint, transform: Affine2D,
                 makeGeometry: (TextMapping) throws -> any TextGeometry) throws -> EBookTextFragment {
     let map = TextIndexMap("甲🙂e\u{301}乙")
     let span = try map.range(0..<map.text.utf8.count, in: .utf8)
@@ -141,6 +141,14 @@ func markdownVector(_ renderer: MVGRenderer, box: MathBox) throws -> any Markdow
 import MVG
 import SVGMVGRenderer
 import EBookMVGRenderer
+
+func gradientSample(_ geometry: GraphicsCore.Gradient.Geometry, stops: [ColorStop],
+                    transform: Affine2D) throws -> (GraphicsCore.Paint, MVG.Paint) {
+    let gradient = GraphicsCore.Gradient(geometry: geometry, stops: stops, interpolation: .displayP3,
+                                         spread: .reflect, toUser: transform)
+    let ramp = MVG.Gradient([.init(0, .black), .init(1, .white)], extend: .reflect)
+    return (try GraphicsCore.Paint(fill: .gradient(gradient)), .linear(ramp, from: .zero, to: .init(1, 0)))
+}
 
 func vectorSample(_ device: any MTLDevice, scene: SVGScene, spread: PageSpread,
                   request: RenderRequest, budget: MVGBudget) async throws {

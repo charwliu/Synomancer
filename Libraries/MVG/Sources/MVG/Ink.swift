@@ -22,16 +22,17 @@ struct Ink {
         switch source {
         case .solid(let c): brush = .solid(try rgba(c.components))
         case .color(let c): brush = .solid(try color(c))
-        case .gradient(let shape, let stops, let space, let spread, let t):
-            let values = try stops.map { stop in
+        case .gradient(let definition):
+            let space = definition.interpolation, spread = definition.spread
+            let values = try definition.stops.map { stop in
                 let conversion = try InputConversion(from: stop.color.space, to: space)
                 let v = try conversion.apply(SIMD4<Float>(stop.color.channels))
                 return Gradient.Stop(Float(stop.offset), RGBA(v.x, v.y, v.z, v.w))
             }
             var gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
             gradient.interpolation = space
-            placement = t
-            switch shape {
+            placement = definition.toUser
+            switch definition.geometry {
             case .linear(let start, let end):
                 brush = .linear(gradient, from: start, to: end)
             case .radial(let center, let radius, let focus, let inner):
@@ -41,7 +42,7 @@ struct Ink {
                 gradient.innerRatio = inner / radius
                 gradient.focalOffset = offset / radius
                 if center == focus, inner == radius {
-                    guard let last = stops.last else { throw MVGError.invalidResource }
+                    guard let last = definition.stops.last else { throw MVGError.invalidResource }
                     brush = .solid(try color(last.color))
                     return
                 }

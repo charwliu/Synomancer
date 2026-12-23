@@ -75,9 +75,9 @@ extension Planner {
                     ctx.setFillColor(cg)
                     ctx.fillPath(using: rule)
                 }
-            case .gradient(let geometry, let stops, let interpolation, let spread, let placement):
-                let t = try GraphicsCG.transform(placement)
-                let gradient = try gradientDrawing(geometry, stops, interpolation, spread, bounds.applying(t.inverted()),
+            case .gradient(let definition):
+                let t = try GraphicsCG.transform(definition.toUser)
+                let gradient = try gradientDrawing(definition, bounds.applying(t.inverted()),
                                                    device: t.concatenating(device))
                 ink = { ctx in
                     ctx.clip(using: rule)
@@ -109,24 +109,22 @@ extension Planner {
     /**
      * @brief 构造线性、径向或扫描渐变的 CoreGraphics 绘制闭包，并按扩散模式展开重复或镜像周期。
      *
-     * @param geometry 渐变几何描述（线性、径向或扫描）。
-     * @param stops 渐变色标数组。
-     * @param interpolation 渐变颜色插值所使用的色彩空间。
-     * @param spread 渐变范围外的扩散模式（填充、重复或镜像）。
+     * @param definition 共享渐变定义。
      * @param bounds 渐变空间内待覆盖的绘制边界矩形。
      * @param device 从渐变空间到设备空间的仿射变换，用于计算扫描渐变离屏采样分辨率。
      * @return 在当前裁剪区域内绘制该渐变的 `Drawing` 闭包。
      * @throws 当扩散周期、色标数或表面预算超限、径向扩散无界、几何参数非法或任务取消时抛出相应错误。
      */
-    private func gradientDrawing(_ geometry: GradientGeometry, _ stops: [ColorStop], _ interpolation: ColorSpace,
-                                 _ spread: SpreadMode, _ bounds: CGRect, device: CGAffineTransform) throws -> Drawing {
+    private func gradientDrawing(_ definition: GraphicsCore.Gradient, _ bounds: CGRect,
+                                 device: CGAffineTransform) throws -> Drawing {
+        let stops = definition.stops, interpolation = definition.interpolation, spread = definition.spread
         let corners = [bounds.minX, bounds.maxX].flatMap { x in
             [bounds.minY, bounds.maxY].map { y in CGPoint(x: x, y: y) }
         }
         var lo = 0, hi = 1
         let draw: (CGContext, CGGradient) -> Void
         let options: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        switch geometry {
+        switch definition.geometry {
         case .linear(let a, let b):
             let dx = b.x - a.x, dy = b.y - a.y
             if spread != .pad {
@@ -181,7 +179,7 @@ extension Planner {
         }
         guard let gradient = CGGradient(colorsSpace: try space(interpolation), colors: colors as CFArray, locations: locations)
         else { throw SVGError.invalidGeometry }
-        if case .sweep(let center, let start, let end) = geometry {
+        if case .sweep(let center, let start, let end) = definition.geometry {
             // Sample a Core Graphics ramp in polar coordinates on the device grid.
             guard remaining >= 4096, end > start else { throw SVGError.limitExceeded }
             remaining -= 4096

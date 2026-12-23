@@ -103,7 +103,7 @@ final class WholePageTests: XCTestCase {
                                (missing, .invalidResource)] {
             let r = try MVGRecorder(bounds: page, resources: testResources())
             try r.clip([], rule: .evenOdd)
-            try r.draw(path: page.mvgPath, paint: Paint(fill: .image(id, toUser: .identity)))
+            try r.draw(path: page.mvgPath, paint: GraphicsCore.Paint(fill: .image(id, toUser: .identity)))
             XCTAssertThrowsError(try r.finish()) { XCTAssertEqual($0 as? MVGError, expected) }
             XCTAssertNoThrow(try r.save())
             try r.restore()
@@ -155,11 +155,11 @@ final class WholePageTests: XCTestCase {
 
     func testTransformedGlyphStrokeChecksLeaseBeforeExpansion() throws {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
-        let gradient = try Brush.gradient(.linear(start: .zero, end: .init(1, 0)), stops: [
+        let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(1, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
             .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
-        ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 2, y: 2))
-        let stroke = try Paint(fill: nil, stroke: gradient, style: .init(width: 1))
+        ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 2, y: 2)))
+        let stroke = try GraphicsCore.Paint(fill: nil, stroke: gradient, style: .init(width: 1))
         let unleased = FontID(scope: font.scope, instance: .init(3, 4))
         let other = try GlyphRun(font: unleased, fontSize: 10,
             glyphs: [.init(id: .init(1), position: .zero, advance: .zero)],
@@ -205,21 +205,20 @@ final class WholePageTests: XCTestCase {
         let pattern = try Brush.pattern(.init(tile: photo, step: .init(width: 6, height: 4), toUser: .identity))
         let unsupported = try Brush.color(.init(.init(0, Double.greatestFiniteMagnitude, 0, 1), in: .sRGB))
         XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
-            paint: Paint(fill: pattern, stroke: unsupported, style: style))) {
+            paint: GraphicsCore.Paint(fill: pattern, stroke: unsupported, style: style))) {
             XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
         }
         XCTAssertEqual(recorder.transform, .identity)
-        let shrinking = try Brush.gradient(
-            .radial(center: .zero, radius: 1, focus: .zero, focalRadius: 2),
+        let shrinking = try Brush.gradient(.init(geometry: .radial(center: .zero, radius: 1, focus: .zero, focalRadius: 2),
             stops: [.init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
                     .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))],
-            interpolation: .sRGB, spread: .pad, toUser: .identity)
+            interpolation: .sRGB, spread: .pad, toUser: .identity))
         XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
-            paint: Paint(fill: pattern, stroke: shrinking, style: style))) {
+            paint: GraphicsCore.Paint(fill: pattern, stroke: shrinking, style: style))) {
             XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
         }
         let red = try Brush.solid(.init(1, 0, 0))
-        try recorder.draw(path: page.mvgPath, paint: Paint(fill: red, rule: .evenOdd, stroke: red, style: style))
+        try recorder.draw(path: page.mvgPath, paint: GraphicsCore.Paint(fill: red, rule: .evenOdd, stroke: red, style: style))
         let list = try recorder.finish()
         XCTAssertEqual(list.commandCount, 2)
         let storage = try XCTUnwrap(list.storage as? Recording)
@@ -232,14 +231,14 @@ final class WholePageTests: XCTestCase {
 
     func testSharedGradientAndImageStrokePixels() async throws {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
-        let gradient = try Brush.gradient(.linear(start: .zero, end: .init(1, 0)), stops: [
+        let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(1, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
             .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
         ], interpolation: .sRGB, spread: .pad,
-           toUser: .init(a: 32, b: 0, c: 0, d: 1, tx: 8, ty: 0))
+           toUser: .init(a: 32, b: 0, c: 0, d: 1, tx: 8, ty: 0)))
         let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
         let path = Rect2D(x: 8, y: 8, width: 32, height: 32).mvgPath
-        try recorder.draw(path: path, paint: Paint(fill: gradient, stroke: tile, style: .init(width: 4)))
+        try recorder.draw(path: path, paint: GraphicsCore.Paint(fill: gradient, stroke: tile, style: .init(width: 4)))
         XCTAssertEqual(recorder.transform, .identity)
         let list = try recorder.finish()
         let storage = try XCTUnwrap(list.storage as? Recording)
@@ -572,13 +571,13 @@ extension WholePageTests {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
         let runs = try testText([1], [.zero]).runs + testText([3], [.zero]).runs
         let text = try TextBlob(drawingOnly: runs, fonts: TestFonts(red: 255))
-        let gradient = try Brush.gradient(.linear(start: .zero, end: .init(1, 0)), stops: [
+        let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(1, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
             .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
-        ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 2, y: 2))
+        ], interpolation: .sRGB, spread: .pad, toUser: .init(scaleX: 2, y: 2)))
         try recorder.concat(.init(translationX: 3, y: 1))
         let saved = recorder.transform
-        let paint = try Paint(fill: .solid(.init(0, 0, 0)), stroke: gradient, style: .init(width: 1))
+        let paint = try GraphicsCore.Paint(fill: .solid(.init(0, 0, 0)), stroke: gradient, style: .init(width: 1))
         XCTAssertThrowsError(try recorder.draw(text: text, paint: paint)) {
             XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
         }

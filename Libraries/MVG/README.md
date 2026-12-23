@@ -10,7 +10,7 @@ MVG 代表 Metal Vector Graphics。
 
 `MVGRecorder` 实现 `MVGContext`。用 `draw(text:paint:)` 传入已定位的 `GraphicsCore.TextBlob`，将运行使用的字体同时登记到页面 `ResourceTable`。用 `beginLayer(_:)` 与 `endLayer()` 包围需要一起混合的内容。`MVGLayer` 使用当前用户空间的边界，可指定组透明度、混合模式和透明度或亮度图片蒙版。
 
-录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D`、`FillRule`、`Affine2D`、`Rect2D`、`Paint` 和 `StrokeStyle`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。底层 VectorPath 仍使用局部 Float 坐标。
+录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D`、`FillRule`、`Affine2D`、`Rect2D`、`Paint` 和 `StrokeStyle`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。录制层使用 `GraphicsCore.Paint` 和 `GraphicsCore.Gradient`。底层 Scene 使用 `MVG.Paint` 和 `MVG.Gradient`，VectorPath 使用局部 Float 坐标。
 
 ```swift
 import MVG
@@ -80,7 +80,7 @@ var shape = VectorPath()
 shape.move(to: Point(20, 100))
 shape.quad(to: Point(140, 100), control: Point(80, 0))
 shape.close()
-let colors = Gradient([.init(0, RGBA(0, 0.3, 1)), .init(1, RGBA(0, 0.9, 0.6))])
+let colors = MVG.Gradient([.init(0, RGBA(0, 0.3, 1)), .init(1, RGBA(0, 0.9, 0.6))])
 scene.fill(shape, with: .linear(colors, from: Point(20, 0), to: Point(140, 0)))
 scene.stroke(shape, with: .solid(.black), style: Stroke(width: 2, join: .round))
 let texture = try renderer.render(scene, width: 160, height: 120)
@@ -186,7 +186,7 @@ import MVG
 import struct GraphicsCore.Rect2D
 
 func drawCSSCell(_ recorder: MVGRecorder) throws {
-    let colors = Gradient([.init(0, .white), .init(1, RGBA(0.8, 0.9, 1))])
+    let colors = MVG.Gradient([.init(0, .white), .init(1, RGBA(0.8, 0.9, 1))])
     let box = CSSBox(bounds: Rect2D(origin: .init(x: 8, y: 8), size: .init(width: 160, height: 64)),
                      corners: .init(8), borders: .init(.init(width: 2, color: .black)),
                      color: .white, backgrounds: [

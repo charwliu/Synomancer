@@ -67,7 +67,10 @@ final class StyleTests: XCTestCase {
 
     func testStopsAndRepeatGeometry() throws {
         let brush = try brush("repeating-linear-gradient(to right in srgb-linear, currentColor 20px, blue, transparent 60px 80px)")
-        guard case let .gradient(.linear(a, b), stops, .linearSRGB, .repeatPattern, _) = brush else { return XCTFail() }
+        guard case .gradient(let g) = brush, case let .linear(a, b) = g.geometry else { return XCTFail() }
+        XCTAssertEqual(g.interpolation, .linearSRGB)
+        XCTAssertEqual(g.spread, .repeatPattern)
+        let stops = g.stops
         XCTAssertEqual(a, .init(x: 30, y: 70))
         XCTAssertEqual(b, .init(x: 90, y: 70))
         XCTAssertEqual(stops.count, 4)
@@ -78,12 +81,13 @@ final class StyleTests: XCTestCase {
 
     func testEllipseAndSweep() throws {
         let ellipse = try brush("radial-gradient(ellipse 50% 25% at 25% 50%, red, blue)")
-        guard case let .gradient(.radial(center, radius, _, _), _, _, _, transform) = ellipse else { return XCTFail() }
+        guard case .gradient(let g) = ellipse, case let .radial(center, radius, _, _) = g.geometry else { return XCTFail() }
         XCTAssertEqual(center, .init(x: 60, y: 70))
         XCTAssertEqual(radius, 100)
-        XCTAssertEqual(transform.d, 0.25)
+        XCTAssertEqual(g.toUser.d, 0.25)
         let sweep = try brush("conic-gradient(from 90deg at right top, red 0turn, blue 180deg, red)")
-        guard case let .gradient(.sweep(point, a, b), stops, _, _, _) = sweep else { return XCTFail() }
+        guard case .gradient(let cone) = sweep, case let .sweep(point, a, b) = cone.geometry else { return XCTFail() }
+        let stops = cone.stops
         XCTAssertEqual(point, .init(x: 210, y: 20))
         XCTAssertEqual(a, 0, accuracy: 1e-8)
         XCTAssertEqual(b, 2 * .pi, accuracy: 1e-8)

@@ -43,7 +43,7 @@ PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身�
 在安装双平台 SDK 的 Mac 仓库根目录运行 `python3 Tests/verify-shared-contracts.py`。每个包只维护一份 DESIGN.md。冻结接口与实施进展分别成节，进展置于文末。脚本核对设计文档链接与章节锚点，从九份 DESIGN.md 中按 Module 标记提取 Swift 声明。SwiftText 核心直接按路径排序编译实际源码，另记录包清单及已实现适配器的源码指纹。示例使用 swift-example 围栏。各模块内部按出现顺序保留块末换行、块间加一个 LF。每模块 UTF-8 的 SHA-256 见冻结清单 `GraphicsContracts.lock.json`。签名、默认参数与示意函数体都在指纹内，语义文字须同时人工评审。fatalError 仅为声明模型占位。测试从空目录构建，不依赖已安装的业务包。
 
 1. 核查链接、模块归属、允许的公开导入、依赖顺序与冻结指纹。内部实现依赖仍按各包设计核验。
-2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。先在没有 MVG 模块的目录编译系统客户端，再编译 PDF Metal 客户端和完整调用链。检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
+2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。先在没有 MVG 模块的目录编译系统客户端，再编译 PDF Metal 客户端和完整调用链。检查共享层与 MVG 的同名 Paint、Gradient 能分别构造，检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
 3. 变更须评审模块、调用方及错误语义。仅在批准重新冻结时运行 `python3 Tests/verify-shared-contracts.py --freeze`。冻结时同时运行 SwiftText 的 macOS 行为测试和 iOS 构建，双端全部通过才写清单，随后以默认模式复核。CI 和普通验证不能自动更新基准。
 
 ## 实现验收单独执行

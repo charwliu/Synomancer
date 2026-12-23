@@ -28,14 +28,14 @@ extension CSSGradient {
         }
 
         /**
-         * @brief 根据归一化后的起止色标区间构造底层 `GradientGeometry` 与椭圆辅助仿射变换。
+         * @brief 根据归一化后的起止色标区间构造底层 `GraphicsCore.Gradient.Geometry` 与椭圆辅助仿射变换。
          *
          * @param start 归一化起始色标位置。
          * @param end 归一化结束色标位置。
          * @return 渐变几何描述及从渐变空间到用户空间的仿射变换。
          * @throws CSSError 当径向渐变出现负起始色标时抛出。
          */
-        func geometry(_ start: Double, _ end: Double) throws -> (GradientGeometry, Affine2D) {
+        func geometry(_ start: Double, _ end: Double) throws -> (GraphicsCore.Gradient.Geometry, Affine2D) {
             let identity = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
             switch self {
             case let .linear(center, x, y, length):
@@ -191,8 +191,8 @@ extension CSSGradient {
         let normalized = try zip(positions, colors).map { position, color in
             try ColorStop(offset: (position - start) / (end - start), color: color)
         }
-        let brush = Brush.gradient(geometry, stops: normalized, interpolation: space,
-                                    spread: repeating ? .repeatPattern : .pad, toUser: transform)
+        let brush = Brush.gradient(.init(geometry: geometry, stops: normalized, interpolation: space,
+                                    spread: repeating ? .repeatPattern : .pad, toUser: transform))
         do { _ = try Paint(fill: brush) } catch { throw CSSError.unsupported(function) }
         return brush
     }

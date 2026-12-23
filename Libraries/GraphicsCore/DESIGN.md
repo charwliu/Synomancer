@@ -117,7 +117,7 @@ public enum Geometry64 {
 
 ### Paint · 路径与文字共用的绘制值
 
-Paint 与 Font、Text 并列。几何和定位结果可独立复用，绘制命令组合形状、填充与描边。以下为已求值的最小子集。
+Paint 与 Font、Text 并列。几何和定位结果可独立复用，绘制命令组合形状、填充与描边。`Brush.gradient` 只携带一个不可变的 `GraphicsCore.Gradient`。`Gradient.Geometry` 描述几何，色标、插值空间、延展模式与用户空间变换随渐变一起传递。构造 Paint 时对填充和描边执行相同校验。
 
 ```swift
 // Module: GraphicsCore
@@ -139,15 +139,26 @@ public struct ColorStop: Sendable {
     public let color: ColorValue
     public init(offset: Double, color: ColorValue) throws { fatalError() }
 }
-public enum GradientGeometry: Sendable {
-    case linear(start: Point2D, end: Point2D)
-    case radial(center: Point2D, radius: Double, focus: Point2D, focalRadius: Double)
-    case sweep(center: Point2D, startRadians: Double, endRadians: Double)
+public struct Gradient: Sendable {
+    public enum Geometry: Sendable {
+        case linear(start: Point2D, end: Point2D)
+        case radial(center: Point2D, radius: Double, focus: Point2D, focalRadius: Double)
+        case sweep(center: Point2D, startRadians: Double, endRadians: Double)
+    }
+
+    public let geometry: Geometry
+    public let stops: [ColorStop]
+    public let interpolation: ColorSpace
+    public let spread: SpreadMode
+    public let toUser: Affine2D
+
+    public init(geometry: Geometry, stops: [ColorStop], interpolation: ColorSpace,
+                spread: SpreadMode, toUser: Affine2D) { fatalError() }
 }
 public enum Brush: Sendable {
     case solid(SRGBA)
     case color(ColorValue), image(ImageID, toUser: Affine2D), pattern(Pattern)
-    case gradient(GradientGeometry, stops: [ColorStop], interpolation: ColorSpace, spread: SpreadMode, toUser: Affine2D)
+    case gradient(Gradient)
 }
 public struct Paint: Sendable {
     public let fill: Brush?

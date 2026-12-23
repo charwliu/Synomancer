@@ -32,7 +32,7 @@ PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调�
 
 - **打开与匹配**　每次打开创建一个 GraphicsCoreCT 注册表，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
 - **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](#文字与注音)。从已排 CTLine 一次提取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextBlob 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
-- **绘制**　直接向系统后端与 MVG 交付共享 TextBlob 和 Paint。后端切换复用布局。
+- **绘制**　直接向系统后端与 MVG 交付共享 TextBlob 和 `GraphicsCore.Paint`。书内 SVG 场景使用 `GraphicsCore.Gradient`，布局层无需构造设备色带。后端切换复用布局。
 - **失效与释放**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。
 
 EBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMOBI、EBookStyles 和 EBookLayout。格式解码器只向下读取受限书包资源。系统绘制和 MVG 绘制各自依赖 EBook，EBookRenderer 仅依赖 EBook，后端由客户端注入。格式、布局和系统产品不导入 Metal 或 MVG。宿主持有文件授权、同步、持久化、主题与窗口。EBook 管理会话、缓存、布局和命中。

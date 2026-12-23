@@ -57,7 +57,7 @@ private struct GradientDefinition {
         func length(_ key: String, _ base: Double, _ fallback: Double = 0) throws -> Double {
             try svgLength(attributes[key], basis: base, viewport: user, fallback: fallback)
         }
-        let geometry: GradientGeometry
+        let geometry: GraphicsCore.Gradient.Geometry
         if linear {
             let start = try Point2D(length("x1", basis.width), length("y1", basis.height))
             let end = try Point2D(length("x2", basis.width, basis.width), length("y2", basis.height))
@@ -74,7 +74,7 @@ private struct GradientDefinition {
             geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: min(fr, radius))
         }
         guard stops.count > 1 else { return .color(last.color) }
-        return .gradient(geometry, stops: stops, interpolation: interpolation, spread: spread, toUser: toUser)
+        return .gradient(.init(geometry: geometry, stops: stops, interpolation: interpolation, spread: spread, toUser: toUser))
     }
 }
 

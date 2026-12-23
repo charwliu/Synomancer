@@ -153,13 +153,13 @@ public final class MVGRecorder: MVGContext {
         state.blend = .normal
     }
 
-    public func draw(path: [PathElement2D], paint: Paint) throws {
+    public func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws {
         try draw(path: path, paint: paint, userToPen: .identity)
     }
 
     // SVG non-scaling strokes supply the full user-to-device transform.
     // Commit fill and stroke together, including deferred pattern resolution.
-    package func draw(path: [PathElement2D], paint: Paint, userToPen: Affine2D) throws {
+    package func draw(path: [PathElement2D], paint: GraphicsCore.Paint, userToPen: Affine2D) throws {
         try writable()
         let saved = state
         let start = commands.count
@@ -226,7 +226,7 @@ public final class MVGRecorder: MVGContext {
         commands.append(.image(image, rect, state))
     }
 
-    public func draw(text: TextBlob, paint: Paint) throws {
+    public func draw(text: TextBlob, paint: GraphicsCore.Paint) throws {
         try writable()
         try Task.checkCancellation()
         let fonts = Set(text.runs.map(\.font))

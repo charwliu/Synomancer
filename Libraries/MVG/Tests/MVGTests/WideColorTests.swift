@@ -89,9 +89,9 @@ final class WideColorTests: XCTestCase {
     func testWideRampAndTransparentLayerTile() async throws {
         let r = try MVGRecorder(bounds: bounds, resources: testResources())
         let color = try ColorValue(.init(1.25, -0.125, 0.1255, 0.25), in: .linearSRGB)
-        let brush = try Brush.gradient(.linear(start: .zero, end: .init(32, 0)),
+        let brush = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(32, 0)),
             stops: [.init(offset: 0, color: color), .init(offset: 1, color: color)],
-            interpolation: .linearSRGB, spread: .pad, toUser: .identity)
+            interpolation: .linearSRGB, spread: .pad, toUser: .identity))
         try r.beginLayer(.init(bounds: bounds, opacity: 0.5, mask: .alpha(photo)))
         try r.draw(path: bounds.mvgPath, paint: .init(fill: brush))
         try r.endLayer()
@@ -168,10 +168,10 @@ final class WideColorTests: XCTestCase {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)
         let r = try MVGRecorder(bounds: bounds, resources: testResources())
-        let gradient = try Brush.gradient(.linear(start: .zero, end: .init(4096, 0)), stops: [
+        let gradient = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(4096, 0)), stops: [
             .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .linearSRGB)),
             .init(offset: 1, color: .init(.init(1, 0, 0, 1), in: .linearSRGB))
-        ], interpolation: .linearSRGB, spread: .pad, toUser: .identity)
+        ], interpolation: .linearSRGB, spread: .pad, toUser: .identity))
         try r.draw(path: bounds.mvgPath, paint: .init(fill: gradient))
         let scene = try await renderer.compile(r.finish())
         let prepared = try await renderer.prepare(scene, request: request())

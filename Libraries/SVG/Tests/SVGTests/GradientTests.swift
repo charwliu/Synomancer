@@ -37,8 +37,11 @@ final class GradientTests: XCTestCase {
         """)
         let list = paints(result)
         XCTAssertEqual(list.count, 2)
-        guard case let .gradient(.linear(start, end), stops, ColorSpace.linearSRGB, .reflect, map) = list.first?.fill,
-              case .gradient(_, _, _, _, let second) = list.last?.fill else { return XCTFail("linear") }
+        guard case .gradient(let g) = list.first?.fill, case let .linear(start, end) = g.geometry,
+              case .gradient(let last) = list.last?.fill else { return XCTFail("linear") }
+        XCTAssertEqual(g.interpolation, .linearSRGB)
+        XCTAssertEqual(g.spread, .reflect)
+        let stops = g.stops, map = g.toUser, second = last.toUser
         XCTAssertEqual(start, Point2D(x: 0, y: 0))
         XCTAssertEqual(end, Point2D(x: 0.75, y: 0.5))
         XCTAssertEqual(map, Affine2D(a: 80, b: 0, c: 0, d: 20, tx: 30, ty: 15))
@@ -60,8 +63,11 @@ final class GradientTests: XCTestCase {
         """)
         let list = paints(result)
         XCTAssertEqual(list.count, 2)
-        guard case let .gradient(.radial(center, r, focus, fr), stops, .sRGB, .repeatPattern, map) = list.first?.stroke
-            else { return XCTFail("radial") }
+        guard case .gradient(let g) = list.first?.stroke,
+              case let .radial(center, r, focus, fr) = g.geometry else { return XCTFail("radial") }
+        XCTAssertEqual(g.interpolation, .sRGB)
+        XCTAssertEqual(g.spread, .repeatPattern)
+        let stops = g.stops, map = g.toUser
         XCTAssertEqual(center, Point2D(x: 50, y: 50))
         XCTAssertEqual(focus, Point2D(x: 20, y: 50))
         XCTAssertEqual(r, sqrt(25000.0) / 2, accuracy: 1e-9)
@@ -80,10 +86,10 @@ final class GradientTests: XCTestCase {
         <rect width="10" height="10" fill="url(#missing) none" opacity=".5"/>
         """))
         XCTAssertEqual(list.count, 1)
-        guard case .gradient(.linear(let start, let end), let stops, _, _, _) = list.first?.fill,
+        guard case .gradient(let g) = list.first?.fill, case let .linear(start, end) = g.geometry,
               case .color(let fallback) = list.first?.stroke else { return XCTFail("CSS gradient") }
         XCTAssertEqual(end.x - start.x, 100, accuracy: 1e-9)
-        XCTAssertEqual(stops.first?.color.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(g.stops.first?.color.channels, SIMD4(0, 0, 1, 1))
         XCTAssertEqual(fallback.channels, SIMD4(0, 0, 1, 1))
     }
 
@@ -150,11 +156,11 @@ extension GradientTests {
         }
         for width in [100.0, 240.0] {
             let result = try document.scene(viewport: Size2D(width: width, height: 60), resources: resources)
-            guard case .gradient(.linear(_, let end), let stops, _, _, _) = paints(result).first?.fill else {
+            guard case .gradient(let g) = paints(result).first?.fill, case .linear(_, let end) = g.geometry else {
                 return XCTFail("paint")
             }
             XCTAssertEqual(end.x, width)
-            XCTAssertEqual(stops.first?.color.channels, width < 200 ? SIMD4(1, 0, 0, 1) : SIMD4(0, 0, 1, 1))
+            XCTAssertEqual(g.stops.first?.color.channels, width < 200 ? SIMD4(1, 0, 0, 1) : SIMD4(0, 0, 1, 1))
         }
     }
 }

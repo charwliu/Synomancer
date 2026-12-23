@@ -183,7 +183,7 @@ extension EffectTests {
         <path d="M5 5H30" marker-end="url(#m)" stroke="url(#g)" stroke-width="2"/>
         """)
         let maps = result.commands.compactMap { op -> Affine2D? in
-            if case .path(_, let p, _) = op, case .gradient(_, _, _, _, let map) = p.fill { return map }
+            if case .path(_, let p, _) = op, case .gradient(let gradient) = p.fill { return gradient.toUser }
             return nil
         }
         XCTAssertEqual(maps.first, Affine2D(a: 0.5, b: 0, c: 0, d: 0.5, tx: -16, ty: -2.5))

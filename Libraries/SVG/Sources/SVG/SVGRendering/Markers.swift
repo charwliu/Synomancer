@@ -178,9 +178,9 @@ struct MarkerContext {
     func brush(fill: Bool, world: Affine2D) throws -> Brush? {
         guard patterns[fill ? "fill" : "stroke"] == nil else { throw SVGError.unsupported("context pattern") }
         let source = fill ? paint?.fill : paint?.stroke
-        guard case let .gradient(geometry, stops, space, spread, toUser) = source else { return source }
+        guard case let .gradient(g) = source else { return source }
         let inverse = try Geometry64.inverse(Geometry64.compose(placement, world))
-        return try .gradient(geometry, stops: stops, interpolation: space, spread: spread,
-                             toUser: Geometry64.compose(inverse, toUser))
+        return try .gradient(.init(geometry: g.geometry, stops: g.stops, interpolation: g.interpolation,
+                                   spread: g.spread, toUser: Geometry64.compose(inverse, g.toUser)))
     }
 }

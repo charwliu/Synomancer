@@ -226,7 +226,7 @@ struct Encoding {
         return id
     }
 
-    private mutating func brush(_ paint: RasterPaint, images: [SIMD2<UInt32>],
+    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>],
                                 transform: Transform) throws {
         switch paint {
         case .solid(let color):

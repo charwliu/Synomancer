@@ -122,11 +122,12 @@ extension CSSComputedStyle {
             let alpha = try patterns[key] == nil ? opacity(key + "-opacity") : 1
             switch brush {
             case .color(let value): return try .color(value.scaledAlpha(alpha))
-            case let .gradient(geometry, stops, space, spread, transform):
-                try resolver.charge(stops.count)
+            case let .gradient(g):
+                try resolver.charge(g.stops.count)
                 guard alpha != 1 else { return brush }
-                let adjusted = try stops.map { try ColorStop(offset: $0.offset, color: $0.color.scaledAlpha(alpha)) }
-                return .gradient(geometry, stops: adjusted, interpolation: space, spread: spread, toUser: transform)
+                let adjusted = try g.stops.map { try ColorStop(offset: $0.offset, color: $0.color.scaledAlpha(alpha)) }
+                return .gradient(.init(geometry: g.geometry, stops: adjusted, interpolation: g.interpolation,
+                                       spread: g.spread, toUser: g.toUser))
             default: throw SVGError.unsupported(token)
             }
         }

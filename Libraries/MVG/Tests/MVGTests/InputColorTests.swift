@@ -55,7 +55,7 @@ final class InputColorTests: XCTestCase {
         let table = try ResourceTable(scope: photo.scope, images: [image], fonts: nil, maxImageBytes: 8)
         let recorder = try MVGRecorder(bounds: page, resources: table)
         let pattern = try Brush.pattern(.init(tile: photo, step: .init(width: 1, height: 2), toUser: .identity))
-        try recorder.draw(path: page.mvgPath, paint: Paint(fill: pattern))
+        try recorder.draw(path: page.mvgPath, paint: GraphicsCore.Paint(fill: pattern))
         let cropped = try await pixels(recorder, renderer, region: .init(x: 2, y: 3, width: 1, height: 4))
         XCTAssertEqual(cropped.map { $0.x }, [0, 255, 0, 255])
         XCTAssertEqual(cropped.map { $0.z }, [255, 0, 255, 0])
@@ -94,11 +94,37 @@ final class InputColorTests: XCTestCase {
                 space: space, orientation: .up, bytes: [192, 96, 64, 255])
             let recorder = try recording(image, width: 2, height: 1)
             let color = try ColorValue(.init(192/255, 96/255, 64/255, 1), in: space)
-            try recorder.draw(path: Rect2D(x: 1, y: 0, width: 1, height: 1).mvgPath, paint: Paint(fill: .color(color)))
+            try recorder.draw(path: Rect2D(x: 1, y: 0, width: 1, height: 1).mvgPath, paint: GraphicsCore.Paint(fill: .color(color)))
             let result = try await pixels(recorder, renderer)
             for c in 0..<4 { XCTAssertEqual(Int(result[0][c]), Int(result[1][c]), accuracy: 2) }
             XCTAssertEqual(Int(result[1].x), space == .linearSRGB ? 225 : 206, accuracy: 2)
         }
+    }
+
+    func testSharedGradientLowersToScenePaint() throws {
+        let map = Affine2D(translationX: 4, y: 8)
+        let definition = try GraphicsCore.Gradient(
+            geometry: .linear(start: .zero, end: .init(10, 0)),
+            stops: [
+                .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .displayP3)),
+                .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .displayP3))
+            ], interpolation: .displayP3, spread: .reflect, toUser: map)
+        let paint = try GraphicsCore.Paint(fill: .gradient(definition))
+        let ink = try Ink(XCTUnwrap(paint.fill))
+        guard case let .linear(ramp, start, end) = ink.brush else { return XCTFail("Expected linear gradient") }
+        XCTAssertEqual(ink.placement, map)
+        XCTAssertEqual(start, .zero)
+        XCTAssertEqual(end, .init(10, 0))
+        let gradient: MVG.Gradient = ramp
+        XCTAssertEqual(gradient.extend, .reflect)
+        XCTAssertEqual(gradient.interpolation, .displayP3)
+        let source: MVG.Paint = .linear(gradient, from: .zero, to: .init(10, 0))
+        var scene = Scene()
+        scene.fill(VectorPath(), with: source)
+        guard case .paint(.linear(let recorded, _, _)) = scene.draws.first?.operation else {
+            return XCTFail("Expected scene gradient")
+        }
+        XCTAssertEqual(recorded, gradient)
     }
 
     func testWideStopsInterpolateBeforeGamutClipping() async throws {
@@ -107,12 +133,12 @@ final class InputColorTests: XCTestCase {
         let recorder = try MVGRecorder(bounds: page, resources: testResources())
         let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3)?.copyICCData()) as Data
         for (index, space) in [ColorSpace.displayP3, .icc(profile: Array(profile))].enumerated() {
-            let brush = try Brush.gradient(.linear(start: .zero, end: .init(101, 0)), stops: [
+            let brush = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(101, 0)), stops: [
                 .init(offset: 0, color: .init(.init(1, 0, 0, 1), in: space)),
                 .init(offset: 1, color: .init(.init(0, 0, 1, 1), in: space))
-            ], interpolation: space, spread: .pad, toUser: .identity)
+            ], interpolation: space, spread: .pad, toUser: .identity))
             try recorder.draw(path: Rect2D(x: 0, y: Double(index), width: 101, height: 1).mvgPath,
-                              paint: Paint(fill: brush))
+                              paint: GraphicsCore.Paint(fill: brush))
         }
         let result = try await pixels(recorder, renderer)
         // D65 P3 (0.5, 0, 0.5) maps to sRGB (0.549, 0, 0.518) after clipping.
@@ -131,11 +157,11 @@ final class InputColorTests: XCTestCase {
         for (index, space) in spaces.enumerated() {
             let a = try ColorValue(index == 3 ? .init(1, 0, 0, 0) : .init(0, 0, 0, 1), in: .displayP3)
             let b = try ColorValue(index == 3 ? .init(0, 0, 1, 1) : .init(repeating: 1), in: .sRGB)
-            let brush = try Brush.gradient(.linear(start: .zero, end: .init(101, 0)),
+            let brush = try Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(101, 0)),
                 stops: [.init(offset: 0, color: a), .init(offset: 1, color: b)],
-                interpolation: space, spread: .pad, toUser: .identity)
+                interpolation: space, spread: .pad, toUser: .identity))
             try recorder.draw(path: Rect2D(x: 0, y: Double(index), width: 101, height: 1).mvgPath,
-                              paint: Paint(fill: brush))
+                              paint: GraphicsCore.Paint(fill: brush))
         }
         let mid = try await pixels(recorder, renderer, region: .init(x: 50, y: 0, width: 1, height: 4))
         for i in 0..<3 { XCTAssertEqual(Int(mid[i].x), i == 1 ? 188 : 128, accuracy: 2) }

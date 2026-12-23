@@ -204,15 +204,32 @@ public struct ColorStop: Sendable {
 }
 
 /**
- * @brief 描述线性、径向或圆锥扫描渐变的几何定义。
+ * @brief 共享渐变定义。构造 Paint 时统一校验几何、色标、插值空间和变换。
  */
-public enum GradientGeometry: Sendable {
-    /// @brief 从 `start` 到 `end` 的线性渐变几何。
-    case linear(start: Point2D, end: Point2D)
-    /// @brief 以结束圆 `(center, radius)` 和焦点圆 `(focus, focalRadius)` 定义的双圆径向渐变几何。
-    case radial(center: Point2D, radius: Double, focus: Point2D, focalRadius: Double)
-    /// @brief 围绕中心点 `center` 从 `startRadians` 扫描至 `endRadians` 的角度（锥形）渐变几何。
-    case sweep(center: Point2D, startRadians: Double, endRadians: Double)
+public struct Gradient: Sendable {
+    public enum Geometry: Sendable {
+        /// @brief 从 `start` 到 `end` 的线性渐变几何。
+        case linear(start: Point2D, end: Point2D)
+        /// @brief 以结束圆 `(center, radius)` 和焦点圆 `(focus, focalRadius)` 定义的双圆径向渐变几何。
+        case radial(center: Point2D, radius: Double, focus: Point2D, focalRadius: Double)
+        /// @brief 围绕中心点 `center` 从 `startRadians` 扫描至 `endRadians` 的角度（锥形）渐变几何。
+        case sweep(center: Point2D, startRadians: Double, endRadians: Double)
+    }
+
+    public let geometry: Geometry
+    public let stops: [ColorStop]
+    public let interpolation: ColorSpace
+    public let spread: SpreadMode
+    public let toUser: Affine2D
+
+    public init(geometry: Geometry, stops: [ColorStop], interpolation: ColorSpace,
+                spread: SpreadMode, toUser: Affine2D) {
+        self.geometry = geometry
+        self.stops = stops
+        self.interpolation = interpolation
+        self.spread = spread
+        self.toUser = toUser
+    }
 }
 
 /**
@@ -228,7 +245,7 @@ public enum Brush: Sendable {
     /// @brief 平铺图案画刷。
     case pattern(Pattern)
     /// @brief 包含几何定义、色标列表、插值色彩空间、延展模式和坐标变换的渐变画刷。
-    case gradient(GradientGeometry, stops: [ColorStop], interpolation: ColorSpace, spread: SpreadMode, toUser: Affine2D)
+    case gradient(Gradient)
 }
 
 /**
@@ -283,14 +300,15 @@ private extension Brush {
         case .solid, .color, .pattern: break
         case .image(_, let transform):
             _ = try Geometry64.inverse(transform)
-        case let .gradient(geometry, stops, interpolation, _, transform):
+        case .gradient(let gradient):
+            let stops = gradient.stops
             guard stops.count >= 2 else { throw GraphicsValueError.outOfRange }
             for i in stops.indices.dropFirst() where stops[i].offset < stops[i - 1].offset {
                 throw GraphicsValueError.outOfRange
             }
-            try interpolation.validate()
-            _ = try Geometry64.inverse(transform)
-            switch geometry {
+            try gradient.interpolation.validate()
+            _ = try Geometry64.inverse(gradient.toUser)
+            switch gradient.geometry {
             case let .linear(start, end):
                 try requireFinite(end.x - start.x, end.y - start.y)
                 guard start != end else { throw GraphicsValueError.outOfRange }

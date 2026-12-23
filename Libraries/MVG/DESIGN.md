@@ -211,7 +211,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | 开始裁剪或混合组 | 73 | 2 | 1 | 混合与合成模式、透明度 |
 | 结束裁剪或混合组 | 33 | 0 | 0 | 无载荷 |
 
-**渐变。** 批内相等的 Gradient 共享一行 512 个采样点，标识为 `(row << 2) | extend`。色标非空、位置在闭区间 [0, 1] 内且不递减。采样位置为 i / 511，同位置色标推进到最后一个。共享画刷在录制时将直通色标转入声明的插值空间。编码时按两端 Alpha 加权插值，解除预乘后才转入请求对应的工作空间并重新预乘。普通色带使用 RGBA8 最近采样，高精度色带保存 RGBA32Float，按相邻两项手动插值，避免依赖硬件浮点过滤。零 Alpha 写透明黑。插值空间参与色带缓存键，透明度变化不能丢失该键。底层直接构造的设备色带仍按原有直通 sRGB 规则采样。色带单独上传，不计入场景载荷字数。径向焦点由圆心加上外半径乘相对偏移求得，内半径由比例换算。两个重合的等半径圆无法确定渐变。
+**渐变。** 共享层的 `GraphicsCore.Paint` 将填充、描边和规则交给录制器。`Brush.gradient` 携带 `GraphicsCore.Gradient`，Ink 将其几何、变换和颜色转换到底层场景。`MVG.Paint` 是 Scene 的着色源，`MVG.Gradient` 保存设备色带与采样参数。批内相等的 `MVG.Gradient` 共享一行 512 个采样点，标识为 `(row << 2) | extend`。色标非空、位置在闭区间 [0, 1] 内且不递减。采样位置为 i / 511，同位置色标推进到最后一个。共享画刷在录制时将直通色标转入声明的插值空间。编码时按两端 Alpha 加权插值，解除预乘后才转入请求对应的工作空间并重新预乘。普通色带使用 RGBA8 最近采样，高精度色带保存 RGBA32Float，按相邻两项手动插值，避免依赖硬件浮点过滤。零 Alpha 写透明黑。插值空间参与色带缓存键，透明度变化不能丢失该键。底层直接构造的设备色带仍按原有直通 sRGB 规则采样。色带单独上传，不计入场景载荷字数。径向焦点由圆心加上外半径乘相对偏移求得，内半径由比例换算。两个重合的等半径圆无法确定渐变。
 
 **图片。** [图片解码](Sources/MVG/Kernels/fine.h)从两个字的高、低 16 位分别读取 (x, y) 和 (宽, 高)。采样字的位 31 表示外部纹理，位 30–16 为批内索引（当前只用 0 至 63），位 15 为像素格式，位 14 为预乘标志，位 13–12 为采样质量，位 11–10 和 9–8 分别为横纵扩展模式，低八位为普通路径透明度。高精度路径中外部纹理原点固定为零，首字改传 Float32 透明度位模式，避免再次量化。普通图片与生成层统一选择采样质量。单位基向量加整数平移直接读取像素（0），其余变换按目标像素中心逆映射（2）。缩小和原尺寸使用线性权重，放大轴按源像素足迹从线性平滑过渡到单调三次权重。重排输入表必须同时重编码图片槽，不能只替换纹理绑定。
 
@@ -430,6 +430,27 @@ TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
 import GraphicsCore
 import Metal
 
+public typealias Point = SIMD2<Float>
+public struct RGBA: Sendable, Hashable {
+    public init(_ red: Float, _ green: Float, _ blue: Float, _ alpha: Float = 1) { fatalError() }
+    public static let clear = RGBA(0, 0, 0, 0)
+    public static let black = RGBA(0, 0, 0)
+    public static let white = RGBA(1, 1, 1)
+}
+public struct Gradient: Sendable, Hashable {
+    public struct Stop: Sendable, Hashable {
+        public init(_ offset: Float, _ color: RGBA) { fatalError() }
+    }
+    public enum Extend: UInt32, Sendable { case pad, repeatPattern, reflect }
+    public init(_ stops: [Stop], extend: Extend = .pad) { fatalError() }
+}
+public enum Paint: Sendable {
+    case solid(RGBA)
+    case linear(Gradient, from: Point, to: Point)
+    case radial(Gradient, center: Point, radius: Float)
+    case sweep(Gradient, center: Point, startRadians: Float, endRadians: Float)
+    case image(Int, opacity: Float = 1, extend: Gradient.Extend = .pad)
+}
 public enum MVGError: Error {
     case invalidState, invalidGeometry, staleResource, unsupportedFeature, deviceMismatch
     case invalidTarget, capacityExceeded, busy, abandoned, gpuFailure
@@ -448,8 +469,8 @@ public protocol MVGContext: AnyObject {
     func clip(_ path: [PathElement2D], rule: FillRule) throws
     func beginLayer(_ layer: MVGLayer) throws
     func endLayer() throws
-    func draw(path: [PathElement2D], paint: Paint) throws
-    func draw(text: TextBlob, paint: Paint) throws
+    func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws
+    func draw(text: TextBlob, paint: GraphicsCore.Paint) throws
     func draw(image: ImageID, in frame: Rect2D) throws
     func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
@@ -467,8 +488,8 @@ public final class MVGRecorder: MVGContext {
     public func clip(_ path: [PathElement2D], rule: FillRule) throws { fatalError() }
     public func beginLayer(_ layer: MVGLayer) throws { fatalError() }
     public func endLayer() throws { fatalError() }
-    public func draw(path: [PathElement2D], paint: Paint) throws { fatalError() }
-    public func draw(text: TextBlob, paint: Paint) throws { fatalError() }
+    public func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws { fatalError() }
+    public func draw(text: TextBlob, paint: GraphicsCore.Paint) throws { fatalError() }
     public func draw(image: ImageID, in frame: Rect2D) throws { fatalError() }
     public func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws { fatalError() }
     public func finish() throws -> DisplayList { fatalError() }

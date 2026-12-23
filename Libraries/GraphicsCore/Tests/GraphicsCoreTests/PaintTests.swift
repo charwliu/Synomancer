@@ -58,16 +58,16 @@ final class PaintTests: XCTestCase {
     func testBrushValidationAppliesToBothOperations() throws {
         let a = try ColorStop(offset: 0, color: ColorValue(.zero, in: .linearSRGB))
         let b = try ColorStop(offset: 1, color: ColorValue(SIMD4(repeating: 1), in: .linearSRGB))
-        let geometry = GradientGeometry.sweep(center: zero, startRadians: 2, endRadians: -2)
-        let stroke = Brush.gradient(geometry, stops: [a, b], interpolation: .displayP3,
-                                    spread: .repeatPattern, toUser: singular)
+        let geometry = GraphicsCore.Gradient.Geometry.sweep(center: zero, startRadians: 2, endRadians: -2)
+        let stroke = Brush.gradient(.init(geometry: geometry, stops: [a, b], interpolation: .displayP3,
+                                    spread: .repeatPattern, toUser: singular))
         XCTAssertThrowsError(try Paint(fill: .color(a.color), stroke: stroke, style: StrokeStyle(width: 1))) {
             XCTAssertEqual($0 as? GraphicsValueError, .singular)
         }
-        XCTAssertThrowsError(try Paint(fill: .gradient(geometry, stops: [a, b],
-            interpolation: .icc(profile: []), spread: .pad, toUser: identity)))
-        XCTAssertNoThrow(try Paint(fill: .gradient(geometry, stops: [a, b],
-            interpolation: .linearSRGB, spread: .pad, toUser: identity)))
+        XCTAssertThrowsError(try Paint(fill: .gradient(.init(geometry: geometry, stops: [a, b],
+            interpolation: .icc(profile: []), spread: .pad, toUser: identity))))
+        XCTAssertNoThrow(try Paint(fill: .gradient(.init(geometry: geometry, stops: [a, b],
+            interpolation: .linearSRGB, spread: .pad, toUser: identity))))
     }
 
     func testStroke() throws {
@@ -92,15 +92,15 @@ final class PaintTests: XCTestCase {
         let a = try ColorStop(offset: 0.5, color: ColorValue(SIMD4(1, 0, 0, 1), in: .sRGB))
         let b = try ColorStop(offset: 0.5, color: ColorValue(SIMD4(0, 0, 1, 1), in: .displayP3))
         let c = try ColorStop(offset: 1, color: b.color)
-        let line = GradientGeometry.linear(start: zero, end: Point2D(x: 1, y: 0))
-        func paint(_ geometry: GradientGeometry, _ stops: [ColorStop]) throws -> Paint {
-            try Paint(fill: .gradient(geometry, stops: stops, interpolation: .linearSRGB,
-                                      spread: .reflect, toUser: identity))
+        let line = GraphicsCore.Gradient.Geometry.linear(start: zero, end: Point2D(x: 1, y: 0))
+        func paint(_ geometry: GraphicsCore.Gradient.Geometry, _ stops: [ColorStop]) throws -> Paint {
+            try Paint(fill: .gradient(.init(geometry: geometry, stops: stops, interpolation: .linearSRGB,
+                                      spread: .reflect, toUser: identity)))
         }
-        guard case let .gradient(_, stops, _, _, _) = try paint(line, [a, b, c]).fill else {
+        guard case let .gradient(gradient) = try paint(line, [a, b, c]).fill else {
             return XCTFail("Missing gradient")
         }
-        XCTAssertEqual(stops.map(\.color), [a.color, b.color, c.color])
+        XCTAssertEqual(gradient.stops.map(\.color), [a.color, b.color, c.color])
         XCTAssertThrowsError(try paint(line, [a]))
         XCTAssertThrowsError(try paint(line, [c, b]))
         XCTAssertThrowsError(try paint(.linear(start: zero, end: zero), [a, c]))
