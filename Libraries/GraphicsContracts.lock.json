@@ -112,7 +112,7 @@
       ],
       "internal": [],
       "package": "SwiftPDF",
-      "sha256": "8e20861c222eef4e585201dd148f31f95f85de8884c67dc7870996e4cdb601ae"
+      "sha256": "feb2e284156cd56b6ca1253cd1b90d9460a9b67af5a471ddad70267098410179"
     },
     "PDFRenderer": {
       "imports": [
@@ -121,7 +121,7 @@
       ],
       "internal": [],
       "package": "SwiftPDF",
-      "sha256": "58cc7ac07e178c680596dfa532b4e54163cea2b3248e7fcf009b88cf251c89ef"
+      "sha256": "13345826ce828ffce7c218f5203b25c18b385bad3830c7d92581b5862aca2d07"
     },
     "SVGMVGRenderer": {
       "imports": [
@@ -165,7 +165,7 @@
         "SwiftGraphicsCoreCT"
       ],
       "package": "SwiftEBook",
-      "sha256": "26e24d58d145d477a1f38778fb796459e0f1516c725ce073312781c61670a814"
+      "sha256": "796bf6da3e56fd216afbe3548a80db7603702801433c298d8f64bd5e43e89c86"
     },
     "SwiftGraphicsCore": {
       "imports": [],
@@ -211,17 +211,16 @@
         "SwiftGraphicsCoreCT"
       ],
       "package": "SwiftMarkdown",
-      "sha256": "0697f9884b3aad1e78e3784e52857715579458298823d3cfc84c495083165838"
+      "sha256": "839e60ea8198f65def13841a89964995f1f402b69f89e16be112563c7edd987d"
     },
     "SwiftMath": {
       "imports": [
-        "SwiftGraphicsCore"
-      ],
-      "internal": [
+        "SwiftGraphicsCore",
         "SwiftGraphicsCoreCT"
       ],
+      "internal": [],
       "package": "SwiftMath",
-      "sha256": "6ef6cc755cfd12d11502e7a751d6acbcacc5a86026323ff2406f80c6b84011f0"
+      "sha256": "0792ec2b966ec0249194d91c54028eff42d2ae00b51f7ccb48c417d08688a42d"
     },
     "SwiftPDF": {
       "imports": [
@@ -231,7 +230,7 @@
         "SwiftGraphicsCoreCG"
       ],
       "package": "SwiftPDF",
-      "sha256": "3f0f6e8b843f7bcb353e2981352aee18b90516bcbb47b1e7e05552e7b0ee0ab6"
+      "sha256": "5e88405e30e15c94240a3b454ca7ec9b721a795cd51827675df05380b8d50d79"
     },
     "SwiftSVG": {
       "imports": [
@@ -242,7 +241,67 @@
       "internal": [],
       "package": "SwiftSVG",
       "sha256": "6dc0b1940f73a773c0651765004c79dfebfd6c1585bc3d04a5aee1507284e781"
+    },
+    "SwiftText": {
+      "imports": [
+        "CryptoKit",
+        "Foundation"
+      ],
+      "internal": [],
+      "package": "SwiftText",
+      "sha256": "6de4e9ef33b4811b15e6a504b022c5f850762ebb21b229e2ec90adc903b625b5"
+    },
+    "SwiftTextEBook": {
+      "imports": [
+        "SwiftEBook",
+        "SwiftText",
+        "SwiftTextProjection"
+      ],
+      "internal": [],
+      "package": "SwiftText",
+      "sha256": "35f91281382c37d92b5c05ba1a701a23636db310c184f7e8f27031dd7cb207f8"
+    },
+    "SwiftTextMarkdown": {
+      "imports": [
+        "SwiftMarkdown",
+        "SwiftText",
+        "SwiftTextProjection"
+      ],
+      "internal": [],
+      "package": "SwiftText",
+      "sha256": "62e9f45335d41bf4ea8516cb2150ab96ccc9ac127360c013e95d58394cd4af27"
+    },
+    "SwiftTextPDF": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftPDF",
+        "SwiftText",
+        "SwiftTextProjection"
+      ],
+      "internal": [],
+      "package": "SwiftText",
+      "sha256": "40f0f1f2fd921aa3e7cae82ad13ca4810b3c6cbf217fd3defced55da0a67d66c"
+    },
+    "SwiftTextProjection": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftText"
+      ],
+      "internal": [],
+      "package": "SwiftText",
+      "sha256": "3c099283f792ca2d6472586558abfdec9651f10edffb9ea14a486370ad3b028c"
     }
   },
-  "version": 2
+  "swiftTextFiles": {
+    "Package.swift": "1d6ef7d437f8a438fe36fef8ea5b88d8a65dc558f8a7e2e6c97e08bba69679f7",
+    "Sources/SwiftText/DocumentText.swift": "9c8c7c19eaeea71bec3f4413a097f826f2ca17e45efe550b31887d35a492c8c9",
+    "Sources/SwiftText/Formatting.swift": "acecec45f00b6dc783652abece57d7b392210235df97c56ff05936957fff49d0",
+    "Sources/SwiftText/Identity.swift": "35bc1a8596f68e642a096ee2d1a3a2eab3b91e2a60589c97164832dc83c3c243",
+    "Sources/SwiftText/Windows.swift": "30febe12ab446363847bf9974fd98faa08f56a06256063b6d087baa286b52af3",
+    "Sources/SwiftTextEBook/EBook.swift": "06ecbd1964a090211048ffee80bf06b17cc58d098f37c9d1426080c58305f0c1",
+    "Sources/SwiftTextPDF/PDF.swift": "cbaf44fe5b8fe80755489e1eb35f177010a1346563cb426eb054a288590fe51e",
+    "Sources/SwiftTextPDF/PageLines.swift": "594a6c79aec4c7c89dcf8ed3b7d48a4a0c6634616f2103e2e782c24714beb7f0",
+    "Sources/SwiftTextPDF/Styles.swift": "34035be0212b734465951b3eaabbd7ecdb4c4a7f3a01bdbb3584cb9fec0871e5"
+  },
+  "version": 3
 }

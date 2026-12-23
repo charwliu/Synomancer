@@ -1,27 +1,30 @@
-// Compile the actual SwiftText core against the planned format APIs, without Reader.
 import SwiftGraphicsCore
 import SwiftEBook
 import SwiftPDF
+import SwiftMarkdown
 import SwiftText
+import SwiftTextProjection
+import SwiftTextPDF
+import SwiftTextEBook
+import SwiftTextMarkdown
 
-func publicationText(_ book: BookSession, identity: String, revision: String) async throws -> DocumentText {
-    let count = await book.chapters.count
-    return try DocumentText(identity: identity, revision: revision, count: count) { spine in
-        let source = try await book.text(in: spine)
-        return try TextUnit(source.text, origin: .chapter)
+func projected(_ source: any TextSource, at index: Int) async throws {
+    let doc = source.document
+    let section = try await source.section(at: index)
+    let windows = try await doc.windows(in: index, contextTokens: 4096, reservedTokens: 512,
+                                        overlapChunks: 1) { $0.utf8.count }
+    if let anchor = windows.first?.chunks.first?.anchor {
+        _ = try section.logicalRange(for: anchor)
+        _ = try section.originalRanges(for: anchor)
+        _ = try await doc.attributedText(for: anchor)
     }
 }
 
-func pdfText(_ pdf: PDFSnapshot) throws -> DocumentText {
-    try DocumentText(identity: pdf.identity, revision: pdf.revision, count: pdf.count) { index in
-        let page = try await pdf.text(on: pdf.page(at: index).key)
-        return try TextUnit(page.source.text, origin: .pdfPage)
-    }
-}
-
-func citation(_ anchor: TextAnchor, in pdf: PDFSnapshot) async throws -> [TextSelectionGeometry] {
-    guard anchor.document == pdf.identity, anchor.revision == pdf.revision, anchor.origin == .pdfPage
-    else { throw TextExtractionError.invalidDocument }
-    let page = try await pdf.text(on: pdf.page(at: anchor.unit).key)
-    return try page.selection(page.source.range(anchor.utf8, in: .utf8))
+func formatSamples(_ pdf: PDFSnapshot, _ book: BookSession, _ page: MarkdownPage) async throws {
+    let source = try PDFTextSource(snapshot: pdf) { _ in [] }
+    try await projected(source, at: 0)
+    let chunks = try await source.document.chunks(in: 0, for: .speech(maxCharacters: 200))
+    if let first = chunks.first { _ = try await source.selection(for: first.anchor) }
+    try await projected(PublicationTextSource(book: book), at: 0)
+    try await projected(MarkdownTextSource(page: page, identity: "note", revision: "1"), at: 0)
 }

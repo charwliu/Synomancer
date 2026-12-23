@@ -1,12 +1,12 @@
 # SwiftGraphicsCore · 共享颜色、几何、画刷、字体与文字
 
-**首版接口**　声明范围、验证命令及模块指纹见[八包接口契约](../GraphicsContracts.md)。
+**首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
-**状态**　八个包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。运行验证见[统一验收](../GraphicsContracts.md)。
+**状态**　九个包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。运行验证见[统一验收](../GraphicsContracts.md)。
 
 ## 包边界
 
-一个包提供三个独立产品及同名 Target。SwiftGraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。SwiftGraphicsCoreCG → SwiftGraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。SwiftGraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是八包的目标依赖清单，每行列直接本地包依赖。
+一个包提供三个独立产品及同名 Target。SwiftGraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。SwiftGraphicsCoreCG → SwiftGraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。SwiftGraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
@@ -18,6 +18,7 @@
 | [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | SwiftGraphicsCore、SwiftMath、可选 SwiftMVG | 源码编辑与预览 |
 | [SwiftPDF](../SwiftPDF/DESIGN.md) | SwiftGraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
 | [SwiftEBook](../SwiftEBook/DESIGN.md) | SwiftGraphicsCore、SwiftCSS、SwiftSVG、SwiftMath、可选 SwiftMVG | 书内环境、排版与后端选择 |
+| [SwiftText](../SwiftText/DESIGN.md) | SwiftGraphicsCore、SwiftPDF、SwiftEBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
 
 SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 SwiftMVG 分发，禁止 SwiftSVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 SwiftMVG。
 

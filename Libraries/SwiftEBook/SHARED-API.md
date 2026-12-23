@@ -117,9 +117,12 @@ public struct PageSpread: Sendable {
 public actor BookSession {
     private init() {}
     public static func open(_ source: any BookSource, maxResidentBytes: Int) async throws -> BookSession { fatalError() }
+    public var identity: String { fatalError() }
+    public var revision: String { fatalError() }
     public var chapters: [BookChapter] { fatalError() }
     public var navigation: [BookNavigation] { fatalError() }
     public func text(in spine: Int) async throws -> TextIndexMap { fatalError() }
+    public func projections(in spine: Int) async throws -> [TextProjection] { fatalError() }
     public func locate(_ point: EBookLocation) throws -> BookLocator { fatalError() }
     public func resolve(_ locator: BookLocator) async throws -> EBookLocation { fatalError() }
     public func restore(_ selection: SavedSelection) async throws -> EBookSelection { fatalError() }
@@ -133,6 +136,7 @@ public actor BookSession {
 ## 会话与渲染约定
 
 - 只读源由宿主授权，identity 区分出版物，revision 绑定不可变字节。越界、短读、压缩炸弹、加密保护和解析失败不能提交部分结果。混合 Kindle 只选择一个分支。打开先建立书脊与导航，按请求解析和分页。缓存按修订、资源、排版和可见性分层。内存上限包含解码、页面及未释放租约，超限先逐出可回收项，仍不足报 budgetExceeded。共享任务只有最后一位订阅者离开才取消。close 幂等，取消未完成任务，拒绝新请求，已发布快照可重放。
+- identity、revision 取自当前只读源。chapters 与书脊一一对应。projections 按原始资源分别投影到 text(in:) 的同一逻辑域，禁止跨缓存代次拼接。
 - nil 定位到书首。每次 display 取得单调代次，按阅读序交付一或两叶。pageToSpread 与 pages 长度相等，命中按逆变换定位。重排前保存逻辑锚点，再以新视口恢复；正文、图片、装饰、选区及叠层按 content 次序绘制。placements 与 content 等长，每项标识一次放置，在同一文档修订内未变放置保持稳定。overlayRevision 独立更新，不能改变页界。仅当前代次与叠层均匹配时原子发布。previous、next 在书界为 nil，不依赖全书预分页。
 - 格式层将可寻址的解码范围交给 TextProjection。书脊映射多对多，附件按几何独立命中。页面几何返回片段内真实插入点及旋转轮廓，发布文字与几何必须绑定同一 TextMapping。搜索结果按逻辑阅读顺序返回。空查询不产生匹配。
 

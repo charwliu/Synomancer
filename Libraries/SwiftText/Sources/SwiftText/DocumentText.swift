@@ -1,6 +1,7 @@
 import Foundation
 
 public enum TextExtractionError: Error, Equatable {
+    case staleSource, ambiguousQuote, tokenBudgetExceeded
     case invalidDocument, invalidUnit, invalidRange, invalidLimit, oversizedGrapheme, protectedDocument
 }
 
@@ -10,7 +11,7 @@ public enum TextPurpose: Sendable {
 }
 
 public enum TextOrigin: String, Sendable, Codable {
-    case chapter, pdfPage, ocr, plain
+    case chapter, pdfPage, ocr, plain, markdown, mixedPDF
 }
 
 /// Offsets refer to the unmodified logical text of one unit, never file bytes.
@@ -20,6 +21,9 @@ public struct TextAnchor: Sendable, Hashable, Codable {
     public let unit: Int
     public let origin: TextOrigin
     public let utf8: Range<Int>
+    public let source: TextSourceIdentity
+    public let quote: String
+    let prefix, suffix: String
 }
 
 public struct TextChunk: Sendable {
@@ -37,7 +41,9 @@ public struct TextChunk: Sendable {
         guard let slice = Range(expanded, in: text) else { throw TextExtractionError.invalidRange }
         let start = anchor.utf8.lowerBound + text[..<slice.lowerBound].utf8.count
         return TextAnchor(document: anchor.document, revision: anchor.revision, unit: anchor.unit,
-                          origin: anchor.origin, utf8: start..<(start + text[slice].utf8.count))
+                          origin: anchor.origin, source: anchor.source, offset: start, quote: String(text[slice]),
+                          prefix: String((anchor.prefix + text[..<slice.lowerBound].suffix(16)).suffix(16)),
+                          suffix: String((text[slice.upperBound...].prefix(16) + anchor.suffix).prefix(16)))
     }
 }
 
@@ -47,21 +53,27 @@ public struct TextUnit: Sendable {
     let origin: TextOrigin
     let spans: [(range: Range<String.Index>, separator: String)]
     let language: String?
+    public let source: TextSourceIdentity
+    let styles: [TextStyleRun]
 
     public init(_ text: String, origin: TextOrigin = .plain, language: String? = nil,
-                visibleUTF16: [Range<Int>]? = nil) throws {
+                visibleUTF16: [Range<Int>]? = nil, policy: String = "plain/1",
+                styles: [TextStyleRun] = []) throws {
         var end = 0
         let lines = try visibleUTF16?.map { offsets -> (Range<Int>, String) in
             guard offsets.lowerBound >= end else { throw TextExtractionError.invalidRange }
             end = offsets.upperBound
             return (offsets, "\n")
         }
-        try self.init(text, origin: origin, language: language, lines: lines)
+        try self.init(text, origin: origin, language: language, lines: lines, policy: policy, styles: styles)
     }
 
     // PDF reading order may differ from native string order.
     package init(_ text: String, origin: TextOrigin, language: String? = nil,
-                 lines: [(Range<Int>, String)]?) throws {
+                 lines: [(Range<Int>, String)]?, policy: String, styles: [TextStyleRun]) throws {
+        guard !policy.isEmpty else { throw TextExtractionError.invalidDocument }
+        self.styles = styles
+        for style in styles { _ = try style.range(in: text) }
         self.text = text
         self.origin = origin
         self.language = language
@@ -79,6 +91,7 @@ public struct TextUnit: Sendable {
         } else {
             spans = [(text.startIndex..<text.endIndex, "")]
         }
+        source = TextSourceIdentity(policy: policy, text: text, spans: spans)
     }
 
     public var content: String {
@@ -116,18 +129,8 @@ public struct DocumentText: Sendable {
 
     /// Resolve a citation against the same revision, even after column reordering.
     public func resolve(_ anchor: TextAnchor) async throws -> String {
-        guard identity == anchor.document, revision == anchor.revision else {
-            throw TextExtractionError.invalidDocument
-        }
-        let unit = try await unit(at: anchor.unit)
-        let bytes = unit.text.utf8
-        guard anchor.origin == unit.origin, !anchor.utf8.isEmpty,
-              anchor.utf8.lowerBound >= 0, anchor.utf8.upperBound <= bytes.count,
-              let start = bytes.index(bytes.startIndex, offsetBy: anchor.utf8.lowerBound).samePosition(in: unit.text),
-              let end = bytes.index(bytes.startIndex, offsetBy: anchor.utf8.upperBound).samePosition(in: unit.text),
-              unit.spans.contains(where: { $0.range.lowerBound <= start && end <= $0.range.upperBound })
-        else { throw TextExtractionError.invalidRange }
-        return String(unit.text[start..<end])
+        let value = try await checkedUnit(anchor)
+        return String(value.text[try value.validated(anchor)])
     }
 
     /// A form feed separates every pair of units, including empty pages.
@@ -151,9 +154,20 @@ public struct DocumentText: Sendable {
         guard limit > 0 else { throw TextExtractionError.invalidLimit }
         let unit = try await unit(at: index)
         let text = unit.text
+        let languages = speech ? try unit.speechLanguages() : [:]
+        let boundaries = languages.keys.sorted()
         var result: [TextChunk] = []
         for (span, separator) in unit.spans {
             var prefix = speech || result.isEmpty ? "" : separator
+            var language = unit.language
+            if !boundaries.isEmpty {
+                var low = 0, high = boundaries.count
+                while low < high {
+                    let mid = low + (high - low) / 2
+                    if boundaries[mid] <= span.lowerBound { low = mid + 1 } else { high = mid }
+                }
+                if low > 0, let tag = languages[boundaries[low - 1]] { language = tag.isEmpty ? nil : tag }
+            }
             var start = span.lowerBound
             var cursor = start
             var used = 0
@@ -161,11 +175,10 @@ public struct DocumentText: Sendable {
             func append(until end: String.Index) {
                 let slice = text[start..<end]
                 if !slice.isEmpty && (!speech || !slice.allSatisfy(\.isWhitespace)) {
-                    let lower = text.utf8.distance(from: text.startIndex, to: start)
-                    let anchor = TextAnchor(document: identity, revision: revision, unit: index,
-                                            origin: unit.origin, utf8: lower..<(lower + slice.utf8.count))
-                    result.append(TextChunk(text: String(slice), anchor: anchor,
-                                            separatorBefore: prefix, language: unit.language))
+                    let anchor = unit.anchor(document: identity, revision: revision, unit: index,
+                                             span: span, range: start..<end)
+                    result.append(TextChunk(text: anchor.quote, anchor: anchor,
+                                            separatorBefore: prefix, language: language))
                     prefix = ""
                 }
                 start = end
@@ -174,6 +187,10 @@ public struct DocumentText: Sendable {
             while cursor < span.upperBound {
                 if checked % 256 == 0 { try Task.checkCancellation() }
                 checked += 1
+                if let tag = languages[cursor] {
+                    append(until: cursor)
+                    language = tag.isEmpty ? nil : tag
+                }
                 let character = text[cursor]
                 let next = text.index(after: cursor)
                 let cost = speech ? 1 : text[cursor..<next].utf8.count

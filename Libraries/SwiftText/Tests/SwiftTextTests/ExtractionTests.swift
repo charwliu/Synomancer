@@ -12,7 +12,7 @@ private func samplePDF() throws -> Data {
     let consumer = try #require(CGDataConsumer(data: bytes))
     let pdf = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
     func draw(_ value: String, _ x: CGFloat, _ y: CGFloat) {
-        let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+        let font = CTFontCreateWithName((value == "One" ? "Helvetica-Bold" : "Helvetica") as CFString, 12, nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font
         ]))
@@ -146,4 +146,43 @@ private enum TextOnly: ChapterStyleSupport {
     static func isShorthand(_ property: String) -> Bool { false }
     static func isFlexProperty(_ property: String) -> Bool { false }
     static func expand(_ property: String, value: String, pending: Bool) -> [String: String] { [property: value] }
+}
+
+@Test func nativeAndRegionalOCR() async throws {
+    let doc = try DocumentText.pdf(data: samplePDF(), identity: "mixed", revision: "1",
+                                   formatting: false, regions: { _ in
+        let extra = PDFRecognizedLine(text: "Figure", bounds: CGRect(x: 40, y: 340, width: 40, height: 12))
+        return [PDFRecognizedLine(text: "Duplicate", bounds: CGRect(x: 40, y: 439, width: 22, height: 11)),
+                extra, extra]
+    })
+    let chunks = try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 128))
+    #expect(chunks.map(\.text) == ["One", "Two", "Three", "Figure"])
+    let last = try #require(chunks.last)
+    #expect(last.anchor.origin == .mixedPDF)
+    #expect(try await doc.resolve(last.anchor) == "Figure")
+}
+
+@Test func attributedEPUB() async throws {
+    let doc = try DocumentText.ebook(identity: "book", revision: "1", count: 1, language: "zh") { index in
+        let xml = #"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>甲<strong><em lang="en">Hello</em></strong>乙</p></body></html>"#
+        var builder = EBookChapterBuilder(support: TextOnly.self, reference: .init(path: "chapter.xhtml"))
+        try builder.read(Markup.read(Data(xml.utf8)), publicationLanguage: "zh")
+        return builder.finish(spineIndex: index, packageSteps: [], imagePage: nil)
+    }
+    let speech = try await doc.chunks(in: 0, for: .speech(maxCharacters: 100))
+    let english = try #require(speech.first { $0.language == "en" })
+    let rich = try await doc.attributedText(for: english.anchor)
+    #expect(String(rich.characters) == "Hello")
+    #expect(rich.inlinePresentationIntent == [.stronglyEmphasized, .emphasized])
+}
+
+@Test func pdfAttributedOrderAndTraits() async throws {
+    let doc = try DocumentText.pdf(data: samplePDF(), identity: "traits", revision: "1")
+    let unit = try await doc.unit(at: 2)
+    #expect(try String(unit.attributedContent.characters) == "Left1\nLeft2\nRight1\nRight2")
+    let chunks = try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 64))
+    let first = try #require(chunks.first)
+    let bold = try await doc.attributedText(for: first.anchor)
+    #expect(String(bold.characters) == "One")
+    #expect(bold.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
 }

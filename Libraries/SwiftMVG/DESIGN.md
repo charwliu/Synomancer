@@ -1,6 +1,6 @@
 # SwiftMVG · 共享核心设计
 
-**首版接口**　声明范围、验证命令及模块指纹见[八包接口契约](../GraphicsContracts.md)。
+**首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
 **目标**　直接使用 [共享核心绘制接口](SHARED-API.md)，与 [SwiftEBook](../SwiftEBook/SHARED-API.md) 共享同一资源和定位模型。绘制入口统一消费共享模型。调用方自行解析 SVG、计算 CSS 样式和排版，Metal 后端不处理文本编码或重建字形簇。
 

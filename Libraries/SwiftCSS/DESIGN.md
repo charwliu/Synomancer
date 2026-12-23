@@ -1,6 +1,6 @@
 # SwiftCSS · 样式解析与计算
 
-**首版接口**　声明范围、验证命令及模块指纹见[八包接口契约](../GraphicsContracts.md)。
+**首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
 **状态**　平台与依赖见[共享基础层](../SwiftGraphicsCore/DESIGN.md)。支持范围以[书内 CSS 用例](../SwiftEBook/docs/CSS.md)及 SVG 回归为准。
 

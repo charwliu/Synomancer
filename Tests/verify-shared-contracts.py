@@ -1,4 +1,4 @@
-"""Check the eight package specifications without linking production backends."""
+"""Check the nine package specifications without linking production backends."""
 import argparse
 from graphlib import TopologicalSorter
 import hashlib
@@ -22,7 +22,7 @@ MODULES = {
     "SwiftCSS": ("SwiftCSS", "SwiftGraphicsCore"),
     "SwiftSVG": ("SwiftSVG", "Foundation SwiftCSS SwiftGraphicsCore"),
     "SVGSystemRenderer": ("SwiftSVG", "CoreGraphics SwiftSVG"),
-    "SwiftMath": ("SwiftMath", "SwiftGraphicsCore"),
+    "SwiftMath": ("SwiftMath", "SwiftGraphicsCore SwiftGraphicsCoreCT"),
     "MathSystemRenderer": ("SwiftMath", "SwiftGraphicsCore SwiftMath"),
     "SwiftMarkdown": ("SwiftMarkdown", "SwiftGraphicsCore SwiftMath"),
     "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown SwiftGraphicsCore"),
@@ -33,6 +33,11 @@ MODULES = {
     "SwiftEBook": ("SwiftEBook", "SwiftGraphicsCore SwiftSVG SwiftMath"),
     "EBookRenderer": ("SwiftEBook", "SwiftEBook"),
     "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook SwiftGraphicsCore MathSystemRenderer"),
+    "SwiftText": ("SwiftText", "Foundation CryptoKit"),
+    "SwiftTextProjection": ("SwiftText", "SwiftText SwiftGraphicsCore"),
+    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection SwiftPDF SwiftGraphicsCore"),
+    "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection SwiftEBook"),
+    "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("SwiftPDF", "PDFRenderer Metal QuartzCore"),
     "SwiftMVG": ("SwiftMVG", "Metal SwiftGraphicsCore"),
     "SVGMVGRenderer": ("SwiftMVG", "SwiftMVG SwiftSVG SwiftGraphicsCore"),
@@ -44,7 +49,6 @@ MODULES = {
 INTERNAL = {
     "SwiftGraphicsCoreCT": {"SwiftGraphicsCoreCG"},
     "SVGSystemRenderer": {"SwiftGraphicsCore", "SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
-    "SwiftMath": {"SwiftGraphicsCoreCT"},
     "MathSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
     "SwiftMarkdown": {"SwiftGraphicsCoreCT"},
     "MarkdownSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
@@ -76,6 +80,14 @@ PROBES = [
     ("SwiftMarkdown", "let page = MarkdownPage()", "inaccessible"),
     ("SwiftMarkdown", "func edit(_ d: MarkdownDocument) throws { "
      '_ = try d.replacing(0..<1, with: "") }', "cannot convert"),
+    ("SwiftText", "let anchor = TextAnchor()", "missing argument"),
+    ("SwiftText", "func bad(_ c: TextChunk) { _ = c.anchor.utf8 }", None),
+    ("SwiftTextProjection", "let block = TextBlock()", "missing argument"),
+    ("SwiftPDF", "let line = PDFTextLine()", "inaccessible"),
+    ("PDFRenderer", "func bad(_ f: PDFFrameRequest) { f.quality = .preview }", "cannot assign"),
+    ("SwiftMarkdown", "func bad(_ d: MarkdownDocument) throws { _ = try d.applying([0]) }", "cannot convert"),
+    ("SwiftMarkdown", "let result = MarkdownEditResult()", "inaccessible"),
+    ("SwiftMath", "let node = MathNode()", "inaccessible"),
     ("SwiftSVG", "let scene = SVGScene()", "inaccessible"),
 ]
 
@@ -123,6 +135,8 @@ def extract():
     check_graph()
     blocks = {name: [] for name in MODULES}
     check_links(LIB / "GraphicsContracts.md")
+    for path in sorted((LIB / "SwiftText/Sources/SwiftText").glob("*.swift")):
+        blocks["SwiftText"].append(path.read_text())
     for package in sorted({entry[0] for entry in MODULES.values()}):
         root = LIB / package
         paths = [root / "DESIGN.md"]
@@ -131,7 +145,7 @@ def extract():
         for path in paths:
             text = check_links(path)
             snippets = re.findall(r"^```swift\n(.*?)^```$", text, re.M | re.S)
-            if len(snippets) != text.count("```swift"):
+            if len(snippets) != text.count("```swift\n"):
                 raise ValueError(f"{path}: malformed Swift fence")
             for snippet in snippets:
                 header = snippet.partition("\n")[0]
@@ -177,18 +191,15 @@ def verify(sdk, target, modules, root):
     for name, source in modules.items():
         src = work / f"{name}.swift"
         src.write_text(source)
-        swift("-emit-module", "-module-name", name, src)
+        swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)
+        if name == "SwiftTextMarkdown":
+            swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
         if name == "EBookSystemRenderer":
             # No MVG module exists yet in this SDK's temporary search directory.
             swift("-typecheck", "-D", "SYSTEM_ONLY", CLIENT)
         if name == "PDFMetalRenderer":
             swift("-typecheck", "-D", "PDF_ONLY", CLIENT)
     swift("-typecheck", CLIENT)
-    # Check the real consumer separately. It is not a ninth frozen graphics declaration.
-    core = LIB / "SwiftText/Sources/SwiftText"
-    swift("-emit-module", "-module-name", "SwiftText", "-package-name", "SwiftText",
-          *sorted(core.glob("*.swift")))
-    swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
     probe = work / "Probe.swift"
     for module, expression, expected in PROBES:
         probe.write_text(f"import {module}\n{expression}\n")
@@ -202,12 +213,27 @@ def verify(sdk, target, modules, root):
           f"{len(PROBES)} boundary probes passed", flush=True)
 
 
+def implementation_hashes():
+    package = LIB / "SwiftText"
+    files = [package / "Package.swift", *sorted((package / "Sources").rglob("*.swift"))]
+    return {str(path.relative_to(package)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+
+def check_behavior():
+    package = LIB / "SwiftText"
+    options = ["--package-path", str(package), "--scratch-path", str(ROOT / ".build/swifttext"), "-j", "6"]
+    subprocess.run(["swift", "test", *options], check=True)
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    subprocess.run(["swift", "build", *options, "--triple", TARGETS[1][1], "--sdk", sdk], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
+    parser.add_argument("--behavior", action="store_true", help="Also test SwiftText and build its iOS products")
     args = parser.parse_args()
     sources = extract()
-    baseline = {"version": 2, "modules": {
+    baseline = {"version": 3, "swiftTextFiles": implementation_hashes(), "modules": {
         name: {"package": MODULES[name][0], "imports": sorted(MODULES[name][1].split()),
                "internal": sorted(INTERNAL.get(name, set())),
                "sha256": hashlib.sha256(code.encode()).hexdigest()}
@@ -218,12 +244,16 @@ def main():
         if frozen != baseline:
             old, new = frozen["modules"], baseline["modules"]
             changed = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+            before, after = frozen.get("swiftTextFiles", {}), baseline["swiftTextFiles"]
+            changed += sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
             raise ValueError(f"Review interface changes before freezing: {changed}")
     with tempfile.TemporaryDirectory(prefix="graphics-contracts-") as folder:
         for sdk, target in TARGETS:
             verify(sdk, target, sources, Path(folder))
+    if args.freeze or args.behavior:
+        check_behavior()
     if args.freeze:
-        if extract() != sources:
+        if extract() != sources or implementation_hashes() != baseline["swiftTextFiles"]:
             raise RuntimeError("Declarations changed during validation")
         with tempfile.NamedTemporaryFile(mode="w", dir=LIB, delete=False) as pending:
             pending.write(json.dumps(baseline, indent=2, sort_keys=True) + "\n")

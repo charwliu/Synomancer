@@ -82,28 +82,35 @@ func formulaSample(_ source: SwiftGraphicsCore.TextRange, syntax: MathSyntax, fo
     let expression = try MathExpression.parse(source, syntax: syntax, maxBytes: 4096,
                                               maxNodes: 256, maxDepth: 24)
     let box = try MathLayout.typeset(expression, display: false, width: 360, font: font,
-                                     color: color, fonts: CoreTextFonts.makeRegistry(), maxBytes: 1 << 22)
+                                     color: color, fonts: MathFonts.system(CoreTextFonts.makeRegistry()), maxBytes: 1 << 22)
     _ = try MathSystem.render(box, scale: 2, maxBytes: 1 << 24)
     return (.formula(box, placement), .formula(box, placement))
 }
 
 func markdownSample(font: FontRequest, color: ColorValue, region: Rect2D) async throws {
     let doc = try MarkdownDocument.parse("🙂 $x$", profile: .note, maxBytes: 4096, maxNodes: 256, maxDepth: 24)
-    let edited = try doc.replacing(doc.source.range(0..<4, in: .utf8), with: "甲")
+    let original = try doc.source.range(0..<4, in: .utf8)
+    let result = try doc.applying([MarkdownEdit(range: original, replacement: "甲")])
+    _ = try result.selection(original, affinity: .downstream)
+    let edited = result.document
     let page = try await MarkdownLayout.layout(edited, width: 360, font: font, color: color,
-        fonts: CoreTextFonts.makeRegistry(), resources: nil, maxBytes: 1 << 24)
+        fonts: MathFonts.system(CoreTextFonts.makeRegistry()), resources: nil, maxBytes: 1 << 24)
     let backend: any MarkdownBackend = MarkdownSystem()
     _ = try await backend.render(page, region: region, scale: 2, maxBytes: 1 << 24)
 }
 
-func pdfSample(_ session: PDFSession, size: Size2D, offset: Point2D) async throws -> PDFFrameRequest {
+func pdfSample(_ session: PDFSession, size: Size2D, offset: Point2D, velocity: Point2D) async throws -> PDFFrameRequest {
     let doc = try await session.snapshot()
     let key = try doc.page(at: 0).key
     let text = try await doc.text(on: key)
     if let match = try text.matches("a").first { _ = try text.selection(match) }
     let view = try doc.viewport(anchor: key, columns: .paired(coverAlone: false), continuous: true,
                                 size: size, scale: 2, zoom: 1, offset: offset, generation: 1)
-    return try PDFFrameRequest(snapshot: doc, viewport: view, overlayRevision: 0, overlays: [])
+    let motion = try PDFMotion(velocity: velocity, target: key)
+    _ = try doc.annotations(on: key)
+    _ = text.lines.map(\.origin)
+    return try PDFFrameRequest(snapshot: doc, viewport: view, overlayRevision: 0, overlays: [],
+                               intent: .scroll, quality: .preview, priority: .visible, motion: motion)
 }
 
 #if !SYSTEM_ONLY
@@ -115,7 +122,9 @@ import PDFMetalRenderer
                            device: any MTLDevice) async throws -> PDFOutcome {
     let canvas: any PDFPresenter = try PDFMetalCanvas(layer: layer, device: device,
                                                        maxBytes: 1 << 26, maxInFlight: 2)
-    return try await canvas.present(request)
+    let outcome = try await canvas.present(request)
+    _ = await canvas.metrics().firstFrameP95MS
+    return outcome
 }
 #endif
 

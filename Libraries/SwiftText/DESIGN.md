@@ -4,15 +4,15 @@
 
 | 产品 | 直接依赖 | 范围 |
 | --- | --- | --- |
-| SwiftText | Foundation | DocumentText、TextUnit、TextPurpose、TextChunk、TextAnchor |
-| SwiftTextPDF | SwiftText、PDFKit | 在私有 actor 内打开授权 PDF 数据，提取原生行，按需请求整页 OCR |
+| SwiftText | Foundation、CryptoKit | DocumentText、TextUnit、TextPurpose、TextChunk、TextAnchor |
+| SwiftTextPDF | SwiftText、PDFKit | 在私有 actor 内打开授权 PDF 数据，提取原生行，可合入区域识别或请求整页 OCR |
 | SwiftTextEBook | SwiftText、SwiftEBook | 复用 Reader SPI 的 ParsedChapter 及 narrationParagraphs，支持现有 EPUB、KF8 和 MOBI 章节加载器 |
 
-格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 SwiftEBook，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，保持[八包冻结清单](../GraphicsContracts.md)独立。
+格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 SwiftEBook，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
 
 ## 调用
 
-```swift
+```swift-example
 import Foundation
 import SwiftText
 import SwiftTextPDF
@@ -23,7 +23,7 @@ func extract(_ bytes: Data, revision: String) async throws -> String {
 }
 ```
 
-```swift
+```swift-example
 import SwiftText
 @_spi(Reader) import SwiftTextEBook
 @_spi(Reader) import SwiftEBook
@@ -36,13 +36,109 @@ func chapters(id: String, revision: String, count: Int,
 
 - 一页或一个书脊项对应一个从零起算的单元。大文档用 unit(at:) 或 chunks(in:for:) 逐个拉取，无全书预读。fullText 会在内存中拼接全文。调用方保证同一身份和修订下的原文、可见范围与 OCR 结果稳定。
 - LLM 用 .llm(maxUTF8Bytes:) 限制每个正文片段的字节数。按顺序拼接 separatorBefore 与 text 恢复单元正文。分隔符独立于正文预算，模型的实际 token 预算由调用方计算。单个字素已超过上限时抛 oversizedGrapheme。
-- 朗读用 .speech(maxCharacters:) 按可见段、行和句末标点分段，以扩展字素计数。跳过空白片段，不合成分页标记。当前语言提示按书传入，句读为启发式。语音回调使用 source(forUTF16:) 扩展到完整字素。引用保留文档、修订、单元、来源和该单元原始逻辑字符串中的 UTF-8 半开区间；resolve 校验来源、版本和可见范围。原始文件字节、不同 PDF 解码器或 OCR 版本之间不能直接复用偏移。
-- 取消在加载前后与分段时检查。空页返回空内容，受保护或禁止复制的 PDF 拒绝打开。原生文字缺失时才调用宿主提供的 OCR，混排页不会将两份文字相加。
+- 朗读用 .speech(maxCharacters:) 按可见段、行和句末标点分段，以扩展字素计数。跳过空白片段，不合成分页标记。行内语言覆盖书籍默认语言，切换时分段，句读为启发式。语音回调使用 source(forUTF16:) 扩展到完整字素。引用保留文档、修订、单元、来源和该单元原始逻辑字符串中的 UTF-8 半开区间；resolve 校验来源、版本和可见范围。原始文件字节、不同 PDF 解码器或 OCR 版本之间不能直接复用偏移。
+- 取消在加载前后与分段时检查。空页返回空内容，受保护或禁止复制的 PDF 拒绝打开。regions 提供未旋转页坐标的识别行，先放原生行，再按输入顺序去除与已放置行重叠达到较小面积 60% 的识别行，剩余部分共同排序。超出裁切框或原生几何不完整时拒绝不可靠的合并。ocr 仅用于合并后仍无文字的页。
 
 ## PDF 结构
 
-默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按基线分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的行范围时保留 PDFKit 原文，避免静默丢字。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
+默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按行框中心与高度分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的行范围时保留 PDFKit 原文，避免静默丢字。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
 
 ## 验证
 
 在仓库根目录执行 `swift test --package-path Libraries/SwiftText` 和 `python3 Tests/verify-shared-contracts.py`。测试包含合成三页 PDF、空页、双栏、段距、OCR 回调、真实章节解析器处理的 XHTML、字素边界、来源往返与修订隔离。SDK 类型检查不替代真机阅读与语音验收。
+
+## 引用与富文本
+
+本包的 [来源身份](Sources/SwiftText/Identity.swift)、[富文本](Sources/SwiftText/Formatting.swift)、[分词窗口](Sources/SwiftText/Windows.swift) 和 [提取入口](Sources/SwiftText/DocumentText.swift) 共同组成核心契约。SwiftText 核心不导入任何格式、UI 或绘图模块。
+
+TextSourceIdentity 将提取策略版本和 SHA-256 指纹绑定。指纹以大端 UInt64 长度加 UTF-8 原文字节开头，随后按显示顺序加入每个可见区间的起止 UTF-8 偏移及带长度的分隔符。原文、隐藏范围、分栏顺序与分隔符任何变化均使旧偏移失效。纯格式变化不使原文失效。自定义加载器更换解码规则必须更新 policy。OCR 和原生混排将保留的识别行按输入顺序追加到原生字符串，每行前加 LF，再使用显示顺序的区间切片。该域不等于 PDFKit 字符索引。
+
+resolve、attributedText(for:) 必须同时校验文档、修订、单元、来源、提取身份、字素边界、可见性及引文字节。不同提取身份报 staleSource，旧的无指纹数据不能自动恢复。需要恢复时显式调用 relocate，仅在同版同单元同来源的可见片段中匹配完全相同的 UTF-8 引文。唯一命中可重定位，多解时要求前后各最多 16 个可见字素的上下文唯一匹配，仍有歧义报 ambiguousQuote。返回新锚点后由调用方决定是否保存。序列化锚点含原文和局部上下文，遵循原文访问控制，不写诊断日志。
+
+TextUnit.attributedContent 和 DocumentText.attributedText(for:) 按需生成 Foundation AttributedString。输出字符须分别与 content 和 resolve 相同，分隔符不附带链接。TextStyleRun 的 UTF-16 区间只用于适配平台输入，输出锚点沿用原文 UTF-8。内嵌粗体、斜体、代码语义叠加，内层语言与 HTTP(S) 链接优先。EPUB 使用显式标记和 lang 属性，PDF 仅在原生富文本与原文字节一致时采集字体特征和链接，纯文本任务可传 formatting: false。不会重现完整 CSS、字体或页面布局，富文本索引不能持久化为原文位置。
+
+LLM 与 Speech 的通用策略直接放在 SwiftText 核心，避免两个只转发参数的产品。windows 接受宿主分词计数函数、上下文预算、预留量与重叠片段数。按完整拼接结果重新计数，超限片段按字素二分，无法再分报 tokenBudgetExceeded。重叠不足以容纳新片段时减少重叠，保证每个窗口推进。分词器须确定且返回非负结果。朗读片段回调只允许片段内的非空 UTF-16 区间，扩展字素后返回带独立引文的子锚点。
+
+## 目标格式适配接口
+
+SwiftText 核心以 [Sources](Sources/SwiftText/DocumentText.swift) 实际声明为准。以下四个模块给出依赖格式包冻结接口的目标设计。当前 PDFKit 与 Reader SPI 入口仍由独立包测试，尚未实现的投影桥与 Markdown 适配器只参加声明验证。
+
+```swift
+// Module: SwiftTextProjection
+import SwiftText
+import SwiftGraphicsCore
+
+public struct TextFragment: Sendable {
+    public let range: TextRange
+    public let language: String?
+    public let region: Rect2D?
+    public let resourceID: String?
+    public init(range: TextRange, language: String?, region: Rect2D?, resourceID: String?) throws { fatalError() }
+}
+public struct TextBlock: Sendable {
+    public let fragments: [TextFragment]
+    public let separatorBefore: String
+    public init(fragments: [TextFragment], separatorBefore: String) throws { fatalError() }
+}
+public struct TextSection: Sendable {
+    public let document, revision: String
+    public let index: Int
+    public let unit: TextUnit
+    public let logical: TextIndexMap
+    public let blocks: [TextBlock]
+    public let projections: [TextProjection]
+    public init(document: String, revision: String, index: Int, unit: TextUnit,
+                logical: TextIndexMap, blocks: [TextBlock], projections: [TextProjection]) throws { fatalError() }
+    public func logicalRange(for anchor: TextAnchor) throws -> TextRange { fatalError() }
+    public func originalRanges(for anchor: TextAnchor) throws -> [TextRange] { fatalError() }
+}
+public protocol TextSource: Sendable {
+    var document: DocumentText { get }
+    func section(at index: Int) async throws -> TextSection
+}
+```
+
+TextSection 校验单元身份、非负索引、logical 与原始单元字符串逐字节一致。fragment 属于 logical，按阅读顺序排列，同一块内拼接后加块间分隔符必须恢复 content。每个底层源域各有一份 [TextProjection](../SwiftGraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
+
+```swift
+// Module: SwiftTextPDF
+import SwiftText
+import SwiftTextProjection
+import SwiftPDF
+import SwiftGraphicsCore
+
+public struct PDFTextSource: TextSource {
+    public init(snapshot: PDFSnapshot, regions: @escaping @Sendable (PDFPageKey) async throws -> [PDFOCRRegion]) throws { fatalError() }
+    public var document: DocumentText { fatalError() }
+    public func section(at index: Int) async throws -> TextSection { fatalError() }
+    public func selection(for anchor: TextAnchor) async throws -> [SwiftGraphicsCore.TextSelectionGeometry] { fatalError() }
+}
+```
+
+```swift
+// Module: SwiftTextEBook
+import SwiftText
+import SwiftTextProjection
+import SwiftEBook
+
+public struct PublicationTextSource: TextSource {
+    public init(book: BookSession) async throws { fatalError() }
+    public var document: DocumentText { fatalError() }
+    public func section(at index: Int) async throws -> TextSection { fatalError() }
+}
+```
+
+```swift
+// Module: SwiftTextMarkdown
+import SwiftText
+import SwiftTextProjection
+import SwiftMarkdown
+
+public struct MarkdownTextSource: TextSource {
+    public init(page: MarkdownPage, identity: String, revision: String) throws { fatalError() }
+    public var document: DocumentText { fatalError() }
+    public func section(at index: Int) async throws -> TextSection { fatalError() }
+}
+```
+
+PDFTextSource 使用 PDFPageText.source、lines 和 nativeProjection，策略独立于 PDFKit。selection 只接受同域已校验锚点并通过同一个 PDFPageText 查询。PublicationTextSource 从会话获取发布身份、版本及书脊正文。MarkdownTextSource 用 displayText 和 projection 生成一个单元，将隐藏标记和附件映射回源码。格式包不得反向导入 SwiftText。关闭、取消、权限和预算错误原样抛出，不得转为空文本。

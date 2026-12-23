@@ -1,6 +1,6 @@
 # SwiftPDF · 固定版面与交互
 
-**首版接口**　[八包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
+**首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
 目标是逐步承接现有 Reader 的 PDF 能力。SwiftPDF 内部分 PDFCore、PDFDocument、PDFLayout、PDFText、PDFSearch、PDFAnnotation、PDFEditing。原生解码通过内部 Apple 适配层完成。PDFRenderer 定义帧请求，PDFMetalRenderer 承接现有 Metal 路径。PDFKitInteraction 只负责原生交互。后续 PDFMVGRenderer 的内容流解释和录制另行评审，本次不承诺任意 PDF 能转换为 DisplayList。
 
@@ -42,16 +42,45 @@ public struct PDFViewport: Sendable {
     public let scale: Double
     public let generation: UInt64
 }
+public enum PDFLineOrigin: Sendable { case native, recognized(regionID: String) }
+public struct PDFTextLine: Sendable {
+    public let range: TextRange
+    public let bounds: Rect2D
+    public let column, paragraph: Int
+    public let origin: PDFLineOrigin
+    public let gapBefore: Double
+}
+public struct PDFOCRRegion: Sendable {
+    public let id, text: String
+    public let bounds: Rect2D
+    public init(id: String, text: String, bounds: Rect2D) throws { fatalError() }
+}
 public struct PDFPageText: Sendable {
     public let key: PDFPageKey
     public let source: TextIndexMap
+    public let lines: [PDFTextLine]
+    public let nativeProjection: TextProjection
+    public let extractionPolicy: String
     public let paragraphs: [TextRange]
     public func matches(_ query: String) throws -> [TextRange] { fatalError() }
     public func selection(_ range: TextRange) throws -> [TextSelectionGeometry] { fatalError() }
     public func hitTest(_ point: Point2D) throws -> TextRange? { fatalError() }
 }
+public enum PDFMarkup: Sendable { case highlight, underline, squiggle, strikeout }
+public enum PDFAnnotationContent: Sendable {
+    case markup(PDFMarkup, contours: [[Point2D]], color: ColorValue)
+    case ink(paths: [[Point2D]], width: Double, color: ColorValue)
+    case note(at: Point2D, text: String)
+}
+public struct PDFAnnotationRecord: Sendable {
+    public let id: String
+    public let page: PDFPageKey
+    public let content: PDFAnnotationContent
+    public init(id: String, page: PDFPageKey, content: PDFAnnotationContent) throws { fatalError() }
+}
 public enum PDFChange: Sendable {
-    case mark(PDFPageKey, contours: [[Point2D]], paint: Paint)
+    case insert(PDFAnnotationRecord)
+    case replace(PDFAnnotationRecord)
     case remove(PDFPageKey, annotationID: String)
     case rotate(PDFPageKey, quarterTurns: Int)
 }
@@ -60,7 +89,8 @@ public struct PDFSnapshot: Sendable {
     public let count: Int
     public func page(at index: Int) throws -> PDFPageInfo { fatalError() }
     public func annotationIDs(on key: PDFPageKey) throws -> [String] { fatalError() }
-    public func text(on key: PDFPageKey) async throws -> PDFPageText { fatalError() }
+    public func annotations(on key: PDFPageKey) throws -> [PDFAnnotationRecord] { fatalError() }
+    public func text(on key: PDFPageKey, recognized: [PDFOCRRegion] = []) async throws -> PDFPageText { fatalError() }
     public func viewport(anchor: PDFPageKey, columns: PDFColumns, continuous: Bool,
                          size: Size2D, scale: Double, zoom: Double, offset: Point2D,
                          generation: UInt64) throws -> PDFViewport { fatalError() }
@@ -78,7 +108,11 @@ public actor PDFSession {
 - 页索引从零起。crop 为 PDF 原始用户空间，rotation 为顺时针归一化的 0、90、180、270 度。userToPage 一次处理裁切、UserUnit、旋转和 y 翻转。页与视口均为左上原点、y 向下、点，scale 为设备像素每点。逆变换命中，禁止重复应用旋转或倍率。大小、缩放和倍率须有限且为正。
 - 每组按实际宽度之和与最大高度等比适页，再乘 zoom，页间留一设备像素，垂直居中。封面可独立，尾页不合成假页。offset 为锚点组居中后内容在视口的平移量，连续模式相邻组按顺序向上下延伸，返回与视口相交的完整组，空视口报错。调用者按画布单调分配 generation。
 - 每页文字独立源域，段落合并视觉续行并拆分编号条目，重叠同字只计一次。非空查询按标量序返回非重叠匹配，选择扩展到完整字素，跨页由调用者组合。原生坐标映射缺失时报告 unavailable。OCR、翻译、朗读及结果存储由宿主提供。
-- apply 仅接受同会话当前版本，按顺序验证权限、页键、批注身份、路径和预算后一次生成新修订。mark 使用页坐标闭合轮廓和纯色，删除只作用于指定页的唯一标识。保留未修改的原始批注。失败不改变原快照，原文件从不就地写入。export 受独立字节上限约束；宿主负责原子落盘、版本关联、书库和同步。正文改写、签名与合并等扩展另行设计。
+- apply 仅接受同会话当前版本，按顺序验证权限、页键、批注身份、路径和预算后一次生成新修订。同页 ID 唯一，插入拒绝重名，替换和删除必须命中已有 ID。标记用页坐标闭合轮廓，墨迹为非空折线和正线宽。annotationIDs 含未知类型，annotations 只返回可表达的记录，未知类型不可隐式改写。保留未修改的原始批注。失败不改变原快照，原文件从不就地写入。export 受独立字节上限约束；宿主负责原子落盘、版本关联、书库和同步。正文改写、签名与合并等扩展另行设计。
+
+### 文字顺序与可追溯性
+
+lines 按逻辑阅读序排列，跨栏标题单独成组。column 在每个分栏区从零计数，跨栏用 -1，paragraph 索引 paragraphs。gapBefore 为同栏上一行底边到本行顶边的非负点数，首行和换栏归零。range 属于当前 source 的 UTF-8 域。nativeProjection 从原生解码文本映射到逻辑文字，折行、连字或重排可产生多个范围；OCR 独有内容以区域 ID 和页坐标定位，禁止伪造原生字形。页键、区域 ID、文字、几何或排序规则变化后重建投影，extractionPolicy 绑定算法版本和区域清单。宿主注入同页、同修订、页范围内的识别行，原生文字优先，重叠行去重后重排。引用验证见 [SwiftText](../SwiftText/DESIGN.md)。
 
 ## 帧提交和原生交互
 
@@ -87,17 +121,42 @@ public actor PDFSession {
 import SwiftPDF
 import SwiftGraphicsCore
 
+public enum PDFRenderQuality: Sendable { case preview, final }
+public enum PDFNavigationIntent: Sendable { case keyboard, scroll, drag, zoom, jump, settled }
+public enum PDFRenderPriority: Sendable { case visible, imminent, background }
+public struct PDFMotion: Sendable {
+    public let velocity: Point2D
+    public let target: PDFPageKey?
+    public init(velocity: Point2D, target: PDFPageKey?) throws { fatalError() }
+}
+public enum PDFOverlay: Sendable {
+    case selection(PDFPageKey, [TextSelectionGeometry], ColorValue)
+    case preview(PDFAnnotationRecord)
+}
+public struct PDFRenderMetrics: Sendable {
+    public let requested, presented, dropped, superseded, cancelled, failed: UInt64
+    public let prefetchedGroups, eligibleGroups: UInt64
+    public let firstFrameP50MS, firstFrameP95MS: Double?
+    public let peakManagedBytes, peakDrawableBytes: Int
+}
 public struct PDFFrameRequest: Sendable {
     public let snapshot: PDFSnapshot
     public let viewport: PDFViewport
     public let overlayRevision: UInt64
-    public let overlays: [PDFChange]
+    public let intent: PDFNavigationIntent
+    public let quality: PDFRenderQuality
+    public let priority: PDFRenderPriority
+    public let motion: PDFMotion?
+    public let overlays: [PDFOverlay]
     public init(snapshot: PDFSnapshot, viewport: PDFViewport, overlayRevision: UInt64,
-                overlays: [PDFChange]) throws { fatalError() }
+                overlays: [PDFOverlay], intent: PDFNavigationIntent, quality: PDFRenderQuality,
+                priority: PDFRenderPriority, motion: PDFMotion? = nil) throws { fatalError() }
 }
 public enum PDFOutcome: Sendable { case presented, superseded, dropped }
 public protocol PDFPresenter: Sendable {
+    func prepare(_ request: PDFFrameRequest) async throws
     func present(_ request: PDFFrameRequest) async throws -> PDFOutcome
+    func metrics() async -> PDFRenderMetrics
     func trim() async
 }
 ```
@@ -111,7 +170,9 @@ import QuartzCore
 public final class PDFMetalCanvas: PDFPresenter {
     @MainActor public init(layer: CAMetalLayer, device: any MTLDevice,
                            maxBytes: Int, maxInFlight: Int) throws { fatalError() }
+    public func prepare(_ request: PDFFrameRequest) async throws {}
     public func present(_ request: PDFFrameRequest) async throws -> PDFOutcome { fatalError() }
+    public func metrics() async -> PDFRenderMetrics { fatalError() }
     public func trim() async {}
 }
 ```
@@ -127,9 +188,14 @@ import SwiftPDF
 }
 ```
 
-- 请求验证所有放置来自同一快照，临时叠层只允许可见页 mark，更新独立修订号。交互宿主在主线程同步同版 PDFView 的选区和坐标，原生对象不跨 actor。Metal 使用常驻 CAMetalLayer 作为输出目标，不新增 Core Animation 或 PDFKit 渲染回退。设备不可用显式失败。
+- 请求验证所有放置来自同一快照，临时叠层只允许可见页选区和批注预览，不能删除或旋转页面，更新独立修订号。交互宿主在主线程同步同版 PDFView 的选区和坐标，原生对象不跨 actor。Metal 使用常驻 CAMetalLayer 作为输出目标，不新增 Core Animation 或 PDFKit 渲染回退。设备不可用显式失败。
 - 每画布比较代次和叠层修订，过期任务返回 superseded。已提交的旧帧完成不得覆盖新状态。两页正文和批注齐备才整组交换。presented 以实际呈现回调为准，丢帧或无法取得 drawable 有限重试后返回 dropped；取消抛 CancellationError，所有路径只完成一次。不得等待主线程或强制 GPU 回读。
 - 预算为正，会话核算解码与索引，画布核算光栅缓存、纹理、暂存和在途分配，按实际分配去重并在提交前预留。分别记录系统 drawable 与自管峰值。trim 只释放无租约资源。按文档、修订、页、变换、裁切、质量、色域和批注版本隔离缓存。连续滚动按速度和历史渲染耗时前向准备，换向保留最近组。中间页允许低分辨率，停止后优先目标及邻页；键盘翻页直接准备最终质量。
+
+### 调度与指标
+
+- velocity 为视口内容在显示坐标系每秒移动的点数，符号给出方向，零向量表示静止。target 必须属于请求快照。preview 仅用于 scroll、drag、zoom 的中间态，keyboard、jump、settled 一律 final。非法组合在构造时失败。visible 才能 present，imminent 和 background 经 prepare 预热，不能换帧、推进可见代次或挤掉在途资源。
+- 以画布为单位取一致快照。requested 只计接纳的 present，每次仅有一个终态，差额为未完成请求。eligibleGroups 计首次请求新组的次数，prefetchedGroups 仅计接纳时整组同质量或更高质量已就绪的次数，分母为零不报命中率。首帧从新组首次接纳到实际显示的首个同代次回调，按画布生命周期成功样本以最近秩计算毫秒分位，无样本为 nil。峰值分开报告，不把异时峰值相加。验收同时核对整组命中、换向、键盘、取消和资源保留。
 
 ## 迁移验收
 

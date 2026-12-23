@@ -1,6 +1,6 @@
 # SwiftEBook · 共享核心设计
 
-**首版接口**　声明范围、验证命令及模块指纹见[八包接口契约](../GraphicsContracts.md)。
+**首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
 **目标**　直接采用 [共享文本与定位接口](SHARED-API.md)。统一 TextRange、TextAffinity、TextMapping 和字形快照。保留 EPUB、Kindle 格式自身的原文坐标与已有用户数据。
 
@@ -56,3 +56,7 @@ SwiftEBook 组合 PublicationCore、EPUBCore、KindleCore、KindleKF8、KindleMO
 ## 版本与验证
 
 [统一验收](../GraphicsContracts.md)规定接口边界和检查方法。[历史 V1](archive/DESIGN-V1.md)仅供查阅，不参与验收。
+
+## 文字消费
+
+[SwiftTextEBook](../SwiftText/DESIGN.md) 按书脊获取逻辑正文及来源投影。出版物层以书脊索引、资源版本和正文范围定位，按元素继承语言和显式样式。排除不可见节点，公式使用 MathBox.expression.accessibleText，替代文字整体回指原式。书页重排不改变正文身份。出版物层不依赖消费者。
