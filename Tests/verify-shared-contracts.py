@@ -1,4 +1,4 @@
-"""Check the nine package specifications without linking production backends."""
+"""Check the nine package specifications and compare implemented public APIs."""
 import argparse
 from graphlib import TopologicalSorter
 import hashlib
@@ -39,7 +39,7 @@ MODULES = {
     "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("PDF", "PDFRenderer Metal QuartzCore"),
-    "MVG": ("MVG", "Metal GraphicsCore"),
+    "MVG": ("MVG", "Foundation CoreGraphics CoreText Metal GraphicsCore"),
     "SVGMVGRenderer": ("MVG", "MVG SVG GraphicsCore"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
@@ -48,6 +48,7 @@ MODULES = {
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
+    "MVG": {"GraphicsCoreCG"},
     "SVGSystemRenderer": {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
@@ -71,6 +72,8 @@ PROBES = [
     ("GraphicsCore", "let g: GradientGeometry", "cannot find type"),
     ("MVG", "let p: RasterPaint", "cannot find type"),
     ("MVG", "let list = DisplayList()", "inaccessible"),
+    ("MVG", "let prepared = PreparedScene()", "inaccessible"),
+    ("MVG", "let scene = CompiledScene()", "inaccessible"),
     ("MVG", "let tile = RenderedTile()", "inaccessible"),
     ("EBook", "let page = BookPage()", "inaccessible"),
     ("GraphicsCore", "let bad = TextRange()", "inaccessible"),
@@ -228,12 +231,80 @@ def extract():
     return result
 
 
+def read_mvg_graph(directory, name):
+    """Include extensions on imported types, which Swift emits into separate files."""
+    symbols, edges = {}, set()
+    primary = directory / f"{name}.symbols.json"
+    for path in [primary, *sorted(directory.glob(f"{name}@*.symbols.json"))]:
+        graph = json.loads(path.read_text())
+        for symbol in graph["symbols"]:
+            key = symbol["identifier"]["precise"]
+            signature = "".join(p["spelling"] for p in symbol["declarationFragments"])
+            value = (symbol["kind"]["identifier"], symbol["accessLevel"], signature)
+            if key in symbols and symbols[key] != value:
+                raise ValueError(f"{name}: conflicting declarations for {key}")
+            symbols[key] = value
+        for relation in graph["relationships"]:
+            if relation["kind"] in {"conformsTo", "inheritsFrom", "requirementOf", "optionalRequirementOf"}:
+                edges.add((relation["kind"], relation["source"], relation["target"]))
+    if not symbols:
+        raise ValueError(f"{name}: empty public interface")
+    return symbols, edges
+
+
+def compare_mvg(name, expected, actual):
+    wanted, expected_edges = expected
+    found, actual_edges = actual
+    changes = [f"{key}: {wanted.get(key)} -> {found.get(key)}"
+               for key in sorted(wanted.keys() | found.keys()) if wanted.get(key) != found.get(key)]
+    changes.extend(f"missing relationship {edge}" for edge in sorted(expected_edges - actual_edges))
+    changes.extend(f"extra relationship {edge}" for edge in sorted(actual_edges - expected_edges))
+    if changes:
+        raise ValueError(f"{name} public API mismatch:\n" + "\n".join(changes))
+
+
+def verify_mvg(work, sdk_dir, target, cmd):
+    # Build the package as shipped, including its resource accessor and package-scoped SPI.
+    flags = ["--package-path", str(LIB / "MVG"), "--scratch-path", str(ROOT / ".build" / "mvg-contracts"),
+             "--triple", target, "--sdk", sdk_dir, "-j", "6"]
+    subprocess.run(["swift", "build", *flags], check=True)
+    product = Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
+    paths = [product, product / "Modules"]
+    model = work / "mvg-model"
+    model.mkdir()
+
+    def extract_graph(name, label, imports):
+        directory = work / f"{name}-{label}"
+        directory.mkdir()
+        subprocess.run(["xcrun", "swift-symbolgraph-extract", "-target", target, "-sdk", sdk_dir,
+                        "-module-cache-path", work / "cache", "-module-name", name,
+                        "-skip-synthesized-members", "-output-dir", directory,
+                        *[arg for folder in imports for arg in ("-I", folder)]], cwd=work, check=True)
+        return read_mvg_graph(directory, name)
+
+    for name in ("MVG", "SVGMVGRenderer"):
+        subprocess.run([*cmd, "-I", work, "-I", model, "-emit-module", "-module-name", name, "-package-name", "MVG",
+                        "-emit-module-path", model / f"{name}.swiftmodule", work / f"{name}.swift"],
+                       cwd=work, check=True)
+        expected = extract_graph(name, "contract", [model, work])
+        actual = extract_graph(name, "product", paths)
+        compare_mvg(f"{target}: {name}", expected, actual)
+        print(f"{target}: {name} matched {len(actual[0])} public symbols and {len(actual[1])} relationships",
+              flush=True)
+    # The standalone client must only see real SwiftPM dependencies.
+    subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
+                    "-parse-as-library", "-typecheck", CLIENT.with_name("MVGResourceTests.swift")],
+                   cwd=work, check=True)
+    return paths
+
+
 def verify(sdk, target, modules, root):
     work = root / sdk
     work.mkdir()
     sdk_dir = subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip()
-    cmd = ["xcrun", "swiftc", "-sdk", sdk_dir, "-target", target, "-swift-version", "6",
-           "-warnings-as-errors", "-module-cache-path", str(work / "cache"), "-I", str(work)]
+    base_cmd = ["xcrun", "swiftc", "-sdk", sdk_dir, "-target", target, "-swift-version", "6",
+                "-warnings-as-errors", "-module-cache-path", str(work / "cache")]
+    cmd = [*base_cmd, "-I", str(work)]
 
     def swift(*args):
         subprocess.run([*cmd, *args], cwd=work, check=True)
@@ -258,7 +329,12 @@ def verify(sdk, target, modules, root):
     for name, source in modules.items():
         src = work / f"{name}.swift"
         src.write_text(source)
-        if name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT", "CSS", "SVG"}:
+        if name == "MVG":
+            continue  # Compile both declarations together before loading either product.
+        if name == "SVGMVGRenderer":
+            for folder in verify_mvg(work, sdk_dir, target, base_cmd):
+                cmd.extend(["-I", str(folder)])
+        elif name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT", "CSS", "SVG"}:
             # Leave the shipping module in the search path for all downstream clients.
             expected = public_symbols(name, [src], "contract")
             files = sorted((LIB / MODULES[name][0] / "Sources" / name).rglob("*.swift"))
@@ -311,6 +387,7 @@ def check_behavior():
     build_and_test(LIB / "GraphicsCore")
     build_and_test(LIB / "CSS")
     build_and_test(LIB / "SVG")
+    build_and_test(LIB / "MVG")
     build_and_test(LIB / "EBook")
     options = build_and_test(package)
     # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
@@ -339,7 +416,7 @@ def check_behavior():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
-    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS, SVG, EBook and SwiftText and build their iOS products")
+    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS, SVG, MVG, EBook and SwiftText and build their iOS products")
     args = parser.parse_args()
     check_products()
     sources = extract()
@@ -369,7 +446,7 @@ def main():
             pending.write(json.dumps(baseline, indent=2, sort_keys=True) + "\n")
         Path(pending.name).chmod(0o644)
         Path(pending.name).replace(LOCK)
-    print("Interface freeze verified. Runtime rendering is not exercised.")
+    print("Interface freeze verified.")
 
 
 if __name__ == "__main__":

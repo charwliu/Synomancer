@@ -2,7 +2,7 @@
 
 MVG 将已经排版的图形和文字录成可重放的页面。一次录制可以服务多个窗口、倍率和瓦片。核心问题是让每次局部绘制与同一页的完整绘制保持相同的几何、颜色和次序，同时限制每个设备的内存占用与在途工作量。
 
-**阅读约定**　正文规定共享核心下的设计与验收要求。标为“实现”的段落解释源码中的具体算法与限制。公开声明集中在[冻结接口](#冻结接口)，实现差距和阶段记录集中在[实施进展](#实施进展)。迁移期间，冻结声明不代表可直接调用的完整产品。主机端使用 Swift，GPU 端使用 Metal，核心不持有书库、阅读会话或窗口。
+**阅读约定**　正文规定共享核心下的设计与验收要求。标为“实现”的段落解释源码中的具体算法与限制。公开声明集中在[冻结接口](#冻结接口)，实现差距和阶段记录集中在[实施进展](#实施进展)。公开声明与 SwiftPM 产品逐符号比对，具体功能边界见文末。主机端使用 Swift，GPU 端使用 Metal，核心不持有书库、阅读会话或窗口。
 
 [模块边界](#模块边界) · [录制与封存](#录制与封存) · [坐标与画刷](#坐标与画刷) · [文字](#文字) · [编译与瓦片](#编译与瓦片) · [编码器](#编码器) · [Metal 流水线](#metal-流水线) · [提交与取消](#提交与取消) · [预算与缓存](#预算与缓存) · [宿主集成](#宿主集成) · [验收](#验收)
 
@@ -432,12 +432,19 @@ TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
 
 以下两段声明是[九包验证脚本](../../Tests/verify-shared-contracts.py)读取的唯一 MVG 接口来源。函数体占位仅供类型检查。接口变更须依照[统一契约](../GraphicsContracts.md)评审，文档移动不改变声明指纹。
 
+录制、文档与页面、场景、提交和资源管理构成跨包主接口。底层矢量场景与同步绘制、已求值 CSS 参数、字体与排版适配同样公开，分别在声明中分组。两层一起冻结。SVG 桥还公开了定义在外部类型 `VectorPath` 上的初始化器和路径读取属性。新增公开扩展必须与主模块声明一起评审。
+
+`invalidResource` 表示资源缺失或域不匹配，`missingGlyph` 表示请求的字形不可取得，`invalidSubmission` 表示提交状态或命令缓冲不符合约束。列表身份由 `DisplayList.id` 生成，编译后保留为 `CompiledScene.listID`。提交隔离按 Swift 6.2 及以上编译器的 `nonisolated(nonsending)` 分支冻结，调用方可以从主执行器传入纹理。旧编译器的显式 isolation 参数不在本次验证范围。声明模型中转调初始化器的预算仅用于表达委托关系，实际预算由产品设置。
+
 ### MVG
 
 ```swift
 // Module: MVG
 import GraphicsCore
 import Metal
+import Foundation
+import CoreGraphics
+import CoreText
 
 public typealias Point = SIMD2<Float>
 public struct RGBA: Sendable, Hashable {
@@ -460,7 +467,8 @@ public enum Paint: Sendable {
     case sweep(Gradient, center: Point, startRadians: Float, endRadians: Float)
     case image(Int, opacity: Float = 1, extend: Gradient.Extend = .pad)
 }
-public enum MVGError: Error {
+public enum MVGError: Error, Sendable {
+    case invalidResource, missingGlyph, invalidSubmission
     case invalidState, invalidGeometry, staleResource, unsupportedFeature, deviceMismatch
     case invalidTarget, capacityExceeded, busy, abandoned, gpuFailure
 }
@@ -483,10 +491,19 @@ public protocol MVGContext: AnyObject {
     func draw(image: ImageID, in frame: Rect2D) throws
     func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
 }
+public protocol MVGDocument: Sendable {
+    var pageCount: Int { get }
+    func page(at index: Int) async throws -> any MVGPage
+}
+public protocol MVGPage: Sendable {
+    var bounds: Rect2D { get }
+    func displayList() async throws -> DisplayList
+}
 public struct DisplayList: Sendable {
-    public var bounds: Rect2D { fatalError() }
-    public var resources: ResourceTable { fatalError() }
-    public var commandCount: Int { fatalError() }
+    public let id: UUID
+    public let bounds: Rect2D
+    public let resources: ResourceTable
+    public let commandCount: Int
 }
 public final class MVGRecorder: MVGContext {
     public init(bounds: Rect2D, resources: ResourceTable) throws { fatalError() }
@@ -499,8 +516,12 @@ public final class MVGRecorder: MVGContext {
     public func endLayer() throws { fatalError() }
     public func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws { fatalError() }
     public func draw(text: TextBlob, paint: GraphicsCore.Paint) throws { fatalError() }
-    public func draw(image: ImageID, in frame: Rect2D) throws { fatalError() }
-    public func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws { fatalError() }
+    public func draw(image: ImageID, in rect: Rect2D) throws { fatalError() }
+    public func draw(list child: DisplayList, transform matrix: Affine2D, opacity: Double) throws { fatalError() }
+    public func drawCSSBox(_ box: CSSBox) throws { fatalError() }
+    public func drawCSSBackground(_ box: CSSBox) throws { fatalError() }
+    public func drawCSSBorder(_ box: CSSBox) throws { fatalError() }
+    public func drawCSSTextDecoration(_ line: CSSTextDecoration) throws { fatalError() }
     public func finish() throws -> DisplayList { fatalError() }
 }
 public struct MVGBudget: Sendable {
@@ -523,14 +544,15 @@ public struct RenderRequest: Sendable {
         text: MVGTextMode = .automatic, output: ColorSpace = .sRGB) throws { fatalError() }
 }
 public struct CompiledScene: Sendable {
-    public var bounds: Rect2D { fatalError() }
+    public let listID: UUID
+    public let bounds: Rect2D
     public func intersecting(_ bounds: Rect2D) throws -> [Int] { fatalError() }
 }
 public struct PreparedScene: Sendable {
-    public var request: RenderRequest { fatalError() }
+    public let request: RenderRequest
 }
 public struct RenderedTile: Sendable {
-    public var region: PixelRegion { fatalError() }
+    public let region: PixelRegion
     public var texture: any MTLTexture { fatalError() }
 }
 public protocol MVGTicket: Sendable {
@@ -541,14 +563,318 @@ public struct MVGUsage: Sendable {
     public let cpuBytes, gpuBytes, peakCPUBytes, peakGPUBytes, inFlight: Int
 }
 public actor MVGRenderer {
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { fatalError() }
+    public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
+        guard let device else { throw MVGError.deviceMismatch }
+        try self.init(device: device, budget: .init(cpuBytes: 1, gpuBytes: 1, inFlight: 1))
+    }
     public init(device: any MTLDevice, budget: MVGBudget) throws { fatalError() }
     public func compile(_ list: DisplayList) async throws -> CompiledScene { fatalError() }
     public func prepare(_ scene: CompiledScene, request: RenderRequest) async throws -> PreparedScene { fatalError() }
-    public func submit(_ prepared: PreparedScene, target: (any MTLTexture)? = nil)
+    public nonisolated(nonsending) func submit(_ prepared: PreparedScene, target: (any MTLTexture)? = nil)
         async throws -> any MVGTicket { fatalError() }
     public func render(_ scene: CompiledScene, request: RenderRequest) async throws -> RenderedTile { fatalError() }
     public func usage() -> MVGUsage { fatalError() }
     public func trim() { fatalError() }
+}
+
+// MARK: - 底层场景与同步绘制
+public struct Transform: Sendable, Equatable {
+    public init(_ a: Float = 1, _ b: Float = 0, _ c: Float = 0, _ d: Float = 1, _ tx: Float = 0,
+        _ ty: Float = 0) { fatalError() }
+    public static let identity: Transform = Transform()
+    public static func translation(_ x: Float, _ y: Float) -> Transform { fatalError() }
+    public static func scale(_ x: Float, _ y: Float) -> Transform { fatalError() }
+    public static func rotation(_ radians: Float) -> Transform { fatalError() }
+    public func apply(_ p: Point) -> Point { fatalError() }
+    public static func * (l: Transform, r: Transform) -> Transform { fatalError() }
+}
+public struct VectorPath: Sendable {
+    public init() { fatalError() }
+    public mutating func move(to p: Point) { fatalError() }
+    public mutating func line(to p: Point) { fatalError() }
+    public mutating func quad(to p: Point, control c: Point) { fatalError() }
+    public mutating func cubic(to p: Point, control1 c: Point, control2 d: Point) { fatalError() }
+    public mutating func close() { fatalError() }
+    public mutating func append(_ path: VectorPath) { fatalError() }
+    public init(_ path: CGPath) { fatalError() }
+    public static func rect(_ x: Float, _ y: Float, _ width: Float, _ height: Float,
+        radius: Float = 0) -> VectorPath { fatalError() }
+    public static func ellipse(center: Point, radii: Point) -> VectorPath { fatalError() }
+    public static func text(_ string: String, font: CTFont) -> VectorPath { fatalError() }
+}
+public struct Stroke: Sendable, Equatable {
+    public enum Join: UInt32, Sendable { case bevel, miter, round }
+    public enum Cap: UInt32, Sendable { case butt, square, round }
+    public var width: Float
+    public var join: Stroke.Join
+    public var startCap: Stroke.Cap
+    public var endCap: Stroke.Cap
+    public var miterLimit: Float
+    public init(width: Float, join: Stroke.Join = .miter, cap: Stroke.Cap = .butt,
+        miterLimit: Float = 4) { fatalError() }
+}
+public enum Blend: UInt32, Sendable {
+    case normal
+    case multiply
+    case screen
+    case overlay
+    case darken
+    case lighten
+    case colorDodge
+    case colorBurn
+    case hardLight
+    case softLight
+    case difference
+    case exclusion
+    case hue
+    case saturation
+    case color
+    case luminosity
+    case clip = 128
+}
+public struct Scene: Sendable {
+    public var background: RGBA
+    public init(background: RGBA = .clear) { fatalError() }
+    public mutating func fill(_ path: VectorPath, with paint: Paint, rule: FillRule = .nonZero,
+        transform: Transform = .identity) { fatalError() }
+    public mutating func stroke(_ path: VectorPath, with paint: Paint, style: Stroke,
+        transform: Transform = .identity) { fatalError() }
+    public mutating func blurredRect(center: Point, size: Point, radius: Float, standardDeviation sigma: Float,
+        color: RGBA, transform: Transform = .identity) { fatalError() }
+    public mutating func beginClip(_ path: VectorPath, rule: FillRule = .nonZero, transform: Transform = .identity,
+        blend: Blend = .clip, opacity: Float = 1) { fatalError() }
+    public mutating func endClip() { fatalError() }
+}
+public enum VectorError: Error, Equatable {
+    case unavailable
+    case allocation
+    case invalidSize
+    case invalidGeometry
+    case invalidPaint
+    case invalidClip
+    case missingKernel(String)
+    case capacityExceeded
+    case gpu(String)
+}
+public enum Antialiasing: Sendable, CaseIterable {
+    case area, msaa4, msaa8, msaa16
+}
+public final class VectorRenderer {
+    public static func snapshot(_ texture: any MTLTexture) throws -> CGImage { fatalError() }
+    public let device: any MTLDevice
+    public var scratchBytes: Int { fatalError() }
+    public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws { fatalError() }
+    public func releaseResources() { fatalError() }
+    public func render(_ scene: Scene, width: Int, height: Int, images: [any MTLTexture] = [],
+        antialiasing: Antialiasing = .area) throws -> any MTLTexture { fatalError() }
+}
+
+// MARK: - 已求值的 CSS 绘制参数
+public enum CSSGradient: Sendable {
+    case linear(Gradient, angle: Double, span: Double = 1)
+    case radial(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), radii: Size2D? = nil)
+    case conic(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), from: Double = 0, span: Double = 1)
+}
+public struct CSSBackground: Sendable {
+    public enum Source: Sendable { case image(ImageID), gradient(CSSGradient), none }
+    public enum Repetition: Sendable { case none, x, y, both }
+    public var source: CSSBackground.Source
+    public var origin: CSSBox.Area
+    public var clip: CSSBox.Area
+    public var size: Size2D?
+    public var position: Point2D
+    public var offset: Point2D
+    public var repetition: CSSBackground.Repetition
+    public init(_ source: CSSBackground.Source, origin: CSSBox.Area = .padding, clip: CSSBox.Area = .border,
+        size: Size2D? = nil, position: Point2D = .init(x: 0, y: 0), offset: Point2D = .init(x: 0, y: 0),
+        repetition: CSSBackground.Repetition = .both) { fatalError() }
+}
+public struct CSSEdges<Value: Sendable>: Sendable {
+    public var top: Value
+    public var right: Value
+    public var bottom: Value
+    public var left: Value
+    public init(top: Value, right: Value, bottom: Value, left: Value) { fatalError() }
+    public init(_ all: Value) { fatalError() }
+}
+public struct CSSCorners: Sendable {
+    public var topLeft: Size2D
+    public var topRight: Size2D
+    public var bottomRight: Size2D
+    public var bottomLeft: Size2D
+    public init(topLeft: Size2D, topRight: Size2D, bottomRight: Size2D, bottomLeft: Size2D) { fatalError() }
+    public init(_ radius: Double = 0) { fatalError() }
+}
+public struct CSSBorder: Sendable, Equatable {
+    public enum Style: Sendable { case none, hidden, solid, double, dotted, dashed, inset, outset, groove, ridge }
+    public var width: Double
+    public var style: CSSBorder.Style
+    public var color: RGBA
+    public init(width: Double, style: CSSBorder.Style = .solid, color: RGBA) { fatalError() }
+}
+public struct CSSBox: Sendable {
+    public enum Area: Sendable { case border, padding, content }
+    public var bounds: Rect2D
+    public var corners: CSSCorners
+    public var borders: CSSEdges<CSSBorder>
+    public var padding: CSSEdges<Double>
+    public var color: RGBA
+    public var backgrounds: [CSSBackground]
+    public init(bounds: Rect2D, corners: CSSCorners = .init(),
+        borders: CSSEdges<CSSBorder> = .init(.init(width: 0, color: .clear)), padding: CSSEdges<Double> = .init(0), color: RGBA = .clear,
+        backgrounds: [CSSBackground] = []) { fatalError() }
+}
+public struct CSSTextDecoration: Sendable {
+    public enum Style: String, Sendable { case solid, double, dotted, dashed, wavy }
+    public var start: Point2D
+    public var end: Point2D
+    public var offset: Double
+    public var thickness: Double
+    public var style: CSSTextDecoration.Style
+    public var color: RGBA
+    public init(start: Point2D, end: Point2D, offset: Double, thickness: Double,
+        style: CSSTextDecoration.Style = .solid, color: RGBA) { fatalError() }
+}
+
+// MARK: - 字体与排版适配
+public struct FontDescriptor: Sendable {
+    public let family: String
+    public let face: String?
+    public let variations: [String : Double]
+    public init(family: String, face: String?, variations: [String : Double]) { fatalError() }
+}
+public struct FontMetrics: Sendable {
+    public let unitsPerEm: Int
+    public let ascent: Double
+    public let descent: Double
+    public let leading: Double
+    public let capHeight: Double?
+    public let xHeight: Double?
+    public init(unitsPerEm: Int, ascent: Double, descent: Double, leading: Double, capHeight: Double?,
+        xHeight: Double?) { fatalError() }
+}
+public protocol FontProvider: Sendable {
+    var scope: SIMD2<UInt64> { get }
+    func snapshot(for ids: Set<FontID>) throws -> any FontResources
+    func register(data: Data, faceIndex: Int) throws -> FontID
+    func resolve(_ descriptor: FontDescriptor) throws -> FontID
+    func metrics(for font: FontID) throws -> FontMetrics
+}
+public protocol StyledText: Sendable {
+    var string: String { get }
+    var spans: [TextSpan] { get }
+    var attachments: [InlineObject] { get }
+}
+public struct TextSpan: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let preferredFonts: [FontID]
+    public let fontSize: Double
+    public let language: String?
+    public let script: String?
+    public let rightToLeft: Bool?
+    public let features: [String : Int]
+    public init(sourceUTF16: Range<Int>, preferredFonts: [FontID], fontSize: Double, language: String?,
+        script: String?, rightToLeft: Bool?, features: [String : Int]) { fatalError() }
+}
+public struct CoreTextGlyphCluster: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let runIndex: Int
+    public let glyphRange: Range<Int>
+    public init(sourceUTF16: Range<Int>, runIndex: Int, glyphRange: Range<Int>) { fatalError() }
+}
+public enum CaretAffinity: Sendable {
+    case upstream, downstream
+}
+public struct CaretStop: Sendable {
+    public let sourceUTF16: Int
+    public let position: Point2D
+    public let affinity: CaretAffinity
+    public init(sourceUTF16: Int, position: Point2D, affinity: CaretAffinity) { fatalError() }
+}
+public struct ShapedText: Sendable {
+    public let runs: [GlyphRun]
+    public let clusters: [CoreTextGlyphCluster]
+    public let caretStops: [CaretStop]
+    public init(runs: [GlyphRun], clusters: [CoreTextGlyphCluster], caretStops: [CaretStop]) { fatalError() }
+}
+public enum LineBreakMode: Sendable {
+    case word, character, clip
+}
+public enum TextAlignment: Sendable {
+    case leading, trailing, center, justified
+}
+public struct LayoutConstraints: Sendable {
+    public let bounds: Rect2D
+    public let orientation: WritingOrientation
+    public let alignment: TextAlignment
+    public let lineBreak: LineBreakMode
+    public let firstLineIndent: Double
+    public let lineSpacing: Double
+    public let paragraphBefore: Double
+    public let paragraphAfter: Double
+    public init(bounds: Rect2D, orientation: WritingOrientation, alignment: TextAlignment,
+        lineBreak: LineBreakMode, firstLineIndent: Double, lineSpacing: Double, paragraphBefore: Double,
+        paragraphAfter: Double) { fatalError() }
+}
+public struct InlineObject: Sendable {
+    public let id: UUID
+    public let sourceUTF16: Range<Int>
+    public let advance: Double
+    public let ascent: Double
+    public let descent: Double
+    public let baselineOffset: Double
+    public init(id: UUID, sourceUTF16: Range<Int>, advance: Double, ascent: Double, descent: Double,
+        baselineOffset: Double) { fatalError() }
+}
+public struct PlacedInlineObject: Sendable {
+    public let object: InlineObject
+    public let bounds: Rect2D
+    public init(object: InlineObject, bounds: Rect2D) { fatalError() }
+}
+public struct TextLine: Sendable {
+    public let sourceUTF16: Range<Int>
+    public let baseline: Point2D
+    public let ascent: Double
+    public let descent: Double
+    public let leading: Double
+    public let typographicBounds: Rect2D
+    public let inkBounds: Rect2D
+    public let shaped: ShapedText
+    public let attachments: [PlacedInlineObject]
+    public init(sourceUTF16: Range<Int>, baseline: Point2D, ascent: Double, descent: Double, leading: Double,
+        typographicBounds: Rect2D, inkBounds: Rect2D, shaped: ShapedText,
+        attachments: [PlacedInlineObject]) { fatalError() }
+}
+public struct TextFrame: Sendable {
+    public let lines: [TextLine]
+    public let consumedUTF16: Range<Int>
+    public init(lines: [TextLine], consumedUTF16: Range<Int>) { fatalError() }
+}
+public protocol TextShaper: Sendable {
+    func shape(_ text: any StyledText, orientation: WritingOrientation) throws -> ShapedText
+}
+public protocol TextLayoutEngine: Sendable {
+    func layout(_ text: any StyledText, constraints: LayoutConstraints) throws -> TextFrame
+}
+public protocol CoreTextLayoutAdapter {
+    func extract(_ line: CTLine, lineToUser: Affine2D) throws -> TextLine
+    func extract(_ frame: CTFrame, frameToUser: Affine2D) throws -> TextFrame
+}
+public protocol CoreTextFontBridge: FontProvider {
+    func fontID(for actualFont: CTFont) throws -> FontID
+    func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
+}
+public final class CoreTextFontProvider: CoreTextFontBridge, @unchecked Sendable {
+    public let scope: SIMD2<UInt64>
+    public init(scope: SIMD2<UInt64>? = nil) { fatalError() }
+    public func fontID(for actualFont: CTFont) throws -> FontID { fatalError() }
+    public func register(data: Data, faceIndex: Int) throws -> FontID { fatalError() }
+    public func resolve(_ descriptor: FontDescriptor) throws -> FontID { fatalError() }
+    public func metrics(for font: FontID) throws -> FontMetrics { fatalError() }
+    public func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { fatalError() }
+    public func snapshot(for ids: Set<FontID>) throws -> any FontResources { fatalError() }
+    public func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter { fatalError() }
 }
 ```
 
@@ -562,6 +888,17 @@ import MVG
 
 public enum SVGRecorder {
     public static func record(_ scene: SVGScene) throws -> DisplayList { fatalError() }
+}
+public struct SVGMVGDocument: MVGDocument, MVGPage {
+    public let pageCount: Int
+    public var bounds: Rect2D { fatalError() }
+    public init(scene: SVGScene) throws { fatalError() }
+    public func page(at index: Int) async throws -> any MVGPage { fatalError() }
+    public func displayList() async throws -> DisplayList { fatalError() }
+}
+extension VectorPath {
+    public init(svgPath: String) throws { fatalError() }
+    public var svgPath: String { fatalError() }
 }
 ```
 
@@ -579,6 +916,7 @@ public enum SVGRecorder {
 | 6 · 图片与画刷输入 | 已接入 | 八种图片方向、四种像素格式、RGB 色域转换、预乘渐变插值与像素中心采样 |
 | 7 · 广色域与高精度 | 已接入 | 扩展线性浮点合成、Display P3 与线性 sRGB 半精度输出，覆盖图片、画刷、文字、组、特效和预算 |
 | 8 · 渐变硬边与窄色段 | 已接入 | 双端点快速路径、非均匀色标表、同位置硬边、像素中心、同心圆与扫描角、重复背景和资源计费 |
+| 9 · 接口一致性 | 已接入 | 双 SDK 对照 MVG、SVGMVGRenderer 的主图与跨模块扩展图，实际 SwiftPM 客户端验证文档、列表身份和提交隔离，macOS 与 iPad 模拟器分别运行包测试 |
 
 ### 实现与契约的差距
 
@@ -593,7 +931,6 @@ public enum SVGRecorder {
 
 | 优先级 | 现状与证据 | 后续验收 |
 | --- | --- | --- |
-| P0 · 接口一致性 | [实际错误枚举](Sources/MVG/Contracts.swift) 还包含 invalidResource、missingGlyph、invalidSubmission，冻结声明未列出这三项。[九包验证](../../Tests/verify-shared-contracts.py) 对 MVG 编译声明模型，未像 GraphicsCore 那样逐符号核对实际产品 | 区分冻结子集和底层扩展，先比对错误枚举、录制和提交签名及默认参数，再用两套 SDK 编译实际产品客户端。单独评审差异后更新冻结清单 |
 | P1 · 渐变边界与成本 | [Ink](Sources/MVG/Ink.swift) 将位置降为 Float，收缩双圆仍拒绝。极窄末段受重复边界吸附影响。分段表在高密度异色色标下会扩大，色彩转换在 CPU 执行 | 以 Double 参考覆盖相邻可表示值、周期两侧、反射、异心及收缩双圆。分别记录均匀、密集和 ICC 样本的准备时间、表字节数、GPU 时间和分块误差。拒绝超限时无在途泄漏 |
 | P1 · 文字与描边 | [录制](Sources/MVG/Recorder.swift) 拒绝图案文字，[字形重放](Sources/MVG/GlyphReplay.swift) 对无轮廓字形的描边及非实色 alpha8 着色有限制。[轮廓展开](Sources/MVG/Geometry.swift) 要求首尾端帽相同，底层标签可独立表达两端 | 先覆盖图案字形的平铺相位、填描顺序、不同端帽和瓦片边缘，再核对位图字形、缺失轮廓、失败回滚及字体租约释放 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 在构建 RasterPlan 后按容量准入。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 大量唯一色带和多窗口并发下测构建期峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |

@@ -88,12 +88,17 @@
     },
     "MVG": {
       "imports": [
+        "CoreGraphics",
+        "CoreText",
+        "Foundation",
         "GraphicsCore",
         "Metal"
       ],
-      "internal": [],
+      "internal": [
+        "GraphicsCoreCG"
+      ],
       "package": "MVG",
-      "sha256": "9ba7797ffaa7be14deef04dae3d5d65e21b3ec6e8f91a9324794fbc119d5cc68"
+      "sha256": "f88f163afe1481f573136791898624e70b470377ab0b57113b709309a29be3a5"
     },
     "MarkdownMVGRenderer": {
       "imports": [
@@ -207,7 +212,7 @@
       ],
       "internal": [],
       "package": "MVG",
-      "sha256": "ce5e8cc1a06668bc9ffe104a1eccb308ca4cbde8658272d91537146f00011caa"
+      "sha256": "b1e69f15e48567119341ddb89c7dc527b795786049f7cc40a285c1bdd44b50b5"
     },
     "SVGSystemRenderer": {
       "imports": [

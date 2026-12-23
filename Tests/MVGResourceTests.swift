@@ -1,6 +1,19 @@
 import GraphicsCore
 import MVG
 import Metal
+import SVG
+import SVGMVGRenderer
+
+private func inspectDocument(_ scene: SVGScene, path: String) async throws {
+    let document: any MVGDocument = try SVGMVGDocument(scene: scene)
+    let page = try await document.page(at: 0)
+    let list = try await page.displayList()
+    let renderer = try MVGRenderer()
+    let compiled = try await renderer.compile(list)
+    precondition(compiled.listID == list.id)
+    _ = try VectorPath(svgPath: path).svgPath
+    _ = [MVGError.invalidResource, .missingGlyph, .invalidSubmission]
+}
 
 @MainActor
 private func renderInto(_ prepared: PreparedScene, renderer: MVGRenderer, target: any MTLTexture) async throws {
