@@ -129,8 +129,10 @@ extension SVGTextRequest {
      * @note 塑形结果提供视觉字形顺序与逻辑文本范围；本方法保持源索引域不变，并将最终变换一次性应用于字形与插入符。
      */
     package func positioned(_ shaped: TextBlob) throws -> SVGTextLayout {
-        guard let original = shaped.mapping, original.coverage == input,
-              font.orientation == .horizontal else { throw SVGError.unsupported("text orientation") }
+        guard let original = shaped.mapping, original.coverage == input else { throw SVGError.invalidGeometry }
+        let vertical = font.orientation != .horizontal
+        var pen = 0.0
+        var baselines: [Affine2D] = []
         var placement: [Int: SVGTextPlacement] = [:]
         for p in positions { placement[p.point.bounds.lowerBound] = p }
         var edges: [Int: [TextCaret]] = [:]
@@ -145,7 +147,7 @@ extension SVGTextRequest {
             widths.append(width)
             total += width
         }
-        total += positions.dropFirst().reduce(0.0) { $0 + ($1.dx ?? 0) }
+        total += positions.dropFirst().reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
         let factor: Double = anchor == .middle ? 0.5 : anchor == .end ? 1 : 0
         // The chunk origin belongs to the entire visual line, even when its
         // first logical character is at the right edge of a bidi run.
@@ -168,10 +170,17 @@ extension SVGTextRequest {
             let absolute = lo == input.bounds.lowerBound ? nil : p
             let x = (absolute?.x ?? cursor.x) + (p?.dx ?? 0)
             let y = (absolute?.y ?? cursor.y) + (p?.dy ?? 0)
-            cursor = Point2D(x + width, y)
-            let start = x - factor * total
+            cursor = vertical ? Point2D(x, y + width) : Point2D(x + width, y)
+            let start = (vertical ? y : x) - factor * total
+            let upright = run.orientation != .horizontal
+            let metrics = try shaped.fonts.face(run.font).metrics
+            let shift = vertical && !upright ? (metrics.ascent - metrics.descent) * run.fontSize / 2 : 0
+            let cross = (vertical ? -x : y) + shift
+            let base = pen
+            pen += width
             var angle = p?.radians ?? 0
-            var origin = Point2D(start, y)
+            var origin = vertical ? Point2D(-cross, start) : Point2D(start, cross)
+            if vertical && path == nil { angle += .pi / 2 }
             if let path {
                 let d = startOffset + start + width / 2
                 guard d >= 0, d <= path.length else { continue }
@@ -179,19 +188,29 @@ extension SVGTextRequest {
                 let t = sample.tangent
                 // Baseline shift affects the glyph and its hit geometry, not
                 // the cursor carried into the next styled fragment.
-                let normal = y - pathBaselineShift
+                let normal = cross - pathBaselineShift
                 origin = sample.point + Point2D(-width / 2 * t.x - normal * t.y, -width / 2 * t.y + normal * t.x)
                 angle += atan2(t.y, t.x)
             }
             let local = Affine2D(a: cos(angle), b: sin(angle), c: -sin(angle), d: cos(angle),
                                  tx: origin.x, ty: origin.y)
-            let offset = Affine2D(translationX: -first.position.x, y: 0)
-            let transform = try Geometry64.compose(local, Geometry64.compose(offset, run.runToUser))
+            // Express Core Text vertical coordinates in the inline/normal
+            // frame. Carets lie on the baseline, independent of glyph bearings.
+            let offset = upright
+                ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: 0)
+                : Affine2D(translationX: -first.position.x, y: 0)
+            var placement = offset
+            if upright && first.position.x == 0 {
+                // Faces lacking a horizontal vertical-origin inset.
+                placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: run.fontSize / 2)
+            }
+            if upright { baselines.append(local) }
+            let transform = try Geometry64.compose(local, Geometry64.compose(placement, run.runToUser))
             clusters.append(GlyphCluster(source: c.source, runIndex: runs.count, glyphRange: 0..<glyphs.count))
             runs.append(try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: Array(glyphs),
                                      orientation: run.orientation, runToUser: transform))
-            let metrics = try shaped.fonts.face(run.font).metrics
-            let top = -metrics.ascent * run.fontSize, bottom = metrics.descent * run.fontSize
+            let top = upright ? -run.fontSize / 2 : -metrics.ascent * run.fontSize
+            let bottom = upright ? run.fontSize / 2 : metrics.descent * run.fontSize
             let corners = [Point2D(0, top), Point2D(width, top), Point2D(width, bottom), Point2D(0, bottom)]
             let graphemes = try input.source.graphemes(overlapping: c.source)
             guard let a = graphemes.first, let b = graphemes.last else { continue }
@@ -218,6 +237,7 @@ extension SVGTextRequest {
         let blob = try TextBlob(mapping: mapping, fonts: shaped.fonts)
         var layout = try SVGTextLayout(text: blob, geometry: PositionedGeometry(mapping: mapping, cells: cells))
         layout.next = cursor
+        layout.uprightBaselines = baselines
         return layout
     }
 }

@@ -111,6 +111,8 @@ public protocol SVGTextProvider: Sendable {
 public struct SVGTextLayout: Sendable {
     /// @brief 排版结束后用于衔接后续文本块的下一光标位置（内部流式定位状态）。
     var next: Point2D?
+    /// Upright glyph axes differ from the inline axes used by decorations.
+    var uprightBaselines: [Affine2D] = []
     /// @brief 包含字符覆盖范围、簇与光标映射的文本绘制对象。
     public let text: TextBlob
     /// @brief 与 `text` 映射完全一致的字形几何表示，用于绘制与命中测试。

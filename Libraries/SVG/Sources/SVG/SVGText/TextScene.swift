@@ -97,6 +97,7 @@ extension SceneBuilder {
                 throw SVGError.unsupported("split text grapheme")
             }
         }
+        try content.splitVerticalRuns()
         var cursor = Point2D.zero
         var line: (PathMeasure, Double)?
         var pathID: Int?
@@ -113,23 +114,26 @@ extension SceneBuilder {
                 while end < content.parts.count {
                     let next = content.parts[end]
                     let p = content.positions[next.range.lowerBound]
-                    if next.pathID != start.pathID || p.x != nil || p.y != nil { break }
+                    if next.pathID != start.pathID || next.font.orientation != start.font.orientation ||
+                        p.x != nil || p.y != nil { break }
                     end += 1
                 }
                 let anchor = start.style["text-anchor"]?.tokens ?? "start"
                 if end > first + 1 && (anchor == "middle" || anchor == "end") {
+                    let vertical = start.font.orientation != .horizontal
                     var advance = 0.0
                     for index in first..<end {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
-                        let blob = try shaper.shape(input, font: item.font)
+                        let blob = try shaper.shape(input, font: item.shapingFont())
                         prepared[index] = blob
                         for run in blob.runs {
                             advance += run.glyphs.reduce(0.0) { $0 + $1.advance.x }
                         }
-                        advance += content.positions[item.range].reduce(0.0) { $0 + ($1.dx ?? 0) }
+                        advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
                     }
-                    advance -= content.positions[start.range.lowerBound].dx ?? 0
+                    let initial = content.positions[start.range.lowerBound]
+                    advance -= (vertical ? initial.dy : initial.dx) ?? 0
                     anchorShift[first] = anchor == "end" ? advance : advance / 2
                 }
                 first = end
@@ -147,9 +151,11 @@ extension SceneBuilder {
                 let p = content.positions[i]
                 let first = i == part.range.lowerBound
                 let point = try map.range(i..<i, in: input.unit)
-                let x = first ? (p.x ?? cursor.x) - (anchorShift[index] ?? 0) : p.x
-                return SVGTextPlacement(point: point, x: x,
-                                        y: p.y ?? (first ? cursor.y : nil), dx: p.dx, dy: p.dy, radians: p.radians)
+                let shift = anchorShift[index] ?? 0
+                let vertical = part.font.orientation != .horizontal
+                let x = first ? (p.x ?? cursor.x) - (vertical ? 0 : shift) : p.x
+                let y = first ? (p.y ?? cursor.y) - (vertical ? shift : 0) : p.y
+                return SVGTextPlacement(point: point, x: x, y: y, dx: p.dx, dy: p.dy, radians: p.radians)
             }
             let anchor: SVGTextAnchor
             switch part.style["text-anchor"]?.tokens ?? "start" {
@@ -170,8 +176,14 @@ extension SceneBuilder {
                         basis: em, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user))
                 }
             }
-            let layout = try prepared.removeValue(forKey: index).map { try request.positioned($0) }
-                ?? text.layout(request)
+            let layout: SVGTextLayout
+            if let blob = prepared.removeValue(forKey: index) {
+                layout = try request.positioned(blob)
+            } else if part.sideways, let shaper = text as? any SVGTextShaper {
+                layout = try request.positioned(shaper.shape(input, font: part.shapingFont()))
+            } else {
+                layout = try text.layout(request)
+            }
             guard layout.geometry.mapping.coverage == input else { throw SVGError.invalidGeometry }
             if let next = layout.next { cursor = next }
             else if let last = layout.geometry.mapping.carets.last(where: { $0.point.bounds.lowerBound == part.range.upperBound }) {
@@ -197,7 +209,7 @@ extension SceneBuilder {
             let start = output.regions.count
             let decorations = try part.style.decorations()
             let foreground = try decorations.isEmpty ? [] :
-                drawDecorations(decorations, text: layout.text, style: part.style, user: user)
+                drawDecorations(decorations, layout: layout, style: part.style, user: user)
             output.commands.append(.glyphs(layout, paint: paint))
             output.commands.append(contentsOf: foreground)
             if part.style["pointer-events"]?.tokens != "none" {

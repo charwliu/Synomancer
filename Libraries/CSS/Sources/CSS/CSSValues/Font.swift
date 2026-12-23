@@ -161,8 +161,8 @@ extension CSSComputedStyle {
         let orientation: WritingOrientation
         switch local("writing-mode")?.lowercased() {
         case nil: orientation = parent.orientation
-        case "horizontal-tb": orientation = .horizontal
-        case "vertical-rl": orientation = .verticalRightToLeft
+        case "horizontal-tb", "lr", "lr-tb", "rl", "rl-tb": orientation = .horizontal
+        case "vertical-rl", "tb", "tb-rl": orientation = .verticalRightToLeft
         case "vertical-lr": orientation = .verticalLeftToRight
         default: throw CSSError.unsupported("writing-mode")
         }

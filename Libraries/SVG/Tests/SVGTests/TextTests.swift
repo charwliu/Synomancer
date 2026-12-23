@@ -339,3 +339,47 @@ extension TextTests {
         }
     }
 }
+
+extension TextTests {
+    func testVerticalMixedAnchorAndGraphemeSelection() throws {
+        let result = try scene("""
+        <g writing-mode="tb"><text x="100" y="120" font-size="24" text-anchor="middle">日本ÁB<tspan fill="red">中</tspan></text></g>
+        """)
+        let items = layouts(result)
+        XCTAssertEqual(items.map { $0.geometry.mapping.coverage.bounds }, [0..<2, 2..<5, 5..<6])
+        let runs = items.flatMap { $0.text.runs }
+        XCTAssertEqual(runs.first?.orientation, .verticalRightToLeft)
+        XCTAssertEqual(try XCTUnwrap(runs.first).runToUser.a, 1, accuracy: 1e-8)
+        let sideways = try XCTUnwrap(items.dropFirst().first?.text.runs.first)
+        XCTAssertEqual(sideways.runToUser.b, 1, accuracy: 1e-8)
+        let start = try XCTUnwrap(items.first?.geometry.mapping.carets.first).position.y
+        let end = try XCTUnwrap(items.last?.geometry.mapping.carets.last).position.y
+        XCTAssertEqual((start + end) / 2, 120, accuracy: 0.01)
+        let hit = try XCTUnwrap(result.hitTest(.init(x: 100, y: start + 12)))
+        let source = try XCTUnwrap(hit.text?.sources.first)
+        XCTAssertEqual(source.bounds, 0..<1)
+        let contour = try XCTUnwrap(result.selection(source, in: hit.instance).first?.contours.first)
+        XCTAssertEqual(contour[0].x, contour[1].x, accuracy: 0.001)
+        XCTAssertGreaterThan(contour[1].y, contour[0].y)
+    }
+
+    func testVerticalPathAndDecorationAxes() throws {
+        let result = try scene("""
+        <text writing-mode="vertical-lr" font-size="24" x="300" y="10" dy="5" text-decoration="underline"><textPath path="M20 100H220" startOffset="10%">日本</textPath></text>
+        """)
+        let item = try XCTUnwrap(layouts(result).first)
+        let run = try XCTUnwrap(item.text.runs.first)
+        XCTAssertEqual(run.orientation, .verticalLeftToRight)
+        XCTAssertEqual(run.runToUser.b, -1, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(item.geometry.mapping.carets.first).position.x, 55, accuracy: 0.01)
+        XCTAssertEqual(result.hitTest(.init(x: 67, y: 100))?.text?.sources.first?.bounds, 0..<1)
+        let lines = result.commands.compactMap { command -> [PathElement2D]? in
+            if case .path(let path, _, _) = command { return path }
+            return nil
+        }
+        let line = try XCTUnwrap(lines.first)
+        guard case .move(let a) = line.first, case .line(let b) = line.last else { return XCTFail("Missing underline") }
+        XCTAssertEqual(a.y, b.y, accuracy: 0.001)
+        XCTAssertGreaterThan(b.x, a.x)
+    }
+}

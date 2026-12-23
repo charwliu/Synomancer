@@ -23,6 +23,11 @@ struct TextPart {
     let pathID: Int?
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
     let link: String?
+    var sideways = false
+
+    func shapingFont() throws -> FontRequest {
+        try sideways ? font.oriented(.horizontal) : font
+    }
 }
 
 /**
@@ -160,7 +165,9 @@ final class TextContent {
         // CSS inheritance metadata so relative sizes are resolved only once.
         let local = lists.isEmpty || Double(style["font-size"]?.tokens ?? "") != nil
             ? CSSComputedStyle(values: values) : style
-        let font = try local.font(parent: parent, context: context).request
+        let resolved = try local.font(parent: parent, context: context).request
+        // SVG writing-mode belongs to the text element, not individual spans.
+        let font = try lists.isEmpty ? resolved : resolved.oriented(parent.orientation)
         let pathID = node.name == "textPath" ? id : path
         let target = node.name == "a" ? node.href ?? link : link
         lists.append(try PositionList(node, user: user, start: positions.count))
@@ -170,9 +177,11 @@ final class TextContent {
             if positions.count.isMultiple(of: 256) { try Task.checkCancellation() }
             var position = CharacterPosition()
             for list in lists { list.apply(positions.count, to: &position) }
-            // On a horizontal path, x is an arc distance. Only relative
-            // dy can displace a character normal to the path.
-            if pathID != nil { position.y = nil }
+            // Only relative offsets can displace a glyph normal to a path.
+            if pathID != nil {
+                if font.orientation == .horizontal { position.y = nil }
+                else { position.x = nil }
+            }
             positions.append(position)
             value.unicodeScalars.append(scalar)
         }
@@ -221,5 +230,50 @@ final class TextContent {
             last.range = last.range.lowerBound..<positions.count
             if !last.range.isEmpty { parts.append(last) }
         }
+    }
+}
+
+private extension FontRequest {
+    func oriented(_ value: WritingOrientation) throws -> FontRequest {
+        guard value != orientation else { return self }
+        return try FontRequest(descriptor: descriptor, size: size, style: style, language: language,
+                               script: script, features: features, orientation: value)
+    }
+}
+
+extension TextContent {
+    /// Split at grapheme boundaries before shaping. Unicode R uses horizontal
+    /// metrics turned sideways. U, Tu and Tr request Core Text vertical forms.
+    func splitVerticalRuns() throws {
+        guard parts.contains(where: { $0.font.orientation != .horizontal }) else { return }
+        let rotated = try NSRegularExpression(pattern: #"^\p{vo=R}"#)
+        var result: [TextPart] = []
+        var index = value.startIndex
+        for var part in parts {
+            let end = value.unicodeScalars.index(index, offsetBy: part.range.count)
+            if part.font.orientation != .horizontal {
+                var offset = part.range.lowerBound
+                while index < end {
+                    if offset.isMultiple(of: 256) { try Task.checkCancellation() }
+                    let character = value[index]
+                    let first = String(character.unicodeScalars.prefix(1))
+                    let sideways = rotated.firstMatch(in: first, range: NSRange(first.startIndex..., in: first)) != nil
+                    if offset > part.range.lowerBound && sideways != part.sideways {
+                        guard result.count < 4096 else { throw SVGError.limitExceeded }
+                        var prefix = part
+                        prefix.range = part.range.lowerBound..<offset
+                        result.append(prefix)
+                        part.range = offset..<part.range.upperBound
+                    }
+                    part.sideways = sideways
+                    offset += character.unicodeScalars.count
+                    index = value.index(after: index)
+                }
+            }
+            index = end
+            guard result.count < 4096 else { throw SVGError.limitExceeded }
+            result.append(part)
+        }
+        parts = result
     }
 }

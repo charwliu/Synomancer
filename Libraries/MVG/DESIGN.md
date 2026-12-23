@@ -949,7 +949,7 @@ extension VectorPath {
 
 | 优先级 | 现状与证据 | 后续验收 |
 | --- | --- | --- |
-| P1 · SVG 路径文字 | text/textPath 目录中 36 项匹配。3 项需要竖排或字形拉伸，4 项仅白底合成后在阈值内，1 项标注为未定义行为 | 竖排需验证字形方向和簇推进。拉伸需用可区分轮廓变形与刚性旋转的独立样本验证，同时检查命中区域 |
+| P1 · SVG 路径文字 | text/textPath 目录中 37 项匹配。1 项需要字形拉伸，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 继续核对竖排基线和组合旋转。拉伸需用可区分轮廓变形与刚性旋转的独立样本验证，同时检查命中区域 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
 | P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 补充滤镜原语对照、嵌套蒙版及跨批次的背景依赖测试。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
@@ -1103,3 +1103,9 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 [共享文字场景](../SVG/Sources/SVG/SVGText/TextScene.swift)在传入排版服务前处理 SVG 2 基本图形和反向路径。系统与 Metal 读取同一组已定位字形，无需在录制或重放阶段镜像轮廓。没有引导路径的无效片段在字符收集阶段跳过，避免中断整页录制或改变后续字符定位。新增独立几何与命中测试，覆盖多子路径、闭合边、曲线控制点及反向文字。
 
 固定版 resvg 在 macOS 和 iPad 模拟器上各调查 1,679 项。两端各后端新增 4 项匹配，无原有匹配回退。新增严格样本为 invalid-link、invalid-textPath-in-the-middle、no-link 和 side=right。反向路径的 Metal 平均通道差为 0.222539。严格集共 70 项。矩形路径能绘制，但参考图的底色不同，保留原始 RGBA 超差记录。[对照测试](Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)另报白底合成误差，详见[验收明细](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第十九阶段 · 竖排与混合文字
+
+由 [SVG 排版层](../SVG/Sources/SVG/SVGText/Positioning.swift)统一直立字形、侧转文字及路径基线。MVG 和系统绘制共用定位结果，录制时保留原始字体和运行矩阵。[双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)同时覆盖直线与曲线上的混排，并检查两个区域都有可见墨迹。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)验证组合字符不被拆分、跨样式锚定、装饰线方向、选区和命中。
+
+macOS 与 iPad 模拟器各调查 1,679 项，系统和 Metal 各有 26 项从场景拒绝进入绘制，其中 17 项匹配、9 项像素超差，已有匹配无回退。日文路径文字 writing-mode=tb 的平均通道差分别为 1.335559 和 1.374100。严格集由 70 项扩至 86 项，原始 RGBA 阈值不变。剩余差异包括旧式竖排基线、位移和标为 UB 的旋转样本，详见[参考图对照](../SVG/DESIGN.md#resvg-参考图对照)。

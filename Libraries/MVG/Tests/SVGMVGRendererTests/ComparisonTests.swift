@@ -576,3 +576,22 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testVerticalMixedPath() async throws {
+        let s = try scene("""
+        <svg width="320" height="240">
+          <text x="55" y="20" writing-mode="tb" font-size="32">漢字Text</text>
+          <text writing-mode="vertical-rl" font-size="32" text-decoration="underline">
+            <textPath path="M100 100Q175 200 290 80">日本ABC</textPath>
+          </text>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "vertical-mixed")
+        for range in [0..<90, 90..<320] {
+            XCTAssertTrue((0..<240).contains { y in
+                range.contains { x in pixels[(y * 320 + x) * 4 + 3] > 128 }
+            })
+        }
+    }
+}

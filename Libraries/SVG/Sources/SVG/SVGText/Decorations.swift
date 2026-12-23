@@ -12,23 +12,26 @@ extension SceneBuilder {
      * @brief 为已塑形的文本绘制对象绘制 CSS 文本装饰线，并将下划线/上划线写入背景命令流、返回前景删除线命令。
      *
      * @param layers 当前文本片段生效的 CSS 文本装饰层列表。
-     * @param text 已定位的文本绘制对象。
+     * @param layout 已定位的文本绘制对象与行内基线。
      * @param style 当前文本片段的计算样式，用于求值 `fill-opacity` 与 `currentColor`。
      * @param user 当前视口的用户坐标尺寸。
      * @return 需叠加在字形之上的前景装饰线命令数组（`line-through`）。
      * @throws SVGError 当颜色/长度求值失败或波浪线、虚线与路径段数超出文档限制时抛出。
      * @note 定位后的字形串可能细至单个字素簇；该方法会先合并共线且首尾衔接的基线区间，避免虚线或波浪线在簇边界重置相位。
      */
-    func drawDecorations(_ layers: [CSSTextDecoration], text: TextBlob,
+    func drawDecorations(_ layers: [CSSTextDecoration], layout: SVGTextLayout,
                          style: CSSComputedStyle, user: Size2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let alpha = try style.opacity("fill-opacity")
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
-        for run in text.runs {
+        var baselines = layout.uprightBaselines.makeIterator()
+        for run in layout.text.runs {
             guard let first = run.glyphs.first else { continue }
             let width = run.glyphs.reduce(0.0) { $0 + $1.advance.x }
-            let a = run.runToUser.map(first.position)
-            let b = run.runToUser.map(first.position + Point2D(width, 0))
+            let frame = run.orientation == .horizontal ? nil : baselines.next()
+            let start = frame == nil ? first.position : Point2D(0, run.fontSize / 2)
+            let a = (frame ?? run.runToUser).map(start)
+            let b = (frame ?? run.runToUser).map(start + Point2D(width, 0))
             if let last = spans.last, last.size == run.fontSize, last.start.y == last.end.y,
                a.y == b.y, abs(last.end.y - a.y) < 1e-6, abs(last.end.x - a.x) < 1e-6 {
                 spans[spans.count - 1].end = b

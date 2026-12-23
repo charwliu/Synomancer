@@ -130,6 +130,14 @@ final class StyleTests: XCTestCase {
             font-variation-settings: 'wght' 620; writing-mode: vertical-rl
             """)
         let font = try root.font(parent: base, context: context)
+        for mode in ["tb", "tb-rl", "vertical-rl"] {
+            let resolved = try style("writing-mode: \(mode)").font(parent: base, context: context)
+            XCTAssertEqual(resolved.request.orientation, .verticalRightToLeft)
+        }
+        for mode in ["lr", "lr-tb", "rl", "rl-tb"] {
+            let resolved = try style("writing-mode: \(mode)").font(parent: font.request, context: context)
+            XCTAssertEqual(resolved.request.orientation, .horizontal)
+        }
         XCTAssertEqual(font.request.size, 30)
         XCTAssertEqual(font.lineHeight, 45)
         XCTAssertEqual(font.request.descriptor.families, ["A, B", "serif"])

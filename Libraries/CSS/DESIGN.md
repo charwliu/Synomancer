@@ -50,7 +50,7 @@ CSS 解析器把颜色值和渐变插值空间统一映射到 `GraphicsCore.Colo
 - [渐变](Sources/CSS/CSSValues/Gradient.swift) 到使用时才解算直线、圆形、椭圆或锥形几何，归一化后由 `Brush.gradient` 交付完整的 `GraphicsCore.Gradient`。支持双位置色标、缺省位置分配、重复周期、currentColor、sRGB、线性 sRGB 和 Display P3。函数参数至多 1025 段。GraphicsCore 不能直接表示的插值空间、色标提示和负起始半径返回 unsupported。EBook 继续通过原生采样处理 Oklab、OkLCh 与提示点。
 - [边框](Sources/CSS/CSSValues/Border.swift) 保留声明宽度、线型及颜色。宿主根据 none、hidden 和表格冲突规则决定实际宽度。圆角分别以盒宽、高为基准，重叠时四角按同一比例缩小。
 - [文字装饰](Sources/CSS/CSSValues/Decoration.swift) 保留发起元素的颜色与层次，子元素的 none 不清除祖先装饰。原子行内盒中断传播，最多保留 256 层祖先装饰。厚度和偏移仍是相对量。
-- [字体请求](Sources/CSS/CSSValues/Font.swift) 按父请求计算相对字号、字重，保留语言、脚本、轴、特性及方向。继承字号不会再次乘以 em 或百分比。无单位行高随当前字号变化，normal 留给宿主。字体选择、注册和字形塑形由宿主完成。
+- [字体请求](Sources/CSS/CSSValues/Font.swift) 按父请求计算相对字号、字重，保留语言、脚本、轴、特性及方向。兼容 SVG 的 writing-mode 简写，tb、tb-rl 映射至 vertical-rl，lr、lr-tb、rl、rl-tb 映射至 horizontal-tb。此处只确定书写轴，双向排序由排版端处理。继承字号不会再次乘以 em 或百分比。无单位行高随当前字号变化，normal 留给宿主。字体选择、注册和字形塑形由宿主完成。
 
 ## 宿主与失效边界
 
