@@ -4,6 +4,17 @@
 
 **状态**　平台与依赖见[共享基础层](../GraphicsCore/DESIGN.md)。支持范围以[书内 CSS 用例](../EBook/docs/CSS.md)及 SVG 回归为准。
 
+## 第一阶段实现
+
+[CSS 包](Package.swift) 仅依赖 [GraphicsCore](../GraphicsCore/Package.swift) 的纯值产品。现阶段实现 CSSError、CSSColor、CSSLengthContext、CSSLength 和 CSSComputedStyle 的颜色、长度及原始值访问器。其余声明仍为后续目标。
+
+- [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。
+- [数值](Sources/CSS/CSSValues/CSSNumeric.swift) 先校验量纲再保存表达式。支持绝对单位、百分比、em、rem、ex、ch、视口单位、calc、min、max、clamp、round 和数学函数。vi、vb 按水平书写模式，动态视口变体使用同一个宿主视口。每值限 4096 个 UTF-8 字节、数值表达式限 256 个词元、嵌套深度小于 24。单个数值字面量绝对值不超过 1000000。非法或超限的值访问器返回 nil，原始声明仍可查询。缺少百分比基准或结果非有限时抛 invalidEnvironment。
+- [值访问器](Sources/CSS/CSSValues/Values.swift) 的输入是已处理的属性名、值文本及来源，普通属性键用小写，自定义属性区分大小写。层叠器接入前通过 `@_spi(Values)` 提供构造入口和 EBook 适配所需的数值与颜色分量，不增加冻结的公开接口。EBook 保留既有视口开关、限幅与原生颜色空间，未提供实际字体度量时不自行推算 ex、ch。
+- 声明分词、转义、选择器和层叠在下一阶段迁移。背景、边框、渐变和文字装饰等复杂值随后迁移。
+
+在包目录运行 `swift test` 和 `xcodebuild -scheme CSS -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。EBook 中的 [适配测试](../EBook/Tests/EBookTests/CSSValuesTests.swift) 另行验证读者使用的原生颜色和度量。仓库根目录运行 `bash Tests/run-reader-library-tests.sh --epub-css-values` 检查 macOS 样书的颜色、字间距、裁剪和渐变。九包验证比对本阶段的公开符号，完整设计仍由接口模型检查。
+
 ## 1. 模块边界
 
 首版一个 CSS 产品和同名 Target。下列分区先用目录隔离，避免客户端导入多个模块。所有分区只向下使用系统基础类型及 GraphicsCore。

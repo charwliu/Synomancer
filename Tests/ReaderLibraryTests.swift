@@ -129,6 +129,17 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBAccessibleTableLinks(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-css-values" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try checkNativeEPUBWordSpacing(in: root)
+            try await checkNativeEPUBFixedCSSColors(in: root)
+            try await checkNativeEPUBCSSCalculatedClips(in: root)
+            try await checkNativeEPUBCSSViewportClips(in: root)
+            try await checkNativeEPUBCSSGradientColorSpaces(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-render" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }

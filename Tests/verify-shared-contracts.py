@@ -226,28 +226,45 @@ def verify(sdk, target, modules, root):
     def swift(*args):
         subprocess.run([*cmd, *args], cwd=work, check=True)
 
-    def graphics_symbols(name, sources, label):
+    def public_symbols(name, sources, label):
         directory = work / label
         directory.mkdir(exist_ok=True)
-        swift("-emit-module", "-module-name", name, "-package-name", "GraphicsCore",
+        swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0],
               "-emit-symbol-graph", "-emit-symbol-graph-dir", directory, *sources)
         graph = json.loads((directory / f"{name}.symbols.json").read_text())
+        symbols = graph["symbols"]
+        if name == "CSS":
+            # Foundation adds this synthesized Error extension to the symbol graph
+            # when used privately by the numeric parser. Keep checking declared members.
+            symbols = [s for s in symbols if not (
+                s["pathComponents"] == ["CSSError", "localizedDescription"]
+                and "::SYNTHESIZED::" in s["identifier"]["precise"])]
+        if name == "CSS" and label == "contract":
+            # Stage one ships value accessors, before the cascade and complex properties.
+            types = {"CSSError", "CSSColor", "CSSLength", "CSSLengthContext"}
+            accessors = {"color(_:)", "length(_:)", "subscript(_:)"}
+            symbols = [s for s in symbols if s["pathComponents"][0] in types or
+                       (s["pathComponents"][0] == "CSSComputedStyle" and
+                        (len(s["pathComponents"]) == 1 or s["pathComponents"][1] in accessors))]
         return {symbol["identifier"]["precise"]: "".join(
             part["spelling"] for part in symbol["declarationFragments"]
-        ) for symbol in graph["symbols"]}
+        ) for symbol in symbols}
 
     for name, source in modules.items():
         src = work / f"{name}.swift"
         src.write_text(source)
-        if name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT"}:
+        if name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT", "CSS"}:
             # Leave the shipping module in the search path for all downstream clients.
-            expected = graphics_symbols(name, [src], "contract")
-            files = sorted((LIB / "GraphicsCore" / "Sources" / name).rglob("*.swift"))
-            actual = graphics_symbols(name, files, "implementation")
+            expected = public_symbols(name, [src], "contract")
+            files = sorted((LIB / MODULES[name][0] / "Sources" / name).rglob("*.swift"))
+            actual = public_symbols(name, files, "implementation")
             if expected != actual:
                 changes = [(expected.get(key), actual.get(key)) for key in sorted(expected.keys() | actual.keys())
                            if expected.get(key) != actual.get(key)]
                 raise ValueError(f"{target}: {name} public API mismatch: {changes}")
+            if name == "CSS":
+                # Downstream designs still need the unimplemented cascade declarations.
+                swift("-emit-module", "-module-name", name, "-package-name", "CSS", src)
             print(f"{target}: {name} matched {len(actual)} public symbols", flush=True)
         else:
             swift("-emit-module", "-module-name", name, "-package-name", MODULES[name][0], src)
@@ -290,6 +307,7 @@ def check_behavior():
         return flags
 
     build_and_test(LIB / "GraphicsCore")
+    build_and_test(LIB / "CSS")
     options = build_and_test(package)
     # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
     text = (package / "DESIGN.md").read_text()
@@ -317,7 +335,7 @@ def check_behavior():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
-    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore and SwiftText and build their iOS products")
+    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS and SwiftText and build their iOS products")
     args = parser.parse_args()
     check_products()
     sources = extract()

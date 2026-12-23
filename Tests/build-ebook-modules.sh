@@ -3,9 +3,13 @@
 build_reader_module() {
     local out="$1" package="$2" module="$3"
     shift 3
+    local file sources=()
+    while IFS= read -r file; do
+        sources+=("$file")
+    done < <(find "Libraries/$package/Sources/$module" -type f -name '*.swift' | LC_ALL=C sort)
     xcrun swiftc -swift-version 6 "$@" -parse-as-library -package-name "$package" -module-name "$module" \
         -I "$out" -emit-module -emit-module-path "$out/$module.swiftmodule" \
-        -emit-library -static Libraries/"$package"/Sources/"$module"/*.swift -o "$out/lib$module.a"
+        -emit-library -static "${sources[@]}" -o "$out/lib$module.a"
 }
 
 build_ebook_modules() {
@@ -13,8 +17,10 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     ebook_flags=(-I "$out")
-    build_reader_module "$out" SwiftMath SwiftMath "$@"
-    ebook_flags+=("$out/libSwiftMath.a")
+    for module in GraphicsCore CSS SwiftMath; do
+        build_reader_module "$out" "$module" "$module" "$@"
+        ebook_flags+=("$out/lib$module.a")
+    done
     for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookSystemRenderer EBookRenderer; do
         build_reader_module "$out" EBook "$module" "$@"
         ebook_flags+=("$out/lib$module.a")

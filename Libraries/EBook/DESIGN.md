@@ -6,7 +6,7 @@
 
 ## 模块依赖
 
-以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath，MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
+以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath 和 CSS。颜色与数值表达式由 CSS 解析，平台颜色和既有度量策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |

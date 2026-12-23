@@ -3,6 +3,7 @@
  * @brief 实现 CSS 线性、径向与圆锥渐变（含重复模式与现代色彩空间插值）的解析及原生绘制。
  */
 
+@_spi(Values) import CSS
 import EBookStyles
 import CoreGraphics
 import Foundation
@@ -241,7 +242,7 @@ struct EBookCSSGradient {
             case .value(let value): source = value
             case .perceptual(let value):
                 if perceptual { return value.components(polar: hue != nil) }
-                guard let color = value.cgColor else { return .zero }
+                guard let color = value.rgb.flatMap(EBookCSSColor.makeColor) else { return .zero }
                 source = color
             }
             guard let values = source.converted(to: space, intent: .defaultIntent, options: nil)?.components,
