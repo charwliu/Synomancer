@@ -112,10 +112,11 @@ def verify(folder, sdk, target):
     sources = sorted((LIBRARIES / "SwiftMVG/Sources/SwiftMVG").glob("*.swift"))
     module("SwiftMVG", bundle, sources)
     readme = (LIBRARIES / "SwiftMVG/README.md").read_text(encoding="utf-8")
-    example = folder / "WholePage.swift"
-    example.write_text(next(code for code in re.findall(r"^```swift\n(.*?)^```$", readme, re.M | re.S)
-                            if "func drawPage(" in code), encoding="utf-8")
-    compile_swift("-parse-as-library", "-typecheck", example)
+    examples = re.findall(r"^```swift\n(.*?)^```$", readme, re.M | re.S)
+    for name in ("drawPage", "drawTile"):
+        example = folder / f"{name}.swift"
+        example.write_text(next(code for code in examples if f"func {name}(" in code), encoding="utf-8")
+        compile_swift("-parse-as-library", "-typecheck", example)
     resources = ROOT / "Tests" / "SwiftMVGResourceTests.swift"
     compile_swift("-parse-as-library", "-typecheck", resources)
     if sdk == "macosx":

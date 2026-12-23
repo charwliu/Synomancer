@@ -15,14 +15,21 @@ private extension Gradient {
 }
 
 extension Geometry64 {
-    func vectorPath(_ matrix: Matrix64) throws -> VectorPath {
+    func vectorPath(_ matrix: Matrix64, canvas: CGRect, placement: Matrix64 = .identity,
+                    stroke: Stroke64? = nil) throws -> VectorPath {
+        let shape = try localized(to: canvas, transform: placement.compose(matrix).checked(), stroke: stroke)
         var result = VectorPath()
         func point(_ p: Point64) throws -> Point {
-            let value = Point(matrix.mapPoint(p))
+            let exact = matrix.mapPoint(p)
+            let value = Point(exact)
+            let error = Point64(value) - exact
+            guard abs(placement.a * error.x + placement.c * error.y) <= 1.0 / 256,
+                  abs(placement.b * error.x + placement.d * error.y) <= 1.0 / 256
+            else { throw MVGError.invalidGeometry }
             guard value.x.isFinite, value.y.isFinite else { throw MVGError.invalidGeometry }
             return value
         }
-        for element in path {
+        for element in shape.path {
             switch element {
             case .move(let p): result.move(to: try point(p))
             case .line(let p): result.line(to: try point(p))
@@ -47,6 +54,7 @@ final class PageReplay {
     let engine: VectorRenderer
     let options: RenderOptions
     let canvas: CGRect
+    let indexed: Bool
     var scene: Scene
     var textures: [any MTLTexture] = []
     private struct TextureKey: Hashable {
@@ -61,30 +69,47 @@ final class PageReplay {
     private var bitmaps: [BitmapKey: CGImage] = [:]
     private var remaining = 65536
 
-    init(engine: VectorRenderer, options: RenderOptions) {
+    init(engine: VectorRenderer, options: RenderOptions, indexed: Bool = false) {
+        self.indexed = indexed
         self.engine = engine
         self.options = options
-        canvas = CGRect(x: 0, y: 0, width: options.canvas.width, height: options.canvas.height)
+        canvas = CGRect(x: 0, y: 0, width: options.sample.width, height: options.sample.height)
         scene = Scene(background: options.background)
     }
 
     func render(_ plan: PagePlan) throws -> any MTLTexture {
-        try replay(plan, transform: options.pageToPixels, opacity: 1, blend: .clip)
+        let sample = options.sample
+        let shift = Matrix64(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
+        let local = try shift.compose(options.pageToPixels).checked()
+        try replay(plan, transform: local, opacity: 1, blend: .clip)
         try Task.checkCancellation()
-        return try engine.render(scene, width: options.canvas.width, height: options.canvas.height,
+        return try engine.render(scene, width: options.sample.width, height: options.sample.height,
                                  images: textures, antialiasing: options.antialiasing)
     }
 
     private func replay(_ plan: PagePlan, transform: Matrix64, opacity: Float, blend: Blend) throws {
         guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
         let boundary = try Geometry64(plan.bounds.mvgPath)
-        scene.beginClip(try boundary.vectorPath(transform), blend: blend, opacity: opacity)
+        scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
         defer { scene.endClip() }
         var suppressed = 0
         // Only adjacent text with identical enclosing clips may share coverage.
         // Flush before any state boundary or non-text draw to preserve order.
         var textLayer: PageReplay?
-        for command in plan.recording.commands {
+        let commands = plan.recording.commands
+        let selection: ReplaySelection?
+        if indexed {
+            let query = canvas.insetBy(dx: -2, dy: -2).applying(transform.inverted())
+            selection = try plan.spatial.query(query.validMVGRect ? query : plan.bounds,
+                                               nativeBitmap: options.textRasterization == .nativeBitmap)
+        } else {
+            selection = nil
+        }
+        var previousGroup: Int?
+        for offset in 0..<(selection?.commands.count ?? commands.count) {
+            let index = selection?.commands[offset] ?? offset
+            let command = commands[index]
+            let indices = selection?.glyphs[index]
             try Task.checkCancellation()
             guard remaining > 0 else { throw MVGError.capacityExceeded }
             remaining -= 1
@@ -99,11 +124,17 @@ final class PageReplay {
             if options.antialiasing != .area,
                case .text(let run, let brush, let state) = command {
                 guard state.blend == .normal else { throw MVGError.unsupportedFeature }
+                let group = plan.spatial.textGroups[index]
+                if let layer = textLayer, group != previousGroup {
+                    try compositeText(layer)
+                    textLayer = nil
+                }
+                previousGroup = group
                 if !run.glyphs.isEmpty {
                     let layer = textLayer ?? PageReplay(engine: engine, options: options)
                     layer.scene.background = .clear
                     try layer.glyphs(run, brush: brush, state: state,
-                                     matrix: transform.compose(state.transform).checked(), plan: plan)
+                                     matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
                     textLayer = layer
                 }
                 continue
@@ -117,7 +148,7 @@ final class PageReplay {
                 let placement = try transform.compose(matrix).checked()
                 guard alpha > 0, !path.bounds.isEmpty, path.bounds.applying(placement).intersects(canvas)
                 else { suppressed = 1; continue }
-                scene.beginClip(try path.vectorPath(placement), rule: rule, blend: mode, opacity: alpha)
+                scene.beginClip(try path.vectorPath(placement, canvas: canvas), rule: rule, blend: mode, opacity: alpha)
             case .end: scene.endClip()
             case .child(let child, let matrix, let alpha, let mode):
                 guard let next = plan.children[child.id] else { throw MVGError.invalidResource }
@@ -132,7 +163,7 @@ final class PageReplay {
                 try drawImage(image, rect: rect, matrix: matrix, opacity: state.fill, blend: state.blend)
             case .text(let run, let brush, let state):
                 try glyphs(run, brush: brush, state: state, matrix: transform.compose(state.transform).checked(),
-                             plan: plan)
+                             plan: plan, indices: indices)
             }
         }
         if let layer = textLayer { try compositeText(layer) }
@@ -175,7 +206,7 @@ final class PageReplay {
             placement = try matrix.compose(imageToUser).checked()
             paint = .image(try slot(image), opacity: opacity, extend: mode)
         }
-        let path = try shape.vectorPath(local)
+        let path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
         withBlend(state.blend) {
             if let stroke {
                 var style = Stroke(width: Float(stroke.width), join: stroke.join,

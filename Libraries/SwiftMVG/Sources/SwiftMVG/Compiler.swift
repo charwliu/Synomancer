@@ -25,13 +25,15 @@ func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws 
 /// Compiled sublists retain their own resource domains. Repeated placements
 /// share the same plan without flattening a potentially exponential tree.
 final class PagePlan: Sendable {
+    let spatial: SpatialIndex
     let bounds: CGRect
     let recording: Recording
     let children: [UUID: PagePlan]
     let outlines: [GlyphKey: Geometry64]
 
     init(list: DisplayList, recording: Recording, children: [UUID: PagePlan],
-         outlines: [GlyphKey: Geometry64]) {
+         outlines: [GlyphKey: Geometry64]) throws {
+        spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines)
         self.bounds = list.bounds
         self.recording = recording
         self.children = children
@@ -47,7 +49,11 @@ struct Compiler {
     mutating func compile(_ list: DisplayList) throws -> CompiledScene {
         var local = [UUID: PagePlan]()
         var visiting = Set<UUID>()
-        let plan = try build(list, local: &local, visiting: &visiting)
+        // Publish the new subplans and LRU order together only after the root succeeds.
+        var pending = self
+        let plan = try pending.build(list, local: &local, visiting: &visiting)
+        try Task.checkCancellation()
+        self = pending
         return CompiledScene(listID: list.id, bounds: list.bounds, storage: plan)
     }
 
@@ -70,7 +76,7 @@ struct Compiler {
             children[child.id] = try build(child, local: &local, visiting: &visiting)
         }
         try Task.checkCancellation()
-        let plan = PagePlan(list: list, recording: recording, children: children, outlines: outlines)
+        let plan = try PagePlan(list: list, recording: recording, children: children, outlines: outlines)
         local[list.id] = plan
         compilationCount += 1
         if recent.count >= 16 { cache.removeValue(forKey: recent.removeFirst()) }

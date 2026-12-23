@@ -20,22 +20,19 @@ extension PageReplay {
         guard !layer.scene.draws.isEmpty else { return }
         guard textures.count < 64 else { throw MVGError.capacityExceeded }
         try Task.checkCancellation()
-        let image = try engine.render(layer.scene, width: options.canvas.width, height: options.canvas.height,
+        let image = try engine.render(layer.scene, width: options.sample.width, height: options.sample.height,
                                       images: layer.textures, antialiasing: .area)
         scene.fill(.rect(0, 0, Float(canvas.width), Float(canvas.height)), with: .image(textures.count))
         textures.append(image)
     }
 
     func glyphs(_ run: GlyphRun, brush: Brush, state: GraphicsState, matrix: Matrix64,
-                        plan: PagePlan) throws {
-        let size = Matrix64(scaleX: run.fontSize, y: run.fontSize)
-        for i in run.glyphs.indices {
+                plan: PagePlan, indices: [Int]?) throws {
+        for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
-            let position = run.positions[i]
-            let local = run.glyphTransforms?[i] ?? .identity
+            let i = indices?[offset] ?? offset
             let glyph = run.glyphs[i]
-            let translate = Matrix64(translationX: position.x, y: position.y)
-            let toUser = try run.runToUser.compose(translate).compose(local).compose(size).checked()
+            let toUser = try run.placement(at: i)
             if options.textRasterization != .nativeBitmap,
                let outline = plan.outlines[GlyphKey(font: run.font, glyph: glyph)] {
                 guard !outline.path.isEmpty else { continue }
@@ -64,6 +61,9 @@ extension PageReplay {
                 guard let bitmap = try resources.bitmap(font: run.font, glyph: glyph, pixelsPerEm: em)
                 else { throw MVGError.missingGlyph }
                 guard bitmap.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
+                // Bitmap bearings become known only at the requested scale.
+                // Cull before fetching pixels or reserving a texture slot.
+                guard bitmap.boundsInEm.applying(pixels).intersects(canvas) else { continue }
                 let image = try bitmapImage(bitmap.image, plan: plan)
                 var tint: RGBA?
                 if !bitmap.isColor {

@@ -4,11 +4,11 @@ import XCTest
 @testable import SwiftMVG
 
 private let font = FontID(value: UUID())
-private let photo = ImageID(value: UUID())
+let photo = ImageID(value: UUID())
 private let page = CGRect(x: 0, y: 0, width: 64, height: 64)
 private let pixels = PixelRect(x: 0, y: 0, width: 64, height: 64)
 
-private struct Resources: MVGResourceSnapshot {
+struct Resources: MVGResourceSnapshot {
     let scopeID: UUID
     let references: MVGResourceUse
     let color: CGFloat
@@ -58,7 +58,7 @@ private func options(_ matrix: Matrix64 = .identity, aa: Antialiasing = .area) -
     RenderOptions(canvas: pixels, pageToPixels: matrix, region: pixels, antialiasing: aa)
 }
 
-private func glyphRun(_ glyphs: [UInt32], _ positions: [Point64]) -> GlyphRun {
+func glyphRun(_ glyphs: [UInt32], _ positions: [Point64]) -> GlyphRun {
     GlyphRun(id: UUID(), font: font, fontSize: 10, glyphs: glyphs, positions: positions,
              advances: Array(repeating: Point64(100, 0), count: glyphs.count), orientation: .verticalRightToLeft,
              glyphTransforms: nil, runToUser: .init(translationX: 2, y: 20), drawingMode: .fill)
@@ -259,9 +259,9 @@ extension WholePageTests {
         XCTAssertTrue(completed)
         do {
             _ = try await renderer.render(list, options: .init(canvas: pixels, pageToPixels: .identity,
-                                                               region: .init(x: 1, y: 1, width: 8, height: 8)))
-            XCTFail("Partial request was accepted")
-        } catch MVGError.unsupportedFeature {}
+                                                               region: .init(x: 60, y: 1, width: 8, height: 8)))
+            XCTFail("Out-of-bounds request was accepted")
+        } catch MVGError.invalidTarget {}
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await renderer.render(list, options: options())

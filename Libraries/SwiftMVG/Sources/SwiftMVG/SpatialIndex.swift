@@ -1,0 +1,164 @@
+import CoreGraphics
+
+extension GlyphRun {
+    func placement(at i: Int) throws -> Matrix64 {
+        let point = positions[i]
+        return try runToUser.compose(.init(translationX: point.x, y: point.y))
+            .compose(glyphTransforms?[i] ?? .identity)
+            .compose(.init(scaleX: fontSize, y: fontSize)).checked()
+    }
+}
+
+private extension CGRect {
+    func expanded(for stroke: Stroke64?) -> CGRect {
+        guard let stroke else { return self }
+        // Expand before the CTM, including square caps and miter tips under shear.
+        let reach = stroke.width * max(2, stroke.miterLimit) * 0.5
+        return insetBy(dx: -reach, dy: -reach)
+    }
+
+    func conservative(in fallback: CGRect) -> CGRect {
+        if isNull { return .null }
+        guard [minX, minY, maxX, maxY].allSatisfy(\.isFinite) else { return fallback }
+        return intersection(fallback)
+    }
+}
+
+struct ReplaySelection {
+    let commands: [Int]
+    let glyphs: [Int: [Int]]
+    let testedLeaves: Int
+}
+
+/// One immutable hierarchy per list. Child placements point into their own list's index.
+/// Parent links and matching ends avoid copying the clip stack into every leaf.
+struct SpatialIndex: Sendable {
+    private struct Leaf: Sendable {
+        let bounds: CGRect
+        let command: Int
+        let glyph: Int?
+    }
+    private struct Node: Sendable {
+        let bounds: CGRect
+        let range: Range<Int>
+        let children: (Int, Int)?
+    }
+    private var nodes = [Node]()
+    private var leaves = [Leaf]()
+    private var parents = [Int]()
+    private var ends = [Int: Int]()
+    private var bitmapRuns = [(Int, CGRect)]()
+    private(set) var textGroups = [Int]()
+
+    init(bounds: CGRect, commands: [Command], outlines: [GlyphKey: Geometry64]) throws {
+        var enclosing = -1
+        var clip = bounds
+        var saved = [CGRect]()
+        var groups = [Int]()
+        var group = 0
+        for (index, command) in commands.enumerated() {
+            try Task.checkCancellation()
+            parents.append(enclosing)
+            switch command {
+            case .text: groups.append(group)
+            default:
+                group += 1
+                groups.append(group)
+            }
+            func add(_ rect: CGRect, glyph: Int? = nil) {
+                let box = rect.conservative(in: clip)
+                if !box.isNull { leaves.append(.init(bounds: box, command: index, glyph: glyph)) }
+            }
+            switch command {
+            case .clip(let path, let transform, _, _, _):
+                enclosing = index
+                saved.append(clip)
+                clip = path.bounds.isEmpty ? .null : path.bounds.applying(transform).conservative(in: clip)
+            case .end:
+                guard enclosing >= 0, let previous = saved.popLast() else { throw MVGError.invalidState }
+                ends[enclosing] = index
+                enclosing = parents[enclosing]
+                clip = previous
+            case .shape(let shape, _, _, let stroke, let state):
+                if !shape.path.isEmpty { add(shape.bounds.expanded(for: stroke).applying(state.transform)) }
+            case .image(_, let rect, let state):
+                add(rect.applying(state.transform))
+            case .child(let list, let placement, _, _):
+                add(list.bounds.applying(placement))
+            case .text(let run, _, let state):
+                // Forced native bitmaps can have different bearings at every scale.
+                bitmapRuns.append((index, clip))
+                let stroke: Stroke64?
+                switch run.drawingMode {
+                case .fill: stroke = nil
+                case .stroke(let style), .fillAndStroke(_, let style): stroke = style
+                }
+                for i in run.glyphs.indices {
+                    try Task.checkCancellation()
+                    let key = GlyphKey(font: run.font, glyph: run.glyphs[i])
+                    guard let outline = outlines[key] else { add(clip, glyph: i); continue }
+                    if outline.path.isEmpty { continue }
+                    let ink = try outline.bounds.applying(run.placement(at: i))
+                    add(ink.expanded(for: stroke).applying(state.transform), glyph: i)
+                }
+            }
+        }
+        guard enclosing < 0 else { throw MVGError.invalidState }
+        textGroups = groups
+        if !leaves.isEmpty { _ = try build(leaves.indices) }
+    }
+
+    private mutating func build(_ range: Range<Int>) throws -> Int {
+        try Task.checkCancellation()
+        let bounds = leaves[range].reduce(CGRect.null) { $0.union($1.bounds) }
+        var children: (Int, Int)?
+        if range.count > 8 {
+            let axis: KeyPath<CGRect, CGFloat> = bounds.width >= bounds.height ? \.midX : \.midY
+            leaves[range].sort { $0.bounds[keyPath: axis] < $1.bounds[keyPath: axis] }
+            let mid = range.lowerBound + range.count / 2
+            let left = try build(range.lowerBound..<mid)
+            let right = try build(mid..<range.upperBound)
+            children = (left, right)
+        }
+        nodes.append(.init(bounds: bounds, range: range, children: children))
+        return nodes.count - 1
+    }
+
+    func query(_ rect: CGRect, nativeBitmap: Bool) throws -> ReplaySelection {
+        var chosen = Set<Int>()
+        var glyphs = [Int: [Int]]()
+        var tested = 0
+        func include(_ command: Int) {
+            guard chosen.insert(command).inserted else { return }
+            var parent = parents[command]
+            while parent >= 0, chosen.insert(parent).inserted {
+                if let end = ends[parent] { chosen.insert(end) }
+                parent = parents[parent]
+            }
+        }
+        func visit(_ index: Int) throws {
+            try Task.checkCancellation()
+            let node = nodes[index]
+            guard node.bounds.intersects(rect) else { return }
+            if let (left, right) = node.children {
+                try visit(left)
+                try visit(right)
+                return
+            }
+            tested += node.range.count
+            for leaf in leaves[node.range] where leaf.bounds.intersects(rect) {
+                if let glyph = leaf.glyph {
+                    if nativeBitmap { continue }
+                    glyphs[leaf.command, default: []].append(glyph)
+                }
+                include(leaf.command)
+            }
+        }
+        if !nodes.isEmpty { try visit(nodes.count - 1) }
+        if nativeBitmap {
+            for (index, clip) in bitmapRuns where clip.intersects(rect) { include(index) }
+        }
+        for key in Array(glyphs.keys) { glyphs[key]?.sort() }
+        return ReplaySelection(commands: chosen.sorted(), glyphs: glyphs, testedLeaves: tested)
+    }
+}

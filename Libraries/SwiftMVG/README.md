@@ -6,7 +6,7 @@ MVG 代表 Metal Vector Graphics。
 
 [V1 绘制与渲染接口设计](DESIGN.md) 已冻结绘制列表、异步 Metal 瓦片渲染和 MVGText 的源代码契约，并列出 SVG、PDF 和 EPUB 的接入计划。下文示例使用当前已实现的接口。
 
-## 记录和整页重放
+## 记录与重放
 
 ```swift
 import SwiftMVG
@@ -25,7 +25,26 @@ func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -
 }
 ```
 
-创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页入口自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。局部请求、外部命令缓冲区及字体提取属于后续阶段，详见[设计说明](DESIGN.md)。
+创建一次 `try MVGRenderer()` 并复用。记录器由单个任务使用，封存后可把同一份列表交给多个任务。资源应独立于文档的打开状态，动态提供者实现 `MVGResourceFreezing`。整页与局部入口均自动编译，也可以提前调用 `compile`。用 `bindFragmentTexture(to:index:)` 绑定结果，保留返回值到最后一次采样完成。外部命令缓冲区及字体提取属于后续工作，详见[设计说明](DESIGN.md)。
+
+## 局部重放
+
+同一份列表与整页共用画布和变换，只改变请求区域及外扩量。下面的右下区域在画布边缘截断外扩，返回 490 × 290 的纹理。从纹理坐标 (2, 2) 取出 488 × 288 像素合成到 (512, 512)，避免重复叠加边缘。
+
+```swift
+import SwiftMVG
+import CoreGraphics
+
+func drawTile(_ list: DisplayList, renderer: MVGRenderer) async throws -> RenderedTile {
+    let options = RenderOptions(canvas: .init(x: 0, y: 0, width: 1000, height: 800),
+                                pageToPixels: .identity,
+                                region: .init(x: 512, y: 512, width: 488, height: 288),
+                                bleed: 2)
+    return try await renderer.render(list, options: options)
+}
+```
+
+用 `region` 的原点减去 `sample` 的原点即可得到有效区域在纹理中的起点。采样区和筛选后的绘制命令仍受单批容量限制。
 
 ## 同步绘制示例
 
