@@ -6,7 +6,7 @@
 
 ### 前七阶段实现与验收边界
 
-[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 已使用共享场景，EBook 书内入口保留现有实现。
+[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
 
 - [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析 UTF-8 静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。引用以原始 source 为基址，按发现顺序去重。解析时不解码图像，不主动打开链接。拒绝 DTD、实体声明、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
@@ -52,7 +52,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
-- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。阅读器接入留在后续阶段。
+- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。书内接入范围见第八阶段。
 
 ### 第六阶段 · Metal 对照
 
@@ -84,6 +84,12 @@ try SVGSystemRenderer.draw(scene, in: context)
 - 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。显式 overflow 为 visible 时允许溢出。奇异变换下子树不可见且不参与命中。
 - [文字装饰](Sources/SVG/SVGText/Decorations.swift) 使用 CSS 求值结果，在定位后的基线上合并相邻水平字形簇，输出实线、双线、虚线、点线或波浪线矢量命令。装饰继承文字分组、裁剪和填充透明度，不产生新的原文或命中。下划线与上划线先于字形绘制，删除线最后绘制。虚线、点线与波浪线的展开计入场景段数预算。未显式指定的线宽和偏移按字号估算。
 - 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
+
+### 第八阶段 · EBook 书内 SVG
+
+- EBookLayout 为独立 SVG 书页和固定 XHTML 的内联 SVG 保存[已求值图形](Sources/SVG/SVGRendering/ResolvedArtwork.swift)。标准路径使用同一套有界扫描器。书内样式、描边轮廓和变换已经求值，绘制时按图层顺序提交填充命令，保留原文档路径、节点和 use 链。这个仅供绘制的 SPI 不生成第二份文字、命中或无障碍树。
+- 普通书包 SVG 图片由 EBook 在已授权字节上建立 SVGDocument，按实际视口生成完整场景。需要书内字体、嵌套资源、条件选择或特殊视图的图片，以及不能无损转换的混合图层，沿用出版物绘制逻辑。适用条件及缓存边界见[书内 SVG](../EBook/docs/SVG.md)。
+- EBookSystemRenderer 在单次同步绘制范围内调用 SVGSystemRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文字快照和整页 MVG 录制仍是后续工作。公开声明保持冻结。
 
 ## 1. 模块与产品
 

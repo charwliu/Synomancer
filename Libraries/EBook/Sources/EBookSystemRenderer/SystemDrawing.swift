@@ -7,6 +7,7 @@ import CoreGraphics
 import EBookLayout
 import EBookStyles
 import Foundation
+import SVGSystemRenderer
 @_spi(Reader) import EBook
 
 extension EBookLayout {
@@ -184,12 +185,16 @@ extension EBookLayout {
      * @param context 目标 Core Graphics 绘制上下文。
      */
     public func draw(_ page: EBookNativePage, in context: CGContext) {
-        if page.tableOnly {
-            page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
-                                  highlights: page.highlights, rubyMatch: page.rubyMatch)
-        } else {
-            page.layout.draw(page: page.index, in: context, selection: page.selection,
-                             highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper)
+        EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
+            try SVGSystemRenderer.draw(scene, in: target)
+        }) {
+            if page.tableOnly {
+                page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
+                                      highlights: page.highlights, rubyMatch: page.rubyMatch)
+            } else {
+                page.layout.draw(page: page.index, in: context, selection: page.selection,
+                                 highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper)
+            }
         }
     }
 }

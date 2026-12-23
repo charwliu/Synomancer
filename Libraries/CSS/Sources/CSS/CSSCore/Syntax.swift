@@ -265,12 +265,17 @@ import Foundation
      * @return 元组 `(decoded, rest)`，分别为解码后的字符串内容与闭合引号后的剩余文本；格式非法时返回 `nil`。
      */
     public static func quotedCSSString(_ value: Substring) -> (String, String)? {
+        quotedSlice(value).map { ($0.0, String($0.1)) }
+    }
+
+    /// Keep the caller's indices for consumers that slice the consumed token.
+    static func quotedSlice(_ value: Substring) -> (String, Substring)? {
         guard let quote = value.unicodeScalars.first, quote == "\"" || quote == "'" else { return nil }
         var rest = value.unicodeScalars.dropFirst()
         var data = String.UnicodeScalarView()
         let newlines: Set<Unicode.Scalar> = ["\n", "\r", "\u{c}"]
         while let scalar = rest.popFirst() {
-            if scalar == quote { return (String(data), String(rest)) }
+            if scalar == quote { return (String(data), value[rest.startIndex...]) }
             if newlines.contains(scalar) { return nil }
             guard scalar == "\\" else {
                 data.append(scalar)

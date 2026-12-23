@@ -73,9 +73,9 @@ import Foundation
         guard wrapped || quoted else { return nil }
         var value = ""
         if body.first == "'" || body.first == "\"" {
-            guard let (url, rest) = quotedCSSString(body) else { return nil }
+            guard let (url, rest) = quotedSlice(body) else { return nil }
             value = url
-            body = rest[...].drop(while: isCSSWhitespace)
+            body = rest.drop(while: isCSSWhitespace)
         } else {
             guard wrapped else { return nil }
             var i = body.startIndex

@@ -299,6 +299,7 @@ def check_behavior():
     build_and_test(LIB / "GraphicsCore")
     build_and_test(LIB / "CSS")
     build_and_test(LIB / "SVG")
+    build_and_test(LIB / "EBook")
     options = build_and_test(package)
     # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
     text = (package / "DESIGN.md").read_text()
@@ -326,7 +327,7 @@ def check_behavior():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
-    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS, SVG and SwiftText and build their iOS products")
+    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS, SVG, EBook and SwiftText and build their iOS products")
     args = parser.parse_args()
     check_products()
     sources = extract()

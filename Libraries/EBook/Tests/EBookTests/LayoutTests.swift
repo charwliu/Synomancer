@@ -1,6 +1,8 @@
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookSystemRenderer
-import EBookLayout
+@testable import EBookLayout
+import SVG
+import SVGSystemRenderer
 import EBookStyles
 import XCTest
 @_spi(Reader) import EBook
@@ -19,13 +21,16 @@ private struct LayoutBook: ChapterFlowPublication {
     let chapters: [ParsedChapter]
     var chapterStyles: any ChapterStyleSupport.Type { TestStyles.self }
 
-    init(_ bodies: [String], fixed: CGSize? = nil) throws {
+    let images: [String: Data]
+
+    init(_ bodies: [String], fixed: CGSize? = nil, standalone: Bool = false, images: [String: Data] = [:]) throws {
+        self.images = images
         let items = bodies.indices.map {
             ChapterModel.SpineItem.kindle(index: $0, id: "part-\($0)", mediaType: "application/xhtml+xml", isLinear: true)
         }
         spine = items
         chapters = try bodies.enumerated().map { index, body in
-            let markup = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\(body)</body></html>"
+            let markup = standalone ? body : "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\(body)</body></html>"
             var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: String(index)))
             try builder.read(Markup.read(Data(markup.utf8)), publicationLanguage: "en",
                              fixedMarkup: fixed != nil, fixedPageSize: fixed)
@@ -35,8 +40,11 @@ private struct LayoutBook: ChapterFlowPublication {
     }
 
     func chapter(at index: Int) throws -> ParsedChapter { chapters[index] }
-    func isSVGImage(_ reference: EBookReference) -> Bool { false }
-    func data(for reference: EBookReference, limit: Int) throws -> Data? { nil }
+    func isSVGImage(_ reference: EBookReference) -> Bool { images[reference.path] != nil }
+    func data(for reference: EBookReference, limit: Int) throws -> Data? {
+        guard let data = images[reference.path], data.count <= limit else { return nil }
+        return data
+    }
     func fontData(for reference: EBookReference, limit: Int) throws -> Data? { nil }
     func styleResource(_ href: String, from source: String) -> EBookReference? { nil }
     func stylesheet(for reference: EBookReference, limit: Int) throws -> String? { nil }
@@ -159,5 +167,154 @@ extension LayoutTests {
         XCTAssertEqual(pixels[30], 0)
         XCTAssertGreaterThan(pixels[40], 0)
         XCTAssertEqual(context.ctm, .identity)
+    }
+}
+
+private final class SceneProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [SVGScene] = []
+    var scenes: [SVGScene] { lock.withLock { recorded } }
+
+    func render(_ scene: SVGScene, in context: CGContext) throws {
+        try SVGSystemRenderer.draw(scene, in: context)
+        lock.withLock { recorded.append(scene) }
+    }
+}
+
+extension LayoutTests {
+    private func canvas() throws -> CGContext {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 240, height: 240, bitsPerComponent: 8,
+            bytesPerRow: 960, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.translateBy(x: 0, y: 240)
+        context.scaleBy(x: 1, y: -1)
+        return context
+    }
+
+    func testSharedFixedAndInlineSVG() throws {
+        let size = CGSize(width: 240, height: 240)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">
+        <path fill="red" fill-opacity=".5" stroke="blue" stroke-width="4" fill-rule="evenodd"
+              d="M20 20H120V120H20Z M40 40H80V80H40Z"/>
+        <text x="20" y="180">Book</text></svg>
+        """
+        for standalone in [true, false] {
+            let book = try LayoutBook([svg], fixed: size, standalone: standalone)
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                         configuration: .init(viewport: size, appearance: .init()))
+            let page = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
+            let renderer = SystemPageRenderer()
+            let target = try canvas(), original = try canvas(), normal = try canvas()
+            let probe = SceneProbe()
+            EBookSVGReplay.$draw.withValue(probe.render) { renderer.draw(page, in: target) }
+            EBookSVGReplay.$draw.withValue({ _, _ in throw SVGError.unsupported("test") }) {
+                renderer.draw(page, in: original)
+            }
+            renderer.draw(page, in: normal)
+            XCTAssertEqual(probe.scenes.count, 1)
+            guard case .push(let instance, _) = probe.scenes.first?.commands.first else {
+                return XCTFail("Missing publication artwork")
+            }
+            XCTAssertEqual(instance.source, "0")
+            XCTAssertEqual(memcmp(target.data!, original.data!, 960 * 240), 0)
+            XCTAssertEqual(memcmp(target.data!, normal.data!, 960 * 240), 0)
+            XCTAssertNotNil(layout.fixedTextPoint(for: 0, onPage: 0))
+        }
+    }
+
+    func testSharedSVGAssetViewports() throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <defs><linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+        <rect width="100" height="100" fill="url(#g)"/></svg>
+        """
+        let book = try LayoutBook([], images: ["art.svg": Data(svg.utf8)])
+        let images = EBookSVGImages(publication: book)
+        let probe = SceneProbe()
+        let context = try canvas()
+        EBookSVGReplay.$draw.withValue(probe.render) {
+            for width in [100, 200, 100] {
+                XCTAssertTrue(images.draw(.init(path: "art.svg"), in: CGRect(x: 10, y: 20, width: width, height: 100),
+                                          context: context, svgImageElement: false))
+            }
+        }
+        XCTAssertEqual(probe.scenes.map { $0.bounds.size.width }, [100, 200, 100])
+        let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(bytes[30 * 4 + 3], 0)
+        XCTAssertGreaterThan(bytes[40 * 960 + 20 * 4], 180)
+        XCTAssertGreaterThan(bytes[40 * 960 + 140 * 4 + 2], 180)
+    }
+}
+
+extension LayoutTests {
+    func testSVGUseProvenanceAndCancellation() throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+          <defs><path id="tile" d="M0 0 H40 V40 H0Z"/></defs>
+          <use href="#tile" x="20" y="20"/><use href="#tile" x="100" y="100"/>
+        </svg>
+        """
+        let size = CGSize(width: 240, height: 240)
+        let book = try LayoutBook([svg], fixed: size, standalone: true)
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                     configuration: .init(viewport: size, appearance: .init()))
+        let page = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
+        let renderer = SystemPageRenderer()
+        let probe = SceneProbe(), target = try canvas(), cancelled = try canvas()
+        EBookSVGReplay.$draw.withValue(probe.render) { renderer.draw(page, in: target) }
+        let instances = probe.scenes.compactMap { scene -> SVGInstance? in
+            guard case .push(let instance, _) = scene.commands.first else { return nil }
+            return instance
+        }
+        XCTAssertEqual(instances.count, 2)
+        XCTAssertEqual(instances.first?.node, instances.last?.node)
+        XCTAssertNotEqual(instances.first?.useChain, instances.last?.useChain)
+        EBookSVGReplay.$draw.withValue({ _, _ in throw CancellationError() }) {
+            renderer.draw(page, in: cancelled)
+        }
+        // Fixed pages always paint a white backdrop, even without the reader's paper.
+        let red = 30 * 960 + 30 * 4
+        XCTAssertEqual(target.data!.load(fromByteOffset: red, as: UInt8.self), 0)
+        XCTAssertEqual(cancelled.data!.load(fromByteOffset: red, as: UInt8.self), 255)
+    }
+
+    func testBookSVGAssetsRespectPublicationAndFragment() throws {
+        let context = try canvas()
+        let probe = SceneProbe()
+        for color in ["red", "blue"] {
+            let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+              <view id="right" viewBox="100 0 100 100"/>
+              <rect width="100" height="100" fill="\(color)"/>
+              <rect x="100" width="100" height="100" fill="lime"/>
+            </svg>
+            """
+            let images = EBookSVGImages(publication: try LayoutBook([], images: ["same.svg": Data(svg.utf8)]))
+            let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+            EBookSVGReplay.$draw.withValue(probe.render) {
+                XCTAssertTrue(images.draw(.init(path: "same.svg"), in: CGRect(x: 0, y: 0, width: 200, height: 100),
+                                          context: context, svgImageElement: false))
+                XCTAssertEqual(bytes[20 * 960 + 20 * 4 + (color == "red" ? 0 : 2)], 255)
+                XCTAssertTrue(images.draw(.init(path: "same.svg", fragment: "right"),
+                                          in: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                          context: context, svgImageElement: false))
+                XCTAssertEqual(bytes[20 * 960 + 20 * 4 + 1], 255)
+            }
+        }
+    }
+}
+
+extension LayoutTests {
+    func testPackagedSVGFilterURLRetainsStylesheetIndices() throws {
+        for quote in ["'", "\"", ""] {
+            let prefix = "opacity(.5) grayscale(.2) "
+            let token = "url(\(quote)../art/画.svg#paint\(quote)) "
+            let filter = prefix + token + "brightness(1)"
+            let rest = filter.dropFirst(prefix.count)
+            let address = try XCTUnwrap(EBookCSS.address(in: rest))
+            XCTAssertEqual(address.url, "../art/画.svg#paint")
+            XCTAssertEqual(address.rest, "brightness(1)")
+            XCTAssertEqual(address.rest.startIndex, filter.index(filter.startIndex, offsetBy: prefix.count + token.count))
+        }
     }
 }

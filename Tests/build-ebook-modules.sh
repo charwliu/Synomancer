@@ -17,8 +17,14 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     ebook_flags=(-I "$out")
-    for module in GraphicsCore CSS SwiftMath; do
-        build_reader_module "$out" "$module" "$module" "$@"
+    local package
+    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT CSS SwiftMath SVG SVGSystemRenderer; do
+        case "$module" in
+            GraphicsCore*) package=GraphicsCore ;;
+            SVG*) package=SVG ;;
+            *) package="$module" ;;
+        esac
+        build_reader_module "$out" "$package" "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done
     for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookSystemRenderer EBookRenderer; do

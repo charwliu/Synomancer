@@ -4,6 +4,7 @@
  */
 
 import PublicationCore
+import SVG
 import EBookStyles
 import CoreText
 import Foundation
@@ -792,6 +793,8 @@ public struct EBookFixedPage {
         fileprivate var paintClip: CGPath?
         /// @brief 对应 SVG 元素的 `visibility` 是否可见；不可见时跳过绘制但仍可按 `pointer-events` 命中。
         fileprivate(set) var svgVisible = true
+        fileprivate var svgNode: EBookSVGReplay.Origin?
+        fileprivate var svgArtwork: SVGScene?
 
         /// @brief 当前图层是否被显式排除在指针命中测试之外。
         fileprivate var excludesPointer: Bool {
@@ -1285,8 +1288,14 @@ public struct EBookFixedPage {
                                            artwork == nil || artwork?.link == link ? link : nil)
             }
         }
+        var sceneSegments = 500_000
         func clearGeometry(_ layers: inout [Layer]) {
             for index in layers.indices {
+                if let node = layers[index].svgNode, case .vector(let vector) = layers[index].content {
+                    layers[index].svgArtwork = try? EBookSVGReplay.artwork(vector, origin: node,
+                                                                          remaining: &sceneSegments)
+                    layers[index].svgNode = nil
+                }
                 layers[index].anchorPaths = []
                 layers[index].accessibilityArtworkPaths = []
                 layers[index].objectGeometry = nil
@@ -1433,7 +1442,10 @@ public struct EBookFixedPage {
                     drawImage?(reference, rect, canvas, decodeSize, false, .auto)
                 }
             case .boxShadow(let shadow): shadow.draw(in: context, limit: limit)
-            case .vector(let vector): vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
+            case .vector(let vector):
+                if !EBookSVGReplay.replay(layer.svgArtwork, in: context) {
+                    vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
+                }
             }
             context.restoreGState()
         }
@@ -5860,6 +5872,10 @@ public struct EBookFixedPage {
                     }
                 }
                 var layer = Layer(content: .vector(painting), clip: clip, link: link)
+                func nodeID(_ path: [Int]) -> String { path.map(String.init).joined(separator: "/") }
+                let chain = instance?.ancestors.compactMap { $0.0.name == "use" ? nodeID($0.0.path) : nil }
+                layer.svgNode = .init(source: textLayout.chapter.reference.path, node: nodeID(element.path),
+                                      useChain: chain ?? [])
                 layer.svgVisible = visible
                 layer.pointerRegion = region
                 if retainGeometry { layer.objectGeometry = (vector, map) }
@@ -8751,7 +8767,10 @@ public struct EBookFixedPage {
      * @return 解析得到的 `CGPath`（遇到语法错误时截断保留此前完整段）；超出大小上限时返回 `nil`。
      */
     private static func svgPath(_ source: String, markers: EBookSVGMarkers.Path?) -> CGPath? {
-        parsePath(source, markers: markers, recover: true)
+        guard supportsPathDataSize(source), !Task.isCancelled else { return nil }
+        if markers == nil, let path = try? EBookSVGReplay.path(source) { return path }
+        // Marker tangents and partial recovery need the host's segment callback.
+        return parsePath(source, markers: markers, recover: true)
     }
 
     /**

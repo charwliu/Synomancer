@@ -7,6 +7,7 @@ import PublicationCore
 import EBookStyles
 import CoreGraphics
 import Foundation
+import SVG
 
 /**
  * @brief 图像的固有尺寸与固有纵横比描述。
@@ -102,6 +103,8 @@ final class EBookSVGResources {
      * @brief 已解析的独立静态 SVG 文档及其样式、DOM 索引与固有尺寸元数据。
      */
     struct Document {
+        /// Self-contained artwork only. Publication-specific resources stay with the host.
+        let artwork: SVGDocument?
         /// @brief SVG 文档解析生成的章节结构。
         let chapter: EBookChapter
         /// @brief 仅作用于该 SVG 文档内部的嵌入式样式表。
@@ -415,7 +418,20 @@ final class EBookSVGResources {
                                                         ratio: ratio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let hasAspectRatio = EBookFixedPage.viewBox(element).map { !$0.isEmpty } == true || (width != nil && height != nil)
-        return Document(chapter: chapter, stylesheet: stylesheet, children: children,
+        let artwork: SVGDocument?
+        if chapter.elements.allSatisfy({ element in
+            !["text", "image", "switch", "foreignobject"].contains(element.name.lowercased())
+                && element.attributes.keys.allSatisfy {
+                    !["systemlanguage", "requiredextensions", "requiredfeatures", "shape-rendering"].contains($0.lowercased())
+                }
+        }), let parsed = try? SVGDocument(data: data, source: reference.path,
+                                         limits: SVGLimits(inputBytes: 4 * 1024 * 1024)),
+           parsed.references.isEmpty {
+            artwork = parsed
+        } else {
+            artwork = nil
+        }
+        return Document(artwork: artwork, chapter: chapter, stylesheet: stylesheet, children: children,
                         intrinsicSize: intrinsicSize, hasAspectRatio: hasAspectRatio)
     }
 }

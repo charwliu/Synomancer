@@ -7,6 +7,7 @@ import EBookStyles
 import CoreGraphics
 import CoreText
 import Foundation
+import SVG
 
 /**
  * @brief 嵌入图像模式下的 SVG 排版与绘制管理器。
@@ -66,7 +67,12 @@ public final class EBookSVGImages {
     private let publication: any LayoutPublication
     /// @brief 底层 SVG 静态资源加载与缓存管理器。
     let resources: EBookSVGResources
-    /// @brief 按视口与引用键缓存的嵌入式 SVG 排版结果。
+    private final class Artwork {
+        let scene: SVGScene?
+        init(_ scene: SVGScene?) { self.scene = scene }
+    }
+    /// 仅在当前出版物内按视口和引用缓存场景，包括需要书内绘制的结果。
+    private let artwork = NSCache<NSString, Artwork>()
     private let layouts = NSCache<NSString, Layout>()
     /// @brief 按资源路径缓存的嵌套光栅图像尺寸。
     private let rasterSizes = NSCache<NSString, RasterSize>()
@@ -82,6 +88,7 @@ public final class EBookSVGImages {
         self.publication = publication
         resources = EBookSVGResources(publication: publication)
         layouts.countLimit = 16
+        artwork.countLimit = 16
         rasterSizes.countLimit = 256
         rasters.totalCostLimit = 32 * 1024 * 1024
         rasters.countLimit = 32
@@ -161,12 +168,26 @@ public final class EBookSVGImages {
         guard !Task.isCancelled, rect.intersects(context.boundingBoxOfClipPath), traversal.active.count < 16,
               traversal.active.insert(reference.path).inserted else { return false }
         defer { traversal.active.remove(reference.path) }
-        guard case .document(let document, _) = resources.image(for: reference),
-              let layout = layout(for: document, reference: reference, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
+        guard case .document(let document, _) = resources.image(for: reference) else { return false }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
+        if EBookSVGReplay.draw != nil, !svgImageElement, reference.fragment == nil, document.view == nil,
+           let source = document.artwork {
+            let key = "\(rect.width):\(rect.height):\(reference.imageCacheKey)" as NSString
+            let entry: Artwork
+            if let cached = artwork.object(forKey: key) {
+                entry = cached
+            } else {
+                entry = Artwork(try? source.scene(viewport: .init(width: rect.width, height: rect.height)))
+                guard !Task.isCancelled else { return false }
+                artwork.setObject(entry, forKey: key)
+            }
+            if EBookSVGReplay.replay(entry.scene, in: context) { return true }
+        }
+        guard let layout = layout(for: document, reference: reference, viewport: rect.size,
+                                  svgImageElement: svgImageElement) else { return false }
         layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, mode, canvas in
             EBookFixedPage.drawTextFrame(range, in: rect, mode: mode, using: layout.text, context: canvas)
         } drawImage: { reference, frame, canvas, _, isSVGImageElement, sampling in
