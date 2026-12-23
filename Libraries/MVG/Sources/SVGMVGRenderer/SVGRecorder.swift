@@ -7,7 +7,7 @@ public enum SVGRecorder {
     public static func record(_ scene: SVGScene) throws -> DisplayList {
         try Task.checkCancellation()
         let builder = try Builder(scene)
-        let recorder = try MVGRecorder(bounds: rect(scene.bounds), resources: builder.resources)
+        let recorder = try MVGRecorder(bounds: scene.bounds, resources: builder.resources)
         try builder.record(scene.commands, into: recorder)
         return try recorder.finish()
     }
@@ -25,13 +25,13 @@ private final class Builder {
     }
 
     func record(_ commands: [SVGCommand], into r: MVGRecorder, depth: Int = 0,
-                parent: Matrix64 = .identity) throws {
+                parent: Affine2D = .identity) throws {
         var index = 0
         try record(commands, index: &index, into: r, depth: depth, parent: parent, grouped: false)
     }
 
     private func record(_ commands: [SVGCommand], index: inout Int, into r: MVGRecorder,
-                        depth: Int, parent: Matrix64, grouped: Bool) throws {
+                        depth: Int, parent: Affine2D, grouped: Bool) throws {
         guard depth <= 32 else { throw MVGError.capacityExceeded }
         while index < commands.count {
             let command = commands[index]
@@ -40,7 +40,7 @@ private final class Builder {
             switch command {
             case .push(_, let t):
                 try r.save()
-                try r.concat(matrix(t))
+                try r.concat(t)
             case .pop: try r.restore()
             case .beginGroup(let group):
                 let clip = try group.clip.map(definition)
@@ -49,13 +49,13 @@ private final class Builder {
                     catch MVGError.unsupportedFeature { return nil }
                 }
                 if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
-                    try r.beginLayer(.init(bounds: rect(group.region), opacity: Float(group.opacity)))
+                    try r.beginLayer(.init(bounds: group.region, opacity: Float(group.opacity)))
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
                     try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
                     try r.endLayer()
                 } else {
-                    let bounds = rect(group.region)
-                    let world = r.transform.concatenating(parent)
+                    let bounds = group.region
+                    let world = try parent.compose(r.transform)
                     let content = try MVGRecorder(bounds: bounds, resources: resources)
                     try record(commands, index: &index, into: content, depth: depth + 1, parent: world, grouped: true)
                     func layer(_ stream: [SVGCommand]) throws -> DisplayList {
@@ -71,62 +71,41 @@ private final class Builder {
                 guard grouped else { throw MVGError.invalidState }
                 return
             case .image(let id, let frame):
-                try r.drawImage(resources.imageID(id), in: rect(frame))
+                try r.drawImage(id, in: frame)
             case .path(let elements, let paint, let fixed):
-                if let fill = paint.fill {
-                    let ink = try Ink(fill)
-                    try r.save()
-                    try r.concat(ink.placement)
-                    try r.fill(elements.transformed(by: ink.placement.inverted()), paint: ink.brush, rule: paint.rule)
-                    try r.restore()
-                }
-                if let line = paint.stroke, let style = paint.style {
-                    let ink = try Ink(line)
-                    if fixed || !ink.placement.isIdentity {
-                        let userToPen = fixed ? r.transform.concatenating(parent) : .identity
-                        try r.strokeOutline(elements.transformed(by: userToPen), style: stroke(style),
-                                            penToUser: userToPen.inverted(), paint: ink.brush, paintToUser: ink.placement)
-                    } else { try r.stroke(elements, paint: ink.brush, style: stroke(style)) }
-                }
+                try r.draw(path: elements, paint: paint,
+                           userToPen: fixed ? parent.compose(r.transform) : .identity)
             case .glyphs(let layout, let paint):
                 if let fill = paint.fill {
-                    try glyphs(layout.text, ink: Ink(fill), mode: .fill, into: r)
+                    try glyphs(layout.text, brush: fill, mode: .fill, into: r)
                 }
                 if let line = paint.stroke, let style = paint.style {
-                    try glyphs(layout.text, ink: Ink(line), mode: .stroke(stroke(style)), into: r)
+                    try glyphs(layout.text, brush: line, mode: .stroke(style), into: r)
                 }
             case .pattern(let elements, let fillRule, let id, let area, let t):
                 try r.save()
                 try r.clip(elements, rule: fillRule)
-                try r.concat(matrix(t))
+                try r.concat(t)
                 let bounds = try PathMeasure(elements, tolerance: 0.1).bounds
-                let box = rect(bounds).applying(matrix(t).inverted())
-                try pattern(id, tile: rect(area), box: box, into: r, depth: depth)
+                let box = try bounds.applying(t.inverted())
+                try pattern(id, tile: area, box: box, into: r, depth: depth)
                 try r.restore()
             }
         }
         if grouped { throw MVGError.invalidState }
     }
 
-    private func glyphs(_ text: TextSnapshot, ink: Ink, mode: TextDrawingMode, into r: MVGRecorder) throws {
-        try r.save()
-        try r.concat(ink.placement)
+    private func glyphs(_ text: TextSnapshot, brush: GraphicsCore.Brush, mode: TextDrawingMode, into r: MVGRecorder) throws {
         for run in text.runs {
             guard run.orientation == .horizontal else { throw MVGError.unsupportedFeature }
             let glyphs = run.glyphs
             let placed = MVG.GlyphRun(id: UUID(), font: try resources.fontID(run), fontSize: run.fontSize,
                 glyphs: glyphs.map { $0.id.value }, positions: glyphs.map { $0.position },
                 advances: glyphs.map { $0.advance }, orientation: .horizontal,
-                glyphTransforms: glyphs.map { $0.transform.map(matrix) ?? .identity },
-                runToUser: matrix(run.runToUser).concatenating(ink.placement.inverted()), drawingMode: mode)
-            if case .stroke(let style) = mode, !ink.placement.isIdentity {
-                for i in placed.glyphs.indices {
-                    try Task.checkCancellation()
-                    try r.strokeGlyphOutline(placed, at: i, style: style, paint: ink.brush, paintToUser: ink.placement)
-                }
-            } else { try r.drawGlyphs(placed, paint: ink.brush) }
+                glyphTransforms: glyphs.map { $0.transform ?? .identity },
+                runToUser: run.runToUser, drawingMode: mode)
+            try r.drawGlyphs(placed, brush: brush)
         }
-        try r.restore()
     }
 
     private func definition(_ id: SVGInstance) throws -> [SVGCommand] {
@@ -150,13 +129,13 @@ private final class Builder {
     }
 
     private func singleShape(_ commands: ArraySlice<SVGCommand>) throws -> ([PathElement2D], GraphicsCore.Paint) {
-        var stack = [Matrix64.identity]
+        var stack = [Affine2D.identity]
         var result: ([PathElement2D], GraphicsCore.Paint)?
         for command in commands {
             try Task.checkCancellation()
             guard let current = stack.last else { throw MVGError.invalidState }
             switch command {
-            case .push(_, let t): stack.append(matrix(t).concatenating(current))
+            case .push(_, let t): try stack.append(current.compose(t))
             case .pop: stack.removeLast()
             case .path(let elements, let paint, _):
                 // Sibling paths form a union, never a sequence of intersecting clips.
@@ -178,7 +157,7 @@ private final class Builder {
         return list
     }
 
-    private func pattern(_ id: SVGInstance, tile: CGRect, box: CGRect, into r: MVGRecorder, depth: Int) throws {
+    private func pattern(_ id: SVGInstance, tile: Rect2D, box: Rect2D, into r: MVGRecorder, depth: Int) throws {
         guard let stream = scene.definitions[id] else { throw MVGError.invalidResource }
         if tiles[id] == nil {
             let start = remaining
@@ -205,7 +184,7 @@ private final class Builder {
         for y in ys {
             for x in xs {
                 try Task.checkCancellation()
-                let offset = Matrix64(translationX: CGFloat(x) * tile.width, y: CGFloat(y) * tile.height)
+                let offset = Affine2D(translationX: CGFloat(x) * tile.width, y: CGFloat(y) * tile.height)
                 try r.draw(child.list, transform: offset, opacity: 1)
             }
         }

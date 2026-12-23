@@ -1,3 +1,6 @@
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import CoreGraphics
@@ -6,15 +9,15 @@ extension RecordedPath {
     /// Restrict distant controls before conversion to Float. A contour entirely in
     /// one exterior half-plane can follow a chord in that same half-plane without
     /// changing winding anywhere in the sample. Never drop a contour's closing edge.
-    func localized(to canvas: CGRect, transform: Matrix64, stroke: Stroke64?) throws -> RecordedPath {
+    func localized(to canvas: Rect2D, transform: Affine2D, stroke: StrokeStyle?) throws -> RecordedPath {
         let box = bounds.applying(transform)
-        let limit = CGRect(x: -32768, y: -32768, width: 65536, height: 65536)
+        let limit = Rect2D(x: -32768, y: -32768, width: 65536, height: 65536)
         guard !limit.contains(box), !path.isEmpty else { return self }
         let reach = (stroke?.width ?? 0) * max(2, stroke?.miterLimit ?? 0) *
             max(abs(transform.a) + abs(transform.c), abs(transform.b) + abs(transform.d))
         let safe = canvas.insetBy(dx: -reach - 16, dy: -reach - 16)
         guard limit.contains(safe) else { throw MVGError.invalidGeometry }
-        let inverse = transform.inverted()
+        let inverse = try transform.inverted()
         var output = [PathElement2D]()
         func bounded(_ p: Point2D) -> Point2D {
             inverse.mapPoint(.init(max(-32768, min(32768, p.x)), max(-32768, min(32768, p.y))))

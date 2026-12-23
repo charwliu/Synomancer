@@ -1,3 +1,6 @@
+import struct GraphicsCore.Affine2D
+import GraphicsCoreCG
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreGraphics
 import Foundation
@@ -14,7 +17,7 @@ private struct StampKey: Hashable {
 }
 
 private struct Stamp {
-    let box: CGRect
+    let box: Rect2D
     let pixels: [UInt8]
     let color: Bool
 }
@@ -57,7 +60,7 @@ struct AtlasPage: Sendable {
     let width, height: Int
     let pixels: [UInt8]
     let instances: [GlyphInstance]
-    let bounds: CGRect
+    let bounds: Rect2D
     let color: Bool
     var bufferLength: Int { instances.count * MemoryLayout<GlyphInstance>.stride }
 }
@@ -68,7 +71,7 @@ final class AtlasBuilder {
     private var uploads = [(Int, Int, Stamp)]()
     private var instances = [GlyphInstance]()
     private var x = 0, y = 0, row = 0, width = 0
-    private var bounds = CGRect.null
+    private var bounds = Rect2D.null
     private let color: Bool
     private let generation: Int
 
@@ -77,7 +80,7 @@ final class AtlasBuilder {
         self.generation = generation
     }
 
-    fileprivate func add(_ stamp: Stamp, key: StampKey, at box: CGRect, tint: SIMD4<Float>) throws -> Bool {
+    fileprivate func add(_ stamp: Stamp, key: StampKey, at box: Rect2D, tint: SIMD4<Float>) throws -> Bool {
         guard stamp.color == color, instances.count < 65536 else { return false }
         let w = Int(box.width), h = Int(box.height)
         guard w <= Self.side, h <= Self.side else { throw MVGError.capacityExceeded }
@@ -97,7 +100,7 @@ final class AtlasBuilder {
         return true
     }
 
-    func freeze(canvas: CGRect) -> AtlasPage {
+    func freeze(canvas: Rect2D) -> AtlasPage {
         let height = y + row
         let cropped = bounds.intersection(canvas)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -128,7 +131,7 @@ extension PageReplay {
         textures.append(.atlas(page))
     }
 
-    func atlasGlyphs(_ run: GlyphRun, brush: Brush, state: GraphicsState, matrix: Matrix64,
+    func atlasGlyphs(_ run: GlyphRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
                      plan: PagePlan, indices: [Int]?) throws {
         guard case .fill = run.drawingMode, case .solid(let ink) = brush, state.blend == .normal
         else { throw MVGError.unsupportedFeature }
@@ -141,7 +144,7 @@ extension PageReplay {
             let transform = try matrix.compose(run.placement(at: i)).checked()
             let origin = CGPoint(x: floor(transform.tx), y: floor(transform.ty))
             let phase = Point2D(transform.tx - origin.x, transform.ty - origin.y)
-            let local = Matrix64(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
+            let local = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                                  tx: phase.x, ty: phase.y)
             let identity = StampKey(domain: domain, glyph: key,
                                     linear: .init(local.a, local.b, local.c, local.d), phase: phase,
@@ -150,7 +153,7 @@ extension PageReplay {
             if outline?.path.isEmpty == true { continue }
             let native = options.textRasterization == .nativeBitmap ? try plan.nativeGlyph(key) : nil
             let bitmap: GlyphBitmap?
-            let inkBox: CGRect
+            let inkBox: Rect2D
             if let native {
                 bitmap = nil
                 inkBox = native.bounds.applying(local)
@@ -181,7 +184,7 @@ extension PageReplay {
                       let data = context.data else { throw MVGError.capacityExceeded }
                 context.translateBy(x: -box.minX, y: box.maxY)
                 context.scaleBy(x: 1, y: -1)
-                context.concatenate(local)
+                context.concatenate(try GraphicsCG.transform(local))
                 if let native {
                     native.draw(in: context)
                 } else if let outline {
@@ -193,7 +196,7 @@ extension PageReplay {
                     let rect = bitmap.boundsInEm
                     context.translateBy(x: 0, y: rect.minY + rect.maxY)
                     context.scaleBy(x: 1, y: -1)
-                    context.draw(image, in: rect)
+                    context.draw(image, in: try GraphicsCG.rect(rect))
                 }
                 return Stamp(box: box, pixels: Array(UnsafeRawBufferPointer(start: data, count: w * h * 4)),
                              color: native?.color ?? (bitmap?.isColor == true))

@@ -1,3 +1,10 @@
+import struct GraphicsCore.Paint
+import enum GraphicsCore.Brush
+import enum GraphicsCore.Geometry64
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
@@ -7,8 +14,8 @@ import XCTest
 @testable import MVG
 
 private let font = FontID(value: UUID())
-let photo = ImageID(value: UUID())
-private let page = CGRect(x: 0, y: 0, width: 64, height: 64)
+let photo = try! ImageID(scope: .zero, key: UUID().uuidString, revision: 0)
+private let page = Rect2D(x: 0, y: 0, width: 64, height: 64)
 private let pixels = PixelRect(x: 0, y: 0, width: 64, height: 64)
 
 struct Resources: MVGResourceSnapshot {
@@ -34,14 +41,14 @@ struct Resources: MVGResourceSnapshot {
     func mask(_ id: MaskID) throws -> DisplayList { throw MVGError.invalidResource }
     func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? {
         switch glyph {
-        case 1: return CGRect(x: 0, y: -1, width: 0.5, height: 1).mvgPath
+        case 1: return Rect2D(x: 0, y: -1, width: 0.5, height: 1).mvgPath
         case 2: return []
         default: return nil
         }
     }
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? {
         guard glyph == 3 else { return nil }
-        return GlyphBitmap(image: photo, boundsInEm: CGRect(x: 0, y: -1, width: 1, height: 1), isColor: true)
+        return GlyphBitmap(image: photo, boundsInEm: Rect2D(x: 0, y: -1, width: 1, height: 1), isColor: true)
     }
 }
 
@@ -57,7 +64,7 @@ private final class Source: MVGResourceFreezing {
     func bitmap(font: FontID, glyph: UInt32, pixelsPerEm: Int) throws -> GlyphBitmap? { fatalError("live bitmap access") }
 }
 
-private func options(_ matrix: Matrix64 = .identity, aa: Antialiasing = .area) -> RenderOptions {
+private func options(_ matrix: Affine2D = .identity, aa: Antialiasing = .area) -> RenderOptions {
     RenderOptions(canvas: pixels, pageToPixels: matrix, region: pixels, antialiasing: aa)
 }
 
@@ -77,6 +84,86 @@ private func bytes(_ output: PageOutput) -> [UInt32] {
 }
 
 final class WholePageTests: XCTestCase {
+    func testSharedTransformOrderAndInvalidGeometry() throws {
+        let recorder = try MVGRecorder(bounds: page, resources: Resources())
+        let outer = Affine2D(translationX: 1_000_000_000.125, y: -7)
+        let inner = Affine2D(a: -2, b: 0, c: 1, d: 3, tx: 1, ty: 4)
+        try recorder.concat(outer)
+        try recorder.concat(inner)
+        let t = recorder.transform
+        XCTAssertEqual(t, try Geometry64.compose(outer, inner))
+        XCTAssertEqual(t.mapPoint(.init(3, 2)), .init(999_999_997.125, 3))
+        XCTAssertEqual(try t.inverted().mapPoint(t.mapPoint(.init(3, 2))).x, 3, accuracy: 1e-6)
+        let rect = Rect2D(x: 1, y: 2, width: 3, height: 4)
+        XCTAssertEqual(rect.applying(inner), Rect2D(x: -5, y: 10, width: 10, height: 12))
+        XCTAssertThrowsError(try recorder.concat(.init(scaleX: 0, y: 1)))
+        XCTAssertEqual(recorder.transform, t)
+        XCTAssertThrowsError(try MVGRecorder(bounds: .null, resources: Resources()))
+        XCTAssertThrowsError(try MVGRecorder(bounds: .init(x: 0, y: 0, width: -1, height: 1),
+                                             resources: Resources()))
+        // A finite inverse exists even when the unscaled determinant overflows.
+        let huge = Affine2D(scaleX: 1e200, y: 1e200)
+        XCTAssertEqual(try huge.checked().inverted().a, 1e-200)
+    }
+
+    func testSharedPaintRollbackAndDashNormalization() throws {
+        let recorder = try MVGRecorder(bounds: page, resources: Resources())
+        let style = try StrokeStyle(width: 2, dash: [3, 1, 2], phase: -1)
+        XCTAssertEqual(style.dash, [3, 1, 2, 3, 1, 2])
+        XCTAssertEqual(style.phase, 11)
+        let pattern = try Brush.pattern(.init(tile: photo, step: .init(width: 6, height: 4), toUser: .identity))
+        let unsupported = try Brush.color(.init(.init(0, 1, 0, 1), in: .displayP3))
+        XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
+            paint: Paint(fill: pattern, stroke: unsupported, style: style))) {
+            XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
+        }
+        XCTAssertEqual(recorder.transform, .identity)
+        let shrinking = try Brush.gradient(
+            .radial(center: .zero, radius: 1, focus: .zero, focalRadius: 2),
+            stops: [.init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
+                    .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))],
+            interpolation: .sRGB, spread: .pad, toUser: .identity)
+        XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
+            paint: Paint(fill: pattern, stroke: shrinking, style: style))) {
+            XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
+        }
+        let red = try Brush.solid(.init(1, 0, 0))
+        try recorder.draw(path: page.mvgPath, paint: Paint(fill: red, rule: .evenOdd, stroke: red, style: style))
+        let list = try recorder.finish()
+        XCTAssertEqual(list.commandCount, 2)
+        let storage = try XCTUnwrap(list.storage as? Recording)
+        XCTAssertTrue(storage.images.isEmpty)
+        guard case .shape(_, _, .evenOdd, nil, _) = storage.commands.first,
+              case .shape(let outline, _, .nonZero, nil, _) = storage.commands.last
+        else { return XCTFail("Expected fill before expanded dash outline") }
+        XCTAssertFalse(outline.path.isEmpty)
+    }
+
+    func testSharedGradientAndImageStrokePixels() async throws {
+        let recorder = try MVGRecorder(bounds: page, resources: Resources())
+        let gradient = try Brush.gradient(.linear(start: .zero, end: .init(1, 0)), stops: [
+            .init(offset: 0, color: .init(.init(0, 0, 0, 1), in: .sRGB)),
+            .init(offset: 1, color: .init(.init(1, 1, 1, 1), in: .sRGB))
+        ], interpolation: .sRGB, spread: .pad,
+           toUser: .init(a: 32, b: 0, c: 0, d: 1, tx: 8, ty: 0))
+        let tile = try Brush.pattern(.init(tile: photo, step: .init(width: 8, height: 4), toUser: .identity))
+        let path = Rect2D(x: 8, y: 8, width: 32, height: 32).mvgPath
+        try recorder.draw(path: path, paint: Paint(fill: gradient, stroke: tile, style: .init(width: 4)))
+        XCTAssertEqual(recorder.transform, .identity)
+        let list = try recorder.finish()
+        let storage = try XCTUnwrap(list.storage as? Recording)
+        guard case .shape(_, .image(let id, let matrix, .repeatPattern), _, nil, _) = storage.commands.last
+        else { return XCTFail("Pattern stroke must be expanded and resolved") }
+        XCTAssertEqual(id, photo)
+        XCTAssertEqual(matrix, Affine2D(scaleX: 4, y: 2))
+        let renderer = try MVGRenderer()
+        let result = bytes(try await renderer.renderOutput(list, options: options()))
+        XCTAssertEqual(result[20 * 64 + 8], 0xff0000ff)
+        XCTAssertLessThan(result[20 * 64 + 12] & 255, 50)
+        XCTAssertGreaterThan(result[20 * 64 + 36] & 255, 200)
+        XCTAssertEqual(result[20 * 64 + 48], 0)
+    }
+
     func testSharedPathPreservesPrecisionAndFillRule() throws {
         let origin = 1_000_000_000.0
         let p = Point2D(x: origin + 0.125, y: origin + 0.25)
@@ -151,7 +238,7 @@ final class WholePageTests: XCTestCase {
             var baseline: [UInt32]?
             for x in [0.0, 8388608, -8388608] {
                 let recorder = try MVGRecorder(bounds: page.offsetBy(dx: x, dy: x), resources: Resources())
-                let rect = CGRect(x: x + 4 + delta, y: x + 6 + delta, width: 20, height: 18)
+                let rect = Rect2D(x: x + 4 + delta, y: x + 6 + delta, width: 20, height: 18)
                 try recorder.fill(rect.mvgPath, paint: .solid(.white), rule: .nonZero)
                 let list = try recorder.finish()
                 async let first = renderer.compile(list)
@@ -173,7 +260,7 @@ final class WholePageTests: XCTestCase {
     func testClipStateAndGroupOpacity() async throws {
         let r = try MVGRecorder(bounds: page, resources: Resources())
         try r.save()
-        try r.clip(CGRect(x: 0, y: 0, width: 20, height: 64).mvgPath, rule: .nonZero)
+        try r.clip(Rect2D(x: 0, y: 0, width: 20, height: 64).mvgPath, rule: .nonZero)
         try r.concat(.init(translationX: 10, y: 0))
         try r.setFillOpacity(0.5)
         try r.beginLayer(.init(opacity: 0.5))
@@ -184,7 +271,7 @@ final class WholePageTests: XCTestCase {
         try r.clip([], rule: .evenOdd)
         try r.fill(page.mvgPath, paint: .solid(.white), rule: .nonZero)
         try r.restore()
-        try r.fill(CGRect(x: 40, y: 0, width: 8, height: 64).mvgPath, paint: .solid(.white), rule: .nonZero)
+        try r.fill(Rect2D(x: 40, y: 0, width: 8, height: 64).mvgPath, paint: .solid(.white), rule: .nonZero)
         let frame = try await MVGRenderer().renderOutput(r.finish(), options: options())
         let data = bytes(frame)
         XCTAssertEqual(data[2], 0)
@@ -201,7 +288,7 @@ final class WholePageTests: XCTestCase {
             let source = Source()
             released = source
             let recorder = try MVGRecorder(bounds: page, resources: source)
-            try recorder.drawImage(photo, in: CGRect(x: 4, y: 32, width: 12, height: 10))
+            try recorder.drawImage(photo, in: Rect2D(x: 4, y: 32, width: 12, height: 10))
             try recorder.drawGlyphs(glyphRun([1, 2, 1, 3], [.zero, .zero, .init(10, 0), .init(20, 0)]),
                                     paint: .solid(.white))
             list = try recorder.finish()
@@ -223,13 +310,13 @@ extension WholePageTests {
     @MainActor
     func testAtomicFreezeRetryAndIndependentDomains() async throws {
         let recorder = try MVGRecorder(bounds: page, resources: Source())
-        try recorder.drawImage(photo, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try recorder.drawImage(photo, in: Rect2D(x: 0, y: 0, width: 16, height: 16))
         // The source requires both resources. A failed finish must keep the image command.
         XCTAssertThrowsError(try recorder.finish())
         try recorder.drawGlyphs(glyphRun([2], [.zero]), paint: .solid(.white))
         let first = try recorder.finish()
         let other = try MVGRecorder(bounds: page, resources: Resources(color: 0))
-        try other.drawImage(photo, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try other.drawImage(photo, in: Rect2D(x: 0, y: 0, width: 16, height: 16))
         let second = try other.finish()
         let parent = try MVGRecorder(bounds: page, resources: Resources())
         try parent.draw(first, transform: .identity, opacity: 1)
@@ -255,7 +342,7 @@ extension WholePageTests {
         let renderer = try MVGRenderer()
         for x in [0, 32] {
             let highlight = try MVGRecorder(bounds: page, resources: Resources())
-            try highlight.fill(CGRect(x: x, y: 0, width: 30, height: 64).mvgPath,
+            try highlight.fill(Rect2D(x: Double(x), y: 0, width: 30, height: 64).mvgPath,
                                paint: .solid(.white), rule: .nonZero)
             let root = try MVGRecorder(bounds: page, resources: Resources())
             try root.draw(highlight.finish(), transform: .identity, opacity: 1)
@@ -320,13 +407,13 @@ extension WholePageTests {
     @MainActor
     func testCurveStrokeGradientAndMixedCoverage() async throws {
         let renderer = try MVGRenderer()
-        let style = Stroke64(width: 2, join: .miter, startCap: .butt, endCap: .butt,
+        let style = try StrokeStyle(width: 2, join: .miter, startCap: .butt, endCap: .butt,
                              miterLimit: 4, dash: [], phase: 0)
         var reference: [UInt32]?
         for x in [0.0, 8388608, -8388608] {
             let recorder = try MVGRecorder(bounds: page.offsetBy(dx: x, dy: 0), resources: Resources())
             let gradient = Gradient([.init(0, .black), .init(1, .white)])
-            try recorder.fill(CGRect(x: x, y: 0, width: 64, height: 16).mvgPath,
+            try recorder.fill(Rect2D(x: x, y: 0, width: 64, height: 16).mvgPath,
                               paint: .linear(gradient, from: .init(x, 0), to: .init(x + 64, 0)), rule: .nonZero)
             try recorder.setStrokeOpacity(0.5)
             try recorder.stroke([.move(.init(x + 4.25, 32)),
@@ -335,7 +422,7 @@ extension WholePageTests {
                                 paint: .solid(.white), style: style)
             try recorder.concat(.init(translationX: x + 8, y: 48))
             try recorder.concat(.init(scaleX: 2, y: 1))
-            try recorder.fill(CGRect(x: 0, y: 0, width: 8, height: 8).mvgPath,
+            try recorder.fill(Rect2D(x: 0, y: 0, width: 8, height: 8).mvgPath,
                               paint: .image(photo, imageToUser: .init(scaleX: 4, y: 4), extend: .pad),
                               rule: .nonZero)
             let frame = try await renderer.renderOutput(recorder.finish(),

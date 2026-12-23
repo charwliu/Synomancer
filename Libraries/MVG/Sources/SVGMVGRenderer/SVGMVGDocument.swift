@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 import Foundation
 import MVG
 import SVG
@@ -6,7 +7,7 @@ import SVG
 public struct SVGMVGDocument: MVGDocument, MVGPage {
     private let list: DisplayList
     public let pageCount = 1
-    public var bounds: CGRect { list.bounds }
+    public var bounds: Rect2D { list.bounds }
 
     public init(scene: SVGScene) throws {
         list = try SVGRecorder.record(scene)

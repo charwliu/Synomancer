@@ -1,3 +1,4 @@
+import struct GraphicsCore.Affine2D
 import CoreGraphics
 import Foundation
 import Metal
@@ -15,7 +16,7 @@ struct EffectLayer: Sendable {
     let clip, mask: DisplayList?
     let mode: MaskMode
     let opacity: Float
-    let placement: Matrix64
+    let placement: Affine2D
 
     var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } }
 }
@@ -35,7 +36,7 @@ struct EffectRaster: Sendable {
 }
 
 extension PageReplay {
-    func composite(_ layer: EffectLayer, in plan: PagePlan, transform: Matrix64) throws {
+    func composite(_ layer: EffectLayer, in plan: PagePlan, transform: Affine2D) throws {
         let placement = try transform.compose(layer.placement).checked()
         let region = layer.content.bounds
         guard layer.opacity > 0, region.applying(placement).intersects(canvas) else { return }
@@ -43,7 +44,7 @@ extension PageReplay {
         // Work in the layer's axes so blur and offset rotate with the content.
         var box = region
         if placement.b == 0, placement.c == 0 {
-            box = region.applying(placement).integral.applying(placement.inverted())
+            box = try region.applying(placement).integral.applying(placement.inverted())
         }
         let w = ceil(box.width * hypot(placement.a, placement.b))
         let h = ceil(box.height * hypot(placement.c, placement.d))
@@ -51,7 +52,7 @@ extension PageReplay {
               ceil(w / 256) * ceil(h / 256) <= 256 else { throw MVGError.capacityExceeded }
         let size = PixelRect(x: 0, y: 0, width: Int(w), height: Int(h))
         let sx = w / box.width, sy = h / box.height
-        let toPixels = Matrix64(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
+        let toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)

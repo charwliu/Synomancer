@@ -1,3 +1,6 @@
+import GraphicsCoreCG
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import CoreText
 import Foundation
@@ -41,7 +44,7 @@ private final class FontFace: @unchecked Sendable {
         }
     }
 
-    func raster(_ value: UInt32, size: Int) throws -> (CGImage, CGRect, Bool)? {
+    func raster(_ value: UInt32, size: Int) throws -> (CGImage, Rect2D, Bool)? {
         guard (1...16384).contains(size) else { throw MVGError.capacityExceeded }
         var glyph = try checked(value)
         let em = CGFloat(size)
@@ -61,7 +64,7 @@ private final class FontFace: @unchecked Sendable {
         var origin = CGPoint(x: -bounds.minX, y: -bounds.minY)
         CTFontDrawGlyphs(instance, &glyph, &origin, 1, context)
         guard let image = context.makeImage() else { throw MVGError.capacityExceeded }
-        let rect = CGRect(x: bounds.minX / em, y: -bounds.maxY / em, width: bounds.width / em, height: bounds.height / em)
+        let rect = Rect2D(x: bounds.minX / em, y: -bounds.maxY / em, width: bounds.width / em, height: bounds.height / em)
         return (image, rect, CTFontGetSymbolicTraits(instance).contains(.traitColorGlyphs))
     }
 }
@@ -76,7 +79,7 @@ private final class BitmapStore: @unchecked Sendable {
     private let lock = NSLock()
     private var byKey = [BitmapRequest: GlyphBitmap]()
     private var byID = [ImageID: BitmapRequest]()
-    private let images = NSCache<NSUUID, CGImage>()
+    private let images = NSCache<NSString, CGImage>()
 
     init() { images.totalCostLimit = 8 << 20 }
 
@@ -84,11 +87,11 @@ private final class BitmapStore: @unchecked Sendable {
         try lock.withLock {
             if let bitmap = byKey[key] { return bitmap }
             guard let (image, rect, color) = try face.raster(key.glyph, size: key.size) else { return nil }
-            let id = ImageID(value: UUID())
+            let id = try ImageID(scope: .zero, key: UUID().uuidString, revision: 0)
             let bitmap = GlyphBitmap(image: id, boundsInEm: rect, isColor: color)
             byKey[key] = bitmap
             byID[id] = key
-            images.setObject(image, forKey: id.value as NSUUID, cost: image.bytesPerRow * image.height)
+            images.setObject(image, forKey: id.key as NSString, cost: image.bytesPerRow * image.height)
             return bitmap
         }
     }
@@ -96,10 +99,10 @@ private final class BitmapStore: @unchecked Sendable {
     func image(_ id: ImageID, lookup: (FontID) throws -> FontFace) throws -> CGImage {
         try lock.withLock {
             guard let key = byID[id] else { throw MVGError.invalidResource }
-            if let image = images.object(forKey: id.value as NSUUID) { return image }
+            if let image = images.object(forKey: id.key as NSString) { return image }
             guard let (image, _, _) = try lookup(key.font).raster(key.glyph, size: key.size)
             else { throw MVGError.missingGlyph }
-            images.setObject(image, forKey: id.value as NSUUID, cost: image.bytesPerRow * image.height)
+            images.setObject(image, forKey: id.key as NSString, cost: image.bytesPerRow * image.height)
             return image
         }
     }
@@ -240,7 +243,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, MVGResourceFreezing
 struct NativeGlyph {
     let font: CTFont
     let glyph: CGGlyph
-    let bounds: CGRect
+    let bounds: Rect2D
     let color: Bool
 
     func draw(in context: CGContext) {
@@ -267,7 +270,7 @@ extension PagePlan {
         let scale = 1 / CTFontGetSize(font)
         let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
         return NativeGlyph(font: font, glyph: glyph,
-                           bounds: bounds.applying(CGAffineTransform(scaleX: scale, y: -scale)),
+                           bounds: try GraphicsCG.rect(bounds.applying(CGAffineTransform(scaleX: scale, y: -scale))),
                            color: CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs))
     }
 }

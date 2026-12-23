@@ -1,3 +1,6 @@
+import GraphicsCoreCG
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreText
 import Foundation
@@ -9,21 +12,21 @@ private extension CFRange {
 struct CoreTextAdapter: CoreTextLayoutAdapter {
     let provider: CoreTextFontProvider
 
-    func extract(_ line: CTLine, lineToUser: Matrix64) throws -> TextLine {
+    func extract(_ line: CTLine, lineToUser: Affine2D) throws -> TextLine {
         try extract(line, transform: lineToUser, orientation: nil)
     }
 
-    func extract(_ line: CTLine, transform: Matrix64, orientation: TextOrientation?) throws -> TextLine {
+    func extract(_ line: CTLine, transform: Affine2D, orientation: TextOrientation?) throws -> TextLine {
         _ = try transform.checked()
         let range = CTLineGetStringRange(line).indices
         var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
         let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-        let typographic = CGRect(x: 0, y: -descent, width: width, height: ascent + descent)
+        let typographic = Rect2D(x: 0, y: -descent, width: width, height: ascent + descent)
         var runs = [GlyphRun]()
         var clusters = [GlyphCluster]()
         var stops = [CaretStop]()
-        let flip = Matrix64(scaleX: 1, y: -1)
-        var ink = CGRect.null
+        let flip = Affine2D(scaleX: 1, y: -1)
+        var ink = Rect2D.null
         for run in CTLineGetGlyphRuns(line) as! [CTRun] {
             try Task.checkCancellation()
             let attrs = CTRunGetAttributes(run) as NSDictionary
@@ -41,7 +44,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
             CTRunGetPositions(run, all, &points)
             CTRunGetAdvances(run, all, &advances)
             CTRunGetStringIndices(run, all, &indices)
-            let matrix = CTRunGetTextMatrix(run)
+            let matrix = try GraphicsCG.transform(CTRunGetTextMatrix(run))
             let placement = try transform.compose(matrix).compose(flip).checked()
             let positions = points.map { Point2D($0.x, -$0.y) }
             let vertical = (attrs[kCTVerticalFormsAttributeName] as? NSNumber)?.boolValue == true
@@ -56,7 +59,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
             CTFontGetBoundingRectsForGlyphs(font, .default, &glyphs, &boxes, count)
             for i in boxes.indices where !boxes[i].isEmpty {
                 let box = boxes[i].offsetBy(dx: points[i].x, dy: points[i].y)
-                ink = ink.union(box.applying(transform.compose(matrix)))
+                ink = try ink.union(GraphicsCG.rect(box).applying(transform.compose(matrix)))
             }
             // Core Text returns visual glyph order. Compute logical endpoints
             // independently, including ligatures and decreasing RTL indices.
@@ -86,7 +89,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
                         inkBounds: ink, shaped: .init(runs: runs, clusters: clusters, caretStops: stops), attachments: [])
     }
 
-    func extract(_ frame: CTFrame, frameToUser: Matrix64) throws -> TextFrame {
+    func extract(_ frame: CTFrame, frameToUser: Affine2D) throws -> TextFrame {
         _ = try frameToUser.checked()
         let lines = CTFrameGetLines(frame) as! [CTLine]
         var origins = [CGPoint](repeating: .zero, count: lines.count)
@@ -104,7 +107,7 @@ struct CoreTextAdapter: CoreTextLayoutAdapter {
             let base = frameToUser.translatedBy(x: box.minX + origin.x, y: box.minY + origin.y)
             // Vertical frames advance along -Y in Core Text space. The
             // individual run matrix counter-rotates upright glyphs.
-            let axis = Matrix64(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+            let axis = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
             return try extract(line, transform: orientation == nil ? base : base.compose(axis),
                                orientation: orientation)
         }

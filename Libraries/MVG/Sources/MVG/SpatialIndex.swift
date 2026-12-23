@@ -1,7 +1,10 @@
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import CoreGraphics
 
 extension GlyphRun {
-    func placement(at i: Int) throws -> Matrix64 {
+    func placement(at i: Int) throws -> Affine2D {
         let point = positions[i]
         return try runToUser.compose(.init(translationX: point.x, y: point.y))
             .compose(glyphTransforms?[i] ?? .identity)
@@ -9,15 +12,15 @@ extension GlyphRun {
     }
 }
 
-private extension CGRect {
-    func expanded(for stroke: Stroke64?) -> CGRect {
+private extension Rect2D {
+    func expanded(for stroke: StrokeStyle?) -> Rect2D {
         guard let stroke else { return self }
         // Expand before the CTM, including square caps and miter tips under shear.
         let reach = stroke.width * max(2, stroke.miterLimit) * 0.5
         return insetBy(dx: -reach, dy: -reach)
     }
 
-    func conservative(in fallback: CGRect) -> CGRect {
+    func conservative(in fallback: Rect2D) -> Rect2D {
         if isNull { return .null }
         guard [minX, minY, maxX, maxY].allSatisfy(\.isFinite) else { return fallback }
         return intersection(fallback)
@@ -34,12 +37,12 @@ struct ReplaySelection {
 /// Parent links and matching ends avoid copying the clip stack into every leaf.
 struct SpatialIndex: Sendable {
     private struct Leaf: Sendable {
-        let bounds: CGRect
+        let bounds: Rect2D
         let command: Int
         let glyph: Int?
     }
     private struct Node: Sendable {
-        let bounds: CGRect
+        let bounds: Rect2D
         let range: Range<Int>
         let children: (Int, Int)?
     }
@@ -47,13 +50,13 @@ struct SpatialIndex: Sendable {
     private var leaves = [Leaf]()
     private var parents = [Int]()
     private var ends = [Int: Int]()
-    private var bitmapRuns = [(Int, CGRect)]()
+    private var bitmapRuns = [(Int, Rect2D)]()
     private(set) var textGroups = [Int]()
 
-    init(bounds: CGRect, commands: [Command], outlines: [GlyphKey: RecordedPath]) throws {
+    init(bounds: Rect2D, commands: [Command], outlines: [GlyphKey: RecordedPath]) throws {
         var enclosing = -1
         var clip = bounds
-        var saved = [CGRect]()
+        var saved = [Rect2D]()
         var groups = [Int]()
         var group = 0
         for (index, command) in commands.enumerated() {
@@ -65,7 +68,7 @@ struct SpatialIndex: Sendable {
                 group += 1
                 groups.append(group)
             }
-            func add(_ rect: CGRect, glyph: Int? = nil) {
+            func add(_ rect: Rect2D, glyph: Int? = nil) {
                 let box = rect.conservative(in: clip)
                 if !box.isNull { leaves.append(.init(bounds: box, command: index, glyph: glyph)) }
             }
@@ -90,7 +93,7 @@ struct SpatialIndex: Sendable {
             case .text(let run, _, let state):
                 // Forced native bitmaps can have different bearings at every scale.
                 bitmapRuns.append((index, clip))
-                let stroke: Stroke64?
+                let stroke: StrokeStyle?
                 switch run.drawingMode {
                 case .fill: stroke = nil
                 case .stroke(let style), .fillAndStroke(_, let style): stroke = style
@@ -112,10 +115,10 @@ struct SpatialIndex: Sendable {
 
     private mutating func build(_ range: Range<Int>) throws -> Int {
         try Task.checkCancellation()
-        let bounds = leaves[range].reduce(CGRect.null) { $0.union($1.bounds) }
+        let bounds = leaves[range].reduce(Rect2D.null) { $0.union($1.bounds) }
         var children: (Int, Int)?
         if range.count > 8 {
-            let axis: KeyPath<CGRect, CGFloat> = bounds.width >= bounds.height ? \.midX : \.midY
+            let axis: KeyPath<Rect2D, Double> = bounds.width >= bounds.height ? \.midX : \.midY
             leaves[range].sort { $0.bounds[keyPath: axis] < $1.bounds[keyPath: axis] }
             let mid = range.lowerBound + range.count / 2
             let left = try build(range.lowerBound..<mid)
@@ -126,7 +129,7 @@ struct SpatialIndex: Sendable {
         return nodes.count - 1
     }
 
-    func query(_ rect: CGRect, nativeBitmap: Bool) throws -> ReplaySelection {
+    func query(_ rect: Rect2D, nativeBitmap: Bool) throws -> ReplaySelection {
         var chosen = Set<Int>()
         var glyphs = [Int: [Int]]()
         var tested = 0

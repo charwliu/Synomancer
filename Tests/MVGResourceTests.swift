@@ -1,4 +1,6 @@
 import enum GraphicsCore.PathElement2D
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.Rect2D
 // External client of the implemented V1 subset. No Metal device or kernels required.
 import CoreGraphics
 import Foundation
@@ -44,18 +46,21 @@ private final class Source: MVGResourceFreezing, Sendable {
 enum ResourceChecks {
     static func main() throws {
         let scope = UUID()
-        let id = ImageID(value: UUID())
+        let id = try ImageID(scope: .zero, key: "page", revision: 1)
         let use = MVGResourceUse(images: [id, id])
         let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
         let frozen = Frozen(scopeID: scope, references: use, pixel: context.makeImage()!)
-        let page = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let page = Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 10, height: 10))
         let recorder: any MVGRecording = try MVGRecorder(bounds: page, resources: frozen)
         try recorder.drawImage(id, in: page)
+        try recorder.draw(path: [.move(.init(x: 0, y: 0)), .line(.init(x: 5, y: 0)),
+                                 .line(.init(x: 5, y: 5)), .close],
+                          paint: .init(fill: .solid(.init(0, 0, 0))))
         let list = try recorder.finish()
-        precondition(list.bounds == page && list.commandCount == 1)
+        precondition(list.bounds == page && list.commandCount == 2)
         var source: Source? = Source(scopeID: scope, frozen: frozen)
         weak let weakSource = source
         let snapshot = try source!.checkedSnapshot(for: use)

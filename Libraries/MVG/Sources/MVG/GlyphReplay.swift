@@ -1,3 +1,5 @@
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
 import CoreGraphics
 import Metal
 
@@ -8,8 +10,12 @@ extension PageReplay {
         textures.append(.text(layer.scene, layer.textures))
     }
 
-    func glyphs(_ run: GlyphRun, brush: Brush, state: GraphicsState, matrix: Matrix64,
+    func glyphs(_ run: GlyphRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
                 plan: PagePlan, indices: [Int]?) throws {
+        let secondary: RasterBrush?
+        if case .fillAndStroke(let source, _) = run.drawingMode {
+            secondary = try Ink(source).brush
+        } else { secondary = nil }
         for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
             let i = indices?[offset] ?? offset
@@ -20,8 +26,8 @@ extension PageReplay {
             if path?.path.isEmpty == true { continue }
             if options.textRasterization != .nativeBitmap, let outline = path {
                 let shape = try outline.applying(toUser)
-                func draw(_ paint: Brush, stroke: Stroke64? = nil) throws {
-                    if let stroke, !stroke.dash.isEmpty {
+                func draw(_ paint: RasterBrush, stroke: StrokeStyle? = nil) throws {
+                    if let stroke, !stroke.dash.isEmpty || paint.isImage {
                         var fill = state
                         fill.fill = state.stroke
                         try self.paint(shape.stroked(stroke), brush: paint, rule: .nonZero, stroke: nil,
@@ -34,9 +40,10 @@ extension PageReplay {
                 switch run.drawingMode {
                 case .fill: try draw(brush)
                 case .stroke(let style): try draw(brush, stroke: style)
-                case .fillAndStroke(let stroke, let style):
+                case .fillAndStroke(_, let style):
+                    guard let secondary else { throw MVGError.invalidState }
                     try draw(brush)
-                    try draw(stroke, stroke: style)
+                    try draw(secondary, stroke: style)
                 }
             } else {
                 guard options.textRasterization != .outline, case .fill = run.drawingMode else {

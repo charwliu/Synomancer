@@ -1,30 +1,14 @@
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import GraphicsCoreCG
 import CoreGraphics
 import Foundation
 
-extension Matrix64 {
-    // Column-vector order. Quartz's concatenating applies its receiver first.
-    func compose(_ inner: Self) -> Self { inner.concatenating(self) }
-
-    func checked() throws -> Self {
-        let det = a * d - b * c
-        guard det.isFinite, det != 0, [a, b, c, d, tx, ty].allSatisfy(\.isFinite)
-        else { throw MVGError.invalidGeometry }
-        let inverse = inverted()
-        guard [inverse.a, inverse.b, inverse.c, inverse.d, inverse.tx, inverse.ty].allSatisfy(\.isFinite)
-        else { throw MVGError.invalidGeometry }
-        return self
-    }
-
-    func mapPoint(_ p: Point2D) -> Point2D {
-        Point2D(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty)
-    }
-}
-
 extension Array where Element == PathElement2D {
-    package func transformed(by matrix: Matrix64) -> Self {
+    package func transformed(by matrix: Affine2D) -> Self {
         guard !matrix.isIdentity else { return self }
         return map { element in
             switch element {
@@ -38,9 +22,9 @@ extension Array where Element == PathElement2D {
     }
 }
 
-extension CGRect {
+extension Rect2D {
     var validMVGRect: Bool {
-        !isInfinite && size.width > 0 && size.height > 0 &&
+        !isNull && size.width > 0 && size.height > 0 &&
         [minX, minY, maxX, maxY].allSatisfy(\.isFinite)
     }
 
@@ -76,7 +60,7 @@ extension RGBA {
     }
 }
 
-extension Stroke64 {
+extension StrokeStyle {
     func validate() throws {
         guard width.isFinite, width > 0, (1...65504).contains(miterLimit),
               phase.isFinite, dash.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -84,7 +68,12 @@ extension Stroke64 {
     }
 }
 
-extension Brush {
+extension RasterBrush {
+    var isImage: Bool {
+        if case .image = self { return true }
+        return false
+    }
+
     func validate() throws {
         func check(_ gradient: Gradient) throws {
             var last: Float = 0
@@ -116,7 +105,7 @@ extension Brush {
 /// The control hull bounds every Bézier segment, including extrema between endpoints.
 struct RecordedPath: Sendable {
     let path: [PathElement2D]
-    let bounds: CGRect
+    let bounds: Rect2D
 
     init(_ path: [PathElement2D]) throws {
         var low = Point2D(.infinity, .infinity)
@@ -141,13 +130,13 @@ struct RecordedPath: Sendable {
         if path.isEmpty { bounds = .null } else {
             let size = high - low
             guard size.finitePoint else { throw MVGError.invalidGeometry }
-            bounds = CGRect(x: low.x, y: low.y, width: size.x, height: size.y)
+            bounds = Rect2D(x: low.x, y: low.y, width: size.x, height: size.y)
         }
     }
 }
 
 extension RecordedPath {
-    func applying(_ matrix: Matrix64) throws -> RecordedPath {
+    func applying(_ matrix: Affine2D) throws -> RecordedPath {
         guard !matrix.isIdentity else { return self }
         return try RecordedPath(path.transformed(by: matrix))
     }
@@ -171,7 +160,7 @@ extension RecordedPath {
 // Expand the complete double-precision path before tile localization. Starting
 // a dash sequence at the tile edge changes its phase when scrolling.
 extension RecordedPath {
-    func dashed(_ style: Stroke64) throws -> RecordedPath {
+    func dashed(_ style: StrokeStyle) throws -> RecordedPath {
         guard !style.dash.isEmpty else { return self }
         let period = style.dash.reduce(0, +)
         guard period.isFinite, period > 0, style.dash.count <= 4096 else { throw MVGError.capacityExceeded }
@@ -193,12 +182,11 @@ extension RecordedPath {
         // Every subpath restarts the pattern, even for very short segments.
         guard (length / period + Double(subpaths)) * Double(style.dash.count) <= 500_000
         else { throw MVGError.capacityExceeded }
-        let values = style.dash.count.isMultiple(of: 2) ? style.dash : style.dash + style.dash
-        let dashed = cgPath.copy(dashingWithPhase: style.phase, lengths: values.map { CGFloat($0) })
+        let dashed = cgPath.copy(dashingWithPhase: style.phase, lengths: style.dash.map { CGFloat($0) })
         return try Self.convert(dashed)
     }
 
-    func stroked(_ style: Stroke64) throws -> RecordedPath {
+    func stroked(_ style: StrokeStyle) throws -> RecordedPath {
         guard style.startCap == style.endCap else { throw MVGError.unsupportedFeature }
         let outline = try dashed(style).cgPath.copy(strokingWithWidth: style.width,
             lineCap: style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square,

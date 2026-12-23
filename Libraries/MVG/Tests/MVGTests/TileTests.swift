@@ -1,3 +1,5 @@
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import CoreGraphics
@@ -19,7 +21,7 @@ final class TileTests: XCTestCase {
     @MainActor
     func testOffscreenBitmapGlyphsDoNotConsumeTextureSlots() async throws {
         let renderer = try MVGRenderer()
-        let bounds = CGRect(x: 0, y: 0, width: 6400, height: 64)
+        let bounds = Rect2D(x: 0, y: 0, width: 6400, height: 64)
         let root = try MVGRecorder(bounds: bounds, resources: Resources())
         // Every placement overlaps the tile, but only one bitmap does. Each
         // resource domain resolves the same ID to a distinct image.
@@ -44,10 +46,10 @@ final class TileTests: XCTestCase {
     func testStitchedVersusWhole() async throws {
         let renderer = try MVGRenderer()
         let canvas = PixelRect(x: 0, y: 0, width: 125, height: 109)
-        let bounds = CGRect(x: -20, y: -20, width: 160, height: 150)
+        let bounds = Rect2D(x: -20, y: -20, width: 160, height: 150)
         let child = try MVGRecorder(bounds: bounds, resources: Resources())
         try child.save()
-        try child.clip(CGRect(x: 6, y: 4, width: 88, height: 77).mvgPath, rule: .nonZero)
+        try child.clip(Rect2D(x: 6, y: 4, width: 88, height: 77).mvgPath, rule: .nonZero)
         try child.beginLayer(.init(opacity: 0.7))
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         try child.fill(bounds.mvgPath, paint: .linear(gradient, from: .zero, to: .init(100, 80)), rule: .nonZero)
@@ -55,7 +57,7 @@ final class TileTests: XCTestCase {
         try child.stroke(curve, paint: .solid(.white),
                          style: .init(width: 3, join: .miter, startCap: .square, endCap: .square,
                                       miterLimit: 4, dash: [], phase: 0))
-        try child.drawImage(photo, in: CGRect(x: 25, y: 38, width: 50, height: 12))
+        try child.drawImage(photo, in: Rect2D(x: 25, y: 38, width: 50, height: 12))
         try child.drawGlyphs(glyphRun([1, 1, 1], [.init(8, 0), .init(44, 6), .init(76, 2)]),
                              paint: .solid(.white))
         try child.endLayer()
@@ -64,7 +66,7 @@ final class TileTests: XCTestCase {
         try root.fill(bounds.mvgPath, paint: .solid(.black), rule: .nonZero)
         try root.draw(child.finish(), transform: .init(translationX: 1.5, y: 3), opacity: 0.8)
         let list = try root.finish()
-        let matrix = Matrix64(translationX: 14.25, y: 0.5).rotated(by: 0.13).scaledBy(x: 1.17, y: 1.08)
+        let matrix = Affine2D(translationX: 14.25, y: 0.5).rotated(by: 0.13).scaledBy(x: 1.17, y: 1.08)
         for aa in Antialiasing.allCases {
             let options = RenderOptions(canvas: canvas, pageToPixels: matrix, region: canvas,
                                         background: .white, antialiasing: aa)
@@ -102,13 +104,13 @@ final class TileTests: XCTestCase {
     @MainActor
     func testSparseIndexAndReuse() async throws {
         let renderer = try MVGRenderer()
-        let bounds = CGRect(x: 0, y: 0, width: 32768, height: 256)
+        let bounds = Rect2D(x: 0, y: 0, width: 32768, height: 256)
         let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
         try recorder.save()
         try recorder.clip(bounds.mvgPath, rule: .nonZero)
         try recorder.beginLayer(.init(opacity: 0.5))
         for i in 0..<2048 {
-            try recorder.fill(CGRect(x: i * 16, y: 0, width: 8, height: 16).mvgPath,
+            try recorder.fill(Rect2D(x: Double(i * 16), y: 0, width: 8, height: 16).mvgPath,
                               paint: .solid(.white), rule: .nonZero)
         }
         try recorder.endLayer()
@@ -116,7 +118,7 @@ final class TileTests: XCTestCase {
         let list = try recorder.finish()
         let compiled = try await renderer.compile(list)
         let plan = try XCTUnwrap(compiled.storage as? PagePlan)
-        let selected = try plan.spatial.query(CGRect(x: 128, y: 0, width: 10, height: 10), nativeBitmap: false)
+        let selected = try plan.spatial.query(Rect2D(x: 128, y: 0, width: 10, height: 10), nativeBitmap: false)
         XCTAssertEqual(selected.commands, [0, 1, 10, 2050, 2051])
         XCTAssertLessThanOrEqual(selected.testedLeaves, 16)
         for i in 0..<100 {
@@ -161,7 +163,7 @@ extension TileTests {
             var reference: [UInt8]?
             for offset in [0, origin, -origin] {
                 let x = Double(offset)
-                let bounds = CGRect(x: offset - origin, y: 0, width: origin * 2, height: 64)
+                let bounds = Rect2D(x: Double(offset - origin), y: 0, width: Double(origin * 2), height: 64)
                 let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
                 try recorder.fill(bounds.mvgPath, paint: .solid(.white), rule: .nonZero)
                 let edge = x + 8 + fraction
@@ -172,7 +174,7 @@ extension TileTests {
                                    .init(x + 3000000, 52), .init(x + 8000000, 40)),
                                    .line(.init(x + 8000000, 60)), .line(.init(x - 8000000, 60))],
                                   paint: .solid(.black), rule: .nonZero)
-                let matrix = Matrix64(translationX: CGFloat(origin - offset), y: 0)
+                let matrix = Affine2D(translationX: CGFloat(origin - offset), y: 0)
                 let options = RenderOptions(canvas: canvas, pageToPixels: matrix, region: region)
                 let pixels = read(try await renderer.renderOutput(recorder.finish(), options: options))
                 XCTAssertEqual(Int(pixels[(12 * 64 + 8) * 4]), Int(255 * fraction), accuracy: 1)
@@ -189,9 +191,9 @@ extension TileTests {
     @MainActor
     func testNestedSelectionSkipsUnrelatedImageSlotsAndGlyphs() async throws {
         let renderer = try MVGRenderer()
-        let bounds = CGRect(x: 0, y: 0, width: 8192, height: 64)
+        let bounds = Rect2D(x: 0, y: 0, width: 8192, height: 64)
         let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
-        let childBounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let childBounds = Rect2D(x: 0, y: 0, width: 64, height: 64)
         for i in 0..<80 {
             let child = try MVGRecorder(bounds: childBounds, resources: Resources())
             try child.drawImage(photo, in: childBounds)
@@ -202,7 +204,7 @@ extension TileTests {
         let list = try recorder.finish()
         let plan = try await renderer.compile(list)
         let index = try XCTUnwrap(plan.storage as? PagePlan).spatial
-        let selected = try index.query(CGRect(x: 4000, y: 0, width: 64, height: 64), nativeBitmap: false)
+        let selected = try index.query(Rect2D(x: 4000, y: 0, width: 64, height: 64), nativeBitmap: false)
         XCTAssertEqual(selected.commands, [50, 80])
         XCTAssertEqual(selected.glyphs[80], [50])
         let tile = RenderOptions(canvas: .init(x: 0, y: 0, width: 8192, height: 64), pageToPixels: .identity,

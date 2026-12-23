@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 import CoreGraphics
 import Foundation
 
@@ -27,7 +28,7 @@ func resolveOutlines(_ commands: [Command], resources: any MVGResources) throws 
 final class PagePlan: Sendable {
     let id: UUID
     let spatial: SpatialIndex
-    let bounds: CGRect
+    let bounds: Rect2D
     let recording: Recording
     let children: [UUID: PagePlan]
     let outlines: [GlyphKey: RecordedPath]

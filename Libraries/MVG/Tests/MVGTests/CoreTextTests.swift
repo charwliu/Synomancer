@@ -1,3 +1,5 @@
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreText
 import Foundation
@@ -6,8 +8,8 @@ import XCTest
 @testable import MVG
 
 private let canvas = PixelRect(x: 0, y: 0, width: 384, height: 80)
-private let bounds = CGRect(x: 0, y: 0, width: 384, height: 80)
-private let baseline = Matrix64(a: 1, b: 0, c: 0, d: -1, tx: 8, ty: 48)
+private let bounds = Rect2D(x: 0, y: 0, width: 384, height: 80)
+private let baseline = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 8, ty: 48)
 
 private func request(_ mode: TextRasterization = .glyphAtlas) -> RenderOptions {
     RenderOptions(canvas: canvas, pageToPixels: .identity, region: canvas, textRasterization: mode)
@@ -21,7 +23,7 @@ private func text(_ string: String, size: CGFloat = 24) -> CTLine {
 }
 
 private func recordLine(_ line: CTLine, provider: CoreTextFontProvider, color: RGBA = .white,
-                    transform: Matrix64 = baseline) throws -> DisplayList {
+                    transform: Affine2D = baseline) throws -> DisplayList {
     let result = try provider.makeLayoutAdapter().extract(line, lineToUser: transform)
     let recorder = try MVGRecorder(bounds: bounds, resources: provider)
     for run in result.shaped.runs { try recorder.drawGlyphs(run, paint: .solid(color)) }
@@ -110,7 +112,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let attributed = NSAttributedString(string: String(repeating: string, count: 8))
         let setter = CTFramesetterCreateWithAttributedString(attributed)
         let frame = CTFramesetterCreateFrame(setter, .init(location: 0, length: 0),
-                                             CGPath(rect: bounds, transform: nil), nil)
+                                             CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height), transform: nil), nil)
         let snapshot = try adapter.extract(frame, frameToUser: baseline)
         XCTAssertEqual(snapshot.lines.count, CFArrayGetCount(CTFrameGetLines(frame)))
         XCTAssertEqual(snapshot.consumedUTF16.count, CTFrameGetVisibleStringRange(frame).length)
@@ -123,9 +125,9 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             .init(kCTVerticalFormsAttributeName as String): true
         ])
         let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(string),
-            .init(location: 0, length: 0), CGPath(rect: bounds, transform: nil),
+            .init(location: 0, length: 0), CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height), transform: nil),
             [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary)
-        let transform = Matrix64(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
+        let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
         let result = try provider.makeLayoutAdapter().extract(frame, frameToUser: transform)
         XCTAssertEqual(result.consumedUTF16.count, string.length)
         let recorder = try MVGRecorder(bounds: bounds, resources: provider)
@@ -203,7 +205,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
     func testAtlasTilePhaseAndReuse() async throws {
         let renderer = try MVGRenderer()
         let list = try recordLine(text("裁剪 abc 中文 123"), provider: CoreTextFontProvider())
-        let matrix = Matrix64(a: 1.25, b: 0, c: 0, d: 1.25, tx: 0.25, ty: 0.5)
+        let matrix = Affine2D(a: 1.25, b: 0, c: 0, d: 1.25, tx: 0.25, ty: 0.5)
         let region = PixelRect(x: 23, y: 13, width: 120, height: 54)
         let full = try await renderer.renderOutput(list, options: .init(canvas: canvas, pageToPixels: matrix,
             region: canvas, textRasterization: .glyphAtlas), indexed: false)

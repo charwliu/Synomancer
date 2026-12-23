@@ -1,3 +1,6 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import CoreText
 import Foundation
 import ImageIO
@@ -5,7 +8,7 @@ import Metal
 import XCTest
 @testable import MVG
 
-private let rect = CGRect(x: 0, y: 0, width: 192, height: 144)
+private let rect = Rect2D(x: 0, y: 0, width: 192, height: 144)
 private let surface = PixelRect(x: 0, y: 0, width: 192, height: 144)
 private let red = RGBA(1, 0, 0), green = RGBA(0, 1, 0), blue = RGBA(0, 0, 1)
 private let ramp = Gradient([.init(0, red), .init(1, blue)])
@@ -44,10 +47,10 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         let r = try MVGRecorder(bounds: rect, resources: Resources())
         let box = CSSBox(bounds: rect, corners: .init(40), borders: .init(.init(width: 8, color: .clear)),
                          padding: .init(12), color: green, backgrounds: [
-            .init(.image(photo), origin: .content, clip: .content, size: CGSize(width: 12, height: 12),
+            .init(.image(photo), origin: .content, clip: .content, size: Size2D(width: 12, height: 12),
                   position: .init(0.5, 0.5), repetition: .x),
             .init(.gradient(.linear(ramp, angle: .pi / 2)), clip: .padding,
-                  size: CGSize(width: 40, height: 22), repetition: .none)
+                  size: Size2D(width: 40, height: 22), repetition: .none)
         ])
         try r.drawCSSBackground(box)
         let p = try await render(r.finish())
@@ -68,7 +71,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
                                         .radial(ramp, radii: .init(width: 40, height: 20)),
                                         .conic(ramp), .linear(ramp, angle: 0)]
         for (index, gradient) in gradients.enumerated() {
-            let cell = CGRect(x: index % 2 * 96, y: index / 2 * 72, width: 96, height: 72)
+            let cell = Rect2D(x: Double(index % 2 * 96), y: Double(index / 2 * 72), width: 96, height: 72)
             try r.drawCSSBox(.init(bounds: cell, backgrounds: [.init(.gradient(gradient))]))
         }
         let p = try await render(r.finish())
@@ -106,7 +109,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         let r = try MVGRecorder(bounds: rect, resources: Resources())
         let styles: [CSSBorder.Style] = [.solid, .double, .dashed, .dotted, .inset, .outset, .ridge, .groove]
         for (index, style) in styles.enumerated() {
-            let cell = CGRect(x: 2 + index % 4 * 48, y: 2 + index / 4 * 42, width: 44, height: 38)
+            let cell = Rect2D(x: Double(2 + index % 4 * 48), y: Double(2 + index / 4 * 42), width: 44, height: 38)
             let edge = CSSBorder(width: 5, style: style, color: .init(0.2, 0.4, 0.8))
             let box = CSSBox(bounds: cell, corners: .init(8), borders: .init(edge),
                              backgrounds: [.init(.gradient(.linear(ramp, angle: .pi / 2)), clip: .padding)])
@@ -147,18 +150,18 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         let border = CSSBorder(width: 2, color: blue)
         let hidden = CSSBorder(width: 0, style: .hidden, color: .clear)
         for i in 0..<4 {
-            let cell = CGRect(x: (i % 2) * 96, y: (i / 2) * 72, width: 96, height: 72)
+            let cell = Rect2D(x: Double((i % 2) * 96), y: Double((i / 2) * 72), width: 96, height: 72)
             let sides = CSSEdges(top: i < 2 ? border : hidden, right: border, bottom: border,
                                  left: i % 2 == 0 ? border : hidden)
             try r.drawCSSBox(.init(bounds: cell, borders: sides, color: .white))
         }
-        try r.fill(CGRect(x: 8, y: 16, width: 72, height: 28).mvgPath, paint: .solid(green), rule: .nonZero)
+        try r.fill(Rect2D(x: 8, y: 16, width: 72, height: 28).mvgPath, paint: .solid(green), rule: .nonZero)
         for (i, string) in ["Table", "表格", "Cell 1", "Cell 2"].enumerated() {
             let x = Double(i % 2 * 96 + 12), y = Double(i / 2 * 72 + 36)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: string,
                 attributes: [.init(kCTFontAttributeName as String): font]))
             let result = try fonts.makeLayoutAdapter().extract(line,
-                lineToUser: Matrix64(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y))
+                lineToUser: Affine2D(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y))
             for run in result.shaped.runs { try r.drawGlyphs(run, paint: .solid(.black)) }
             try r.drawCSSTextDecoration(.init(start: .init(x, y), end: .init(x + 64, y),
                                                offset: 5, thickness: 2, color: red))
@@ -175,7 +178,7 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
 
     func testFractionalVerticalEdges() async throws {
         let r = try MVGRecorder(bounds: rect, resources: Resources())
-        try r.fill(CGRect(x: 50, y: 2, width: 5.0 / 3, height: 40).mvgPath,
+        try r.fill(Rect2D(x: 50, y: 2, width: 5.0 / 3, height: 40).mvgPath,
                    paint: .solid(.white), rule: .nonZero)
         let list = try r.finish()
         for x in [0, 13, 29, 49] {
@@ -186,12 +189,12 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
 
     func testTinyRepeatedImageAndGradientPeriod() async throws {
         let r = try MVGRecorder(bounds: rect, resources: Resources())
-        let pattern = CSSBackground(.image(photo), size: CGSize(width: 1.5, height: 1.5),
+        let pattern = CSSBackground(.image(photo), size: Size2D(width: 1.5, height: 1.5),
                                     offset: .init(0.5, -0.5))
         try r.drawCSSBox(.init(bounds: rect, backgrounds: [pattern]))
         let repeating = Gradient([.init(0, green), .init(1, blue)], extend: .repeatPattern)
         let top = CSSBackground(.gradient(.linear(repeating, angle: .pi / 2, span: 0.25)))
-        try r.drawCSSBox(.init(bounds: CGRect(x: 0, y: 0, width: 192, height: 48), backgrounds: [top]))
+        try r.drawCSSBox(.init(bounds: Rect2D(x: 0, y: 0, width: 192, height: 48), backgrounds: [top]))
         let list = try r.finish()
         XCTAssertLessThanOrEqual(list.commandCount, 6)
         for aa in Antialiasing.allCases {

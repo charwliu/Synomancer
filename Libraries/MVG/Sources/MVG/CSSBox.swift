@@ -1,3 +1,5 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 import Foundation
 import CoreGraphics
 
@@ -17,9 +19,9 @@ public struct CSSEdges<Value: Sendable>: Sendable {
 }
 
 public struct CSSCorners: Sendable {
-    public var topLeft, topRight, bottomRight, bottomLeft: CGSize
+    public var topLeft, topRight, bottomRight, bottomLeft: Size2D
 
-    public init(topLeft: CGSize, topRight: CGSize, bottomRight: CGSize, bottomLeft: CGSize) {
+    public init(topLeft: Size2D, topRight: Size2D, bottomRight: Size2D, bottomLeft: Size2D) {
         self.topLeft = topLeft
         self.topRight = topRight
         self.bottomRight = bottomRight
@@ -27,11 +29,11 @@ public struct CSSCorners: Sendable {
     }
 
     public init(_ radius: Double = 0) {
-        let size = CGSize(width: radius, height: radius)
+        let size = Size2D(width: radius, height: radius)
         self.init(topLeft: size, topRight: size, bottomRight: size, bottomLeft: size)
     }
 
-    var values: [CGSize] { [topLeft, topRight, bottomRight, bottomLeft] }
+    var values: [Size2D] { [topLeft, topRight, bottomRight, bottomLeft] }
 }
 
 public struct CSSBorder: Sendable, Equatable {
@@ -53,7 +55,7 @@ public struct CSSBorder: Sendable, Equatable {
 
 public struct CSSBox: Sendable {
     public enum Area: Sendable { case border, padding, content }
-    public var bounds: CGRect
+    public var bounds: Rect2D
     public var corners: CSSCorners
     public var borders: CSSEdges<CSSBorder>
     public var padding: CSSEdges<Double>
@@ -61,7 +63,7 @@ public struct CSSBox: Sendable {
     /// CSS order, front to back. The last layer also clips the color.
     public var backgrounds: [CSSBackground]
 
-    public init(bounds: CGRect, corners: CSSCorners = .init(),
+    public init(bounds: Rect2D, corners: CSSCorners = .init(),
                 borders: CSSEdges<CSSBorder> = .init(.init(width: 0, color: .clear)),
                 padding: CSSEdges<Double> = .init(0), color: RGBA = .clear,
                 backgrounds: [CSSBackground] = []) {
@@ -75,10 +77,10 @@ public struct CSSBox: Sendable {
 }
 
 struct CSSContour {
-    let rect: CGRect
-    let radii: [CGSize]
+    let rect: Rect2D
+    let radii: [Size2D]
 
-    init(_ rect: CGRect, _ radii: [CGSize]) {
+    init(_ rect: Rect2D, _ radii: [Size2D]) {
         self.rect = rect
         // One reduction factor preserves the proportions of all eight radii.
         var factor = 1.0
@@ -88,16 +90,16 @@ struct CSSContour {
             let span = horizontal ? a.width + b.width : a.height + b.height
             if span > 0 { factor = min(factor, (horizontal ? rect.width : rect.height) / span) }
         }
-        self.radii = radii.map { CGSize(width: $0.width * factor, height: $0.height * factor) }
+        self.radii = radii.map { Size2D(width: $0.width * factor, height: $0.height * factor) }
     }
 
     func inset(_ amounts: [Double], by fraction: Double = 1) -> Self {
         let top = amounts[0] * fraction, right = amounts[1] * fraction
         let bottom = amounts[2] * fraction, left = amounts[3] * fraction
-        let inner = CGRect(x: rect.minX + left, y: rect.minY + top,
+        let inner = Rect2D(x: rect.minX + left, y: rect.minY + top,
                            width: max(0, rect.width - left - right), height: max(0, rect.height - top - bottom))
         let reduced = radii.enumerated().map { i, radius in
-            CGSize(width: max(0, radius.width - (i == 0 || i == 3 ? left : right)),
+            Size2D(width: max(0, radius.width - (i == 0 || i == 3 ? left : right)),
                    height: max(0, radius.height - (i < 2 ? top : bottom)))
         }
         return Self(inner, reduced)
@@ -127,7 +129,7 @@ struct CSSContour {
             if size.width == 0 || size.height == 0 {
                 result.addLine(to: points[i])
             } else {
-                let matrix = Matrix64(translationX: origins[i].x, y: origins[i].y)
+                let matrix = CGAffineTransform(translationX: origins[i].x, y: origins[i].y)
                     .scaledBy(x: size.width, y: size.height)
                 result.addRelativeArc(center: .zero, radius: 1, startAngle: Double(i - 2) * .pi / 2,
                                       delta: .pi / 2, transform: matrix)

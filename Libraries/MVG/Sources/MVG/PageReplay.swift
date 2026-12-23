@@ -1,3 +1,8 @@
+import enum GraphicsCore.LineCap
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
 import struct GraphicsCore.Point2D
 import CoreGraphics
@@ -25,8 +30,8 @@ private extension SIMD2 where Scalar == Float {
 }
 
 extension RecordedPath {
-    func vectorPath(_ matrix: Matrix64, canvas: CGRect, placement: Matrix64 = .identity,
-                    stroke: Stroke64? = nil) throws -> VectorPath {
+    func vectorPath(_ matrix: Affine2D, canvas: Rect2D, placement: Affine2D = .identity,
+                    stroke: StrokeStyle? = nil) throws -> VectorPath {
         let shape = try localized(to: canvas, transform: placement.compose(matrix).checked(), stroke: stroke)
         var result = VectorPath()
         func point(_ p: Point2D) throws -> Point {
@@ -53,7 +58,7 @@ extension RecordedPath {
     }
 }
 
-private extension Matrix64 {
+private extension Affine2D {
     var localTransform: Transform {
         Transform(Float(a), Float(b), Float(c), Float(d), Float(tx), Float(ty))
     }
@@ -62,7 +67,7 @@ private extension Matrix64 {
 /// One instance per output. All transforms and visibility decisions precede Float conversion.
 final class PageReplay {
     let options: RenderOptions
-    let canvas: CGRect
+    let canvas: Rect2D
     let indexed: Bool
     let atlasCache: GlyphAtlasCache
     var atlasBuilder: AtlasBuilder?
@@ -83,19 +88,19 @@ final class PageReplay {
         atlasCache = atlas
         self.indexed = indexed
         self.options = options
-        canvas = CGRect(x: 0, y: 0, width: options.sample.width, height: options.sample.height)
+        canvas = Rect2D(x: 0, y: 0, width: Double(options.sample.width), height: Double(options.sample.height))
         scene = Scene(background: options.background)
     }
 
     func record(_ plan: PagePlan) throws {
         let sample = options.sample
-        let shift = Matrix64(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
+        let shift = Affine2D(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
         let local = try shift.compose(options.pageToPixels).checked()
         try replay(plan, transform: local, opacity: 1, blend: .clip)
         try Task.checkCancellation()
     }
 
-    private func replay(_ plan: PagePlan, transform: Matrix64, opacity: Float, blend: Blend) throws {
+    private func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend) throws {
         guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
         let boundary = try RecordedPath(plan.bounds.mvgPath)
         scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
@@ -107,7 +112,7 @@ final class PageReplay {
         let commands = plan.recording.commands
         let selection: ReplaySelection?
         if indexed {
-            let query = canvas.insetBy(dx: -2, dy: -2).applying(transform.inverted())
+            let query = try canvas.insetBy(dx: -2, dy: -2).applying(transform.inverted())
             selection = try plan.spatial.query(query.validMVGRect ? query : plan.bounds,
                                                nativeBitmap: options.textRasterization == .nativeBitmap)
         } else {
@@ -196,19 +201,19 @@ final class PageReplay {
         try draw()
     }
 
-    func paint(_ shape: RecordedPath, brush: Brush, rule: FillRule, stroke: Stroke64?,
-               state: GraphicsState, matrix: Matrix64, plan: PagePlan) throws {
+    func paint(_ shape: RecordedPath, brush: RasterBrush, rule: FillRule, stroke: StrokeStyle?,
+               state: GraphicsState, matrix: Affine2D, plan: PagePlan) throws {
         let opacity = stroke == nil ? state.fill : state.stroke
         guard opacity > 0, !shape.path.isEmpty else { return }
         if stroke == nil && !shape.bounds.applying(matrix).intersects(canvas) { return }
 
         // Move the origin near the viewport in user space. Preserve the linear part
         // for non-uniform strokes and for gradients that share the path's coordinates.
-        let origin = matrix.inverted().mapPoint(.zero)
-        let offset = Matrix64(translationX: -origin.x, y: -origin.y)
-        var placement = matrix.compose(.init(translationX: origin.x, y: origin.y))
+        let origin = try matrix.inverted().mapPoint(.zero)
+        let offset = Affine2D(translationX: -origin.x, y: -origin.y)
+        var placement = try matrix.compose(.init(translationX: origin.x, y: origin.y))
         var local = offset
-        let paint: Paint
+        let paint: RasterPaint
         switch brush {
         case .solid(let color):
             paint = .solid(color.faded(opacity))
@@ -223,16 +228,28 @@ final class PageReplay {
         case .image(let id, let imageToUser, let mode):
             guard stroke == nil else { throw MVGError.unsupportedFeature }
             guard let image = plan.recording.images[id] else { throw MVGError.invalidResource }
-            local = imageToUser.inverted()
+            local = try imageToUser.inverted()
             placement = try matrix.compose(imageToUser).checked()
             paint = .image(try slot(image), opacity: opacity, extend: mode)
         }
         let path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
         withBlend(state.blend) {
             if let stroke {
-                var style = Stroke(width: Float(stroke.width), join: stroke.join,
-                                   cap: stroke.startCap, miterLimit: Float(stroke.miterLimit))
-                style.endCap = stroke.endCap
+                func cap(_ cap: LineCap) -> Stroke.Cap {
+                    switch cap {
+                    case .butt: .butt
+                    case .round: .round
+                    case .square: .square
+                    }
+                }
+                let join: Stroke.Join = switch stroke.join {
+                case .miter: .miter
+                case .bevel: .bevel
+                case .round: .round
+                }
+                var style = Stroke(width: Float(stroke.width), join: join, cap: cap(stroke.startCap),
+                                   miterLimit: Float(stroke.miterLimit))
+                style.endCap = cap(stroke.endCap)
                 scene.stroke(path, with: paint, style: style, transform: placement.localTransform)
             } else {
                 scene.fill(path, with: paint, rule: rule, transform: placement.localTransform)
@@ -240,10 +257,10 @@ final class PageReplay {
         }
     }
 
-    func drawImage(_ image: CGImage, rect: CGRect, matrix: Matrix64, opacity: Float, blend: Blend,
+    func drawImage(_ image: CGImage, rect: Rect2D, matrix: Affine2D, opacity: Float, blend: Blend,
                    tint: RGBA? = nil) throws {
         let w = image.width, h = image.height
-        let pixels = Matrix64(a: rect.width / CGFloat(w), b: 0, c: 0, d: rect.height / CGFloat(h),
+        let pixels = Affine2D(a: rect.width / CGFloat(w), b: 0, c: 0, d: rect.height / CGFloat(h),
                               tx: rect.minX, ty: rect.minY)
         let placement = try matrix.compose(pixels).checked()
         let index = try slot(image, tint: tint)

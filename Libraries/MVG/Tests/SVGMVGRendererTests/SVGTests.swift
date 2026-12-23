@@ -201,7 +201,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(first[(10 * 80 + 50) * 4 + 3], 0)
         XCTAssertEqual(second[(10 * 120 + 50) * 4 + 3], 255)
         let inferred = try viewport(Data("<svg width='1in' viewBox='0 0 10 5'/>".utf8))
-        XCTAssertEqual(inferred.bounds.size, CGSize(width: 96, height: 48))
+        XCTAssertEqual(inferred.bounds.size, Size2D(width: 96, height: 48))
     }
 
     func testHiddenClipGeometryDoesNotRevealContent() async throws {

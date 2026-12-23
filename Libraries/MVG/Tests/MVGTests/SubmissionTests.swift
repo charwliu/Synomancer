@@ -1,3 +1,6 @@
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import CoreGraphics
 import Metal
@@ -10,7 +13,7 @@ private func options(_ size: Int = 32) -> RenderOptions {
 }
 
 private func makeList(_ size: Int = 32, count: Int = 1) throws -> DisplayList {
-    let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+    let bounds = Rect2D(x: 0, y: 0, width: Double(size), height: Double(size))
     let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
     for _ in 0..<count { try recorder.fill(bounds.mvgPath, paint: .solid(.white), rule: .nonZero) }
     return try recorder.finish()
@@ -162,7 +165,7 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
 
 private struct Images: MVGResources {
     let ids: [ImageID]
-    init(_ n: Int) { ids = (0..<n).map { _ in ImageID(value: UUID()) } }
+    init(_ n: Int) { ids = (0..<n).map { _ in try! ImageID(scope: .zero, key: UUID().uuidString, revision: 0) } }
     func image(_ id: ImageID) throws -> CGImage {
         guard let index = ids.firstIndex(of: id) else { throw MVGError.invalidResource }
         return try Resources(color: CGFloat(index % 2)).image(photo)
@@ -174,14 +177,14 @@ private struct Images: MVGResources {
 
 private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws -> DisplayList {
     let images = Images(unique ? count : 2)
-    let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+    let bounds = Rect2D(x: 0, y: 0, width: 32, height: 32)
     let r = try MVGRecorder(bounds: bounds, resources: images)
     try r.save()
-    try r.clip(CGRect(x: 2.5, y: 3.25, width: 28, height: 24).mvgPath, rule: .nonZero)
+    try r.clip(Rect2D(x: 2.5, y: 3.25, width: 28, height: 24).mvgPath, rule: .nonZero)
     if isolated { try r.beginLayer(.init(opacity: 0.5)) }
     try r.setFillOpacity(0.08)
     for i in 0..<count {
-        try r.drawImage(images.ids[i % images.ids.count], in: CGRect(x: i % 24, y: i % 15, width: 9, height: 16))
+        try r.drawImage(images.ids[i % images.ids.count], in: Rect2D(x: Double(i % 24), y: Double(i % 15), width: 9, height: 16))
     }
     if isolated { try r.endLayer() }
     try r.restore()
@@ -326,7 +329,7 @@ extension SubmissionTests {
 extension SubmissionTests {
     func testVectorGlyphCoverageSurvivesSubmission() async throws {
         let renderer = try MVGRenderer()
-        let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let bounds = Rect2D(x: 0, y: 0, width: 32, height: 32)
         // Glyph 1 supplies only an outline. A bitmap lookup cannot succeed.
         let recorder = try MVGRecorder(bounds: bounds, resources: Resources())
         try recorder.drawGlyphs(glyphRun([1], [.init(0.25, 0.5)]), paint: .solid(.white))
@@ -335,9 +338,9 @@ extension SubmissionTests {
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let canvas = options().canvas
         for scale in [1.0, 1.5] {
-            let matrix = Matrix64(scaleX: scale, y: scale)
+            let matrix = Affine2D(scaleX: scale, y: scale)
             let shape = try MVGRecorder(bounds: bounds, resources: Resources())
-            try shape.fill(CGRect(x: 2.25, y: 10.5, width: 5, height: 10).mvgPath, paint: .solid(.white), rule: .nonZero)
+            try shape.fill(Rect2D(x: 2.25, y: 10.5, width: 5, height: 10).mvgPath, paint: .solid(.white), rule: .nonZero)
             let reference = try await renderer.renderOutput(shape.finish(), options: .init(
                 canvas: canvas, pageToPixels: matrix, region: canvas))
             for aa in Antialiasing.allCases {

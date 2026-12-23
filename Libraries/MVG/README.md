@@ -8,20 +8,20 @@ MVG 代表 Metal Vector Graphics。
 
 ## 记录与重放
 
-录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D` 和 `FillRule`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。底层 VectorPath 仍使用局部 Float 坐标。
+录制、裁剪、字形轮廓和描边使用 GraphicsCore 的 `[PathElement2D]`、`Point2D`、`FillRule`、`Affine2D`、`Rect2D`、`Paint` 和 `StrokeStyle`。显式声明这些类型的宿主需要添加 GraphicsCore 产品依赖并导入相应类型。点使用 `.init(x:y:)`。底层 VectorPath 仍使用局部 Float 坐标。
 
 ```swift
 import MVG
-import CoreGraphics
+import struct GraphicsCore.Rect2D
 
 func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -> RenderedTile {
-    let recorder = try MVGRecorder(bounds: CGRect(x: 0, y: 0, width: 200, height: 100),
+    let recorder = try MVGRecorder(bounds: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: 200, height: 100)),
                                    resources: resources)
-    try recorder.fill([.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
-                       .line(.init(x: 96, y: 88)), .close], paint: .solid(.black), rule: .nonZero)
+    try recorder.draw(path: [.move(.init(x: 12, y: 12)), .line(.init(x: 180, y: 12)),
+                       .line(.init(x: 96, y: 88)), .close], paint: .init(fill: .solid(.init(0, 0, 0))))
     let list = try recorder.finish()
     let canvas = PixelRect(x: 0, y: 0, width: 400, height: 200)
-    let options = RenderOptions(canvas: canvas, pageToPixels: .init(scaleX: 2, y: 2),
+    let options = RenderOptions(canvas: canvas, pageToPixels: .init(a: 2, b: 0, c: 0, d: 2, tx: 0, ty: 0),
                                 region: canvas, background: .white)
     return try await renderer.render(list, options: options)
 }
@@ -35,11 +35,11 @@ func drawPage(resources: any MVGResources, renderer: MVGRenderer) async throws -
 
 ```swift
 import MVG
-import CoreGraphics
+import struct GraphicsCore.Rect2D
 
 func drawTile(_ list: DisplayList, renderer: MVGRenderer) async throws -> RenderedTile {
     let options = RenderOptions(canvas: .init(x: 0, y: 0, width: 1000, height: 800),
-                                pageToPixels: .identity,
+                                pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),
                                 region: .init(x: 512, y: 512, width: 488, height: 288),
                                 bleed: 2)
     return try await renderer.render(list, options: options)
@@ -131,15 +131,17 @@ xcodebuild -scheme MVG -configuration Release -destination 'generic/platform=iOS
 
 ```swift
 import CoreText
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 import MVG
 
-func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: CGRect,
+func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: Rect2D,
                 baseline: CGPoint) throws -> DisplayList {
-    let transform = Matrix64(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
+    let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
     let text = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
     let recorder = try MVGRecorder(bounds: bounds, resources: fonts)
     for run in text.shaped.runs {
-        try recorder.drawGlyphs(run, paint: .solid(.black))
+        try recorder.drawGlyphs(run, brush: .solid(.init(0, 0, 0)))
     }
     return try recorder.finish()
 }
@@ -164,7 +166,7 @@ func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
     let page = try SVGMVGDocument(scene: scene)
     let list = try await page.displayList()
     let canvas = PixelRect(x: 0, y: 0, width: 800, height: 600)
-    return try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .identity, region: canvas))
+    return try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0), region: canvas))
 }
 ```
 
@@ -178,11 +180,11 @@ func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
 
 ```swift
 import MVG
-import CoreGraphics
+import struct GraphicsCore.Rect2D
 
 func drawCSSCell(_ recorder: MVGRecorder) throws {
     let colors = Gradient([.init(0, .white), .init(1, RGBA(0.8, 0.9, 1))])
-    let box = CSSBox(bounds: CGRect(x: 8, y: 8, width: 160, height: 64),
+    let box = CSSBox(bounds: Rect2D(origin: .init(x: 8, y: 8), size: .init(width: 160, height: 64)),
                      corners: .init(8), borders: .init(.init(width: 2, color: .black)),
                      color: .white, backgrounds: [
                         .init(.gradient(.linear(colors, angle: .pi / 2)), clip: .padding)

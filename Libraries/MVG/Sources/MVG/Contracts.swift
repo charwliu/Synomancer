@@ -1,3 +1,9 @@
+import struct GraphicsCore.Paint
+import enum GraphicsCore.Brush
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.StrokeStyle
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
@@ -11,37 +17,12 @@ public enum MVGError: Error, Sendable {
     case resourceBusy, staleResource, capacityExceeded, abandoned, gpuFailure
 }
 
-public typealias Matrix64 = CGAffineTransform
-
-public enum Brush: Sendable {
+package enum RasterBrush: Sendable {
     case solid(RGBA)
     case linear(Gradient, from: Point2D, to: Point2D)
     case radial(Gradient, center: Point2D, radius: Double)
     case sweep(Gradient, center: Point2D, startRadians: Double, endRadians: Double)
-    case image(ImageID, imageToUser: Matrix64, extend: Gradient.Extend)
-}
-
-public struct Stroke64: Sendable {
-    public let width: Double
-    public let join: Stroke.Join
-    public let startCap: Stroke.Cap
-    public let endCap: Stroke.Cap
-    public let miterLimit: Double
-    public let dash: [Double]
-    public let phase: Double
-
-    public init(
-        width: Double, join: Stroke.Join, startCap: Stroke.Cap, endCap: Stroke.Cap,
-        miterLimit: Double, dash: [Double], phase: Double
-    ) {
-        self.width = width
-        self.join = join
-        self.startCap = startCap
-        self.endCap = endCap
-        self.miterLimit = miterLimit
-        self.dash = dash
-        self.phase = phase
-    }
+    case image(ImageID, imageToUser: Affine2D, extend: Gradient.Extend)
 }
 
 public protocol MVGDocument: Sendable {
@@ -50,32 +31,23 @@ public protocol MVGDocument: Sendable {
 }
 
 public protocol MVGPage: Sendable {
-    var bounds: CGRect { get }
+    var bounds: Rect2D { get }
     func displayList() async throws -> DisplayList
 }
 
 public struct DisplayList: Sendable {
     public let id: UUID
-    public let bounds: CGRect
+    public let bounds: Rect2D
     public let commandCount: Int
     internal let storage: any Sendable
 }
 
 public struct CompiledScene: Sendable {
     public let listID: UUID
-    public let bounds: CGRect
+    public let bounds: Rect2D
     internal let storage: any Sendable
 }
 
-public struct ImageID: Hashable, Sendable {
-    public let value: UUID
-
-    public init(
-        value: UUID
-    ) {
-        self.value = value
-    }
-}
 public struct FontID: Hashable, Sendable {
     public let value: UUID
 
@@ -101,8 +73,8 @@ public enum TextOrientation: Sendable {
 
 public enum TextDrawingMode: Sendable {
     case fill
-    case stroke(Stroke64)
-    case fillAndStroke(strokePaint: Brush, style: Stroke64)
+    case stroke(StrokeStyle)
+    case fillAndStroke(strokePaint: GraphicsCore.Brush, style: StrokeStyle)
 }
 
 public struct GlyphRun: Sendable {
@@ -113,14 +85,14 @@ public struct GlyphRun: Sendable {
     public let positions: [Point2D]
     public let advances: [Point2D]
     public let orientation: TextOrientation
-    public let glyphTransforms: [Matrix64]?
-    public let runToUser: Matrix64
+    public let glyphTransforms: [Affine2D]?
+    public let runToUser: Affine2D
     public let drawingMode: TextDrawingMode
 
     public init(
         id: UUID, font: FontID, fontSize: Double, glyphs: [UInt32], positions: [Point2D],
-        advances: [Point2D], orientation: TextOrientation, glyphTransforms: [Matrix64]?,
-        runToUser: Matrix64, drawingMode: TextDrawingMode
+        advances: [Point2D], orientation: TextOrientation, glyphTransforms: [Affine2D]?,
+        runToUser: Affine2D, drawingMode: TextDrawingMode
     ) {
         self.id = id
         self.font = font
@@ -137,11 +109,11 @@ public struct GlyphRun: Sendable {
 
 public struct GlyphBitmap: Sendable {
     public let image: ImageID
-    public let boundsInEm: CGRect
+    public let boundsInEm: Rect2D
     public let isColor: Bool
 
     public init(
-        image: ImageID, boundsInEm: CGRect, isColor: Bool
+        image: ImageID, boundsInEm: Rect2D, isColor: Bool
     ) {
         self.image = image
         self.boundsInEm = boundsInEm
@@ -192,7 +164,7 @@ public enum MaskMode: Sendable { case alpha, luminosity }
 public enum BlendSpace: Sendable { case sRGB, linearSRGB }
 
 public struct LayerOptions: Sendable {
-    public let bounds: CGRect?
+    public let bounds: Rect2D?
     public let opacity: Float
     public let blend: Blend
     public let isolated: Bool
@@ -202,7 +174,7 @@ public struct LayerOptions: Sendable {
     public let space: BlendSpace
 
     public init(
-        bounds: CGRect? = nil, opacity: Float = 1, blend: Blend = .normal, isolated: Bool = true,
+        bounds: Rect2D? = nil, opacity: Float = 1, blend: Blend = .normal, isolated: Bool = true,
         knockout: Bool = false, mask: MaskID? = nil, maskMode: MaskMode = .alpha,
         space: BlendSpace = .sRGB
     ) {
@@ -218,25 +190,24 @@ public struct LayerOptions: Sendable {
 }
 
 public protocol MVGContext: AnyObject {
-    var transform: Matrix64 { get }
+    var transform: Affine2D { get }
     func save() throws
     func restore() throws
-    func concat(_ matrix: Matrix64) throws
+    func concat(_ matrix: Affine2D) throws
     func setFillOpacity(_ value: Float) throws
     func setStrokeOpacity(_ value: Float) throws
     func setBlend(_ mode: Blend) throws
     func clip(_ path: [PathElement2D], rule: FillRule) throws
-    func fill(_ path: [PathElement2D], paint: Brush, rule: FillRule) throws
-    func stroke(_ path: [PathElement2D], paint: Brush, style: Stroke64) throws
-    func drawImage(_ image: ImageID, in rect: CGRect) throws
-    func drawGlyphs(_ run: GlyphRun, paint: Brush) throws
-    func draw(_ child: DisplayList, transform: Matrix64, opacity: Float) throws
+    func draw(path: [PathElement2D], paint: GraphicsCore.Paint) throws
+    func drawGlyphs(_ run: GlyphRun, brush: GraphicsCore.Brush) throws
+    func drawImage(_ image: ImageID, in rect: Rect2D) throws
+    func draw(_ child: DisplayList, transform: Affine2D, opacity: Float) throws
     func beginLayer(_ options: LayerOptions) throws
     func endLayer() throws
 }
 
 public protocol MVGRecording: MVGContext {
-    init(bounds: CGRect, resources: any MVGResources) throws
+    init(bounds: Rect2D, resources: any MVGResources) throws
     func finish() throws -> DisplayList
 }
 
@@ -263,7 +234,7 @@ public enum TextAntialiasing: Hashable, Sendable {
 
 public struct RenderOptions: Sendable {
     public let canvas: PixelRect
-    public let pageToPixels: Matrix64
+    public let pageToPixels: Affine2D
     public let region: PixelRect
     public let bleed: Int
     public let background: RGBA
@@ -273,7 +244,7 @@ public struct RenderOptions: Sendable {
     public let priority: RenderPriority
 
     public init(
-        canvas: PixelRect, pageToPixels: Matrix64, region: PixelRect, bleed: Int = 0,
+        canvas: PixelRect, pageToPixels: Affine2D, region: PixelRect, bleed: Int = 0,
         background: RGBA = .clear, antialiasing: Antialiasing = .area,
         textRasterization: TextRasterization = .automatic,
         textAntialiasing: TextAntialiasing = .automatic, priority: RenderPriority = .visible
@@ -496,7 +467,7 @@ public enum LineBreakMode: Sendable { case word, character, clip }
 public enum TextAlignment: Sendable { case leading, trailing, center, justified }
 
 public struct LayoutConstraints: Sendable {
-    public let bounds: CGRect
+    public let bounds: Rect2D
     public let orientation: TextOrientation
     public let alignment: TextAlignment
     public let lineBreak: LineBreakMode
@@ -506,7 +477,7 @@ public struct LayoutConstraints: Sendable {
     public let paragraphAfter: Double
 
     public init(
-        bounds: CGRect, orientation: TextOrientation, alignment: TextAlignment,
+        bounds: Rect2D, orientation: TextOrientation, alignment: TextAlignment,
         lineBreak: LineBreakMode, firstLineIndent: Double, lineSpacing: Double,
         paragraphBefore: Double, paragraphAfter: Double
     ) {
@@ -544,10 +515,10 @@ public struct InlineObject: Sendable {
 
 public struct PlacedInlineObject: Sendable {
     public let object: InlineObject
-    public let bounds: CGRect
+    public let bounds: Rect2D
 
     public init(
-        object: InlineObject, bounds: CGRect
+        object: InlineObject, bounds: Rect2D
     ) {
         self.object = object
         self.bounds = bounds
@@ -560,14 +531,14 @@ public struct TextLine: Sendable {
     public let ascent: Double
     public let descent: Double
     public let leading: Double
-    public let typographicBounds: CGRect
-    public let inkBounds: CGRect
+    public let typographicBounds: Rect2D
+    public let inkBounds: Rect2D
     public let shaped: ShapedText
     public let attachments: [PlacedInlineObject]
 
     public init(
         sourceUTF16: Range<Int>, baseline: Point2D, ascent: Double, descent: Double,
-        leading: Double, typographicBounds: CGRect, inkBounds: CGRect, shaped: ShapedText,
+        leading: Double, typographicBounds: Rect2D, inkBounds: Rect2D, shaped: ShapedText,
         attachments: [PlacedInlineObject]
     ) {
         self.sourceUTF16 = sourceUTF16
@@ -605,8 +576,8 @@ public protocol TextLayoutEngine: Sendable {
 import CoreText
 
 public protocol CoreTextLayoutAdapter {
-    func extract(_ line: CTLine, lineToUser: Matrix64) throws -> TextLine
-    func extract(_ frame: CTFrame, frameToUser: Matrix64) throws -> TextFrame
+    func extract(_ line: CTLine, lineToUser: Affine2D) throws -> TextLine
+    func extract(_ frame: CTFrame, frameToUser: Affine2D) throws -> TextFrame
 }
 
 public protocol CoreTextFontBridge: FontProvider, MVGResources {

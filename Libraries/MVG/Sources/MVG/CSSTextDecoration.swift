@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import Foundation
@@ -36,7 +37,7 @@ extension MVGRecorder {
             let base = line.start + Point2D(-unit.y, unit.x) * line.offset
             try concat(.init(a: unit.x, b: unit.y, c: -unit.y, d: unit.x, tx: base.x, ty: base.y))
             func stripe(_ y: Double) -> [PathElement2D] {
-                CGRect(x: 0, y: y - t / 2, width: length, height: t).mvgPath
+                Rect2D(x: 0, y: y - t / 2, width: length, height: t).mvgPath
             }
             let path: [PathElement2D]
             switch line.style {
@@ -56,7 +57,7 @@ extension MVGRecorder {
                                        control1: CGPoint(x: x + step / 3, y: y),
                                        control2: CGPoint(x: x + 2 * step / 3, y: y))
                     }
-                    try clip(CGRect(x: 0, y: -2 * t, width: length, height: 4 * t).mvgPath, rule: .nonZero)
+                    try clip(Rect2D(x: 0, y: -2 * t, width: length, height: 4 * t).mvgPath, rule: .nonZero)
                     path = try curve.copy(strokingWithWidth: t, lineCap: .butt, lineJoin: .round, miterLimit: 2).elements64
                 } else {
                     let dot = line.style == .dotted

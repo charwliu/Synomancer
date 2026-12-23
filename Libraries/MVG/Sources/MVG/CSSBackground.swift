@@ -1,3 +1,7 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.ImageID
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import Foundation
 import CoreGraphics
@@ -6,7 +10,7 @@ import CoreGraphics
 /// Centers are fractions of the tile. Explicit radii are in local user units.
 public enum CSSGradient: Sendable {
     case linear(Gradient, angle: Double, span: Double = 1)
-    case radial(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), radii: CGSize? = nil)
+    case radial(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), radii: Size2D? = nil)
     case conic(Gradient, center: Point2D = .init(x: 0.5, y: 0.5), from: Double = 0, span: Double = 1)
 }
 
@@ -20,7 +24,7 @@ public struct CSSBackground: Sendable {
     public var source: Source
     public var origin: CSSBox.Area
     public var clip: CSSBox.Area
-    public var size: CGSize?
+    public var size: Size2D?
     public var position: Point2D
     public var offset: Point2D
     public var repetition: Repetition
@@ -28,7 +32,7 @@ public struct CSSBackground: Sendable {
     /// size is the resolved tile size, defaulting to the positioning area.
     /// position is a fraction of free space, offset is an additional translation.
     public init(_ source: Source, origin: CSSBox.Area = .padding, clip: CSSBox.Area = .border,
-                size: CGSize? = nil, position: Point2D = .init(x: 0, y: 0), offset: Point2D = .init(x: 0, y: 0),
+                size: Size2D? = nil, position: Point2D = .init(x: 0, y: 0), offset: Point2D = .init(x: 0, y: 0),
                 repetition: Repetition = .both) {
         self.source = source
         self.origin = origin
@@ -44,7 +48,7 @@ private extension Gradient {
     /// Convert premultiplied sRGB interpolation to the backend's 512 samples.
     /// Leave equal-alpha ramps untouched, including duplicate hard stops.
     func cssRamp() throws -> Gradient {
-        try Brush.linear(self, from: .zero, to: .init(1, 0)).validate()
+        try RasterBrush.linear(self, from: .zero, to: .init(1, 0)).validate()
         guard let first = stops.first, stops.contains(where: { $0.color.value.w != first.color.value.w })
         else { return self }
         var output = [Stop](), j = 0
@@ -63,10 +67,10 @@ private extension Gradient {
 }
 
 private struct CSSGradientPaint {
-    let brush: Brush
-    let transform: Matrix64
+    let brush: RasterBrush
+    let transform: Affine2D
 
-    init(_ gradient: CSSGradient, size: CGSize) throws {
+    init(_ gradient: CSSGradient, size: Size2D) throws {
         let w = size.width, h = size.height
         switch gradient {
         case .linear(let stops, let angle, let span):
@@ -82,13 +86,13 @@ private struct CSSGradientPaint {
             let rx = radii?.width ?? max(abs(p.x), abs(w - p.x)) * sqrt(2)
             let ry = radii?.height ?? max(abs(p.y), abs(h - p.y)) * sqrt(2)
             guard p.finitePoint, rx > 0, ry > 0 else { throw MVGError.invalidGeometry }
-            transform = try Matrix64(translationX: p.x, y: p.y).scaledBy(x: rx, y: ry).checked()
+            transform = try Affine2D(translationX: p.x, y: p.y).scaledBy(x: rx, y: ry).checked()
             brush = .radial(try stops.cssRamp(), center: .zero, radius: 1)
         case .conic(let stops, let center, let angle, let span):
             let p = center * Point2D(w, h)
             guard p.finitePoint, angle.isFinite, span.isFinite, span > 0 else { throw MVGError.invalidGeometry }
             // Move the sweep seam itself, so a pad ramp wraps at the CSS start.
-            transform = try Matrix64(translationX: p.x, y: p.y).rotated(by: angle - .pi / 2).checked()
+            transform = try Affine2D(translationX: p.x, y: p.y).rotated(by: angle - .pi / 2).checked()
             brush = .sweep(try stops.cssRamp(), center: .zero, startRadians: 0, endRadians: 2 * .pi * span)
         }
     }
@@ -122,11 +126,11 @@ extension MVGRecorder {
                 layer.position * Point2D(area.width - size.width, area.height - size.height)
             let repeatX = layer.repetition == .x || layer.repetition == .both
             let repeatY = layer.repetition == .y || layer.repetition == .both
-            let tile = CGRect(x: p.x, y: p.y, width: size.width, height: size.height)
+            let tile = Rect2D(x: p.x, y: p.y, width: size.width, height: size.height)
             guard tile.validMVGRect else { throw MVGError.invalidGeometry }
             // Repeating brushes cover both axes. Restrict the other
             // dimension to the positioned tile for one-axis repetition.
-            let strip = CGRect(x: repeatX ? clip.rect.minX : tile.minX,
+            let strip = Rect2D(x: repeatX ? clip.rect.minX : tile.minX,
                                y: repeatY ? clip.rect.minY : tile.minY,
                                width: repeatX ? clip.rect.width : tile.width,
                                height: repeatY ? clip.rect.height : tile.height)
@@ -155,16 +159,16 @@ extension MVGRecorder {
                     let horizontal = abs(cos(angle)) < 1e-12
                     let delta = horizontal ? Point2D(size.width, 0) : Point2D(0, size.height)
                     let forward = horizontal ? sin(angle) > 0 : cos(angle) < 0
-                    let brush = Brush.linear(Gradient(ramp.stops, extend: .repeatPattern),
+                    let brush = RasterBrush.linear(Gradient(ramp.stops, extend: .repeatPattern),
                                              from: forward ? p : p + delta, to: forward ? p + delta : p)
                     try fill(strip.mvgPath, paint: brush, rule: .nonZero)
                 } else {
                     for y in ys {
                         for x in xs {
                             try Task.checkCancellation()
-                            let tile = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                            let tile = Rect2D(x: x, y: y, width: size.width, height: size.height)
                             try save()
-                            let matrix = try Matrix64(translationX: x, y: y).compose(paint.transform).checked()
+                            let matrix = try Affine2D(translationX: x, y: y).compose(paint.transform).checked()
                             try concat(matrix)
                             try fill(RecordedPath(tile.mvgPath).applying(matrix.inverted()).path, paint: paint.brush, rule: .nonZero)
                             try restore()

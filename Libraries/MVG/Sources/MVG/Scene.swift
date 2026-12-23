@@ -138,7 +138,7 @@ public struct Gradient: Sendable, Hashable {
     }
 }
 
-public enum Paint: Sendable {
+public enum RasterPaint: Sendable {
     case solid(RGBA)
     case linear(Gradient, from: Point, to: Point)
     case radial(Gradient, center: Point, radius: Float)
@@ -171,7 +171,7 @@ public enum Blend: UInt32, Sendable {
 
 public struct Scene: Sendable {
     enum Operation: Sendable {
-        case paint(Paint)
+        case paint(RasterPaint)
         case clip(Blend, Float)
         case end
         case blur(Point, Float, Float, RGBA)
@@ -188,14 +188,14 @@ public struct Scene: Sendable {
     public init(background: RGBA = .clear) { self.background = background }
 
     public mutating func fill(
-        _ path: VectorPath, with paint: Paint, rule: FillRule = .nonZero,
+        _ path: VectorPath, with paint: RasterPaint, rule: FillRule = .nonZero,
         transform: Transform = .identity
     ) {
         draws.append(
             Draw(path: path, transform: transform, rule: rule, stroke: nil, operation: .paint(paint)))
     }
     public mutating func stroke(
-        _ path: VectorPath, with paint: Paint, style: Stroke,
+        _ path: VectorPath, with paint: RasterPaint, style: Stroke,
         transform: Transform = .identity
     ) {
         draws.append(
