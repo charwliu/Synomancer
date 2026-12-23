@@ -14,7 +14,7 @@
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
 		A70000000000000000000005 /* MyFilesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000003 /* MyFilesProvider.swift */; };
 		A70000000000000000000006 /* MyFilesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000004 /* MyFilesStore.swift */; };
-		A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000002 /* MyFilesProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A70000000000000000000007 /* MyFilesProvider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000002 /* MyFilesProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		ADAD0000000000000000000E /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000D /* BeanCountParser */; };
 		ADAD00000000000000000010 /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000F /* AsyncAlgorithms */; };
 		ADAD00000000000000000012 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000011 /* BeanCountTax */; };
@@ -81,15 +81,15 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A70000000000000000000008 /* Embed App Extensions */ = {
+		A70000000000000000000008 /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */,
+				A70000000000000000000007 /* MyFilesProvider.appex in Embed Foundation Extensions */,
 			);
-			name = "Embed App Extensions";
+			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		ADAD00000000000000000009 /* Embed Frameworks */ = {
@@ -481,7 +481,7 @@
 				ADAD00000000000000000002 /* Frameworks */,
 				ADAD00000000000000000003 /* Resources */,
 				ADAD00000000000000000009 /* Embed Frameworks */,
-				A70000000000000000000008 /* Embed App Extensions */,
+				A70000000000000000000008 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
@@ -549,7 +549,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
-				LastUpgradeCheck = 2720;
+				LastUpgradeCheck = 2730;
 				TargetAttributes = {
 					01198B842C92A5E600BA8CA3 = {
 						CreatedOnToolsVersion = 16.1;
