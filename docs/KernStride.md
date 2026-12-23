@@ -13,6 +13,15 @@
 
 聊天用的 Safetensors 快照需要 `model.safetensors.index.json`，索引中的分片必须位于快照根目录。GGUF 文本模型需要 v3 格式和 `qwen4exp` 架构。扫描时在文件头的前 64 KiB 内查找架构信息，同一目录按文件名选择首个匹配的文件。完整权重由引擎在加载时校验。
 
+## iPad 进程内朗读
+
+在朗读设置中选择 KernStride · Qwen3-TTS 1.7B。选择官方 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照或包含该快照的 Hugging Face 缓存根目录。快照需要 `config.json`、`vocab.json`、`model.safetensors` 和 `speech_tokenizer/model.safetensors`。旧 MLX 预量化目录和 0.6B 模型无法直接加载。系统朗读仍可用。
+
+- INT8 为默认值。首次使用时按 128 个权重分组量化投影矩阵，复用到本次朗读结束，不改写模型文件。
+- BF16 直接映射原始矩阵。两种模式都使用原始语音解码器，输出 24 kHz 单声道浮点音频。
+- 书籍和聊天共用串行的设备会话，保留文件授权直到关闭。音频队列最多暂存两个待消费的块。取消后等待推理结束再复用模型。
+- 执行 `Tests/build-ipad-speech-tests.sh` 生成独立的测试应用。用开发证书签名安装后，在它的 Documents/model 放入快照。测试分别用两种精度合成，取消英文朗读并重放相同中文，检查采样率、有限值及重放一致性。输出为 `app-8.f32` 和 `app-16.f32`。测试程序退出后可用离线转写核对内容。
+
 ## 生命周期
 
 `LocalChatService` 独占 `libks_chat.dylib` 的 C++ 会话。通过 `ks_chat_run_v1` 传递结构化角色和正文。模板控制符与用户文本分别编码。上下文上限为 65,536 个词元。温度为零且有兼容的 BF16 草稿文件时可启用 MTP。采样、停止串、流式输出和取消共用同一回调。当前 ks_chat_run_v1 在 C++ 侧过滤推理区和协议标记，回调只提供可见正文。Swift 流式缓冲从空串开始，避免重复添加思考标记而隐藏正式回答。取消或异常会释放会话。前缀完全匹配时可复用文本状态。
@@ -21,7 +30,7 @@
 
 生成图片前先释放聊天会话。图像和语音通过应用内的 Helpers/kernstride 和 ks_speech_worker 执行，不要求启动 HTTP 服务。任务临时文件位于独立目录，结束时清理。用户另行启用的 Local API 只提供回环文本对话。
 
-一次 KernStride 朗读复用一个语音会话。Qwen3-TTS 保留已加载模型的工作进程，系统音色复用语音助手。
+macOS 上一次 KernStride 朗读复用一个语音会话。Qwen3-TTS 保留已加载模型的工作进程，系统音色复用语音助手。
 播放端按块接收 PCM，书籍朗读在当前段播放时提前准备下一段。
 
 旧 mlx 提供方标识映射到本地入口，但仅列出 KernStride 支持的模型。旧 Gemini 和 Ollama 会话可读取，生成时提示重新选择。未配置本地模型时仍可使用已配置的 OpenAI 服务。历史模型库、旧测试和转换工具不参与 App 构建。

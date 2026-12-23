@@ -58,7 +58,7 @@ struct LocalChatSmoke {
         print("PASS: final stream update is complete; measured throughput and token counts are valid")
         print("OUTPUT: \(result.text)")
         precondition(result.text.contains("REDWOOD-472"))
-        print("PASS: real offline MLX chat preserves multi-turn history; time=\(Date().timeIntervalSince(start))s speed=\(result.tokensPerSecond) tokens/s")
+        print("PASS: real offline KernStride chat preserves multi-turn history; time=\(Date().timeIntervalSince(start))s speed=\(result.tokensPerSecond) tokens/s")
 
         if models.first(where: { $0.id == id })!.isVisionModel && !models.first(where: { $0.id == id })!.supportsImages {
             do {

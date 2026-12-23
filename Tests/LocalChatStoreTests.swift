@@ -32,16 +32,16 @@ struct LocalChatStoreTests {
         preferences.set(CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : legacy.name, forKey: "defaultMLXModel")
         let models = LanguageModelStore(swiftDataService: data, preferences: preferences)
         try await models.loadModels()
-        precondition(!models.models.isEmpty && models.models.allSatisfy { $0.provider == .mlx })
+        precondition(!models.models.isEmpty && models.models.allSatisfy { $0.provider == .kernstride })
         let savedModels = try data.fetchModels()
         let savedConversations = try data.fetchConversations()
         precondition(savedModels.contains { $0.name == legacy.name && $0.provider == .openai })
         precondition(savedConversations.contains { $0.id == oldConversation.id })
         models.setModel(model: legacy)
         let selected = models.selectedModel!
-        precondition(selected.provider == .mlx && models.supportsImages == selected.imageSupport)
+        precondition(selected.provider == .kernstride && models.supportsImages == selected.imageSupport)
         precondition(preferences.string(forKey: "defaultMLXModel") == selected.name)
-        print("PASS: MLX discovery/selection preserves old provider rows and conversations")
+        print("PASS: KernStride discovery/selection preserves old provider rows and conversations")
 
         try readerRemoteModelTests(data: data, preferences: preferences, models: models)
         try await remoteModelTests(data: data, preferences: preferences, models: models)
@@ -58,14 +58,14 @@ struct LocalChatStoreTests {
         let messages = try data.fetchMessages(oldConversation.id)
         precondition(messages.count == 4 && messages.last!.content.contains("REDWOOD-472") && messages.last!.done)
         precondition(messages.last!.displayContent.contains("REDWOOD-472") && !messages.last!.displayContent.contains("</think>"))
-        precondition(oldConversation.model?.provider == .mlx)
+        precondition(oldConversation.model?.provider == .kernstride)
         precondition(messages.last!.tokensPerSecond.map { $0.isFinite && $0 > 0 } == true)
         precondition((messages.last!.completionTokens ?? 0) > 0)
         precondition(messages.last!.liveTokensPerSecond == nil)
         precondition(originalAssistant.tokensPerSecond == nil)
         print("PASS: final throughput is saved; old messages keep absent metrics; live estimate is cleared")
         precondition(spoken.isEmpty)
-        print("PASS: real ConversationStore continues old history through MLX and saves the complete final answer")
+        print("PASS: real ConversationStore continues old history through KernStride and saves the complete final answer")
 
         preferences.set(true, forKey: AutomaticResponseSpeech.enabledKey)
         chat.selectedConversation = nil
@@ -117,7 +117,7 @@ struct LocalChatStoreTests {
         }
         let queued = await panel.sentenceQueue.dequeueAll().joined()
         precondition(!panel.isReady && panel.messageResponse.uppercased().contains("OK") && queued == panel.messageResponse)
-        print("PASS: shortcut completion uses local MLX and queues the complete response")
+        print("PASS: shortcut completion uses local KernStride and queues the complete response")
         precondition(spoken.count == 2)
 
     }
@@ -146,8 +146,8 @@ struct LocalChatStoreTests {
         let choices = try models.configuredRemoteModels()
         precondition(choices.map(\.name) == ["gemini:reader-fixture", remote.modelName("reader-fixture")])
         precondition(choices.allSatisfy(\.isAvailable) && choices.last?.displayName == "Remote fixture · reader-fixture")
-        precondition(models.selectedModel === selected && selected?.provider == .mlx)
-        precondition(models.models.allSatisfy { $0.provider == .mlx })
+        precondition(models.selectedModel === selected && selected?.provider == .kernstride)
+        precondition(models.models.allSatisfy { $0.provider == .kernstride })
         let savedAfterLookup = try data.fetchModels().map(\.name).sorted()
         precondition(savedAfterLookup == saved)
         print("PASS: reader remote choices bypass missing HF_HOME and preserve the shared local chat models")
@@ -201,7 +201,7 @@ struct LocalChatStoreTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         if case .error(let error) = chat.conversationState { precondition(error.contains("OpenAI is disabled")) }
-        else { preconditionFailure("Disabled OpenAI must not fall back to Gemini or MLX") }
+        else { preconditionFailure("Disabled OpenAI must not fall back to Gemini or KernStride") }
         let savedOpenAI = chat.selectedConversation!
         precondition(spoken.isEmpty)
         print("PASS: OpenAI-only discovery without HF_HOME, independent same-name providers, saved selection and disabled route without fallback")
@@ -214,16 +214,16 @@ struct LocalChatStoreTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         if case .error(let error) = chat.conversationState { precondition(error.contains("Gemini is disabled")) }
-        else { preconditionFailure("Disabled Gemini must not fall back to MLX") }
+        else { preconditionFailure("Disabled Gemini must not fall back to KernStride") }
         precondition(spoken.isEmpty)
         let savedRemote = chat.selectedConversation!
         preferences.set(CommandLine.arguments[1], forKey: SpeechCacheAccess.homeKey)
         try await models.loadModels()
-        precondition(models.selectedModel?.provider == .mlx)
+        precondition(models.selectedModel?.provider == .kernstride)
         let remoteHistory = try data.fetchConversations()
         precondition(remoteHistory.contains { $0.id == savedRemote.id && $0.model?.provider == .gemini })
         precondition(remoteHistory.contains { $0.id == savedOpenAI.id && $0.model?.provider == .openai })
-        print("PASS: provider routing rejects disabled Gemini without MLX fallback; refresh preserves remote conversation")
+        print("PASS: provider routing rejects disabled Gemini without KernStride fallback; refresh preserves remote conversation")
     }
 
     static func multipleServiceTests(data: SwiftDataService, preferences: UserDefaults, models: LanguageModelStore) async throws {

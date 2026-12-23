@@ -66,7 +66,7 @@ python3 Tests/run-asr-tests.py \
 测试不申请麦克风权限；实际采集、设置目录选择和授权持久化需在 App 中验证。
 不要将模型权重或私人录音提交到 Git。
 
-语音库的来源、版本与适配说明见 `Libraries/Qwen3ASR/SOURCE.md`。
+语音库的来源、版本与适配说明见 [语音库历史适配记录](licenses/speech-swift-SOURCE.md)。
 
 统一 HF_HOME 配置回归（独立 UserDefaults 域，不修改 App 设置）：
 

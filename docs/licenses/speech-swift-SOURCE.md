@@ -1,3 +1,5 @@
+Historical adaptation notes. The vendored package was retired with the iPad KernStride migration. See [KernStride](../KernStride.md).
+
 # Source
 
 Selected Qwen3-ASR, MLXCommon and AudioCommon sources from

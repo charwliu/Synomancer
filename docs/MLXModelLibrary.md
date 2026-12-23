@@ -11,7 +11,7 @@ Synomancer 的 Xcode 构建使用 `ml-explore/mlx-swift-lm` 的 Qwen4 支持分�
 - 底层 `mlx-swift`：`0.33.1`
 
 旧版 MLXEmbedders、MLXLLM、MLXVLM 和 MLXLMCommon 的本地源码副本已移除。
-iPad 语音功能继续通过 Qwen3ASR 包使用 mlx-swift。
+iPad 语音已迁移至 KernStride，应用不再链接 mlx-swift。
 
 ## 本地适配
 
@@ -82,7 +82,7 @@ sidecar 原始 norms 的契约依据官方 [OptiQ 0.5.19](https://pypi.org/proje
 
 迁移前曾使用合成 MLX checkpoint 检查混合量化、主分片选择和 MTP 缓存一致性。
 相关模型库回归入口已随旧实现移除。当前聊天验证见 [KernStride 集成说明](KernStride.md)。
-iPad 语音仍使用 Qwen3TTS，保留语音缓存、流式解码和音频连续性测试。
+iPad 语音验证见 [KernStride 集成说明](KernStride.md)。
 
 真实模型 MTP 验证（需完整主权重和 sidecar）：
 

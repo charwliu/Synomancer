@@ -69,7 +69,7 @@ actor LocalTTSService {
         return (preferred == "auto" ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
     }
 
-    private func snapshot(_ root: URL) -> URL? {
+    static func snapshot(_ root: URL) -> URL? {
         let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
         var candidates = [root]
         for hub in [root, root.appendingPathComponent("hub")] {
@@ -77,7 +77,7 @@ actor LocalTTSService {
             candidates += (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         }
         return candidates.first { url in
-            ["model.safetensors", "speech_tokenizer/model.safetensors", "config.json"].allSatisfy {
+            ["model.safetensors", "speech_tokenizer/model.safetensors", "config.json", "vocab.json"].allSatisfy {
                 FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path)
             }
         }
@@ -90,7 +90,7 @@ actor LocalTTSService {
         let root = try cache.resolve()
         let accessing = root.startAccessingSecurityScopedResource()
         do {
-            guard let model = snapshot(root) else { throw TTSError.cacheMissing(root.path) }
+            guard let model = Self.snapshot(root) else { throw TTSError.cacheMissing(root.path) }
             return try KernStrideSpeechSession(model: model, scopedRoot: accessing ? root : nil)
         } catch {
             if accessing { root.stopAccessingSecurityScopedResource() }

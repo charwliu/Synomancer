@@ -70,7 +70,7 @@
 | 平台 | 应用 Target | 调试 Scheme | 发布 Scheme | 专属依赖 |
 | --- | --- | --- | --- | --- |
 | macOS | Synomancer | Synomancer | Synomancer-Release | KernStride、BookTeXService、CodeCheckService |
-| iPadOS | Synomancer-iPad | Synomancer-iPad | Synomancer-iPad-Release | Qwen3TTS、MLX、MyFilesProvider |
+| iPadOS | Synomancer-iPad | Synomancer-iPad | Synomancer-iPad-Release | KernStride TTS、MyFilesProvider |
 
 Xcode 会解析整个工程的依赖。平台专属依赖只参与对应 Target 的构建。
 
@@ -97,9 +97,10 @@ Xcode 的 Embed KernStride 阶段复制本地库、着色器所在的二进制�
 
 ### iPad
 
-使用 `Synomancer.xcodeproj` 的 `Synomancer-iPad-Release` scheme。命令行构建可使用：
+真机构建依赖相邻的 KernStride 仓库。按上面的步骤配置 KernStride 以准备 metal-cpp 头文件，然后构建 iPad 专用静态库和 Metal 着色器。模拟器使用系统朗读。
 
 ```sh
+../kernstride/packaging/ios/build.sh
 xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
   -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath .build/DerivedData/iPad \

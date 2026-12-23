@@ -3,8 +3,8 @@
 ## Layout
 
 - `Applications/Synomancer/`: SwiftUI app, actor-owned services, stores and SwiftData models.
-- `Libraries/`: local packages and historical adapters. The active MLX chat/VLM implementation
-  comes from the SPM revisions pinned by `Synomancer.xcodeproj`, not the old MLX source copies.
+- `Libraries/`: local packages and historical adapters. KernStride provides local inference.
+  Build the device speech library from the adjacent KernStride checkout before an iPad device build.
 - `Tests/`: standalone Swift regression executables, Python build runners and numerical fixtures.
 - `Scripts/` and `Tools/`: build patches and offline model preparation tools.
 - `docs/`: feature setup, supported formats and validation instructions.
@@ -20,11 +20,11 @@ Choose focused checks from the affected feature documentation. Common commands a
 
 ```sh
 python3 Tests/run-swiftdata-tests.py
-Tests/run-gguf-tests.sh --kernels
+bash Tests/run-kernstride-tests.sh
 bash Tests/run-translation-conversation-tests.sh
 ```
 
-Run tests that compile or use `SynomancerASRSmoke` sequentially. GPU tests require Metal;
+Run device speech tests sequentially. GPU tests require Metal;
 missing hardware, unavailable downloads and skipped cases are limitations, not passes.
 Clearly distinguish synthetic fixtures from full-model inference. Inspect generated media
 when changing image behavior, and keep actual-model regressions for protocol/numerical changes.
@@ -34,7 +34,7 @@ when changing image behavior, and keep actual-model regressions for protocol/num
 Use four-space Swift indentation and the surrounding naming/style conventions. Keep model and
 cache ownership inside the existing actors. Preserve serialization of chat/image GPU work,
 cancellation cleanup, token accounting and immediate restart behavior. Do not replace native
-Swift/MLX inference with a Python runtime or external inference server.
+Swift/KernStride inference with a Python runtime or external inference server.
 
 SwiftData migration and model discovery must preserve existing conversations. Never erase a
 database to recover from an open/migration failure. Keep upstream licenses and adaptation notes.

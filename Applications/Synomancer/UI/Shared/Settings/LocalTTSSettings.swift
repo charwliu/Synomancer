@@ -15,6 +15,7 @@ struct LocalTTSSettings: View {
     @AppStorage("localTTSLanguage") private var language = "auto"
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
     #if os(iOS)
+    @AppStorage("kernStrideSpeechPrecision") private var precision = 8
     @State private var modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
     @State private var choosingModel = false
     @State private var modelError: String?
@@ -50,7 +51,7 @@ struct LocalTTSSettings: View {
             if UIDevice.current.userInterfaceIdiom == .pad {
                 Picker("Reading Engine", selection: $engine) {
                     Text(verbatim: "Native").tag(SpeechEngine.native)
-                    Text("On-device Qwen3-TTS").tag(SpeechEngine.localQwen)
+                    Text("KernStride · Qwen3-TTS 1.7B").tag(SpeechEngine.localQwen)
                 }
             }
             #endif
@@ -67,7 +68,11 @@ struct LocalTTSSettings: View {
                     }
                 }
                 #if os(iOS)
-                Text("Choose a downloaded CustomVoice model and its speech tokenizer. For iPad, use 8-bit weights to reduce memory use.")
+                Picker("Inference precision", selection: $precision) {
+                    Text(verbatim: "INT8").tag(8)
+                    Text(verbatim: "BF16").tag(16)
+                }
+                Text("Choose the official Qwen3-TTS 1.7B CustomVoice BF16 folder with speech_tokenizer. INT8 converts weights on device.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Choose Qwen3-TTS Model Folder…") { choosingModel = true }
                 if modelFolder != SpeechCacheAccess.defaultPath {

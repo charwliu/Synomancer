@@ -2955,8 +2955,15 @@
         }
       }
     },
-    "Choose a downloaded CustomVoice model and its speech tokenizer. For iPad, use 8-bit weights to reduce memory use." : {
-
+    "Choose the official Qwen3-TTS 1.7B CustomVoice BF16 folder with speech_tokenizer. INT8 converts weights on device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择包含 speech_tokenizer 的官方 Qwen3-TTS 1.7B CustomVoice BF16 目录。INT8 模式会在本机量化权重。"
+          }
+        }
+      }
     },
     "Choose a folder in iCloud Drive to read its books in place." : {
       "extractionState" : "stale",
@@ -3021,8 +3028,15 @@
         }
       }
     },
-    "Choose a Qwen3-TTS CustomVoice model folder with its speech tokenizer in Read Aloud settings." : {
-
+    "Select the official Qwen3-TTS 1.7B CustomVoice BF16 folder in Read Aloud settings." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在朗读设置中选择官方 Qwen3-TTS 1.7B CustomVoice BF16 目录。"
+          }
+        }
+      }
     },
     "Choose a regular file." : {
       "localizations" : {
@@ -11301,8 +11315,15 @@
         }
       }
     },
-    "On-device Qwen3-TTS" : {
-
+    "Inference precision" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推理精度"
+          }
+        }
+      }
     },
     "One Column" : {
       "localizations" : {
@@ -17960,8 +17981,15 @@
         }
       }
     },
-    "This Qwen3-TTS model needs more memory than is currently available. Choose 8-bit weights, a smaller CustomVoice model, or Native." : {
-
+    "Not enough memory for Qwen3-TTS. Close other apps or use Native." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用内存不足以运行 Qwen3-TTS。请关闭其他应用或使用系统朗读。"
+          }
+        }
+      }
     },
     "This repository no longer matches the saved binding." : {
       "localizations" : {

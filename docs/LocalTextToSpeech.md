@@ -133,7 +133,7 @@ python3 Tests/run-asr-tests.py \
 AVAudioEngine 验证首段完成前开始播放、停止后立即重启、完整播放及完成回调。
 `--components-only` 验证缓存布局和 ASR 缓冲区回归。
 实际扬声器听感和目录授权需手动验证。
-上游版本与适配记录见 `Libraries/Qwen3ASR/SOURCE.md`。
+上游版本与适配记录见 [语音库历史适配记录](licenses/speech-swift-SOURCE.md)。
 
 ## 接缝回归
 
