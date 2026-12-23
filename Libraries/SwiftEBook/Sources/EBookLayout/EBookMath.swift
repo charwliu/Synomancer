@@ -4,6 +4,7 @@
  */
 
 import EBookStyles
+import SwiftMath
 import CoreText
 import Foundation
 

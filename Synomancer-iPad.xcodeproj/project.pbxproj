@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		B4D780AD9300000000000005 /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* SwiftEBook */; };
+		D2FBEAC03100000000000005 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03100000000000004 /* SwiftMath */; };
+		D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03200000000000004 /* SwiftMarkdown */; };
+		D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = D2FBEAC03300000000000004 /* SwiftPDF */; };
 		B4D780AD9500000000000005 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9500000000000004 /* EBookRenderer */; };
 		B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9400000000000004 /* EBookSystemRenderer */; };
 		B4D780AD9300000000000003 /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000002 /* BookCompression */; };
@@ -114,6 +117,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				B4D780AD9300000000000005 /* SwiftEBook in Frameworks */,
+				D2FBEAC03100000000000005 /* SwiftMath in Frameworks */,
+				D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */,
+				D2FBEAC03300000000000005 /* SwiftPDF in Frameworks */,
 				B4D780AD9500000000000005 /* EBookRenderer in Frameworks */,
 				B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */,
 				B4D780AD9300000000000003 /* BookCompression in Frameworks */,
@@ -210,6 +216,9 @@
 			name = Synomancer;
 			packageProductDependencies = (
 				B4D780AD9300000000000004 /* SwiftEBook */,
+				D2FBEAC03100000000000004 /* SwiftMath */,
+				D2FBEAC03200000000000004 /* SwiftMarkdown */,
+				D2FBEAC03300000000000004 /* SwiftPDF */,
 				B4D780AD9500000000000004 /* EBookRenderer */,
 				B4D780AD9400000000000004 /* EBookSystemRenderer */,
 				B4D780AD9300000000000002 /* BookCompression */,
@@ -277,6 +286,9 @@
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
 				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
+				D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */,
+				D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */,
+				D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */,
 				B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */,
 				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
@@ -475,6 +487,18 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftEBook;
 		};
+		D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftMath;
+		};
+		D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftMarkdown;
+		};
+		D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftPDF;
+		};
 		A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/Synogging;
@@ -542,6 +566,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
 			productName = SwiftEBook;
+		};
+		D2FBEAC03100000000000004 /* SwiftMath */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */;
+			productName = SwiftMath;
+		};
+		D2FBEAC03200000000000004 /* SwiftMarkdown */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */;
+			productName = SwiftMarkdown;
+		};
+		D2FBEAC03300000000000004 /* SwiftPDF */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */;
+			productName = SwiftPDF;
 		};
 		B4D780AD9500000000000004 /* EBookRenderer */ = {
 			isa = XCSwiftPackageProductDependency;

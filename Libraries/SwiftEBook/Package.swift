@@ -10,15 +10,16 @@ let package = Package(
         .library(name: "EBookRenderer", targets: ["EBookRenderer"]),
         .library(name: "BookCompression", targets: ["BookCompression"])
     ],
+    dependencies: [.package(path: "../SwiftMath")],
     targets: [
         .target(name: "BookCompression"),
         .target(name: "PublicationCore"),
         .target(name: "EPUBCore", dependencies: ["PublicationCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleCore", dependencies: ["PublicationCore"]),
-        .target(name: "EBookStyles", dependencies: ["PublicationCore"]),
+        .target(name: "EBookStyles", dependencies: ["PublicationCore", "SwiftMath"]),
         .target(name: "KindleKF8", dependencies: ["PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
-        .target(name: "EBookLayout", dependencies: ["PublicationCore", "EBookStyles"]),
+        .target(name: "EBookLayout", dependencies: ["PublicationCore", "EBookStyles", "SwiftMath"]),
         .target(name: "SwiftEBook", dependencies: [
             "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
         ]),

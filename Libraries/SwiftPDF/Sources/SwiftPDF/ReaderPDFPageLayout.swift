@@ -4,17 +4,24 @@ import UIKit
 #endif
 
 #if os(macOS)
-struct ReaderPDFSidebarInsets: Equatable, Sendable {
-    var leading: CGFloat = 0
-    var trailing: CGFloat = 0
+public struct ReaderPDFSidebarInsets: Equatable, Sendable {
+    public init(leading: CGFloat = 0, trailing: CGFloat = 0) {
+        self.leading = leading
+        self.trailing = trailing
+    }
 
-    func visibleWidth(in width: CGFloat) -> CGFloat {
+    public var leading: CGFloat = 0
+    public var trailing: CGFloat = 0
+
+    public func visibleWidth(in width: CGFloat) -> CGFloat {
         max(1, width - leading - trailing)
     }
 }
 
-struct ReaderPDFSidebarPlacement: Equatable {
-    private(set) var offset: CGFloat = 0
+public struct ReaderPDFSidebarPlacement: Equatable {
+    public init() {}
+
+    public private(set) var offset: CGFloat = 0
     // A center established in a region with a sidebar survives later sidebar changes.
     private var centeredOffset: CGFloat?
     private var zoomCenter: CGFloat?
@@ -22,11 +29,11 @@ struct ReaderPDFSidebarPlacement: Equatable {
     private var retainedRightSidebarOrigin: CGFloat?
     private static let leftGap: CGFloat = 8
 
-    func isOpeningRightSidebar(_ insets: ReaderPDFSidebarInsets) -> Bool {
+    public func isOpeningRightSidebar(_ insets: ReaderPDFSidebarInsets) -> Bool {
         previousInsets.trailing == 0 && insets.trailing > 0
     }
 
-    mutating func update(viewportWidth: CGFloat, page: CGRect, insets: ReaderPDFSidebarInsets,
+    public mutating func update(viewportWidth: CGFloat, page: CGRect, insets: ReaderPDFSidebarInsets,
                          scrollbarWidth: CGFloat = 0, centering: Bool = false) {
         let usableWidth = max(0, viewportWidth - scrollbarWidth)
         let width = min(viewportWidth, page.width)
@@ -86,10 +93,10 @@ struct ReaderPDFSidebarPlacement: Equatable {
 }
 #endif
 
-enum ReaderPDFFitMode {
+public enum ReaderPDFFitMode {
     case page, width
 
-    func factor(current: CGFloat, row: CGSize, viewport: CGSize) -> CGFloat? {
+    public func factor(current: CGFloat, row: CGSize, viewport: CGSize) -> CGFloat? {
         guard current.isFinite, current > 0, row.width > 0, row.height > 0,
               viewport.width > 0, viewport.height > 0 else { return nil }
         let width = viewport.width / row.width
@@ -101,7 +108,7 @@ enum ReaderPDFFitMode {
 
 extension PDFView {
     @MainActor
-    func applyReaderPageLayout(_ mode: PDFDisplayMode) {
+    public func applyReaderPageLayout(_ mode: PDFDisplayMode) {
         let page = currentPage
         #if os(iOS)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
@@ -127,39 +134,45 @@ extension PDFView {
 }
 
 extension PDFDisplayMode {
-    var readerIsContinuous: Bool { self == .singlePageContinuous || self == .twoUpContinuous }
-    var readerShowsSpread: Bool { self == .twoUp || self == .twoUpContinuous }
+    public var readerIsContinuous: Bool { self == .singlePageContinuous || self == .twoUpContinuous }
+    public var readerShowsSpread: Bool { self == .twoUp || self == .twoUpContinuous }
 }
 
-struct ReaderPDFPageStops {
-    let pageCount: Int
-    let spread: Bool
-    let cover: Bool
+public struct ReaderPDFPageStops {
+    public init(pageCount: Int, spread: Bool, cover: Bool) {
+        self.pageCount = pageCount
+        self.spread = spread
+        self.cover = cover
+    }
+
+    public let pageCount: Int
+    public let spread: Bool
+    public let cover: Bool
 
     private var firstRowCount: Int { spread && !cover ? 2 : 1 }
     private var rowSize: Int { spread ? 2 : 1 }
 
-    var count: Int {
+    public var count: Int {
         guard pageCount > 0 else { return 0 }
         return 1 + (max(0, pageCount - firstRowCount) + rowSize - 1) / rowSize
     }
 
-    func pages(containing page: Int) -> ClosedRange<Int>? {
+    public func pages(containing page: Int) -> ClosedRange<Int>? {
         guard (0..<pageCount).contains(page) else { return nil }
         return pages(atStop: stop(for: page))
     }
 
-    func fraction(for page: Int) -> Double {
+    public func fraction(for page: Int) -> Double {
         Double(stop(for: page)) / Double(max(1, count - 1))
     }
 
-    func pages(at fraction: Double) -> ClosedRange<Int>? {
+    public func pages(at fraction: Double) -> ClosedRange<Int>? {
         guard count > 0, fraction.isFinite else { return nil }
         let index = Int((min(1, max(0, fraction)) * Double(count - 1)).rounded())
         return pages(atStop: index)
     }
 
-    func nextPage(from page: Int, forward: Bool) -> Int? {
+    public func nextPage(from page: Int, forward: Bool) -> Int? {
         let target = stop(for: page) + (forward ? 1 : -1)
         guard (0..<count).contains(target) else { return nil }
         return pages(atStop: target).lowerBound
@@ -176,55 +189,72 @@ struct ReaderPDFPageStops {
     }
 }
 
-struct ReaderPDFScrollAxis {
-    let start: CGFloat
-    let end: CGFloat
-    let viewport: CGFloat
+public struct ReaderPDFScrollAxis {
+    public init(start: CGFloat, end: CGFloat, viewport: CGFloat) {
+        self.start = start
+        self.end = end
+        self.viewport = viewport
+    }
 
-    var hasTravel: Bool { start.isFinite && end.isFinite && abs(end - start) > 0.5 }
-    var visibleFraction: Double {
+    public let start: CGFloat
+    public let end: CGFloat
+    public let viewport: CGFloat
+
+    public var hasTravel: Bool { start.isFinite && end.isFinite && abs(end - start) > 0.5 }
+    public var visibleFraction: Double {
         guard hasTravel, viewport.isFinite, viewport > 0 else { return 1 }
         return Double(viewport / (viewport + abs(end - start)))
     }
 
-    func position(from offset: CGFloat) -> Double {
+    public func position(from offset: CGFloat) -> Double {
         guard hasTravel, offset.isFinite else { return 0 }
         return min(1, max(0, Double((offset - start) / (end - start))))
     }
 
-    func isAtEnd(_ offset: CGFloat) -> Bool {
+    public func isAtEnd(_ offset: CGFloat) -> Bool {
         guard hasTravel, offset.isFinite else { return false }
         let remaining = end > start ? end - offset : offset - end
         return remaining <= 1
     }
 
     // Use the same physical pixels when landing and when PDFKit lays the page out again.
-    func constrainedPixel(_ offset: CGFloat, scale: CGFloat) -> CGFloat {
+    public func constrainedPixel(_ offset: CGFloat, scale: CGFloat) -> CGFloat {
         let clamped = min(max(start, end), max(min(start, end), offset))
         return (clamped * scale).rounded() / scale
     }
 
-    func offset(at position: Double) -> CGFloat? {
+    public func offset(at position: Double) -> CGFloat? {
         guard hasTravel, position.isFinite else { return nil }
         return start + (end - start) * CGFloat(min(1, max(0, position)))
     }
 }
 
-struct ReaderPDFScrollMetrics: Equatable {
-    let fraction: Double
-    let visibleFraction: Double
+public struct ReaderPDFScrollMetrics: Equatable {
+    public init(fraction: Double, visibleFraction: Double) {
+        self.fraction = fraction
+        self.visibleFraction = visibleFraction
+    }
+
+    public let fraction: Double
+    public let visibleFraction: Double
 }
 
-struct ReaderPDFPageTurnViewport {
-    let scale: CGFloat
-    let horizontalFraction: Double
-    let verticalFraction: Double
+public struct ReaderPDFPageTurnViewport {
+    public init(scale: CGFloat, horizontalFraction: Double, verticalFraction: Double) {
+        self.scale = scale
+        self.horizontalFraction = horizontalFraction
+        self.verticalFraction = verticalFraction
+    }
+
+    public let scale: CGFloat
+    public let horizontalFraction: Double
+    public let verticalFraction: Double
 }
 
-enum ReaderPDFPanDirection: Equatable {
+public enum ReaderPDFPanDirection: Equatable {
     case left, right, up, down
 
-    init(movement: CGPoint) {
+    public init(movement: CGPoint) {
         // Dragging the paper to the left or up moves the viewport forward.
         if abs(movement.x) > abs(movement.y) {
             self = movement.x < 0 ? .right : .left
@@ -233,34 +263,34 @@ enum ReaderPDFPanDirection: Equatable {
         }
     }
 
-    var isHorizontal: Bool { self == .left || self == .right }
-    var advances: Bool { self == .right || self == .down }
+    public var isHorizontal: Bool { self == .left || self == .right }
+    public var advances: Bool { self == .right || self == .down }
 
-    func distance(in movement: CGPoint) -> CGFloat {
+    public func distance(in movement: CGPoint) -> CGFloat {
         let translation = isHorizontal ? movement.x : movement.y
         return advances ? -translation : translation
     }
 }
 
-struct ReaderPDFPositionTrack {
-    let height: CGFloat
-    let thumb: CGFloat
+public struct ReaderPDFPositionTrack {
+    public let height: CGFloat
+    public let thumb: CGFloat
 
-    init(height: CGFloat, visibleFraction: Double?) {
+    public init(height: CGFloat, visibleFraction: Double?) {
         self.height = max(0, height)
         thumb = min(self.height, max(28, self.height * CGFloat(visibleFraction ?? 0)))
     }
 
-    func top(at fraction: Double) -> CGFloat {
+    public func top(at fraction: Double) -> CGFloat {
         (height - thumb) * CGFloat(min(1, max(0, fraction)))
     }
 
-    func grab(at y: CGFloat, fraction: Double) -> CGFloat {
+    public func grab(at y: CGFloat, fraction: Double) -> CGFloat {
         let offset = y - top(at: fraction)
         return (0...thumb).contains(offset) ? offset : thumb / 2
     }
 
-    func fraction(at y: CGFloat, grabOffset: CGFloat) -> Double {
+    public func fraction(at y: CGFloat, grabOffset: CGFloat) -> Double {
         guard height > thumb else { return 0 }
         return Double(min(1, max(0, (y - grabOffset) / (height - thumb))))
     }

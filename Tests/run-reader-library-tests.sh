@@ -24,13 +24,13 @@ PLIST
 sources=(
     ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
     ReaderEbookPageFooter ReaderEbookPosition EBookAnchor EPUBArchive EBookChapter EBookCSS EPUBImport
-    EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookText ReaderExternalLink ReaderReflowSession
+    EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookText ReaderReflowSession
     KF8ReflowPublication KindleFile
-    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderNoteMathFonts
+    ReaderCodeHighlighter ReaderModules
     MOBI6Publication
-    ReaderBookFolder ReaderKnowledge ReaderKnowledgeExport ReaderKnowledgeQuestion ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
-    ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFFormula ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageBuffer ReaderPDFRendering ReaderPDFPresentation ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting ReaderPDFScript
-    ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
+    ReaderBookFolder ReaderKnowledge ReaderKnowledgeExport ReaderKnowledgeQuestion ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownNotes ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
+    ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPrinting ReaderPDFScript
+    ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor ReaderStickyTextEditor
     ReaderHomeIndex ReaderLANWire ReaderPublicationValidation ReaderSearch ReaderHandoff ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWordSelection
     ReaderWebSpeech
@@ -48,7 +48,13 @@ if [[ "${1:-}" == "--knowledge" && "$#" -eq 3 ]]; then
 fi
 
 source Tests/build-swiftebook-modules.sh
-build_swiftebook_modules "$build_dir/SwiftEBook" -enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache"
+module_dir="$build_dir/SwiftEBook"
+module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
+build_swiftebook_modules "$module_dir" "${module_flags[@]}"
+for module in SwiftMarkdown SwiftPDF; do
+    build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
+    swiftebook_flags+=("$module_dir/lib$module.a")
+done
 xcrun swiftc "${swiftebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \

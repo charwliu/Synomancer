@@ -1,11 +1,11 @@
 import Foundation
 
-enum ReaderMarkdownFormatting: Equatable {
+public enum ReaderMarkdownFormatting: Equatable, Sendable {
     case bold, italic, link(URL), bullets, numbers, checklist
 
-    struct Result {
-        let source: String
-        let selections: [NSRange]
+    public struct Result: Sendable {
+        public let source: String
+        public let selections: [NSRange]
     }
 
     private struct Edit {
@@ -14,7 +14,7 @@ enum ReaderMarkdownFormatting: Equatable {
         var selected: NSRange? = nil
     }
 
-    func apply(to source: String, selections: [NSRange]) -> Result? {
+    public func apply(to source: String, selections: [NSRange]) -> Result? {
         let text = source as NSString
         let ordered = selections.sorted { $0.location < $1.location }
         guard !ordered.isEmpty, ordered.allSatisfy({
@@ -128,7 +128,7 @@ enum ReaderMarkdownFormatting: Equatable {
         return number + 1
     }
 
-    static func stickyReturn(in source: String, selection: NSRange) -> (range: NSRange, replacement: String)? {
+    public static func stickyReturn(in source: String, selection: NSRange) -> (range: NSRange, replacement: String)? {
         let text = source as NSString
         guard Range(selection, in: source) != nil,
               let line = lines(in: selection, text: text).first, NSMaxRange(selection) <= NSMaxRange(line) else { return nil }
@@ -145,7 +145,7 @@ enum ReaderMarkdownFormatting: Equatable {
     }
 
     /// Only repair the numbered run at the edit. Other lists may deliberately start at a different number.
-    static func renumberStickyList(_ storage: NSMutableAttributedString, previous: String, selection: NSRange) -> NSRange? {
+    public static func renumberStickyList(_ storage: NSMutableAttributedString, previous: String, selection: NSRange) -> NSRange? {
         let text = storage.string as NSString
         let old = previous as NSString
         let start = previous.commonPrefix(with: storage.string, options: .literal).utf16.count
@@ -225,7 +225,7 @@ enum ReaderMarkdownFormatting: Equatable {
     }
 
     /// Apply only the prefixes so inline formatting survives a list style change.
-    func applyList(to text: NSMutableAttributedString, selection: NSRange,
+    public func applyList(to text: NSMutableAttributedString, selection: NSRange,
                    attributes: [NSAttributedString.Key: Any]) -> NSRange? {
         guard self == .bullets || self == .numbers, Range(selection, in: text.string) != nil else { return nil }
         let edits = listEdits(for: [selection], in: text.string as NSString, continueNumbering: true)

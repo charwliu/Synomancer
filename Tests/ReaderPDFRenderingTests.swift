@@ -500,6 +500,8 @@ struct ReaderPDFRenderingTests {
         #if PDF_RENDER_WINDOW && os(macOS)
         try await windowCheck(document)
         try await windowCompetition(document, url: url)
+        #elseif targetEnvironment(simulator)
+        print("SKIP device presentation checks: Simulator does not report drawable presentation")
         #elseif os(iOS)
         try await deviceCheck(document)
         #endif

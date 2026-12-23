@@ -1,19 +1,19 @@
 import QuartzCore
 #if os(macOS)
 import AppKit
-typealias ReaderPDFWindow = NSWindow
+public typealias ReaderPDFWindow = NSWindow
 #else
 import UIKit
-typealias ReaderPDFWindow = UIWindow
+public typealias ReaderPDFWindow = UIWindow
 #endif
 
 /// A clock lives only for the duration of a burst. A stalled display link
 /// (e.g. an occluded window) must not strand a final position or a rollback.
 @MainActor
-final class ReaderPDFDisplayClock: NSObject {
+public final class ReaderPDFDisplayClock: NSObject {
     private let ticks = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var lastTick = CACurrentMediaTime()
-    private(set) var stalled = false
+    public private(set) var stalled = false
 
     @objc private func tick(_ link: CADisplayLink) {
         stalled = false
@@ -21,7 +21,7 @@ final class ReaderPDFDisplayClock: NSObject {
         ticks.continuation.yield(link.targetTimestamp)
     }
 
-    func run(in window: ReaderPDFWindow?, interactive: Bool = false, _ update: (Double) -> Bool) async {
+    public func run(in window: ReaderPDFWindow?, interactive: Bool = false, _ update: (Double) -> Bool) async {
         let selector = #selector(tick(_:))
         #if os(macOS)
         let link = window?.displayLink(target: self, selector: selector)
@@ -355,6 +355,11 @@ final class ReaderPDFMetalPresenter: NSObject {
     func submit(phase: Phase = .discrete, encode: (Int, MTLTexture, MTLCommandBuffer) throws -> Void,
                 completed: @escaping @MainActor (Double, Double, Bool) -> Void,
                 presented: @escaping @MainActor (Double) -> Void) async throws -> Submission {
+        #if targetEnvironment(simulator)
+        // Only the standalone test host builds this path on Simulator.
+        // GPU completion cannot confirm that a drawable reached the display.
+        throw CocoaError(.featureUnsupported)
+        #else
         // A release/cancel seals this interaction until the owner begins
         // the next navigation with invalidate().
         try Task.checkCancellation()
@@ -451,6 +456,7 @@ final class ReaderPDFMetalPresenter: NSObject {
                               committed: committed, older: budget.outstanding.count - 1)
         }
         throw CancellationError()
+        #endif
     }
 }
 /// A spread is one drawable, including all its paper tiles and their marks.

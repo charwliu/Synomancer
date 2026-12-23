@@ -1,11 +1,11 @@
 import Foundation
 
-enum ReaderMarkdownSyntax {
-    enum Kind { case heading, marker, emphasis, code, fencedCode, link, formula }
+public enum ReaderMarkdownSyntax {
+    public enum Kind: Sendable { case heading, marker, emphasis, code, fencedCode, link, formula }
 
-    struct Span {
-        let range: NSRange
-        let kind: Kind
+    public struct Span: Sendable {
+        public let range: NSRange
+        public let kind: Kind
     }
 
     private struct Fence {
@@ -20,7 +20,7 @@ enum ReaderMarkdownSyntax {
     private static let emphasis = try! NSRegularExpression(pattern: #"(?<!\\)(?:\*{1,3}|_{1,3}|~~)"#)
     private static let link = try! NSRegularExpression(pattern: #"(?<!\\)!?\[[^\]\r\n]*\]\([^\r\n)]*\)"#)
 
-    static func spans(in source: String) -> [Span] {
+    public static func spans(in source: String) -> [Span] {
         let text = source as NSString
         var highlighted: [Span] = []
         var code: [Range<Int>] = []

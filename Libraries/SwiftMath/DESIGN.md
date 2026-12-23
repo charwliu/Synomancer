@@ -98,6 +98,10 @@ public enum MathRecorder {
 
 系统产品内部通过共享 CG/CT 桥输出透明背景，按正倍率向上取整，预算含行填充和临时表面。向量产品按 marks 顺序封存字体与命令。宿主内嵌时直接消费 MathBox，不重复解析或塑形。两个产品独立链接，排版器不创建 Metal 设备。
 
+## Reader 迁移现状
+
+[SwiftMath](Package.swift) 承接共享的 EBookMathExpression、LaTeX 解析和笔记字体选择。SwiftEBook 的 EBookStyles 保留原类型入口与 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。当前实现沿用 Reader 调用接口，上述冻结接口为后续迁移目标。
+
 ## 迁移验收
 
 先从 ReaderLaTeXMath 和 EBookMathLayout 抽取上述共同逻辑，再接入两类调用者。用等义的两种输入核对分数线、上下标、矩阵、中文和缺字。固定字体比较基线和墨迹边界，允许光栅边缘差一设备像素。覆盖超宽、截断、恶意嵌套、零预算、替代朗读与原文命中，保留编辑中的不完整源码。

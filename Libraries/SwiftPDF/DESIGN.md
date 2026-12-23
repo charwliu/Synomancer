@@ -197,6 +197,10 @@ import SwiftPDF
 - velocity 为视口内容在显示坐标系每秒移动的点数，符号给出方向，零向量表示静止。target 必须属于请求快照。preview 仅用于 scroll、drag、zoom 的中间态，keyboard、jump、settled 一律 final。非法组合在构造时失败。visible 才能 present，imminent 和 background 经 prepare 预热，不能换帧、推进可见代次或挤掉在途资源。
 - 以画布为单位取一致快照。requested 只计接纳的 present，每次仅有一个终态，差额为未完成请求。eligibleGroups 计首次请求新组的次数，prefetchedGroups 仅计接纳时整组同质量或更高质量已就绪的次数，分母为零不报命中率。首帧从新组首次接纳到实际显示的首个同代次回调，按画布生命周期成功样本以最近秩计算毫秒分位，无样本为 nil。峰值分开报告，不把异时峰值相加。验收同时核对整组命中、换向、键盘、取消和资源保留。
 
+## Reader 迁移现状
+
+[SwiftPDF](Package.swift) 承接 Reader 的页组、视口、渲染调度、Metal 呈现、翻页缓冲、标签与结构化选区，以及 PDF 表单计算。保留原有平台编译条件。Reader 负责书库、窗口、导航、编辑会话和错误映射。表单计算只处理 PDF 字段表达式，与数学公式排版分开。当前实现沿用 Reader 调用接口，上述冻结接口为后续迁移目标。
+
 ## 迁移验收
 
 先迁移 ReaderPDFPageLayout、页标识、文字与定位，再迁移 ReaderPDFRendering、ReaderPDFPageBuffer 和 Metal 画布，最后迁移编辑、批注与搜索。用混合方向、偏移裁切、奇数页、密集批注及重复字形样本验证坐标往返、单像素页缝、双页反向翻页、拖动及保存后重开。覆盖旧代次晚到、取消、图层卸载、内存压力与多窗口。两端分别记录预渲染整组命中率、实际呈现间隔、丢帧、首帧 P50/P95 和在途峰值；不能用提交速度替代屏幕帧率。

@@ -406,7 +406,11 @@ struct ReaderPDFOverlayKey: Hashable, Sendable {
     // including full paths, when a revision actually changes.
     func hash(into hasher: inout Hasher) {
         hasher.combine(paper)
-        hasher.combine(crop)
+        // CGRect.Hashable is unavailable on macOS 14 and iOS 17.
+        hasher.combine(crop.minX)
+        hasher.combine(crop.minY)
+        hasher.combine(crop.maxX)
+        hasher.combine(crop.maxY)
         hasher.combine(marks.count)
         hasher.combine(transient?.count)
         hasher.combine(owner)
@@ -453,17 +457,17 @@ struct ReaderPDFRenderIdentity: Hashable {
 /// Separate from page-step hit rates. One trace spans all restore retries
 /// or one gesture, including cancellation, without storing a path or page text.
 @MainActor
-final class ReaderPDFNavigationTrace {
-    enum Kind: Int { case opening, jump, drag }
-    enum Outcome: Int { case confirmed, failed, cancelled, released }
+public final class ReaderPDFNavigationTrace {
+    public enum Kind: Int { case opening, jump, drag }
+    public enum Outcome: Int { case confirmed, failed, cancelled, released }
     private let id = OSSignpostID(log: readerPDFRenderLog)
-    private(set) var outcome: Outcome?
+    public private(set) var outcome: Outcome?
 
-    init(_ kind: Kind) {
+    public init(_ kind: Kind) {
         os_signpost(.begin, log: readerPDFRenderLog, name: "Navigation", signpostID: id, "kind=%d", kind.rawValue)
     }
 
-    func finish(_ result: Outcome) {
+    public func finish(_ result: Outcome) {
         guard outcome == nil else { return }
         outcome = result
         os_signpost(.end, log: readerPDFRenderLog, name: "Navigation", signpostID: id, "result=%d", result.rawValue)
@@ -475,11 +479,11 @@ final class ReaderPDFNavigationTrace {
 /// One synchronous admission domain for all PDF views. Only metadata and
 /// publication run on the main actor. Quartz draws run on isolated workers.
 @MainActor
-final class ReaderPDFRenderScheduler {
+public final class ReaderPDFRenderScheduler {
     #if os(macOS)
-    static let shared = ReaderPDFRenderScheduler(limit: 192 << 20, concurrency: 3)
+    public static let shared = ReaderPDFRenderScheduler(limit: 192 << 20, concurrency: 3)
     #else
-    static let shared = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
+    public static let shared = ReaderPDFRenderScheduler(limit: 96 << 20, concurrency: 2)
     #endif
 
     private final class Entry {
@@ -637,7 +641,7 @@ final class ReaderPDFRenderScheduler {
 
     // Thumbnails, OCR and indexing only yield between work units. Never hold
     // a drawing worker or an admission ticket while waiting for the viewport.
-    func waitForForeground() async throws {
+    public func waitForForeground() async throws {
         while foregroundPending {
             try Task.checkCancellation()
             let id = UUID()

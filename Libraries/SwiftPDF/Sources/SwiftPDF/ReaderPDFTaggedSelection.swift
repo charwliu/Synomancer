@@ -1,7 +1,7 @@
 import Foundation
 import PDFKit
 
-enum ReaderPDFTaggedSelection {
+public enum ReaderPDFTaggedSelection {
     private struct Key: Hashable {
         let page: OpaquePointer
         let stream: CGPDFStreamRef?
@@ -54,29 +54,29 @@ enum ReaderPDFTaggedSelection {
         let piece: Piece
     }
 
-    struct Passage {
-        var text: String
-        var ranges: [(page: Int, range: Range<Int>)]
+    public struct Passage {
+        public var text: String
+        public var ranges: [(page: Int, range: Range<Int>)]
     }
 
-    struct Content {
-        let passages: [Passage]
-        let first: (page: Int, offset: Int)
-        var text: String { passages.map(\.text).joined(separator: "\n") }
+    public struct Content {
+        public let passages: [Passage]
+        public let first: (page: Int, offset: Int)
+        public var text: String { passages.map(\.text).joined(separator: "\n") }
     }
 
-    static func paragraph(for selection: PDFSelection, page: Int, offset: Int) -> [(page: Int, range: Range<Int>)]? {
+    public static func paragraph(for selection: PDFSelection, page: Int, offset: Int) -> [(page: Int, range: Range<Int>)]? {
         guard let pieces = orderedPieces(for: selection),
               let hit = pieces.first(where: { $0.page == page && $0.piece.range.contains(offset) }) else { return nil }
         return pieces.filter { $0.reference.paragraph == hit.reference.paragraph }
             .map { ($0.page, $0.piece.range) }
     }
 
-    static func text(for selection: PDFSelection, joining join: (String, inout String) -> Void) -> String? {
+    public static func text(for selection: PDFSelection, joining join: (String, inout String) -> Void) -> String? {
         content(for: selection, joining: join)?.text
     }
 
-    static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
+    public static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
                         joining join: (String, inout String) -> Void) -> Content? {
         guard let ordered = orderedPieces(for: selection) else { return nil }
         return content(from: ordered, firstOffset: { page, range in
@@ -85,7 +85,7 @@ enum ReaderPDFTaggedSelection {
         }, joining: join)
     }
 
-    static func visiblePassages(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
+    public static func visiblePassages(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
                                 joining join: (String, inout String) -> Void) -> [Passage]? {
         guard let ordered = orderedPieces(for: selection) else { return nil }
         return content(from: ordered, firstOffset: { _, range in firstOffset(range) }, joining: join)?.passages ?? []

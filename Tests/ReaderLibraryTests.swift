@@ -1,3 +1,4 @@
+@testable import SwiftPDF
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression
@@ -15259,7 +15260,7 @@ struct ReaderLibraryTests {
                                 additionalChapters: ["<html><body><p>Continued.</p></body></html>",
                                                      "<html><body><p>Three?</p></body></html>"],
                                 navigationLists: navigation)
-        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let library = ReaderLibrary(root: root.appending(path: "Chapter Jump Library"))
         let book = try await library.importBook(from: file)
         let session = EBookSession(library: library, readingLease: nil)
         defer { session.stop() }

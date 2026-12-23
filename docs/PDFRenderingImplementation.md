@@ -70,6 +70,7 @@ Tests/run-pdf-rendering-tests.sh mac
 Tests/run-pdf-rendering-tests.sh mac --stability --motion
 Tests/run-pdf-rendering-tests.sh mac --markup-audit --acceptance "$original" "$annotated"
 Tests/run-pdf-rendering-tests.sh mac --markup-audit --acceptance --paced "$original" "$annotated"
+# 模拟器验证离屏结果和调度，缺少 drawable 呈现回调，上屏验收使用真机。
 # 只启动独立测试包，使用已经启动的 iPad 模拟器。多台设备时在 simulator 后传 UDID。
 Tests/run-pdf-rendering-tests.sh simulator
 # 仅编译真机测试包，不签名或安装
@@ -285,7 +286,7 @@ Mac 仍未达标，48 次超预算中 33 次没有重试。iPad 本轮通过，�
 ```bash
 mkdir -p .build
 xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW -D PDF_FRAME_TRACE \
-    Applications/Synomancer/Reader/ReaderPDF{Presentation,Rendering,PageLayout,PageBuffer}.swift \
+    Libraries/SwiftPDF/Sources/SwiftPDF/ReaderPDF{Presentation,Rendering,PageLayout,PageBuffer}.swift \
     Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift -o .build/FrameProfileWindow
 run=$(mktemp -d .build/frames.XXXXXX)
 .build/FrameProfileWindow --markup-audit --acceptance --paced "$original" "$annotated" >"$run/frames.log" 2>&1 &

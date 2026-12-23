@@ -1,37 +1,47 @@
 import Foundation
 
-struct ReaderCodeSnippet: Hashable, Sendable {
-    let language: String
-    let source: Data
+public struct ReaderCodeSnippet: Hashable, Sendable {
+    public init(language: String, source: Data) {
+        self.language = language
+        self.source = source
+    }
+
+    public let language: String
+    public let source: Data
 }
 
-struct ReaderCodeToken: Equatable, Sendable {
-    enum Kind: Int, Sendable {
+public struct ReaderCodeToken: Equatable, Sendable {
+    public init(range: Range<Int>, kind: Kind) {
+        self.range = range
+        self.kind = kind
+    }
+
+    public enum Kind: Int, Sendable {
         case keyword = 1, string, number, comment, type, name, meta, addition, deletion
     }
 
-    let range: Range<Int>
-    let kind: Kind
+    public let range: Range<Int>
+    public let kind: Kind
 }
 
 /// A code block after Markdown's container prefixes have been removed.
-struct ReaderMarkdownCode {
-    struct Line {
-        let body: Range<Int>
-        let source: Range<Int>
+public struct ReaderMarkdownCode: Sendable {
+    public struct Line: Sendable {
+        public let body: Range<Int>
+        public let source: Range<Int>
     }
 
-    let text: String
-    let language: String?
-    let lines: [Line]
+    public let text: String
+    public let language: String?
+    public let lines: [Line]
 
-    var snippet: ReaderCodeSnippet? {
+    public var snippet: ReaderCodeSnippet? {
         language.map { ReaderCodeSnippet(language: $0, source: Data(text.utf8)) }
     }
 
     private static let lineBreak = CharacterSet(charactersIn: "\r\n")
 
-    init(parsedBody: String, languageHint: String?, source: NSString, range: Range<Int>) {
+    public init(parsedBody: String, languageHint: String?, source: NSString, range: Range<Int>) {
         let language = languageHint?.split(whereSeparator: \.isWhitespace).first?.lowercased()
         let bodyLines = parsedBody.split(separator: "\n", omittingEmptySubsequences: false)
         let contents = parsedBody.hasSuffix("\n") ? bodyLines.dropLast() : bodyLines[...]
@@ -93,7 +103,7 @@ struct ReaderMarkdownCode {
         return (start..<contentEnd, end)
     }
 
-    func sourceTokens(for bodyTokens: [ReaderCodeToken]) -> [ReaderCodeToken] {
+    public func sourceTokens(for bodyTokens: [ReaderCodeToken]) -> [ReaderCodeToken] {
         var result: [ReaderCodeToken] = []
         var next = lines.startIndex
         for token in bodyTokens {

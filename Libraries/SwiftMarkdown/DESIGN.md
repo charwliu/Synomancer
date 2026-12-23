@@ -131,6 +131,10 @@ public struct MarkdownVector: MarkdownBackend {
 
 后端按 items 顺序绘制，公式使用同一 MathBox。region 为画布内非空区域，正倍率下最小边向下、最大边向上取整，超界或非有限输入失败。仅分配可见区域和必要临时缓冲，含行填充，超过正预算即失败。缓存键含版面身份、区域、倍率、色域与后端。编辑器焦点、撤销、文件保存、同步与 AI 均由宿主管理。
 
+## Reader 迁移现状
+
+[SwiftMarkdown](Package.swift) 承接 Reader 的 Markdown 解析、源码坐标、公式遮罩、代码块、表格、语法标记与格式操作。ReaderMarkdownDocument 继续在应用层组合笔记附件、嵌入、AI 引用、朗读及编辑状态。当前实现沿用 Reader 调用接口，上述冻结接口为后续迁移目标。
+
 ## 迁移验收
 
 先接入 ReaderMarkdownDocument 与 NativeMarkdownParser，再迁移预览和编辑操作。对同一源码逐块比对三个配置，逐字符追加与全量解析须一致。覆盖组合字符、双向文字、表格转义、嵌套列表、代码内公式、未完输入、错域编辑、资源取消、公式基线、局部与整页拼接。系统客户端单独运行，MVG 路径独立验收。

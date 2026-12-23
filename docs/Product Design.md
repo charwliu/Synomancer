@@ -84,10 +84,10 @@ Mac 书库回归用两个嵌套表单与页面标签复用同一编号，核对�
 
 | 代码入口 | 当前行为 | 目标职责 |
 | --- | --- | --- |
-| [ReaderPDFPageBuffer](../Applications/Synomancer/Reader/ReaderPDFPageBuffer.swift) | 每个视图持有串行绘制器，缓存当前和前后页组。主线程在 `stage` 中为带批注的页面另建位图并绘制。 | 每个视口只管理前后缓冲和提交令牌。正文、批注的绘制任务及内存额度由进程统一管理。 |
+| [ReaderPDFPageBuffer](../Libraries/SwiftPDF/Sources/SwiftPDF/ReaderPDFPageBuffer.swift) | 每个视图持有串行绘制器，缓存当前和前后页组。主线程在 `stage` 中为带批注的页面另建位图并绘制。 | 每个视口只管理前后缓冲和提交令牌。正文、批注的绘制任务及内存额度由进程统一管理。 |
 | [ReaderPDFNavigationView](../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) | 首屏恢复、键盘翻页、拖动各自准备目标。双页滚动和布局回调会重复执行 `alignSpreads()`。 | 统一产生目标视口和几何快照，协调手势、提交和命中测试。 |
 | [ReaderPDFView](../Applications/Synomancer/Reader/ReaderPDFView.swift) | 缩放通知触发 `reset()` 和重新预取。选择、批注更新可能撤下已有覆盖层。 | 合并视口事件，区分缩放、局部编辑与文档替换。负责选择可安全使用的显示路径。 |
-| [ReaderPDFPageStops](../Applications/Synomancer/Reader/ReaderPDFPageLayout.swift) | 已能按单页、双页及独立封面计算页组。 | 所有导航、预取和进度定位共用该页组规则，包括末尾孤页。 |
+| [ReaderPDFPageStops](../Libraries/SwiftPDF/Sources/SwiftPDF/ReaderPDFPageLayout.swift) | 已能按单页、双页及独立封面计算页组。 | 所有导航、预取和进度定位共用该页组规则，包括末尾孤页。 |
 
 以上为源码观察。各项耗时占比与收益须按第 7 节采样确认。
 

@@ -1,8 +1,8 @@
 import CoreText
 import Foundation
 
-struct ReaderNoteMathFonts {
-    @MainActor static let bundled = Self()
+public struct ReaderNoteMathFonts {
+    @MainActor public static let bundled = Self()
 
     private enum Variant: String, CaseIterable {
         case roman = "cmunrm"
@@ -34,7 +34,7 @@ struct ReaderNoteMathFonts {
 
     private let faces: [Variant: Face]
 
-    init(resources: URL? = Bundle.main.url(forResource: "ReaderMathFonts", withExtension: "bundle")) {
+    public init(resources: URL? = Bundle.main.url(forResource: "ReaderMathFonts", withExtension: "bundle")) {
         faces = Dictionary(uniqueKeysWithValues: Variant.allCases.compactMap { variant in
             guard let resources,
                   let face = Face(resources.appendingPathComponent("\(variant.rawValue).otf")) else { return nil }
@@ -42,7 +42,7 @@ struct ReaderNoteMathFonts {
         })
     }
 
-    func font(for text: String, style: EBookMathExpression.TokenStyle, size: CGFloat, bold: Bool) -> CTFont? {
+    public func font(for text: String, style: EBookMathExpression.TokenStyle, size: CGFloat, bold: Bool) -> CTFont? {
         let italic = style == .identifier || style == .italic
         let variant: Variant = switch (bold || style == .bold, italic) {
         case (false, false): .roman

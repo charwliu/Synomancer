@@ -2,10 +2,10 @@ import PDFKit
 import QuartzCore
 import os.signpost
 
-enum ReaderPDFPreparation { case ready, native, failed }
+enum ReaderPDFPreparation: Sendable { case ready, native, failed }
 
 @MainActor
-protocol ReaderPDFViewportRestoring: AnyObject {
+public protocol ReaderPDFViewportRestoring: AnyObject {
     var fitMode: ReaderPDFFitMode? { get }
     var readingViewport: CGRect { get }
     func capturePageTurnOrigin() -> () -> Void
@@ -13,8 +13,8 @@ protocol ReaderPDFViewportRestoring: AnyObject {
 
 #if os(macOS) || PDF_DIRECT_TEST
 @MainActor
-final class ReaderPDFPageBuffer {
-    init(scheduler: ReaderPDFRenderScheduler = .shared, submissionLimit: Int = 2) {
+public final class ReaderPDFPageBuffer {
+    public init(scheduler: ReaderPDFRenderScheduler = .shared, submissionLimit: Int = 2) {
         precondition((1...2).contains(submissionLimit))
         self.submissionLimit = submissionLimit
         self.scheduler = scheduler
@@ -70,7 +70,7 @@ final class ReaderPDFPageBuffer {
     private var pendingKeyTurns: [Bool] = []
     private var suppressMomentum = false
 
-    func ignoresScrollMomentum(_ event: NSEvent) -> Bool {
+    public func ignoresScrollMomentum(_ event: NSEvent) -> Bool {
         if event.momentumPhase.isEmpty {
             if event.phase.contains(.began) || event.scrollingDeltaY != 0 { suppressMomentum = false }
             return false
@@ -78,7 +78,7 @@ final class ReaderPDFPageBuffer {
         return suppressMomentum
     }
 
-    func pageKey(_ forward: Bool, repeating: Bool, turn: (Bool) -> Void) {
+    public func pageKey(_ forward: Bool, repeating: Bool, turn: (Bool) -> Void) {
         suppressMomentum = true
         if metrics.current != nil {
             if !repeating { pendingKeyTurns.append(forward) }
@@ -88,7 +88,7 @@ final class ReaderPDFPageBuffer {
         turn(forward)
     }
 
-    func resumePageKeys(enabled: Bool, turn: (Bool) -> Void) {
+    public func resumePageKeys(enabled: Bool, turn: (Bool) -> Void) {
         guard !pendingKeyTurns.isEmpty else { return }
         // Starting the next request clears the previous navigation state.
         // Keep the remaining taps local until the new request owns them.
@@ -108,7 +108,7 @@ final class ReaderPDFPageBuffer {
     private var committing = false
     private var recovering: UUID?
     private var pendingPresentation: UUID?
-    var defersPosition: Bool { committing || nativeRequest != nil || recovering != nil || pendingPresentation != nil || waiting != nil }
+    public var defersPosition: Bool { committing || nativeRequest != nil || recovering != nil || pendingPresentation != nil || waiting != nil }
 
     // Transfer the short-lived overlay lease across prepare → stage. A
     // transient image is evicted immediately when its last pin goes away.
@@ -176,7 +176,7 @@ final class ReaderPDFPageBuffer {
         if !enabled { reset() }
     }
 
-    func cancelRequest() {
+    public func cancelRequest() {
         generation &+= 1
         for queued in metalQueue { queued.resume.resume(returning: false) }
         metalQueue.removeAll()
@@ -266,7 +266,7 @@ final class ReaderPDFPageBuffer {
         predictedInk.removeAll()
     }
 
-    func reset() {
+    public func reset() {
         suspend()
         scheduler.close(session, owner: owner)
         session = UUID()

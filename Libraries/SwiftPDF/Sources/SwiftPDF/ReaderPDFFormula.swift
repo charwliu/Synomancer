@@ -2,11 +2,11 @@ import Foundation
 import JavaScriptCore
 
 /// PDF actions are parsed as expressions. Only this bundled evaluator is run as JavaScript.
-struct ReaderPDFFormula: Equatable, Sendable {
-    let source: String
-    let dependencies: Set<String>
+public struct ReaderPDFFormula: Equatable, Sendable {
+    public let source: String
+    public let dependencies: Set<String>
 
-    init?(_ source: String, evaluator: JSValue) {
+    public init?(_ source: String, evaluator: JSValue) {
         guard source.utf8.count <= 4096,
               let result = evaluator.call(withArguments: [source]), !result.isNull,
               let dependencies = result.forProperty("dependencies")?.toArray() as? [String] else { return nil }
@@ -14,13 +14,13 @@ struct ReaderPDFFormula: Equatable, Sendable {
         self.dependencies = Set(dependencies)
     }
 
-    func value(fields: [String: String], current: String, evaluator: JSValue) -> String? {
+    public func value(fields: [String: String], current: String, evaluator: JSValue) -> String? {
         guard let result = evaluator.call(withArguments: [source, fields, current]), !result.isNull,
               let value = result.forProperty("value"), value.isString else { return nil }
         return value.toString()
     }
 
-    static func evaluator() -> JSValue? {
+    public static func evaluator() -> JSValue? {
         JSContext()?.evaluateScript(program)
     }
 

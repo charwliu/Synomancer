@@ -1,14 +1,15 @@
+import SwiftMath
 import Foundation
 
 /// Shields math from Markdown escapes and emphasis while retaining the original UTF-16 positions.
-struct ReaderMarkdownMath {
-    struct Formula {
-        let range: Range<Int>
-        let source: String
-        let display: Bool
-        let expression: EBookMathExpression?
+public struct ReaderMarkdownMath: Sendable {
+    public struct Formula: Sendable {
+        public let range: Range<Int>
+        public let source: String
+        public let display: Bool
+        public let expression: EBookMathExpression?
 
-        var usesDisplayFractionSize: Bool { display || source.hasPrefix("$$") }
+        public var usesDisplayFractionSize: Bool { display || source.hasPrefix("$$") }
     }
 
     private struct Token {
@@ -24,12 +25,12 @@ struct ReaderMarkdownMath {
 
     private static let delimiters = try! NSRegularExpression(pattern: #"\\[()\[\]]|\$+"#)
 
-    let projected: String
-    let marker: String
-    let formulas: [Formula]
+    public let projected: String
+    public let marker: String
+    public let formulas: [Formula]
     private let replacements: [Replacement]
 
-    init(_ source: String, visible: [Range<Int>], code: [Range<Int>]) {
+    public init(_ source: String, visible: [Range<Int>], code: [Range<Int>]) {
         let text = source as NSString
         let tokens = Self.delimiters.matches(in: source, range: NSRange(location: 0, length: text.length)).compactMap { match -> Token? in
             let start = match.range.location
@@ -117,7 +118,7 @@ struct ReaderMarkdownMath {
         self.replacements = replacements
     }
 
-    func sourceRange(for range: Range<Int>) -> Range<Int> {
+    public func sourceRange(for range: Range<Int>) -> Range<Int> {
         originalOffset(range.lowerBound)..<originalOffset(range.upperBound)
     }
 
