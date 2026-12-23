@@ -76,7 +76,10 @@ import MVG
 
 let renderer = try VectorRenderer()
 var scene = Scene(background: .white)
-let shape = try VectorPath(svgPath: "M20 100 Q80 0 140 100 Z")
+var shape = VectorPath()
+shape.move(to: Point(20, 100))
+shape.quad(to: Point(140, 100), control: Point(80, 0))
+shape.close()
 let colors = Gradient([.init(0, RGBA(0, 0.3, 1)), .init(1, RGBA(0, 0.9, 0.6))])
 scene.fill(shape, with: .linear(colors, from: Point(20, 0), to: Point(140, 0)))
 scene.stroke(shape, with: .solid(.black), style: Stroke(width: 2, join: .round))
@@ -84,7 +87,7 @@ let texture = try renderer.render(scene, width: 160, height: 120)
 let image = try VectorRenderer.snapshot(texture)
 ```
 
-坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性可用 VectorPath。整份文档使用下文的 SVGDocument。
+坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGMVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
 
 首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。VectorRenderer 同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
@@ -144,23 +147,28 @@ func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: CGRect,
 
 ## 静态 SVG
 
-`SVGDocument` 直接接受 UTF-8 数据，同时符合 `MVGDocument` 和 `MVGPage`。初始化会同步解析、记录和封存。大文件应放在后台任务中处理。以下示例把页面适配到 800 × 600 像素。
+宿主添加本地包 SVG、MVG，链接 SVG、SVGSystemRenderer、MVG、SVGMVGRenderer。SVGDocument 接受静态 XML。宿主传入视口、资源和文字服务构建 SVGScene。单页客户端用 SVGMVGDocument 封存列表，直接录制可用 SVGRecorder.record(scene)。以下示例使用系统文字和图片服务，在 Metal 绘制。
 
 ```swift
 import Foundation
+import SVG
+import SVGSystemRenderer
 import MVG
+import SVGMVGRenderer
 
 func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
-    let svg = try SVGDocument(data: data, viewport: CGSize(width: 800, height: 600))
-    let list = try await svg.displayList()
+    let document = try SVGDocument(data: data, source: "art.svg", limits: SVGLimits())
+    let scene = try document.scene(viewport: .init(width: 800, height: 600), text: SVGCoreTextProvider())
+    let page = try SVGMVGDocument(scene: scene)
+    let list = try await page.displayList()
     let canvas = PixelRect(x: 0, y: 0, width: 800, height: 600)
     return try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .identity, region: canvas))
 }
 ```
 
-省略 viewport 时依次参考根元素的宽高、viewBox 及 300 × 150 默认值。重新计算百分比布局时传入新视口重建文档。单纯放大、平移或分块时复用原列表，修改 pageToPixels 和 region。解析器不读取外部文件、不访问网络。仅支持静态子集，详见[第四阶段说明](DESIGN.md#第四阶段静态-svg)。
+省略 viewport 时依次参考根元素的宽高、viewBox 及 300 × 150 默认值。百分比布局变化时复用已解析的 document，重新创建 scene 和列表。单纯放大、平移或分块时复用原列表，修改 pageToPixels 和 region。解析器不读取外部文件、不访问网络。能力与限制见[静态 SVG 设计](../SVG/DESIGN.md)。
 
-设置 `MVG_TIGER` 后会运行原有路径入口与文档入口的像素对照。可另设 `MVG_SVG_OUTPUT` 为可写 PNG 路径查看文档入口的结果。
+设置 `MVG_TIGER` 后会运行路径与文档的像素对照。可另设 `MVG_SVG_OUTPUT` 为可写 PNG 路径查看文档入口的结果。
 
 ## CSS 盒与文字装饰
 

@@ -103,7 +103,7 @@ extension SceneBuilder {
         let global = try Geometry64.compose(world, local)
         let k = key(a["id"] ?? node.key)
         let source = MarkerContext(paint: context, patterns: patterns, placement: local)
-        let visible = try gradients.style(id)["overflow"]?.tokens == "visible"
+        let visible = try gradients.style(id).showsOverflow
         let area = Rect2D(origin: .zero, size: size)
         if !visible { try reserve(area, in: global) }
         let child = try expand(id, key: k, user: basis, mapping: map, placement: global,

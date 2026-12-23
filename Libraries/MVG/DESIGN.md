@@ -6,11 +6,17 @@
 
 ## 模块与记录
 
-当前 [MVG 包](Package.swift) 提供 MVG 和 SVGMVGRenderer 产品。MVG 仍包含 [SVG 解析](Sources/MVG/SVGDocument.swift) 和 [CSS 背景绘制](Sources/MVG/CSSBackground.swift)。迁移后，MVG 核心依赖 GraphicsCore 和 Metal。独立 SVGMVGRenderer Target 同时导入 SVG、MVG 和共享核心。依赖由适配器指向场景和录制模块，SVG 不导入 MVG。自定义图形客户端只链接核心即可。PDF 的 Metal 呈现独立于这两个包。SVGSystemRenderer 仍由 SVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
+当前 [MVG 包](Package.swift) 提供 MVG 和 SVGMVGRenderer 产品。MVG 核心保留 [CSS 背景绘制](Sources/MVG/CSSBackground.swift)，不解析 SVG。独立 SVGMVGRenderer Target 同时导入 SVG、MVG 和共享核心。依赖由适配器指向场景和录制模块，SVG 不导入 MVG。自定义图形客户端只链接核心即可。PDF 的 Metal 呈现独立于这两个包。SVGSystemRenderer 仍由 SVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
+
+## SVG 第七阶段 · 统一入口
+
+单页入口 [SVGMVGDocument](Sources/SVGMVGRenderer/SVGMVGDocument.swift) 接受已排版的 SVGScene，在构造时只调用一次 SVGRecorder.record，符合 MVGDocument 和 MVGPage。重复请求第 0 页返回同一列表标识，越界请求失败。取消时不交付列表。宿主按[示例](README.md#静态-svg)复用文档与场景。核心已移除旧 SVGDocument、XML、样式、画刷、图片和录制实现，无兼容别名。
+
+单独读写 d 属性的 [VectorPath 扩展](Sources/SVGMVGRenderer/SVGPath.swift) 随适配器提供，通过包间 SPI 调用 [SVG 的唯一路径扫描器](../SVG/Sources/SVG/SVGGeometry/Path.swift)。仅在转换到 VectorPath 时收窄到 Float，超出范围显式失败。整份文档仍在双精度下构建场景。测试分别覆盖[单页与视口](Tests/SVGMVGRendererTests/SVGTests.swift)及[路径与虎图](Tests/SVGMVGRendererTests/SVGPathTests.swift)。虎图独立解析属性和绘制顺序，路径扫描器共享，另由 SVG 包检查已知坐标与颜色。
 
 ## SVG 第六阶段 · 场景录制与 Metal 重放
 
-[SVGRecorder.record](Sources/SVGMVGRenderer/SVGRecorder.swift) 消费已排版的 SVGScene。应用可把返回值作为子列表插入自己的 MVGRecorder，也可直接传给 MVGRenderer.render。录制端只导入 SVG、MVG、GraphicsCore 及平台值类型，SVGSystemRenderer 仅用于对照测试。调用方同时导入两个文档模块时用 SVG.SVGDocument 指定新入口。
+[SVGRecorder.record](Sources/SVGMVGRenderer/SVGRecorder.swift) 消费已排版的 SVGScene。应用可把返回值作为子列表插入自己的 MVGRecorder，也可直接传给 MVGRenderer.render。录制端只导入 SVG、MVG、GraphicsCore 及平台值类型，SVGSystemRenderer 仅用于对照测试。SVGDocument 由 SVG 包独立提供。
 
 ```swift-example
 let list = try SVGRecorder.record(scene)

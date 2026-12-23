@@ -12,15 +12,21 @@ struct Region: Sendable {
 
     func contains(_ point: Point2D) -> Bool {
         (text != nil || measure.contains(inverse.map(point), rule: rule)) && clips.allSatisfy { clip in
-            let local = clip.inverse.map(point)
-            return clip.parts.contains { $0.contains(local) }
+            switch clip {
+            case .paths(let inverse, let parts):
+                let local = inverse.map(point)
+                return parts.contains { $0.contains(local) }
+            case .viewport(let inverse, let rect):
+                let p = inverse.map(point) - rect.origin
+                return (0...rect.size.width).contains(p.x) && (0...rect.size.height).contains(p.y)
+            }
         }
     }
 }
 
-struct Clip: Sendable {
-    let inverse: Affine2D
-    let parts: [Region]
+enum Clip: Sendable {
+    case paths(inverse: Affine2D, parts: [Region])
+    case viewport(Affine2D, Rect2D)
 }
 
 public struct SVGScene: Sendable {
@@ -131,6 +137,7 @@ final class SceneBuilder {
         let link: String?
         let local: Affine2D
         let groupIndex: Int?
+        let viewportClip: Rect2D?
         let regionStart: Int
         var bounds: Rect2D?
         var children: ArraySlice<Int>
@@ -163,6 +170,12 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart)
                     output.commands.append(.endGroup)
+                }
+                if let rect = frame.viewportClip {
+                    output.commands.append(.endGroup)
+                    let clip = Clip.viewport(try Geometry64.inverse(frame.world), rect)
+                    try gradients.charge(output.regions.count - frame.regionStart)
+                    for i in frame.regionStart..<output.regions.count { output.regions[i].clips.append(clip) }
                 }
                 if stack.count > depth, let bounds = frame.bounds {
                     let rect = try frame.local.enclosing(bounds)
@@ -212,6 +225,7 @@ final class SceneBuilder {
         var local = try svgTransform(style["transform"]?.tokens)
         if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
+        var viewportClip: Rect2D?
         if node.name == "use" || (node.name == "svg" && id != 0) {
             local = try Geometry64.compose(local, .init(translationX: shapes.x("x"), y: shapes.y("y")))
         }
@@ -229,16 +243,25 @@ final class SceneBuilder {
             guard width >= 0, height >= 0 else { throw SVGError.invalidGeometry }
             if width == 0 || height == 0 { return }
             let size = try Size2D(width: width, height: height).checked()
+            var mapping = Affine2D.identity
             if let box = try svgViewBox(node.attributes["viewBox"]) {
-                local = try Geometry64.compose(local, svgMapping(box, size, node.attributes["preserveAspectRatio"]))
+                mapping = try svgMapping(box, size, node.attributes["preserveAspectRatio"])
+                local = try Geometry64.compose(local, mapping)
                 childSize = box.size
             } else { childSize = size }
+            if id != 0, !style.showsOverflow {
+                viewportClip = try Geometry64.inverse(mapping).enclosing(.init(origin: .zero, size: size))
+            }
         }
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
         ancestors.insert(id)
         output.commands.append(.push(instance, local))
         let start = output.regions.count
+        if let rect = viewportClip {
+            try reserve(rect, in: world)
+            output.commands.append(try viewportGroup(rect))
+        }
         let group = try reserveGroup(style)
         var bounds: Rect2D?
         var children: ArraySlice<Int> = []
@@ -288,7 +311,7 @@ final class SceneBuilder {
         }
         stack.append(Frame(id: id, root: scope, style: style, user: childSize, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
-                           local: local, groupIndex: group, regionStart: start, bounds: bounds, children: children))
+                           local: local, groupIndex: group, viewportClip: viewportClip, regionStart: start, bounds: bounds, children: children))
     }
 }
 

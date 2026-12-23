@@ -30,14 +30,14 @@ public struct Transform: Sendable, Equatable {
 }
 
 public struct VectorPath: Sendable {
-    enum Command: Sendable {
+    package enum Command: Sendable {
         case move(Point)
         case line(Point)
         case quad(Point, Point)
         case cubic(Point, Point, Point)
         case close
     }
-    var commands: [Command] = []
+    package private(set) var commands: [Command] = []
     public init() {}
     public mutating func move(to p: Point) { commands.append(.move(p)) }
     public mutating func line(to p: Point) { commands.append(.line(p)) }

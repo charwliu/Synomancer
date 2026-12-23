@@ -207,18 +207,6 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testSVGDecorationLonghands() async throws {
-        let data = Data("""
-        <svg width="192" height="144"><text x="12" y="50" font-size="28"
-          style="text-decoration-line:underline; text-decoration-style:wavy; text-decoration-color:red;
-                 text-decoration-thickness:2px; text-underline-offset:12px">SwiftMVG</text></svg>
-        """.utf8)
-        let doc = try SVGDocument(data: data)
-        let p = try await render(doc.displayList())
-        XCTAssertGreaterThan((12..<120).filter { p[$0,61].x > 100 }.count, 10)
-        XCTAssertGreaterThan((12..<120).filter { p[$0,63].x > 100 }.count, 10)
-    }
-
     func testRepeatedLinearGradientHasNoFractionalSeams() async throws {
         for angle in [0.0, Double.pi / 2, Double.pi, -Double.pi / 2] {
             let r = try MVGRecorder(bounds: rect, resources: Resources())

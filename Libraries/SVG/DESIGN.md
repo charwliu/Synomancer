@@ -4,12 +4,12 @@
 
 **状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../EBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
 
-### 前六阶段实现与验收边界
+### 前七阶段实现与验收边界
 
-[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。现有 EBook 和 MVG 阅读与绘制入口保持原样。
+[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 已使用共享场景，EBook 书内入口保留现有实现。
 
 - [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析 UTF-8 静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。引用以原始 source 为基址，按发现顺序去重。解析时不解码图像，不主动打开链接。拒绝 DTD、实体声明、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
-- [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，尚未提供溢出裁剪。
+- [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
 - [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标，按当前链判环，允许兄弟实例重复引用同一定义。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
 - [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。就近选取公共属性、同类坐标和首组直接色标。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。每次使用按当前对象框或用户视口绑定坐标，保留 gradientTransform、spreadMethod、sRGB 和 linearRGB。
@@ -19,14 +19,14 @@
 
 ### 第三阶段 · 局部特效与命中
 
-本阶段生成后端无关的命令流。以下引用限同一静态文档的片段。宿主读取外部 SVG 与 Metal 输出留待后续阶段。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
+本阶段生成后端无关的命令流。以下引用限同一静态文档的片段。宿主控制外部 SVG 读取，Metal 输出见第六阶段。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
 - [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feColorMatrix 的 matrix 类型，以及 feBlend 的 normal、multiply、screen。第 0 步输入 SourceGraphic，此后只能消费上一步，blend.input 是 in2 命中的前序结果下标，从 0 开始。支持 filterUnits 和 primitiveUnits。前向引用、任意分支、SourceAlpha、独立步骤裁切、非透明边缘延伸和未列出的操作显式失败。
 - [标记](Sources/SVG/SVGRendering/Markers.swift) 在 path、line、polyline 和 polygon 上按 paint-order 插入子命令。支持 strokeWidth、userSpaceOnUse、参考点、独立 viewBox、默认视口裁剪、固定角度、auto 和 auto-start-reverse。曲线使用端点切线，圆弧内部转换节点不添加标记，闭合点保留首尾两枚。context-fill 和 context-stroke 支持纯色及沿原图形坐标绑定的渐变，图案上下文尚未支持。装饰内容不单独生成链接命中或无障碍节点。
 - [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和循环。实际设备倍率和像素格式由后端另行检查。
-- [专项测试](Tests/SVGTests/EffectTests.swift) 检查命令配对、引用完整性、坐标、裁剪命中、滤镜顺序、标记方向和容量边界。与基础及渐变测试一起执行。像素差异和性能验收须等绘制后端接入。
+- [专项测试](Tests/SVGTests/EffectTests.swift) 检查命令配对、引用完整性、坐标、裁剪命中、滤镜顺序、标记方向和容量边界。与基础及渐变测试一起执行。像素差异见第六阶段。
 
 ### 第四阶段 · 文字与交互几何
 
@@ -76,6 +76,14 @@ try SVGSystemRenderer.draw(scene, in: context)
 | 线性 RGB 插值 | 0.669 | 0.458 | 0 |
 | CSS 锥形渐变 | 0.170 | 0.169 | 0 |
 | tiger.svg（495×510） | 1.188 | 1.831 | 0.0012 |
+
+### 第七阶段 · MVG 入口迁移
+
+旧 MVG 文档入口已迁移至[单页适配器](../MVG/Sources/SVGMVGRenderer/SVGMVGDocument.swift)。XML、路径、层叠和布局由 SVG 统一处理。同一文档可为不同视口构建场景。只有启用适配器的客户端需要导入 SVGMVGRenderer。SVG 核心及系统产品不引入 Metal。
+
+- 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。显式 overflow 为 visible 时允许溢出。奇异变换下子树不可见且不参与命中。
+- [文字装饰](Sources/SVG/SVGText/Decorations.swift) 使用 CSS 求值结果，在定位后的基线上合并相邻水平字形簇，输出实线、双线、虚线、点线或波浪线矢量命令。装饰继承文字分组、裁剪和填充透明度，不产生新的原文或命中。下划线与上划线先于字形绘制，删除线最后绘制。虚线、点线与波浪线的展开计入场景段数预算。未显式指定的线宽和偏移按字号估算。
+- 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
 
 ## 1. 模块与产品
 

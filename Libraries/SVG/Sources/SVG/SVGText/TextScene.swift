@@ -128,7 +128,11 @@ extension SceneBuilder {
                                                       context: output.context, world: world) else { continue }
             let groupIndex = try part.node == id ? nil : reserveGroup(part.style)
             let start = output.regions.count
+            let decorations = try part.style.decorations()
+            let foreground = try decorations.isEmpty ? [] :
+                drawDecorations(decorations, text: layout.text, style: part.style, user: user)
             output.commands.append(.glyphs(layout, paint: paint))
+            output.commands.append(contentsOf: foreground)
             if part.style["pointer-events"]?.tokens != "none" {
                 output.regions.append(Region(inverse: inverse, measure: measure, rule: paint.rule, hit: hit,
                                              text: layout.geometry))

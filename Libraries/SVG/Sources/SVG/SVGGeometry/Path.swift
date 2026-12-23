@@ -190,3 +190,12 @@ struct SVGPathParser {
         }
     }
 }
+
+extension SVGDocument {
+    /// Parse an isolated d attribute with the same bounded scanner used by documents.
+    @_spi(MVG) public static func pathData(_ value: String) throws -> [PathElement2D] {
+        try Task.checkCancellation()
+        var parser = SVGPathParser(bytes: Array(value.utf8))
+        return try parser.parse(limit: 1_000_000)
+    }
+}

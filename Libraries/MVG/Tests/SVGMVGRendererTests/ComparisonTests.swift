@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 final class ComparisonTests: XCTestCase {
     private func scene(_ xml: String) throws -> SVGScene {
-        let doc = try SVG.SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
         return try doc.scene(text: SVGCoreTextProvider())
     }
 
@@ -70,6 +70,22 @@ final class ComparisonTests: XCTestCase {
             if full.isEmpty { full = bytes }
         }
         return full
+    }
+
+    func testSharedViewportAndDecoration() async throws {
+        let s = try scene("""
+          <svg width="160" height="96">
+            <svg x="10" y="20" width="60" height="20" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice">
+              <rect width="10" height="10" fill="blue"/>
+            </svg>
+            <text x="20" y="70" font-size="22" text-decoration="underline wavy red"
+                  text-decoration-thickness="2px" text-underline-offset="8px">Sample</text>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "shared-viewport")
+        XCTAssertEqual(pixels[(10 * 160 + 40) * 4 + 3], 0)
+        XCTAssertEqual(pixels[(30 * 160 + 40) * 4 + 2], 255)
+        XCTAssertTrue((20..<80).contains { pixels[(78 * 160 + $0) * 4] > 100 })
     }
 
     func testScene() async throws {

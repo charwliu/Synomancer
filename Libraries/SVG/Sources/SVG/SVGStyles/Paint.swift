@@ -11,6 +11,11 @@ extension ColorValue {
 }
 
 extension CSSComputedStyle {
+    // CSSCascade expands the overflow shorthand before SVG layout.
+    var showsOverflow: Bool {
+        self["overflow-x"]?.tokens.lowercased() == "visible" && self["overflow-y"]?.tokens.lowercased() == "visible"
+    }
+
     func opacity(_ key: String) throws -> Double {
         guard let value = self[key]?.tokens else { return 1 }
         guard let alpha = CSSNumeric.numberOrPercentage(value) else { throw SVGError.unsupported(key) }

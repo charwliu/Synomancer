@@ -7,7 +7,11 @@ extension RenderingTests {
     func testMultisampleCoverage() throws {
         let renderer = try VectorRenderer()
         var scene = Scene()
-        let triangle = try VectorPath(svgPath: "M2.2 3.2 H61.2 L2.2 42.2 Z")
+        var triangle = VectorPath()
+        triangle.move(to: Point(2.2, 3.2))
+        triangle.line(to: Point(61.2, 3.2))
+        triangle.line(to: Point(2.2, 42.2))
+        triangle.close()
         scene.fill(triangle, with: .solid(.white))
         let original = try renderer.render(scene, width: 65, height: 45)
         let reference = try XCTUnwrap(VectorRenderer.snapshot(original).dataProvider?.data) as Data
@@ -47,7 +51,12 @@ extension RenderingTests {
         let renderer = try VectorRenderer()
         var scene = Scene()
         // A reversed contour cancels the outer winding, including at tile seams.
-        let path = try VectorPath(svgPath: "M1 1H63V63H1Z M8.25 8V56H55.75V8Z")
+        var path = VectorPath.rect(1, 1, 62, 62)
+        path.move(to: Point(8.25, 8))
+        path.line(to: Point(8.25, 56))
+        path.line(to: Point(55.75, 56))
+        path.line(to: Point(55.75, 8))
+        path.close()
         scene.fill(path, with: .solid(.white), rule: .nonZero)
         for mode in [Antialiasing.msaa8, .msaa16] {
             let image = try renderer.render(scene, width: 64, height: 64, antialiasing: mode)

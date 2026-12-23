@@ -16,6 +16,30 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testDecorationOrderOpacityAndExpansionLimit() throws {
+        let result = try scene("""
+        <text x="20" y="50" text-decoration="underline line-through red" fill-opacity=".25">A</text>
+        """)
+        let order = result.commands.compactMap { command -> String? in
+            switch command {
+            case .path(_, let paint, _):
+                guard case .color(let color) = paint.stroke else { return "missing stroke" }
+                XCTAssertEqual(color.channels, .init(1, 0, 0, 0.25))
+                return "line"
+            case .glyphs: return "text"
+            default: return nil
+            }
+        }
+        XCTAssertEqual(order, ["line", "text", "line"])
+        for style in ["dashed", "dotted", "wavy"] {
+            XCTAssertThrowsError(try scene("""
+            <text y="50" text-decoration="underline \(style)" text-decoration-thickness="0.000001px">A</text>
+            """)) { error in
+                guard case SVGError.limitExceeded = error else { return XCTFail("\(error)") }
+            }
+        }
+    }
+
     func testMixedTextFallbackAndSelection() throws {
         let result = try scene("""
         <g transform="translate(30 10)"><a href="#book">

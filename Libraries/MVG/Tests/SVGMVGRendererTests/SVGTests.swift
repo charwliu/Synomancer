@@ -2,7 +2,16 @@ import Foundation
 import Metal
 import ImageIO
 import XCTest
+import SVG
+import SVGSystemRenderer
+import SVGMVGRenderer
+import GraphicsCore
 @testable import MVG
+
+private func viewport(_ data: Data, viewport: Size2D? = nil) throws -> SVGMVGDocument {
+    let document = try SVGDocument(data: data, source: "fixture.svg", limits: SVGLimits())
+    return try SVGMVGDocument(scene: document.scene(viewport: viewport, text: SVGCoreTextProvider()))
+}
 
 private func imageBytes(_ texture: any MTLTexture) -> [UInt8] {
     var data = [UInt8](repeating: 0, count: texture.width * texture.height * 4)
@@ -13,11 +22,11 @@ private func imageBytes(_ texture: any MTLTexture) -> [UInt8] {
     return data
 }
 
-private func document(_ body: String) throws -> SVGDocument {
-    try SVGDocument(data: Data("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 100 80'>\(body)</svg>".utf8))
+private func document(_ body: String) throws -> SVGMVGDocument {
+    try viewport(Data("<svg xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 100 80'>\(body)</svg>".utf8))
 }
 
-private func renderSVG(_ doc: SVGDocument, tile: PixelRect? = nil) async throws -> [UInt8] {
+private func renderSVG(_ doc: SVGMVGDocument, tile: PixelRect? = nil) async throws -> [UInt8] {
     let renderer = try MVGRenderer()
     let canvas = PixelRect(x: 0, y: 0, width: Int(doc.bounds.width), height: Int(doc.bounds.height))
     let page = try await doc.page(at: 0)
@@ -34,10 +43,22 @@ private func renderSVG(_ doc: SVGDocument, tile: PixelRect? = nil) async throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testSVGDecorationLonghands() async throws {
+        let data = Data("""
+        <svg width="192" height="144"><text x="12" y="50" font-size="28"
+          style="text-decoration-line:underline; text-decoration-style:wavy; text-decoration-color:red;
+                 text-decoration-thickness:2px; text-underline-offset:12px">SwiftMVG</text></svg>
+        """.utf8)
+        let doc = try viewport(data)
+        let p = try await renderSVG(doc)
+        XCTAssertGreaterThan((12..<120).filter { p[(61 * 192 + $0) * 4] > 100 }.count, 10)
+        XCTAssertGreaterThan((12..<120).filter { p[(63 * 192 + $0) * 4] > 100 }.count, 10)
+    }
+
     func testTigerDocument() async throws {
         guard let file = ProcessInfo.processInfo.environment["MVG_TIGER"] else { throw XCTSkip("Set MVG_TIGER") }
         let data = try Data(contentsOf: URL(fileURLWithPath: file))
-        let doc = try SVGDocument(data: data, viewport: CGSize(width: 990, height: 1020))
+        let doc = try viewport(data, viewport: .init(width: 990, height: 1020))
         let output = try await renderSVG(doc)
         let reference = Tiger()
         let parser = XMLParser(data: data)
@@ -61,7 +82,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let data = Data("""
         <svg viewBox="1000000000 0 10 10"><path fill="#f00" d="M1000000002 2h6v6h-6z"/></svg>
         """.utf8)
-        let doc = try SVGDocument(data: data, viewport: CGSize(width: 100, height: 80))
+        let doc = try viewport(data, viewport: .init(width: 100, height: 80))
         XCTAssertEqual(doc.pageCount, 1)
         do { _ = try await doc.page(at: 1); XCTFail("invalid page") } catch MVGError.invalidResource {}
         let bytes = try await renderSVG(doc)
@@ -130,7 +151,11 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testFixedPageWithEmbeddedImageAndSymbols() async throws {
         let payload = NSMutableData()
         let dest = try XCTUnwrap(CGImageDestinationCreateWithData(payload, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(dest, try Resources().image(photo), nil)
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8,
+            bytesPerRow: 16, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(bitmap.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         let doc = try document("""
         <image width="80" height="40" href="data:image/png;base64,\(payload.base64EncodedString())"/>
@@ -165,14 +190,17 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
 
     func testViewportReflow() async throws {
         let source = Data("<svg width='80' height='40'><rect width='50%' height='100%'/></svg>".utf8)
-        let small = try SVGDocument(data: source)
-        let wide = try SVGDocument(data: source, viewport: CGSize(width: 120, height: 40))
+        let parsed = try SVGDocument(data: source, source: "viewport.svg", limits: SVGLimits())
+        let small = try SVGMVGDocument(scene: parsed.scene())
+        let wide = try SVGMVGDocument(scene: parsed.scene(viewport: .init(width: 120, height: 40)))
         let a = try await small.displayList(), b = try await wide.displayList()
         XCTAssertNotEqual(a.id, b.id)
+        let reused = try await small.page(at: 0).displayList()
+        XCTAssertEqual(a.id, reused.id)
         let first = try await renderSVG(small), second = try await renderSVG(wide)
         XCTAssertEqual(first[(10 * 80 + 50) * 4 + 3], 0)
         XCTAssertEqual(second[(10 * 120 + 50) * 4 + 3], 255)
-        let inferred = try SVGDocument(data: Data("<svg width='1in' viewBox='0 0 10 5'/>".utf8))
+        let inferred = try viewport(Data("<svg width='1in' viewBox='0 0 10 5'/>".utf8))
         XCTAssertEqual(inferred.bounds.size, CGSize(width: 96, height: 48))
     }
 
@@ -188,13 +216,22 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(bytes[(5 * 100 + 5) * 4 + 2], 255)
     }
 
+    func testSingularTransformHidesSubtree() async throws {
+        let scene = try SVGDocument(data: Data("""
+            <svg width="8" height="8"><g transform="scale(0)"><rect width="8" height="8"/></g></svg>
+            """.utf8), source: "hidden.svg", limits: SVGLimits()).scene()
+        XCTAssertNil(scene.hitTest(.init(x: 0, y: 0)))
+        let bytes = try await renderSVG(SVGMVGDocument(scene: scene))
+        XCTAssertTrue(bytes.allSatisfy { $0 == 0 })
+    }
+
     func testInvalidOrUnsupportedContent() {
         for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='https://example.org/a'/>", "<use href='#missing'/>",
                      "<use id='a' href='#a'/>", "<g id='b'/><g id='b'/>", "<rect filter='url(#f)'/>",
-                     "<path d='M0 0L1e999 3'/>", "<g transform='scale(0)'/>", "<g>", "<foreignObject/>"] {
+                     "<path d='M0 0L1e999 3'/>", "<g>", "<foreignObject/>"] {
             XCTAssertThrowsError(try document(body), body)
         }
-        XCTAssertThrowsError(try SVGDocument(data: Data("<!DOCTYPE svg><svg/>".utf8)))
+        XCTAssertThrowsError(try viewport(Data("<!DOCTYPE svg><svg/>".utf8)))
         XCTAssertThrowsError(try document(String(repeating: "<g>", count: 100) + String(repeating: "</g>", count: 100)))
     }
 }

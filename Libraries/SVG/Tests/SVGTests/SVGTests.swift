@@ -17,6 +17,21 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testNestedViewportClipAndVisibleOverflow() throws {
+        let scene = try document("""
+            <svg width="160" height="80">
+              <svg x="10" y="25" width="60" height="20" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice">
+                <rect width="10" height="10"/>
+              </svg>
+              <svg x="90" y="25" width="60" height="20" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice"
+                   overflow="visible"><rect width="10" height="10"/></svg>
+            </svg>
+            """).scene()
+        XCTAssertNil(scene.hitTest(.init(x: 40, y: 15)))
+        XCTAssertNotNil(scene.hitTest(.init(x: 40, y: 30)))
+        XCTAssertNotNil(scene.hitTest(.init(x: 120, y: 15)))
+    }
+
     func testStandaloneCSSAndViewport() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "Shapes", withExtension: "svg", subdirectory: "Fixtures"))
         let doc = try SVGDocument(data: Data(contentsOf: url), source: "Shapes.svg", limits: SVGLimits())

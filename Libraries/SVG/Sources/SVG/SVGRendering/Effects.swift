@@ -101,7 +101,7 @@ extension SceneBuilder {
             let content = try expand(id, key: k, user: size, mapping: map, placement: world, clip: true)
             table[k] = content.commands
             clip = k
-            let constraint = Clip(inverse: try Geometry64.inverse(world), parts: content.regions)
+            let constraint = Clip.paths(inverse: try Geometry64.inverse(world), parts: content.regions)
             try gradients.charge(output.regions.count - start)
             for i in start..<output.regions.count { output.regions[i].clips.append(constraint) }
         }
@@ -125,10 +125,14 @@ extension SceneBuilder {
     }
 
     func cropped(_ stream: [SVGCommand], to rect: Rect2D) throws -> [SVGCommand] {
+        [try viewportGroup(rect)] + stream + [.endGroup]
+    }
+
+    func viewportGroup(_ rect: Rect2D) throws -> SVGCommand {
         let clip = key("viewport")
         table[clip] = [.path(rect.outline, paint: try Paint(fill: .color(white())), nonScalingStroke: false)]
         let group = SVGGroup(opacity: 1, clip: clip, mask: nil, maskMode: .alpha, filters: [], region: rect)
-        return [.beginGroup(group)] + stream + [.endGroup]
+        return .beginGroup(group)
     }
 
     func white() throws -> ColorValue { try ColorValue(.init(1, 1, 1, 1), in: .sRGB) }
