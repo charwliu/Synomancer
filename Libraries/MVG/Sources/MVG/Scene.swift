@@ -1,3 +1,4 @@
+import enum GraphicsCore.ColorSpace
 import enum GraphicsCore.FillRule
 import CoreGraphics
 import Foundation
@@ -128,7 +129,7 @@ public struct Gradient: Sendable, Hashable {
     public enum Extend: UInt32, Sendable { case pad, repeatPattern, reflect }
     let stops: [Stop]
     let extend: Extend
-    package var linearLight = false
+    var interpolation: ColorSpace?
     // Relative to the outer circle, so tile localization does not change the focal circle.
     package var focalOffset = SIMD2<Double>.zero
     package var innerRatio = 0.0

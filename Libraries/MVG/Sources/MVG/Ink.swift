@@ -7,8 +7,7 @@ private func rgba(_ c: SIMD4<Double>) throws -> RGBA {
 }
 
 private func color(_ c: ColorValue) throws -> RGBA {
-    guard c.space == .sRGB else { throw MVGError.unsupportedFeature }
-    return try rgba(c.channels)
+    try InputConversion(from: c.space, to: .sRGB).workingColor(SIMD4<Float>(c.channels))
 }
 
 // Geometry is lowered into paint space only after stroke expansion.
@@ -22,10 +21,13 @@ struct Ink {
         case .solid(let c): brush = .solid(try rgba(c.components))
         case .color(let c): brush = .solid(try color(c))
         case .gradient(let shape, let stops, let space, let spread, let t):
-            guard space == .sRGB || space == .linearSRGB else { throw MVGError.unsupportedFeature }
-            let values = try stops.map { Gradient.Stop(Float($0.offset), try color($0.color)) }
+            let values = try stops.map { stop in
+                let conversion = try InputConversion(from: stop.color.space, to: space)
+                let v = try conversion.apply(SIMD4<Float>(stop.color.channels))
+                return Gradient.Stop(Float(stop.offset), RGBA(v.x, v.y, v.z, v.w))
+            }
             var gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
-            gradient.linearLight = space == .linearSRGB
+            gradient.interpolation = space
             placement = t
             switch shape {
             case .linear(let start, let end):

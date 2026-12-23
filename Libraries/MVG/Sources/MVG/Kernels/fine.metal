@@ -424,9 +424,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                     if (area[i] != 0.0) {
-                        // 变换后的离屏图层按目标像素中心采样。
-                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
-                        if (image.quality == IMAGE_QUALITY_HIGH) my_xy += 0.5f;
+                        // Map the destination pixel center into source texel space.
+                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
                         float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
 
                         atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
@@ -438,8 +437,11 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         float2 atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
                         float4 uv_quad = float4(floor(atlas_uv_clamped), ceil(atlas_uv_clamped));
 
-                        float2 uv_frac = fract(atlas_uv);
-
+                        float2 uv_frac = fract(atlas_uv_clamped);
+                        // Sharpen magnified edges with a monotone cubic weight.
+                        // Keep linear filtering along unscaled and minified axes.
+                        float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
+                        uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));
 
                         float4 a = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
                                                           ? external_images[image.resource_index].read(

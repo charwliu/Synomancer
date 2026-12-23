@@ -32,7 +32,7 @@ struct Encoding {
     private var rampIDs: [Gradient: UInt32] = [:]
     private var previous: Transform?
 
-    init(_ scene: Scene, images: [SIMD2<UInt32>], generatedLayers: Set<Int> = []) throws {
+    init(_ scene: Scene, images: [SIMD2<UInt32>]) throws {
         var depth = 0
         for draw in scene.draws {
             if case .end = draw.operation {
@@ -89,7 +89,7 @@ struct Encoding {
                     try color.packed(), size.x.bitPattern, size.y.bitPattern,
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
-            case .paint(let paint): try brush(paint, images: images, generatedLayers: generatedLayers, transform: t)
+            case .paint(let paint): try brush(paint, images: images, transform: t)
             case .end: break
             }
         }
@@ -169,6 +169,7 @@ struct Encoding {
         }
         let id = UInt32(rampIDs.count) << 2 | gradient.extend.rawValue
         rampIDs[gradient] = id
+        let conversion = try gradient.interpolation.map { try InputConversion(from: $0, to: .sRGB) }
         var j = 0
         for i in 0..<512 {
             let x = Float(i) / 511
@@ -176,23 +177,24 @@ struct Encoding {
             let a = stops[j]
             let b = stops[min(j + 1, stops.count - 1)]
             let t = b.offset > a.offset ? max(0, (x - a.offset) / (b.offset - a.offset)) : 0
-            var v = a.color.value + (b.color.value - a.color.value) * t
-            if gradient.linearLight {
-                func linear(_ x: Float) -> Float {
-                    x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
-                }
-                for channel in 0..<3 {
-                    let l = linear(a.color.value[channel]), h = linear(b.color.value[channel])
-                    let x = l + (h - l) * t
-                    v[channel] = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055
-                }
+            let left = a.color.value, right = b.color.value
+            if let conversion {
+                let l = left.w * (1 - t), r = right.w * t
+                let alpha = l + r
+                guard alpha > 0 else { ramps.append(0); continue }
+                var sample = left * (l / alpha) + right * (r / alpha)
+                sample.w = min(1, alpha)
+                ramps.append(try conversion.workingColor(sample).packed())
+            } else {
+                // Raw device gradients already contain straight sRGB samples.
+                let v = left + (right - left) * t
+                ramps.append(try RGBA(v.x, v.y, v.z, v.w).packed())
             }
-            ramps.append(try RGBA(v.x, v.y, v.z, v.w).packed())
         }
         return id
     }
 
-    private mutating func brush(_ paint: RasterPaint, images: [SIMD2<UInt32>], generatedLayers: Set<Int>,
+    private mutating func brush(_ paint: RasterPaint, images: [SIMD2<UInt32>],
                                 transform: Transform) throws {
         switch paint {
         case .solid(let color):
@@ -223,8 +225,7 @@ struct Encoding {
             // Only a unit grid with integral translation permits direct texel reads.
             let aligned = transform.x == Point(1, 0) && transform.y == Point(0, 1)
                 && transform.origin.rounded(.toNearestOrEven) == transform.origin
-            let quality: UInt32 = generatedLayers.contains(index)
-                ? (aligned ? 0x8000_4000 : 0x8000_6000) : 0x8000_5000
+            let quality: UInt32 = aligned ? 0x8000_4000 : 0x8000_6000
             let sampling = quality | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
             data += [0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]

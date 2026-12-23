@@ -146,8 +146,7 @@ struct RasterPlan: Sendable {
         var pingPong = [Int]()
         func flush(_ destination: Int, into plan: inout RasterPlan) throws {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
-            let generated = Set(inputs.indices.filter { plan.surfaces[inputs[$0]].upload == nil })
-            let encoding = try Encoding(stream, images: sizes, generatedLayers: generated)
+            let encoding = try Encoding(stream, images: sizes)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
                                       previous: previous, target: destination, rect: destination == target ? rect : local))
             previous = destination

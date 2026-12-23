@@ -203,7 +203,7 @@ final class WholePageTests: XCTestCase {
         XCTAssertEqual(style.dash, [3, 1, 2, 3, 1, 2])
         XCTAssertEqual(style.phase, 11)
         let pattern = try Brush.pattern(.init(tile: photo, step: .init(width: 6, height: 4), toUser: .identity))
-        let unsupported = try Brush.color(.init(.init(0, 1, 0, 1), in: .displayP3))
+        let unsupported = try Brush.color(.init(.init(0, Double.greatestFiniteMagnitude, 0, 1), in: .sRGB))
         XCTAssertThrowsError(try recorder.draw(path: page.mvgPath,
             paint: Paint(fill: pattern, stroke: unsupported, style: style))) {
             XCTAssertEqual($0 as? MVGError, .unsupportedFeature)
