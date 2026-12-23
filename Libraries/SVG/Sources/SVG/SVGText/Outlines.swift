@@ -102,7 +102,7 @@ extension SceneBuilder {
      * @return 变换到用户空间后的完整路径元素数组。
      * @throws SVGError 当访问配额、像素预算或路径段数超出限制时抛出。
      */
-    func outlines(_ blob: TextBlob) throws -> [PathElement2D] {
+    func outlines(_ blob: TextBlob, vectorOnly: Bool) throws -> [PathElement2D] {
         var path: [PathElement2D] = []
         for run in blob.runs {
             let scale = Affine2D(scaleX: run.fontSize, y: run.fontSize)
@@ -115,6 +115,7 @@ extension SceneBuilder {
                 if let vector = try blob.fonts.outline(glyph.id, in: run.font) {
                     outline = vector
                 } else {
+                    guard !vectorOnly else { throw SVGError.unsupported("stretch bitmap glyph") }
                     // Color glyphs remain glyph commands. Never use their bounding
                     // rectangle as clip ink.
                     guard remainingPixels > 0 else { throw SVGError.limitExceeded }

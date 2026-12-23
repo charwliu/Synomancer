@@ -595,3 +595,34 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testStretchWarpAndTileReplay() async throws {
+        func letter(_ method: String) throws -> SVGScene {
+            try scene("""
+            <svg width="360" height="240">
+              <text font-family="Helvetica" font-size="90" text-anchor="middle"><textPath
+                path="M40 220Q180 -20 320 220" method="\(method)" startOffset="50%">H</textPath></text>
+            </svg>
+            """)
+        }
+        let bent = try await compare(letter("stretch"), label: "stretch", tolerance: 0.8)
+        let rigid = try system(letter("align"), 360, 240)
+        func outerInk(_ pixels: [UInt8], _ columns: Range<Int>) -> Int {
+            var count = 0
+            for y in 25..<80 {
+                for x in columns where pixels[(y * 360 + x) * 4 + 3] > 128 { count += 1 }
+            }
+            return count
+        }
+        // Both stems fan out beyond the rigid advance box. Check each
+        // independently so a translation cannot satisfy the regression.
+        let reference = try system(letter("stretch"), 360, 240)
+        for columns in [115..<142, 218..<245] {
+            XCTAssertEqual(outerInk(rigid, columns), 0)
+            let expected = outerInk(reference, columns)
+            XCTAssertGreaterThan(expected, 0)
+            XCTAssertEqual(outerInk(bent, columns), expected, accuracy: 3)
+        }
+    }
+}

@@ -33,6 +33,7 @@ SMOKE = [
     "text/text/simple-case.svg",
     "text/alignment-baseline/two-textPath-with-middle-on-first.svg",
     "text/textPath/simple-case.svg",
+    "text/textPath/method=stretch.svg",
     "text/textPath/writing-mode=tb.svg",
     "text/writing-mode/arabic-with-rl.svg",
     "text/writing-mode/horizontal-tb.svg",

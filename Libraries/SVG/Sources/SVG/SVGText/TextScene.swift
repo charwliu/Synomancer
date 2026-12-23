@@ -7,6 +7,12 @@ import Foundation
 @_spi(Values) import CSS
 import GraphicsCore
 
+private struct TextGuide {
+    let measure: PathMeasure
+    let offset: Double
+    let warp: TextWarp?
+}
+
 extension SceneBuilder {
     /// Resolve before collecting characters so a missing guide cannot move
     /// the cursor, split an anchor chunk or enter the accessibility text.
@@ -30,10 +36,11 @@ extension SceneBuilder {
         }
     }
 
-    private func textPath(_ id: Int, user: Size2D, world: Affine2D) throws -> (PathMeasure, Double) {
+    private func textPath(_ id: Int, user: Size2D, world: Affine2D) throws -> TextGuide {
         let node = document.nodes[id]
         let side = node.attributes["side"] ?? "left"
-        guard (node.attributes["method"] ?? "align") == "align",
+        let method = node.attributes["method"] ?? "align"
+        guard method == "align" || method == "stretch",
               side == "left" || side == "right" else { throw SVGError.unsupported("textPath") }
         var path: [PathElement2D]
         let transform: Affine2D
@@ -59,10 +66,16 @@ extension SceneBuilder {
         let scale = 0.5 * (hypot(world.a + world.d, world.b - world.c)
                          + hypot(world.a - world.d, world.b + world.c))
         let guide = side == "right" ? try reversedGuide(path, transform: transform) : path.map { $0.mapped(transform) }
-        let measure = try PathMeasure(guide, tolerance: 0.05 / max(1, scale))
+        let stretch = method == "stretch"
+        if stretch, guide.dropFirst().contains(where: { if case .move = $0 { return true }; return false }) {
+            // Never bridge a jump between disconnected contours with glyph ink.
+            throw SVGError.unsupported("stretch across subpaths")
+        }
+        let measure = try PathMeasure(guide, tolerance: (stretch ? 0.001 : 0.05) / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
         let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: user)
-        return (measure, offset)
+        return TextGuide(measure: measure, offset: offset,
+                         warp: stretch ? TextWarp(guide: measure, scale: max(1, scale)) : nil)
     }
 
     /**
@@ -99,7 +112,7 @@ extension SceneBuilder {
         }
         try content.splitVerticalRuns()
         var cursor = Point2D.zero
-        var line: (PathMeasure, Double)?
+        var line: TextGuide?
         var pathID: Int?
         var bounds: Rect2D?
         // A change of style does not end an anchored chunk. Shape each styled
@@ -166,7 +179,7 @@ extension SceneBuilder {
             }
             var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: prepared[index] == nil ? anchor : .start,
-                                         path: line?.0, startOffset: line?.1 ?? 0)
+                                         path: line?.measure, startOffset: line?.offset ?? 0)
             if line != nil, let raw = part.style["baseline-shift"]?.tokens {
                 if let value = Double(raw), value.isFinite {
                     request.pathBaselineShift = value
@@ -177,7 +190,12 @@ extension SceneBuilder {
                 }
             }
             let layout: SVGTextLayout
-            if let blob = prepared.removeValue(forKey: index) {
+            let warp = line?.warp
+            if let warp {
+                guard let shaper = text as? any SVGTextShaper else { throw SVGError.unsupported("stretch shaper") }
+                let blob = try prepared.removeValue(forKey: index) ?? shaper.shape(input, font: part.shapingFont())
+                layout = try request.positioned(blob, warp: warp, remaining: &segments)
+            } else if let blob = prepared.removeValue(forKey: index) {
                 layout = try request.positioned(blob)
             } else if part.sideways, let shaper = text as? any SVGTextShaper {
                 layout = try request.positioned(shaper.shape(input, font: part.shapingFont()))
@@ -190,8 +208,9 @@ extension SceneBuilder {
                 cursor = last.position
             }
             guard !layout.text.runs.isEmpty, (part.style["visibility"]?.tokens ?? "visible") == "visible" else { continue }
-            try fonts.retain(layout.text)
-            let path = try outlines(layout.text)
+            if warp == nil { try fonts.retain(layout.text) }
+            let ink = try outlines(layout.text, vectorOnly: warp != nil)
+            let path = try warp?.path(ink, remaining: &segments) ?? ink
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
@@ -209,8 +228,12 @@ extension SceneBuilder {
             let start = output.regions.count
             let decorations = try part.style.decorations()
             let foreground = try decorations.isEmpty ? [] :
-                drawDecorations(decorations, layout: layout, style: part.style, user: user)
-            output.commands.append(.glyphs(layout, paint: paint))
+                drawDecorations(decorations, layout: layout, style: part.style, user: user, warp: warp)
+            if warp != nil {
+                output.commands.append(.path(path, paint: paint, nonScalingStroke: false))
+            } else {
+                output.commands.append(.glyphs(layout, paint: paint))
+            }
             output.commands.append(contentsOf: foreground)
             if part.style["pointer-events"]?.tokens != "none" {
                 output.regions.append(Region(inverse: inverse, measure: measure, rule: paint.rule, hit: hit,

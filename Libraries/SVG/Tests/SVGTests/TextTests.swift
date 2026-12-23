@@ -287,7 +287,7 @@ extension TextTests {
         XCTAssertTrue(layouts(try scene("<text><textPath>ignored</textPath></text>")).isEmpty)
         XCTAssertThrowsError(try scene("<text><textPath id='p' href='#p'>A</textPath></text>"))
         XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' side='unknown'>A</textPath></text>"))
-        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' method='stretch'>A</textPath></text>"))
+        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' method='invalid'>A</textPath></text>"))
     }
 
     func testBasicShapeGuides() throws {
@@ -381,5 +381,60 @@ extension TextTests {
         guard case .move(let a) = line.first, case .line(let b) = line.last else { return XCTFail("Missing underline") }
         XCTAssertEqual(a.y, b.y, accuracy: 0.001)
         XCTAssertGreaterThan(b.x, a.x)
+    }
+}
+
+extension TextTests {
+    func testStretchBendsInkSelectionAndHitCell() throws {
+        func letter(_ method: String) throws -> SVGScene {
+            try scene("""
+            <text font-family="Helvetica" font-size="90" text-anchor="middle"><textPath
+                path="M40 220Q180 -20 320 220" method="\(method)" startOffset="50%">H</textPath></text>
+            """)
+        }
+        let rigid = try letter("align")
+        let bent = try letter("stretch")
+        // At the midpoint the tangent is horizontal. A rigid H ends near
+        // x=212. Stretching carries its upper right stem beyond that edge.
+        let probe = Point2D(x: 222, y: 55)
+        XCTAssertNil(rigid.hitTest(probe))
+        let hit = try XCTUnwrap(bent.hitTest(probe))
+        let span = try XCTUnwrap(hit.text?.sources.first)
+        XCTAssertEqual(span.bounds, 0..<1)
+        XCTAssertEqual(span.source.text, "H")
+        let contour = try XCTUnwrap(bent.selection(span, in: hit.instance).first?.contours.first)
+        XCTAssertGreaterThan(contour.count, 8)
+        let rightmost = try XCTUnwrap(contour.max { $0.x < $1.x })
+        XCTAssertGreaterThan(rightmost.x, probe.x)
+        XCTAssertNotNil(bent.hitTest(rightmost))
+        let ink = try XCTUnwrap(bent.commands.compactMap { command -> [PathElement2D]? in
+            if case .path(let p, _, _) = command { return p }
+            return nil
+        }.first)
+        let bounds = try PathMeasure(ink, tolerance: 0.01).bounds
+        XCTAssertGreaterThan(bounds.size.width, 80)
+        XCTAssertEqual(bent.accessibility.first?.label, "H")
+        XCTAssertNil(bent.hitTest(.init(x: 240, y: 100)))
+    }
+
+    func testStretchReversalDecorationAndQuota() throws {
+        let body = """
+        <text font-family="Helvetica" font-size="30" text-decoration="underline"><textPath
+          path="M20 100H320" side="right" startOffset="20%" method="stretch">A<tspan fill="red">B</tspan></textPath></text>
+        """
+        let result = try scene(body)
+        XCTAssertEqual(result.hitTest(.init(x: 250, y: 110))?.text?.sources.first?.bounds, 0..<1)
+        XCTAssertEqual(result.hitTest(.init(x: 230, y: 110))?.text?.sources.first?.bounds, 1..<2)
+        let paths = result.commands.compactMap { command -> [PathElement2D]? in
+            if case .path(let p, _, _) = command { return p }
+            return nil
+        }
+        XCTAssertEqual(paths.count, 4)
+        let limits = try SVGLimits(inputBytes: 2048, pathElements: 16)
+        let doc = try SVGDocument(data: Data("<svg>\(body)</svg>".utf8), source: "quota.svg", limits: limits)
+        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H10M80 0H100' method='stretch'>A</textPath></text>"))
     }
 }

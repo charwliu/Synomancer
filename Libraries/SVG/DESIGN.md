@@ -82,7 +82,9 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 通过 `import SVG` 与 `import SVGSystemRenderer` 引入文字适配器。一个文档复用一个 [SVGCoreTextProvider](Sources/SVGSystemRenderer/SVGCoreTextProvider.swift)，调用 `try document.scene(text: provider)`。可在初始化时传入已登记书内字体的 CoreTextFontRegistry。SVG 核心继续只依赖 CSS 和 GraphicsCore。现有阅读器保持原入口。
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
-- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。textLength、拉伸路径文字和外部路径暂不支持。
+- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。textLength 和外部路径暂不支持。
+- `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
+- 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 请求 Core Text 竖排字形。各片段共享原文索引，锚定使用整段的簇推进量与相对位移。当前处理单行定位，列间换行与双向段落重排未在此实现。
 - 竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。簇中心决定切向，直立字形从原生竖排坐标变换到行内坐标后只应用一次切向。首字形横向偏移为零时以半个 em 补偿原点，保留其他字体的原生偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。
 - [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
@@ -255,7 +257,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 86 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 87 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -269,20 +271,20 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到任一差异或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第十九阶段调查与缺口
+#### MVG 第二十阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 86 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 87 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 972 | 974 | 972 | 0 | 2 |
-| iPad 模拟器 | 945 | 947 | 945 | 0 | 2 |
+| macOS | 973 | 975 | 973 | 0 | 2 |
+| iPad 模拟器 | 946 | 948 | 946 | 0 | 2 |
 
-1. 两端各有 58 例在解析阶段停止，518 例在场景构建阶段停止。仅 filters 就有 334 例在场景阶段停止。先区分禁止资源与非法输入，再按滤镜输入、原语区域、feFlood 等功能归类。绘制阶段另有 3 例两后端均报错，需要区分超大模糊半径的预算拒绝与零宽高对象边界。
+1. 两端各有 58 例在解析阶段停止，517 例在场景构建阶段停止。仅 filters 就有 334 例在场景阶段停止。先区分禁止资源与非法输入，再按滤镜输入、原语区域、feFlood 等功能归类。绘制阶段另有 3 例两后端均报错，需要区分超大模糊半径的预算拒绝与零宽高对象边界。
 2. mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例在 Mac 两后端均匹配，模拟器两后端仍有 maskContentUnits=objectBoundingBox.svg 超差。系统后端另有 27 例在 Mac 匹配、模拟器超差，其中 17 例属于 painting。先核对参考图解码、透明度和预乘，避免把平台共有差异归因于 Metal。
 3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
-4. painting/stroke-linecap 的 9 项和路径文字的 16 项、writing-mode 的 15 项纳入严格集。text/textPath 目录 44 项在两端各后端均有 37 项匹配，1 项在场景阶段停止，6 项像素超差。
-   - writing-mode=tb 已匹配。complex 的参考图仅含 UB 标记，实际图已渲染，仍计为超差。method=stretch 的参考 PNG 与 simple-case 完全相同，不能用于证明实现了字形拉伸，继续显式拒绝。
+4. painting/stroke-linecap 的 9 项和路径文字的 17 项、writing-mode 的 15 项纳入严格集。text/textPath 目录 44 项在两端各后端均有 38 项匹配，全部进入绘制，6 项像素超差。
+   - writing-mode=tb 已匹配。complex 的参考图仅含 UB 标记，实际图已渲染，仍计为超差。method=stretch 的参考 PNG 与 simple-case 完全相同，另用曲线上的大写 H 验证双侧墨迹扩展、选区、命中和局部重放。
    - 3 项内联路径与 link-to-rect 的参考图为白底，实际输出保留透明度。合成至白底后，前三项的系统和 Metal 平均通道差分别为 0.620013、0.652377，矩形为 0.620553、0.633996。四项仍计为超差。
    - with-baseline-shift-and-rotate 标为 UB，白底合成后仍超差，单独保留记录。
 5. 像素对照不验证交互。已在两端复现 fill 为 none、stroke-width 为 4、pointer-events 为 stroke 的水平线中心无法命中。应补描边轮廓、虚线空隙、端帽、非缩放描边和裁剪交集的命中断言。

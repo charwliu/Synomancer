@@ -20,7 +20,7 @@ extension SceneBuilder {
      * @note 定位后的字形串可能细至单个字素簇；该方法会先合并共线且首尾衔接的基线区间，避免虚线或波浪线在簇边界重置相位。
      */
     func drawDecorations(_ layers: [CSSTextDecoration], layout: SVGTextLayout,
-                         style: CSSComputedStyle, user: Size2D) throws -> [SVGCommand] {
+                         style: CSSComputedStyle, user: Size2D, warp: TextWarp?) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let alpha = try style.opacity("fill-opacity")
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
@@ -86,7 +86,9 @@ extension SceneBuilder {
                     segments -= path.count
                     let stroke = try StrokeStyle(width: width, startCap: cap, endCap: cap, dash: dash)
                     let paint = try Paint(fill: nil, stroke: .color(color.scaledAlpha(alpha)), style: stroke)
-                    let command = SVGCommand.path(path.map { $0.mapped(map) }, paint: paint, nonScalingStroke: false)
+                    let linePath = path.map { $0.mapped(map) }
+                    let drawn = try warp?.path(linePath, remaining: &segments) ?? linePath
+                    let command = SVGCommand.path(drawn, paint: paint, nonScalingStroke: false)
                     if line == .lineThrough { foreground.append(command) }
                     else { output.commands.append(command) }
                 }

@@ -25,23 +25,42 @@ package protocol SVGTextShaper {
 private typealias Span = GraphicsCore.TextRange
 
 /**
- * @brief 表示单个字素簇在用户空间中的包围四边形及关联插入符集合。
+ * @brief 表示单个字素簇在用户空间中的包围多边形及关联插入符集合。
  */
 private struct Cell: Sendable {
     /// @brief 该单元格对应的源文本字素范围。
     let source: Span
-    /// @brief 变换到用户空间后的四顶点包围轮廓（左上、右上、右下、左下）。
+    /// @brief 变换到用户空间后的包围轮廓。
     let contour: [Point2D]
+    let curved: Bool
     /// @brief 该单元格内部及边界处的插入符列表。
     let carets: [TextCaret]
 
     /**
-     * @brief 判断用户空间中的给定点是否落在当前平行四边形单元轮廓内部。
+     * @brief 判断用户空间中的给定点是否落在当前单元轮廓内部。
      *
      * @param point 待检测的二维点坐标。
      * @return 若点位于单元轮廓内（含边界）则返回 `true`，否则返回 `false`。
      */
     func contains(_ point: Point2D) -> Bool {
+        if curved {
+            var inside = false
+            var prev = contour[contour.count - 1]
+            for q in contour {
+                // Ray crossings alone exclude the right and bottom edges.
+                if min(q.y, prev.y) <= point.y, point.y <= max(q.y, prev.y),
+                   min(q.x, prev.x) <= point.x, point.x <= max(q.x, prev.x) {
+                    let edge = prev - q, delta = point - q
+                    if edge.x * delta.y == edge.y * delta.x { return true }
+                }
+                if (q.y > point.y) != (prev.y > point.y) {
+                    let t = (point.y - q.y) / (prev.y - q.y)
+                    if point.x < q.x + t * (prev.x - q.x) { inside.toggle() }
+                }
+                prev = q
+            }
+            return inside
+        }
         let a = contour[0], u = contour[1] - a, v = contour[3] - a, p = point - a
         let det = u.x * v.y - u.y * v.x
         guard det != 0 else { return false }
@@ -129,6 +148,11 @@ extension SVGTextRequest {
      * @note 塑形结果提供视觉字形顺序与逻辑文本范围；本方法保持源索引域不变，并将最终变换一次性应用于字形与插入符。
      */
     package func positioned(_ shaped: TextBlob) throws -> SVGTextLayout {
+        var unused = 0
+        return try positioned(shaped, warp: nil, remaining: &unused)
+    }
+
+    func positioned(_ shaped: TextBlob, warp: TextWarp?, remaining: inout Int) throws -> SVGTextLayout {
         guard let original = shaped.mapping, original.coverage == input else { throw SVGError.invalidGeometry }
         let vertical = font.orientation != .horizontal
         var pen = 0.0
@@ -184,13 +208,15 @@ extension SVGTextRequest {
             if let path {
                 let d = startOffset + start + width / 2
                 guard d >= 0, d <= path.length else { continue }
-                let sample = try path.sample(distance: d)
-                let t = sample.tangent
-                // Baseline shift affects the glyph and its hit geometry, not
-                // the cursor carried into the next styled fragment.
                 let normal = cross - pathBaselineShift
-                origin = sample.point + Point2D(-width / 2 * t.x - normal * t.y, -width / 2 * t.y + normal * t.x)
-                angle += atan2(t.y, t.x)
+                if warp != nil {
+                    origin = Point2D(startOffset + start, normal)
+                } else {
+                    let sample = try path.sample(distance: d)
+                    let t = sample.tangent
+                    origin = sample.point + Point2D(-width / 2 * t.x - normal * t.y, -width / 2 * t.y + normal * t.x)
+                    angle += atan2(t.y, t.x)
+                }
             }
             let local = Affine2D(a: cos(angle), b: sin(angle), c: -sin(angle), d: cos(angle),
                                  tx: origin.x, ty: origin.y)
@@ -230,8 +256,22 @@ extension SVGTextRequest {
                                            position: local.map(Point2D(dx, 0))))
                 }
             }
+            var contour = corners.map(local.map)
+            if let warp {
+                stops = try stops.map {
+                    TextCaret(point: $0.point, affinity: $0.affinity, position: try warp.point($0.position))
+                }
+                let box: [PathElement2D] = [.move(contour[0]), .line(contour[1]), .line(contour[2]),
+                                             .line(contour[3]), .close]
+                contour = try warp.path(box, remaining: &remaining).compactMap {
+                    switch $0 {
+                    case .move(let p), .line(let p): return p
+                    default: return nil
+                    }
+                }
+            }
             carets += stops
-            cells.append(Cell(source: span, contour: corners.map(local.map), carets: stops))
+            cells.append(Cell(source: span, contour: contour, curved: warp != nil, carets: stops))
         }
         let mapping = try TextMapping(runs: runs, coverage: input, clusters: clusters, carets: carets)
         let blob = try TextBlob(mapping: mapping, fonts: shaped.fonts)
