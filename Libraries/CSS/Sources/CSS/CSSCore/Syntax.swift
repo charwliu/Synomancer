@@ -1,12 +1,37 @@
+/**
+ * @file Syntax.swift
+ * @brief CSS 核心词法工具、自定义属性（CSS 变量）求解器以及分隔符与块边界扫描实现。
+ */
+
 import Foundation
 
+/**
+ * @brief 提供 CSS 词法扫描、自定义属性求值及分隔边界匹配功能的命名空间。
+ */
 @_spi(Parsing) public enum CSSSyntax {
+    /// @brief CSS 自定义属性名到属性值的字典类型别名。
     private typealias Variables = [String: String]
 
+    /**
+     * @brief 计算元素在合并本地与继承自定义属性后的最终变量表（异常时回退为父级变量表）。
+     *
+     * @param local 当前元素本地声明的自定义属性字典。
+     * @param parent 从父元素继承的自定义属性字典。
+     * @return 求值完成后的自定义属性字典；若超出预算或任务取消则返回 `parent`。
+     */
     public static func variables(_ local: [String: String], inheriting parent: [String: String]) -> [String: String] {
         (try? checkedVariables(local, inheriting: parent)) ?? parent
     }
 
+    /**
+     * @brief 计算元素最终自定义属性表，并在超出字节预算或任务取消时抛出错误。
+     *
+     * @param local 当前元素本地声明的自定义属性字典。
+     * @param parent 从父元素继承的自定义属性字典。
+     * @return 合并并展开所有合法自定义属性后的结果字典。
+     * @throws CSSError.limitExceeded 当变量展开累计结果超出 UTF-8 字节预算时抛出。
+     * @throws CancellationError 当当前并发任务被取消时抛出。
+     */
     static func checkedVariables(_ local: [String: String], inheriting parent: [String: String]) throws -> [String: String] {
         if local.isEmpty { return parent }
         let resolver = VariableResolver(declarations: local, inherited: parent)
@@ -172,6 +197,7 @@ import Foundation
         private let inherited: Variables
         /// @brief 已完成求值的自定义属性缓存。
         private var complete: Variables = [:]
+        /// @brief 当前元素全部自定义属性展开结果的剩余 UTF-8 字节预算（初始 2 MiB）。
         var remaining = 2_097_152
         /// @brief 因环路、深度超限或求值失败而被标记为无效的变量名集合。
         private var invalid = Set<String>()
@@ -258,6 +284,7 @@ import Foundation
             return value
         }
     }
+
     /**
      * @brief 解析 CSS 单引号或双引号字符串字面量，处理换行续行与十六进制 Unicode 转义序列。
      *
@@ -268,7 +295,13 @@ import Foundation
         quotedSlice(value).map { ($0.0, String($0.1)) }
     }
 
-    /// Keep the caller's indices for consumers that slice the consumed token.
+    /**
+     * @brief 解析 CSS 单引号或双引号字符串字面量，并保留调用方原始索引的剩余子串切片。
+     *
+     * @param value 以引号开头的 CSS 子串。
+     * @return 元组 `(decoded, rest)`，分别为解码后的字符串内容与共享原索引空间的剩余 `Substring`；格式非法时返回 `nil`。
+     * @note 保留原始 `Substring` 索引，便于调用方直接对已消费的词元进行切片或计算偏移。
+     */
     static func quotedSlice(_ value: Substring) -> (String, Substring)? {
         guard let quote = value.unicodeScalars.first, quote == "\"" || quote == "'" else { return nil }
         var rest = value.unicodeScalars.dropFirst()
@@ -303,6 +336,7 @@ import Foundation
         }
         return nil
     }
+
     /**
      * @brief 按顶层分隔符拆分 CSS 子串，自动忽略引号、转义、圆括号（及可选方括号）内部的分隔符。
      *
@@ -394,6 +428,7 @@ import Foundation
             return nil
         }
     }
+
     /**
      * @brief 查找规则块内与起始 `{` 匹配的闭合 `}` 索引（自动忽略引号、转义与嵌套 `{}`）。
      *

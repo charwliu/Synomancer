@@ -1,3 +1,8 @@
+/**
+ * @file Selector.swift
+ * @brief 实现 CSS 复杂选择器、属性与伪类选择器、优先级计算及元素匹配引擎。
+ */
+
 import Foundation
 
 @_spi(Parsing) extension CSSSyntax {
@@ -105,9 +110,10 @@ import Foundation
         }
 
         /**
-         * @brief 判断指定章节元素是否满足该属性选择器。
+         * @brief 判断指定元素是否满足该属性选择器。
          *
-         * @param element 待匹配的章节元素。
+         * @param element 待匹配的元素标识。
+         * @param context 选择器匹配上下文。
          * @return 匹配成功时返回 `true`。
          */
         func matches<ID>(_ element: ID, in context: Match<ID>) -> Bool {
@@ -382,9 +388,18 @@ import Foundation
         }
     }
 
+    /**
+     * @brief 选择器匹配期间使用的短生命周期缓存容器，缓存语言子标签解析结果与兄弟过滤位置表。
+     */
     public final class Cache<ID: Hashable> {
+        /// @brief 原始语言属性字符串到规范化子标签包装对象的缓存。
         fileprivate let languages = NSCache<NSString, ContentLanguage>()
+        /// @brief `of <selector-list>` 兄弟过滤器在特定父节点下的匹配序号表缓存。
         fileprivate let positions = NSCache<NSString, Filtered<ID>>()
+
+        /**
+         * @brief 初始化选择器匹配缓存并配置条目数与总开销上限。
+         */
         public init() {
             languages.countLimit = 256
             positions.countLimit = 256
@@ -392,27 +407,71 @@ import Foundation
         }
     }
 
+    /**
+     * @brief 供 `NSCache` 存储的兄弟过滤器匹配位置映射包装类。
+     */
     fileprivate final class Filtered<ID: Hashable> {
+        /// @brief 匹配兄弟元素标识到其 1 基位置序号的映射表。
         let indices: [ID: Int]
+
+        /**
+         * @brief 使用位置序号映射表初始化缓存项。
+         *
+         * @param indices 元素标识到 1 基位置序号的字典。
+         */
         init(_ indices: [ID: Int]) { self.indices = indices }
     }
 
-    // Short-lived host access. No element or tree is captured by the compiled selectors.
+    /**
+     * @brief 面向选择器求值的短生命周期宿主元素树访问上下文。
+     *
+     * 通过闭包按需访问元素树信息与缓存，确保已编译选择器不持有任何元素或文档树引用，
+     * 并通过步数预算防止复杂选择器回溯导致性能退化。
+     */
     public final class Match<ID: Hashable> {
+        /// @brief 当前匹配过程共享的语言与兄弟过滤位置缓存。
         let cache: Cache<ID>
+        /// @brief 查询元素 `(命名空间 URI, 本地标签名)` 的回调。
         let name: (ID) -> (namespace: String?, local: String)
+        /// @brief 查询元素在指定命名空间下属性值的回调。
         let attribute: (ID, String, String?) -> String?
+        /// @brief 查询元素在任意命名空间下匹配本地名的所有属性值的回调。
         let anyAttribute: (ID, String) -> [String]
+        /// @brief 查询元素父节点标识的回调。
         let parent: (ID) -> ID?
+        /// @brief 查询元素前一个兄弟节点标识的回调。
         let previous: (ID) -> ID?
+        /// @brief 查询元素所有直接子节点标识列表的回调。
         let children: (ID) -> [ID]
+        /// @brief 查询元素在兄弟（或同类型兄弟）中 `(1 基序号, 总数)` 的回调。
         let position: (ID, Bool) -> (index: Int, count: Int)?
+        /// @brief 查询元素有效继承语言标签的回调。
         let language: (ID) -> String?
+        /// @brief 为父节点生成兄弟过滤缓存键的回调；返回 `nil` 时禁用跨次缓存。
         let cacheKey: (ID) -> String?
+        /// @brief 是否在匹配标签名时执行大小写折叠比较。
         let foldNames: Bool
+        /// @brief 判断元素是否为文档根节点的回调。
         let root: (ID) -> Bool
+        /// @brief 本次匹配上下文剩余允许消耗的操作预算步数。
         var remaining = 100_000
 
+        /**
+         * @brief 使用缓存实例与宿主树访问回调初始化选择器匹配上下文。
+         *
+         * @param cache 语言与兄弟过滤位置缓存容器。
+         * @param name 获取元素 `(命名空间, 本地名)` 的回调。
+         * @param attribute 获取元素指定命名空间属性值的回调。
+         * @param anyAttribute 获取元素在任意命名空间下同名属性值列表的回调。
+         * @param parent 获取父元素的回调。
+         * @param previous 获取前序兄弟元素的回调。
+         * @param children 获取子元素列表的回调。
+         * @param position 获取元素在兄弟集合中 1 基位置与总数的回调。
+         * @param language 获取元素有效语言标签的回调。
+         * @param cacheKey 生成父节点缓存键的回调。
+         * @param root 判断元素是否为根节点的回调。
+         * @param foldNames 是否对标签名进行大小写不敏感匹配，默认为 `true`。
+         */
         public init(cache: Cache<ID>, name: @escaping (ID) -> (String?, String),
                     attribute: @escaping (ID, String, String?) -> String?,
                     anyAttribute: @escaping (ID, String) -> [String],
@@ -435,8 +494,19 @@ import Foundation
             self.root = root
         }
 
-        // Resolve buckets in one place for the public tree and the reader's CFI adapter.
-        // Source order is an explicit tie breaker, independent of the order of class tokens.
+        /**
+         * @brief 从按末段键分桶的规则索引中检索并筛选匹配指定元素的所有规则。
+         *
+         * 统一供公开元素树与阅读器 CFI 适配器复用，按 `(选择器优先级, 源码顺序)` 稳定排序，
+         * 避免受元素 `class` 词元书写顺序的影响。
+         *
+         * @param id 待匹配的元素标识。
+         * @param indexed 按 `*`、标签名、`#id`、`.class` 分桶的规则映射表。
+         * @param selector 从规则项提取选择器的闭包。
+         * @param order 从规则项提取源码顺序号的闭包。
+         * @return 按优先级与源码顺序升序排列的匹配规则列表。
+         * @throws 当 `class` 属性超过长度上限、匹配预算耗尽或任务被取消时抛出错误。
+         */
         public func matching<Rule>(_ id: ID, indexed: [String: [Rule]],
                                    selector: (Rule) -> Selector, order: (Rule) -> Int) throws -> [Rule] {
             let classes = attribute(id, "class", nil) ?? ""
@@ -465,12 +535,21 @@ import Foundation
             return result
         }
 
+        /**
+         * @brief 扣减匹配操作预算并检查任务是否仍可继续执行。
+         *
+         * @param units 本次操作消耗的预算单位数，默认为 `1`。
+         * @return 预算未耗尽且当前任务未被取消时返回 `true`。
+         */
         func spend(_ units: Int = 1) -> Bool {
             remaining -= units
             return remaining >= 0 && !Task.isCancelled
         }
     }
 
+    /**
+     * @brief `:nth-child(An+B of S)` 与 `:nth-last-child(An+B of S)` 中的兄弟子集选择器过滤器。
+     */
     private struct SiblingFilter: Sendable {
         /// @brief 唯一过滤器标识，用于构造缓存键避免跨规则冲突。
         private let id = UUID()
@@ -603,8 +682,9 @@ import Foundation
      * @brief 单个复合选择器（不包含组合器，可同时含标签、ID、类、属性与各类伪类）。
      */
     private struct Compound: Sendable {
-        /// @brief 可选的小写标签名；通配或省略标签时为 `nil`。
+        /// @brief 元素类型选择器的命名空间限定方式。
         let namespace: AttributeSelector.Namespace
+        /// @brief 可选的标签本地名；通配（`*`）或省略标签时为 `nil`。
         let tag: String?
         /// @brief 所有 `#id` 选择器名称列表。
         let ids: [String]
@@ -769,6 +849,7 @@ import Foundation
 
         /// @brief 从左到右排列的复合选择器序列（最多 16 项）。
         private let terms: [Compound]
+        /// @brief 供规则索引分桶使用的选择器末段键（ID/类名保持原大小写，标签名规范化为小写，其余为 `*`）。
         public var key: String {
             guard let last = terms.last else { return "*" }
             return last.ids.isEmpty && last.classes.isEmpty ? last.key.lowercased() : last.key

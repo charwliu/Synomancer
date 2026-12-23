@@ -1,16 +1,32 @@
+/**
+ * @file Font.swift
+ * @brief 提供 CSS 字体简写展开、可变字体轴解析与最终字体请求及行高计算。
+ */
+
 import Foundation
 import GraphicsCore
 
 extension CSSSyntax {
+    /// @brief `font` 简写重置的所有字体相关长写属性及其初始值映射表。
     static let fontInitial = ["font-size": "medium", "font-family": "serif", "font-style": "normal",
         "font-weight": "normal", "font-stretch": "normal", "font-variant": "normal", "line-height": "normal",
         "font-feature-settings": "normal", "font-variation-settings": "normal", "font-variant-ligatures": "normal"]
+    /// @brief `font-stretch` 关键字到字宽比例系数的映射表。
     static let widths = ["ultra-condensed": 0.5, "extra-condensed": 0.625, "condensed": 0.75,
         "semi-condensed": 0.875, "normal": 1, "semi-expanded": 1.125, "expanded": 1.25,
         "extra-expanded": 1.5, "ultra-expanded": 2]
+    /// @brief `font-size` 绝对字号关键字到像素大小的映射表。
     static let sizes: [String: Double] = ["xx-small": 9, "x-small": 10, "small": 13, "medium": 16,
         "large": 18, "x-large": 24, "xx-large": 32, "xxx-large": 48]
 
+    /**
+     * @brief 将 `font` 简写声明展开为长写属性映射。
+     *
+     * 支持前置样式/变体/字重/字宽修饰符、字号、可选 `/ line-height` 以及必填的字体族列表。
+     *
+     * @param value `font` 简写属性值字符串。
+     * @return 展开后的长写属性键值字典；语法无效时返回空字典。
+     */
     static func fontDeclarations(_ value: String) -> [String: String] {
         let parts = components(value[...], separatedBy: "/")
         guard (1...2).contains(parts.count) else { return [:] }
@@ -51,6 +67,13 @@ extension CSSSyntax {
         return result
     }
 
+    /**
+     * @brief 解析 `font-variation-settings` 声明为可变字体轴标签到数值的映射表。
+     *
+     * @param value `font-variation-settings` 属性值字符串（`normal` 或逗号分隔的 4 字节 ASCII 轴标签与数值）。
+     * @return 轴标签到有限浮点数值的字典；值为 `normal` 时返回空字典。
+     * @throws CSSError 当轴标签格式或数值非法时抛出。
+     */
     static func variations(_ value: String) throws -> [String: Double] {
         if value.lowercased() == "normal" { return [:] }
         var axes: [String: Double] = [:]
@@ -66,6 +89,17 @@ extension CSSSyntax {
 }
 
 extension CSSComputedStyle {
+    /**
+     * @brief 结合父级字体请求与长度上下文计算当前元素的最终字体请求与可选行高。
+     *
+     * 依次解析字号、字重、字宽、斜体/倾斜角度、字体族、可变轴、OpenType 特性与书写方向，
+     * 并依据 `line-height` 计算绝对行高（`normal` 时为 `nil`）。
+     *
+     * @param parent 父元素的 `FontRequest`，作为未声明或继承属性的基准。
+     * @param context CSS 长度单位求值上下文。
+     * @return 包含最终 `FontRequest` 与可选行高的 `CSSFont`。
+     * @throws CSSError 当任意字体属性取值非法或不受支持时抛出。
+     */
     public func font(parent: FontRequest, context: CSSLengthContext) throws -> CSSFont {
         func local(_ key: String) -> String? { inheritedKeys.contains(key) ? nil : self[key]?.tokens }
         let base = parent.descriptor

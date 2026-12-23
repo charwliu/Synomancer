@@ -1,20 +1,48 @@
+/**
+ * @file Cascade.swift
+ * @brief 实现 CSS 级联索引构建、选择器匹配优先级裁决与计算样式生成。
+ */
+
 import Foundation
 import GraphicsCore
 
+/**
+ * @brief CSS 级联引擎，负责基于视口过滤活动规则、按桶索引选择器并为任意元素树计算最终样式。
+ */
 public struct CSSCascade: Sendable {
+    /**
+     * @brief 展开到单个选择器维度的已索引 CSS 规则项。
+     */
     private struct Rule: Sendable {
+        /// @brief 该规则项对应的已解析复杂选择器。
         let selector: CSSSyntax.Selector
+        /// @brief 规则在所有输入样式表中的全局源码顺序序号。
         let order: Int
+        /// @brief 所属样式表的级联来源（用户代理、用户或作者）。
         let origin: CSSOrigin
+        /// @brief 规则来源标识（用于解析相对 URL 等上下文）。
         let source: String
+        /// @brief 该规则块包含的 CSS 属性声明列表。
         let declarations: [CSSSyntax.Declaration]
     }
 
+    /// @brief 当前级联所使用的文档配置（决定大小写折叠及表现属性处理方式）。
     private let profile: CSSProfile
+    /// @brief 按选择器末段索引键（`#id`、`.class`、标签名或 `*`）分组的规则桶映射。
     private let indexed: [String: [Rule]]
+    /// @brief 当前视口媒体条件下生效的 `@font-face` 规则列表。
     private let faces: [CSSFontFaceRule]
+    /// @brief 当前视口下处于活动状态的 `@font-face` 规则集合。
     public var activeFontFaces: [CSSFontFaceRule] { faces }
 
+    /**
+     * @brief 根据一组样式表、文档配置与视口尺寸构建 CSS 级联索引。
+     *
+     * @param sheets 按级联顺序传入的样式表列表（最多 256 份）。
+     * @param profile 文档解析配置（如 XHTML 或 SVG）。
+     * @param viewport 用于评估 `@media` 条件的视口逻辑尺寸（宽高须为有限正数）。
+     * @throws 当视口非法、超出样式表/字体/选择器数量上限，或任务被取消时抛出错误。
+     */
     public init(sheets: [CSSSheet], profile: CSSProfile, viewport: Size2D) throws {
         try Task.checkCancellation()
         guard viewport.width > 0, viewport.height > 0, viewport.width.isFinite, viewport.height.isFinite else {
@@ -45,6 +73,18 @@ public struct CSSCascade: Sendable {
         faces = fonts
     }
 
+    /**
+     * @brief 计算指定元素在给定元素树中的最终 CSS 计算样式。
+     *
+     * 依次综合 SVG 表现属性（仅 `.svg` 配置）、匹配到的样式表规则及内联 `style` 属性，
+     * 按 CSS 级联优先级裁决各属性胜出声明并结合父元素样式完成继承与自定义属性展开。
+     *
+     * @param id 目标元素的唯一标识。
+     * @param tree 提供节点结构、属性与命名空间查询的元素树。
+     * @param parent 可选的父元素计算样式，用于继承属性与装饰线传递。
+     * @return 目标元素的最终计算样式。
+     * @throws 当属性数量、内联样式长度、嵌套深度或匹配预算超限，或任务被取消时抛出错误。
+     */
     public func style<T: CSSElementTree>(for id: T.ID, in tree: T,
         inheriting parent: CSSComputedStyle? = nil) throws -> CSSComputedStyle {
         try Task.checkCancellation()
@@ -102,40 +142,87 @@ public struct CSSCascade: Sendable {
     }
 }
 
+/**
+ * @brief 单条 CSS 声明参与级联裁决时使用的可比较优先级键。
+ */
 private struct Priority: Comparable {
+    /// @brief 声明所属样式表的级联来源。
     let origin: CSSOrigin
+    /// @brief 是否带有 `!important` 标记。
     let important: Bool
+    /// @brief 是否来自元素的内联 `style` 属性。
     let inline: Bool
+    /// @brief 匹配选择器的优先级三元组。
     let specificity: CSSSyntax.Specificity
+    /// @brief 规则在样式表中的全局出现顺序。
     let order: Int
 
+    /// @brief 结合来源与 `!important` 后的级联层级值（数值越大优先级越高）。
     private var rank: Int {
         let value = switch origin { case .userAgent: 0; case .user: 1; case .author: 2 }
         return important ? 5 - value : value
     }
 
+    /**
+     * @brief 比较两个声明优先级键的高低顺序。
+     *
+     * @param lhs 左侧优先级键。
+     * @param rhs 右侧优先级键。
+     * @return 当 `lhs` 的级联优先级低于 `rhs` 时返回 `true`。
+     */
     static func < (lhs: Self, rhs: Self) -> Bool {
         (lhs.rank, lhs.inline ? 1 : 0, lhs.specificity, lhs.order)
             < (rhs.rank, rhs.inline ? 1 : 0, rhs.specificity, rhs.order)
     }
 }
 
+/**
+ * @brief 级联裁决过程中某一属性当前的胜出候选声明。
+ */
 private struct Candidate {
+    /// @brief 候选声明对应的级联优先级。
     let priority: Priority
+    /// @brief 胜出的属性声明内容。
     let declaration: CSSSyntax.Declaration
+    /// @brief 该声明所在样式表或规则的来源标识。
     let source: String
 }
 
-// Created once for a style query. Sibling scans never re-read the host for each combinator.
+/**
+ * @brief 面向单次样式查询的轻量元素树视图与缓存适配器。
+ *
+ * 在一次 `style(for:in:inheriting:)` 调用期间复用子节点列表、兄弟索引与同类型位置缓存，
+ * 避免每个组合器重复回源读取宿主元素树，同时通过操作预算防止恶意退化树造成开销失控。
+ */
 private final class TreeView<T: CSSElementTree> {
+    /// @brief 宿主元素树的节点标识类型别名。
     typealias ID = T.ID
+    /// @brief 底层元素树实例。
     let tree: T
+    /// @brief 本次查询剩余允许消耗的遍历操作预算。
     var remaining = 100_000
+    /// @brief 按父节点标识缓存的子元素有序列表。
     private var groups: [ID: [ID]] = [:]
+    /// @brief 各子元素在其父节点子列表中的 0 基索引缓存。
     private var indices: [ID: Int] = [:]
+    /// @brief 各元素在其同标签兄弟中的 1 基位置与总数缓存。
     private var typed: [ID: (Int, Int)] = [:]
+
+    /**
+     * @brief 使用底层元素树初始化单次查询视图。
+     *
+     * @param tree 待查询的元素树实例。
+     */
     init(_ tree: T) { self.tree = tree }
 
+    /**
+     * @brief 查询元素的指定属性值，并在无命名空间查询 `id` 时回退检查 `xml:id`。
+     *
+     * @param id 目标元素标识。
+     * @param name 属性本地名。
+     * @param uri 可选的命名空间 URI。
+     * @return 匹配到的属性值；不存在时返回 `nil`。
+     */
     func attribute(_ id: ID, _ name: String, _ uri: String?) -> String? {
         if let value = tree.attribute(name, namespace: uri, of: id) { return value }
         if name == "id", uri == nil {
@@ -144,6 +231,12 @@ private final class TreeView<T: CSSElementTree> {
         return nil
     }
 
+    /**
+     * @brief 获取并缓存指定元素的子元素列表，同时记录各子元素的兄弟索引。
+     *
+     * @param id 父元素标识。
+     * @return 子元素标识数组；超出遍历预算时返回空数组。
+     */
     func children(_ id: ID) -> [ID] {
         if let cached = groups[id] { return cached }
         let children = tree.children(id)
@@ -154,6 +247,12 @@ private final class TreeView<T: CSSElementTree> {
         return children
     }
 
+    /**
+     * @brief 返回指定元素的前一个兄弟元素。
+     *
+     * @param id 目标元素标识。
+     * @return 前序兄弟元素标识；若为首子节点或根节点则返回 `nil`。
+     */
     func previous(_ id: ID) -> ID? {
         guard let parent = tree.parent(id) else { return nil }
         let siblings = children(parent)
@@ -161,6 +260,13 @@ private final class TreeView<T: CSSElementTree> {
         return siblings[index-1]
     }
 
+    /**
+     * @brief 计算指定元素在兄弟集合（或同类型兄弟集合）中的 1 基序号与总数。
+     *
+     * @param id 目标元素标识。
+     * @param ofType 为 `true` 时仅统计同标签名兄弟，否则统计全部子元素兄弟。
+     * @return `(序号, 总数)` 二元组；不可达或超出预算时返回 `nil`。
+     */
     func position(_ id: ID, _ ofType: Bool) -> (Int, Int)? {
         guard let parent = tree.parent(id) else { return (1, 1) }
         let siblings = children(parent)
@@ -175,6 +281,12 @@ private final class TreeView<T: CSSElementTree> {
         return typed[id]
     }
 
+    /**
+     * @brief 沿元素及其祖先链向上解析最近声明的 `xml:lang` 或 `lang` 语言属性。
+     *
+     * @param id 起始元素标识。
+     * @return 解析到的语言标签字符串；未声明、任务取消或预算耗尽时返回 `nil`。
+     */
     func language(_ id: ID) -> String? {
         var node: ID? = id
         while let current = node {
@@ -187,6 +299,12 @@ private final class TreeView<T: CSSElementTree> {
         return nil
     }
 
+    /**
+     * @brief 构造供选择器引擎使用的匹配上下文。
+     *
+     * @param foldNames 是否对元素标签名进行大小写折叠比较（XHTML 为 `true`，SVG 为 `false`）。
+     * @return 绑定当前视图回调的选择器匹配上下文。
+     */
     func context(foldNames: Bool) -> CSSSyntax.Match<ID> {
         CSSSyntax.Match(cache: .init(), name: tree.name, attribute: attribute,
             anyAttribute: { [tree] id, name in
@@ -197,7 +315,11 @@ private final class TreeView<T: CSSElementTree> {
     }
 }
 
+/**
+ * @brief CSS 属性元数据、简写拆分与计算值求值辅助命名空间。
+ */
 private enum Properties {
+    /// @brief 默认从父元素继承的 CSS 属性名称集合。
     static let inherited: Set<String> = [
         "color", "font-family", "font-style", "font-size", "font-weight", "font-stretch", "font-variant",
         "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "text-underline-offset", "line-height", "letter-spacing", "word-spacing",
@@ -207,6 +329,7 @@ private enum Properties {
         "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor",
         "marker-start", "marker-mid", "marker-end", "paint-order", "color-interpolation", "clip-rule"
     ]
+    /// @brief 常用 CSS 属性的规范初始值字典。
     static let initial: [String: String] = [
         "color": "black", "fill": "black", "stroke": "none", "stroke-width": "1px",
         "fill-opacity": "1", "stroke-opacity": "1", "opacity": "1", "fill-rule": "nonzero",
@@ -218,8 +341,15 @@ private enum Properties {
         "overflow-y": "visible", "width": "auto", "height": "auto", "min-width": "auto", "min-height": "auto",
         "max-width": "none", "max-height": "none", "top": "auto", "left": "auto", "right": "auto", "bottom": "auto"
     ]
+    /// @brief 盒模型四边属性后缀（顺时针：上、右、下、左）。
     static let edges = ["top", "right", "bottom", "left"]
 
+    /**
+     * @brief 返回属性名对应的全部展开目标长写属性列表。
+     *
+     * @param name 原始 CSS 属性名（可为简写或长写属性）。
+     * @return 目标长写属性名数组；非简写属性返回仅含自身的单元素数组。
+     */
     static func targets(_ name: String) -> [String] {
         if let keys = CSSSyntax.shorthandKeys[name] { return keys }
         switch name {
@@ -232,6 +362,14 @@ private enum Properties {
         }
     }
 
+    /**
+     * @brief 从多值简写属性（如 `margin`、`padding`、`inset`、`overflow`、`gap`）的词元串中提取指定长写分量。
+     *
+     * @param tokens 变量替换后的属性值文本。
+     * @param name 原始声明属性名。
+     * @param key 需要提取的目标长写属性名。
+     * @return 提取出的单个分量字符串；分量数量非法或找不到目标键时返回 `nil`。
+     */
     private static func component(_ tokens: String, from name: String, key: String) -> String? {
         if name == key || name == "marker" { return tokens }
         let keys = targets(name)
@@ -241,12 +379,26 @@ private enum Properties {
         return String(words[index])
     }
 
+    /**
+     * @brief 查询指定 CSS 长写属性的规范初始值。
+     *
+     * @param name 长写属性名。
+     * @return 初始值字符串；若未定义默认初始值则返回 `nil`。
+     */
     static func defaultValue(_ name: String) -> String? {
         if name.hasPrefix("margin-") || name.hasPrefix("padding-") { return "0px" }
         if let value = CSSSyntax.defaults[name] { return value }
         return initial[name]
     }
 
+    /**
+     * @brief 基于级联胜出声明与父级计算样式，完成自定义属性解析、变量展开、关键字处理并生成最终计算样式。
+     *
+     * @param candidates 各属性（含自定义属性 `--*`）的胜出候选声明映射。
+     * @param parent 可选的父元素计算样式。
+     * @return 生成的最终 `CSSComputedStyle`。
+     * @throws 当自定义属性循环/超限、展开总字节数超过 2 MiB、祖先装饰层超限或任务被取消时抛出错误。
+     */
     static func compute(_ candidates: [String: Candidate], parent: CSSComputedStyle?) throws -> CSSComputedStyle {
         let previous = parent?.values ?? [:]
         var output = previous.filter { inherited.contains($0.key) || $0.key.hasPrefix("--") }

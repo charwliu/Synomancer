@@ -1,12 +1,28 @@
+/**
+ * @file BackgroundSyntax.swift
+ * @brief 提供 CSS `background` 简写属性的默认值映射与长写展开解析。
+ */
+
 import Foundation
 
 extension CSSSyntax {
+    /// @brief `background` 简写对应的所有长写属性及其 CSS 初始值映射表。
     public static let backgroundInitial: [String: String] = [
         "background-image": "none", "background-position": "0% 0%", "background-size": "auto",
         "background-repeat": "repeat", "background-origin": "padding-box", "background-clip": "border-box", "background-attachment": "scroll",
         "background-color": "transparent"
     ]
 
+    /**
+     * @brief 将 `background` 简写声明展开为多图层逗号分隔的长写属性映射。
+     *
+     * 支持全局关键字与 `var(...)` 透传，并校验背景色仅允许出现在最后一层且图层总数不超过 32。
+     *
+     * @param value `background` 简写属性值字符串。
+     * @param acceptsPosition 校验候选定位字符串是否合法的回调闭包。
+     * @param image 校验单个词法子串是否为图像值的回调闭包。
+     * @return 展开后的长写属性键值字典；输入非法或超出长度/图层上限时返回空字典。
+     */
     public static func backgroundDeclarations(_ value: String, acceptsPosition: (String) -> Bool,
                                               image: (Substring) -> Bool) -> [String: String] {
         let normalized = value.lowercased()
@@ -37,6 +53,8 @@ extension CSSSyntax {
      * 支持可选的 `position / size` 斜杠语法、图像、重复、附着、参考盒与背景色。
      *
      * @param value 单层简写子串。
+     * @param acceptsPosition 校验候选定位字符串是否合法的回调闭包。
+     * @param image 校验单个词法子串是否为图像值的回调闭包。
      * @return 解析出的该层长写键值映射；语法冲突或非法时返回 `nil`。
      */
     private static func shorthandLayer(_ value: Substring, acceptsPosition: (String) -> Bool,

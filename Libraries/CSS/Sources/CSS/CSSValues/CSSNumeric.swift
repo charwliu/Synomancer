@@ -31,9 +31,50 @@ import GraphicsCore
      * @brief 支持的 CSS 长度、百分比、视口与角度单位枚举。
      */
     private enum Unit: String, Sendable {
-        case px, pt, em, rem, ex, ch, pc, inch = "in", cm, mm, q, percent = "%"
-        case vw, vh, vi, vb, vmin, vmax
-        case deg, rad, grad, turn
+        /// @brief CSS 像素单位 `px`。
+        case px
+        /// @brief 印刷点单位 `pt`（`1pt = 4/3px`）。
+        case pt
+        /// @brief 当前元素字体相对单位 `em`。
+        case em
+        /// @brief 根元素字体相对单位 `rem`。
+        case rem
+        /// @brief 字体 x 高度相对单位 `ex`。
+        case ex
+        /// @brief 字体 `"0"` 字形宽度相对单位 `ch`。
+        case ch
+        /// @brief 派卡单位 `pc`（`1pc = 16px`）。
+        case pc
+        /// @brief 英寸单位 `in`（`1in = 96px`）。
+        case inch = "in"
+        /// @brief 厘米单位 `cm`（`1cm = 96/2.54px`）。
+        case cm
+        /// @brief 毫米单位 `mm`（`1mm = 96/25.4px`）。
+        case mm
+        /// @brief 四分之一毫米单位 `q`（`1q = 96/101.6px`）。
+        case q
+        /// @brief 百分比单位 `%`。
+        case percent = "%"
+        /// @brief 视口宽度百分比单位 `vw`。
+        case vw
+        /// @brief 视口高度百分比单位 `vh`。
+        case vh
+        /// @brief 视口内联轴尺寸百分比单位 `vi`。
+        case vi
+        /// @brief 视口块轴尺寸百分比单位 `vb`。
+        case vb
+        /// @brief 视口较短边百分比单位 `vmin`。
+        case vmin
+        /// @brief 视口较长边百分比单位 `vmax`。
+        case vmax
+        /// @brief 角度制单位 `deg`。
+        case deg
+        /// @brief 弧度制单位 `rad`。
+        case rad
+        /// @brief 百分度制单位 `grad`（`400grad = 2π rad`）。
+        case grad
+        /// @brief 圈数单位 `turn`（`1turn = 2π rad`）。
+        case turn
 
         /**
          * @brief 将单位标识符解析为 `Unit`，在允许视口单位时兼容 `s`/`l`/`d` 前缀变体（如 `svw`、`dvh`）。
@@ -63,6 +104,8 @@ import GraphicsCore
          * @param relative 百分比所对应的基准参考值。
          * @param em 当前元素的字号（`1em` 对应的像素值）。
          * @param rem 根元素的字号（`1rem` 对应的像素值）。
+         * @param ex 当前字体的 x 高度度量（`1ex` 对应的像素值）。
+         * @param ch 当前字体 `"0"` 字形的宽度度量（`1ch` 对应的像素值）。
          * @param viewport 可选视口逻辑尺寸；缺少视口时视口单位返回 `.nan`。
          * @return 单位换算系数。
          */
@@ -96,9 +139,44 @@ import GraphicsCore
      * @brief 支持的 CSS 数学内置函数枚举。
      */
     private enum Function: String, Sendable {
-        case min, max, clamp, mod, rem
-        case sin, cos, tan, asin, acos, atan, atan2
-        case pow, sqrt, hypot, log, exp, abs, sign
+        /// @brief 最小值函数 `min()`。
+        case min
+        /// @brief 最大值函数 `max()`。
+        case max
+        /// @brief 区间钳制函数 `clamp()`。
+        case clamp
+        /// @brief 与除数同号的取模函数 `mod()`。
+        case mod
+        /// @brief 与被除数同号的求余函数 `rem()`。
+        case rem
+        /// @brief 正弦函数 `sin()`。
+        case sin
+        /// @brief 余弦函数 `cos()`。
+        case cos
+        /// @brief 正切函数 `tan()`。
+        case tan
+        /// @brief 反正弦函数 `asin()`。
+        case asin
+        /// @brief 反余弦函数 `acos()`。
+        case acos
+        /// @brief 反正切函数 `atan()`。
+        case atan
+        /// @brief 双参数反正切函数 `atan2()`。
+        case atan2
+        /// @brief 幂函数 `pow()`。
+        case pow
+        /// @brief 平方根函数 `sqrt()`。
+        case sqrt
+        /// @brief 欧几里得范数函数 `hypot()`。
+        case hypot
+        /// @brief 对数函数 `log()`（支持自然对数及可选底数）。
+        case log
+        /// @brief 自然指数函数 `exp()`。
+        case exp
+        /// @brief 绝对值函数 `abs()`。
+        case abs
+        /// @brief 符号函数 `sign()`。
+        case sign
 
         /**
          * @brief 校验函数实参数量与量纲一致性，并推导返回值量纲。
@@ -190,7 +268,14 @@ import GraphicsCore
      * @brief CSS `round()` 函数支持的舍入策略枚举。
      */
     private enum Rounding: String, Sendable {
-        case nearest, up, down, toZero = "to-zero"
+        /// @brief 舍入到最近的步长整数倍（半步长向正无穷方向进位）。
+        case nearest
+        /// @brief 向正无穷方向向上舍入到步长整数倍。
+        case up
+        /// @brief 向负无穷方向向下舍入到步长整数倍。
+        case down
+        /// @brief 向零方向截断舍入到步长整数倍。
+        case toZero = "to-zero"
 
         /**
          * @brief 按当前舍入策略将数值舍入到给定步长的整数倍。
@@ -243,6 +328,8 @@ import GraphicsCore
          * @param relative 百分比基准值。
          * @param em 当前字体尺寸。
          * @param rem 根字体尺寸，默认为 `16`。
+         * @param ex 当前字体 x 高度度量，默认为 `.nan`。
+         * @param ch 当前字体 `"0"` 字形宽度度量，默认为 `.nan`。
          * @param viewport 可选视口尺寸，默认为 `nil`。
          * @return 表达式求值后的双精度浮点结果。
          */
@@ -433,6 +520,7 @@ import GraphicsCore
     private let value: Value
     /// @brief 求值时是否将结果钳制为非负数。
     private let nonnegative: Bool
+    /// @brief 长度表达式是否依赖百分比基准值 `CSSLengthContext.basis`。
     private let needsBasis: Bool
 
     /**
@@ -445,6 +533,7 @@ import GraphicsCore
      * @param dimension 期望的最终量纲，默认为 `.length`。
      * @param nonnegative 是否禁止负数并在求值时钳制下界为 `0`，默认为 `false`。
      * @param allowsViewportUnits 是否允许使用视口单位（如 `vw`/`vh`/`vmin`/`vmax`），默认为 `false`。
+     * @param allowsFontMetrics 是否允许使用依赖字形度量的 `ex` 与 `ch` 单位，默认为 `true`。
      */
     public init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false, allowsFontMetrics: Bool = true) {
         guard source.utf8.count <= 4096 else { return nil }
@@ -514,6 +603,15 @@ import GraphicsCore
         return amount?.resolve(relative: 1, em: 0)
     }
 
+    /**
+     * @brief 在指定的长度求值上下文中计算表达式结果。
+     *
+     * 当表达式包含百分比长度但 `context.basis` 为 `nil`，或求值结果不是有限数时抛出错误。
+     *
+     * @param context 包含百分比基准、字体度量与视口尺寸的求值上下文。
+     * @return 求值得到的有限双精度浮点结果。
+     * @throws 任务已取消时抛出 `CancellationError`；缺少必要环境参数或结果非有限数时抛出 `CSSError.invalidEnvironment`。
+     */
     public func resolve(in context: CSSLengthContext) throws -> Double {
         try Task.checkCancellation()
         guard !needsBasis || context.basis != nil else { throw CSSError.invalidEnvironment }
@@ -523,8 +621,19 @@ import GraphicsCore
         return result
     }
 
-    // Preserve the existing reader's limits at the adaptation boundary.
+    /**
+     * @brief 按给定参考参数求值表达式，并在阅读器适配边界处将结果钳制到安全范围内。
+     *
+     * 若求值结果为 `NaN` 则返回 `0`；否则钳制到 `[-1_000_000, 1_000_000]`（当 `nonnegative` 为 `true` 时下界为 `0`）。
+     *
+     * @param relative 百分比所对应的基准参考值。
+     * @param em 当前元素字号（`1em` 对应的像素值）。
+     * @param rem 根元素字号（`1rem` 对应的像素值），默认为 `16`。
+     * @param viewport 可选视口尺寸，默认为 `nil`。
+     * @return 钳制后的双精度浮点结果。
+     */
     public func resolve(relative: Double, em: Double, rem: Double = 16, viewport: Size2D? = nil) -> Double {
+        // Preserve the existing reader's limits at the adaptation boundary.
         let result = value.resolve(relative: relative, em: em, rem: rem, viewport: viewport)
         if result.isNaN { return 0 }
         return min(1_000_000, max(nonnegative ? 0 : -1_000_000, result))

@@ -1,3 +1,8 @@
+/**
+ * @file Media.swift
+ * @brief 实现 CSS 媒体查询（`@media` 与样式表 `media` 属性）的解析与视口条件求值。
+ */
+
 import Foundation
 import GraphicsCore
 
@@ -11,6 +16,12 @@ import GraphicsCore
     public struct Media {
         /// @brief 当前视口逻辑尺寸；流式无固定视口时为 `nil`。
         let viewport: Size2D?
+
+        /**
+         * @brief 使用可选的视口逻辑尺寸初始化媒体查询求值器。
+         *
+         * @param viewport 当前视口逻辑尺寸；无固定视口时传入 `nil`。
+         */
         public init(viewport: Size2D?) { self.viewport = viewport }
 
         /**

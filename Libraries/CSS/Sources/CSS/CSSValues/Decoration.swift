@@ -1,15 +1,31 @@
+/**
+ * @file Decoration.swift
+ * @brief 提供 CSS `text-decoration` 简写展开与文本装饰图层解析。
+ */
+
 import GraphicsCore
 
 extension CSSSyntax {
+    /// @brief `text-decoration` 简写对应的长写属性及其初始值映射表。
     static let decorationInitial = ["text-decoration-line": "none", "text-decoration-style": "solid",
                                     "text-decoration-color": "currentColor", "text-decoration-thickness": "auto"]
+    /// @brief 文本装饰线样式关键字到 `CSSDecorationStyle` 的映射表。
     static let decorationStyles: [String: CSSDecorationStyle] = [
         "solid": .solid, "double": .double, "dashed": .dashed, "dotted": .dotted, "wavy": .wavy
     ]
+    /// @brief 文本装饰线位置关键字到 `CSSDecorationLine` 的映射表。
     static let lines: [String: CSSDecorationLine] = [
         "underline": .underline, "overline": .overline, "line-through": .lineThrough
     ]
 
+    /**
+     * @brief 将 `text-decoration` 简写声明展开为对应的长写属性映射。
+     *
+     * 未显式指定的分量回填为 `decorationInitial` 中的初始值；出现重复冲突或非法词法时返回空字典。
+     *
+     * @param value `text-decoration` 简写属性值字符串。
+     * @return 展开后的长写属性键值字典；语法无效时返回空字典。
+     */
     public static func decorationDeclarations(_ value: String) -> [String: String] {
         var result: [String: String] = [:], names: [String] = []
         for token in words(in: value[...]).map({ $0.lowercased() }) {
@@ -31,6 +47,7 @@ extension CSSSyntax {
 }
 
 extension CSSComputedStyle {
+    /// @brief 当前元素自身声明的非 `none` 文本装饰词法快照（含 `text-underline-offset`）；未启用时为 `nil`。
     var decorationTokens: [String: String]? {
         guard token("text-decoration-line").lowercased() != "none" else { return nil }
         var layer = CSSSyntax.decorationInitial
@@ -39,6 +56,12 @@ extension CSSComputedStyle {
         return layer
     }
 
+    /**
+     * @brief 解析从祖先传播而来及当前元素自身声明的所有文本装饰层。
+     *
+     * @return 按祖先到自身顺序排列的 `CSSTextDecoration` 数组。
+     * @throws CSSError 当任一装饰层的线条、样式、颜色、粗细或偏移声明不受支持时抛出。
+     */
     public func decorations() throws -> [CSSTextDecoration] {
         var layers = ancestorDecorations
         if let own = decorationTokens { layers.append(own) }

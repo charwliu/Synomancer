@@ -61,8 +61,15 @@ import Foundation
      * @brief CSS 颜色函数参数列表的解析结果，兼容传统逗号语法与现代空格加 `/` 透明度语法。
      */
     private struct Arguments {
-        // Channel separators inside math expressions belong to the expression.
+        /**
+         * @brief 按指定分隔符拆分颜色函数参数体，跳过嵌套括号（如数学表达式）内部的分隔符。
+         *
+         * @param body 括号内的参数子串。
+         * @param separator 显式分隔字符（如 `,` 或 `/`）；为 `nil` 时按空白字符切分。
+         * @return 拆分得到的参数子串数组；括号不匹配或嵌套深度超过 24 时返回空数组。
+         */
         private static func fields(_ body: Substring, separatedBy separator: Character?) -> [Substring] {
+            // Channel separators inside math expressions belong to the expression.
             var result = [Substring]()
             var depth = 0
             var start = body.startIndex
@@ -253,9 +260,8 @@ import Foundation
             SIMD3(value.x.isNaN ? 0 : value.x, value.y.isNaN ? 0 : value.y, value.z.isNaN ? 0 : value.z)
         }
 
-        // Oklab matrices for linear sRGB, with the D65 white point.
         /**
-         * @brief 将 D65 线性 sRGB 颜色转换为 Oklab `(L, a, b)` 坐标。
+         * @brief 将 D65 白点下的线性 sRGB 颜色转换为 Oklab `(L, a, b)` 坐标。
          *
          * @param rgb 线性 sRGB 三通道向量。
          * @return 对应的 Oklab 坐标向量。
@@ -377,21 +383,55 @@ import Foundation
         "display-p3": .displayP3, "display-p3-linear": .linearP3
     ]
 
-    public enum Space: Sendable { case sRGB, extendedSRGB, linearSRGB, displayP3, linearP3 }
+    /**
+     * @brief 解析结果颜色分量所属的目标色彩空间枚举。
+     */
+    public enum Space: Sendable {
+        /// @brief 标准 sRGB 色彩空间。
+        case sRGB
+        /// @brief 扩展范围 sRGB 色彩空间（允许超出 `[0, 1]` 的分量值）。
+        case extendedSRGB
+        /// @brief 线性传输函数的 sRGB 色彩空间。
+        case linearSRGB
+        /// @brief Display P3 广色域色彩空间。
+        case displayP3
+        /// @brief 线性传输函数的 Display P3 色彩空间。
+        case linearP3
+    }
 
+    /**
+     * @brief 带色彩空间标识的解析后四通道颜色值。
+     */
     public struct Channels: Sendable {
+        /// @brief 通道分量所处的色彩空间。
         public let space: Space
+        /// @brief 四维颜色分量向量 `(r, g, b, alpha)`。
         public let rgba: SIMD4<Double>
 
+        /**
+         * @brief 使用指定色彩空间与四维通道向量构造颜色分量。
+         *
+         * @param space 颜色分量所属色彩空间。
+         * @param rgba 四维颜色分量向量 `(r, g, b, alpha)`。
+         */
         fileprivate init(_ space: Space, _ rgba: SIMD4<Double>) {
             self.space = space
             self.rgba = rgba
         }
 
+        /**
+         * @brief 使用 sRGB 空间的红、绿、蓝与透明度分量构造颜色分量。
+         *
+         * @param srgbRed 红色通道分量。
+         * @param green 绿色通道分量。
+         * @param blue 蓝色通道分量。
+         * @param alpha 不透明度分量。
+         */
         fileprivate init(srgbRed: Double, green: Double, blue: Double, alpha: Double) {
             self.init(.sRGB, SIMD4(srgbRed, green, blue, alpha))
         }
 
+        /// @brief 转换为可供渲染管线使用的 `CSSColor` 值（必要时将线性 P3 转换为标准 Display P3 传递曲线）。
         var color: CSSColor? {
             let target: GraphicsSpace
             var components = rgba
@@ -413,6 +453,7 @@ import Foundation
         }
     }
 
+    /// @brief CSS Color 4 标准命名颜色映射表（小写颜色名到 24 位 `0xRRGGBB` 值）。
     private static let named: [String: UInt32] = [
         "aliceblue": 0xf0f8ff, "antiquewhite": 0xfaebd7, "aqua": 0x00ffff, "aquamarine": 0x7fffd4,
         "azure": 0xf0ffff, "beige": 0xf5f5dc, "bisque": 0xffe4c4, "black": 0x000000,

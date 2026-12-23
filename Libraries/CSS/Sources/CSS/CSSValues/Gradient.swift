@@ -1,12 +1,24 @@
+/**
+ * @file Gradient.swift
+ * @brief 将 CSS 线性、径向与锥形渐变解析并构造为底层图形渐变画刷。
+ */
+
 import Foundation
 import GraphicsCore
 
 extension CSSGradient {
+    /**
+     * @brief 描述渐变在目标绘制盒中求解得到的几何坐标系。
+     */
     private enum Frame {
+        /// @brief 线性渐变框架：中心点、单位方向向量 `(x, y)` 及梯度线总长度。
         case linear(Point2D, Double, Double, Double)
+        /// @brief 径向渐变框架：中心点及水平/垂直半轴长度 `(rx, ry)`。
         case radial(Point2D, Double, Double)
+        /// @brief 锥形渐变框架：中心点与起始角度（弧度）。
         case conic(Point2D, Double)
 
+        /// @brief 色标百分比长度求值所使用的参考距离（线性梯度线长度、径向水平半轴或锥形单位 `1`）。
         var length: Double {
             switch self {
             case let .linear(_, _, _, length): length
@@ -15,6 +27,14 @@ extension CSSGradient {
             }
         }
 
+        /**
+         * @brief 根据归一化后的起止色标区间构造底层 `GradientGeometry` 与椭圆辅助仿射变换。
+         *
+         * @param start 归一化起始色标位置。
+         * @param end 归一化结束色标位置。
+         * @return 渐变几何描述及从渐变空间到用户空间的仿射变换。
+         * @throws CSSError 当径向渐变出现负起始色标时抛出。
+         */
         func geometry(_ start: Double, _ end: Double) throws -> (GradientGeometry, Affine2D) {
             let identity = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
             switch self {
@@ -34,6 +54,15 @@ extension CSSGradient {
         }
     }
 
+    /**
+     * @brief 解析渐变头部参数并在指定绘制盒中构造对应的 `Frame`。
+     *
+     * @param tokens 去除颜色插值空间子句后的头部词法数组。
+     * @param box 目标绘制盒矩形。
+     * @param context CSS 长度单位求值上下文。
+     * @return 解析得到的渐变几何框架。
+     * @throws CSSError 当绘制盒无效或头部方向、形状、尺寸与定位语法不受支持时抛出。
+     */
     private func frame(_ tokens: [String], _ box: Rect2D, _ context: CSSLengthContext) throws -> Frame {
         let w = box.size.width, h = box.size.height
         guard w > 0, h > 0, [w, h, box.origin.x, box.origin.y].allSatisfy(\.isFinite)
@@ -92,6 +121,17 @@ extension CSSGradient {
         return .radial(center, rx, ry)
     }
 
+    /**
+     * @brief 在指定绘制盒、长度上下文与当前前景色下将渐变求值为 `GraphicsCore.Brush`。
+     *
+     * 解析可选的插值色彩空间、几何框架与色标列表，处理隐式色标分布与退化纯色情形，并校验生成的画刷可被 `Paint` 接受。
+     *
+     * @param box 目标绘制盒矩形。
+     * @param context CSS 长度单位求值上下文。
+     * @param current 用于替换 `currentColor` 的当前颜色值。
+     * @return 求值生成的渐变或退化纯色 `Brush`。
+     * @throws CSSError 当色标数超限、语法/色彩空间不受支持或环境参数非法时抛出；任务取消时抛出 `CancellationError`。
+     */
     public func brush(in box: Rect2D, context: CSSLengthContext, current: ColorValue) throws -> Brush {
         try Task.checkCancellation()
         let parts = CSSSyntax.components(body[...], separatedBy: ",")
