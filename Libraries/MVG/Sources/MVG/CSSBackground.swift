@@ -45,24 +45,12 @@ public struct CSSBackground: Sendable {
 }
 
 private extension Gradient {
-    /// Convert premultiplied sRGB interpolation to the backend's 512 samples.
-    /// Leave equal-alpha ramps untouched, including duplicate hard stops.
+    // Keep authored stops through encoding, including hard edges with changing alpha.
     func cssRamp() throws -> Gradient {
         try RasterBrush.linear(self, from: .zero, to: .init(1, 0)).validate()
-        guard let first = stops.first, stops.contains(where: { $0.color.value.w != first.color.value.w })
-        else { return self }
-        var output = [Stop](), j = 0
-        for i in 0..<512 {
-            let x = Float(i) / 511
-            while j + 1 < stops.count && stops[j + 1].offset <= x { j += 1 }
-            let a = stops[j], b = stops[min(j + 1, stops.count - 1)]
-            let t = b.offset > a.offset ? max(0, (x - a.offset) / (b.offset - a.offset)) : 0
-            let left = a.color.value, right = b.color.value
-            let l = left.w * (1 - t), r = right.w * t
-            let rgb = l + r > 0 ? (left * l + right * r) / (l + r) : .zero
-            output.append(.init(x, RGBA(rgb.x, rgb.y, rgb.z, l + r)))
-        }
-        return Gradient(output, extend: extend)
+        var ramp = self
+        ramp.interpolation = .sRGB
+        return ramp
     }
 }
 
@@ -159,7 +147,9 @@ extension MVGRecorder {
                     let horizontal = abs(cos(angle)) < 1e-12
                     let delta = horizontal ? Point2D(size.width, 0) : Point2D(0, size.height)
                     let forward = horizontal ? sin(angle) > 0 : cos(angle) < 0
-                    let brush = RasterBrush.linear(Gradient(ramp.stops, extend: .repeatPattern),
+                    var repeated = Gradient(ramp.stops, extend: .repeatPattern)
+                    repeated.interpolation = ramp.interpolation
+                    let brush = RasterBrush.linear(repeated,
                                              from: forward ? p : p + delta, to: forward ? p + delta : p)
                     try fill(strip.mvgPath, paint: brush, rule: .nonZero)
                 } else {

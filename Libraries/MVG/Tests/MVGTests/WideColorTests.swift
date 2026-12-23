@@ -164,6 +164,32 @@ final class WideColorTests: XCTestCase {
         XCTAssertEqual(edge.w, 0.5, accuracy: 0.0003)
     }
 
+    func testSubSampleGradientHardEdgesAndNarrowTransition() async throws {
+        let r = try MVGRecorder(bounds: bounds, resources: testResources())
+        let black = try ColorValue(.init(0, 0, 0, 1), in: .linearSRGB)
+        let red = try ColorValue(.init(1, 0, 0, 1), in: .linearSRGB)
+        // Entire pulse lies between the first two samples of a 512-entry ramp.
+        let stops = try [ColorStop(offset: 2.5 / 4096, color: black),
+                         ColorStop(offset: 2.5 / 4096, color: red),
+                         ColorStop(offset: 4.5 / 4096, color: red),
+                         ColorStop(offset: 6.5 / 4096, color: black)]
+        let brush = Brush.gradient(.init(geometry: .linear(start: .zero, end: .init(4096, 0)),
+                                         stops: stops, interpolation: .linearSRGB, spread: .pad, toUser: .identity))
+        try r.draw(path: bounds.mvgPath, paint: .init(fill: brush))
+        let renderer = try MVGRenderer()
+        let scene = try await renderer.compile(r.finish())
+        for aa in [MVGSampling.analytic, .msaa4] {
+            for x in [0, 1] {
+                let region = try PixelRegion(x: x, y: 0, width: 32 - x, height: 32)
+                let tile = try await renderer.render(scene, request: .init(pageToPixels: .identity,
+                    region: region, sampling: aa, output: .linearSRGB))
+                for (index, expected) in [Float(0), 1, 1, 1, 0.5, 0].enumerated() {
+                    XCTAssertEqual(sample(tile, index + 1 - x, 12).x, expected, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
     func testLongGradientResolvesAdjacentSamplesAndExternalTarget() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)
@@ -185,6 +211,45 @@ final class WideColorTests: XCTestCase {
         for i in 1..<32 {
             XCTAssertEqual(sample(result, i).x - sample(result, i - 1).x, 1 / 4096, accuracy: 0.00001)
         }
+    }
+
+    func testDenseHardStopsSurviveAndConsumeArenaBudget() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let r = try MVGRecorder(bounds: bounds, resources: testResources())
+        let black = try ColorValue(.init(0, 0, 0, 1), in: .linearSRGB)
+        let white = try ColorValue(.init(repeating: 1), in: .linearSRGB)
+        var stops = [ColorStop]()
+        for i in 0..<1024 {
+            let color = i.isMultiple(of: 2) ? black : white
+            stops.append(try ColorStop(offset: Double(i) / 1024, color: color))
+            stops.append(try ColorStop(offset: Double(i + 1) / 1024, color: color))
+        }
+        let brush = Brush.gradient(.init(geometry: .linear(start: .init(-992, 0), end: .init(32, 0)),
+                                         stops: stops, interpolation: .linearSRGB, spread: .pad, toUser: .identity))
+        try r.draw(path: bounds.mvgPath, paint: .init(fill: brush))
+        let list = try r.finish()
+        let scene = try await renderer.compile(list)
+        let prepared = try await renderer.prepare(scene, request: request())
+        let plan = prepared.work.plan
+        let encoding = try XCTUnwrap(plan.batches.first?.encoding)
+        XCTAssertEqual(encoding.knots.count, 1 + 5 * stops.count)
+        XCTAssertGreaterThanOrEqual(plan.storageBytes, encoding.knots.count * 4)
+        let allocation = try AllocationPlan(plan, device: device, growth: 1,
+                                            external: false, request: prepared.request)
+        let tile = try await renderer.submit(prepared).result()
+        for x in 0..<32 {
+            XCTAssertEqual(sample(tile, x, 16).x, Float(x % 2), accuracy: 0.001)
+        }
+        let capped = try MVGRenderer(device: device, budget: .init(cpuBytes: 8 << 20,
+                                      gpuBytes: allocation.bytes - 1, inFlight: 1))
+        do {
+            _ = try await capped.render(capped.compile(list), request: request())
+            XCTFail("Expected dense gradient budget rejection")
+        } catch MVGError.capacityExceeded {}
+        let usage = await capped.usage()
+        XCTAssertEqual(usage.inFlight, 0)
+        XCTAssertEqual(usage.gpuBytes, 0)
     }
 
     func testFloatingSurfacesAreBudgetedBeforeSubmission() async throws {

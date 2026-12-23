@@ -62,9 +62,36 @@ struct MsaaFiller {
     }
 };
 
+inline float4 knot_color(const device uint* p, bool wide) {
+    if (!wide) return unpack_unorm4x8_to_float(p[1]);
+    return float4(*reinterpret_cast<const device packed_float4*>(p + 1));
+}
+
+// Upper bound makes coincident stops right-continuous without blending
+// across the jump. Before the first stop use its first (left) color.
+inline float4 knot_sample(const device uint* table, float t, bool wide) {
+    uint count = table[0], stride = wide ? 5u : 2u;
+    const device uint* entries = table + 1;
+    uint lo = 0, hi = count;
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1;
+        if (as_type<float>(entries[mid * stride]) <= t) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) return knot_color(entries, wide);
+    const device uint* a = entries + (lo - 1) * stride;
+    float4 left = knot_color(a, wide);
+    if (lo == count) return left;
+    float start = as_type<float>(a[0]), end = as_type<float>(a[stride]);
+    float u = saturate((t - start) / (end - start));
+    return mix(left, knot_color(a + stride, wide), u);
+}
+
 // Interpolate floating-point ramps explicitly: not every Apple GPU can
 // filter an RGBA32Float texture. Keep the packed path's nearest lookup.
-inline float4 ramp_sample(texture2d<float, access::sample> ramps, uint row, float t, bool wide) {
+inline float4 ramp_sample(texture2d<float, access::sample> ramps, const device uint* knots,
+                          uint row, float t, bool wide) {
+    if ((row & 0x20000000u) != 0u) return knot_sample(knots + (row & 0x1fffffffu), saturate(t), wide);
     float x = saturate(t) * float(GRADIENT_WIDTH - 1);
     if (!wide) return ramps.read(uint2(uint(rint(x)), row), 0);
     uint lo = uint(x);
@@ -289,17 +316,18 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 处理线性渐变。
             CmdLinGrad lin = read_lin_grad(cmd_ix, ptcl, info);
-            float d = ((lin.line_x * xy.x) + (lin.line_y * xy.y)) + lin.line_c;
+            float d = ((lin.line_x * (xy.x + 0.5f)) + (lin.line_y * (xy.y + 0.5f))) + lin.line_c;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float my_d = d + (lin.line_x * static_cast<float>(i));
                 // Tile origins can put an exact period boundary on opposite
-                // sides of zero after Float conversion. Snap within 1/100 of
-                // a ramp sample before fract selects the opposite endpoint.
-                if (lin.extend_mode == EXTEND_REPEAT && abs(my_d - rint(my_d)) < 0.01f / float(GRADIENT_WIDTH)) {
+                // sides of zero after Float conversion. Limit snapping to Float
+                // roundoff so it cannot swallow a narrow terminal band.
+                if (lin.extend_mode == EXTEND_REPEAT &&
+                    abs(my_d - rint(my_d)) <= 2.0f * FLT_EPSILON * clamp(abs(my_d), 1.0f, 8.0f)) {
                     my_d = rint(my_d);
                 }
                 float t = extend_mode_normalized(my_d, lin.extend_mode);
-                float4 fg_rgba = ramp_sample(gradients, lin.index, t, wide);
+                float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, lin.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];
                 rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
             }
@@ -357,7 +385,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 if (is_valid) {
                     t = extend_mode_normalized(max(0.0f, focal_x + (t_sign * t)), rad.extend_mode);
                     t = is_swapped ? (1.0f - t) : t;
-                    float4 fg_rgba = ramp_sample(gradients, rad.index, t, wide);
+                    float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, rad.index, t, wide);
 
                     float4 fg_i = fg_rgba * area[i];
                     rgba[i] = (rgba[i] * (1.0 - fg_i.w)) + fg_i;
@@ -376,20 +404,14 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 float2 local_xy = ((sweep.matrx.xy * my_xy.x) + (sweep.matrx.zw * my_xy.y)) + sweep.xlat;
                 float x = local_xy.x;
                 float y = local_xy.y;
-                float xabs = abs(x);
-                float yabs = abs(y);
-                float slope = min(xabs, yabs) / max(xabs, yabs);
-                float s = slope * slope;
-                float phi = slope * (0.15912117 + (s * (-0.05185397 + (s * (0.02476102 + (s * -0.0070547382))))));
-                phi = (xabs < yabs) ? (0.25 - phi) : phi;
-                phi = (x < 0.0) ? (0.5 - phi) : phi;
-                phi = (y < 0.0) ? (1.0 - phi) : phi;
-                phi = isnan(phi) ? 0.0 : phi;
+                // Polynomial angle approximations can move an entire narrow sector.
+                float phi = (x == 0.0f && y == 0.0f) ? 0.0f : atan2(y, x) / (2.0f * M_PI_F);
+                if (phi < 0.0f) phi += 1.0f;
 
                 phi = (phi - sweep.t0) * scale;
 
                 float t = extend_mode_normalized(phi, sweep.extend_mode);
-                float4 fg_rgba = ramp_sample(gradients, sweep.index, t, wide);
+                float4 fg_rgba = ramp_sample(gradients, scene + config.knot_base, sweep.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];
                 rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
             }

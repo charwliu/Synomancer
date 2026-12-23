@@ -229,7 +229,9 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
 
     func testRepeatedGradientPeriodBoundariesMatchTile() async throws {
         let r = try MVGRecorder(bounds: rect, resources: testResources())
-        let layer = CSSBackground(.gradient(.linear(ramp, angle: .pi / 2)), size: .init(width: 34, height: 40))
+        // Place the exact repeat boundary at the pixel center.
+        let layer = CSSBackground(.gradient(.linear(ramp, angle: .pi / 2)),
+                                  size: .init(width: 34, height: 40), offset: .init(0.5, 0))
         try r.drawCSSBox(.init(bounds: rect, backgrounds: [layer]))
         let list = try r.finish()
         let page = try await render(list)
@@ -237,6 +239,23 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         for x in [34, 68, 102, 136, 170] {
             XCTAssertEqual(page[x, 40].x, 255)
             XCTAssertEqual(tile[x - 29, 32], page[x, 40])
+        }
+    }
+
+    func testRepeatedCSSHardStopsKeepAlphaAndPhase() async throws {
+        let r = try MVGRecorder(bounds: rect, resources: testResources())
+        let pulse = Gradient([.init(0.25, .clear), .init(0.25, red), .init(0.2501, red), .init(0.2501, .clear)])
+        let layer = CSSBackground(.gradient(.linear(pulse, angle: .pi / 2)),
+                                  size: .init(width: 64, height: 40), offset: .init(0.5, 0))
+        try r.drawCSSBox(.init(bounds: rect, backgrounds: [layer]))
+        let list = try r.finish()
+        let page = try await render(list)
+        let tile = try await render(list, tile: .init(x: 9, y: 4, width: 160, height: 40))
+        for x in [16, 80, 144] {
+            XCTAssertEqual(page[x - 1, 20].w, 0)
+            XCTAssertEqual(page[x, 20], .init(255, 0, 0, 255))
+            XCTAssertEqual(page[x + 1, 20].w, 0)
+            XCTAssertEqual(page[x, 20], tile[x - 9, 16])
         }
     }
 

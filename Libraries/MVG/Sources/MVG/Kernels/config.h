@@ -31,6 +31,7 @@ struct Config {
     uint output_x;
     uint output_y;
     uint color_base; // scene word offset, zero for packed sRGB
+    uint knot_base; // scene word offset of nonuniform gradient tables
 };
 
 // Geometry of tiles and bins

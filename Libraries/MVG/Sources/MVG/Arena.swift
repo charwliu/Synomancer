@@ -49,7 +49,8 @@ struct Arena {
         let transforms = drawData + e.data.count
         let styles = transforms + e.transforms.count
         let colorBase = styles + e.styles.count
-        let scene = colorBase * 4 + e.colors.count * 16
+        let knotBase = colorBase + e.colors.count * 4
+        let scene = (knotBase + e.knots.count) * 4
         let lines = max(4096, e.points.count * 4) * growth
         let bins = max(4096, paths * min(16, columns * rows)) * growth
         let tiles = max(4096, w * h * 2, paths * 8) * growth
@@ -57,7 +58,7 @@ struct Arena {
         let blend = max(4096, clips * 256) * growth
         let commands = w * h * 64 + max(4096, paths * 16, w * h * 8) * growth
         let sizes = [
-            26 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
+            27 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,
             e.info * 4, clips * 8, clips * 32, (clips / 256) * 8, clips * 16, paths * 16, 32, 12,
             groups * 256 * 8, groups * 256 * 32, lines * 24, (e.info + bins) * 4, tiles * 8, segments * 8,
@@ -78,7 +79,7 @@ struct Arena {
         config = [
             w, h, width, height, Int(color), paths, paths, clips, e.info, 0, pathData, drawTags, drawData,
             transforms, styles, lines, bins, tiles, segments, segments, blend, commands, continuation ? 1 : 0, x, y,
-            e.wide ? colorBase : 0,
+            e.wide ? colorBase : 0, knotBase,
         ].map(UInt32.init)
         var steps = [Pass("pathtag_reduce", tags)]
         if large {
@@ -123,6 +124,7 @@ struct Arena {
         write(e.transforms)
         write(e.styles)
         write(e.colors)
+        write(e.knots)
         precondition(cursor <= offset(.reduced))
         // All other scratch slots are written by their producer kernels.
         memset(buffer.advanced(by: offset(.bump)), 0, 32)

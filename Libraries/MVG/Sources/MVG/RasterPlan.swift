@@ -288,7 +288,7 @@ extension RasterPlan {
         var bytes = MemoryLayout<Self>.stride + batches.storageBytes + surfaces.storageBytes + atlases.storageBytes
         for batch in batches {
             let e = batch.encoding
-            bytes += e.colors.storageBytes
+            bytes += e.colors.storageBytes + e.knots.storageBytes
             bytes += e.tags.storageBytes + e.points.storageBytes + e.draws.storageBytes + e.data.storageBytes
             bytes += e.transforms.storageBytes + e.styles.storageBytes + e.ramps.storageBytes + batch.inputs.storageBytes
         }

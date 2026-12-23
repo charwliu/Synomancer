@@ -191,17 +191,21 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 auto radius = 0.0f;
                 auto kind = 0u;
                 auto flags = 0u;
-                if (abs(r0 - r1) <= GRADIENT_EPSILON) {
+                if (all(p0 == p1)) {
+                    // Concentric circles have an exact distance parameter.
+                    // Perturbing the focus shifts narrow rings and hard stops.
+                    kind = RAD_GRAD_KIND_CIRCULAR;
+                    float scale = 1.0f / (r1 - r0);
+                    xform = Transform{user_to_gradient.matrx * scale,
+                                      (user_to_gradient.translate - p0) * scale};
+                    focal_x = -r0 * scale;
+                } else if (abs(r0 - r1) <= GRADIENT_EPSILON) {
                     kind = RAD_GRAD_KIND_STRIP;
                     float scaled = r0 / distance(p0, p1);
                     xform = transform_mul(two_point_to_unit_line(p0, p1), user_to_gradient);
                     radius = scaled * scaled;
                 } else {
                     kind = RAD_GRAD_KIND_CONE;
-                    if (all(p0 == p1)) {
-                        kind = RAD_GRAD_KIND_CIRCULAR;
-                        p0 += GRADIENT_EPSILON;
-                    }
                     if (r1 == 0.0f) {
                         flags |= RAD_GRAD_SWAPPED;
                         auto tmp_p = p0;

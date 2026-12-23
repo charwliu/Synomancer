@@ -84,6 +84,32 @@ extension RenderingTests {
         XCTAssertLessThan(pixel(texture, 112, 62) & 255, 30)
     }
 
+    func testMixedRampStorageAndTwoDimensionalHardEdges() throws {
+        let renderer = try VectorRenderer()
+        let ring = Gradient([.init(0.25, .black), .init(0.25, .white),
+                             .init(0.2501, .white), .init(0.2501, .black)])
+        let sector = Gradient([.init(0.2499, .black), .init(0.2499, .white),
+                               .init(0.2501, .white), .init(0.2501, .black)])
+        let smooth = Gradient([.init(0, .white), .init(1, .black)])
+        var scene = Scene()
+        scene.fill(.rect(0, 0, 32, 32), with: .radial(ring, center: Point(8.5, 8.5), radius: 32))
+        scene.fill(.rect(32, 0, 32, 32), with: .linear(smooth, from: Point(32, 0), to: Point(64, 0)))
+        scene.fill(.rect(64, 0, 32, 32), with: .sweep(sector, center: Point(80.5, 8.5),
+                                                     startRadians: 0, endRadians: 2 * .pi))
+        scene.fill(.rect(96, 0, 32, 32), with: .radial(ring, center: Point(104.5, 8.5), radius: 32))
+        let encoding = try Encoding(scene, images: [])
+        XCTAssertEqual(encoding.rampRows, 1)
+        XCTAssertEqual(encoding.knots.count, 2 * (1 + 4 * 2))
+        let texture = try renderer.render(scene, width: 128, height: 32)
+        for (x, y) in [(16, 8), (80, 16), (112, 8)] {
+            XCTAssertEqual(pixel(texture, x - 1, y), 0xff00_0000)
+            XCTAssertEqual(pixel(texture, x, y), 0xffff_ffff)
+            XCTAssertEqual(pixel(texture, x + 1, y), 0xff00_0000)
+        }
+        XCTAssertGreaterThan(pixel(texture, 33, 8) & 255, 230)
+        XCTAssertLessThan(pixel(texture, 62, 8) & 255, 25)
+    }
+
     func testManyPathsAndBoundaries() throws {
         var scene = Scene()
         for y in 0..<20 {

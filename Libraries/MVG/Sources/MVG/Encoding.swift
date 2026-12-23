@@ -31,6 +31,8 @@ struct Encoding {
     private(set) var wide: Bool
     var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
+    // Per ramp: sample count, then (Float position, premultiplied working color).
+    var knots: [UInt32] = []
     var rampStride: Int { wide ? 16 : 4 }
     var rampRows: Int { ramps.count / (512 * (rampStride / 4)) }
 
@@ -46,17 +48,32 @@ struct Encoding {
         return id
     }
 
-    private mutating func appendSample(_ sample: SIMD4<Float>, conversion: InputConversion) throws {
+    private static func appendSample(_ sample: SIMD4<Float>, conversion: InputConversion,
+                                     wide: Bool, to words: inout [UInt32]) throws {
         if wide {
             let c = try conversion.apply(sample)
-            ramps.append((c.x * c.w).bitPattern)
-            ramps.append((c.y * c.w).bitPattern)
-            ramps.append((c.z * c.w).bitPattern)
-            ramps.append(c.w.bitPattern)
+            words.append((c.x * c.w).bitPattern)
+            words.append((c.y * c.w).bitPattern)
+            words.append((c.z * c.w).bitPattern)
+            words.append(c.w.bitPattern)
         } else {
-            ramps.append(try conversion.workingColor(sample).packed())
+            words.append(try conversion.workingColor(sample).packed())
         }
     }
+
+    private static func interpolate(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ t: Float,
+                                    premultiplied: Bool) -> SIMD4<Float> {
+        if t == 0 { return a }
+        if t == 1 { return b }
+        if !premultiplied { return a + (b - a) * t }
+        let l = a.w * (1 - t), r = b.w * t
+        let alpha = l + r
+        guard alpha > 0 else { return .zero }
+        var sample = a * (l / alpha) + b * (r / alpha)
+        sample.w = min(1, alpha)
+        return sample
+    }
+
     var clips = 0
     var info = 0
     private var rampIDs: [Gradient: UInt32] = [:]
@@ -199,30 +216,47 @@ struct Encoding {
         else {
             throw VectorError.invalidPaint
         }
-        let id = UInt32(rampIDs.count) << 2 | gradient.extend.rawValue
-        rampIDs[gradient] = id
         let conversion = try InputConversion(from: gradient.interpolation ?? .sRGB, to: wide ? .linearSRGB : .sRGB)
-        var j = 0
-        for i in 0..<512 {
-            let x = Float(i) / 511
-            while j + 1 < stops.count, stops[j + 1].offset <= x { j += 1 }
-            let a = stops[j]
-            let b = stops[min(j + 1, stops.count - 1)]
-            let t = b.offset > a.offset ? max(0, (x - a.offset) / (b.offset - a.offset)) : 0
-            let left = a.color.value, right = b.color.value
-            if gradient.interpolation != nil {
-                let l = left.w * (1 - t), r = right.w * t
-                let alpha = l + r
-                guard alpha > 0 else { try appendSample(.zero, conversion: conversion); continue }
-                var sample = left * (l / alpha) + right * (r / alpha)
-                sample.w = min(1, alpha)
-                try appendSample(sample, conversion: conversion)
-            } else {
-                // Raw device gradients already contain straight sRGB samples.
-                let v = left + (right - left) * t
-                try appendSample(v, conversion: conversion)
+        let premultiplied = gradient.interpolation != nil
+        let id: UInt32
+        if stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
+            id = UInt32(rampRows) << 2 | gradient.extend.rawValue
+            for i in 0..<512 {
+                let sample = Self.interpolate(stops[0].color.value, stops[1].color.value, Float(i) / 511,
+                                              premultiplied: premultiplied)
+                try Self.appendSample(sample, conversion: conversion, wide: wide, to: &ramps)
             }
+        } else {
+            // Bit 31 distinguishes a scene word offset from a palette row.
+            let base = knots.count
+            id = 0x8000_0000 | UInt32(base) << 2 | gradient.extend.rawValue
+            knots.append(0)
+            for i in stops.indices {
+                if i.isMultiple(of: 128) { try Task.checkCancellation() }
+                let a = stops[i], b = stops[min(i + 1, stops.count - 1)]
+                let span = b.offset - a.offset
+                // Never share samples across an edge. Keep a local sampling
+                // floor for nonlinear conversions even on very short spans.
+                let steps = span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
+                guard knots.count + steps * (1 + rampStride / 4) <= 1 << 24 else {
+                    throw VectorError.capacityExceeded
+                }
+                for k in 0..<steps {
+                    let t = Float(k) / Float(steps)
+                    let x = a.offset + span * t
+                    if k > 0 {
+                        // Interior offsets may round to the same Float in a tiny interval.
+                        let previous = Float(bitPattern: knots[knots.count - (1 + rampStride / 4)])
+                        if x <= previous || x >= b.offset { continue }
+                    }
+                    knots.append(x.bitPattern)
+                    let sample = Self.interpolate(a.color.value, b.color.value, t, premultiplied: premultiplied)
+                    try Self.appendSample(sample, conversion: conversion, wide: wide, to: &knots)
+                }
+            }
+            knots[base] = UInt32((knots.count - base - 1) / (1 + rampStride / 4))
         }
+        rampIDs[gradient] = id
         return id
     }
 
