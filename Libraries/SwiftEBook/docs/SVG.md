@@ -1,8 +1,8 @@
 # 书内 SVG
 
-[SwiftEBook V1](../DESIGN.md) · 图形与文字解析、合成效果和命中几何
+[SwiftEBook](../DESIGN.md) · 图形与文字解析、合成效果和命中几何
 
-共享实现的目标边界见 [SwiftSVG 设计草案](../../SwiftSVG/DESIGN.md)。本专题保留书内语义和现有回归基准。
+共享实现的目标边界见 [SwiftSVG 设计](../../SwiftSVG/DESIGN.md)。本专题保留书内语义和验收样本。
 
 ## 文档、资源与文字定位
 

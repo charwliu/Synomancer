@@ -1,24 +1,27 @@
 # SwiftGraphicsCore · 共享颜色、几何、画刷、字体与文字
 
-**状态**　第一阶段设计草案。以下三个新包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。尚未创建清单或冻结接口。
+**首版接口**　声明范围、验证命令及模块指纹见[五包接口契约](../GraphicsContracts.md)。
+
+**状态**　以下三个新包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。运行验证见[统一验收](../GraphicsContracts.md)。
 
 ## 包边界
 
-一个包提供三个独立产品及同名 Target。SwiftGraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Font、Text 分目录。SwiftGraphicsCoreCG → SwiftGraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。SwiftGraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是五包的目标依赖清单，每行列直接本地包依赖。
+一个包提供三个独立产品及同名 Target。SwiftGraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。SwiftGraphicsCoreCG → SwiftGraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。SwiftGraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是五包的目标依赖清单，每行列直接本地包依赖。
 
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
 | SwiftGraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
 | [SwiftCSS](../SwiftCSS/DESIGN.md) | SwiftGraphicsCore | CSS 语法、值、层叠 |
 | [SwiftSVG](../SwiftSVG/DESIGN.md) | SwiftGraphicsCore、SwiftCSS | 静态场景、系统绘制 |
-| [SwiftMVG](../SwiftMVG/DESIGN.md) | SwiftGraphicsCore、SwiftSVG | 直接录制 SVGScene 和共享文字快照 |
+| [SwiftMVG](../SwiftMVG/DESIGN.md) | SwiftGraphicsCore、SwiftSVG | 仅 SVGMVGRenderer 依赖 SwiftSVG，核心只依赖共享值 |
 | [SwiftEBook](../SwiftEBook/DESIGN.md) | SwiftGraphicsCore、SwiftCSS、SwiftSVG、可选 SwiftMVG | 书内环境、排版与后端选择 |
 
 SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 SwiftMVG 分发，禁止 SwiftSVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统阅读客户端必须能在不链接 Metal 绘制产品的情况下构建。
 
-## 公开接口草案
+## 公开接口
 
 ```swift
+// Module: SwiftGraphicsCore
 public struct Point2D: Sendable, Hashable {
     public let x, y: Double
     public init(x: Double, y: Double) { self.x = x; self.y = y }
@@ -69,6 +72,7 @@ public enum Geometry64 {
 Paint 与 Font、Text 并列。几何和定位结果可独立复用，绘制命令组合形状、填充与描边。以下为已求值的最小子集。
 
 ```swift
+// Module: SwiftGraphicsCore
 public enum FillRule: Sendable { case nonZero, evenOdd }
 public enum LineCap: Sendable { case butt, round, square }
 public enum LineJoin: Sendable { case miter, round, bevel }
@@ -84,8 +88,8 @@ public struct StrokeStyle: Sendable {
 public enum SpreadMode: Sendable { case pad, repeatPattern, reflect }
 public struct ColorStop: Sendable {
     public let offset: Double
-    public let color: SRGBA
-    public init(offset: Double, color: SRGBA) throws { fatalError() }
+    public let color: ColorValue
+    public init(offset: Double, color: ColorValue) throws { fatalError() }
 }
 public enum GradientGeometry: Sendable {
     case linear(start: Point2D, end: Point2D)
@@ -94,7 +98,8 @@ public enum GradientGeometry: Sendable {
 }
 public enum Brush: Sendable {
     case solid(SRGBA)
-    case gradient(GradientGeometry, stops: [ColorStop], spread: SpreadMode, toUser: Affine2D)
+    case color(ColorValue), image(ImageID, toUser: Affine2D), pattern(Pattern)
+    case gradient(GradientGeometry, stops: [ColorStop], interpolation: GraphicsSpace, spread: SpreadMode, toUser: Affine2D)
 }
 public struct Paint: Sendable {
     public let fill: Brush?
@@ -107,14 +112,15 @@ public struct Paint: Sendable {
 ```
 
 - Paint 校验至少有一种绘制，stroke 与 style 同时存在或同时缺省。默认先填充后描边，其他顺序由上层拆成有序操作。无绘制的节点仍可参与布局和命中。宽度为正的用户单位，零宽由上层省略，斜接限制至少 1。虚线段非负、非空时总长为正，奇数段重复一遍，phase 按周期取正余数。所有值及派生量必须有限。
-- 色标至少两个，位置在 0…1 内非递减，等位置保留输入次序形成硬边。按 SRGBA 预乘插值。线性端点不同，径向外半径为正、焦半径非负，扫角跨度非零。画刷到用户空间变换须可逆。CSS 与 SVG 各自处理继承、百分比、退化值、重复周期和对象包围盒。其他插值空间、图案和图片画刷须另行定义资源快照或沿用上层完整路径，禁止丢弃效果。
-- Paint 不拥有纹理、图集或 MVG 的 ImageID。画刷变化仅使绘制缓存失效，描边变化还需更新墨迹边界、空间索引和命中区域。若宿主布局依赖这些边界，按依赖重新布局。逐项验证透明硬边、不同端点、斜接、负相位和文本描边，后端不能等价表达时必须报告。
+- 色标至少两个，位置在 0…1 内非递减，等位置保留输入次序形成硬边。按指定空间预乘插值。线性端点不同，径向外半径为正、焦半径非负，扫角跨度非零。画刷到用户空间变换须可逆。CSS 与 SVG 各自处理继承、百分比、退化值、重复周期和对象包围盒。未支持的插值空间须明确报错。
+- Paint 仅引用共享 ImageID，不拥有纹理或图集。画刷变化仅使绘制缓存失效，描边变化还需更新墨迹边界、空间索引和命中区域。若宿主布局依赖这些边界，按依赖重新布局。逐项验证透明硬边、不同端点、斜接、负相位和文本描边，后端不能等价表达时必须报告。
 
 ## Font 与 Text · SwiftGraphicsCore 的两个分区
 
-Font 负责文档内的字体身份、匹配请求、度量和资源快照。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与上面的几何声明一起组成该 Target 的接口草案。
+Font 负责文档内的字体身份、匹配请求、度量和资源快照。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与几何和资源声明一起组成该 Target 的接口。
 
 ```swift
+// Module: SwiftGraphicsCore
 public enum FontError: Error {
     case invalidResource, wrongScope, missingGlyph, invalidRun, unsupported, limitExceeded
 }
@@ -129,10 +135,9 @@ public struct FontDescriptor: Sendable {
     public let families: [String]
     public let face: String?
     public let weight, width: Double
-    public let slant: Double
     public let variations: [String: Double]
     public init(families: [String], face: String? = nil, weight: Double = 400,
-        width: Double = 1, slant: Double = 0, variations: [String: Double] = [:]) throws { fatalError() }
+        width: Double = 1, variations: [String: Double] = [:]) throws { fatalError() }
 }
 public struct FontMetrics: Sendable {
     public let unitsPerEm: Int
@@ -161,10 +166,10 @@ public protocol FontSnapshot: Sendable {
     func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]?
     func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage
 }
-public protocol FontProvider: Sendable {
+public protocol FontProvider: FontFallback {
     var scope: SIMD2<UInt64> { get }
     func register(bytes: [UInt8], faceIndex: Int) throws -> FontID
-    func resolve(_ descriptor: FontDescriptor, size: Double) throws -> FontFace
+    func resolve(_ request: FontRequest) throws -> FontFace
     func freeze(_ ids: Set<FontID>) throws -> any FontSnapshot
 }
 public struct GlyphID: Hashable, Sendable {
@@ -242,7 +247,7 @@ public struct TextSnapshot: Sendable {
 ### 身份、坐标与所有权
 
 1. 每个文档会话分配独立 128 位 scope。实例键包括实际字体数据修订（系统字体用可验证的系统版本与面身份）、面索引、有效轴、光学尺寸、合成样式和影响轮廓的字体矩阵。同一作用域内按完整键去重，instance 为不复用的 128 位令牌。相同请求可能因字符回退生成多个实际面。禁止只凭家族名、URL 或令牌重建字体。外部构造的 ID 仍须查注册表，跨域报 wrongScope，未知实例报 invalidResource。不得将 ID 持久化为书签或跨启动缓存键。
-2. 匹配按有序家族、具体面和可用特征进行。weight 为 1…1000，width 为正比例，slant 为倾角度数，轴标签为四字节 OpenType 标记。缺失面、非法索引、未知显式轴与非有限值均拒绝。字号为正的用户单位，参与光学尺寸选择。度量除正整数 unitsPerEm 外均按 em，升部与降部取非负距离。书内字体仅在本会话可见。
+2. 匹配按有序家族、具体面和可用特征进行。weight 为 1…1000，width 为正比例，FontStyle.oblique 使用倾角度数，轴标签为四字节 OpenType 标记。缺失面、非法索引、未知显式轴与非有限值均拒绝。字号为正的用户单位，参与光学尺寸选择。度量除正整数 unitsPerEm 外均按 em，升部与降部取非负距离。书内字体仅在本会话可见。
 3. 每个 run 对应一个实际字体实例。按视觉顺序保存字形，字形号仅在对应面内有效。PositionedGlyph 只保存绘制几何，来源、字素与插入点通过快照的独立映射关联。
 4. 轮廓以基线为原点、1 em、Y 向下。先按字号缩放，再做可选字形变换、position 平移、runToUser 和宿主变换。position 与 advance 已是 run 用户单位，后者不再累加到位置。orientation 不触发二次旋转。构造时校验数值、变换和区间。路径空数组表示合法无墨迹，nil 表示需位图，缺字报 missingGlyph。彩色字形必须保留颜色。位图按行紧排，检查尺寸乘法溢出、字节数和预算，按 emBounds 定位。
 5. 布局完成后按实际引用集合一次 freeze。TextSnapshot 校验所有 run 引用均存在且属于同一作用域。快照强持有不可变字体数据或等价的原生面租约，允许线程安全的惰性轮廓与位图缓存。关闭文档拒绝新任务，已发布快照可继续重放，最后一份在途引用释放后回收。取消、缺失或超限不发布半成品。字体修订变化使匹配、排版和绘制失效，纯缩放只更新设备资源。
@@ -269,11 +274,133 @@ public struct TextSnapshot: Sendable {
 | ffi 连字、阿拉伯文与数字混排、字体回退 | 用合成映射验证三字素共一字形、一字素跨 run、逆序、双位置和空锚点，不假定某字体必然产生连字 |
 | 同文不同修订、非零起点、长段落 | 拒绝错源和溢出。每个标量边界在三种单位间往返相同，比较按段建表和重复查询的时间及峰值内存 |
 
+## 资源、路径和色彩
+
+```swift
+// Module: SwiftGraphicsCore
+public enum GraphicsSpace: Hashable, Sendable {
+    case sRGB, linearSRGB, displayP3, icc(profile: [UInt8])
+}
+public struct ColorValue: Hashable, Sendable {
+    public let space: GraphicsSpace
+    public let channels: SIMD4<Double>
+    public init(_ channels: SIMD4<Double>, in space: GraphicsSpace) throws { fatalError() }
+}
+public enum PixelFormat: Sendable { case alpha8, rgba8, premultipliedRGBA8, premultipliedRGBA16Float }
+public enum ImageOrientation: Sendable { case up, down, left, right, upMirrored, downMirrored, leftMirrored, rightMirrored }
+public struct ImageID: Hashable, Sendable {
+    public let scope: SIMD2<UInt64>
+    public let key: String
+    public let revision: UInt64
+    public init(scope: SIMD2<UInt64>, key: String, revision: UInt64) throws { fatalError() }
+}
+public struct ImageResource: Sendable {
+    public let id: ImageID
+    public let width, height, rowBytes: Int
+    public let format: PixelFormat
+    public let space: GraphicsSpace
+    public let orientation: ImageOrientation
+    public let bytes: [UInt8]
+    public init(id: ImageID, width: Int, height: Int, rowBytes: Int, format: PixelFormat,
+        space: GraphicsSpace, orientation: ImageOrientation, bytes: [UInt8]) throws { fatalError() }
+}
+public struct Pattern: Sendable {
+    public let tile: ImageID
+    public let step: Size2D
+    public let toUser: Affine2D
+    public init(tile: ImageID, step: Size2D, toUser: Affine2D) throws { fatalError() }
+}
+public enum ResourceError: Error { case missing, wrongScope, stale, invalid, limitExceeded, unsupported }
+public struct ResourceSnapshot: Sendable {
+    public let scope: SIMD2<UInt64>
+    public let images: [ImageID: ImageResource]
+    public let fonts: (any FontSnapshot)?
+    public let imageBytes: Int
+    public init(scope: SIMD2<UInt64>, images: [ImageResource], fonts: (any FontSnapshot)?,
+        maxImageBytes: Int) throws { fatalError() }
+    public func image(_ id: ImageID) throws -> ImageResource { fatalError() }
+}
+public struct PathMeasure: Sendable {
+    public let bounds: Rect2D
+    public let length: Double
+    public init(_ path: [PathElement2D], tolerance: Double) throws { fatalError() }
+    public func sample(distance: Double) throws -> (point: Point2D, tangent: Point2D) { fatalError() }
+    public func contains(_ point: Point2D, rule: FillRule) -> Bool { fatalError() }
+    public func strokeBounds(_ style: StrokeStyle) throws -> Rect2D { fatalError() }
+}
+```
+
+- ColorValue 使用直通道 RGBA。只接受 RGB ICC 配置，验证类型、尺寸、预算和可转换性。扩展 RGB 允许有限超域值，alpha 属于 0…1。后端在指定插值空间预乘、插值、解预乘，再转换到输出色域；零透明度输出透明黑。最终写像素时才裁切至目标范围。禁止把无法解析的配置当成 sRGB。
+- 解码器负责图片方向到用户空间的一次映射。行从上到下，RGBA16Float 用小端半精度。宽高为正，最小行宽按每像素 1、4、4、8 字节计算，字节数必须等于行跨度乘高度。所有乘加先查溢出。Pattern 按正步长平铺图片，原点为局部零点。矢量图案留在 SVG 子场景至目标倍率已知。
+- 注册表按文档分配 scope。相同 ID 必须具有相同不可变内容和元数据，冲突即失败。修订改变产生新 ID，缓存键还包括解码参数、目标色域和倍率。快照对重复 ID 只计费一次，图片预算含行填充和配置数据。字体与文字快照共享租约，所有引用的实际 FontID 都须在资源集合内。封存前校验传递依赖。缓存按最近使用次序淘汰未在途条目，关闭禁止新任务，已有租约保持到最后一次 GPU 完成。拒绝隐式重新打开书包。
+- 路径长度按子路径求和，忽略移动，包含显式闭合边。bounds 包含曲线极值，描边边界保守覆盖端点和斜接。正误差按用户单位控制自适应细分，达到深度或工作预算时失败。采样范围为 0…length，返回单位切向量，接缝取后段、终点取前段，零长无切向时失败。填充命中隐式闭合，边界计入。
+
+## 字体请求与交互几何
+
+```swift
+// Module: SwiftGraphicsCore
+public struct FontFeatures: Sendable {
+    public let values: [String: Int]
+    public init(_ values: [String: Int]) throws { fatalError() }
+}
+public enum FontStyle: Sendable { case normal, italic, oblique(degrees: Double) }
+public struct FontRequest: Sendable {
+    public let descriptor: FontDescriptor
+    public let size: Double
+    public let style: FontStyle
+    public let language, script: String?
+    public let features: FontFeatures
+    public let orientation: WritingOrientation
+    public init(descriptor: FontDescriptor, size: Double, style: FontStyle, language: String?,
+        script: String?, features: FontFeatures, orientation: WritingOrientation) throws { fatalError() }
+}
+public struct FontMatch: Sendable {
+    public let range: TextRange
+    public let face: FontFace
+    public init(range: TextRange, face: FontFace) { self.range = range; self.face = face }
+}
+public protocol FontFallback: Sendable {
+    func match(_ input: TextRange, request: FontRequest) throws -> [FontMatch]
+}
+public struct ProjectionSegment: Sendable {
+    public let source, target: TextRange
+    public init(source: TextRange, target: TextRange) throws { fatalError() }
+}
+public struct TextProjection: Sendable {
+    public let segments: [ProjectionSegment]
+    public init(_ segments: [ProjectionSegment]) throws { fatalError() }
+    public func forward(_ input: TextRange, affinity: TextAffinity) throws -> [TextRange] { fatalError() }
+    public func reverse(_ input: TextRange, affinity: TextAffinity) throws -> [TextRange] { fatalError() }
+}
+public struct TextHit: Sendable {
+    public let caret: TextCaret
+    public let sources: [TextRange]
+    public let inside: Bool
+    public init(caret: TextCaret, sources: [TextRange], inside: Bool) throws { fatalError() }
+}
+public struct TextSelectionGeometry: Sendable {
+    public let range: TextRange
+    public let contours: [[Point2D]]
+    public init(range: TextRange, contours: [[Point2D]]) throws { fatalError() }
+}
+public protocol TextGeometry: Sendable {
+    var mapping: TextMapping { get }
+    func hitTest(_ point: Point2D, nearest: Bool) throws -> TextHit?
+    func carets(at point: TextRange) throws -> [TextCaret]
+    func selection(_ range: TextRange) throws -> [TextSelectionGeometry]
+}
+```
+
+- 匹配请求包含有序家族、字重、宽度、样式、轴、正字号、语言、脚本、书写方向和四字节 OpenType 特性。按书内候选再系统回退，结合实际文本覆盖与塑形结果判断，保留变体选择符及 ZWJ。match 返回同域逻辑有序的完整覆盖，不擅自分割组合序列，无法覆盖报 missingGlyph。返回候选不替代最终实际字体。请求全部字段、文本修订与字体集合版本参与缓存。
+- TextProjection 表示两份解码文本间的有序关系，所有源属于一个域，所有目标属于另一个域，各侧统一单位。每段是不可再分的对应关系，精确可分处须切段。允许一对多、多对一、重排和单侧空锚点。禁止两侧皆空。查询转换到对应单位，非空取全部重叠段并按输出逻辑序去重，保留不连续结果。空点按亲和性取对应侧邻段，内部不可分位置向上游取起点、下游取终点。无映射返回空数组。往返要求覆盖原范围，不要求有损变换一一可逆。跨章节用多份投影。
+- TextGeometry 由布局器实现，持有同一 mapping 和实际行几何。命中、插入点与轮廓均为应用 runToUser 后的用户坐标。精确模式在墨迹或排版命中区外返回 nil，最近模式保留 inside=false。双向边界返回两种亲和性，不能凭宽度估计连字插入点。选区按字素边界扩展后与本片段相交，空选区交由 carets。轮廓由至少三个有限顶点隐式闭合，按视觉片段分离，保留旋转与竖排。无法提供几何时报 unavailable。
+
 ## SwiftGraphicsCoreCT · Core Text 适配
 
 独立同名产品和 Target，直接依赖 SwiftGraphicsCore、SwiftGraphicsCoreCG、CoreText 和 CoreGraphics。注册表按文档共享，提取器在布局任务内使用。公开的 CT 类型仅出现在平台模块。以下接口用同一注册表支持新文本塑形和已有行提取。
 
 ```swift
+// Module: SwiftGraphicsCoreCT
 import CoreText
 import SwiftGraphicsCore
 
@@ -284,8 +411,7 @@ public protocol CoreTextFontRegistry: FontProvider {
 public protocol CoreTextGlyphExtractor {
     func extract(_ line: CTLine, lineToUser: Affine2D, source: TextIndexMap,
         unit: TextIndexUnit) throws -> TextSnapshot
-    func shape(_ input: TextRange, descriptor: FontDescriptor, size: Double,
-        language: String?, orientation: WritingOrientation) throws -> TextSnapshot
+    func shape(_ input: TextRange, request: FontRequest) throws -> TextSnapshot
 }
 public enum CoreTextFonts {
     public static func makeRegistry() -> any CoreTextFontRegistry { fatalError() }
@@ -300,6 +426,7 @@ public enum CoreTextFonts {
 ## SwiftGraphicsCoreCG · 平台边界
 
 ```swift
+// Module: SwiftGraphicsCoreCG
 import CoreGraphics
 import SwiftGraphicsCore
 
@@ -321,16 +448,9 @@ public enum GraphicsCG {
 
 - 所有通用转换在此实现。拒绝非有限数、负尺寸、null 和 infinite 矩形。逐段复制不可变路径，保留闭合和子路径顺序。颜色按显式 sRGB 空间转换，无法转换或超出目标范围时报错。坐标翻转、单位和缩放由宿主提供，桥接保持数值。
 - SwiftCSS 和 SwiftSVG 核心不得导入 CoreGraphics 或 SwiftGraphicsCoreCG，也不能通过 Foundation 在公开声明中泄漏 CG 类型。独立构建纯 Swift 目标并检查导出接口。禁止通过重新导出 CoreGraphics 或将 CGPoint 换个名字隐藏依赖。
-- 共享模型使用 Rect2D、Affine2D 和 Point2D。系统绘制、Core Text 字形提取、图像解码及平台适配层可直接调用平台 API，统一使用本模块转换。绘制策略和 CGContext 生命周期留在后端。两个消费者直接迁移，禁止重导出旧类型。
+- 共享模型使用 Rect2D、Affine2D 和 Point2D。系统绘制、Core Text 字形提取、图像解码及平台适配层可直接调用平台 API，统一使用本模块转换。绘制策略和 CGContext 生命周期留在后端。平台类型仅在平台模块公开。
 - 双端验证点、矩形、仿射、曲线路径往返及透明色、灰度、色域外输入。无损几何逐值比较，颜色按目标通道精度比较。
 
-## 迁移门槛
+## 验收条件
 
-先对照现有 SwiftMVG 的 RGBA、Point64、Matrix64 和 SwiftEBook 盒模型做双端测试。覆盖透明边界、无效输入、非交换矩阵、大坐标小位移、退化盒与非对称圆角。以既有输出作为行为对照，调用处直接使用共享类型。随后依次迁移 CSS 值、SVG 场景、两个绘制后端。用迁移前构建采集基准，不并存两套入口。
-
-
-### 直接接入与退出条件
-
-1. 先独立编译纯值模块、CG 和 CT 两个桥接模块。双端外部客户端验证协议可实现、跨作用域拒绝、同名异源、集合字体面、可变轴、失效与关闭后重放。CT 提取与新塑形分别测试。无平台依赖的客户端只导入 SwiftGraphicsCore。
-2. 接入 [SwiftCSS](../SwiftCSS/DESIGN.md) 的匹配请求和 [SwiftSVG](../SwiftSVG/DESIGN.md) 的已定位快照。两个新包尚未冻结，直接使用共享类型。对照拉丁连字、中文回退、组合字符、RTL、竖排、彩色 emoji 和文字填描顺序。
-3. [SwiftMVG](../SwiftMVG/SHARED-API.md) 与 [SwiftEBook](../SwiftEBook/SHARED-API.md) 同步切换至共享核心，按破坏性版本发布。生产代码、示例和测试直接使用新声明。移除重复定义、兼容重载、旧协议和 UUID 转译表，禁止通过 typealias 或重导出恢复旧接口。独立编译正向客户程序和预期失败的旧调用，核对定位、几何、资源、像素和性能。持久化数据升级由出版物层处理。
+在两平台独立编译纯值模块与两套平台模块。核对异源拒绝、字体覆盖、组合字符、RTL、空映射、关闭后重放和资源峰值。色彩和几何使用明确的输入与预期值，真实渲染要求另行验收。详见[统一验证](../GraphicsContracts.md)。

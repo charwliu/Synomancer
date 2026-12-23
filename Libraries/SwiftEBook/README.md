@@ -1,6 +1,6 @@
 # SwiftEBook
 
-Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，无第三方包依赖。[V1 设计](DESIGN.md) 给出了完整接口和迁移验收要求。
+Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
 
 当前提供四个 SwiftPM 产品。
 
@@ -20,10 +20,10 @@ swift test
 xcodebuild -scheme SwiftEBook-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test
 ```
 
-在 Synomancer 仓库根目录运行 V1 契约校验和阅读器集成测试。
+在 Synomancer 仓库根目录运行新版契约校验和阅读器集成测试。
 
 ```sh
-python3 Tests/verify-swiftebook-v1.py
+python3 Tests/verify-shared-contracts.py
 bash Tests/run-reader-library-tests.sh --ebook-containers
 bash Tests/run-reader-library-tests.sh --epub-render
 bash Tests/run-reader-library-tests.sh --epub-chapters

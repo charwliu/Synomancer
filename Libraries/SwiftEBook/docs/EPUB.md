@@ -1,6 +1,6 @@
 # EPUB 容器与导航
 
-[SwiftEBook V1](../DESIGN.md) · 独立补齐导航列表，验证书脊资源和替代链
+[SwiftEBook](../DESIGN.md) · 独立补齐导航列表，验证书脊资源和替代链
 
 ## 导航与损坏隔离
 

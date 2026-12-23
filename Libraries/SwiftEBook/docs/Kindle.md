@@ -1,6 +1,6 @@
 # Kindle 与 MOBI 原件
 
-[SwiftEBook V1](../DESIGN.md) · 选择正文分支、字节映射和固定版式
+[SwiftEBook](../DESIGN.md) · 选择正文分支、字节映射和固定版式
 
 ## 内容识别与错误边界
 

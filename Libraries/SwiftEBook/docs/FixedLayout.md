@@ -1,6 +1,6 @@
 # 固定版式
 
-[SwiftEBook V1](../DESIGN.md) · 表格网格、定位盒、层叠和图形锚点
+[SwiftEBook](../DESIGN.md) · 表格网格、定位盒、层叠和图形锚点
 
 ## 表格与边框
 

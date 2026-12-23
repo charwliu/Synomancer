@@ -1,0 +1,53 @@
+{
+  "modules": {
+    "EBookMVGRenderer": {
+      "package": "SwiftEBook",
+      "sha256": "6a47e0a49a5d35b0a0a6210a6f337be919d62ff915717788db6ab3721bd1cb4f"
+    },
+    "EBookRenderer": {
+      "package": "SwiftEBook",
+      "sha256": "1d9d9702e5569e99482ea56a6a112ad70fee3182c049fd0d68bb7cb35892ed87"
+    },
+    "EBookSystemRenderer": {
+      "package": "SwiftEBook",
+      "sha256": "8f66f87a8b57f83259f2ea3455bbd524abf54dc7adb79cf7750111971d4b35c2"
+    },
+    "SVGMVGRenderer": {
+      "package": "SwiftMVG",
+      "sha256": "d98972bb7bc9e902700a36ce633dabb9f19c1a11a3792756b29bc7b92ea1afba"
+    },
+    "SVGSystemRenderer": {
+      "package": "SwiftSVG",
+      "sha256": "6f8572fd8e9b03605746e5ec555f286c2609ae0a0d383413d6fd4aeb38d058a5"
+    },
+    "SwiftCSS": {
+      "package": "SwiftCSS",
+      "sha256": "d8a541f8d6dc4cdf7b5188a37434de7381dbb466efec8e417814216f1e45a1e8"
+    },
+    "SwiftEBook": {
+      "package": "SwiftEBook",
+      "sha256": "b3e3add4798b1aea36998984b356ba0b45e1b1cace9e855f14da0d2593e7c481"
+    },
+    "SwiftGraphicsCore": {
+      "package": "SwiftGraphicsCore",
+      "sha256": "68a41bf1b17e9a2225a0fe120f426faf6a2ad9b933a70c9f09b1420669981ce5"
+    },
+    "SwiftGraphicsCoreCG": {
+      "package": "SwiftGraphicsCore",
+      "sha256": "c2aa3e77ee357ca1a655cf2dd8443e6c30d951d2f3be086e537cbc8b2d3b181e"
+    },
+    "SwiftGraphicsCoreCT": {
+      "package": "SwiftGraphicsCore",
+      "sha256": "7d2b793371c1bb5f8553d2ff89f39561b41aba67c16f1a80bef1d1ca26d328f6"
+    },
+    "SwiftMVG": {
+      "package": "SwiftMVG",
+      "sha256": "18c528977678b535e4b3bd1e3ede06284f7c0373f7e8ef9d086087ad05458c1d"
+    },
+    "SwiftSVG": {
+      "package": "SwiftSVG",
+      "sha256": "6dc0b1940f73a773c0651765004c79dfebfd6c1585bc3d04a5aee1507284e781"
+    }
+  },
+  "version": 1
+}

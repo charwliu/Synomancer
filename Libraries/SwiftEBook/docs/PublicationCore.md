@@ -1,6 +1,6 @@
 # 出版物与原文映射
 
-[SwiftEBook V1](../DESIGN.md) · 统一输入、资源隔离与逻辑文本边界
+[SwiftEBook](../DESIGN.md) · 统一输入、资源隔离与逻辑文本边界
 
 ## 格式适配器的交付物
 

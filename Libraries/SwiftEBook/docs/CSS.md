@@ -1,8 +1,8 @@
 # 样式与层叠
 
-[SwiftEBook V1](../DESIGN.md) · 选择器、媒体条件、继承和固定页可见性
+[SwiftEBook](../DESIGN.md) · 选择器、媒体条件、继承和固定页可见性
 
-共享实现的目标边界见 [SwiftCSS 设计草案](../../SwiftCSS/DESIGN.md)。本专题保留书内语义和现有回归基准。
+共享实现的目标边界见 [SwiftCSS 设计](../../SwiftCSS/DESIGN.md)。本专题保留书内语义和验收样本。
 
 ## 选择器与级联
 

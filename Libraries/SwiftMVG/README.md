@@ -4,7 +4,7 @@ MVG 代表 Metal Vector Graphics。
 
 独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/SwiftMVG")` 并将产品 `SwiftMVG` 加入目标依赖。运行需要 Metal 设备。
 
-[V1 绘制与渲染接口设计](DESIGN.md) 已冻结绘制列表、异步 Metal 瓦片渲染和 MVGText 的源代码契约，并列出 SVG、PDF 和 EPUB 的接入计划。下文示例使用当前已实现的接口。
+[V1 绘制与渲染接口设计](archive/DESIGN-V1.md) 已冻结绘制列表、异步 Metal 瓦片渲染和 MVGText 的源代码契约，并列出 SVG、PDF 和 EPUB 的接入计划。下文示例使用当前已实现的接口。目标接口见[共享核心设计](DESIGN.md)。
 
 ## 记录与重放
 
