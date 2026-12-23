@@ -175,6 +175,9 @@ final class MetalWork: @unchecked Sendable {
             encoder.endEncoding()
         }
         for (i, batch) in plan.batches.enumerated() {
+            for effect in plan.effects[i] ?? [] {
+                try effect.encode(command, textures, &pipelines)
+            }
             try allocation.arenas[i].encode(command, pipelines: &pipelines, scratch: scratch[i],
                                             output: batch.target == -1 ? output : textures[batch.target],
                                             palette: palettes[i], previous: batch.previous.map { textures[$0] },

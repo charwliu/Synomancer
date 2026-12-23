@@ -46,42 +46,38 @@ private func color(_ c: ColorValue) throws -> RGBA {
     return try rgba(c.channels)
 }
 
-// A fill can be expressed in gradient space by applying the inverse to its
-// geometry. Strokes retain their user-space width, so only transform the brush.
+// Geometry is lowered into paint space only after stroke expansion.
 struct Ink {
     let brush: MVG.Brush
     var placement = Matrix64.identity
 
-    init(_ source: GraphicsCore.Brush, stroke: Bool = false) throws {
+    init(_ source: GraphicsCore.Brush) throws {
         switch source {
         case .solid(let c): brush = .solid(try rgba(c.components))
         case .color(let c): brush = .solid(try color(c))
         case .gradient(let shape, let stops, let space, let spread, let t):
-            guard space == .sRGB else { throw MVGError.unsupportedFeature }
+            guard space == .sRGB || space == .linearSRGB else { throw MVGError.unsupportedFeature }
             let values = try stops.map { Gradient.Stop(Float($0.offset), try color($0.color)) }
-            let gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
-            let inverse = try Geometry64.inverse(t)
-            if !stroke { placement = matrix(t) }
+            var gradient = Gradient(values, extend: spread == .pad ? .pad : spread == .reflect ? .reflect : .repeatPattern)
+            gradient.linearLight = space == .linearSRGB
+            placement = matrix(t)
             switch shape {
             case .linear(let start, let end):
-                if stroke {
-                    // Gradient parameter is a covector under shear and nonuniform scale.
-                    let delta = point(end) - point(start)
-                    let n = Point64(inverse.a * delta.x + inverse.b * delta.y,
-                                    inverse.c * delta.x + inverse.d * delta.y)
-                    let a = Point64(t.a * start.x + t.c * start.y + t.tx, t.b * start.x + t.d * start.y + t.ty)
-                    let b = a + n * ((delta * delta).sum() / (n * n).sum())
-                    brush = .linear(gradient, from: a, to: b)
-                } else { brush = .linear(gradient, from: point(start), to: point(end)) }
+                brush = .linear(gradient, from: point(start), to: point(end))
             case .radial(let center, let radius, let focus, let inner):
-                guard center == focus, inner == 0 else { throw MVGError.unsupportedFeature }
-                if stroke {
-                    guard t.a * t.c + t.b * t.d == 0, hypot(t.a,t.b) == hypot(t.c,t.d)
-                    else { throw MVGError.unsupportedFeature }
-                    let c = Point64(t.a * center.x + t.c * center.y + t.tx, t.b * center.x + t.d * center.y + t.ty)
-                    brush = .radial(gradient, center: c, radius: radius * hypot(t.a,t.b))
-                } else { brush = .radial(gradient, center: point(center), radius: radius) }
-            case .sweep: throw MVGError.unsupportedFeature
+                let offset = point(focus) - point(center)
+                gradient.innerRatio = inner / radius
+                gradient.focalOffset = offset / radius
+                if center == focus, inner == radius {
+                    guard let last = stops.last else { throw MVGError.invalidResource }
+                    brush = .solid(try color(last.color))
+                    return
+                }
+                brush = .radial(gradient, center: point(center), radius: radius)
+            case .sweep(let center, let start, let end):
+                let local = Matrix64(translationX: center.x, y: center.y).rotated(by: start)
+                placement = local.concatenating(placement)
+                brush = .sweep(gradient, center: .zero, startRadians: 0, endRadians: end - start)
             }
         default: throw MVGError.unsupportedFeature
         }

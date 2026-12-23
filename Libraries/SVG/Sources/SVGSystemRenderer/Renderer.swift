@@ -86,9 +86,9 @@ final class Planner {
                 let rect = try GraphicsCG.rect(frame)
                 draw = { blit(image, in: rect, to: $0) }
             case .path(let path, let paint, let fixed):
-                draw = try painted(GraphicsCG.path(path), paint, fixed: fixed ? world : nil)
+                draw = try painted(GraphicsCG.path(path), paint, device: scale, fixed: fixed ? world : nil)
             case .glyphs(let layout, let paint):
-                draw = try glyphs(layout.text, paint)
+                draw = try glyphs(layout.text, paint, device: scale)
             case .pattern(let elements, let rule, let id, let tile, let placement):
                 let path = try GraphicsCG.path(elements)
                 let mapping = try GraphicsCG.transform(placement)
@@ -116,12 +116,12 @@ final class Planner {
         return { ctx in for op in operations { op(ctx) } }
     }
 
-    private func glyphs(_ text: TextSnapshot, _ paint: Paint) throws -> Drawing {
+    private func glyphs(_ text: TextSnapshot, _ paint: Paint, device: CGAffineTransform) throws -> Drawing {
         var ops: [Drawing] = []
         var path = CGMutablePath()
         func flush() throws {
             guard !path.isEmpty else { return }
-            ops.append(try painted(path, paint))
+            ops.append(try painted(path, paint, device: device))
             path = CGMutablePath()
         }
         for run in text.runs {

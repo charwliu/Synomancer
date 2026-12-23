@@ -74,8 +74,16 @@ struct Compiler {
         defer { visiting.remove(list.id) }
         var children = [UUID: PagePlan]()
         let outlines = try recording.legacyOutlines ?? resolveOutlines(recording.commands, resources: recording.resources)
-        for case .child(let child, _, _, _) in recording.commands {
-            children[child.id] = try build(child, local: &local, visiting: &visiting)
+        for command in recording.commands {
+            let lists: [DisplayList]
+            switch command {
+            case .child(let child, _, _, _): lists = [child]
+            case .effect(let effect): lists = effect.lists
+            default: continue
+            }
+            for child in lists {
+                children[child.id] = try build(child, local: &local, visiting: &visiting)
+            }
         }
         try Task.checkCancellation()
         let plan = try PagePlan(list: list, recording: recording, children: children, outlines: outlines)

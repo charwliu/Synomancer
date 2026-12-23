@@ -35,8 +35,15 @@ extension PageReplay {
             if options.textRasterization != .nativeBitmap, let outline = path {
                 let shape = try outline.applying(toUser)
                 func draw(_ paint: Brush, stroke: Stroke64? = nil) throws {
-                    try self.paint(shape, brush: paint, rule: .nonZero, stroke: stroke, state: state,
-                                   matrix: matrix, plan: plan)
+                    if let stroke, !stroke.dash.isEmpty {
+                        var fill = state
+                        fill.fill = state.stroke
+                        try self.paint(shape.stroked(stroke), brush: paint, rule: .nonZero, stroke: nil,
+                                       state: fill, matrix: matrix, plan: plan)
+                    } else {
+                        try self.paint(shape, brush: paint, rule: .nonZero, stroke: stroke, state: state,
+                                       matrix: matrix, plan: plan)
+                    }
                 }
                 switch run.drawingMode {
                 case .fill: try draw(brush)

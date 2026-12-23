@@ -21,21 +21,21 @@ private final class Builder {
 
     init(_ scene: SVGScene) throws {
         self.scene = scene
-        // Reject unsupported effects even in definitions before allocating any textures.
-        for stream in [scene.commands] + scene.definitions.values {
-            for command in stream {
-                try Task.checkCancellation()
-                if case .beginGroup(let g) = command, !g.filters.isEmpty {
-                    throw MVGError.unsupportedFeature
-                }
-            }
-        }
         resources = try Resources(scene)
     }
 
-    func record(_ commands: [SVGCommand], into r: MVGRecorder, depth: Int = 0) throws {
+    func record(_ commands: [SVGCommand], into r: MVGRecorder, depth: Int = 0,
+                parent: Matrix64 = .identity) throws {
+        var index = 0
+        try record(commands, index: &index, into: r, depth: depth, parent: parent, grouped: false)
+    }
+
+    private func record(_ commands: [SVGCommand], index: inout Int, into r: MVGRecorder,
+                        depth: Int, parent: Matrix64, grouped: Bool) throws {
         guard depth <= 32 else { throw MVGError.capacityExceeded }
-        for command in commands {
+        while index < commands.count {
+            let command = commands[index]
+            index += 1
             try Task.checkCancellation()
             switch command {
             case .push(_, let t):
@@ -43,14 +43,33 @@ private final class Builder {
                 try r.concat(matrix(t))
             case .pop: try r.restore()
             case .beginGroup(let group):
-                let mask = try group.mask.map { try maskClip($0, group.maskMode) }
-                try r.beginLayer(.init(bounds: rect(group.region), opacity: Float(group.opacity) * (mask?.alpha ?? 1)))
-                if let mask {
-                    if let crop = mask.crop { try clip(crop, into: r) }
-                    try r.clip(mask.shape, rule: mask.rule)
+                let clip = try group.clip.map(definition)
+                let simple = try clip.flatMap { stream -> (Path64, GraphicsCore.Paint)? in
+                    do { return try singleShape(stream[...]) }
+                    catch MVGError.unsupportedFeature { return nil }
                 }
-                if let id = group.clip { try clip(id, into: r) }
-            case .endGroup: try r.endLayer()
+                if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
+                    try r.beginLayer(.init(bounds: rect(group.region), opacity: Float(group.opacity)))
+                    if let (shape, paint) = simple { try r.clip(shape, rule: rule(paint.rule)) }
+                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
+                    try r.endLayer()
+                } else {
+                    let bounds = rect(group.region)
+                    let world = r.transform.concatenating(parent)
+                    let content = try MVGRecorder(bounds: bounds, resources: resources)
+                    try record(commands, index: &index, into: content, depth: depth + 1, parent: world, grouped: true)
+                    func layer(_ stream: [SVGCommand]) throws -> DisplayList {
+                        let child = try MVGRecorder(bounds: bounds, resources: resources)
+                        try record(stream, into: child, depth: depth + 1, parent: world)
+                        return try finishEffectInput(child)
+                    }
+                    try r.composite(finishEffectInput(content), filters: group.filters.map(filter),
+                                    clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
+                                    mode: group.maskMode == .alpha ? .alpha : .luminosity, opacity: Float(group.opacity))
+                }
+            case .endGroup:
+                guard grouped else { throw MVGError.invalidState }
+                return
             case .image(let id, let frame):
                 try r.drawImage(resources.imageID(id), in: rect(frame))
             case .path(let elements, let paint, let fixed):
@@ -62,14 +81,11 @@ private final class Builder {
                     try r.restore()
                 }
                 if let line = paint.stroke, let style = paint.style {
-                    let ink = try Ink(line, stroke: true)
-                    if fixed {
-                        guard case .solid = ink.brush, depth == 0 else { throw MVGError.unsupportedFeature }
-                        let t = r.transform
-                        try r.save()
-                        try r.concat(t.inverted())
-                        try r.stroke(path(elements, t), paint: ink.brush, style: stroke(style))
-                        try r.restore()
+                    let ink = try Ink(line)
+                    if fixed || !ink.placement.isIdentity {
+                        let userToPen = fixed ? r.transform.concatenating(parent) : .identity
+                        try r.strokeOutline(path(elements, userToPen), style: stroke(style),
+                                            penToUser: userToPen.inverted(), paint: ink.brush, paintToUser: ink.placement)
                     } else { try r.stroke(path(elements), paint: ink.brush, style: stroke(style)) }
                 }
             case .glyphs(let layout, let paint):
@@ -77,7 +93,7 @@ private final class Builder {
                     try glyphs(layout.text, ink: Ink(fill), mode: .fill, into: r)
                 }
                 if let line = paint.stroke, let style = paint.style {
-                    try glyphs(layout.text, ink: Ink(line, stroke: true), mode: .stroke(stroke(style)), into: r)
+                    try glyphs(layout.text, ink: Ink(line), mode: .stroke(stroke(style)), into: r)
                 }
             case .pattern(let elements, let fillRule, let id, let area, let t):
                 try r.save()
@@ -89,6 +105,7 @@ private final class Builder {
                 try r.restore()
             }
         }
+        if grouped { throw MVGError.invalidState }
     }
 
     private func glyphs(_ text: TextSnapshot, ink: Ink, mode: TextDrawingMode, into r: MVGRecorder) throws {
@@ -102,35 +119,34 @@ private final class Builder {
                 advances: glyphs.map { point($0.advance) }, orientation: .horizontal,
                 glyphTransforms: glyphs.map { $0.transform.map(matrix) ?? .identity },
                 runToUser: matrix(run.runToUser).concatenating(ink.placement.inverted()), drawingMode: mode)
-            try r.drawGlyphs(placed, paint: ink.brush)
+            if case .stroke(let style) = mode, !ink.placement.isIdentity {
+                for i in placed.glyphs.indices {
+                    try Task.checkCancellation()
+                    try r.strokeGlyphOutline(placed, at: i, style: style, paint: ink.brush, paintToUser: ink.placement)
+                }
+            } else { try r.drawGlyphs(placed, paint: ink.brush) }
         }
         try r.restore()
     }
 
-    private struct MaskClip {
-        let crop: SVGInstance?
-        let shape: Path64
-        let rule: MVG.FillRule
-        let alpha: Float
+    private func definition(_ id: SVGInstance) throws -> [SVGCommand] {
+        guard let stream = scene.definitions[id] else { throw MVGError.invalidResource }
+        return stream
     }
 
-    // A uniform single-fill mask is equivalent to a clip and one isolated opacity.
-    // The SVG builder wraps mask content in a crop for the maskUnits rectangle.
-    private func maskClip(_ id: SVGInstance, _ mode: SVGMaskMode) throws -> MaskClip {
-        guard let commands = scene.definitions[id], case .beginGroup(let bounds) = commands.first,
-              case .endGroup = commands.last, bounds.mask == nil, bounds.opacity == 1
-        else { throw MVGError.unsupportedFeature }
-        let (shape, paint) = try singleShape(commands.dropFirst().dropLast())
-        guard case .color(let value) = paint.fill, value.space == .sRGB else { throw MVGError.unsupportedFeature }
-        let c = value.channels
-        let brightness = mode == .alpha ? 1 : 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
-        return MaskClip(crop: bounds.clip, shape: shape, rule: rule(paint.rule), alpha: Float(c.w * brightness))
-    }
-
-    private func clip(_ id: SVGInstance, into r: MVGRecorder) throws {
-        guard let commands = scene.definitions[id] else { throw MVGError.invalidResource }
-        let (shape, paint) = try singleShape(commands[...])
-        try r.clip(shape, rule: rule(paint.rule))
+    private func filter(_ step: SVGFilter) throws -> LayerFilter {
+        switch step {
+        case .blur(let x, let y): return .gaussian(x, y)
+        case .offset(let p): return .offset(p.x, p.y)
+        case .colorMatrix(let values): return .matrix(values)
+        case .blend(let input, let mode):
+            switch mode {
+            case "normal": return .blend(input, .normal)
+            case "multiply": return .blend(input, .multiply)
+            case "screen": return .blend(input, .screen)
+            default: throw MVGError.unsupportedFeature
+            }
+        }
     }
 
     private func singleShape(_ commands: ArraySlice<SVGCommand>) throws -> (Path64, GraphicsCore.Paint) {
@@ -151,6 +167,15 @@ private final class Builder {
         }
         guard stack.count == 1, let result else { throw MVGError.unsupportedFeature }
         return result
+    }
+
+    // Include the child lists hidden behind a single composite command in the
+    // expansion budget. Pattern instances inherit the cost of all their inputs.
+    private func finishEffectInput(_ recorder: MVGRecorder) throws -> DisplayList {
+        let list = try recorder.finish()
+        guard list.commandCount <= remaining else { throw MVGError.capacityExceeded }
+        remaining -= list.commandCount
+        return list
     }
 
     private func pattern(_ id: SVGInstance, tile: CGRect, box: CGRect, into r: MVGRecorder, depth: Int) throws {

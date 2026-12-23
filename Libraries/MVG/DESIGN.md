@@ -18,8 +18,11 @@ let tile = try await renderer.render(list, options: options)
 ```
 
 - [资源](Sources/SVGMVGRenderer/Resources.swift) 按列表分配图片和字体标识。读取共享快照中已定向的预乘 RGBA8 和真实字体的字形轮廓，按字体、采样字号与字形去重。彩色位图字形按各运行字号采样，上限 128 像素每 em。CGImage 仅封装已有像素。命令保留字形位置、逐字变换、推进和运行矩阵，使用默认自动文字模式，无 XML 重解析、二次塑形或整页栅格化。
-- [几何与画刷](Sources/SVGMVGRenderer/Geometry.swift) 以双精度处理路径、填充规则和实线描边。渐变填充将路径逆变换到画刷空间，描边保留用户坐标的宽度。支持 sRGB 线性和同心零内径径向渐变，非缩放描边限图案外纯色。顺序重放图层、单路径裁剪与单色单路径蒙版。图案按内容录制一次，限制为 10 万条累计展开命令，含嵌套图案重复成本。
-- 录制使用私有临时列表。超限抛 capacityExceeded，虚线描边、滤镜、多路径裁剪、复合蒙版、偏心径向渐变、非 sRGB 插值及无法等价处理的画刷抛 unsupportedFeature。失败不返回部分列表。宿主负责决定是否改用独立系统入口。
+- [几何与画刷](Sources/SVGMVGRenderer/Geometry.swift) 在画笔坐标中展开描边，再逆变换到画刷空间。虚线在整条路径上用 Core Graphics 生成矢量轮廓，Metal 负责覆盖率和着色，瓦片边界不重置相位。支持奇数虚线数组、负偏移、非缩放描边和渐变描边。虚线数组上限 4096 项，按控制多边形长度及子路径重启次数估计的展开上限为 50 万段。
+- 渐变使用 sRGB 色标，支持 sRGB 与线性 sRGB 插值、斜切及非等比变换的线性渐变、双圆径向渐变（焦点、内半径、圆锥外透明）和 CSS 锥形渐变。角度起点跟随画刷变换。重复、反射及边缘延伸在采样时处理。
+- 无滤镜和蒙版的单路径裁剪直接重放。[离屏合成](Sources/MVG/LayerEffects.swift) 将内容、复杂裁剪及蒙版分别录为子列表。[Metal 计算内核](Sources/MVG/Kernels/layer_effect.metal) 按序执行双轴高斯模糊、偏移、非预乘颜色矩阵和引用已有结果的 normal、multiply、screen 混合，然后应用裁剪并集、Alpha 或亮度蒙版，最后应用组透明度。中间纹理计入提交预算，随在途任务保留。
+- 局部请求跳过不相交的组，相交时绘制完整效果区域，保留瓦片外的滤镜输入。单层每轴最多 16384 像素，按 256×256 分块最多 256 块。高斯滤镜单轴标准差不超过 256 像素，截断半径为三倍标准差向上取整，单轴采样上限 2.56 亿次。
+- 私有临时列表限制递归深度为 32，图案展开与效果子列表共享 10 万条命令预算，重复实例计入嵌套成本。超限抛 capacityExceeded，无法等价处理的画刷或混合模式抛 unsupportedFeature。失败不返回部分列表。宿主负责决定是否改用独立系统入口。
 - [对照测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 从同一场景分别绘制系统 sRGB 和 Metal RGBA8，读取预乘像素。整页及中央半宽半高区域逐通道平均绝对误差须小于 3（0–255），任一通道偏差超过 32 的像素比例须低于 5.5%。Metal 局部与自身整页对应区域平均误差须小于 0.5。另取内部采样验证颜色、裁剪、方向及组透明度。
 - 在包目录设置 MVG_TIGER 为外部 tiger.svg 绝对路径运行 swift test。iPad 模拟器使用 TEST_RUNNER_MVG_TIGER 指向同一文件，执行 xcodebuild -scheme MVG-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test。缺失外部样本时跳过项单独报告。
 

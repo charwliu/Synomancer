@@ -13,6 +13,7 @@ enum Command: Sendable {
     case shape(Geometry64, Brush, FillRule, Stroke64?, GraphicsState)
     case image(ImageID, CGRect, GraphicsState)
     case text(GlyphRun, Brush, GraphicsState)
+    case effect(EffectLayer)
     case child(DisplayList, Matrix64, Float, Blend)
     case clip(Geometry64, Matrix64, FillRule, Float, Blend)
     case end
@@ -126,7 +127,14 @@ public final class MVGRecorder: MVGRecording {
         try writable()
         try style.validate()
         try paint.validate()
-        commands.append(.shape(try Geometry64(path), paint, .nonZero, style, state))
+        let geometry = try Geometry64(path)
+        if style.dash.isEmpty {
+            commands.append(.shape(geometry, paint, .nonZero, style, state))
+        } else {
+            var fill = state
+            fill.fill = state.stroke
+            commands.append(.shape(try geometry.stroked(style), paint, .nonZero, nil, fill))
+        }
     }
 
     func fillPattern(_ path: Path64, image: ImageID, tile: CGRect) throws {
@@ -167,6 +175,24 @@ public final class MVGRecorder: MVGRecording {
         let placement = try transform.compose(matrix.checked()).checked()
         commands.append(.child(child, placement, opacity * state.fill, state.blend))
         depth = max(depth, recording.depth + 1)
+    }
+
+    package func composite(_ content: DisplayList, filters: [LayerFilter], clip: DisplayList?,
+                           mask: DisplayList?, mode: MaskMode, opacity: Float) throws {
+        try writable()
+        try validateOpacity(opacity)
+        let effect = EffectLayer(content: content, filters: filters, clip: clip, mask: mask,
+                                 mode: mode, opacity: opacity, placement: transform)
+        var level = depth
+        for list in effect.lists {
+            guard let recording = list.storage as? Recording, list.bounds == content.bounds else {
+                throw MVGError.invalidResource
+            }
+            level = max(level, recording.depth + 1)
+        }
+        guard level <= 64 else { throw MVGError.capacityExceeded }
+        depth = level
+        commands.append(.effect(effect))
     }
 
     public func finish() throws -> DisplayList {
@@ -244,5 +270,35 @@ extension MVGRecorder {
             depth = oldDepth
             throw error
         }
+    }
+}
+
+extension MVGRecorder {
+    /// The pen and the paint may have different axes. Expand in pen space,
+    /// then move the outline into paint space without rescaling the pen.
+    package func strokeOutline(_ path: Path64, style: Stroke64, penToUser: Matrix64,
+                               paint: Brush, paintToUser: Matrix64) throws {
+        try writable()
+        try style.validate()
+        try paint.validate()
+        let placement = try paintToUser.checked()
+        let local = try placement.inverted().compose(penToUser).checked()
+        let shape = try Geometry64(path).stroked(style).applying(local)
+        var fill = state
+        fill.fill = state.stroke
+        fill.transform = try transform.compose(placement).checked()
+        commands.append(.shape(shape, paint, .nonZero, nil, fill))
+    }
+}
+
+extension MVGRecorder {
+    package func strokeGlyphOutline(_ run: GlyphRun, at i: Int, style: Stroke64,
+                                    paint: Brush, paintToUser: Matrix64) throws {
+        guard let outline = try resources.outline(font: run.font, glyph: run.glyphs[i]) else {
+            throw MVGError.unsupportedFeature
+        }
+        let shape = try Geometry64(outline).applying(paintToUser.compose(run.placement(at: i)))
+        try strokeOutline(shape.path, style: style, penToUser: paintToUser.inverted(),
+                          paint: paint, paintToUser: .identity)
     }
 }

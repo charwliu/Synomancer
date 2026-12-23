@@ -301,7 +301,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             // float less_scale = (is_swapped || ((1.0f - focal_x) < 0.0f)) ? -1.0f : 1.0f;
             float t_sign = sign(1.0f - focal_x);
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
                 float2 local_xy = ((rad.matrx.xy * my_xy.x) + (rad.matrx.zw * my_xy.y)) + rad.xlat;
                 float x = local_xy.x;
                 float y = local_xy.y;
@@ -331,12 +331,16 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 default:
                 { // kind = 4 (cone) or other generic cases
                     float r1_recip = 1.0f / radius;
-                    t = sqrt(xx + yy) - (x * r1_recip);
+                    // Outside the outer circle the two-circle family covers
+                    // only a cone. The larger root paints last.
+                    float disc = radius < 1.0f ? xx - yy : xx + yy;
+                    t = sqrt(max(0.0f, disc)) - x * r1_recip;
+                    is_valid = disc >= 0.0f && t >= 0.0f;
                     break;
                 }
                 }
                 if (is_valid) {
-                    t = extend_mode_normalized(focal_x + (t_sign * t), rad.extend_mode);
+                    t = extend_mode_normalized(max(0.0f, focal_x + (t_sign * t)), rad.extend_mode);
                     t = is_swapped ? (1.0f - t) : t;
                     int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
                     float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(rad.index))), 0);
@@ -354,7 +358,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             CmdSweepGrad sweep = read_sweep_grad(cmd_ix, ptcl, info);
             float scale = 1.0 / (sweep.t1 - sweep.t0);
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
                 float2 local_xy = ((sweep.matrx.xy * my_xy.x) + (sweep.matrx.zw * my_xy.y)) + sweep.xlat;
                 float x = local_xy.x;
                 float y = local_xy.y;
@@ -419,8 +423,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                     if (area[i] != 0.0) {
-                        // 双线性插值采样。
+                        // 变换后的离屏图层按目标像素中心采样。
                         float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
+                        if (image.quality == IMAGE_QUALITY_HIGH) my_xy += 0.5f;
                         float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
 
                         atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);

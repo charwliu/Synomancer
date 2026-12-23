@@ -24,7 +24,7 @@ private func color(_ value: ColorValue) throws -> CGColor {
 }
 
 extension Planner {
-    func painted(_ path: CGPath, _ paint: Paint, fixed: CGAffineTransform? = nil) throws -> Drawing {
+    func painted(_ path: CGPath, _ paint: Paint, device: CGAffineTransform, fixed: CGAffineTransform? = nil) throws -> Drawing {
         var ops: [Drawing] = []
         for (optional, stroke) in [(paint.fill, false), (paint.stroke, true)] {
             guard let brush = optional else { continue }
@@ -48,7 +48,8 @@ extension Planner {
                 }
             case .gradient(let geometry, let stops, let interpolation, let spread, let placement):
                 let t = try GraphicsCG.transform(placement)
-                let gradient = try gradientDrawing(geometry, stops, interpolation, spread, bounds.applying(t.inverted()))
+                let gradient = try gradientDrawing(geometry, stops, interpolation, spread, bounds.applying(t.inverted()),
+                                                   device: t.concatenating(device))
                 ink = { ctx in
                     ctx.clip(using: rule)
                     ctx.concatenate(t)
@@ -77,7 +78,7 @@ extension Planner {
     }
 
     private func gradientDrawing(_ geometry: GradientGeometry, _ stops: [ColorStop], _ interpolation: GraphicsSpace,
-                                 _ spread: SpreadMode, _ bounds: CGRect) throws -> Drawing {
+                                 _ spread: SpreadMode, _ bounds: CGRect, device: CGAffineTransform) throws -> Drawing {
         let corners = [bounds.minX, bounds.maxX].flatMap { x in
             [bounds.minY, bounds.maxY].map { y in CGPoint(x: x, y: y) }
         }
@@ -114,7 +115,9 @@ extension Planner {
             let radius = fr + (r - fr) * Double(hi)
             draw = { $0.drawRadialGradient($1, startCenter: start, startRadius: fr,
                                             endCenter: end, endRadius: radius, options: options) }
-        case .sweep: throw SVGError.unsupported("sweep")
+        case .sweep:
+            draw = { $0.drawLinearGradient($1, start: .init(x: 0.5, y: 0),
+                                           end: .init(x: CGFloat($0.width) - 0.5, y: 0), options: options) }
         }
         let count = hi - lo
         guard stops.count + 2 <= min(65536, remainingStops) / count else { throw SVGError.limitExceeded }
@@ -137,6 +140,36 @@ extension Planner {
         }
         guard let gradient = CGGradient(colorsSpace: try space(interpolation), colors: colors as CFArray, locations: locations)
         else { throw SVGError.invalidGeometry }
+        if case .sweep(let center, let start, let end) = geometry {
+            // Sample a Core Graphics ramp in polar coordinates on the device grid.
+            guard remaining >= 4096, end > start else { throw SVGError.limitExceeded }
+            remaining -= 4096
+            let ramp = try bitmap(1024, 1)
+            draw(ramp, gradient)
+            let output = try surface(bounds, device)
+            guard let colors = ramp.data?.assumingMemoryBound(to: UInt32.self),
+                  let pixels = output.data?.assumingMemoryBound(to: UInt32.self) else { throw SVGError.limitExceeded }
+            let dx = bounds.width / Double(output.width), dy = bounds.height / Double(output.height)
+            for y in 0..<output.height {
+                try Task.checkCancellation()
+                let py = bounds.minY + (Double(y) + 0.5) * dy - center.y
+                for x in 0..<output.width {
+                    let px = bounds.minX + (Double(x) + 0.5) * dx - center.x
+                    var angle = (atan2(py, px) - start).truncatingRemainder(dividingBy: 2 * .pi)
+                    if angle < 0 { angle += 2 * .pi }
+                    var u = angle / (end - start)
+                    guard u.isFinite else { throw SVGError.invalidGeometry }
+                    switch spread {
+                    case .pad: u = min(1, u)
+                    case .reflect: u = 1 - abs(u.truncatingRemainder(dividingBy: 2) - 1)
+                    default: u -= floor(u)
+                    }
+                    pixels[y * output.width + x] = colors[Int((u * 1023).rounded())]
+                }
+            }
+            guard let image = output.makeImage() else { throw SVGError.limitExceeded }
+            return { blit(image, in: bounds, to: $0) }
+        }
         return { draw($0, gradient) }
     }
 }

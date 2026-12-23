@@ -132,7 +132,7 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(output.suffix(128 * 32 * 4).contains { $0 > 128 })
     }
 
-    func testRejectExcessivePatternAndCompositeMask() throws {
+    func testRejectExcessivePattern() throws {
         let pattern = try scene("""
           <svg width="64" height="64">
             <defs><pattern id="p" width="0.1" height="0.1" patternUnits="userSpaceOnUse">
@@ -143,15 +143,6 @@ final class ComparisonTests: XCTestCase {
           """)
         XCTAssertThrowsError(try SVGRecorder.record(pattern)) {
             guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
-        }
-        let mask = try scene("""
-          <svg width="64" height="64">
-            <mask id="m"><rect width="40" height="24"/><circle r="5"/></mask>
-            <rect width="64" height="64" mask="url(#m)"/>
-          </svg>
-          """)
-        XCTAssertThrowsError(try SVGRecorder.record(mask)) {
-            guard case MVGError.unsupportedFeature = $0 else { return XCTFail("\($0)") }
         }
     }
 
@@ -177,22 +168,147 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(a == b)
     }
 
-    func testRejectDashedStroke() throws {
-        let s = try scene("<svg width='32' height='32'><path d='M0 2 H20' stroke='red' stroke-dasharray='2 2'/></svg>")
-        XCTAssertThrowsError(try SVGRecorder.record(s)) {
-            guard case MVGError.unsupportedFeature = $0 else { return XCTFail("\($0)") }
+    func testDashes() async throws {
+        let s = try scene("""
+          <svg width="128" height="64">
+            <g fill="none" stroke="red" stroke-width="4" stroke-dasharray="8 8">
+              <path d="M0 18 H128"/>
+              <path d="M0 34 Q64 60 128 34" stroke-linecap="round" stroke-dasharray="9 4 5" stroke-dashoffset="-3"/>
+            </g>
+          </svg>
+          """)
+        let output = try await compare(s, label: "dash")
+        XCTAssertEqual(output[4 * (18 * 128 + 4)], 255)
+        XCTAssertEqual(output[4 * (18 * 128 + 12)], 0)
+    }
+
+    func testCompositeMask() async throws {
+        for mode in ["luminance", "alpha"] {
+            let s = try scene("""
+              <svg width="96" height="64">
+                <linearGradient id="g"><stop stop-color="black"/><stop offset="1" stop-color="white"/></linearGradient>
+                <mask id="m" mask-type="\(mode)">
+                  <rect width="96" height="64" fill="url(#g)"/>
+                  <circle cx="48" cy="32" r="10" fill="black"/>
+                </mask>
+                <clipPath id="c"><rect width="50" height="64"/><circle cx="60" cy="32" r="25"/></clipPath>
+                <rect width="96" height="64" fill="blue" clip-path="url(#c)" mask="url(#m)"/>
+              </svg>
+              """)
+            let output = try await compare(s, label: mode)
+            XCTAssertEqual(output[4 * (32 * 96 + 48) + 3], mode == "alpha" ? 255 : 0)
+            XCTAssertEqual(output[4 * (32 * 96 + 90) + 3], 0)
+            XCTAssertGreaterThan(output[4 * (32 * 96 + 70) + 3], 160)
         }
     }
 
-    func testRejectUnsupportedGroup() throws {
+    func testRotatedFilterGrid() async throws {
         let s = try scene("""
-            <svg width="32" height="32">
-              <filter id="b"><feGaussianBlur stdDeviation="2"/></filter>
-              <rect width="32" height="32"/><rect width="8" height="8" filter="url(#b)"/>
+          <svg width="96" height="96">
+            <filter id="f" filterUnits="userSpaceOnUse" x="8" y="8" width="80" height="80">
+              <feOffset dx="2" dy="1"/>
+            </filter>
+            <g transform="rotate(27 48 48)">
+              <path filter="url(#f)" stroke="red" stroke-width="4"
+                    d="M18 18H78 M18 28H78 M18 38H78 M18 48H78 M18 58H78 M18 68H78"/>
+            </g>
+          </svg>
+          """)
+        _ = try await compare(s, label: "rotated-filter")
+    }
+
+    func testFilterChain() async throws {
+        for mode in ["normal", "multiply", "screen"] {
+            let s = try scene("""
+              <svg width="96" height="64">
+                <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+                  <feGaussianBlur stdDeviation="3 1.5" result="soft"/>
+                  <feOffset dx="12" dy="5"/>
+                  <feColorMatrix values="0 0 0 0 0  1 0 0 0 0  0 0 1 0 0  0 0 0 1 0"/>
+                  <feBlend in2="soft" mode="\(mode)"/>
+                </filter>
+                <rect x="14" y="12" width="44" height="32" fill="red" filter="url(#f)"/>
+              </svg>
+              """)
+            let output = try await compare(s, label: mode)
+            XCTAssertGreaterThan(output[4 * (26 * 96 + 16)], 160)
+            XCTAssertGreaterThan(output[4 * (26 * 96 + 66) + 1], 160)
+            XCTAssertEqual(output[4 * (26 * 96 + 40)], mode == "screen" ? 255 : 0)
+        }
+    }
+
+    func testCSSConicGradient() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <rect width="96" height="64" fill="conic-gradient(from 25deg, red, blue, green)"/>
+        </svg>
+        """)
+        _ = try await compare(s, label: "conic")
+    }
+
+    func testGradientSpaces() async throws {
+        for ramp in [
+            "<radialGradient id='g' fx='30%' fy='40%' fr='8%'>",
+            "<radialGradient id='g' fr='15%' r='36%' spreadMethod='reflect'>",
+            "<radialGradient id='g' fx='10%' fy='50%' r='40%'>",
+            "<radialGradient id='g' fx='0%' fy='50%' r='30%'>",
+            "<linearGradient id='g' x2='100%' y2='100%' gradientTransform='skewX(15)'>",
+            "<linearGradient id='g' color-interpolation='linearRGB'>"
+        ] {
+            let end = ramp.contains("radial") ? "radialGradient" : "linearGradient"
+            let s = try scene("""
+            <svg width="96" height="64">
+              \(ramp)<stop stop-color="red"/><stop offset="1" stop-color="blue"/></\(end)>
+              <rect width="96" height="64" fill="url(#g)"/>
             </svg>
             """)
-        XCTAssertThrowsError(try SVGRecorder.record(s)) {
-            guard case MVGError.unsupportedFeature = $0 else { return XCTFail("\($0)") }
+            _ = try await compare(s, label: ramp)
         }
+    }
+
+    func testGradientStrokeAndFilterMaskOrder() async throws {
+        let s = try scene("""
+          <svg width="128" height="96">
+            <radialGradient id="g" fx="35%" fr="5%">
+              <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </radialGradient>
+            <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
+              <feOffset dx="20"/>
+            </filter>
+            <mask id="m" mask-type="alpha">
+              <rect width="56" height="96" fill="white"/>
+              <circle cx="74" cy="50" r="12" fill="white"/>
+            </mask>
+            <rect x="12" y="8" width="100" height="24" stroke="url(#g)" stroke-width="6" fill="none" stroke-dasharray="8 4"/>
+            <g opacity="0.5" filter="url(#f)" mask="url(#m)">
+              <rect x="14" y="38" width="60" height="34" fill="red"/>
+            </g>
+            <text x="5" y="89" font-size="14" fill="none" stroke="url(#g)">SVG</text>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "gradient-stroke")
+        XCTAssertEqual(pixels[4 * (50 * 128 + 60) + 3], 0)
+        XCTAssertEqual(Double(pixels[4 * (50 * 128 + 74) + 3]), 128, accuracy: 2)
+    }
+
+    func testExpansionLimits() async throws {
+        let s = try scene("""
+          <svg width="64" height="64"><path d="M0 2 H64" stroke="red" stroke-dasharray="0.00001 0.00001"/></svg>
+          """)
+        XCTAssertThrowsError(try SVGRecorder.record(s)) {
+            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        let huge = try scene("""
+          <svg width="64" height="64">
+            <filter id="f"><feGaussianBlur stdDeviation="1000"/></filter>
+            <rect width="32" height="32" filter="url(#f)"/>
+          </svg>
+          """)
+        let renderer = try MVGRenderer()
+        let area = PixelRect(x: 0, y: 0, width: 64, height: 64)
+        do {
+            _ = try await renderer.render(SVGRecorder.record(huge), options: .init(canvas: area, pageToPixels: .identity, region: area))
+            XCTFail("Expected blur capacity failure")
+        } catch MVGError.capacityExceeded {}
     }
 }

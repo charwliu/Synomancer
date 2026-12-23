@@ -10,7 +10,11 @@ private extension RGBA {
 private extension Gradient {
     func faded(_ opacity: Float) -> Gradient {
         if opacity == 1 { return self }
-        return Gradient(stops.map { .init($0.offset, $0.color.faded(opacity)) }, extend: extend)
+        var result = Gradient(stops.map { .init($0.offset, $0.color.faded(opacity)) }, extend: extend)
+        result.linearLight = linearLight
+        result.focalOffset = focalOffset
+        result.innerRatio = innerRatio
+        return result
     }
 }
 
@@ -158,6 +162,8 @@ final class PageReplay {
                 else { suppressed = 1; continue }
                 scene.beginClip(try path.vectorPath(placement, canvas: canvas), rule: rule, blend: mode, opacity: alpha)
             case .end: scene.endClip()
+            case .effect(let layer):
+                try composite(layer, in: plan, transform: transform)
             case .child(let child, let matrix, let alpha, let mode):
                 guard let next = plan.children[child.id] else { throw MVGError.invalidResource }
                 try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode)

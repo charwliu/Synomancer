@@ -5,6 +5,7 @@ enum RasterSource: Sendable {
     case bitmap(CGImage, RGBA?)
     case text(Scene, [RasterSource])
     case atlas(AtlasPage)
+    case effect(EffectRaster)
 }
 
 struct BitmapUpload: Sendable {
@@ -79,6 +80,7 @@ private extension Scene.Draw {
 /// Device-independent streams. A target of -1 denotes the caller's output.
 /// All other indices are local to this plan, never actual GPU resources.
 struct RasterPlan: Sendable {
+    var effects: [Int: [EffectPass]] = [:]
     private(set) var surfaces = [Surface]()
     private(set) var batches = [RasterBatch]()
     var atlases = [(page: AtlasPage, target: Int, source: Int)]()
@@ -114,6 +116,8 @@ struct RasterPlan: Sendable {
             let id = surfaces.count
             ids.append(id)
             switch source {
+            case .effect(let layer):
+                ids[ids.count - 1] = try appendEffect(layer, aa: aa)
             case .bitmap(let image, let tint):
                 surfaces.append(.init(width: image.width, height: image.height,
                                       upload: .init(image: image, tint: tint)))
@@ -142,9 +146,8 @@ struct RasterPlan: Sendable {
         var pingPong = [Int]()
         func flush(_ destination: Int, into plan: inout RasterPlan) throws {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
-            // A generated layer already uses the destination pixel grid.
-            let aligned = Set(inputs.indices.filter { plan.surfaces[inputs[$0]].upload == nil })
-            let encoding = try Encoding(stream, images: sizes, pixelAligned: aligned)
+            let generated = Set(inputs.indices.filter { plan.surfaces[inputs[$0]].upload == nil })
+            let encoding = try Encoding(stream, images: sizes, generatedLayers: generated)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
                                       previous: previous, target: destination, rect: destination == target ? rect : local))
             previous = destination
@@ -211,5 +214,66 @@ struct RasterPlan: Sendable {
             i = end
         }
         try flush(target, into: &self)
+    }
+}
+
+extension RasterPlan {
+    private mutating func appendEffect(_ layer: EffectRaster, aa: Antialiasing) throws -> Int {
+        let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
+        func raster(_ input: LayerRaster, _ plan: inout RasterPlan) throws -> Int {
+            let id = plan.surfaces.count
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height))
+            try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect)
+            return id
+        }
+        var output = try raster(layer.content, &self)
+        var results: [Int] = []
+        // Compute jobs execute immediately before the next vector batch. Every
+        // intermediate is an ordinary budgeted surface retained by MetalWork.
+        func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil) throws {
+            try Task.checkCancellation()
+            guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
+            let id = plan.surfaces.count
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height))
+            plan.effects[plan.batches.count, default: []].append(
+                EffectPass(input: output, other: other ?? output, target: id, values: values))
+            output = id
+        }
+        for filter in layer.filters {
+            switch filter {
+            case .offset(let x, let y):
+                try step(&self, [1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .matrix(let values):
+                guard values.count == 20 else { throw MVGError.invalidGeometry }
+                try step(&self, [2] + values.map(Float.init))
+            case .blend(let i, let blend):
+                guard results.indices.contains(i), [.normal, .multiply, .screen].contains(blend)
+                else { throw MVGError.unsupportedFeature }
+                try step(&self, [3, blend == .multiply ? 1 : blend == .screen ? 2 : 0], other: results[i])
+            case .gaussian(let x, let y):
+                for (axis, sigma) in [x * layer.scale.x, y * layer.scale.y].enumerated() where sigma != 0 {
+                    guard sigma > 0, sigma <= 256 else { throw MVGError.capacityExceeded }
+                    let radius = Int(ceil(3 * sigma))
+                    guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1)
+                    else { throw MVGError.capacityExceeded }
+                    let weights = (0...radius).map { i -> Float in
+                        let t = Double(i) / sigma
+                        return Float((8192 * exp(-0.5 * t * t)).rounded())
+                    }
+                    let sum = weights[0] + 2 * weights.dropFirst().reduce(0, +)
+                    try step(&self, [4, Float(axis), Float(radius)] + weights.map { $0 / sum })
+                }
+            }
+            results.append(output)
+        }
+        if let clip = layer.clip {
+            let id = try raster(clip, &self)
+            try step(&self, [5], other: id)
+        }
+        if let mask = layer.mask {
+            let id = try raster(mask, &self)
+            try step(&self, [layer.mode == .alpha ? 5 : 6], other: id)
+        }
+        return output
     }
 }

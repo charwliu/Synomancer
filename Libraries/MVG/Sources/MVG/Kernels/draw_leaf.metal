@@ -165,12 +165,13 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 info[di] = draw_flags;
                 auto p0 = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
                 auto p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
-                p0 = transform_apply(transform, p0);
-                p1 = transform_apply(transform, p1);
+                // Project in gradient space. Shear and anisotropic scaling do not
+                // preserve the perpendicular to the gradient axis.
+                Transform inv = transform_inverse(transform);
                 float2 dxy = p1 - p0;
-                float scale = 1.0f / dot(dxy, dxy);
-                float2 line_xy = dxy * scale;
-                float line_c = -(dot(p0, line_xy));
+                float2 axis = dxy / dot(dxy, dxy);
+                float2 line_xy = float2(dot(inv.matrx.xy, axis), dot(inv.matrx.zw, axis));
+                float line_c = dot(inv.translate - p0, axis);
                 info[di + 1u] = as_type<uint>(line_xy.x);
                 info[di + 2u] = as_type<uint>(line_xy.y);
                 info[di + 3u] = as_type<uint>(line_c);

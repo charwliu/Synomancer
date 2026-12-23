@@ -50,7 +50,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 
 - [图片场景](Sources/SVG/SVGRendering/Images.swift) 支持 image 的 href、xlink:href、固有尺寸、百分比、meet、slice 和 none。内嵌资源限 PNG、JPEG 的 base64 数据，不进入外部预取列表。书内资源沿用样式表的路径规范化。命中采用实际可见矩形，保留链接和无障碍名称。重复实例按节点和规范化引用复用解码结果。内嵌图片的缓存键忽略 MIME 大小写及 Base64 排版空白，保留声明的格式。
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
-- [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性与径向渐变及有限重复。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
+- [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
 - [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。阅读器接入留在后续阶段。
 
@@ -62,9 +62,19 @@ try SVGSystemRenderer.draw(scene, in: context)
 
 | 样本 | 整页对系统 | 局部对系统 | 局部对 Metal 整页 |
 | --- | ---: | ---: | ---: |
-| 渐变、裁剪、非缩放描边和文字 | 1.058 | 0.795 | 0 |
+| 渐变、裁剪、非缩放描边和文字 | 0.608 | 0.586 | 0 |
 | 图案与 PNG | 1.000 | 2.000 | 0 |
 | 亮度蒙版和 textPath | 0.043 | 0.075 | 0 |
+| 直线与曲线虚线 | 0.195 | 0.340 | 0 |
+| 复合亮度蒙版与多路径裁剪 | 0.750 | 0.776 | 0 |
+| 复合 Alpha 蒙版与多路径裁剪 | 0.262 | 0.000 | 0 |
+| 模糊、偏移、颜色矩阵与 multiply 混合 | 0.010 | 0.022 | 0 |
+| 旋转 27° 的偏移滤镜 | 0.929 | 2.220 | 0 |
+| 偏心双圆径向渐变 | 0.404 | 0.501 | 0 |
+| 带内半径的反射渐变 | 1.246 | 0.905 | 0 |
+| 斜切线性渐变 | 0.713 | 0.713 | 0 |
+| 线性 RGB 插值 | 0.669 | 0.458 | 0 |
+| CSS 锥形渐变 | 0.170 | 0.169 | 0 |
 | tiger.svg（495×510） | 1.188 | 1.831 | 0.0012 |
 
 ## 1. 模块与产品
