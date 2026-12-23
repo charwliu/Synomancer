@@ -50,6 +50,26 @@ private func makeChapter(_ index: Int, text: String = "A😀中文") throws -> P
 }
 
 final class ChapterTests: XCTestCase {
+    func testCascadeAcrossOriginalSiblingsAndInlineStyle() throws {
+        let chapter = try makeChapter(0, text: """
+        first</p><p hidden="hidden">second</p><p id="last" style="color: red">third
+        """)
+        let last = try XCTUnwrap(chapter.element(withFragment: "last"))
+        let css = EBookCSS(sources: ["""
+            @namespace h url("http://www.w3.org/1999/xhtml");
+            @media screen {
+                h|p[hidden] + h|p:nth-child(2 of :not([hidden])) {
+                    --paint: blue; color: var(--paint) ! important;
+                }
+            }
+            p:unsupported { display: none }
+            """], chapter: chapter)
+        let result = css.declarations(for: last)
+        XCTAssertEqual(result["color"], "blue")
+        XCTAssertNil(result["display"])
+        XCTAssertEqual(css.declarations(for: last, instanceRoot: last.path)["color"], "red")
+    }
+
     func testSelectorsSourceOffsetsAndRevisionIsolation() throws {
         let first = Revision(weight: "600")
         let replacement = Revision(weight: "800")

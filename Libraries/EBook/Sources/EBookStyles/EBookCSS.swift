@@ -3,6 +3,7 @@
  * @brief 实现原生电子书排版引擎的 CSS 样式表加载、媒体查询求值、选择器匹配、层叠与自定义属性解析。
  */
 
+@_spi(Parsing) import CSS
 import PublicationCore
 import CoreGraphics
 import Foundation
@@ -50,823 +51,8 @@ public struct EBookCSS {
         var shorthand: String? = nil
     }
 
-    /**
-     * @brief CSS 属性选择器（`[attr]`、`[ns|attr=val i]` 等）的解析与匹配实现。
-     */
-    private struct AttributeSelector {
-        /**
-         * @brief 属性选择器前缀声明的命名空间限定方式。
-         */
-        enum Namespace {
-            /// @brief 无命名空间前缀，匹配无命名空间的本地属性。
-            case none
-            /// @brief 通配命名空间（`*|attr`），匹配任意命名空间及无命名空间属性。
-            case any
-            /// @brief 指定命名空间 URI（通过 `@namespace` 解析得到）。
-            case named(String)
-        }
-
-        /**
-         * @brief 属性值比较操作符。
-         */
-        enum Comparison: String {
-            /// @brief 精确相等（`=`）。
-            case equal = "="
-            /// @brief 空白分隔词列表包含（`~=`）。
-            case word = "~="
-            /// @brief 语言前缀匹配：完全相等或后接连字符（`|=`）。
-            case language = "|="
-            /// @brief 前缀匹配（`^=`）。
-            case prefix = "^="
-            /// @brief 后缀匹配（`$=`）。
-            case suffix = "$="
-            /// @brief 子串包含匹配（`*=`）。
-            case substring = "*="
-        }
-
-        /// @brief 属性本地名。
-        let name: String
-        /// @brief 属性命名空间限定方式。
-        let namespace: Namespace
-        /// @brief 可选的值比较操作符；为 `nil` 时仅检查属性是否存在。
-        let comparison: Comparison?
-        /// @brief 期望比较的目标值（忽略大小写模式下已预转为 ASCII 小写）。
-        let value: String
-        /// @brief 是否启用 ASCII 大小写不敏感匹配（`i` 修饰符）。
-        let caseInsensitive: Bool
-
-        /**
-         * @brief 从方括号内部的子串解析属性选择器。
-         *
-         * @param source 去掉外层 `[` 与 `]` 后的选择器文本。
-         * @param namespaces 当前样式表通过 `@namespace` 声明的前缀到 URI 映射表。
-         */
-        init?(_ source: Substring, namespaces: [String: String]) {
-            var text = source.drop(while: \.isWhitespace)
-            let head = text.first == "*" ? text.prefix(1) : text.prefix(while: EBookCSS.isIdentifierCharacter)
-            text = text.dropFirst(head.count)
-            if text.first == "|", !text.hasPrefix("|=") {
-                switch head {
-                case "": namespace = .none
-                case "*": namespace = .any
-                default:
-                    guard let uri = namespaces[String(head)] else { return nil }
-                    namespace = .named(uri)
-                }
-                text = text.dropFirst()
-                let local = text.prefix(while: EBookCSS.isIdentifierCharacter)
-                guard !local.isEmpty else { return nil }
-                name = String(local)
-                text = text.dropFirst(local.count)
-            } else {
-                guard !head.isEmpty, head != "*" else { return nil }
-                name = String(head)
-                namespace = .none
-            }
-            text = text.drop(while: \.isWhitespace)
-            if text.isEmpty {
-                comparison = nil
-                value = ""
-                caseInsensitive = false
-                return
-            }
-            let width = text.first == "=" ? 1 : 2
-            guard let operation = Comparison(rawValue: String(text.prefix(width))) else { return nil }
-            text = text.dropFirst(width).drop(while: \.isWhitespace)
-            let expected: String
-            let modifier: String
-            if let (quoted, remainder) = EBookCSS.quotedCSSString(text) {
-                expected = quoted
-                modifier = remainder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            } else {
-                let identifier = text.prefix(while: EBookCSS.isIdentifierCharacter)
-                guard !identifier.isEmpty else { return nil }
-                expected = String(identifier)
-                modifier = text.dropFirst(identifier.count).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            }
-            guard modifier.isEmpty || modifier == "i" || modifier == "s" else { return nil }
-            comparison = operation
-            caseInsensitive = modifier == "i"
-            value = caseInsensitive ? Self.asciiLowercase(expected) : expected
-        }
-
-        /**
-         * @brief 判断指定章节元素是否满足该属性选择器。
-         *
-         * @param element 待匹配的章节元素。
-         * @return 匹配成功时返回 `true`。
-         */
-        func matches(_ element: EBookChapter.Element) -> Bool {
-            let attributes = EBookChapter.Element.urlAttributes.contains(name.lowercased())
-                ? element.selectorURLAttributes : element.attributes
-            switch namespace {
-            case .none: return attributes[name].map(matchesValue) ?? false
-            case .named(let uri): return attributes["{\(uri)}\(name)"].map(matchesValue) ?? false
-            case .any:
-                return attributes[name].map(matchesValue) == true || attributes.contains { key, value in
-                    key.hasPrefix("{") && key.hasSuffix("}\(name)") && matchesValue(value)
-                }
-            }
-        }
-
-        /**
-         * @brief 按当前比较操作符和大小写规则判断原始属性值是否匹配。
-         *
-         * @param raw 元素上实际的原始属性值。
-         * @return 匹配时返回 `true`。
-         */
-        private func matchesValue(_ raw: String) -> Bool {
-            guard let comparison else { return true }
-            let candidate = caseInsensitive ? Self.asciiLowercase(raw) : raw
-            switch comparison {
-            case .equal: return candidate == value
-            case .word:
-                return !value.isEmpty && candidate.split(whereSeparator: EBookCSS.isCSSWhitespace).contains(Substring(value))
-            case .language: return candidate == value || candidate.hasPrefix(value + "-")
-            case .prefix: return !value.isEmpty && candidate.hasPrefix(value)
-            case .suffix: return !value.isEmpty && candidate.hasSuffix(value)
-            case .substring: return !value.isEmpty && candidate.contains(value)
-            }
-        }
-
-        /**
-         * @brief 仅将字符串中的 ASCII 大写字母转换为小写，遵循 CSS 选择器大小写折叠规范。
-         *
-         * @param value 输入字符串。
-         * @return ASCII 小写化后的字符串。
-         */
-        private static func asciiLowercase(_ value: String) -> String {
-            String(decoding: value.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
-        }
-    }
-
-    /**
-     * @brief CSS `:lang(...)` 伪类选择器，支持逗号分隔的扩展语言范围过滤（RFC 4647）。
-     */
-    private struct LanguageSelector {
-        /// @brief 解析后的扩展语言范围子标签序列集合。
-        private let ranges: [[Substring]]
-        /// @brief 是否包含空语言范围，从而允许匹配未声明语言的元素。
-        private let matchesUnknown: Bool
-
-        /**
-         * @brief 从 `:lang(...)` 的括号参数解析语言范围列表。
-         *
-         * @param argument 括号内的原始参数子串。
-         */
-        init?(_ argument: Substring) {
-            var ranges: [[Substring]] = []
-            var matchesUnknown = false
-            for part in EBookCSS.components(argument, separatedBy: ",") {
-                let source = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                let range: String
-                if let (quoted, remainder) = EBookCSS.quotedCSSString(source[...]) {
-                    guard remainder.allSatisfy(EBookCSS.isCSSWhitespace) else { return nil }
-                    range = quoted
-                } else {
-                    guard let first = source.first, first.isLetter || first == "_" || first == "-",
-                          !(first == "-" && source.dropFirst().first?.isNumber == true),
-                          source.allSatisfy(EBookCSS.isIdentifierCharacter) else { return nil }
-                    range = source
-                }
-                if range.isEmpty { matchesUnknown = true }
-                else if let subtags = EBookLanguage.subtags(range, asRange: true) { ranges.append(subtags) }
-            }
-            self.ranges = ranges
-            self.matchesUnknown = matchesUnknown
-        }
-
-        /**
-         * @brief 判断元素的语言标签是否匹配任一扩展语言范围。
-         *
-         * @param language 元素自身或继承得到的语言标签。
-         * @param context 包含语言解析缓存的匹配上下文。
-         * @return 匹配成功时返回 `true`。
-         */
-        func matches(_ language: String?, in context: SelectorMatch) -> Bool {
-            guard let language, !language.isEmpty else { return matchesUnknown }
-            let key = language as NSString
-            let canonical: ContentLanguage
-            if let cached = context.languages.object(forKey: key) {
-                canonical = cached
-            } else {
-                canonical = ContentLanguage(EBookLanguage.subtags(language, asRange: false))
-                context.languages.setObject(canonical, forKey: key)
-            }
-            guard let tag = canonical.subtags else { return false }
-            return ranges.contains { range in
-                guard range[0] == "*" || range[0] == tag[0] else { return false }
-                var next = 1
-                // Extended filtering can skip subtags, but cannot skip an extension or private-use singleton.
-                for expected in range.dropFirst() where expected != "*" {
-                    while next < tag.count, tag[next] != expected {
-                        if tag[next].utf8.count == 1 { return false }
-                        next += 1
-                    }
-                    guard next < tag.count else { return false }
-                    next += 1
-                }
-                return true
-            }
-        }
-    }
-
-    /**
-     * @brief 供 `NSCache` 缓存已拆分子标签的规范化内容语言包装类。
-     */
-    private final class ContentLanguage {
-        /// @brief 规范化拆分后的 BCP 47 语言子标签数组；非法标签为 `nil`。
-        let subtags: [Substring]?
-
-        /**
-         * @brief 使用拆分后的语言子标签数组初始化缓存项。
-         *
-         * @param subtags 语言子标签数组，可为 `nil`。
-         */
-        init(_ subtags: [Substring]?) { self.subtags = subtags }
-    }
-
-    /**
-     * @brief 结构性子元素位置伪类（`:first-child`、`:last-of-type`、`:nth-child(An+B of S)` 等）。
-     */
-    private struct ChildPosition: Sendable {
-        /**
-         * @brief 子元素计数方向。
-         */
-        enum Direction {
-            /// @brief 从前向后计数（如 `:first-child`、`:nth-child`）。
-            case forward
-            /// @brief 从后向前计数（如 `:last-child`、`:nth-last-child`）。
-            case reverse
-            /// @brief 要求为唯一兄弟元素（如 `:only-child`、`:only-of-type`）。
-            case only
-        }
-
-        /// @brief 位置计数方向。
-        let direction: Direction
-        /// @brief `An+B` 公式中的步长 `A`。
-        let step: Int
-        /// @brief `An+B` 公式中的常数偏移 `B`。
-        let offset: Int
-        /// @brief 是否仅在同类型兄弟元素间计数（`*-of-type`）。
-        let ofType: Bool
-        /// @brief 可选的 `of S` 兄弟选择器过滤器（仅 `:nth-child` / `:nth-last-child` 支持）。
-        private let filter: SiblingFilter?
-
-        /// @brief 当前位置伪类的选择器优先级（含可选 `of S` 过滤器的最高优先级）。
-        var specificity: Specificity {
-            .init(classes: 1) + (filter?.specificity ?? .init())
-        }
-
-        /**
-         * @brief 根据伪类名称和可选括号参数解析子元素位置伪类。
-         *
-         * @param name 小写伪类名称（不含前导冒号）。
-         * @param argument 括号内的 `An+B [of S]` 参数子串；无括号伪类为 `nil`。
-         * @param namespaces 当前样式表的命名空间映射。
-         * @param depth 递归解析嵌套选择器时的深度计数（限制最大深度为 16）。
-         */
-        init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
-            let suffix = name.hasSuffix("-of-type") ? "-of-type" : "-child"
-            guard name.hasSuffix(suffix) else { return nil }
-            ofType = suffix == "-of-type"
-            let position = name.dropLast(suffix.count)
-            switch position {
-            case "first", "last", "only":
-                guard argument == nil else { return nil }
-                direction = position == "first" ? .forward : position == "last" ? .reverse : .only
-                step = 0
-                offset = 1
-                filter = nil
-            case "nth", "nth-last":
-                guard let argument else { return nil }
-                let (expression, selectors) = Self.splitFormula(argument)
-                guard let (step, offset) = Self.formula(expression) else { return nil }
-                if let selectors {
-                    guard !ofType, depth < 16,
-                          let list = Selector.list(selectors, namespaces: namespaces, depth: depth + 1) else { return nil }
-                    filter = SiblingFilter(selectors: list)
-                } else { filter = nil }
-                direction = position == "nth" ? .forward : .reverse
-                self.step = step
-                self.offset = offset
-            default: return nil
-            }
-        }
-
-        /// @brief 匹配 `An+B` 线性公式的正则表达式。
-        private static let progression = try! NSRegularExpression(pattern: #"^([+-]?[0-9]*)n(?:\s*([+-])\s*([0-9]+))?$"#)
-
-        /**
-         * @brief 将 `:nth-child()` 参数拆分为 `An+B` 表达式部分与可选的 `of <selector-list>` 部分。
-         *
-         * @param argument 原始参数子串。
-         * @return 元组 `(formula, selectors)`；无 `of` 子句时第二项为 `nil`。
-         */
-        private static func splitFormula(_ argument: Substring) -> (Substring, Substring?) {
-            for separator in argument.indices where EBookCSS.isCSSWhitespace(argument[separator]) {
-                let suffix = argument[argument.index(after: separator)...]
-                guard suffix.first == "o" || suffix.first == "O" else { continue }
-                let word = suffix.prefix(while: EBookCSS.isIdentifierCharacter)
-                if word.lowercased() == "of" { return (argument[..<separator], suffix[word.endIndex...]) }
-            }
-            return (argument, nil)
-        }
-
-        /**
-         * @brief 解析 `odd`、`even`、整数或 `An+B` 微语法为 `(step, offset)`。
-         *
-         * @param source 公式子串。
-         * @return 步长与偏移二元组；语法非法或溢出 32 位整数时返回 `nil`。
-         */
-        private static func formula(_ source: Substring) -> (Int, Int)? {
-            let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if value == "odd" { return (2, 1) }
-            if value == "even" { return (2, 0) }
-            if let offset = Int32(value) { return (0, Int(offset)) }
-            let text = value as NSString
-            let whole = NSRange(location: 0, length: text.length)
-            guard let match = progression.firstMatch(in: value, range: whole), match.range == whole else { return nil }
-            let coefficient = text.substring(with: match.range(at: 1))
-            let step: Int
-            switch coefficient {
-            case "", "+": step = 1
-            case "-": step = -1
-            default:
-                guard let value = Int32(coefficient) else { return nil }
-                step = Int(value)
-            }
-            guard match.range(at: 2).location != NSNotFound else { return (step, 0) }
-            let signed = text.substring(with: match.range(at: 2)) + text.substring(with: match.range(at: 3))
-            guard let offset = Int32(signed) else { return nil }
-            return (step, Int(offset))
-        }
-
-        /**
-         * @brief 判断指定元素在其兄弟集合中的位置是否满足该结构伪类。
-         *
-         * @param element 待匹配的章节元素。
-         * @param context 选择器匹配上下文。
-         * @return 满足条件时返回 `true`。
-         */
-        func matches(_ element: EBookChapter.Element, in context: SelectorMatch) -> Bool {
-            if let filter {
-                guard let position = filter.position(of: element, in: context) else { return false }
-                let index = direction == .forward ? position.index : position.count - position.index + 1
-                return matches(index: index)
-            }
-            // Structural steps count authored element siblings, even when a sibling has no layout object.
-            // The root of a reused SVG subtree has no siblings in the instance.
-            let isRoot = element.path.isEmpty || element.path == context.instanceRoot
-            let forward = if isRoot { 1 }
-                else if ofType { element.typePosition.index }
-                else { element.path.last.map { $0 / 2 } ?? 1 }
-            let index: Int
-            if direction == .forward { index = forward }
-            else {
-                let count: Int? = if isRoot {
-                    1
-                } else if ofType {
-                    element.typePosition.count
-                } else {
-                    context.chapter.selectorElement(at: Array(element.path.dropLast()))?.childElementCount
-                }
-                guard let count, count >= forward else { return false }
-                if direction == .only { return count == 1 }
-                index = count - forward + 1
-            }
-            return matches(index: index)
-        }
-
-        /**
-         * @brief 判断 1 基位置索引 `index` 是否满足 `step * n + offset`（其中 `n >= 0`）。
-         *
-         * @param index 1 基位置序号。
-         * @return 存在非负整数 `n` 使等式成立时返回 `true`。
-         */
-        private func matches(index: Int) -> Bool {
-            if step == 0 { return index == offset }
-            let difference = index - offset
-            return (step > 0 ? difference >= 0 : difference <= 0) && difference.isMultiple(of: step)
-        }
-    }
-
-    /**
-     * @brief 单次元素选择器匹配过程中共享的章节视图、实例根路径与临时缓存上下文。
-     */
-    private struct SelectorMatch {
-        /// @brief 当前匹配所属的章节。
-        let chapter: EBookChapter
-        /// @brief 当匹配 SVG `<use>` 实例化子树时的实例根路径；普通文档为 `nil`。
-        let instanceRoot: [Int]?
-        /// @brief `of S` 兄弟过滤器位置计算结果缓存。
-        let siblingPositions: NSCache<NSString, FilteredSiblingPositions>
-        /// @brief 规范化语言标签拆分结果缓存。
-        let languages: NSCache<NSString, ContentLanguage>
-    }
-
-    /**
-     * @brief 缓存某父节点下经 `of S` 过滤后的兄弟 CFI 步骤到 1 基序号映射的包装类。
-     */
-    private final class FilteredSiblingPositions {
-        /// @brief 兄弟元素 CFI 步骤号到过滤后 1 基位置的字典。
-        let indices: [Int: Int]
-
-        /**
-         * @brief 使用计算好的兄弟位置映射初始化缓存项。
-         *
-         * @param indices CFI 步骤号到 1 基序号的映射字典。
-         */
-        init(indices: [Int: Int]) { self.indices = indices }
-    }
-
-    /**
-     * @brief `:nth-child(An+B of S)` 与 `:nth-last-child(An+B of S)` 中的兄弟选择器过滤器。
-     */
-    private struct SiblingFilter: Sendable {
-        /// @brief 唯一过滤器标识，用于构造缓存键避免跨规则冲突。
-        private let id = UUID()
-        /// @brief `of` 子句中的选择器列表。
-        let selectors: [Selector]
-
-        /// @brief 过滤器中所有选择器的最大优先级。
-        var specificity: Specificity { selectors.map(\.specificity).max() ?? .init() }
-
-        /**
-         * @brief 计算元素在同父且匹配 `selectors` 的兄弟子集中的 1 基序号与总数。
-         *
-         * @param element 目标元素。
-         * @param context 选择器匹配上下文。
-         * @return 元组 `(index, count)`；若元素本身不匹配过滤器或父节点不可达则返回 `nil`。
-         */
-        func position(of element: EBookChapter.Element, in context: SelectorMatch) -> (index: Int, count: Int)? {
-            if element.path == context.instanceRoot || element.path.isEmpty {
-                return selectors.contains { $0.matches(element, in: context) } ? (1, 1) : nil
-            }
-            guard let step = element.path.last else { return nil }
-            let parent = Array(element.path.dropLast())
-            let parentKey = parent.map(String.init).joined(separator: "/")
-            let scopeKey = context.instanceRoot?.map(String.init).joined(separator: "/") ?? "document"
-            let key = "\(id)|\(parentKey)|\(scopeKey)" as NSString
-            if let positions = context.siblingPositions.object(forKey: key)?.indices {
-                return positions[step].map { ($0, positions.count) }
-            }
-            guard let parentElement = context.chapter.selectorElement(at: parent) else { return nil }
-            var positions: [Int: Int] = [:]
-            var path = parent + [0]
-            for index in 0..<parentElement.childElementCount {
-                let siblingStep = (index + 1) * 2
-                path[path.count - 1] = siblingStep
-                // CFI steps include hidden and otherwise omitted authored siblings.
-                if let sibling = context.chapter.selectorElement(at: path),
-                   selectors.contains(where: { $0.matches(sibling, in: context) }) {
-                    positions[siblingStep] = positions.count + 1
-                }
-            }
-            context.siblingPositions.setObject(.init(indices: positions), forKey: key,
-                                               cost: positions.count * 32 + key.length * 2)
-            return positions[step].map { ($0, positions.count) }
-        }
-    }
-
-    /**
-     * @brief CSS 选择器优先级三元组 `(ID, 类/属性/伪类, 类型)`。
-     */
-    private struct Specificity: Comparable {
-        /// @brief ID 选择器数量。
-        var ids = 0
-        /// @brief 类、属性与伪类选择器数量。
-        var classes = 0
-        /// @brief 类型（标签）选择器数量。
-        var types = 0
-
-        /**
-         * @brief 将两个优先级分量分别相加。
-         *
-         * @param lhs 左侧优先级。
-         * @param rhs 右侧优先级。
-         * @return 累加后的优先级。
-         */
-        static func + (lhs: Self, rhs: Self) -> Self {
-            .init(ids: lhs.ids + rhs.ids, classes: lhs.classes + rhs.classes, types: lhs.types + rhs.types)
-        }
-
-        /**
-         * @brief 按 `(ids, classes, types)` 字典序比较两个优先级。
-         *
-         * @param lhs 左侧优先级。
-         * @param rhs 右侧优先级。
-         * @return 当 `lhs` 低于 `rhs` 时返回 `true`。
-         */
-        static func < (lhs: Self, rhs: Self) -> Bool {
-            (lhs.ids, lhs.classes, lhs.types) < (rhs.ids, rhs.classes, rhs.types)
-        }
-    }
-
-    /**
-     * @brief 逻辑组合伪类选择器（`:is()`、`:not()`、`:where()`）。
-     */
-    private struct LogicalSelector: Sendable {
-        /**
-         * @brief 逻辑组合伪类的具体语义类型。
-         */
-        private enum Kind: String {
-            /// @brief `:is(...)`，宽容解析且取内部最高优先级。
-            case any = "is"
-            /// @brief `:not(...)`，严格解析并取反，取内部最高优先级。
-            case none = "not"
-            /// @brief `:where(...)`，宽容解析且优先级恒为零。
-            case zeroSpecificity = "where"
-        }
-
-        /// @brief 伪类种类。
-        private let kind: Kind
-        /// @brief 内部嵌套的完整选择器列表。
-        private let selectors: [Selector]
-
-        /// @brief 该逻辑伪类贡献的优先级（`:where()` 恒为零，其余取内部最大值）。
-        var specificity: Specificity {
-            kind == .zeroSpecificity ? .init() : selectors.map(\.specificity).max() ?? .init()
-        }
-
-        /**
-         * @brief 解析 `:is()`/`:not()`/`:where()` 逻辑伪类。
-         *
-         * @param name 小写伪类名称。
-         * @param argument 括号内选择器列表文本。
-         * @param namespaces 当前样式表的命名空间映射。
-         * @param depth 递归嵌套深度。
-         */
-        init?(_ name: String, argument: Substring?, namespaces: [String: String], depth: Int) {
-            guard let kind = Kind(rawValue: name), let argument, depth < 16,
-                  let selectors = Selector.list(argument, namespaces: namespaces, depth: depth + 1,
-                                                forgiving: kind != .none) else { return nil }
-            self.kind = kind
-            self.selectors = selectors
-        }
-
-        /**
-         * @brief 评估指定元素是否满足该逻辑组合伪类。
-         *
-         * @param element 待匹配的章节元素。
-         * @param context 选择器匹配上下文。
-         * @return 匹配时返回 `true`。
-         */
-        func matches(_ element: EBookChapter.Element, in context: SelectorMatch) -> Bool {
-            let found = selectors.contains { $0.matches(element, in: context) }
-            return kind == .none ? !found : found
-        }
-    }
-
-    /**
-     * @brief 单个复合选择器（不包含组合器，可同时含标签、ID、类、属性与各类伪类）。
-     */
-    private struct Compound: Sendable {
-        /// @brief 可选的小写标签名；通配或省略标签时为 `nil`。
-        let tag: String?
-        /// @brief 所有 `#id` 选择器名称列表。
-        let ids: [String]
-        /// @brief 所有 `.class` 选择器名称列表。
-        let classes: [String]
-        /// @brief 属性选择器列表。
-        let attributes: [AttributeSelector]
-        /// @brief 结构性位置伪类列表。
-        let positions: [ChildPosition]
-        /// @brief 逻辑组合伪类列表。
-        let logicalSelectors: [LogicalSelector]
-        /// @brief 语言伪类列表。
-        let languageSelectors: [LanguageSelector]
-        /// @brief `:root` 伪类出现次数（影响优先级）。
-        let rootCount: Int
-
-        /// @brief 规则索引桶键：按 ID、类名、标签名、通配符的优先级选取最具选择性的桶键。
-        var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
-        /// @brief 当前复合选择器的总优先级。
-        var specificity: Specificity {
-            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + languageSelectors.count + rootCount,
-                                   types: tag == nil ? 0 : 1)
-            let structural = positions.reduce(base) { $0 + $1.specificity }
-            return logicalSelectors.reduce(structural) { $0 + $1.specificity }
-        }
-
-        /**
-         * @brief 解析单个复合选择器文本。
-         *
-         * @param source 复合选择器源码子串。
-         * @param namespaces 当前样式表的命名空间映射。
-         * @param depth 嵌套选择器递归深度。
-         */
-        init?(_ source: Substring, namespaces: [String: String], depth: Int) {
-            var tag: String?
-            var ids: [String] = []
-            var classes: [String] = []
-            var attributes: [AttributeSelector] = []
-            var positions: [ChildPosition] = []
-            var logicalSelectors: [LogicalSelector] = []
-            var languageSelectors: [LanguageSelector] = []
-            var rootCount = 0
-            var index = source.startIndex
-            if source.first == "*" { source.formIndex(after: &index) }
-            while index < source.endIndex {
-                let prefix = source[index]
-                if prefix == "[" {
-                    let body = source[source.index(after: index)...]
-                    guard let end = EBookCSS.boundaries(in: body, for: ["]"]).first(where: { _ in true }),
-                          let attribute = AttributeSelector(body[..<end], namespaces: namespaces) else { return nil }
-                    attributes.append(attribute)
-                    index = source.index(after: end)
-                    continue
-                }
-                if prefix == ":" {
-                    let name = source[source.index(after: index)...].prefix(while: EBookCSS.isIdentifierCharacter)
-                    let key = name.lowercased()
-                    index = name.endIndex
-                    var argument: Substring?
-                    if index < source.endIndex, source[index] == "(" {
-                        let body = source[source.index(after: index)...]
-                        guard let end = EBookCSS.endOfFunction(body) else { return nil }
-                        argument = body[..<end]
-                        index = source.index(after: end)
-                    }
-                    if key == "root", argument == nil {
-                        rootCount += 1
-                    } else if key == "lang", let argument, let selector = LanguageSelector(argument) {
-                        languageSelectors.append(selector)
-                    } else if let position = ChildPosition(key, argument: argument, namespaces: namespaces, depth: depth) {
-                        positions.append(position)
-                    } else if let logical = LogicalSelector(key, argument: argument, namespaces: namespaces, depth: depth) {
-                        logicalSelectors.append(logical)
-                    } else {
-                        return nil
-                    }
-                    continue
-                }
-                let explicit = prefix == "." || prefix == "#"
-                let start = explicit ? source.index(after: index) : index
-                let token = source[start...].prefix(while: EBookCSS.isIdentifierCharacter)
-                guard !token.isEmpty else { return nil }
-                if prefix == "." { classes.append(String(token)) }
-                else if prefix == "#" { ids.append(String(token)) }
-                else if !explicit, index == source.startIndex { tag = token.lowercased() }
-                else { return nil }
-                index = token.endIndex
-            }
-            self.tag = tag
-            self.ids = ids
-            self.classes = classes
-            self.attributes = attributes
-            self.positions = positions
-            self.logicalSelectors = logicalSelectors
-            self.languageSelectors = languageSelectors
-            self.rootCount = rootCount
-        }
-
-        /**
-         * @brief 判断章节元素是否满足当前复合选择器的所有条件。
-         *
-         * @param element 待匹配的章节元素。
-         * @param context 选择器匹配上下文。
-         * @param classTokens 可选的已预拆分 `class` 词元列表，用于避免重复切分。
-         * @return 全部条件满足时返回 `true`。
-         */
-        func matches(_ element: EBookChapter.Element, in context: SelectorMatch,
-                     classTokens: [Substring]? = nil) -> Bool {
-            guard rootCount == 0 || element.path.isEmpty, tag == nil || tag == element.name,
-                  ids.allSatisfy({ $0 == element.id }),
-                  attributes.allSatisfy({ $0.matches(element) }) else { return false }
-            if !classes.isEmpty {
-                let tokens = classTokens ?? element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
-                guard classes.allSatisfy({ tokens.contains(Substring($0)) }) else { return false }
-            }
-            return positions.allSatisfy { $0.matches(element, in: context) }
-                && logicalSelectors.allSatisfy { $0.matches(element, in: context) }
-                && languageSelectors.allSatisfy { $0.matches(element.language, in: context) }
-        }
-    }
-
-    /**
-     * @brief 由一个或多个复合选择器及关系组合器构成的完整复杂 CSS 选择器。
-     */
-    private struct Selector: Sendable {
-        /**
-         * @brief 相邻复合选择器之间的树关系组合器。
-         */
-        private enum Relation: Character {
-            /// @brief 后代组合器（空白）。
-            case descendant = " "
-            /// @brief 直接子代组合器（`>`）。
-            case child = ">"
-            /// @brief 相邻后续兄弟组合器（`+`）。
-            case adjacentSibling = "+"
-            /// @brief 通用后续兄弟组合器（`~`）。
-            case precedingSibling = "~"
-        }
-
-        /// @brief 从左到右排列的复合选择器序列（最多 16 项）。
-        let terms: [Compound]
-        /// @brief 连接相邻复合选择器的组合器数组（数量为 `terms.count - 1`）。
-        private let relations: [Relation]
-        /// @brief 整个复杂选择器的累计优先级。
-        let specificity: Specificity
-
-        /**
-         * @brief 从选择器源码解析单个复杂选择器。
-         *
-         * @param source 单个选择器子串（不含顶层逗号）。
-         * @param namespaces 当前样式表的命名空间映射。
-         * @param depth 递归解析嵌套选择器时的深度计数。
-         */
-        init?(_ source: Substring, namespaces: [String: String], depth: Int = 0) {
-            var terms: [Compound] = []
-            var relations: [Relation] = []
-            var pendingRelation: Relation?
-            var start = source.startIndex
-            func append(_ part: Substring) -> Bool {
-                if !part.isEmpty {
-                    guard terms.count < 16, let term = Compound(part, namespaces: namespaces, depth: depth) else { return false }
-                    if !terms.isEmpty { relations.append(pendingRelation ?? .descendant) }
-                    terms.append(term)
-                    pendingRelation = nil
-                }
-                return true
-            }
-            for index in EBookCSS.boundaries(in: source, for: [">", "+", "~", " ", "\t", "\n", "\r", "\r\n", "\u{c}"], skippingBrackets: true) {
-                guard append(source[start..<index]) else { return nil }
-                if let relation = Relation(rawValue: source[index]), relation != .descendant {
-                    guard !terms.isEmpty, pendingRelation == nil else { return nil }
-                    pendingRelation = relation
-                }
-                start = source.index(after: index)
-            }
-            guard append(source[start...]), !terms.isEmpty, pendingRelation == nil else { return nil }
-            self.terms = terms
-            self.relations = relations
-            specificity = terms.reduce(.init()) { $0 + $1.specificity }
-        }
-
-        /**
-         * @brief 解析以逗号分隔的 CSS 选择器列表。
-         *
-         * @param source 选择器列表子串。
-         * @param namespaces 当前样式表的命名空间映射。
-         * @param depth 嵌套深度计数。
-         * @param forgiving 是否采用宽容解析（忽略无效项，如 `:is()`/`:where()`），默认为 `false`。
-         * @return 解析得到的选择器数组；严格模式下遇到无效选择器时返回 `nil`。
-         */
-        static func list(_ source: Substring, namespaces: [String: String], depth: Int,
-                         forgiving: Bool = false) -> [Self]? {
-            var selectors: [Self] = []
-            for part in EBookCSS.components(source, separatedBy: ",", skippingBrackets: true) {
-                if let selector = Self(part, namespaces: namespaces, depth: depth) {
-                    selectors.append(selector)
-                } else if !forgiving { return nil }
-            }
-            return selectors
-        }
-
-        /**
-         * @brief 自右向左匹配复杂选择器，沿祖先或前序兄弟路径回溯验证所有组合器。
-         *
-         * @param element 待匹配的章节元素。
-         * @param context 选择器匹配上下文。
-         * @param classTokens 目标元素已预拆分的 `class` 词元列表。
-         * @return 匹配成功时返回 `true`。
-         */
-        func matches(_ element: EBookChapter.Element, in context: SelectorMatch,
-                     classTokens: [Substring]? = nil) -> Bool {
-            guard let last = terms.last, last.matches(element, in: context, classTokens: classTokens) else { return false }
-            if relations.isEmpty { return true }
-            var candidates = [element.path]
-            for termIndex in relations.indices.reversed() {
-                let relation = relations[termIndex]
-                var next: [[Int]] = []
-                var examined: Set<[Int]> = []
-                for candidate in candidates {
-                    var path = candidate
-                    walk: while path != context.instanceRoot, let step = path.last {
-                        switch relation {
-                        case .child, .descendant:
-                            path.removeLast()
-                        case .adjacentSibling, .precedingSibling:
-                            // Even CFI steps retain authored sibling order, including omitted nodes.
-                            guard step > 2 else { break walk }
-                            path[path.count - 1] = step - 2
-                        }
-                        guard examined.insert(path).inserted else { break }
-                        if let relative = context.chapter.selectorElement(at: path),
-                           terms[termIndex].matches(relative, in: context) {
-                            if termIndex == 0 { return true }
-                            next.append(path)
-                        }
-                        if relation == .child || relation == .adjacentSibling { break }
-                    }
-                }
-                guard !next.isEmpty else { return false }
-                candidates = next
-            }
-            return true
-        }
-    }
+    private typealias Selector = CSSSyntax.Selector
+    private let selectorCache = CSSSyntax.Cache<[Int]>()
 
     /**
      * @brief 绑定单一选择器、已解析声明表及源顺序编号的样式规则。
@@ -921,19 +107,6 @@ public struct EBookCSS {
     private let hasCustomProperties: Bool
     /// @brief 元素路径到已计算 CSS 自定义属性表的缓存。
     private let variableCache: VariableCache
-    /// @brief 语言标签子标签拆分缓存。
-    private let languages: NSCache<NSString, ContentLanguage> = {
-        let cache = NSCache<NSString, ContentLanguage>()
-        cache.countLimit = 256
-        return cache
-    }()
-    /// @brief `of S` 兄弟位置过滤结果缓存。
-    private let siblingPositions: NSCache<NSString, FilteredSiblingPositions> = {
-        let entries = NSCache<NSString, FilteredSiblingPositions>()
-        entries.countLimit = 256
-        entries.totalCostLimit = 1024 * 1024
-        return entries
-    }()
     /// @brief 从样式表 `@font-face` 规则提取出的所有有效字体声明列表。
     public let fontFaces: [FontFace]
 
@@ -1135,255 +308,32 @@ public struct EBookCSS {
         var faces: [FontFace] = []
         var order = 0
         for (source, path) in sheets {
-            var namespaces: [String: String] = [:]
-            var beforeFirstRule = true
-            func readRules(_ source: Substring, depth: Int = 0) {
-                var remainder = source
-                while order < 4096, !Task.isCancelled,
-                      let opening = Self.boundaries(in: remainder, for: ["{"]).first(where: { _ in true }) {
-                    let selectors = remainder[..<opening]
-                    remainder = remainder[remainder.index(after: opening)...]
-                    guard let closing = Self.endOfBlock(remainder) else { break }
-                    let declarations = remainder[..<closing]
-                    remainder = remainder[remainder.index(after: closing)...]
-                    // Statements before the first rule may declare prefixes local to this stylesheet.
-                    var start = selectors.startIndex
-                    for end in Self.boundaries(in: selectors, for: [";"], skippingBrackets: true) {
-                        if depth == 0, beforeFirstRule, let (prefix, uri) = Self.attributeNamespace(selectors[start..<end]) {
-                            namespaces[prefix] = uri
-                        }
-                        start = selectors.index(after: end)
+            guard let sheet = try? CSSSheet(source, source: path) else { continue }
+            sheet.visitRules(viewport: media.viewport.map { .init(width: $0.width, height: $0.height) }) { selectors, declarations, face in
+                if face != nil {
+                    if faces.count < 256, let font = Self.fontFace(support, declarations, path: path, publication: publication) {
+                        faces.append(font)
                     }
-                    beforeFirstRule = false
-                    let selectorList = selectors[start...].drop(while: Self.isCSSWhitespace)
-                    if selectorList.prefix(6).lowercased() == "@media", let next = selectorList.dropFirst(6).first,
-                       Self.isCSSWhitespace(next) || next == "(" {
-                        let query = String(selectorList.dropFirst(6))
-                        if depth < 16, media.matches(query) { readRules(declarations, depth: depth + 1) }
-                        continue
-                    }
-                    if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
-                        if faces.count < 256, let face = Self.fontFace(support, declarations, path: path, publication: publication) { faces.append(face) }
-                        continue
-                    }
-                    guard !selectorList.hasPrefix("@") else { continue }
-                    let values = Self.parse(support, declarations, path: path)
-                    guard !values.isEmpty else { continue }
-                    for part in Self.components(selectorList, separatedBy: ",", skippingBrackets: true) where order < 4096 {
-                        guard let selector = Selector(part, namespaces: namespaces), let last = selector.terms.last else { continue }
-                        indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, order: order))
-                        order += 1
-                    }
+                    return
+                }
+                let values = Self.parse(support, declarations, path: path)
+                guard !values.isEmpty else { return }
+                for selector in selectors where order < 4096 {
+                    indexed[selector.key, default: []].append(Rule(selector: selector, declarations: values, order: order))
+                    order += 1
                 }
             }
-            readRules(Self.withoutComments(source)[...])
         }
         let hasCustomProperties = indexed.values.contains { rules in
-            rules.contains { $0.declarations.keys.contains(where: Self.isCustomProperty) }
+            rules.contains { $0.declarations.keys.contains(where: CSSSyntax.isCustomProperty) }
         }
         return Compiled(indexed: indexed, faces: faces, hasCustomProperties: hasCustomProperties)
     }
 
-    /**
-     * @brief CSS `@media` 与样式表 `media` 属性媒体查询求值器。
-     *
-     * 支持 `all`/`screen` 媒体类型、`not`/`only`/`and`/`or` 逻辑组合，以及基于视口的
-     * `width`、`height`、`aspect-ratio`、`orientation` 与区间比较语法（Media Queries Level 4）。
-     */
     private struct Media {
-        /// @brief 当前视口逻辑尺寸；流式无固定视口时为 `nil`。
         let viewport: CGSize?
-
-        /**
-         * @brief 判断逗号分隔的媒体查询列表是否至少有一项匹配当前视口。
-         *
-         * @param expression 媒体查询表达式字符串；为 `nil` 或空白时视为匹配。
-         * @return 匹配时返回 `true`。
-         */
         func matches(_ expression: String?) -> Bool {
-            guard let expression else { return true }
-            let query = expression.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            if query.isEmpty { return true }
-            return EBookCSS.components(query[...], separatedBy: ",").contains { item in
-                evaluate(EBookCSS.words(in: item)) == true
-            }
-        }
-
-        /**
-         * @brief 评估单条媒体查询词元序列的三值逻辑结果（真、假或未知 `nil`）。
-         *
-         * @param words 已按空白拆分的查询词元数组。
-         * @return 求值结果；语法无法识别或特性未知时返回 `nil`。
-         */
-        private func evaluate(_ words: [Substring]) -> Bool? {
-            guard let first = words.first else { return nil }
-            if first.hasPrefix("(") || (first == "not" && words.dropFirst().first?.hasPrefix("(") == true) {
-                return condition(words, depth: 0)
-            }
-            let qualified = first == "not" || first == "only"
-            let media = Array(words.dropFirst(qualified ? 1 : 0))
-            guard let type = media.first, type.allSatisfy(EBookCSS.isIdentifierCharacter) else { return nil }
-            if media.count > 1, media[1] != "and" || media.count < 3 { return nil }
-            let applies = type == "all" || type == "screen"
-            let result = if !applies { Optional(false) }
-                         else if media.count == 1 { Optional(true) }
-                         else { condition(Array(media.dropFirst(2)), depth: 0, allowsOr: false) }
-            return first == "not" ? result.map { !$0 } : result
-        }
-
-        /**
-         * @brief 递归求值媒体条件表达式（支持 `not`、`and`、`or` 及括号分组）。
-         *
-         * @param words 媒体条件词元序列。
-         * @param depth 当前递归深度（限制最大 16 层）。
-         * @param allowsOr 是否允许顶层出现 `or`（跟在媒体类型 `and` 后按规范不允许）。
-         * @return 三值逻辑结果；未知或语法非法返回 `nil`。
-         */
-        private func condition(_ words: [Substring], depth: Int, allowsOr: Bool = true) -> Bool? {
-            guard depth < 16, let first = words.first else { return nil }
-            if first == "not" {
-                guard words.count == 2 else { return nil }
-                return inParentheses(words[1], depth: depth).map { !$0 }
-            }
-            guard !words.count.isMultiple(of: 2) else { return nil }
-            if words.count == 1 { return inParentheses(first, depth: depth) }
-            let join = words[1]
-            guard join == "and" || join == "or" && allowsOr,
-                  stride(from: 1, to: words.count, by: 2).allSatisfy({ words[$0] == join }) else { return nil }
-            let decisive = join == "or"
-            var unknown = false
-            for index in stride(from: 0, to: words.count, by: 2) {
-                guard words[index].first == "(" else { return nil }
-                if let result = inParentheses(words[index], depth: depth) {
-                    if result == decisive { return result }
-                } else { unknown = true }
-            }
-            return unknown ? nil : !decisive
-        }
-
-        /**
-         * @brief 求值括号包裹的嵌套媒体条件或单个媒体特性表达式。
-         *
-         * @param text 以 `(` 开头的括号表达式子串。
-         * @param depth 当前递归深度。
-         * @return 三值逻辑求值结果。
-         */
-        private func inParentheses(_ text: Substring, depth: Int) -> Bool? {
-            guard text.first == "(" else { return nil }
-            let rest = text.dropFirst()
-            guard let end = EBookCSS.endOfFunction(rest), rest.index(after: end) == rest.endIndex else { return nil }
-            let inner = rest[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            let words = EBookCSS.words(in: inner[...])
-            if words.first?.hasPrefix("(") == true || words.first == "not" {
-                return condition(words, depth: depth + 1)
-            }
-            return feature(inner[...])
-        }
-
-        /**
-         * @brief 求值单个媒体特性表达式（如 `min-width: 600px`、`orientation: landscape` 或区间比较）。
-         *
-         * @param text 去掉外层括号后的媒体特性子串。
-         * @return 特性求值结果；不受支持或视口缺失时返回 `nil`。
-         */
-        private func feature(_ text: Substring) -> Bool? {
-            let parts = EBookCSS.components(text, separatedBy: ":")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if parts.count == 2 {
-                let name = parts[0]
-                let value = parts[1]
-                if name == "orientation", let viewport {
-                    guard value == "portrait" || value == "landscape" else { return nil }
-                    return (viewport.width > viewport.height) == (value == "landscape")
-                }
-                let hasBound = name.hasPrefix("min-") || name.hasPrefix("max-")
-                let key = hasBound ? String(name.dropFirst(4)) : name
-                guard let actual = measure(key), let expected = threshold(value, for: key) else { return nil }
-                if name.hasPrefix("min-") { return actual >= expected }
-                if name.hasPrefix("max-") { return actual <= expected }
-                return actual == expected
-            }
-            guard parts.count == 1 else { return nil }
-            if parts[0] == "orientation" { return viewport.map { _ in true } }
-            if let actual = measure(parts[0]) { return actual > 0 }
-            return range(text)
-        }
-
-        /**
-         * @brief 读取当前视口对应媒体特性的实际数值。
-         *
-         * @param name 特性名（支持 `width`、`height`、`aspect-ratio`）。
-         * @return 对应的度量值；视口缺失或特性不支持时返回 `nil`。
-         */
-        private func measure(_ name: String) -> CGFloat? {
-            guard let viewport, viewport.width.isFinite, viewport.height.isFinite,
-                  viewport.width > 0, viewport.height > 0 else { return nil }
-            switch name {
-            case "width": return viewport.width
-            case "height": return viewport.height
-            case "aspect-ratio": return viewport.width / viewport.height
-            default: return nil
-            }
-        }
-
-        /**
-         * @brief 将媒体查询中声明的阈值字符串解析为与 `measure(_:)` 同量纲的数值。
-         *
-         * @param input 阈值字符串（长度或宽高比分数）。
-         * @param name 对应媒体特性名。
-         * @return 解析得到的阈值；语法非法时返回 `nil`。
-         */
-        private func threshold(_ input: String, for name: String) -> CGFloat? {
-            if name == "aspect-ratio" {
-                let parts = input.split(separator: "/", omittingEmptySubsequences: false)
-                guard parts.count <= 2, let first = parts.first,
-                      let width = Double(first.trimmingCharacters(in: .whitespaces)), width.isFinite, width >= 0 else { return nil }
-                if parts.count == 1 { return CGFloat(width) }
-                guard let height = Double(parts[1].trimmingCharacters(in: .whitespaces)), height.isFinite, height > 0 else { return nil }
-                return CGFloat(width / height)
-            }
-            guard !input.contains("%") else { return nil }
-            return EBookCSSMeasurement(input, dimension: .length, allowsViewportUnits: true)?
-                .resolve(relative: 0, em: 16, viewport: viewport)
-        }
-
-        /**
-         * @brief 求值媒体查询区间语法（如 `400px <= width <= 800px`）。
-         *
-         * @param text 区间表达式子串。
-         * @return 比较结果；表达式非法或特性不可度量时返回 `nil`。
-         */
-        private func range(_ text: Substring) -> Bool? {
-            var values: [String] = []
-            var operators: [String] = []
-            var start = text.startIndex
-            for index in EBookCSS.boundaries(in: text, for: ["<", ">", "="]) where index >= start {
-                guard operators.count < 2 else { return nil }
-                var end = text.index(after: index)
-                if text[index] != "=", end < text.endIndex, text[end] == "=" { text.formIndex(after: &end) }
-                values.append(text[start..<index].trimmingCharacters(in: .whitespacesAndNewlines))
-                operators.append(String(text[index..<end]))
-                start = end
-            }
-            values.append(text[start...].trimmingCharacters(in: .whitespacesAndNewlines))
-            guard !operators.isEmpty, let axis = values.firstIndex(where: { measure($0) != nil }),
-                  let actual = measure(values[axis]) else { return nil }
-            if operators.count == 2 {
-                guard axis == 1, operators[0].first == operators[1].first, operators[0] != "=" else { return nil }
-            }
-            let limits = values.enumerated().compactMap { index, value in index == axis ? actual : threshold(value, for: values[axis]) }
-            guard limits.count == values.count else { return nil }
-            return operators.enumerated().allSatisfy { index, op in
-                let left = limits[index]
-                let right = limits[index + 1]
-                switch op {
-                case "=": return left == right
-                case "<": return left < right
-                case ">": return left > right
-                case "<=": return left <= right
-                default: return left >= right
-                }
-            }
+            CSSSyntax.Media(viewport: viewport.map { .init(width: $0.width, height: $0.height) }).matches(expression)
         }
     }
 
@@ -1495,7 +445,7 @@ public struct EBookCSS {
             guard prefix.hasPrefix(keyword) else { break }
             let value = text.dropFirst(keyword.count)
             guard let first = value.first, first.isWhitespace || first == "\"" || first == "'",
-                  let end = boundaries(in: value, for: [";", "{", "}"]).first(where: { _ in true }), value[end] == ";" else { break }
+                  let end = CSSSyntax.boundaries(in: value, for: [";", "{", "}"]).first(where: { _ in true }), value[end] == ";" else { break }
             let statement = value[..<end]
             text = value[value.index(after: end)...].drop(while: \.isWhitespace)
             if keyword == "@import", references.count < 128, let address = address(in: statement, allowQuoted: true),
@@ -1513,31 +463,7 @@ public struct EBookCSS {
      * @return 移除注释后的 CSS 字符串。
      */
     private static func withoutComments(_ css: String) -> String {
-        css.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
-    }
-
-    /**
-     * @brief 解析样式表头部的命名 `@namespace prefix "uri";` 或 `@namespace prefix url(...);` 语句。
-     *
-     * @param statement 单条不带末尾分号的语句子串。
-     * @return 解析成功时返回 `(prefix, uri)` 元组；非有效命名空间声明时返回 `nil`。
-     */
-    private static func attributeNamespace(_ statement: Substring) -> (String, String)? {
-        let text = statement.drop(while: isCSSWhitespace)
-        let keyword = "@namespace"
-        guard text.prefix(keyword.count).lowercased() == keyword else { return nil }
-        let afterKeyword = text.dropFirst(keyword.count)
-        guard let separator = afterKeyword.first, isCSSWhitespace(separator) else { return nil }
-        let declaration = afterKeyword.drop(while: isCSSWhitespace)
-        let prefix = declaration.prefix(while: isIdentifierCharacter)
-        let afterPrefix = declaration.dropFirst(prefix.count)
-        guard !prefix.isEmpty, let separator = afterPrefix.first, isCSSWhitespace(separator) else { return nil }
-        let resource = afterPrefix.drop(while: isCSSWhitespace)
-        if let (uri, rest) = quotedCSSString(resource), rest.allSatisfy(isCSSWhitespace), !uri.isEmpty {
-            return (String(prefix), uri)
-        }
-        guard let address = address(in: resource), address.rest.allSatisfy(isCSSWhitespace) else { return nil }
-        return (String(prefix), address.url)
+        CSSSyntax.withoutComments(css)
     }
 
     /**
@@ -1612,9 +538,9 @@ public struct EBookCSS {
             values["transform"] = (transforms + (functions.map { [$0] } ?? [])).joined(separator: " ")
         }
         // In SVG markup, rotate assigns angles to individual glyphs.
-        if isSVG, let rotation = element.attributes["rotate"], Self.mayUseVariables(rotation) {
+        if isSVG, let rotation = element.attributes["rotate"], CSSSyntax.mayUseVariables(rotation) {
             let variables = computedVariables(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
-            let expanded = Self.expandVariables(rotation) { variables[$0] }
+            let expanded = CSSSyntax.expandVariables(rotation) { variables[$0] }
             values["rotate"] = expanded.flatMap { $0.isEmpty ? nil : $0 } ?? "0"
         }
         if values["d"] == "inherit" {
@@ -1823,34 +749,50 @@ public struct EBookCSS {
      */
     private func cascaded(for element: EBookChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
         guard !indexed.isEmpty else {
-            return element.attributes["style"].map { Self.parse(support, $0[...], path: chapter.reference.path) } ?? [:]
+            return element.attributes["style"].map { Self.parse(support, CSSSyntax.declarations($0[...]), path: chapter.reference.path) } ?? [:]
         }
-        let context = SelectorMatch(chapter: chapter, instanceRoot: instanceRoot, siblingPositions: siblingPositions,
-                                    languages: languages)
-        let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
-        var matching: [Rule] = []
-        func collect(_ key: String) {
-            guard let rules = indexed[key] else { return }
-            // Only the rightmost term matches this element. Relatives use their own classes.
-            for rule in rules where rule.selector.matches(element, in: context, classTokens: tokens) {
-                matching.append(rule)
+        // Preserve the original URL attributes and even CFI steps, including hidden siblings.
+        func node(_ path: [Int]) -> EBookChapter.Element? {
+            path == element.path ? element : chapter.selectorElement(at: path)
+        }
+        func attributes(_ path: [Int], _ name: String) -> [String: String] {
+            guard let sibling = node(path) else { return [:] }
+            return EBookChapter.Element.urlAttributes.contains(name.lowercased())
+                ? sibling.selectorURLAttributes : sibling.attributes
+        }
+        func parent(_ path: [Int]) -> [Int]? {
+            path.isEmpty || path == instanceRoot ? nil : Array(path.dropLast())
+        }
+        let context = CSSSyntax.Match(cache: selectorCache, name: { path in
+            let item = node(path)
+            return (item?.namespace, item?.name ?? "")
+        }, attribute: { path, key, uri in
+            if key == "id", uri == nil { return node(path)?.id }
+            return attributes(path, key)[uri.map { "{\($0)}\(key)" } ?? key]
+        }, anyAttribute: { path, key in
+            attributes(path, key).compactMap { name, value in
+                name == key || (name.hasPrefix("{") && name.hasSuffix("}\(key)")) ? value : nil
             }
-        }
-        collect("*")
-        collect(element.name)
-        if let id = element.id { collect("#\(id)") }
-        if tokens.count == 1 {
-            collect(".\(tokens[0])")
-        } else if !tokens.isEmpty {
-            for token in Set(tokens) { collect(".\(token)") }
-        }
-        matching.sort {
-            ($0.selector.specificity, $0.order) < ($1.selector.specificity, $1.order)
-        }
+        }, parent: parent, previous: { path in
+            guard path != instanceRoot, let last = path.last, last > 2 else { return nil }
+            return Array(path.dropLast()) + [last - 2]
+        }, children: { path in
+            (0..<(node(path)?.childElementCount ?? 0)).map { path + [($0 + 1) * 2] }
+        }, position: { path, typed in
+            guard let container = parent(path), let step = path.last else { return (1, 1) }
+            if typed { return node(path)?.typePosition }
+            guard let count = node(container)?.childElementCount else { return nil }
+            return (step / 2, count)
+        }, language: { node($0)?.language }, cacheKey: { path in
+            let scope = instanceRoot?.map(String.init).joined(separator: "/") ?? "document"
+            return path.map(String.init).joined(separator: "/") + "|" + scope
+        }, root: { $0.isEmpty })
+        guard let matching = try? context.matching(element.path, indexed: indexed, selector: \.selector, order: \.order)
+        else { return [:] }
         var result = matching.first?.declarations ?? [:]
         for rule in matching.dropFirst() { result.merge(rule.declarations, uniquingKeysWith: Self.preferred) }
         if let style = element.attributes["style"] {
-            result.merge(Self.parse(support, style[...], path: chapter.reference.path), uniquingKeysWith: Self.preferred)
+            result.merge(Self.parse(support, CSSSyntax.declarations(style[...]), path: chapter.reference.path), uniquingKeysWith: Self.preferred)
         }
         return result
     }
@@ -1896,9 +838,9 @@ public struct EBookCSS {
         } else if let parent = chapter.element(at: Array(element.path.dropLast())) {
             inherited = computedVariables(for: parent, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
         } else { inherited = instanceVariables }
-        let custom = local.filter { Self.isCustomProperty($0.key) }.mapValues(\.value)
+        let custom = local.filter { CSSSyntax.isCustomProperty($0.key) }.mapValues(\.value)
         guard !custom.isEmpty else { return inherited }
-        return VariableResolver(declarations: custom, inherited: inherited).values()
+        return CSSSyntax.variables(custom, inheriting: inherited)
     }
 
     /**
@@ -1915,14 +857,14 @@ public struct EBookCSS {
         let local = cascaded(for: element, instanceRoot: instanceRoot)
         var output = local
         if includePresentationAttributes {
-            if output["clip-path"] == nil, let value = element.attributes["clip-path"], !Self.mayUseVariables(value) {
+            if output["clip-path"] == nil, let value = element.attributes["clip-path"], !CSSSyntax.mayUseVariables(value) {
                 output["clip-path"] = Declaration(value: support.clipValue(value) ?? "none",
                                                   important: false, path: chapter.reference.path)
             }
             for (property, value) in element.attributes where (Self.properties.contains(property) || support.additionalProperties.contains(property))
-                && !Self.individualTransforms.contains(property) && Self.mayUseVariables(value) {
+                && !Self.individualTransforms.contains(property) && CSSSyntax.mayUseVariables(value) {
                 let shorthand = property == "marker" || property == "mask" ? property : nil
-                for key in support.expand(property, value: value, pending: Self.mayUseVariables(value)).keys
+                for key in support.expand(property, value: value, pending: CSSSyntax.mayUseVariables(value)).keys
                     where output[key] == nil && (shorthand == nil || element.attributes[key] == nil) {
                     output[key] = Declaration(value: value, important: false, needsExpansion: true,
                                               path: chapter.reference.path, shorthand: shorthand)
@@ -1931,7 +873,7 @@ public struct EBookCSS {
         }
         var variables: Variables?
         for (key, declaration) in output {
-            if Self.isCustomProperty(key) {
+            if CSSSyntax.isCustomProperty(key) {
                 output.removeValue(forKey: key)
                 continue
             }
@@ -1941,10 +883,10 @@ public struct EBookCSS {
                     ? computedVariables(for: element, local: local, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
                     : instanceVariables
             }
-            var value = Self.expandVariables(declaration.value) { variables?[$0] }
+            var value = CSSSyntax.expandVariables(declaration.value) { variables?[$0] }
             if value?.isEmpty == true { value = nil }
             if let shorthand = declaration.shorthand {
-                value = value.flatMap { support.expand(shorthand, value: $0, pending: Self.mayUseVariables($0))[key] }
+                value = value.flatMap { support.expand(shorthand, value: $0, pending: CSSSyntax.mayUseVariables($0))[key] }
                 if shorthand == "inset", value == nil { value = "auto" }
                 if shorthand == "margin", value == nil { value = "0" }
             }
@@ -2039,7 +981,7 @@ public struct EBookCSS {
         var features: [String: Int] = [:]
         for component in components(value[...], separatedBy: ",") {
             let item = component.drop(while: \.isWhitespace)
-            guard let (tag, remainder) = quotedCSSString(item), tag.utf8.count == 4,
+            guard let (tag, remainder) = CSSSyntax.quotedCSSString(item), tag.utf8.count == 4,
                   tag.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
             let setting = remainder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             switch setting {
@@ -2073,7 +1015,7 @@ public struct EBookCSS {
      * @param publication 可选出版物资源提供者。
      * @return 有效的 `FontFace` 实例；缺少 `font-family` 或有效 `src` 时返回 `nil`。
      */
-    private static func fontFace(_ support: any ChapterStyleSupport.Type, _ source: Substring, path: String, publication: (any ChapterResources)?) -> FontFace? {
+    private static func fontFace(_ support: any ChapterStyleSupport.Type, _ source: [CSSSyntax.Declaration], path: String, publication: (any ChapterResources)?) -> FontFace? {
         let declarations = parse(support, source, path: path,
                                  allowing: ["font-family", "font-style", "font-weight", "src", "font-feature-settings", "unicode-range"])
         guard let name = declarations["font-family"]?.value, let family = families(name).first,
@@ -2162,258 +1104,9 @@ public struct EBookCSS {
      * @return 元组 `(url, rest)`，分别为提取出的非空 URL 与紧随其后的剩余子串；不匹配时返回 `nil`。
      */
     public static func address(in source: Substring, allowQuoted: Bool = false) -> (url: String, rest: Substring)? {
-        var text = source.drop(while: \.isWhitespace)
-        let wrapped = text.prefix(4).lowercased() == "url("
-        if wrapped { text = text.dropFirst(4).drop(while: \.isWhitespace) }
-        let quoted = text.first == "\"" || text.first == "'"
-        guard wrapped || (allowQuoted && quoted) else { return nil }
-        let delimiter = quoted ? text.removeFirst() : ")"
-        guard let end = text.firstIndex(of: delimiter), end != text.startIndex else { return nil }
-        let url = text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-        var rest = text[text.index(after: end)...]
-        if wrapped, quoted {
-            rest = rest.drop(while: \.isWhitespace)
-            guard rest.first == ")" else { return nil }
-            rest = rest.dropFirst()
-        }
-        return url.isEmpty ? nil : (url, rest)
+        CSSSyntax.address(source, quoted: allowQuoted)
     }
 
-    /**
-     * @brief 判断属性名是否为合法的 CSS 自定义属性（以 `--` 开头且后续均为标识符字符）。
-     *
-     * @param name 属性名。
-     * @return 合法自定义属性返回 `true`。
-     */
-    private static func isCustomProperty(_ name: String) -> Bool {
-        name.hasPrefix("--") && name.count > 2 && name.allSatisfy(isIdentifierCharacter)
-    }
-
-    /**
-     * @brief 判断字符是否可出现在 CSS 标识符中（字母、数字、`-` 或 `_`）。
-     *
-     * @param character 待检测字符。
-     * @return 合法标识符字符返回 `true`。
-     */
-    private static func isIdentifierCharacter(_ character: Character) -> Bool {
-        character.isLetter || character.isNumber || character == "-" || character == "_"
-    }
-
-    /**
-     * @brief 快速检测属性值字符串中是否可能包含 `var(` 引用（大小写不敏感）。
-     *
-     * @param value 属性值字符串。
-     * @return 包含 `var(` 时返回 `true`。
-     */
-    private static func mayUseVariables(_ value: String) -> Bool {
-        value.range(of: "var(", options: .caseInsensitive) != nil
-    }
-
-    /**
-     * @brief 描述属性值中单次顶层 `var(--name[, fallback])` 函数调用的位置与参数。
-     */
-    private struct VariableCall {
-        /// @brief 整个 `var(...)` 在原字符串中的范围。
-        let range: Range<String.Index>
-        /// @brief 被引用的自定义属性名称。
-        let name: String
-        /// @brief 可选的逗号后回退值子串。
-        let fallback: Substring?
-    }
-
-    /**
-     * @brief 扫描属性值子串并提取全部顶层 `var(...)` 调用，自动跳过字符串字面量与 `url(...)`。
-     *
-     * @param source 待扫描的属性值子串。
-     * @return 提取出的 `VariableCall` 列表；括号未闭合、变量名非法或调用数达上限（1024）时返回 `nil`。
-     */
-    private static func variableCalls(in source: Substring) -> [VariableCall]? {
-        var result: [VariableCall] = []
-        var index = source.startIndex
-        var quote: Character?
-        var escaped = false
-        while index < source.endIndex {
-            let start = index
-            let character = source[index]
-            source.formIndex(after: &index)
-            if escaped { escaped = false; continue }
-            if character == "\\" { escaped = true; continue }
-            if let active = quote {
-                if character == active { quote = nil }
-                continue
-            }
-            if character == "'" || character == "\"" { quote = character; continue }
-            guard character == "v" || character == "V" || character == "u" || character == "U",
-                  start == source.startIndex || !isIdentifierCharacter(source[source.index(before: start)]) else { continue }
-            let prefix = source[start...].prefix(4).lowercased()
-            guard prefix == "var(" || prefix == "url(",
-                  let body = source.index(start, offsetBy: 4, limitedBy: source.endIndex) else { continue }
-            guard let end = endOfFunction(source[body...]) else { return nil }
-            index = source.index(after: end)
-            if prefix == "url(" { continue }
-            let argument = source[body..<end]
-            let comma = boundaries(in: argument, for: [","]).first(where: { _ in true })
-            let name = argument[..<(comma ?? argument.endIndex)].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isCustomProperty(name), result.count < 1024 else { return nil }
-            result.append(VariableCall(range: start..<index, name: name, fallback: comma.map { argument[argument.index(after: $0)...] }))
-        }
-        return result
-    }
-
-    /**
-     * @brief 查找函数参数体中与起始 `(` 匹配的右括号 `)` 索引（忽略引号及转义字符）。
-     *
-     * @param source 紧跟在左括号 `(` 之后的子串。
-     * @return 匹配的右括号 `)` 索引；未找到时返回 `nil`。
-     */
-    private static func endOfFunction(_ source: Substring) -> String.Index? {
-        var depth = 1
-        var quote: Character?
-        var escaped = false
-        for index in source.indices {
-            let character = source[index]
-            if escaped { escaped = false; continue }
-            if character == "\\" { escaped = true; continue }
-            if let active = quote {
-                if character == active { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == "(" { depth += 1 }
-            else if character == ")" {
-                depth -= 1
-                if depth == 0 { return index }
-            }
-        }
-        return nil
-    }
-
-    /// @brief 单次变量展开结果的 UTF-8 字节长度上限（64 KiB），防止指数级展开攻击。
-    private static let variableLengthLimit = 64 * 1024
-    /// @brief 嵌套 `var()` 展开与回退的最大递归深度上限（64 层）。
-    private static let variableDepthLimit = 64
-
-    /**
-     * @brief 递归展开属性值中的所有 `var()` 引用，并在缺失时尝试展开回退表达式。
-     *
-     * @param value 待展开的原始属性值。
-     * @param depth 当前递归深度。
-     * @param lookup 按变量名查找已解析值的闭包。
-     * @return 展开并去除首尾空白后的字符串；超出深度/长度限制或任一引用无有效值且无有效回退时返回 `nil`。
-     */
-    private static func expandVariables(_ value: String, depth: Int = 0, lookup: (String) -> String?) -> String? {
-        guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
-              let calls = variableCalls(in: value[...]) else { return nil }
-        if calls.isEmpty { return value }
-        var output = ""
-        var length = 0
-        var cursor = value.startIndex
-        for call in calls {
-            let literal = value[cursor..<call.range.lowerBound]
-            guard let replacement = lookup(call.name) ?? call.fallback.flatMap({
-                expandVariables(String($0), depth: depth + 1, lookup: lookup)
-            }) else { return nil }
-            length += literal.utf8.count + replacement.utf8.count + 2
-            guard length <= variableLengthLimit else { return nil }
-            output += literal
-            // Substitution operates on tokens. Keep adjacent literals from becoming new dimensions or identifiers.
-            output += " " + replacement + " "
-            cursor = call.range.upperBound
-        }
-        let tail = value[cursor...]
-        guard length + tail.utf8.count <= variableLengthLimit else { return nil }
-        output += tail
-        return output.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /**
-     * @brief 单个元素范围内 CSS 自定义属性的依赖环检测与求值求解器。
-     */
-    private final class VariableResolver {
-        /// @brief 当前元素本地声明的自定义属性表。
-        private let declarations: Variables
-        /// @brief 从父元素或 `<use>` 宿主继承的自定义属性表。
-        private let inherited: Variables
-        /// @brief 已完成求值的自定义属性缓存。
-        private var complete: Variables = [:]
-        /// @brief 因环路、深度超限或求值失败而被标记为无效的变量名集合。
-        private var invalid = Set<String>()
-
-        /**
-         * @brief 使用本地声明与继承变量初始化求解器。
-         *
-         * @param declarations 当前元素本地声明的 `--*` 变量。
-         * @param inherited 继承的 `--*` 变量。
-         */
-        init(declarations: Variables, inherited: Variables) {
-            self.declarations = declarations
-            self.inherited = inherited
-        }
-
-        /**
-         * @brief 递归提取变量值及其回退表达式中引用的全部自定义属性名。
-         *
-         * @param value 变量声明值子串。
-         * @param depth 当前递归深度。
-         * @return 依赖的自定义属性名列表。
-         */
-        private func dependencies(_ value: Substring, depth: Int = 0) -> [String] {
-            guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
-                  let calls = variableCalls(in: value) else { return [] }
-            return calls.flatMap { call in [call.name] + (call.fallback.map { dependencies($0, depth: depth + 1) } ?? []) }
-        }
-
-        /**
-         * @brief 执行有向依赖图环检测并计算元素最终全部自定义属性的值。
-         *
-         * @return 合并继承与本地求值结果后的变量字典（无效变量会被移除）。
-         */
-        func values() -> Variables {
-            var stack: [String] = []
-            var positions: [String: Int] = [:]
-            var visited = Set<String>()
-            func detectCycles(_ name: String) {
-                if let position = positions[name] {
-                    invalid.formUnion(stack[position...])
-                    return
-                }
-                guard let value = declarations[name], visited.insert(name).inserted else { return }
-                guard stack.count < variableDepthLimit else { invalid.insert(name); return }
-                positions[name] = stack.count
-                stack.append(name)
-                for dependency in dependencies(value[...]) { detectCycles(dependency) }
-                stack.removeLast()
-                positions.removeValue(forKey: name)
-            }
-            let names = declarations.keys.sorted()
-            for name in names { detectCycles(name) }
-            var result = inherited
-            for name in names { result[name] = value(for: name, depth: 0) }
-            return result
-        }
-
-        /**
-         * @brief 按需递归求值单个自定义属性并缓存结果（支持 `initial`/`inherit`/`unset`/`revert`）。
-         *
-         * @param name 自定义属性名。
-         * @param depth 当前递归深度。
-         * @return 计算得到的字符串值；无效或为 `initial` 时返回 `nil`。
-         */
-        private func value(for name: String, depth: Int) -> String? {
-            if let value = complete[name] { return value }
-            guard !invalid.contains(name), depth < variableDepthLimit else { return nil }
-            guard let raw = declarations[name] else { return inherited[name] }
-            let value: String?
-            switch raw.lowercased() {
-            case "initial": value = nil
-            case "inherit", "unset", "revert", "revert-layer": value = inherited[name]
-            default:
-                value = expandVariables(raw, depth: depth) { [self] in self.value(for: $0, depth: depth + 1) }
-            }
-            if let value { complete[name] = value }
-            else { invalid.insert(name) }
-            return value
-        }
-    }
 
     /**
      * @brief 解析 CSS `d` 属性值（`path("...")`、引号路径串或 `none`/`inherit` 关键字）并校验路径有效性。
@@ -2438,51 +1131,11 @@ public struct EBookCSS {
         }
         let quoted = argument.trimmingCharacters(in: .whitespacesAndNewlines)
         guard support.supportsPathSize(quoted),
-              let (data, rest) = quotedCSSString(quoted[...]), rest.isEmpty,
+              let (data, rest) = CSSSyntax.quotedCSSString(quoted[...]), rest.isEmpty,
               support.supportsPath(data) else { return nil }
         return data
     }
 
-    /**
-     * @brief 解析 CSS 单引号或双引号字符串字面量，处理换行续行与十六进制 Unicode 转义序列。
-     *
-     * @param value 以引号开头的 CSS 子串。
-     * @return 元组 `(decoded, rest)`，分别为解码后的字符串内容与闭合引号后的剩余文本；格式非法时返回 `nil`。
-     */
-    private static func quotedCSSString(_ value: Substring) -> (String, String)? {
-        guard let quote = value.unicodeScalars.first, quote == "\"" || quote == "'" else { return nil }
-        var rest = value.unicodeScalars.dropFirst()
-        var data = String.UnicodeScalarView()
-        let newlines: Set<Unicode.Scalar> = ["\n", "\r", "\u{c}"]
-        while let scalar = rest.popFirst() {
-            if scalar == quote { return (String(data), String(rest)) }
-            if newlines.contains(scalar) { return nil }
-            guard scalar == "\\" else {
-                data.append(scalar)
-                continue
-            }
-            guard let escaped = rest.first else { return nil }
-            if newlines.contains(escaped) {
-                rest.removeFirst()
-                if escaped == "\r", rest.first == "\n" { rest.removeFirst() }
-                continue
-            }
-            let hex = rest.prefix(6).prefix(while: { "0123456789abcdefABCDEF".unicodeScalars.contains($0) })
-            if hex.isEmpty {
-                data.append(rest.removeFirst())
-            } else {
-                rest.removeFirst(hex.count)
-                guard let codePoint = UInt32(String(hex), radix: 16), codePoint != 0,
-                      let decoded = Unicode.Scalar(codePoint) else { return nil }
-                if let next = rest.first, next == " " || next == "\t" || newlines.contains(next) {
-                    rest.removeFirst()
-                    if next == "\r", rest.first == "\n" { rest.removeFirst() }
-                }
-                data.append(decoded)
-            }
-        }
-        return nil
-    }
 
     /**
      * @brief 校验 SVG `paint-order` 属性值是否有效。
@@ -2605,13 +1258,11 @@ public struct EBookCSS {
      * @param allowed 可选属性名白名单；为 `nil` 时使用默认受支持属性集与 `support.additionalProperties`。
      * @return 解析并按 `!important` 与后写优先合并后的声明字典。
      */
-    private static func parse(_ support: any ChapterStyleSupport.Type, _ source: Substring, path: String, allowing allowed: Set<String>? = nil) -> [String: Declaration] {
+    private static func parse(_ support: any ChapterStyleSupport.Type, _ source: [CSSSyntax.Declaration], path: String, allowing allowed: Set<String>? = nil) -> [String: Declaration] {
         var result: [String: Declaration] = [:]
-        for entry in components(source, separatedBy: ";") {
-            let pair = entry.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard pair.count == 2 else { continue }
-            let name = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let custom = isCustomProperty(name)
+        for entry in source {
+            let name = entry.name
+            let custom = CSSSyntax.isCustomProperty(name)
             let property = switch custom ? name : name.lowercased() {
             case "-webkit-transform": "transform"
             case "-webkit-transform-origin": "transform-origin"
@@ -2622,11 +1273,9 @@ public struct EBookCSS {
             case let standard: standard
             }
             guard custom || (allowed?.contains(property) ?? (properties.contains(property) || support.additionalProperties.contains(property))) else { continue }
-            var value = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            let important = value.lowercased().hasSuffix("!important")
-            if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard custom || !value.isEmpty else { continue }
-            let usesVariables = mayUseVariables(value)
+            var value = entry.value
+            let important = entry.important
+            let usesVariables = CSSSyntax.mayUseVariables(value)
             if property == "d", !usesVariables {
                 guard let pathData = svgPathDeclaration(support, value) else { continue }
                 value = pathData
@@ -2656,7 +1305,7 @@ public struct EBookCSS {
             let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset" || property == "margin"
                 || property == "border-radius" || property == "background" || support.isShorthand(property))
             for (key, component) in support.expand(property, value: value, pending: usesVariables) {
-                let needsExpansion = pending || (component == value ? usesVariables : mayUseVariables(component))
+                let needsExpansion = pending || (component == value ? usesVariables : CSSSyntax.mayUseVariables(component))
                 let declaration = Declaration(value: pending ? value : component, important: important,
                                               needsExpansion: needsExpansion, path: path, shorthand: pending ? property : nil)
                 result[key] = result[key].map { preferred($0, declaration) } ?? declaration
@@ -2674,14 +1323,7 @@ public struct EBookCSS {
      * @return 拆分得到的子串数组。
      */
     public static func components(_ source: Substring, separatedBy separator: Character, skippingBrackets: Bool = false) -> [Substring] {
-        var start = source.startIndex
-        var components: [Substring] = []
-        for index in boundaries(in: source, for: [separator], skippingBrackets: skippingBrackets) {
-            components.append(source[start..<index])
-            start = source.index(after: index)
-        }
-        components.append(source[start...])
-        return components
+        CSSSyntax.components(source, separatedBy: separator, skippingBrackets: skippingBrackets)
     }
 
     /**
@@ -2691,67 +1333,7 @@ public struct EBookCSS {
      * @return 拆分出的非空词元子串数组。
      */
     public static func words(in source: Substring) -> [Substring] {
-        var start = source.startIndex
-        var words: [Substring] = []
-        for index in boundaries(in: source, for: [" ", "\t", "\r", "\n", "\r\n", "\u{000C}"]) {
-            if start < index { words.append(source[start..<index]) }
-            start = source.index(after: index)
-        }
-        if start < source.endIndex { words.append(source[start...]) }
-        return words
-    }
-
-    /**
-     * @brief 判断字符是否属于 CSS 语法定义的空白字符（空格、制表、换行、回车、换页）。
-     *
-     * @param character 待检测字符。
-     * @return 为 CSS 空白字符时返回 `true`。
-     */
-    private static func isCSSWhitespace(_ character: Character) -> Bool {
-        switch character {
-        case " ", "\t", "\n", "\r", "\r\n", "\u{c}": return true
-        default: return false
-        }
-    }
-
-    /**
-     * @brief 生成 CSS 子串中所有位于顶层（非引号、非转义、非圆括号及可选非方括号内）的分隔符索引序列。
-     *
-     * @param source 待扫描子串。
-     * @param separators 目标分隔字符集合。
-     * @param skippingBrackets 是否追踪方括号嵌套深度，默认为 `false`。
-     * @return 满足条件的顶层字符索引懒序列。
-     */
-    private static func boundaries(in source: Substring, for separators: Set<Character>,
-                                   skippingBrackets: Bool = false) -> some Sequence<String.Index> {
-        var depth = 0
-        var bracketDepth = 0
-        var quote: Character?
-        var escaped = false
-        var iterator = source.indices.makeIterator()
-        return AnyIterator {
-            while let index = iterator.next() {
-                let character = source[index]
-                if escaped { escaped = false; continue }
-                if character == "\\" { escaped = true; continue }
-                if let active = quote {
-                    if character == active { quote = nil }
-                } else if character == "\"" || character == "'" {
-                    quote = character
-                } else if character == "(" {
-                    depth += 1
-                } else if character == ")" {
-                    depth = max(0, depth - 1)
-                } else if skippingBrackets, character == "[" {
-                    bracketDepth += 1
-                } else if skippingBrackets, character == "]" {
-                    bracketDepth = max(0, bracketDepth - 1)
-                } else if depth == 0, bracketDepth == 0, separators.contains(character) {
-                    return index
-                }
-            }
-            return nil
-        }
+        CSSSyntax.words(in: source)
     }
 
     /**
@@ -2763,33 +1345,5 @@ public struct EBookCSS {
      */
     private static func preferred(_ first: Declaration, _ second: Declaration) -> Declaration {
         first.important && !second.important ? first : second
-    }
-
-    /**
-     * @brief 查找规则块内与起始 `{` 匹配的闭合 `}` 索引（自动忽略引号、转义与嵌套 `{}`）。
-     *
-     * @param text 紧跟在开大括号 `{` 之后的子串。
-     * @return 匹配的闭大括号 `}` 索引；块未闭合时返回 `nil`。
-     */
-    private static func endOfBlock(_ text: Substring) -> String.Index? {
-        var depth = 1
-        var quote: Character?
-        var escaped = false
-        for index in text.indices {
-            let character = text[index]
-            if escaped { escaped = false; continue }
-            if character == "\\" { escaped = true; continue }
-            if let active = quote {
-                if character == active { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == "{" {
-                depth += 1
-            } else if character == "}" {
-                depth -= 1
-                if depth == 0 { return index }
-            }
-        }
-        return nil
     }
 }

@@ -1,0 +1,207 @@
+import CSS
+import GraphicsCore
+import XCTest
+
+private struct Tree: CSSElementTree {
+    var inline: String?
+    var cyclic = false
+    func name(_ id: Int) -> (namespace: String?, local: String) {
+        (id == 4 ? "urn:svg" : nil, ["body", "section", "p", "p", "linearGradient"][id])
+    }
+    func attribute(_ local: String, namespace: String?, of id: Int) -> String? {
+        switch (id, local, namespace) {
+        case (0, "lang", nil): "zh-Hant"
+        case (2, "hidden", nil): ""
+        case (3, "class", nil): "selected foo:bar"
+        case (3, "id", nil): "x"
+        case (3, "title", nil): "a,b"
+        case (3, "style", nil): inline
+        case (4, "href", "urn:links"): "Asset"
+        default: nil
+        }
+    }
+    func parent(_ id: Int) -> Int? {
+        if cyclic { return id }
+        return id == 0 ? nil : id == 1 ? 0 : 1
+    }
+    func children(_ id: Int) -> [Int] { id == 0 ? [1] : id == 1 ? [2, 3, 4] : [] }
+    func presentation(_ id: Int) -> [String: String] { ["fill": "orange", "stroke": "green"] }
+}
+
+@MainActor
+final class CascadeTests: XCTestCase {
+    private func cascade(_ text: String, profile: CSSProfile = .xhtml) throws -> CSSCascade {
+        try CSSCascade(sheets: [CSSSheet(text, source: "book.css")], profile: profile, viewport: .init(width: 640, height: 480))
+    }
+
+    func testDeclarationRecoveryAndEscapes() throws {
+        let prefix = "/* 中 */ p { "
+        let sheet = try CSSSheet(prefix + #"bad; c\6flor: red ! IMPORTANT; color:blue; content:"/*;:*/"; --X:fn(a;b); } @unknown {p{color:green}}"#, source: "a")
+        XCTAssertTrue(sheet.diagnostics.first?.hasPrefix("a:\(prefix.utf8.count):") == true)
+        XCTAssertEqual(sheet.diagnostics.count, 2)
+        let style = try CSSCascade(sheets: [sheet], profile: .xhtml, viewport: .init(width: 1, height: 2))
+            .style(for: 3, in: Tree())
+        XCTAssertEqual(style["COLOR"]?.tokens, "red")
+        XCTAssertEqual(style["content"]?.tokens, "\"/*;:*/\"")
+        XCTAssertEqual(style["--X"]?.tokens, "fn(a;b)")
+        XCTAssertNil(style["--x"])
+    }
+
+    func testMalformedSelectorDoesNotConsumeFollowingRule() throws {
+        let c = try cascade("p[title='x' { color: red !important } p { color: blue }")
+        XCTAssertEqual(try c.style(for: 3, in: Tree())["color"]?.tokens, "blue")
+    }
+
+    func testRelationsAndSpecificity() throws {
+        let c = try cascade(#"""
+        :root > section [hidden] + p:last-of-type:nth-child(2 of p):lang(zh) { a: yes }
+        p ~ .foo\:bar[title="a,b"]:not(:first-child) { b: yes }
+        .\73 elected { c: yes }
+        :is(#x, .other) { color: red }
+        p.selected[title] { color: blue }
+        :where(#x) { color: green }
+        p:unknown, * { bad: 1 }
+        p:only-of-type { bad: 2 }
+        """#)
+        let s = try c.style(for: 3, in: Tree())
+        for key in ["a", "b", "c"] { XCTAssertEqual(s[key]?.tokens, "yes", key) }
+        XCTAssertEqual(s["color"]?.tokens, "red")
+        XCTAssertNil(s["bad"])
+        XCTAssertNil(s["fill"])
+    }
+
+    func testNamespacesAndPresentation() throws {
+        let c = try cascade("""
+        @namespace s "urn:svg"; @namespace l url(urn:links);
+        s|linearGradient[l|href='asset' i] { width: 50% }
+        s|lineargradient { opacity: .1 }
+        missing|* { stroke: red }
+        * { fill: blue }
+        """, profile: .svg)
+        let s = try c.style(for: 4, in: Tree())
+        XCTAssertEqual(s["width"]?.tokens, "50%")
+        XCTAssertEqual(s["stroke"]?.tokens, "green")
+        XCTAssertEqual(s["fill"]?.tokens, "blue")
+        XCTAssertNil(s["opacity"])
+    }
+
+    func testOriginAndInline() throws {
+        let sheets = try [
+            CSSSheet("p{color:red!important; width: 1px}", source: "ua", origin: .userAgent),
+            CSSSheet("p{color:green!important; height:2px!important}", source: "user", origin: .user),
+            CSSSheet("#x{color:blue!important; height:5px!important; width:3px; padding: 1px!important}", source: "author")
+        ]
+        let c = try CSSCascade(sheets: sheets, profile: .xhtml, viewport: .init(width: 320, height: 240))
+        let s = try c.style(for: 3, in: Tree(inline: "color: pink!important; height:1px!important; width:4px; padding-left:2px"))
+        XCTAssertEqual(s["color"]?.source, "ua")
+        XCTAssertEqual(s["height"]?.source, "user")
+        XCTAssertEqual(s["width"]?.tokens, "4px")
+        XCTAssertEqual(s["padding-left"]?.tokens, "1px")
+    }
+
+    func testInvalidShorthandBeforeAndAfterVariableSubstitution() throws {
+        let sheet = try CSSSheet("""
+        p { margin: 8px; margin: 1px 2px 3px 4px 5px !important; margin: inherit 4px;
+            gap: 3px; gap: 1px 2px 3px; --bad: initial 5px; padding: 7px; padding: var(--bad) }
+        """, source: "shorthand.css")
+        XCTAssertEqual(sheet.diagnostics.count, 3)
+        let c = try CSSCascade(sheets: [sheet], profile: .xhtml, viewport: .init(width: 300, height: 400))
+        let style = try c.style(for: 3, in: Tree(inline: "margin: 2px 3px 4px 5px 6px"))
+        XCTAssertEqual(style["margin-top"]?.tokens, "8px")
+        XCTAssertEqual(style["column-gap"]?.tokens, "3px")
+        XCTAssertEqual(style["padding-right"]?.tokens, "0px")
+    }
+
+    func testInheritanceVariablesAndShorthands() throws {
+        let c = try cascade("""
+        section { color: red; --X: 2px 3px 4px; width: 9px; font-size: 20px }
+        p { --a:var(--b); --b:var(--a); color:currentColor; font-size:unset; width:inherit;
+            margin:var(--X); margin-right:5px; height:var(--a, 7px); opacity:initial }
+        """)
+        let parent = try c.style(for: 1, in: Tree())
+        let child = try c.style(for: 3, in: Tree(), inheriting: parent)
+        XCTAssertEqual(child["color"]?.tokens, "red")
+        XCTAssertEqual(child["width"]?.tokens, "9px")
+        XCTAssertEqual(child["font-size"]?.tokens, "20px")
+        XCTAssertEqual(child["height"]?.tokens, "7px")
+        XCTAssertEqual(child["opacity"]?.tokens, "1")
+        XCTAssertNil(child["--a"])
+        XCTAssertEqual(["top", "right", "bottom", "left"].map { child["margin-" + $0]?.tokens },
+                       ["2px", "5px", "4px", "3px"])
+    }
+
+    func testImportsAndActiveFonts() throws {
+        let prefix = "/* 书 */ "
+        let sheet = try CSSSheet(prefix + #"""
+        @import url(a\20 b.css) screen and (min-width: 500px);
+        @import "other.css";
+        @import "a b.css";
+        @import "missing";
+        @media (orientation: portrait) { p { width: 1px } }
+        """#, source: "root")
+        XCTAssertEqual(sheet.imports.map(\.reference), ["a b.css", "other.css", "a b.css", "missing"])
+        XCTAssertEqual(sheet.imports.first?.byteOffset, prefix.utf8.count)
+        let child = try CSSSheet(#"""
+        @import "root";
+        @font-face { font-family:"Book"; font-weight: 300 700; src: local("B"), url("f\20 x.woff2") format("woff2") }
+        p { width: 7px; background-image:url(a.png) }
+        """#, source: "A/common.css")
+        let other = try CSSSheet("p{width:5px}", source: "B/common.css")
+        let expanded = try sheet.expandingImports { base, url in
+            if base == "A/common.css" { return sheet }
+            return url == "other.css" ? other : url == "missing" ? nil : child
+        }
+        XCTAssertEqual(expanded.diagnostics.count, 3)
+        XCTAssertTrue(expanded.imports.isEmpty)
+        let wide = try CSSCascade(sheets: [expanded], profile: .xhtml, viewport: .init(width: 640, height: 300))
+        let small = try CSSCascade(sheets: [expanded], profile: .xhtml, viewport: .init(width: 320, height: 600))
+        XCTAssertEqual(wide.activeFontFaces.count, 2)
+        XCTAssertEqual(small.activeFontFaces.count, 1)
+        let face = try XCTUnwrap(wide.activeFontFaces.first)
+        XCTAssertEqual(face.family, "Book")
+        XCTAssertEqual(face.descriptors["font-weight"], "300 700")
+        guard case .local("B") = face.sources.first,
+              case .url("f x.woff2", "A/common.css", "woff2") = face.sources.last else { return XCTFail("font sources") }
+        XCTAssertEqual(try wide.style(for: 3, in: Tree())["width"]?.source, "A/common.css")
+        XCTAssertEqual(try small.style(for: 3, in: Tree())["width"]?.tokens, "1px")
+    }
+
+    func testSourceOrderAndEscapedAttributeNames() throws {
+        let c = try cascade(#"""
+        .selected { opacity: .25 }
+        [\74 itle="a,b"] { opacity: .5; padding: 3px 4px }
+        .selected { opacity: .75; padding-bottom: 5px }
+        """#)
+        let style = try c.style(for: 3, in: Tree())
+        XCTAssertEqual(style["opacity"]?.tokens, ".75")
+        XCTAssertEqual(style["padding-top"]?.tokens, "3px")
+        XCTAssertEqual(style["padding-bottom"]?.tokens, "5px")
+    }
+
+    func testExpansionBudgetAndImportDepth() throws {
+        let root = try CSSSheet("@import 'more';", source: "0")
+        XCTAssertThrowsError(try root.expandingImports { source, _ in
+            try CSSSheet("@import 'more';", source: source + "x")
+        }) { guard case CSSError.limitExceeded = $0 else { return XCTFail("wrong import limit") } }
+        let variables = (0..<40).map { "--v\($0):var(--big)" }.joined(separator: ";")
+        let c = try cascade("p { --big:" + String(repeating: "x", count: 60_000) + ";" + variables + "}")
+        XCTAssertThrowsError(try c.style(for: 3, in: Tree())) {
+            guard case CSSError.limitExceeded = $0 else { return XCTFail("wrong expansion limit") }
+        }
+    }
+
+    func testLimits() throws {
+        XCTAssertThrowsError(try CSSSheet(String(repeating: "p{x:y}", count: 4097), source: "limits"))
+        XCTAssertThrowsError(try CSSCascade(sheets: [], profile: .svg, viewport: .init(width: -1, height: 1)))
+        XCTAssertThrowsError(try cascade(":lang(en) {color:red}").style(for: 3, in: Tree(cyclic: true)))
+    }
+
+    func testCancellation() async throws {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try CSSSheet("p { color:red }", source: "cancel")
+        }
+        do { _ = try await task.value; XCTFail("cancellation lost") }
+        catch is CancellationError {}
+    }
+}

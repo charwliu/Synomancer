@@ -240,8 +240,10 @@ def verify(sdk, target, modules, root):
                 s["pathComponents"] == ["CSSError", "localizedDescription"]
                 and "::SYNTHESIZED::" in s["identifier"]["precise"])]
         if name == "CSS" and label == "contract":
-            # Stage one ships value accessors, before the cascade and complex properties.
-            types = {"CSSError", "CSSColor", "CSSLength", "CSSLengthContext"}
+            # Stage two ships the cascade and value accessors, before complex properties.
+            types = {"CSSError", "CSSColor", "CSSLength", "CSSLengthContext",
+                     "CSSProfile", "CSSOrigin", "CSSElementTree", "CSSFontSource",
+                     "CSSFontFaceRule", "CSSSheet", "CSSCascade"}
             accessors = {"color(_:)", "length(_:)", "subscript(_:)"}
             symbols = [s for s in symbols if s["pathComponents"][0] in types or
                        (s["pathComponents"][0] == "CSSComputedStyle" and
@@ -263,7 +265,7 @@ def verify(sdk, target, modules, root):
                            if expected.get(key) != actual.get(key)]
                 raise ValueError(f"{target}: {name} public API mismatch: {changes}")
             if name == "CSS":
-                # Downstream designs still need the unimplemented cascade declarations.
+                # Downstream designs still need the remaining complex value declarations.
                 swift("-emit-module", "-module-name", name, "-package-name", "CSS", src)
             print(f"{target}: {name} matched {len(actual)} public symbols", flush=True)
         else:

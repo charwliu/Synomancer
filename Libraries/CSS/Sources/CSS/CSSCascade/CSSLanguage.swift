@@ -1,5 +1,5 @@
 /**
- * @file EBookLanguage.swift
+ * @file CSSLanguage.swift
  * @brief 实现用于 CSS 扩展语言过滤的 BCP 47 语言标签解析与规范化。
  */
 
@@ -10,7 +10,7 @@ import Foundation
  *
  * 在映射过时标签、语言别名、地区别名及扩展语言前缀的同时，保留作者显式声明的文字脚本（script）与变体（variant）。
  */
-public enum EBookLanguage {
+@_spi(Parsing) public enum CSSLanguage {
     /**
      * @brief 解析并规范化 BCP 47 语言标签或语言范围，返回小写规范子标签序列。
      *

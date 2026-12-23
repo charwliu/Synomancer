@@ -76,7 +76,7 @@ public typealias PublicationSource = PublicationCore.PublicationSource
 /// @brief HTML/XHTML/XML 标记解析辅助类型。
 @_spi(Reader) public typealias Markup = PublicationCore.EBookMarkup
 /// @brief 电子书语言标识与文字方向/语种判定工具。
-@_spi(Reader) public typealias Language = PublicationCore.EBookLanguage
+@_spi(Reader) public typealias Language = EBookStyles.EBookLanguage
 /// @brief 底层源文档定位点辅助类型。
 @_spi(Reader) public typealias SourcePoint = PublicationCore.EBookPoint
 /// @brief Kindle（PDB/PalmDOC/MOBI/KF8）容器文件解析器。

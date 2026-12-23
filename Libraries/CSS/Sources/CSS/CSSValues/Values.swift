@@ -37,7 +37,7 @@ public struct CSSLength: Sendable {
 
 // The cascade supplies these tokens after shorthand expansion and inheritance.
 public struct CSSComputedStyle: Sendable {
-    private let values: [String: (tokens: String, source: String)]
+    let values: [String: (tokens: String, source: String)]
 
     @_spi(Values) public init(values: [String: (tokens: String, source: String)]) {
         self.values = values
