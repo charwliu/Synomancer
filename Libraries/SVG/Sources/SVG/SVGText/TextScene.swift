@@ -8,48 +8,60 @@ import Foundation
 import GraphicsCore
 
 extension SceneBuilder {
-    /**
-     * @brief 解析 `<textPath>` 元素引用的目标 `<path>` 几何度量及其起始弧长偏移。
-     *
-     * @param id `<textPath>` 元素在 `document.nodes` 中的索引。
-     * @return 由变换后路径弧长度量器与 `startOffset` 长度值组成的二元组。
-     * @throws SVGError 当引用为外部资源、目标缺失、循环引用、属性不受支持、路径段数超限或路径长度为零时抛出。
-     */
-    private func textPath(_ id: Int, world: Affine2D) throws -> (PathMeasure, Double) {
+    /// Resolve before collecting characters so a missing guide cannot move
+    /// the cursor, split an anchor chunk or enter the accessibility text.
+    func textPathTarget(_ id: Int) throws -> Int? {
         let node = document.nodes[id]
+        if node.geometry != nil { return id }
+        guard let ref = node.href, !ref.isEmpty else { return nil }
+        let key: String
+        if ref.hasPrefix("#") {
+            key = String(ref.dropFirst())
+        } else if node.attributes["path"] != nil, document.ids[ref] != nil,
+                  !ref.contains(where: { "/:#?".contains($0) }) {
+            // Some SVG 2 files use a bare local ID as the fallback.
+            key = ref
+        } else { throw SVGError.forbiddenResource }
+        guard let target = document.ids[key] else { throw SVGError.missingResource(ref) }
+        guard target != id else { throw SVGError.cyclicReference }
+        switch document.nodes[target].name {
+        case "path", "rect", "circle", "ellipse", "line", "polygon", "polyline": return target
+        default: return nil
+        }
+    }
+
+    private func textPath(_ id: Int, user: Size2D, world: Affine2D) throws -> (PathMeasure, Double) {
+        let node = document.nodes[id]
+        let side = node.attributes["side"] ?? "left"
         guard (node.attributes["method"] ?? "align") == "align",
-              (node.attributes["side"] ?? "left") == "left" else { throw SVGError.unsupported("textPath") }
-        let path: [PathElement2D]
+              side == "left" || side == "right" else { throw SVGError.unsupported("textPath") }
+        var path: [PathElement2D]
         let transform: Affine2D
         if let inline = node.geometry {
             path = inline
             transform = .identity
         } else {
-            guard let ref = node.href else { throw SVGError.forbiddenResource }
-            let key: String
-            if ref.hasPrefix("#") {
-                key = String(ref.dropFirst())
-            } else if node.attributes["path"] != nil, document.ids[ref] != nil,
-                      !ref.contains(where: { "/:#?".contains($0) }) {
-                // Some SVG 2 files use a bare local ID as the fallback.
-                key = ref
-            } else { throw SVGError.forbiddenResource }
-            guard let target = document.ids[key] else { throw SVGError.missingResource(ref) }
-            guard target != id else { throw SVGError.cyclicReference }
-            guard document.nodes[target].name == "path", let geometry = document.nodes[target].geometry else {
-                throw SVGError.unsupported("textPath")
+            guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
+            let shape = document.nodes[target]
+            let style = try gradients.style(target)
+            path = try Shapes(user: user, style: style, node: shape).path()
+            // The shared rounded-rect builder starts at twelve o’clock.
+            // SVG ellipse and circle equivalent paths start at three.
+            if (shape.name == "circle" || shape.name == "ellipse"), path.count == 6,
+               case .cubic(_, _, let right) = path[1] {
+                path = [.move(right), path[2], path[3], path[4], path[1], .close]
             }
-            path = geometry
-            transform = try svgTransform(gradients.style(target)["transform"]?.tokens)
+            transform = try svgTransform(style["transform"]?.tokens)
         }
         guard path.count <= segments else { throw SVGError.limitExceeded }
         segments -= path.count
         // Measure in local coordinates, with a viewport-space error bound.
         let scale = 0.5 * (hypot(world.a + world.d, world.b - world.c)
                          + hypot(world.a - world.d, world.b + world.c))
-        let measure = try PathMeasure(path.map { $0.mapped(transform) }, tolerance: 0.05 / max(1, scale))
+        let guide = side == "right" ? try reversedGuide(path, transform: transform) : path.map { $0.mapped(transform) }
+        let measure = try PathMeasure(guide, tolerance: 0.05 / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
-        let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: viewport.size)
+        let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: user)
         return (measure, offset)
     }
 
@@ -127,7 +139,7 @@ extension SceneBuilder {
             try Task.checkCancellation()
             if part.pathID != pathID {
                 pathID = part.pathID
-                line = try pathID.map { try textPath($0, world: world) }
+                line = try pathID.map { try textPath($0, user: user, world: world) }
                 cursor = .zero
             }
             let input = try map.range(part.range, in: .unicodeScalar)
@@ -203,4 +215,39 @@ extension SceneBuilder {
         }
         return bounds
     }
+}
+
+/// Reverse each edge and the order of the contours before measuring. Explicit
+/// closing edges retain their length without joining disjoint subpaths.
+private func reversedGuide(_ guide: [PathElement2D], transform: Affine2D) throws -> [PathElement2D] {
+    var current = Point2D.zero
+    var start = Point2D.zero
+    var hasContour = false
+    var reversed: [PathElement2D] = []
+    reversed.reserveCapacity(guide.count)
+    for (i, edge) in guide.enumerated() {
+        if i.isMultiple(of: 512) { try Task.checkCancellation() }
+        switch edge.mapped(transform) {
+        case .move(let p):
+            if hasContour { reversed.append(.move(current)) }
+            start = p
+            current = p
+            hasContour = true
+        case .line(let p):
+            reversed.append(.line(current))
+            current = p
+        case .quad(let c, let p):
+            reversed.append(.quad(c, current))
+            current = p
+        case .cubic(let a, let b, let p):
+            reversed.append(.cubic(b, a, current))
+            current = p
+        case .close:
+            reversed.append(.line(current))
+            current = start
+        }
+    }
+    if hasContour { reversed.append(.move(current)) }
+    reversed.reverse()
+    return reversed
 }

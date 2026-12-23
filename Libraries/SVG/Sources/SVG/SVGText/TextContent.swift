@@ -141,6 +141,7 @@ final class TextContent {
         guard lists.count < 64 else { throw SVGError.limitExceeded }
         let node = tree.nodes[id]
         if style["display"]?.tokens == "none" { return }
+        if node.name == "textPath", try builder.textPathTarget(id) == nil { return }
         guard node.attributes["textLength"] == nil else { throw SVGError.unsupported("textLength") }
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve

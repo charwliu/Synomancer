@@ -25,6 +25,8 @@ final class ResvgSuiteTests: XCTestCase {
         var mean: Double?
         var outliers: Double?
         var detail: String?
+        var meanOnWhite: Double?
+        var outliersOnWhite: Double?
     }
 
     private func bitmap(_ w: Int, _ h: Int) throws -> CGContext {
@@ -47,8 +49,26 @@ final class ResvgSuiteTests: XCTestCase {
         }
         let mean = Double(sum) / Double(bytes.count)
         let fraction = Double(outliers * 4) / Double(bytes.count)
-        return Result(name: name, backend: backend, status: mean < 3 && fraction < 0.055 ? "match" : "difference",
-                      mean: mean, outliers: fraction)
+        var result = Result(name: name, backend: backend, status: mean < 3 && fraction < 0.055 ? "match" : "difference",
+                            mean: mean, outliers: fraction)
+        // Diagnose matte differences without replacing the raw RGBA verdict.
+        if result.status == "difference" {
+            var whiteSum = 0, whiteOutliers = 0
+            for i in stride(from: 0, to: bytes.count, by: 4) {
+                let alphaDelta = Int(bytes[i + 3]) - Int(expected[i + 3])
+                var peak = 0
+                for channel in i..<(i + 3) {
+                    // Both inputs are premultiplied. Composited alpha is 255.
+                    let delta = abs(Int(bytes[channel]) - Int(expected[channel]) - alphaDelta)
+                    whiteSum += delta
+                    peak = max(peak, delta)
+                }
+                if peak > 32 { whiteOutliers += 1 }
+            }
+            result.meanOnWhite = Double(whiteSum) / Double(bytes.count)
+            result.outliersOnWhite = Double(whiteOutliers * 4) / Double(bytes.count)
+        }
+        return result
     }
 
     private func check(_ name: String, root: URL, resources: [String: SVGResource],

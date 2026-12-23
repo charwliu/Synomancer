@@ -274,3 +274,68 @@ extension TextTests {
         }
     }
 }
+
+extension TextTests {
+    func testMissingGuideDoesNotConsumePositions() throws {
+        let result = try scene("""
+        <text id="label" x="20 80" y="50">A<textPath>ignored</textPath><textPath href="#label">ignored</textPath>B</text>
+        """)
+        let parts = layouts(result)
+        XCTAssertEqual(parts.first?.geometry.mapping.coverage.source.text, "AB")
+        let last = try XCTUnwrap(parts.last?.text.runs.last)
+        XCTAssertEqual(last.runToUser.tx, 80, accuracy: 0.01)
+        XCTAssertTrue(layouts(try scene("<text><textPath>ignored</textPath></text>")).isEmpty)
+        XCTAssertThrowsError(try scene("<text><textPath id='p' href='#p'>A</textPath></text>"))
+        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' side='unknown'>A</textPath></text>"))
+        XCTAssertThrowsError(try scene("<text><textPath path='M0 0H90' method='stretch'>A</textPath></text>"))
+    }
+
+    func testBasicShapeGuides() throws {
+        for shape in [
+            "<rect x='10%' y='50' width='100' height='80'/>",
+            "<line x1='40' y1='50' x2='140' y2='50'/>",
+            "<polyline points='40,50 140,50'/>",
+            "<polygon points='40,50 140,50 140,130'/>"
+        ] {
+            let guide = shape.replacingOccurrences(of: "/>", with: " id='guide' transform='translate(7 8)'/>")
+            let result = try scene("""
+            <defs>\(guide)</defs><text><textPath href="#guide" startOffset="10">A</textPath></text>
+            """)
+            let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+            XCTAssertEqual(run.runToUser.tx, 57, accuracy: 0.01, shape)
+            XCTAssertEqual(run.runToUser.ty, 58, accuracy: 0.01, shape)
+        }
+        for guide in ["<circle id='g' cx='100' cy='80' r='60'/>",
+                      "<ellipse id='g' cx='100' cy='80' rx='60' ry='40'/>"] {
+            let result = try scene("<defs>\(guide)</defs><text><textPath href='#g'>A</textPath></text>")
+            let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+            XCTAssertEqual(run.runToUser.tx, 160, accuracy: 2)
+            XCTAssertEqual(run.runToUser.ty, 80, accuracy: 1)
+            XCTAssertGreaterThan(run.runToUser.b, 0.9)
+        }
+    }
+
+    func testRightSideReversesContoursAndHitRegions() throws {
+        let result = try scene("""
+        <text font-size="20"><textPath path="M0 0H100 M100 80H200" side="right" startOffset="10%">A</textPath></text>
+        """)
+        let run = try XCTUnwrap(layouts(result).first?.text.runs.first)
+        XCTAssertEqual(run.runToUser.tx, 180, accuracy: 0.01)
+        XCTAssertEqual(run.runToUser.ty, 80, accuracy: 0.01)
+        XCTAssertEqual(run.runToUser.a, -1, accuracy: 1e-9)
+        XCTAssertNotNil(result.hitTest(.init(x: 175, y: 85))?.text)
+        XCTAssertNil(result.hitTest(.init(x: 175, y: 73)))
+        for (forward, reverse) in [
+            ("M20 20H120V120Z", "M20 20L120 120V20H20"),
+            ("M30 40Q60 110 90 50C120 80 140 20 170 50", "M170 50C140 20 120 80 90 50Q60 110 30 40")
+        ] {
+            func transforms(_ path: String, _ side: String) throws -> [Affine2D] {
+                let s = try scene("<text><textPath path='\(path)' side='\(side)'>ABCDEFGH</textPath></text>")
+                return layouts(s).flatMap { $0.text.runs.map(\.runToUser) }
+            }
+            let actual = try transforms(forward, "right")
+            XCTAssertFalse(actual.isEmpty)
+            XCTAssertEqual(actual, try transforms(reverse, "left"))
+        }
+    }
+}
