@@ -7,7 +7,9 @@ private func rgba(_ c: SIMD4<Double>) throws -> RGBA {
 }
 
 private func color(_ c: ColorValue) throws -> RGBA {
-    try InputConversion(from: c.space, to: .sRGB).workingColor(SIMD4<Float>(c.channels))
+    // A recording may be prepared for multiple targets. Delay gamut clipping until encoding.
+    let v = try InputConversion(from: c.space, to: .sRGB).apply(SIMD4<Float>(c.channels))
+    return RGBA(v.x, v.y, v.z, v.w)
 }
 
 // Geometry is lowered into paint space only after stroke expansion.

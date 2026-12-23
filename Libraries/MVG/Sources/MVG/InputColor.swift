@@ -20,10 +20,12 @@ extension ColorSpace {
 struct InputConversion {
     private let spaces: (CGColorSpace, CGColorSpace)?
     private let encodeLinear: Bool
+    private let decodeLinear: Bool
 
     init(from source: ColorSpace, to destination: ColorSpace) throws {
         encodeLinear = source == .linearSRGB && destination == .sRGB
-        if source == destination || encodeLinear {
+        decodeLinear = source == .sRGB && destination == .linearSRGB
+        if source == destination || encodeLinear || decodeLinear {
             spaces = nil
         } else {
             spaces = try (source.inputSpace(extended: true), destination.inputSpace(extended: true))
@@ -32,6 +34,7 @@ struct InputConversion {
 
     func apply(_ rgba: SIMD4<Float>) throws -> SIMD4<Float> {
         guard rgba.x.isFinite, rgba.y.isFinite, rgba.z.isFinite else { throw MVGError.unsupportedFeature }
+        if decodeLinear { return try Self.linear(rgba) }
         var result = rgba
         if encodeLinear {
             for index in 0..<3 {
@@ -47,6 +50,17 @@ struct InputConversion {
             for index in 0..<3 { result[index] = Float(values[index]) }
         }
         guard result.x.isFinite, result.y.isFinite, result.z.isFinite else { throw MVGError.unsupportedFeature }
+        return result
+    }
+
+    static func linear(_ c: SIMD4<Float>) throws -> SIMD4<Float> {
+        var result = c
+        for i in 0..<3 {
+            let x = abs(c[i])
+            result[i] = x <= 0.04045 ? c[i] / 12.92 : copysign(pow((x + 0.055) / 1.055, 2.4), c[i])
+        }
+        guard result.x.isFinite, result.y.isFinite, result.z.isFinite,
+              (0...1).contains(c.w) else { throw MVGError.unsupportedFeature }
         return result
     }
 

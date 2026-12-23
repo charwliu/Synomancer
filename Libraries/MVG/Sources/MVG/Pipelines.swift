@@ -12,7 +12,7 @@ struct Pipelines {
     private var states: [String: MTLComputePipelineState] = [:]
     private var multisampleLibrary: MTLLibrary?
     private var glyphLibrary: MTLLibrary?
-    private var glyphPipeline: MTLRenderPipelineState?
+    private var glyphPipelines = [Bool: MTLRenderPipelineState]()
 
     private var outputs = [MTLPixelFormat: MTLRenderPipelineState]()
 
@@ -28,21 +28,21 @@ struct Pipelines {
         return state
     }
 
-    mutating func atlasState() throws -> MTLRenderPipelineState {
-        if let state = glyphPipeline { return state }
+    mutating func atlasState(wide: Bool) throws -> MTLRenderPipelineState {
+        if let state = glyphPipelines[wide] { return state }
         guard let library = glyphLibrary else { throw VectorError.missingKernel("glyph_atlas") }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "glyph_vertex")
         descriptor.fragmentFunction = library.makeFunction(name: "glyph_fragment")
         let color = descriptor.colorAttachments[0]!
-        color.pixelFormat = .rgba8Unorm
+        color.pixelFormat = wide ? .rgba16Float : .rgba8Unorm
         color.isBlendingEnabled = true
         color.sourceRGBBlendFactor = .one
         color.sourceAlphaBlendFactor = .one
         color.destinationRGBBlendFactor = .oneMinusSourceAlpha
         color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         let state = try library.device.makeRenderPipelineState(descriptor: descriptor)
-        glyphPipeline = state
+        glyphPipelines[wide] = state
         return state
     }
 

@@ -62,6 +62,16 @@ struct MsaaFiller {
     }
 };
 
+// Interpolate floating-point ramps explicitly: not every Apple GPU can
+// filter an RGBA32Float texture. Keep the packed path's nearest lookup.
+inline float4 ramp_sample(texture2d<float, access::sample> ramps, uint row, float t, bool wide) {
+    float x = saturate(t) * float(GRADIENT_WIDTH - 1);
+    if (!wide) return ramps.read(uint2(uint(rint(x)), row), 0);
+    uint lo = uint(x);
+    uint hi = min(lo + 1u, uint(GRADIENT_WIDTH - 1));
+    return mix(ramps.read(uint2(lo, row), 0), ramps.read(uint2(hi, row), 0), fract(x));
+}
+
 /**
  * @brief 通用的精细光栅化器模板内核函数。
  *
@@ -77,6 +87,7 @@ struct MsaaFiller {
  * @param segments [输入] 包含所有裁剪后线段的全局缓冲区。
  * @param ptcl [输入] 包含所有瓦片渲染命令的全局缓冲区。
  * @param info [输入] 包含渐变、图像等详细信息的全局缓冲区。
+ * @param scene [输入] 场景及可选的浮点颜色表。
  * @param blend_spill [读写] 用于深度裁剪堆栈的溢出混合缓冲区。
  * @param output [输出] 最终渲染结果的输出纹理。
  * @param gradients [输入] 存储所有渐变颜色查找表的纹理。
@@ -90,6 +101,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                      const device Segment* segments,
                      const device uint* ptcl,
                      const device uint* info,
+                     const device uint* scene,
                      device uint* blend_spill,
                      texture2d<float, access::write> output,
                      texture2d<float, access::sample> gradients,
@@ -97,7 +109,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                      array<texture2d<float, access::sample>, MAX_EXTERNAL_IMAGE_TEXTURES> external_images) {
     // --- 初始化 ---
     // 用于浅层裁剪的片上混合堆栈。
-    uint blend_stack[BLEND_STACK_SPLIT][PIXELS_PER_THREAD];
+    float4 blend_stack[BLEND_STACK_SPLIT][PIXELS_PER_THREAD];
     uint clip_depth = 0u;
     // 每个像素的覆盖率（alpha蒙版）。
     float area[PIXELS_PER_THREAD] = {};
@@ -113,7 +125,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
 
     // 初始化像素颜色为背景色。
     float4 rgba[PIXELS_PER_THREAD] = {};
-    float4 base_color = unpack_unorm4x8_to_float(config.base_color);
+    bool wide = config.color_base != 0;
+    const device packed_float4* colors = reinterpret_cast<const device packed_float4*>(scene + config.color_base);
+    float4 base_color = wide ? float4(colors[0]) : unpack_unorm4x8_to_float(config.base_color);
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         // External images use slots 3...66. Slot 2 carries the previous
         // batch in full precision when the Swift renderer resumes a tile.
@@ -155,7 +169,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 使用纯色进行混合。
             CmdColor color = read_color(cmd_ix, ptcl);
-            float4 fg = unpack_unorm4x8_to_float(color.rgba_color);
+            float4 fg = wide ? float4(colors[color.rgba_color]) : unpack_unorm4x8_to_float(color.rgba_color);
             for (auto i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float4 fg_i = fg * area[i];
                 rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
@@ -168,7 +182,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             // 开始一个新的裁剪层。
             if (clip_depth < BLEND_STACK_SPLIT) {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    blend_stack[clip_depth][i] = pack_float_to_unorm4x8(rgba[i]);
+                    blend_stack[clip_depth][i] = wide ? rgba[i] : unpack_unorm4x8_to_float(pack_float_to_unorm4x8(rgba[i]));
                     rgba[i] = {}; // 更简洁的清零方式
                 }
             } else {
@@ -178,7 +192,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 uint local_blend_start =
                     (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    blend_spill[local_blend_start + i] = pack_float_to_unorm4x8(rgba[i]);
+                    if (wide) reinterpret_cast<device float4*>(blend_spill)[local_blend_start + i] = rgba[i];
+                    else blend_spill[local_blend_start + i] = pack_float_to_unorm4x8(rgba[i]);
                     rgba[i] = {}; // 更简洁的清零方式
                 }
             }
@@ -192,19 +207,19 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             CmdEndClip end_clip = read_end_clip(cmd_ix, ptcl);
             clip_depth -= 1u;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                uint bg_rgba;
+                float4 bg;
                 if (clip_depth < BLEND_STACK_SPLIT) {
-                    bg_rgba = blend_stack[clip_depth][i];
+                    bg = blend_stack[clip_depth][i];
                     // 从溢出缓冲区恢复背景色。
                 } else {
                     uint blend_in_scratch = clip_depth - BLEND_STACK_SPLIT;
                     uint local_tile_ix = (local_id.x * PIXELS_PER_THREAD) + (local_id.y * TILE_WIDTH);
                     uint local_blend_start =
                         (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
-                    bg_rgba = blend_spill[local_blend_start + i];
+                    bg = wide ? reinterpret_cast<device float4*>(blend_spill)[local_blend_start + i]
+                              : unpack_unorm4x8_to_float(blend_spill[local_blend_start + i]);
                 }
 
-                float4 bg = unpack_unorm4x8_to_float(bg_rgba);
                 float4 fg = rgba[i] * area[i] * end_clip.alpha;
                 // 处理特殊的亮度蒙版混合模式。
                 if (end_clip.blend == LUMINANCE_MASK_LAYER) {
@@ -212,7 +227,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         rgba[i] = bg;
                         continue;
                     }
-                    float luminance = clamp(svg_lum(unpremultiply(fg)) * fg.a, 0.0f, 1.0f);
+                    float luminance = saturate(wide ? dot(fg.rgb, float3(0.2126f, 0.7152f, 0.0722f)) : svg_lum(unpremultiply(fg)) * fg.a);
                     rgba[i] = bg * luminance;
                 } else {
                     rgba[i] = blend_mix_compose(bg, fg, end_clip.blend);
@@ -247,7 +262,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             float height = blur.height - max(delta, 0.0f);
 
             float scale = 0.5f * erf7((inv_std_dev * 0.5f) * (max(width, height) - (0.5f * blur.radius)));
-            float4 blur_rgba = unpack_unorm4x8_to_float(blur.rgba_color);
+            float4 blur_rgba = wide ? float4(colors[blur.rgba_color]) : unpack_unorm4x8_to_float(blur.rgba_color);
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
                 float2 local_xy = ((blur.matrx.xy * my_xy.x) + (blur.matrx.zw * my_xy.y)) + blur.xlat;
@@ -284,8 +299,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     my_d = rint(my_d);
                 }
                 float t = extend_mode_normalized(my_d, lin.extend_mode);
-                int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
-                float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(lin.index))), 0);
+                float4 fg_rgba = ramp_sample(gradients, lin.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];
                 rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
             }
@@ -343,8 +357,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 if (is_valid) {
                     t = extend_mode_normalized(max(0.0f, focal_x + (t_sign * t)), rad.extend_mode);
                     t = is_swapped ? (1.0f - t) : t;
-                    int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
-                    float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(rad.index))), 0);
+                    float4 fg_rgba = ramp_sample(gradients, rad.index, t, wide);
 
                     float4 fg_i = fg_rgba * area[i];
                     rgba[i] = (rgba[i] * (1.0 - fg_i.w)) + fg_i;
@@ -376,8 +389,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 phi = (phi - sweep.t0) * scale;
 
                 float t = extend_mode_normalized(phi, sweep.extend_mode);
-                int ramp_x = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
-                float4 fg_rgba = gradients.read(uint2(int2(ramp_x, static_cast<int>(sweep.index))), 0);
+                float4 fg_rgba = ramp_sample(gradients, sweep.index, t, wide);
                 float4 fg_i = fg_rgba * area[i];
                 rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
             }
@@ -387,7 +399,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         case CMD_IMAGE:
         {
             // 处理图像填充。
-            CmdImage image = read_image(cmd_ix, ptcl, info);
+            CmdImage image = read_image(cmd_ix, ptcl, info, wide);
             float2 atlas_max = (image.atlas_offset + image.extents) - float2(1.0);
             switch (image.quality) {
             case IMAGE_QUALITY_LOW:
@@ -632,6 +644,7 @@ kernel void fine_area(uint3 global_id [[thread_position_in_grid]],
                                 rb.segments,
                                 rb.ptcl,
                                 rb.info,
+                                rb.scene,
                                 rb.blend_spill,
                                 output,
                                 gradients,
@@ -657,6 +670,7 @@ kernel void fine_msaa4(uint3 global_id [[thread_position_in_grid]],
                                 rb.segments,
                                 rb.ptcl,
                                 rb.info,
+                                rb.scene,
                                 rb.blend_spill,
                                 output,
                                 gradients,
@@ -682,6 +696,7 @@ kernel void fine_msaa8(uint3 global_id [[thread_position_in_grid]],
                                 rb.segments,
                                 rb.ptcl,
                                 rb.info,
+                                rb.scene,
                                 rb.blend_spill,
                                 output,
                                 gradients,
@@ -707,6 +722,7 @@ kernel void fine_msaa16(uint3 global_id [[thread_position_in_grid]],
                                 rb.segments,
                                 rb.ptcl,
                                 rb.info,
+                                rb.scene,
                                 rb.blend_spill,
                                 output,
                                 gradients,

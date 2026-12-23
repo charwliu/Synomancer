@@ -30,6 +30,7 @@ struct Config {
     uint continuation;
     uint output_x;
     uint output_y;
+    uint color_base; // scene word offset, zero for packed sRGB
 };
 
 // Geometry of tiles and bins

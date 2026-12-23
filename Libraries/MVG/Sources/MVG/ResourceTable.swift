@@ -108,7 +108,7 @@ private func makeImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: 
                        _ alpha: CGImageAlphaInfo, space: ColorSpace = .sRGB, half: Bool = false) throws -> CGImage {
     let layout: CGBitmapInfo = half ? [.byteOrder16Little, .floatComponents] : .byteOrder32Big
     let info = layout.rawValue | alpha.rawValue
-    let rgb = try space.inputSpace()
+    let rgb = try space.inputSpace(extended: half)
     guard let provider = CGDataProvider(data: Data(bytes) as CFData),
           let image = CGImage(width: width, height: height, bitsPerComponent: half ? 16 : 8,
               bitsPerPixel: half ? 64 : 32,

@@ -25,10 +25,15 @@ vertex GlyphVertex glyph_vertex(uint vertexID [[vertex_id]], uint index [[instan
 fragment float4 glyph_fragment(GlyphVertex v [[stage_in]], texture2d<float, access::read> atlas [[texture(0)]],
                                constant uint &color [[buffer(0)]]) {
     float4 texel = atlas.read(uint2(v.texel));
-    return (color ? texel : float4(texel.a)) * v.tint;
+    float4 c = ((color & 1u) ? texel : float4(texel.a)) * v.tint;
+    if (!(color & 2u) || c.a <= 0) return c;
+    float3 rgb = c.rgb / c.a;
+    float3 mag = abs(rgb);
+    float3 linear = select(pow((mag + 0.055f) / 1.055f, float3(2.4f)), mag / 12.92f, mag <= 0.04045f);
+    return float4(copysign(linear, rgb) * c.a, c.a);
 }
 
-// Resolve the premultiplied sRGB working surface into the host's color space.
+// Wide tiles are premultiplied extended linear sRGB until this final resolve.
 vertex float4 tile_vertex(uint id [[vertex_id]]) {
     return float4(id == 1 ? 3.0f : -1.0f, id == 2 ? 3.0f : -1.0f, 0, 1);
 }
@@ -36,14 +41,15 @@ vertex float4 tile_vertex(uint id [[vertex_id]]) {
 fragment float4 tile_fragment(float4 position [[position]], texture2d<float, access::read> source [[texture(0)]],
                               constant uint &space [[buffer(0)]]) {
     float4 c = source.read(uint2(position.xy));
-    if (space == 0 || c.a <= 0) return c;
-    float3 rgb = clamp(c.rgb / c.a, 0.0f, 1.0f);
-    float3 linear = select(pow((rgb + 0.055f) / 1.055f, float3(2.4f)), rgb / 12.92f, rgb <= 0.04045f);
-    if (space == 1) return float4(linear * c.a, c.a);
+    if (space == 0) return c;
+    if (c.a <= 0) return float4(0);
+    if (space == 1) return clamp(c, -65504.0f, 65504.0f);
+    float3 linear = c.rgb / c.a;
     // D65 linear sRGB -> D65 linear Display P3, then apply the sRGB transfer curve.
     float3 p3 = float3(dot(linear, float3(0.822462f, 0.177538f, 0)),
                        dot(linear, float3(0.033194f, 0.966806f, 0)),
                        dot(linear, float3(0.017083f, 0.072397f, 0.910520f)));
+    p3 = saturate(p3);
     float3 encoded = select(1.055f * pow(p3, float3(1.0f/2.4f)) - 0.055f, 12.92f * p3, p3 <= 0.0031308f);
     return float4(encoded * c.a, c.a);
 }

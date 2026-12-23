@@ -14,22 +14,27 @@ struct BitmapUpload: Sendable {
 
     func upload(to texture: any MTLTexture) throws {
         let w = image.width, h = image.height
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+        let wide = texture.pixelFormat == .rgba32Float
+        let stride = w * (wide ? 16 : 4)
+        let layout: CGBitmapInfo = wide ? [.floatComponents, .byteOrder32Little] : .byteOrder32Big
+        guard let space = CGColorSpace(name: wide ? CGColorSpace.extendedLinearSRGB : CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: wide ? 32 : 8,
+                                      bytesPerRow: stride, space: space,
+                                      bitmapInfo: layout.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
               let data = context.data else { throw MVGError.capacityExceeded }
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         if let tint {
             context.clip(to: bounds, mask: image)
-            context.setFillColor(red: CGFloat(tint.value.x), green: CGFloat(tint.value.y),
-                                 blue: CGFloat(tint.value.z), alpha: CGFloat(tint.value.w))
+            let c = wide ? try InputConversion.linear(tint.value) : tint.value
+            guard let color = CGColor(colorSpace: space, components: [CGFloat(c.x), CGFloat(c.y), CGFloat(c.z), CGFloat(c.w)])
+            else { throw MVGError.unsupportedFeature }
+            context.setFillColor(color)
             context.fill(bounds)
         } else {
             context.draw(image, in: bounds)
         }
         texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
-                        withBytes: data, bytesPerRow: w * 4)
+                        withBytes: data, bytesPerRow: stride)
     }
 }
 
@@ -40,7 +45,7 @@ struct Surface: Sendable {
     var renderTarget = false
 
     var descriptor: MTLTextureDescriptor {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? .rgba32Float : .rgba8Unorm,
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
         if renderTarget { d.usage = [.shaderRead, .renderTarget] }
@@ -85,10 +90,11 @@ struct RasterPlan: Sendable {
     private(set) var batches = [RasterBatch]()
     var atlases = [(page: AtlasPage, target: Int, source: Int)]()
     let output: Surface
+    var wide: Bool { output.floating }
 
-    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache) throws {
+    init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache, wide: Bool = false) throws {
         let sample = options.sample
-        output = Surface(width: sample.width, height: sample.height)
+        output = Surface(width: sample.width, height: sample.height, floating: wide)
         // Large samples are subdivided before building any command streams.
         let columns = (sample.width + 255) / 256
         let step = (256 / columns) * 256
@@ -120,13 +126,13 @@ struct RasterPlan: Sendable {
                 ids[ids.count - 1] = try appendEffect(layer, aa: aa)
             case .bitmap(let image, let tint):
                 surfaces.append(.init(width: image.width, height: image.height,
-                                      upload: .init(image: image, tint: tint)))
+                                      upload: .init(image: image, tint: tint), floating: wide))
             case .atlas(let page):
-                surfaces.append(.init(width: Int(page.bounds.width), height: Int(page.bounds.height), renderTarget: true))
+                surfaces.append(.init(width: Int(page.bounds.width), height: Int(page.bounds.height), floating: wide, renderTarget: true))
                 atlases.append((page, id, surfaces.count))
                 surfaces.append(.init(width: page.width, height: page.height))
             case .text(let text, let inputs):
-                surfaces.append(.init(width: rect.width, height: rect.height))
+                surfaces.append(.init(width: rect.width, height: rect.height, floating: wide))
                 try append(text, sources: inputs, aa: .area, target: id, rect: local)
             }
         }
@@ -146,7 +152,7 @@ struct RasterPlan: Sendable {
         var pingPong = [Int]()
         func flush(_ destination: Int, into plan: inout RasterPlan) throws {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
-            let encoding = try Encoding(stream, images: sizes)
+            let encoding = try Encoding(stream, images: sizes, wide: plan.wide)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
                                       previous: previous, target: destination, rect: destination == target ? rect : local))
             previous = destination
@@ -221,7 +227,7 @@ extension RasterPlan {
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
         func raster(_ input: LayerRaster, _ plan: inout RasterPlan) throws -> Int {
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height))
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide))
             try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect)
             return id
         }
@@ -233,7 +239,7 @@ extension RasterPlan {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height))
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide))
             plan.effects[plan.batches.count, default: []].append(
                 EffectPass(input: output, other: other ?? output, target: id, values: values))
             output = id
@@ -241,10 +247,10 @@ extension RasterPlan {
         for filter in layer.filters {
             switch filter {
             case .offset(let x, let y):
-                try step(&self, [1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+                try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
             case .matrix(let values):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
-                try step(&self, [2] + values.map(Float.init))
+                try step(&self, [wide ? 7 : 2] + values.map(Float.init))
             case .blend(let i, let blend):
                 guard results.indices.contains(i), [.normal, .multiply, .screen].contains(blend)
                 else { throw MVGError.unsupportedFeature }
@@ -282,6 +288,7 @@ extension RasterPlan {
         var bytes = MemoryLayout<Self>.stride + batches.storageBytes + surfaces.storageBytes + atlases.storageBytes
         for batch in batches {
             let e = batch.encoding
+            bytes += e.colors.storageBytes
             bytes += e.tags.storageBytes + e.points.storageBytes + e.draws.storageBytes + e.data.storageBytes
             bytes += e.transforms.storageBytes + e.styles.storageBytes + e.ramps.storageBytes + batch.inputs.storageBytes
         }
@@ -296,7 +303,7 @@ extension RasterPlan {
     // Uploads run serially. One converted bitmap is live at a time.
     var uploadBytes: Int {
         surfaces.reduce(0) { peak, surface in
-            surface.upload == nil ? peak : max(peak, surface.width * surface.height * 4)
+            surface.upload == nil ? peak : max(peak, surface.width * surface.height * (surface.floating ? 16 : 4))
         }
     }
 }

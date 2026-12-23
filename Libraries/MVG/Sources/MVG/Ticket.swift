@@ -76,7 +76,7 @@ private final class Attempt {
 extension MVGRenderer {
     public func prepare(_ scene: CompiledScene, request: RenderRequest) async throws -> PreparedScene {
         do {
-            let work = try build(scene, options: request.options(), indexed: true)
+            let work = try build(scene, options: request.options(), indexed: true, wide: request.output != .sRGB)
             return PreparedScene(request: request, work: work, owner: backend.pool)
         } catch { throw MVGError.convert(error) }
     }

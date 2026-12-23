@@ -1,8 +1,13 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Inputs and outputs are premultiplied sRGB, with transparent pixels outside
+// Inputs and outputs are premultiplied working-space RGB, with transparent pixels outside
 // the filter region. Only color matrices operate on unassociated channels.
+inline float4 read_border(texture2d<float, access::sample> source, int2 p) {
+    if (any(p < 0) || any(p >= int2(source.get_width(), source.get_height()))) return float4(0);
+    return source.read(uint2(p));
+}
+
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::read> other [[texture(1)]],
                          texture2d<float, access::write> dst [[texture(2)]],
@@ -13,11 +18,26 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
         case 1:
             a = src.sample(linearPixel, float2(xy) + 0.5f - float2(p[1], p[2]));
             break;
-        case 2: {
+        case 8: {
+            // Manual linear filtering for RGBA32Float offset passes.
+            float2 at = float2(xy) - float2(p[1], p[2]);
+            if (any(at <= -1.0f) || any(at >= float2(src.get_width(), src.get_height()))) {
+                a = float4(0);
+                break;
+            }
+            int2 lo = int2(floor(at));
+            float2 f = fract(at);
+            a = mix(mix(read_border(src, lo), read_border(src, lo + int2(1, 0)), f.x),
+                    mix(read_border(src, lo + int2(0, 1)), read_border(src, lo + int2(1)), f.x), f.y);
+            break;
+        }
+        case 2:
+        case 7: {
             float4 straight = a.a > 0 ? float4(a.rgb / a.a, a.a) : float4(0);
             for (uint i = 0; i < 4; ++i) {
                 constant float *row = p + 1 + 5*i;
-                a[i] = saturate(dot(straight, float4(row[0], row[1], row[2], row[3])) + row[4]);
+                float v = dot(straight, float4(row[0], row[1], row[2], row[3])) + row[4];
+                a[i] = (i == 3 || p[0] == 2) ? saturate(v) : v;
             }
             a.rgb *= a.a;
             break;
@@ -42,7 +62,7 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             break;
         }
         case 5: a *= other.read(xy).a; break;
-        case 6: a *= dot(other.read(xy).rgb, float3(0.2126f, 0.7152f, 0.0722f)); break;
+        case 6: a *= saturate(dot(other.read(xy).rgb, float3(0.2126f, 0.7152f, 0.0722f))); break;
     }
     dst.write(a, xy);
 }

@@ -35,10 +35,10 @@ struct AllocationPlan {
             return try aligned(n)
         }
         self.request = request
-        var surface = plan.output
+        let surface = plan.output
         let output: Int
         if let request {
-            surface.floating = request.output != .sRGB
+            guard plan.wide == (request.output != .sRGB) else { throw MVGError.invalidState }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: request.format, width: surface.width,
                                                              height: surface.height, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
@@ -68,7 +68,7 @@ struct AllocationPlan {
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
             let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
             try add(aligned(bytes))
-            let palette = Surface(width: 512, height: max(1, batch.encoding.ramps.count / 512))
+            let palette = Surface(width: 512, height: max(1, batch.encoding.rampRows), floating: plan.wide)
             try add(size(palette))
             scratch.append(arena)
             tables.append(palette)
@@ -158,7 +158,7 @@ final class MetalWork: @unchecked Sendable {
             if !encoding.ramps.isEmpty {
                 encoding.ramps.withUnsafeBytes {
                     palette.replace(region: MTLRegionMake2D(0, 0, 512, palette.height), mipmapLevel: 0,
-                                    withBytes: $0.baseAddress!, bytesPerRow: 512 * 4)
+                                    withBytes: $0.baseAddress!, bytesPerRow: 512 * encoding.rampStride)
                 }
             }
             tables.append(palette)
@@ -186,7 +186,7 @@ final class MetalWork: @unchecked Sendable {
     func encode(_ plan: RasterPlan, allocation: AllocationPlan, command: any MTLCommandBuffer,
                 pipelines: inout Pipelines) throws {
         for (i, atlas) in plan.atlases.enumerated() {
-            let state = try pipelines.atlasState()
+            let state = try pipelines.atlasState(wide: plan.wide)
             let target = textures[atlas.target]
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
@@ -195,7 +195,7 @@ final class MetalWork: @unchecked Sendable {
             pass.colorAttachments[0].storeAction = .store
             guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MVGError.gpuFailure }
             var size = SIMD2<Float>(Float(target.width), Float(target.height))
-            var color: UInt32 = atlas.page.color ? 1 : 0
+            var color: UInt32 = (atlas.page.color ? 1 : 0) | (plan.wide ? 2 : 0)
             encoder.setRenderPipelineState(state)
             encoder.setVertexBuffer(glyphBuffers[i], offset: 0, index: 0)
             encoder.setVertexBytes(&size, length: MemoryLayout.size(ofValue: size), index: 1)

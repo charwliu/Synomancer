@@ -26,13 +26,45 @@ struct Encoding {
     var data: [UInt32] = []
     var transforms: [UInt32] = []
     var styles: [UInt32] = []
+    // Wide requests keep the command ABI: the single paint word indexes
+    // a premultiplied float4 in the scene tail. Ramps use four words per texel.
+    private(set) var wide: Bool
+    var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
+    var rampStride: Int { wide ? 16 : 4 }
+    var rampRows: Int { ramps.count / (512 * (rampStride / 4)) }
+
+    private mutating func colorWord(_ color: RGBA) throws -> UInt32 {
+        if !wide {
+            let v = color.value
+            guard color.validMVGColor else { throw VectorError.invalidPaint }
+            return try RGBA(max(0, min(1, v.x)), max(0, min(1, v.y)), max(0, min(1, v.z)), v.w).packed()
+        }
+        let id = UInt32(colors.count)
+        let c = try InputConversion.linear(color.value)
+        colors.append(c * SIMD4(c.w, c.w, c.w, 1))
+        return id
+    }
+
+    private mutating func appendSample(_ sample: SIMD4<Float>, conversion: InputConversion) throws {
+        if wide {
+            let c = try conversion.apply(sample)
+            ramps.append((c.x * c.w).bitPattern)
+            ramps.append((c.y * c.w).bitPattern)
+            ramps.append((c.z * c.w).bitPattern)
+            ramps.append(c.w.bitPattern)
+        } else {
+            ramps.append(try conversion.workingColor(sample).packed())
+        }
+    }
     var clips = 0
     var info = 0
     private var rampIDs: [Gradient: UInt32] = [:]
     private var previous: Transform?
 
-    init(_ scene: Scene, images: [SIMD2<UInt32>]) throws {
+    init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false) throws {
+        self.wide = wide
+        if wide { _ = try colorWord(scene.background) }
         var depth = 0
         for draw in scene.draws {
             if case .end = draw.operation {
@@ -86,7 +118,7 @@ struct Encoding {
                 else { throw VectorError.invalidGeometry }
                 draws.append(724)
                 data += [
-                    try color.packed(), size.x.bitPattern, size.y.bitPattern,
+                    try colorWord(color), size.x.bitPattern, size.y.bitPattern,
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
             case .paint(let paint): try brush(paint, images: images, transform: t)
@@ -94,9 +126,9 @@ struct Encoding {
             }
         }
         guard depth == 0 else { throw VectorError.invalidClip }
-        // A transparent background-only draw runs through the same fine kernel.
         if draws.isEmpty {
-            self = try Encoding.backgroundOnly()
+            self = try Encoding.backgroundOnly(scene.background, wide: wide)
+            return
         }
         rampIDs.removeAll() // Only needed while building the palette.
         info = draws.reduce(0) { $0 + Int(($1 >> 6) & 15) }
@@ -104,10 +136,10 @@ struct Encoding {
         tags += repeatElement(0, count: (1024 - tags.count % 1024) % 1024)
     }
 
-    private static func backgroundOnly() throws -> Encoding {
-        var scene = Scene()
+    private static func backgroundOnly(_ background: RGBA, wide: Bool) throws -> Encoding {
+        var scene = Scene(background: background)
         scene.fill(.rect(0, 0, 1, 1), with: .solid(.clear))
-        return try Encoding(scene, images: [])
+        return try Encoding(scene, images: [], wide: wide)
     }
 
     private mutating func path(_ path: VectorPath, stroke: Bool) throws {
@@ -169,7 +201,7 @@ struct Encoding {
         }
         let id = UInt32(rampIDs.count) << 2 | gradient.extend.rawValue
         rampIDs[gradient] = id
-        let conversion = try gradient.interpolation.map { try InputConversion(from: $0, to: .sRGB) }
+        let conversion = try InputConversion(from: gradient.interpolation ?? .sRGB, to: wide ? .linearSRGB : .sRGB)
         var j = 0
         for i in 0..<512 {
             let x = Float(i) / 511
@@ -178,17 +210,17 @@ struct Encoding {
             let b = stops[min(j + 1, stops.count - 1)]
             let t = b.offset > a.offset ? max(0, (x - a.offset) / (b.offset - a.offset)) : 0
             let left = a.color.value, right = b.color.value
-            if let conversion {
+            if gradient.interpolation != nil {
                 let l = left.w * (1 - t), r = right.w * t
                 let alpha = l + r
-                guard alpha > 0 else { ramps.append(0); continue }
+                guard alpha > 0 else { try appendSample(.zero, conversion: conversion); continue }
                 var sample = left * (l / alpha) + right * (r / alpha)
                 sample.w = min(1, alpha)
-                ramps.append(try conversion.workingColor(sample).packed())
+                try appendSample(sample, conversion: conversion)
             } else {
                 // Raw device gradients already contain straight sRGB samples.
                 let v = left + (right - left) * t
-                ramps.append(try RGBA(v.x, v.y, v.z, v.w).packed())
+                try appendSample(v, conversion: conversion)
             }
         }
         return id
@@ -199,7 +231,7 @@ struct Encoding {
         switch paint {
         case .solid(let color):
             draws.append(68)
-            data.append(try color.packed())
+            data.append(try colorWord(color))
         case .linear(let g, let a, let b):
             guard a.valid, b.valid, a != b else { throw VectorError.invalidPaint }
             draws.append(276)
@@ -228,7 +260,7 @@ struct Encoding {
             let quality: UInt32 = aligned ? 0x8000_4000 : 0x8000_6000
             let sampling = quality | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
-            data += [0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
+            data += [wide ? alpha.bitPattern : 0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
         }
     }
 }

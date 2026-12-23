@@ -52,6 +52,7 @@ public actor MVGRenderer {
         let matrix: [CGFloat]
         let coverage: Antialiasing
         let text: TextRasterization
+        let wide: Bool
     }
     private var hints = [Key: GrowthHint]()
     nonisolated let backend: MetalSubmission
@@ -86,14 +87,14 @@ public actor MVGRenderer {
         hints.removeAll()
     }
 
-    func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?) throws -> PreparedWork {
+    func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?, wide: Bool = false) throws -> PreparedWork {
         try Task.checkCancellation()
         try options.validatePage()
         guard let page = scene.storage as? PagePlan else { throw MVGError.invalidResource }
         guard backend.pool.budget.cpuBytes >= MemoryLayout<RasterPlan>.stride + 1024 else {
             throw MVGError.capacityExceeded
         }
-        let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas)
+        let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide)
         let bytes = plan.storageBytes
         var images = [ObjectIdentifier: CGImage]()
         for surface in plan.surfaces {
@@ -109,7 +110,7 @@ public actor MVGRenderer {
         try Task.checkCancellation()
         let m = options.pageToPixels
         let key = Key(id: scene.listID, sample: options.sample, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty],
-                      coverage: options.antialiasing, text: options.textRasterization)
+                      coverage: options.antialiasing, text: options.textRasterization, wide: wide)
         if let hint = hints[key] { return PreparedWork(plan, hint: hint, lease: lease) }
         if hints.count >= 128, let old = hints.keys.first { hints.removeValue(forKey: old) }
         let hint = GrowthHint()

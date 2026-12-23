@@ -167,7 +167,7 @@ inline CmdSweepGrad read_sweep_grad(uint cmd_ix, const device uint* ptcl, const 
 }
 
 /// @brief 从 PTCL 和 info 缓冲区中读取并解析一个图像纹理命令。
-inline CmdImage read_image(uint cmd_ix, const device uint* ptcl, const device uint* info) {
+inline CmdImage read_image(uint cmd_ix, const device uint* ptcl, const device uint* info, bool wide) {
     uint info_offset = ptcl[cmd_ix + 1u];
     float m0 = as_type<float>(info[info_offset]);
     float m1 = as_type<float>(info[info_offset + 1u]);
@@ -187,6 +187,11 @@ inline CmdImage read_image(uint cmd_ix, const device uint* ptcl, const device ui
     uint y_extend = (sample_alpha >> 8u) & 3u;
     uint source = (sample_alpha & IMAGE_SOURCE_EXTERNAL_FLAG) != 0u ? IMAGE_SOURCE_EXTERNAL : IMAGE_SOURCE_ATLAS;
     uint resource_index = (sample_alpha >> IMAGE_RESOURCE_INDEX_SHIFT) & IMAGE_RESOURCE_INDEX_MASK;
+    // External images start at (0,0). Wide requests repurpose that word for float opacity.
+    if (wide) {
+        alpha = as_type<float>(xy);
+        xy = 0;
+    }
     float x = static_cast<float>(xy >> 16u);
     float y = static_cast<float>(xy & 65535u);
     float width = static_cast<float>(width_height >> 16u);
