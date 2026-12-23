@@ -97,6 +97,15 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		01198B862C92A5E600BA8CA3 /* Synomancer */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (018C6BBF2C9A6F6A0044DCE7 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Synomancer; sourceTree = "<group>"; };
+		6E0CCB073BDB4A77962140C1 /* SwiftCSS */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftCSS; sourceTree = "<group>"; };
+		1E4903BDA24A4A30A6F71529 /* SwiftEBook */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftEBook; sourceTree = "<group>"; };
+		4AA30D3A168C47E3BF1F34C8 /* SwiftGraphicsCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftGraphicsCore; sourceTree = "<group>"; };
+		7A3832835AA74C00964A3127 /* SwiftMVG */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMVG; sourceTree = "<group>"; };
+		B7CBB94A3DCF43B29F6C634F /* SwiftMarkdown */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMarkdown; sourceTree = "<group>"; };
+		E35849DFFBD4444A9622C6DE /* SwiftMath */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftMath; sourceTree = "<group>"; };
+		DB6127AC6FB247AF82C99F2F /* SwiftPDF */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftPDF; sourceTree = "<group>"; };
+		775A7FABBB3D4FD7902B5086 /* SwiftSVG */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftSVG; sourceTree = "<group>"; };
+		76508ABD5BB94070A9DE2433 /* SwiftText */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftText; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -156,6 +165,15 @@
 		01C627AC2C9279660009E8A0 /* Libraries */ = {
 			isa = PBXGroup;
 			children = (
+				6E0CCB073BDB4A77962140C1 /* SwiftCSS */,
+				1E4903BDA24A4A30A6F71529 /* SwiftEBook */,
+				4AA30D3A168C47E3BF1F34C8 /* SwiftGraphicsCore */,
+				7A3832835AA74C00964A3127 /* SwiftMVG */,
+				B7CBB94A3DCF43B29F6C634F /* SwiftMarkdown */,
+				E35849DFFBD4444A9622C6DE /* SwiftMath */,
+				DB6127AC6FB247AF82C99F2F /* SwiftPDF */,
+				775A7FABBB3D4FD7902B5086 /* SwiftSVG */,
+				76508ABD5BB94070A9DE2433 /* SwiftText */,
 			);
 			path = Libraries;
 			sourceTree = "<group>";
@@ -259,6 +277,7 @@
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
 				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
+				B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */,
 				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
@@ -471,6 +490,10 @@
 		A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/Qwen3ASR;
+		};
+		B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/SwiftText;
 		};
 /* End XCLocalSwiftPackageReference section */
 
