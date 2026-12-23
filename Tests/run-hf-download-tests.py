@@ -82,7 +82,7 @@ sources = ['Tests/HFModelDownloadTests.swift','Applications/Synomancer/Services/
 cmd = ['swiftc','-swift-version','6','-parse-as-library','-O','-sdk',sdk,'-target','arm64-apple-macos27.0',
        '-module-cache-path',str(root/'.build/TestModuleCache'),'-I',str(products)]
 cmd += [str(root/s) for s in sources]
-cmd += [str(products/(name+'.o')) for name in ['HuggingFace','Crypto','Logging','EventSource']]
+cmd += [str(products/(name+'.o')) for name in ['HuggingFace','Crypto','EventSource']]
 cmd += ['-o',str(exe)]
 subprocess.run(cmd,check=True,cwd=root)
 import tempfile

@@ -43,7 +43,6 @@ parser.add_argument('--image-prompt', help='Override the editing instruction whe
 parser.add_argument('--metal-validation', action='store_true', help='Enable Metal API validation, as in Xcode Run')
 parser.add_argument('--chat-reasoning', action='store_true', help='Test real Qwen prefilled thinking in ordinary and MTP App streams')
 parser.add_argument('--chat-mtp', action='store_true', help='Benchmark real OptiQ MTP and test greedy parity, stop, cancellation and sampling fallback')
-parser.add_argument('--chat-library', action='store_true', help='Test upgraded architecture registry, mixed quantization and main-weight selection')
 parser.add_argument('--remote-store-only', action='store_true', help='Test remote model discovery and saved conversations without local inference')
 parser.add_argument('--remote-api-only', action='store_true', help='Run remote API HTTP fixtures without local inference or personal keys')
 parser.add_argument('--chat-api', action='store_true', help='Test local OpenAI-compatible HTTP API and remote client protocol')
@@ -91,7 +90,7 @@ if args.reference_prompt:
         parser.error('--reference-prompt with --image-reference requires --model')
 if args.metal_validation:
     os.environ['MTL_DEBUG_LAYER'] = '1'
-if not args.components_only and not args.tts and not args.tts_streaming and not args.tts_continuity and not args.playback and not args.chat and not args.chat_store and not args.chat_api and not args.chat_library and not args.chat_mtp and not args.chat_reasoning and not args.chat_moe and not args.chat_tokenizer and not args.image and not args.image_parity and not args.image_checks and args.audio is None:
+if not args.components_only and not args.tts and not args.tts_streaming and not args.tts_continuity and not args.playback and not args.chat and not args.chat_store and not args.chat_api and not args.chat_mtp and not args.chat_reasoning and not args.chat_moe and not args.chat_tokenizer and not args.image and not args.image_parity and not args.image_checks and args.audio is None:
     parser.error('--audio is required for real inference')
 products = args.derived_data.resolve() / 'Build/Products' / args.configuration
 checkouts = (args.source_packages or (args.derived_data / 'SourcePackages')).resolve() / 'checkouts'
@@ -99,7 +98,7 @@ maps = args.derived_data.resolve() / 'Build/Intermediates.noindex/GeneratedModul
 objects = '''Qwen3TTS Qwen3ASR AudioCommon MLXCommon MLXFFT MLX MLXNN MLXFast
 Cmlx Numerics ComplexModule RealModule _NumericsShims Hub Tokenizers
 Jinja OrderedCollections DequeModule InternalCollectionsUtilities yyjson
-HuggingFace Crypto Logging EventSource'''.split()
+HuggingFace Crypto EventSource'''.split()
 executable = products / 'SynomancerASRSmoke'
 sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
 command = ['swiftc', '-swift-version', '5', '-parse-as-library',
@@ -124,10 +123,10 @@ if args.image or args.image_parity or args.image_checks:
         'Applications/Synomancer/Services/LocalQwenMTP.swift', 'Applications/Synomancer/Services/LocalQwenDenseOptimization.swift',
         'Applications/Synomancer/Services/AssistantMessageContent.swift']]
     command += [str(path) for path in sorted((root / 'Applications/Synomancer/Services/GGUF').glob('*.swift'))]
-elif args.chat or args.chat_store or args.chat_api or args.chat_library or args.chat_mtp or args.chat_reasoning or args.chat_moe or args.chat_tokenizer:
+elif args.chat or args.chat_store or args.chat_api or args.chat_mtp or args.chat_reasoning or args.chat_moe or args.chat_tokenizer:
     objects += ['MLXLLM', 'MLXVLM', 'MLXLMCommon', 'MLXOptimizers']
     command += [str(root / path) for path in [
-        'Tests/LocalMuseGlimmerTests.swift' if args.chat_muse else 'Tests/ReferenceImagePromptTests.swift' if args.reference_prompt else 'Tests/LocalChatTokenizerTests.swift' if args.chat_tokenizer else 'Tests/LocalChatMoESmoke.swift' if args.chat_moe else 'Tests/LocalChatReasoningSmoke.swift' if args.chat_reasoning else 'Tests/LocalChatMTPSmoke.swift' if args.chat_mtp else 'Tests/MLXModelLibraryTests.swift' if args.chat_library else ('Tests/ChatAPITests.swift' if args.chat_api else ('Tests/LocalChatStoreTests.swift' if args.chat_store else 'Tests/LocalChatSmoke.swift')), 'Applications/Synomancer/Services/LocalChatModelCache.swift',
+        'Tests/LocalMuseGlimmerTests.swift' if args.chat_muse else 'Tests/ReferenceImagePromptTests.swift' if args.reference_prompt else 'Tests/LocalChatTokenizerTests.swift' if args.chat_tokenizer else 'Tests/LocalChatMoESmoke.swift' if args.chat_moe else 'Tests/LocalChatReasoningSmoke.swift' if args.chat_reasoning else 'Tests/LocalChatMTPSmoke.swift' if args.chat_mtp else ('Tests/ChatAPITests.swift' if args.chat_api else ('Tests/LocalChatStoreTests.swift' if args.chat_store else 'Tests/LocalChatSmoke.swift')), 'Applications/Synomancer/Services/LocalChatModelCache.swift',
         'Applications/Synomancer/Services/AssistantMessageContent.swift', 'Applications/Synomancer/Services/LocalQwenMoEModel.swift', 'Applications/Synomancer/Services/LocalChatService.swift', 'Applications/Synomancer/Services/LocalMuseGlimmerOutput.swift', 'Applications/Synomancer/Services/LocalQwenMTP.swift', 'Applications/Synomancer/Services/LocalQwenDenseOptimization.swift', 'Applications/Synomancer/Services/LocalChatTokenizerLoader.swift', 'Applications/Synomancer/Services/SpeechCacheAccess.swift']]
     command += [str(path) for path in sorted((root / 'Applications/Synomancer/Services/GGUF').glob('*.swift'))]
     if args.reference_prompt:
@@ -152,7 +151,6 @@ elif args.chat or args.chat_store or args.chat_api or args.chat_library or args.
             'Tests/LocalAPIAccessTokenTests.swift', 'Tests/RemoteAPIHTTPErrorTests.swift']]
     if args.chat_store:
         command += [str(root / 'Applications/Synomancer/Services/ChatGenerationService.swift'), str(root / 'Applications/Synomancer/Services/AutomaticResponseSpeech.swift')]
-        objects += ['Synogging']
         command += [str(args.derived_data.resolve() / 'Build/Intermediates.noindex/Synomancer.build' / args.configuration / 'Synomancer.build/DerivedSources/GeneratedAssetSymbols.swift')]
         command += [str(path) for path in sorted((root / 'Applications/Synomancer/Services/DataService').glob('*.swift'))]
         command += [str(root / path) for path in [
@@ -218,7 +216,7 @@ elif args.image:
     if args.image_prompt:
         image_command += ['--prompt', args.image_prompt]
     subprocess.run(image_command, check=True, cwd=products)
-elif args.chat or args.chat_store or args.chat_api or args.chat_library or args.chat_mtp or args.chat_reasoning or args.chat_moe or args.chat_tokenizer:
+elif args.chat or args.chat_store or args.chat_api or args.chat_mtp or args.chat_reasoning or args.chat_moe or args.chat_tokenizer:
     subprocess.run([str(executable), str(args.cache.resolve()), *([args.model] if args.model else []), *(["--components-only"] if args.muse_components else []), *(["--remote-only"] if args.remote_api_only or args.remote_store_only else []), *([str(args.image_reference.resolve())] if args.reference_prompt and args.image_reference else [])], check=True, cwd=products)
 elif args.playback:
     command = [str(executable), str(args.cache.resolve())]

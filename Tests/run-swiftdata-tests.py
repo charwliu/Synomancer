@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Compile regression checks against the project's existing Xcode build products."""
+"""Compile standalone SwiftData regression checks."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-products = root / '.build/DerivedData/Build/Products/Release'
 sources = [
     *sorted((root / 'Applications/Synomancer/Services/DataService').glob('*.swift')),
     *sorted((root / 'Applications/Synomancer/SwiftData/Models').glob('*.swift')),
@@ -20,8 +19,8 @@ with tempfile.TemporaryDirectory(prefix='synomancer-swiftdata-') as scratch:
     subprocess.run([
         'swiftc', '-swift-version', '6', '-parse-as-library',
         '-module-name', 'SynomancerProviderRegression',
-        '-target', 'arm64-apple-macos15.0', '-I', str(products),
-        *map(str, sources), str(products / 'Synogging.o'), str(products / 'Logging.o'),
+        '-target', 'arm64-apple-macos15.0',
+        *map(str, sources),
         '-o', str(executable),
     ], check=True, cwd=root)
     subprocess.run([str(executable)], check=True, cwd=root)
@@ -49,8 +48,8 @@ with tempfile.TemporaryDirectory(prefix='synomancer-swiftdata-') as scratch:
     subprocess.run([
         'swiftc', '-swift-version', '6', '-parse-as-library',
         '-module-name', 'SynomancerProviderRegression',
-        '-target', 'arm64-apple-macos15.0', '-I', str(products),
-        *map(str, legacy_sources), str(products / 'Synogging.o'), str(products / 'Logging.o'),
+        '-target', 'arm64-apple-macos15.0',
+        *map(str, legacy_sources),
         '-o', str(legacy_executable),
     ], check=True, cwd=root)
     legacy_store = str(Path(scratch) / 'legacy.store')

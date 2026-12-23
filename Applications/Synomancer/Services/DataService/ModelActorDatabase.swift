@@ -53,8 +53,6 @@ public actor ModelActorDatabase: Database {
         return try closure(model)
     }
     
-    public static var loggingCategory: SynoLogging.Category { .data }
-    
     public func transaction(_ block: @escaping @Sendable (ModelContext) throws -> Void) async throws
     {
         assert(isMainThread: false)

@@ -78,25 +78,11 @@ sidecar 原始 norms 的契约依据官方 [OptiQ 0.5.19](https://pypi.org/proje
 默认温度仍保留 0.6；快捷补全面板保留自己的温度。本地 HTTP API 的温度由请求决定，
 发送 `"temperature": 0` 并启用上述 MTP 开关即可使用草稿头。
 
-## 验证命令
+## 历史验证范围
 
-Release 构建后，顺序执行（共用同一个测试可执行文件）：
-
-```sh
-python3 Tests/run-asr-tests.py --derived-data .build/DerivedData \
-  --source-packages .build/SourcePackages --configuration Release --chat-library
-
-python3 Tests/run-asr-tests.py --derived-data .build/DerivedData \
-  --source-packages .build/SourcePackages --configuration Release \
-  --cache ~/.cache/huggingface/hub --chat
-```
-
-`--chat-library` 使用小型合成 MLX checkpoint 检查 4/8-bit 混合量化 logits、
-主分片索引排除 MTP sidecar，以及 GDN swish 与完整注意力 sigmoid 的独立数值参考、MTP raw norms 转换、
-混合缓存贪心 tokens 一致性和 sidecar 路径检查。
-`--chat` 使用真实缓存模型验证多轮消息和取消后立即重启。
-还可分别运行 `--chat-store`、`--chat-api`、`--tts-streaming` 验证 App Store、
-本地 HTTP API 与实际 TTS/ASR 回转录。
+迁移前曾使用合成 MLX checkpoint 检查混合量化、主分片选择和 MTP 缓存一致性。
+相关模型库回归入口已随旧实现移除。当前聊天验证见 [KernStride 集成说明](KernStride.md)。
+iPad 语音仍使用 Qwen3TTS，保留语音缓存、流式解码和音频连续性测试。
 
 真实模型 MTP 验证（需完整主权重和 sidecar）：
 
@@ -175,34 +161,9 @@ SYNOMANCER_QWEN_BENCH_PAIRED=1 python3 Tests/run-asr-tests.py \
 为空，旧实现把空指针交给 `setBytes`，触发 `bytes argument cannot be nil` 后 SIGABRT。
 这是底层编码错误，Swift 的 `catch` 无法拦截，也不是窗口关闭退出流程。
 
-当前官方 mlx-swift 0.32.3（底层 MLX v0.32.2）及核查时的 mlx-swift main
-仍未携带该修复。`Scripts/backport-mlx-metal.py` 回移植官方 MLX 的空向量处理：
-空向量绑定一个初始化为零的元素，非空向量保留原实现；kernel 的维度计数不变。
-来源：[MLX device.h](https://github.com/ml-explore/mlx/blob/6553c47ba6500e877d7348dd576c021c43a22cf7/mlx/backend/metal/device.h)。
-
-共享 Synomancer scheme 的 Build Pre-action 在编译前应用补丁，覆盖项目的
-`.build/SourcePackages` 和标准 DerivedData 的 `SourcePackages`；额外的命令行
-checkout 可通过脚本 `--source-packages` 指定。只修改 MLX 的源头和 framework
-导出两个头文件，保留权限；重复构建不重复修改。依赖仍来自官方固定 release，
-HF_HOME、权重及运行时模型实现不变。上游头文件若出现未知变化会拒绝补丁，
-需要审查后调整；正式 release 带入同一修复后可以移除此构建预处理。
-
-验证命令（先通过共享 scheme 完成 Release 构建，再顺序运行）：
-
-```sh
-python3 Tests/MLXMetalBackportTests.py
-python3 Tests/run-asr-tests.py --derived-data /private/tmp/SynomancerDerivedData \
-  --source-packages .build/SourcePackages --configuration Release \
-  --chat-library --metal-validation
-python3 Tests/run-asr-tests.py --derived-data /private/tmp/SynomancerDerivedData \
-  --source-packages .build/SourcePackages --configuration Release \
-  --cache ~/.cache/huggingface/hub --chat --metal-validation \
-  --model lmstudio-community/gemma-4-31B-it-MLX-8bit
-```
-
-`--chat-library` 包含非首轴标量 Gather 的形状和数值回归；真实 `--chat` 验证
-多轮聊天、取消和立即重启。补丁脚本测试检查幂等、只读权限恢复，以及未知头文件
-在任何写入前被拒绝。保留 Metal API 验证，不以关闭验证作为修复。
+当时的 mlx-swift 0.32.3 使用了本地补丁，参考 [MLX device.h](https://github.com/ml-explore/mlx/blob/6553c47ba6500e877d7348dd576c021c43a22cf7/mlx/backend/metal/device.h)。
+补丁为空向量绑定一个初始化为零的元素，保持 kernel 的维度计数不变。
+现有构建不再应用该补丁，相关脚本和补丁测试已移除。
 
 Gemma-4 VLM processor 的纯文本输出为 `[1, L]`，而现有聊天前缀缓存要求 `[L]`。
 App 在没有图像、视频、音频且文本 mask 缺失或全部为 1 时将其归一化为 `[L]`；官方 Gemma

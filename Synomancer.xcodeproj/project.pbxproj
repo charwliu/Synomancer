@@ -7,22 +7,18 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		01B9AFF62CA78B0500C1712D /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF52CA78B0500C1712D /* Synogging */; };
 		01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF72CA78B1200C1712D /* BeanCountParser */; };
 		01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */; };
 		01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = 01DDD72A2CAAA865004F1211 /* BeanCountTax */; };
-		01DF0FE62C92CB2700267DCC /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FE52C92CB2700267DCC /* Logging */; };
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
 		A50000000000000000000012 /* Qwen3TTS in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000011 /* Qwen3TTS */; };
 		A70000000000000000000005 /* MyFilesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000003 /* MyFilesProvider.swift */; };
 		A70000000000000000000006 /* MyFilesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000004 /* MyFilesStore.swift */; };
 		A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000002 /* MyFilesProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		ADAD0000000000000000000C /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000B /* Synogging */; };
 		ADAD0000000000000000000E /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000D /* BeanCountParser */; };
 		ADAD00000000000000000010 /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000F /* AsyncAlgorithms */; };
 		ADAD00000000000000000012 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000011 /* BeanCountTax */; };
-		ADAD00000000000000000014 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000013 /* Logging */; };
 		ADAD00000000000000000016 /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000015 /* Alamofire */; };
 		ADAD00000000000000000018 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000017 /* HuggingFace */; };
 		ADAD0000000000000000001A /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000019 /* BookCompression */; };
@@ -126,7 +122,6 @@
 		01ACBA6330DAA46E00120B45 /* DESIGN.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = DESIGN.md; sourceTree = "<group>"; };
 		01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Synomancer-Info.plist"; sourceTree = "<group>"; };
 		45EDB3A97575070AFEDF9DB8 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
-		487A24C4251299052384C411 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		8E1938E882F09FE9C5A55477 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		9BE53A23ED1AAAE1D813C499 /* ResearchHTTP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ResearchHTTP.h; sourceTree = "<group>"; };
 		A60000000000000000000001 /* Project.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Project.xcconfig; path = Configurations/Project.xcconfig; sourceTree = SOURCE_ROOT; };
@@ -212,7 +207,6 @@
 		3B8FEB5EFECBB6B3AC1C474A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		3DF7E2DF1566F2D956785FE6 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		4B7AFB9DF93F4018B1C538F8 /* SwiftText */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftText; sourceTree = "<group>"; };
-		50C9765C1FE9CFAF06DD8E4D /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		55A01A5970B4C488329B65E8 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		5D013A8C453F4ED690622D9D /* CSS */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = CSS; sourceTree = "<group>"; };
 		6D7137AC5263F4BA613AEF91 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
@@ -247,8 +241,6 @@
 				01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */,
 				01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */,
 				01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */,
-				01DF0FE62C92CB2700267DCC /* Logging in Frameworks */,
-				01B9AFF62CA78B0500C1712D /* Synogging in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -270,8 +262,6 @@
 				ADAD00000000000000000012 /* BeanCountTax in Frameworks */,
 				ADAD00000000000000000010 /* AsyncAlgorithms in Frameworks */,
 				ADAD0000000000000000000E /* BeanCountParser in Frameworks */,
-				ADAD00000000000000000014 /* Logging in Frameworks */,
-				ADAD0000000000000000000C /* Synogging in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -341,7 +331,6 @@
 				027378E4A0A242758C7D2187 /* PDF */,
 				7DBE187AB68D40A4A418A584 /* SVG */,
 				4B7AFB9DF93F4018B1C538F8 /* SwiftText */,
-				490CAFC45FCD79854087D41F /* Synogging */,
 			);
 			path = Libraries;
 			sourceTree = "<group>";
@@ -352,15 +341,6 @@
 				01198B862C92A5E600BA8CA3 /* Synomancer */,
 			);
 			path = Applications;
-			sourceTree = "<group>";
-		};
-		490CAFC45FCD79854087D41F /* Synogging */ = {
-			isa = PBXGroup;
-			children = (
-				487A24C4251299052384C411 /* Package.swift */,
-				50C9765C1FE9CFAF06DD8E4D /* Sources */,
-			);
-			path = Synogging;
 			sourceTree = "<group>";
 		};
 		4A085615275778D7D6921621 /* Qwen3ASR */ = {
@@ -486,10 +466,8 @@
 				B4D780AD9400000000000004 /* EBookSystemRenderer */,
 				B4D780AD9300000000000002 /* BookCompression */,
 				A40000000000000000000003 /* HuggingFace */,
-				01DF0FE52C92CB2700267DCC /* Logging */,
 				01DF0FEE2C92CBBB00267DCC /* Alamofire */,
 				F44100000000000000000002 /* CryptoExtras */,
-				01B9AFF52CA78B0500C1712D /* Synogging */,
 				01B9AFF72CA78B1200C1712D /* BeanCountParser */,
 				01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */,
 				01DDD72A2CAAA865004F1211 /* BeanCountTax */,
@@ -542,10 +520,8 @@
 				ADAD00000000000000000019 /* BookCompression */,
 				ADAD00000000000000000017 /* HuggingFace */,
 				A50000000000000000000011 /* Qwen3TTS */,
-				ADAD00000000000000000013 /* Logging */,
 				ADAD00000000000000000015 /* Alamofire */,
 				ADAD00000000000000000028 /* CryptoExtras */,
-				ADAD0000000000000000000B /* Synogging */,
 				ADAD0000000000000000000D /* BeanCountParser */,
 				ADAD0000000000000000000F /* AsyncAlgorithms */,
 				ADAD00000000000000000011 /* BeanCountTax */,
@@ -644,12 +620,10 @@
 				D2FBEAC03400000000000001 /* XCLocalSwiftPackageReference "Libraries/GraphicsCore" */,
 				B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
-				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
 				A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */,
 				A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */,
 				A1000000000000000000000D /* XCLocalSwiftPackageReference "Libraries/MVG" */,
 				0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */,
-				01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */,
 				01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */,
 				F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */,
 			);
@@ -1060,10 +1034,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = Libraries/Synogging;
-		};
 		A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/BeanCountParser;
@@ -1115,14 +1085,6 @@
 				minimumVersion = 1.1.7;
 			};
 		};
-		01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/apple/swift-log.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.15.1;
-			};
-		};
 		01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/Alamofire/Alamofire.git";
@@ -1150,11 +1112,6 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		01B9AFF52CA78B0500C1712D /* Synogging */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */;
-			productName = Synogging;
-		};
 		01B9AFF72CA78B1200C1712D /* BeanCountParser */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */;
@@ -1169,11 +1126,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */;
 			productName = BeanCountTax;
-		};
-		01DF0FE52C92CB2700267DCC /* Logging */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */;
-			productName = Logging;
 		};
 		01DF0FEE2C92CBBB00267DCC /* Alamofire */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1190,11 +1142,6 @@
 			package = A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */;
 			productName = Qwen3TTS;
 		};
-		ADAD0000000000000000000B /* Synogging */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */;
-			productName = Synogging;
-		};
 		ADAD0000000000000000000D /* BeanCountParser */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */;
@@ -1209,11 +1156,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */;
 			productName = BeanCountTax;
-		};
-		ADAD00000000000000000013 /* Logging */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */;
-			productName = Logging;
 		};
 		ADAD00000000000000000015 /* Alamofire */ = {
 			isa = XCSwiftPackageProductDependency;

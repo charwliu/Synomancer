@@ -4,7 +4,7 @@ cd "${0:A:h}/.."
 products="$PWD/.build/DerivedData/Build/Products/Release"
 checkouts="$PWD/.build/SourcePackages/checkouts"
 maps="$PWD/.build/DerivedData/Build/Intermediates.noindex/GeneratedModuleMaps"
-objects=(MLX MLXNN MLXFast MLXRandom MLXLMCommon MLXLLM MLXVLM MLXOptimizers Cmlx Numerics ComplexModule RealModule _NumericsShims cLogSupport Logging Tokenizers Hub Jinja OrderedCollections DequeModule InternalCollectionsUtilities yyjson HuggingFace Crypto EventSource)
+objects=(MLX MLXNN MLXFast MLXRandom MLXLMCommon MLXLLM MLXVLM MLXOptimizers Cmlx Numerics ComplexModule RealModule _NumericsShims cLogSupport Tokenizers Hub Jinja OrderedCollections DequeModule InternalCollectionsUtilities yyjson HuggingFace Crypto EventSource)
 links=()
 for name in $objects; do links+=("$products/$name.o"); done
 xcrun swiftc -swift-version 5 -O -whole-module-optimization -parse-as-library \

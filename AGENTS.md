@@ -21,8 +21,7 @@ Choose focused checks from the affected feature documentation. Common commands a
 ```sh
 python3 Tests/run-swiftdata-tests.py
 Tests/run-gguf-tests.sh --kernels
-python3 Tests/run-asr-tests.py --derived-data .build/DerivedData \
-  --source-packages .build/SourcePackages --configuration Release --chat-library
+bash Tests/run-translation-conversation-tests.sh
 ```
 
 Run tests that compile or use `SynomancerASRSmoke` sequentially. GPU tests require Metal;

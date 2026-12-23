@@ -7,7 +7,6 @@
 
 import Foundation
 import SwiftData
-import Synogging
 
 public struct SharedDatabase: Sendable {
 
@@ -29,11 +28,6 @@ public struct SharedDatabase: Sendable {
     }
 }
 
-extension ModelContainer: @retroactive Synogging.Loggable {
-    public typealias LoggingSystemType = SynoLogging
-    public static var loggingCategory: SynoLogging.Category { .data }
-}
-
 extension ModelContainer {
     public static func forTypes(_ forTypes: [any PersistentModel.Type])
         -> ModelContainer
@@ -49,7 +43,7 @@ extension ModelContainer {
             return try ModelContainer(for: schema, configurations: [modelConfiguration])
         } catch {
             // Opening/migration failures must never erase the user's history.
-            logger.error("Unable to open database; existing data was preserved: \(error)")
+            AppLog.data.error("Unable to open database; existing data was preserved: \(error)")
             fatalError("Unable to open the chat database. Existing data was preserved: \(error)")
         }
     }

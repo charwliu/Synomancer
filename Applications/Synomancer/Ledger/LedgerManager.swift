@@ -26,7 +26,7 @@ class LedgerManager: @unchecked Sendable {
                     do {
                         try await loadLedger()
                     } catch {
-                        logger.error("\(error.localizedDescription)")
+                        AppLog.view.error("\(error.localizedDescription)")
                     }
                 }
             }
@@ -58,13 +58,13 @@ class LedgerManager: @unchecked Sendable {
                 do {
                     let (newHash, _) = try self.getHashAndText()
                     if hash != newHash {
-                        logger.info("Found file change during refresh")
+                        AppLog.view.info("Found file change during refresh")
                         try await self.loadLedger()
                     } else {
-                        logger.info("No file change found during refresh")
+                        AppLog.view.info("No file change found during refresh")
                     }
                 } catch {
-                    logger.error("\(error.localizedDescription)")
+                    AppLog.view.error("\(error.localizedDescription)")
                 }
             }
         } else {
@@ -72,7 +72,7 @@ class LedgerManager: @unchecked Sendable {
                 do {
                     try await loadLedger()
                 } catch {
-                    logger.error("\(error.localizedDescription)")
+                    AppLog.view.error("\(error.localizedDescription)")
                 }
             }
         }
@@ -105,7 +105,7 @@ class LedgerManager: @unchecked Sendable {
         }
         let (newHash, _) = try getHashAndText()
         if hash != newHash {
-            logger.info("File changed")
+            AppLog.view.info("File changed")
             try await loadLedger()
             return try await getLedgerContent(skipHashCheck: true)
         }
@@ -116,7 +116,7 @@ class LedgerManager: @unchecked Sendable {
     private func loadLedger() async throws -> (SHA256.Digest, Ledger) {
         let (hash, text) = try self.getHashAndText()
         let ledger = Parser.parse(string: text)
-        logger.debug("Done parsing")
+        AppLog.view.debug("Done parsing")
         self.ledger = ledger
         self.hash = hash
         return (hash, ledger)

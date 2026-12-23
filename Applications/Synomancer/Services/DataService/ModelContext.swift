@@ -7,14 +7,8 @@
 
 import Foundation
 import SwiftData
-import Synogging
 
-extension ModelContext: @retroactive Synogging.Loggable {
-    public typealias LoggingSystemType = SynoLogging
-    public static var loggingCategory: SynoLogging.Category { .data }
-}
-
-extension ModelContext: Loggable {
+extension ModelContext {
     func existingModel<T>(for objectID: PersistentIdentifier) throws -> T? where T: PersistentModel {
         if let registered: T = registeredModel(for: objectID) {
             return registered

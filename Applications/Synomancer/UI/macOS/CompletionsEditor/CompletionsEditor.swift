@@ -36,7 +36,7 @@ struct CompletionsEditor: View {
                 withAnimation {
                     MainActor.assumeIsolated {
                         accessibilityStatus = Accessibility.shared.checkAccessibility()
-                        logger.info("accessibility: \(accessibilityStatus)")
+                        AppLog.view.info("accessibility: \(accessibilityStatus)")
                     }
                 }
             }
