@@ -5632,6 +5632,23 @@ struct ReaderLibraryTests {
             precondition(annotation.shouldDisplay && !view.hasSurfaceAnnotations, "Expected PDFKit ownership for \(mark.kind)")
             precondition(hit(fixture.hit)?.id == mark.id, "Could not click \(mark.kind)")
         }
+        // Moving screen ownership must preserve hit testing and the PDF's
+        // display flags when saving, even if a preview replaces the original.
+        for annotation in rendered.values { view.artwork.register(annotation) }
+        precondition(view.artwork.visible(on: page).count == rendered.count)
+        for (mark, fixture) in zip(marks, fixtures) {
+            precondition(!rendered[mark.id]!.shouldDisplay && hit(fixture.hit)?.id == mark.id)
+        }
+        let moving = rendered[marks[2].id]!
+        view.previewAnnotationMove(moving, offset: CGSize(width: 3, height: 4))
+        precondition(!view.artwork.visible(on: page).contains(moving))
+        view.withVisiblePDFAnnotations {
+            precondition(rendered.values.allSatisfy(\.shouldDisplay))
+        }
+        view.previewAnnotationMove(nil)
+        precondition(view.artwork.visible(on: page).contains(moving) && !moving.shouldDisplay)
+        view.artwork.reset()
+        precondition(rendered.values.allSatisfy(\.shouldDisplay))
         precondition(hit(CGPoint(x: 38, y: 138)) == nil, "Empty space next to the ink stroke was selected")
         precondition(hit(CGPoint(x: 45, y: 175)) == nil, "The gap between markup lines was selected")
         let ink = marks[2]
@@ -6915,6 +6932,8 @@ struct ReaderLibraryTests {
         let tallerRows = try textRows(taller)
         precondition(centeredRows == tallerRows)
         text = wide
+        text.textStyle = .init(fontName: "Helvetica", size: 26,
+                               foreground: .init(red: 1, green: 0, blue: 0, alpha: 1))
 
         let points = [CGPoint(x: 50, y: 70), CGPoint(x: 110, y: 145), CGPoint(x: 180, y: 75)]
         let box = ReaderPDFAnnotations.vertexBounds(points, width: 3)
@@ -6940,6 +6959,27 @@ struct ReaderLibraryTests {
         precondition(marks.count == 4 && reopenedPage.annotations.allSatisfy(\.hasAppearanceStream))
         let reopenedCallout = try expect(marks.first { $0.callout != nil })
         precondition(abs(reopenedCallout.bounds.width - text.bounds.width) < 0.002)
+        precondition(abs(reopenedCallout.bounds.height - text.bounds.height) < 0.002)
+        precondition(reopenedCallout.textStyle?.size == 26 && reopenedCallout.textStyle?.fontName == "Helvetica")
+        precondition(reopenedCallout.textStyle?.foreground == text.textStyle?.foreground)
+        let savedText = try expect(reopenedPage.annotations.first { $0.contents == text.contents })
+        precondition(savedText.value(forAnnotationKey: .defaultAppearance) is String && savedText.font?.pointSize == 26)
+        // Older PDFKit snapshots escaped an already escaped /DA name.
+        let legacy = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 240] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Contents (abd Sample) " +
+            "/Rect [10 10 260 70] /RD [100 5 8.155 21.145] /CL [15 60 70 32 110 32] " +
+            "/DA /Helvetica#232026#2320Tf#23201#23200#23200#2320rg >>"
+        ])
+        let legacyDocument = try expect(PDFDocument(data: legacy))
+        let legacyPage = try expect(legacyDocument.page(at: 0))
+        let imported = try expect(ReaderPDFAnnotations.originals(on: legacyPage, index: 0, scope: scope).first?.mark)
+        precondition(imported.callout != nil && imported.textStyle?.size == 26)
+        precondition(imported.textStyle?.foreground == text.textStyle?.foreground)
+        precondition(abs(imported.bounds.width - 141.845) < 0.002 && abs(imported.bounds.height - 33.855) < 0.002)
+
         // A 26 pt Helvetica label fits the 138.845 pt interior of a
         // 141.845 pt imported callout with a 3 pt border.
         var tight = reopenedCallout

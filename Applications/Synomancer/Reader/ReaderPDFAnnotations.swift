@@ -45,6 +45,7 @@ private final class ReaderPDFImageOrTypedSignature: PDFAnnotation {
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
+        page?.transform(context, for: box)
         let frame = ReaderPDFAnnotations.stampDrawingFrame(in: bounds, rotation: rotation, context: context)
         let inset = min(3, min(frame.width, frame.height) / 6)
         ReaderPDFAnnotations.drawSignature(in: frame.insetBy(dx: inset, dy: inset), tint: tint, context: context) {
@@ -199,6 +200,7 @@ private final class ReaderPDFRubberStamp: PDFAnnotation {
         guard let stamp else { return }
         context.saveGState()
         defer { context.restoreGState() }
+        page?.transform(context, for: box)
         let frame = ReaderPDFAnnotations.stampDrawingFrame(in: bounds, rotation: stamp.rotation ?? 0, context: context)
         ReaderPDFAnnotations.drawSignature(in: frame, tint: signatureTint, context: context) {
             if let authored, !authored.annotation.bounds.isEmpty {
@@ -207,6 +209,9 @@ private final class ReaderPDFRubberStamp: PDFAnnotation {
                 context.translateBy(x: frame.minX, y: frame.minY)
                 context.scaleBy(x: frame.width / original.bounds.width, y: frame.height / original.bounds.height)
                 context.translateBy(x: -original.bounds.minX, y: -original.bounds.minY)
+                // The source appearance draws with its own page transform.
+                // Keep only the destination rotation and crop offset.
+                if let source = original.page { context.concatenate(source.transform(for: box).inverted()) }
                 original.draw(with: box, in: context)
                 context.restoreGState()
             } else {
@@ -233,6 +238,9 @@ private final class ReaderPDFStyledShape: PDFAnnotation {
     var endpoints: [CGPoint] = []
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        page?.transform(context, for: box)
         ReaderPDFShapeDrawing.draw(shape, style: style, bounds: bounds, endpoints: endpoints, in: context)
     }
 }
@@ -1154,12 +1162,23 @@ enum ReaderPDFAnnotations {
         for (pageID, entries) in Dictionary(grouping: manifest, by: \.pageID) {
             guard let index = order.indices[pageID], let page = document.page(at: index) else { continue }
             let ids = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.id) })
-            for annotation in page.annotations {
+            var dictionaries: CGPDFArrayRef?
+            if let entry = page.pageRef?.dictionary { CGPDFDictionaryGetArray(entry, "Annots", &dictionaries) }
+            for (offset, annotation) in page.annotations.enumerated() {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
                       let id = ids[name], let type = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
                       ["Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "Ink", "Square", "Circle", "Line", "FreeText",
                        "Stamp", "PolyLine", "Polygon"].contains(type)
                 else { continue }
+                // A provisional revision may be displayed before its library marks arrive.
+                if type == "FreeText", annotation.value(forAnnotationKey: .defaultAppearance) == nil,
+                   let dictionaries {
+                    var entry: CGPDFDictionaryRef?
+                    if CGPDFArrayGetDictionary(dictionaries, offset, &entry),
+                       let appearance = ReaderPDFExportData.legacyFreeTextAppearance(in: entry) {
+                        _ = annotation.setValue(appearance, forAnnotationKey: .defaultAppearance)
+                    }
+                }
                 if detached[id] == nil { detached[id] = annotation }
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
                 page.removeAnnotation(annotation)
@@ -1503,11 +1522,20 @@ enum ReaderPDFAnnotations {
             break
         }
         let textBox = kind == .textBox
-        let originalFont = textBox ? originalTextFont(annotation) : nil
+        // Let PDFKit interpret the recovered operators on a temporary object.
+        // The source annotation and its appearance stream must stay untouched.
+        let textSource: PDFAnnotation
+        if textBox, annotation.value(forAnnotationKey: .defaultAppearance) == nil,
+           let appearance = ReaderPDFExportData.legacyFreeTextAppearance(in: dictionary) {
+            textSource = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: [PDFAnnotationKey.defaultAppearance: appearance])
+        } else {
+            textSource = annotation
+        }
+        let originalFont = textBox ? originalTextFont(textSource) : nil
         let border = annotation.border
         mark.nativeStyle = ReaderPDFAnnotationStyle(
             color: components(annotation.color), interiorColor: annotation.interiorColor.flatMap(components),
-            fontColor: textBox ? annotation.fontColor.flatMap(components) : nil,
+            fontColor: textBox ? textSource.fontColor.flatMap(components) : nil,
             fontName: originalFont?.fontName, fontSize: originalFont?.pointSize,
             alignment: textBox ? annotation.alignment.rawValue : nil, author: annotation.userName,
             displayed: annotation.shouldDisplay, printed: annotation.shouldPrint,
@@ -1534,7 +1562,7 @@ enum ReaderPDFAnnotations {
                 mark.callout = mark.callout?.attached(to: mark.bounds)
                 mark.textStyle = .init(fontName: originalFont?.fontName,
                                        size: min(144, max(4, originalFont?.pointSize ?? 12)),
-                                       foreground: annotation.fontColor.flatMap(components), background: Self.pdfColor("C", in: dictionary))
+                                       foreground: textSource.fontColor.flatMap(components), background: Self.pdfColor("C", in: dictionary))
             }
         } else if subtype == "PolyLine" || subtype == "Polygon" {
             var freeform = CGPDFBoolean(0)

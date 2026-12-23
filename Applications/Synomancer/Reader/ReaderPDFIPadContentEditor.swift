@@ -96,7 +96,7 @@ struct ReaderPDFIPadContentEditor: View {
                 .padding(8)
         }
         .sheet(item: $textDraft) { draft in
-            BodyTextSheet(draft: draft) { result in
+            BodyTextSheet(draft: draft, artwork: pdfView.artwork.visible(on: draft.page)) { result in
                 edit(.bodyText(.init(pageID: result.pageID, original: result.original, text: result.text,
                                      frame: result.frame, style: result.style, alignment: result.alignment)))
             }
@@ -517,6 +517,7 @@ struct ReaderPDFIPadContentEditor: View {
 
     private struct BodyTextSheet: View {
         @State var draft: TextDraft
+        let artwork: [PDFAnnotation]
         let save: (TextDraft) -> Void
         @Environment(\.dismiss) private var dismiss
 
@@ -536,12 +537,12 @@ struct ReaderPDFIPadContentEditor: View {
                                     cg.translateBy(x: crop.minX - frame.minX, y: crop.minY - frame.maxY)
                                     if draft.unchanged {
                                         draft.page.draw(with: .cropBox, to: cg)
-                                    } else {
-                                        for mark in draft.page.annotations where mark.shouldDisplay && mark.bounds.intersects(frame) {
-                                            cg.saveGState()
-                                            mark.draw(with: .cropBox, in: cg)
-                                            cg.restoreGState()
-                                        }
+                                    }
+                                    let native = draft.unchanged ? [] : draft.page.annotations.filter(\.shouldDisplay)
+                                    for mark in native + artwork where mark.bounds.intersects(frame) {
+                                        cg.saveGState()
+                                        mark.draw(with: .cropBox, in: cg)
+                                        cg.restoreGState()
                                     }
                                 }
                             }

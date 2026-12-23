@@ -451,7 +451,7 @@ enum ReaderPDFExportData {
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
             && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document)
-            && !hasGeometryAnnotations(in: document) {
+            && !needsAnnotationRepair(in: document) {
             guard performPDFKitWrite({ document.write(to: url) }) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
@@ -574,10 +574,19 @@ enum ReaderPDFExportData {
         }
     }
 
+    // Some PDFKit versions write the /DA content string as a PDF name.
+    // Share the decoder with the incremental writer for older revisions.
+    static func legacyFreeTextAppearance(in dictionary: CGPDFDictionaryRef?) -> String? {
+        var name: UnsafePointer<CChar>?
+        guard let dictionary, CGPDFDictionaryGetName(dictionary, "DA", &name), let name,
+              let bytes = IncrementalPDF.appearanceBytes(String(cString: name)) else { return nil }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
     static func restoringAnnotationProperties(in bytes: Data, from source: PDFDocument) throws -> Data {
         let bytes = try restoringMarkupGeometry(in: bytes, from: source)
         let named = try restoringStampNames(in: bytes, from: source)
-        guard hasGeometryAnnotations(in: source) else { return named }
+        guard needsAnnotationRepair(in: source) else { return named }
         guard let written = PDFDocument(data: named), written.pageCount == source.pageCount else {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -602,15 +611,32 @@ enum ReaderPDFExportData {
                 }
                 changes[index, default: [:]][match] = properties
             }
+            // Merge the saved style with CL/RD in one rewrite, preserving edits.
+            guard let page = written.page(at: index)?.pageRef?.dictionary else { continue }
+            var array: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(page, "Annots", &array), let array else { continue }
+            for position in 0..<CGPDFArrayGetCount(array) {
+                var entry: CGPDFDictionaryRef?
+                var subtype: UnsafePointer<CChar>?
+                guard CGPDFArrayGetDictionary(array, position, &entry), let entry,
+                      CGPDFDictionaryGetName(entry, "Subtype", &subtype), let subtype,
+                      String(cString: subtype) == "FreeText",
+                      let appearance = legacyFreeTextAppearance(in: entry) else { continue }
+                let hex = appearance.utf8.map { String(format: "%02X", $0) }.joined()
+                changes[index, default: [:]][position, default: [:]]["DA"] = "<\(hex)>"
+            }
         }
+        guard !changes.isEmpty else { return named }
         var output = try IncrementalPDF(source: named)
         try output.restoreAnnotationGeometry(changes)
         return try output.finish()
     }
 
-    private static func hasGeometryAnnotations(in document: PDFDocument) -> Bool {
+    private static func needsAnnotationRepair(in document: PDFDocument) -> Bool {
         (0..<document.pageCount).contains { index in
-            document.page(at: index)?.annotations.contains { ReaderPDFAnnotations.geometryProperties(for: $0) != nil } == true
+            document.page(at: index)?.annotations.contains {
+                $0.type == "FreeText" || ReaderPDFAnnotations.geometryProperties(for: $0) != nil
+            } == true
         }
     }
 
@@ -2806,12 +2832,12 @@ private struct IncrementalPDF {
     private func hasButtonAppearance(_ widget: [String: PDFValue], named name: String) -> Bool {
         guard let entry = widget["AP"], let appearance = try? dictionary(entry),
               let normal = appearance["N"], let states = try? dictionary(normal) else { return false }
-        return states.keys.contains { decodeName(Array($0.utf8)) == decodeName(Array(name.utf8)) }
+        return states.keys.contains { Self.decodeName(Array($0.utf8)) == Self.decodeName(Array(name.utf8)) }
     }
 
     private func matchesName(_ value: PDFValue?, _ name: String) -> Bool {
         guard let value, case .name(let current) = value.kind else { return false }
-        return decodeName(Array(current.utf8)) == decodeName(Array(name.utf8))
+        return Self.decodeName(Array(current.utf8)) == Self.decodeName(Array(name.utf8))
     }
 
     private func bounds(in entries: [String: PDFValue]) -> CGRect? {
@@ -2950,6 +2976,11 @@ private struct IncrementalPDF {
         try rewriteAnnotations(changes) { _, fields, geometry in
             for (key, value) in geometry { fields[key] = Data(value.utf8) }
         }
+        // Repairing a default appearance alone does not require PDF 1.6.
+        let hasGeometry = changes.values.contains { page in
+            page.values.contains { fields in fields.count > 1 || fields["DA"] == nil }
+        }
+        guard hasGeometry else { return }
         if let root = trailer["Root"] {
             let catalog = try dictionary(root)
             let header = Double(String(decoding: source.prefix(8).dropFirst(5), as: UTF8.self)) ?? 0
@@ -3210,17 +3241,23 @@ private struct IncrementalPDF {
         guard remaining.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
-    private func appearanceString(_ name: String) -> Data? {
+    static func appearanceBytes(_ name: String) -> [UInt8]? {
+        guard name.utf8.count <= 8192 else { return nil }
         // PDFKit can serialize /DA as a Name and escape already-escaped text a second time.
-        var decoded = decodeName(Array(name.utf8))
-        if !String(decoding: decoded, as: UTF8.self).contains(" Tf") { decoded = decodeName(decoded) }
+        var decoded = Self.decodeName(Array(name.utf8))
+        if !String(decoding: decoded, as: UTF8.self).contains(" Tf") { decoded = Self.decodeName(decoded) }
         guard String(decoding: decoded, as: UTF8.self).contains(" Tf") else { return nil }
         if decoded.first != 47 { decoded.insert(47, at: 0) }
+        return decoded
+    }
+
+    private func appearanceString(_ name: String) -> Data? {
+        guard let decoded = Self.appearanceBytes(name) else { return nil }
         let hex = decoded.map { String(format: "%02X", $0) }.joined()
         return Data("<\(hex)>".utf8)
     }
 
-    private func decodeName(_ escaped: [UInt8]) -> [UInt8] {
+    private static func decodeName(_ escaped: [UInt8]) -> [UInt8] {
         var decoded: [UInt8] = []
         var index = 0
         while index < escaped.count {

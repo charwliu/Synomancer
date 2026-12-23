@@ -1620,6 +1620,7 @@ struct ReaderPDFView: View {
         .onChange(of: isTabActive) { if !isTabActive { outlineDestination = nil } }
         .onChange(of: showingPages) { if showingPages { outlineDestination = nil } }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
+            pdfView.artwork.refresh()
             updateZoomPercentage()
         }
         #if os(macOS)
@@ -6954,7 +6955,7 @@ struct ReaderPDFView: View {
                     if let page = document?.page(at: note.pageIndex),
                        let existing = marks.last(where: { mark in
                            guard mark.isStickyNote, let annotation = renderedMarks[mark.id],
-                                 annotation.page === page, annotation.shouldDisplay else { return false }
+                                 annotation.page === page, annotation.shouldDisplay || pdfView.artwork.contains(annotation) else { return false }
                            return annotation.bounds.contains(pdfView.convert(viewPoint(point), to: page))
                        }) {
                         noteToEdit = existing
@@ -10129,6 +10130,7 @@ struct ReaderPDFView: View {
         committedWhileWaiting = []
         jumpHistory.retainPages(pageIDs)
         selectedPageIDs.formIntersection(Set(pageIDs))
+        pdfView.artwork.reset()
         renderedMarks.removeAll()
         #if os(macOS)
         hiddenInlineTextID = nil
@@ -10201,6 +10203,8 @@ struct ReaderPDFView: View {
             #if os(iOS)
             // PDFKit requests page overlays when the document becomes visible.
             pdfView.pageOverlayViewProvider = pencilOverlay
+            #else
+            pdfView.pageOverlayViewProvider = pdfView.artwork
             #endif
             pdfView.document = document
             pdfView.configureFormCalculation(canFill && protection == .calculatedForm
@@ -11098,7 +11102,7 @@ struct ReaderPDFView: View {
               let page = pdfView.page(for: location, nearest: false) else { return false }
         let point = pdfView.convert(location, to: page)
         let hit = marks.last { mark in
-            guard let annotation = renderedMarks[mark.id], annotation.page === page, annotation.shouldDisplay else { return false }
+            guard let annotation = renderedMarks[mark.id], annotation.page === page, annotation.shouldDisplay || pdfView.artwork.contains(annotation) else { return false }
             return ReaderPDFAnnotations.contains(point, in: mark, bounds: annotation.bounds,
                                                  tolerance: 5 / max(pdfView.scaleFactor, 0.01))
         }
@@ -11442,7 +11446,7 @@ struct ReaderPDFView: View {
               let page = pdfView.page(for: location, nearest: false) else { return nil }
         let point = pdfView.convert(location, to: page)
         guard let mark = marks.last(where: { mark in
-            guard let annotation = renderedMarks[mark.id], annotation.page === page, annotation.shouldDisplay else { return false }
+            guard let annotation = renderedMarks[mark.id], annotation.page === page, annotation.shouldDisplay || pdfView.artwork.contains(annotation) else { return false }
             return ReaderPDFAnnotations.contains(point, in: mark, bounds: annotation.bounds,
                                                  tolerance: 3 / max(pdfView.scaleFactor, 0.01))
         }), mark.kind.isTextMarkup else { return nil }
@@ -11602,6 +11606,7 @@ struct ReaderPDFView: View {
         }
         attachRenderedAnnotation(replacement, for: mark, to: page)
         applyAnnotationStacking()
+        pdfView.artwork.refresh()
         pdfView.annotationsChanged(on: page)
         pdfView.updateAnnotationSurface()
     }
@@ -11726,6 +11731,7 @@ struct ReaderPDFView: View {
             let annotationsChanged = snapshotsChanged || marks != incomingMarks
             defer {
                 if annotationsChanged {
+                    pdfView.artwork.refresh()
                     for page in pdfView.visiblePages { pdfView.annotationsChanged(on: page) }
                 }
             }
@@ -11758,6 +11764,8 @@ struct ReaderPDFView: View {
             for (id, annotation) in renderedMarks where previous[id] != incoming[id] {
                 #if os(macOS)
                 pdfView.forgetScreenAnnotation(annotation)
+                #else
+                pdfView.artwork.remove(annotation)
                 #endif
                 annotation.page?.removeAnnotation(annotation)
                 renderedMarks.removeValue(forKey: id)
@@ -11801,10 +11809,16 @@ struct ReaderPDFView: View {
     // another PDF can leave PDFKit's background renderer with foreign resources.
     private func attachRenderedAnnotation(_ annotation: PDFAnnotation, for mark: ReaderPDFMark, to page: PDFPage) {
         #if os(macOS)
-        if hiddenInlineTextID != mark.id { page.addAnnotation(annotation) }
-        #else
-        page.addAnnotation(annotation)
+        if hiddenInlineTextID == mark.id {
+            renderedMarks[mark.id] = annotation
+            return
+        }
         #endif
+        switch mark.kind {
+        case .highlight, .underline, .strikeOut: break
+        default: pdfView.artwork.register(annotation)
+        }
+        page.addAnnotation(annotation)
         renderedMarks[mark.id] = annotation
     }
 
@@ -11926,7 +11940,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         return try? pdfView.withVisiblePDFAnnotations(representation)
         #else
-        return try? representation()
+        return try? pdfView.artwork.withVisibleAnnotations(representation)
         #endif
     }
 
@@ -11945,7 +11959,7 @@ struct ReaderPDFView: View {
                 #if os(macOS)
                 let needsEditingCopy = hiddenInlineTextID != nil || pdfView.hasSurfaceAnnotations
                 #else
-                let needsEditingCopy = false
+                let needsEditingCopy = pdfView.artwork.hasAnnotations
                 #endif
                 if document.isEncrypted || (pendingSnapshotAnnotations.isEmpty && !needsEditingCopy) {
                     printable = document
@@ -13952,8 +13966,7 @@ private final class ReaderPDFPencilCanvas: PKCanvasView {
     var isUsingTool = false
 }
 
-private final class ReaderPDFPencilPageOverlay: UIView {
-    weak var page: PDFPage?
+private final class ReaderPDFPencilPageOverlay: ReaderPDFArtworkPage {
     var canvas: ReaderPDFPencilCanvas?
 }
 
@@ -13984,7 +13997,8 @@ private final class ReaderPDFPencilOverlay: NSObject, PKCanvasViewDelegate, @pre
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
         let overlay = ReaderPDFPencilPageOverlay(frame: .zero)
-        overlay.page = page
+        guard let reader = view as? ReaderPDFNavigationView else { return nil }
+        reader.artwork.attach(overlay, to: page, in: reader)
         overlay.accessibilityElementsHidden = true
         overlay.isUserInteractionEnabled = false
         return overlay
