@@ -79,7 +79,7 @@ final class GradientResolver {
     }
 
     // Paint servers inherit from their own DOM ancestors, never from the referencing use.
-    private func style(_ id: Int) throws -> CSSComputedStyle {
+    func style(_ id: Int) throws -> CSSComputedStyle {
         var chain: [Int] = []
         var cursor: Int? = id
         while let index = cursor, styles[index] == nil {

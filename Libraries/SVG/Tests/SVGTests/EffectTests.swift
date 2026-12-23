@@ -1,0 +1,219 @@
+import Foundation
+import GraphicsCore
+import SVG
+import XCTest
+
+@MainActor
+final class EffectTests: XCTestCase {
+    private func scene(_ xml: String, bytes: Int = 67_108_864) throws -> SVGScene {
+        let source = "<svg width='200' height='100'>\(xml)</svg>"
+        let doc = try SVGDocument(data: Data(source.utf8), source: "a.svg", limits: SVGLimits(surfaceBytes: bytes))
+        let result = try doc.scene()
+        for stream in [result.commands] + Array(result.definitions.values) {
+            var stack: [String] = []
+            for op in stream {
+                switch op {
+                case .push: stack.append("push")
+                case .pop: XCTAssertEqual(stack.popLast(), "push")
+                case .beginGroup(let g):
+                    stack.append("group")
+                    for k in [g.clip, g.mask].compactMap({ $0 }) { XCTAssertNotNil(result.definitions[k]) }
+                case .endGroup: XCTAssertEqual(stack.popLast(), "group")
+                case .pattern(_, _, let k, _, _): XCTAssertNotNil(result.definitions[k])
+                default: break
+                }
+            }
+            XCTAssertTrue(stack.isEmpty)
+        }
+        return result
+    }
+
+    private func groups(_ scene: SVGScene) -> [SVGGroup] {
+        scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
+    }
+
+    func testPatternTemplateAndPerObjectBinding() throws {
+        let result = try scene("""
+        <pattern id="base" width="25%" height="50%" viewBox="0 0 10 10" preserveAspectRatio="none">
+          <rect width="10" height="10" fill="red"/>
+        </pattern>
+        <pattern id="p" href="#base" patternTransform="translate(.25 0)"/>
+        <g fill="url(#p)"><rect x="10" width="80" height="40" fill-opacity=".5"/>
+        <rect x="100" width="40" height="20"/></g>
+        """)
+        let maps = result.commands.compactMap { op -> Affine2D? in
+            guard case let .pattern(_, _, k, tile, map) = op else { return nil }
+            XCTAssertEqual(tile.size, Size2D(width: 0.25, height: 0.5))
+            guard case .push(_, let transform) = result.definitions[k]?.first else { XCTFail(); return nil }
+            XCTAssertEqual(transform.a, 0.025, accuracy: 1e-8)
+            XCTAssertEqual(transform.d, 0.05, accuracy: 1e-8)
+            return map
+        }
+        XCTAssertEqual(maps.map(\.tx), [30, 110])
+        XCTAssertEqual(maps.map(\.d), [40, 20])
+        XCTAssertEqual(groups(result).first?.opacity, 0.5)
+        XCTAssertNotNil(result.hitTest(.init(x: 11, y: 1)))
+    }
+
+    func testPatternStrokeUsesSingleAlphaMask() throws {
+        let result = try scene("""
+        <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="5"><circle r="2"/></pattern>
+        <path d="M0 5L100 5" stroke="url(#p)" stroke-width="4" stroke-opacity=".6" fill="none"/>
+        """)
+        let group = try XCTUnwrap(groups(result).first)
+        XCTAssertEqual(group.opacity, 0.6)
+        guard case .alpha = group.maskMode, let k = group.mask,
+              case .path(_, let paint, _) = result.definitions[k]?.first,
+              case .color(let c) = paint.stroke else { return XCTFail() }
+        XCTAssertEqual(paint.style?.width, 4)
+        XCTAssertEqual(c.channels.w, 1)
+    }
+
+    func testGroupBoundsAndNestedClipHit() throws {
+        let result = try scene("""
+        <clipPath id="inner"><rect width=".4" height="1"/></clipPath>
+        <clipPath id="outer" clipPathUnits="objectBoundingBox">
+          <rect width=".6" height="1" clip-path="url(#inner)" fill="none"/>
+          <rect x=".8" width=".2" height="1"/>
+        </clipPath>
+        <g transform="translate(10 0)" clip-path="url(#outer)">
+          <rect width="50" height="20"/><rect transform="translate(50 0)" width="50" height="20"/>
+        </g>
+        """)
+        XCTAssertNotNil(result.hitTest(.init(x: 45, y: 5)))
+        XCTAssertNil(result.hitTest(.init(x: 55, y: 5)))
+        XCTAssertNil(result.hitTest(.init(x: 85, y: 5)))
+        XCTAssertNotNil(result.hitTest(.init(x: 105, y: 5)))
+    }
+
+    func testMaskAndOrderedFilter() throws {
+        let result = try scene("""
+        <style>mask { mask-type:alpha } #target { mask:url(#m); filter:url(#fx); opacity:.75 }</style>
+        <mask id="m" maskContentUnits="objectBoundingBox"><rect width="1" height=".5"/></mask>
+        <filter id="fx" primitiveUnits="objectBoundingBox">
+          <feGaussianBlur in="SourceGraphic" stdDeviation=".1 .2" result="blur"/>
+          <feOffset in="blur" dx=".25" dy="-.5"/>
+          <feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>
+          <feBlend in2="blur" mode="screen"/>
+        </filter>
+        <rect id="target" x="10" width="80" height="20"/>
+        """)
+        let group = try XCTUnwrap(groups(result).first)
+        XCTAssertEqual(group.opacity, 0.75)
+        XCTAssertEqual(group.region.origin, Point2D(x: 2, y: -2))
+        XCTAssertEqual(group.region.size.width, 96, accuracy: 1e-9)
+        XCTAssertEqual(group.region.size.height, 24, accuracy: 1e-9)
+        guard case .alpha = group.maskMode, let k = group.mask,
+              let content = result.definitions[k], content.count >= 2, case .push(_, let map) = content[1],
+              group.filters.count == 4, case .blur(8, 4) = group.filters[0],
+              case .offset(let offset) = group.filters[1], case .colorMatrix(let matrix) = group.filters[2],
+              case .blend(0, "screen") = group.filters[3] else { return XCTFail("mask/filter order") }
+        XCTAssertEqual(offset, Point2D(x: 20, y: -10))
+        XCTAssertEqual(matrix.count, 20)
+        XCTAssertEqual(map.a, 80)
+        XCTAssertEqual(map.d, 20)
+        XCTAssertEqual(map.tx, 10)
+    }
+
+    func testClosedMarkersAndArcVertices() throws {
+        let result = try scene("""
+        <marker id="arrow" orient="auto-start-reverse" markerWidth="4" markerHeight="4">
+          <path d="M0 0L2 1L0 2Z" fill="context-stroke"/>
+        </marker>
+        <path marker="url(#arrow)" d="M10 10 L30 10 L30 30 Z" stroke="blue" stroke-width="2" paint-order="markers"/>
+        <path marker-mid="url(#arrow)" d="M60 10 A20 20 0 0 1 100 10 L120 10" stroke="red"/>
+        """)
+        let maps = result.commands.compactMap { op -> Affine2D? in
+            if case .push(let k, let t) = op, k.node == "marker-placement" {
+                return t
+            }
+            return nil
+        }
+        XCTAssertEqual(maps.map(\.tx), [10, 30, 30, 10, 100])
+        XCTAssertEqual(maps.first?.a, -2)
+        XCTAssertEqual(try XCTUnwrap(maps.dropFirst().first).b, sqrt(2), accuracy: 1e-9)
+        let colors = result.commands.compactMap { op -> SIMD4<Double>? in
+            if case .path(_, let p, _) = op, case .color(let v) = p.fill { return v.channels }
+            return nil
+        }
+        XCTAssertEqual(colors.first, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(groups(result).count, 5)
+    }
+
+    func testInvalidReferencesAndBudgets() throws {
+        for xml in [
+            "<clipPath id='c' clip-path='url(#c)'><rect width='1' height='1'/></clipPath><g clip-path='url(#c)'/>",
+            "<pattern id='p' width='1' height='1'><rect width='2' height='2' fill='url(#p)'/></pattern><rect width='4' height='4' fill='url(#p)'/>",
+            "<mask id='m'><g mask='url(#m)'/></mask><rect width='10' height='10' mask='url(#m)'/>",
+            "<marker id='a'><path d='M0 0L1 1' marker-end='url(#a)'/></marker><path d='M0 0L1 1' marker-end='url(#a)'/>"
+        ] {
+            XCTAssertThrowsError(try scene(xml)) {
+                guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
+            }
+        }
+        for primitive in ["<feBlend in2='later'/>", "<feOffset in='SourceAlpha'/>",
+                          "<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage/>"] {
+            XCTAssertThrowsError(try scene("<filter id='f'>\(primitive)</filter><rect width='1' height='1' filter='url(#f)'/>"))
+        }
+        let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"
+        XCTAssertThrowsError(try scene(xml, bytes: 57_599)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        _ = try scene(xml, bytes: 57_600)
+    }
+}
+
+extension EffectTests {
+    func testInheritedClipRuleAndDefaultMask() throws {
+        let result = try scene("""
+        <clipPath id="c" clip-rule="evenodd"><path d="M0 0H40V40H0Z M10 10H30V30H10Z"/></clipPath>
+        <mask id="m"><rect width="40" height="40" fill="white"/></mask>
+        <rect width="40" height="40" mask="url(#m)" clip-path="url(#c)"/>
+        """)
+        XCTAssertNil(result.hitTest(.init(x: 20, y: 20)))
+        XCTAssertNotNil(result.hitTest(.init(x: 5, y: 5)))
+        guard case .luminance = groups(result).first?.maskMode else { return XCTFail() }
+    }
+
+    func testGradientInMarkerCoordinates() throws {
+        let result = try scene("""
+        <linearGradient id="g" gradientUnits="userSpaceOnUse"><stop/><stop offset="1" stop-color="blue"/></linearGradient>
+        <marker id="m" overflow="visible"><g transform="translate(1 0)">
+          <rect width="2" height="2" fill="context-stroke"/></g></marker>
+        <path d="M5 5H30" marker-end="url(#m)" stroke="url(#g)" stroke-width="2"/>
+        """)
+        let maps = result.commands.compactMap { op -> Affine2D? in
+            if case .path(_, let p, _) = op, case .gradient(_, _, _, _, let map) = p.fill { return map }
+            return nil
+        }
+        XCTAssertEqual(maps.first, Affine2D(a: 0.5, b: 0, c: 0, d: 0.5, tx: -16, ty: -2.5))
+    }
+
+    func testNestedDefinitionLimit() throws {
+        let masks = (0...16).map {
+            "<mask id='m\($0)'><rect width='5' height='5' mask='url(#m\($0 + 1))'/></mask>"
+        }.joined()
+        XCTAssertThrowsError(try scene(masks + "<rect width='5' height='5' mask='url(#m0)'/>")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+}
+
+extension EffectTests {
+    func testTransformedPatternBudgetsItsOwnSurfaces() throws {
+        let xml = """
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="10" height="10"><feOffset/></filter>
+        <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10">
+          <rect width="10" height="10" filter="url(#f)"/>
+        </pattern>
+        <rect width="30" height="20" transform="scale(4)" fill="url(#p)"/>
+        """
+        // One 40x40 tile, filter source and one result, all RGBA8.
+        XCTAssertThrowsError(try scene(xml, bytes: 19_199)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        _ = try scene(xml, bytes: 19_200)
+        let opacity = xml.replacingOccurrences(of: "filter=\"url(#f)\"", with: "opacity=\".5\"")
+        _ = try scene(opacity, bytes: 12_800)
+    }
+}

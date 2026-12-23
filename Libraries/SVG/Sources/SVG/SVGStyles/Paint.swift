@@ -50,11 +50,19 @@ extension CSSComputedStyle {
         return try .color(paintColor(token))
     }
 
-    func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver) throws -> Paint? {
+    func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
+                  patterns: [String: Int], context: MarkerContext?, world: Affine2D) throws -> Paint? {
         func brush(_ key: String) throws -> Brush? {
             let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
-            guard let brush = try server(token, user: user, bounds: bounds, resolver: resolver) else { return nil }
-            let alpha = try opacity(key + "-opacity")
+            let source: Brush?
+            if patterns[key] != nil {
+                // The pattern command uses this paint only for stroke geometry and fill rule.
+                source = .color(try paintColor("white"))
+            } else if token == "context-fill" || token == "context-stroke" {
+                source = try context?.brush(fill: token == "context-fill", world: world)
+            } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
+            guard let brush = source else { return nil }
+            let alpha = try patterns[key] == nil ? opacity(key + "-opacity") : 1
             switch brush {
             case .color(let value): return try .color(value.scaledAlpha(alpha))
             case let .gradient(geometry, stops, space, spread, transform):
@@ -101,13 +109,14 @@ extension CSSComputedStyle {
 }
 
 extension CSSComputedStyle {
-    func strokeFirst() throws -> Bool {
-        guard let order = self["paint-order"]?.tokens, order != "normal" else { return false }
+    func paintOrder() throws -> [String] {
+        let standard = ["fill", "stroke", "markers"]
+        guard let order = self["paint-order"]?.tokens, order != "normal" else { return standard }
         let items = order.split(whereSeparator: \.isWhitespace)
         guard !items.isEmpty, items.count <= 3, Set(items).count == items.count,
               items.allSatisfy({ ["fill", "stroke", "markers"].contains($0) }) else {
             throw SVGError.unsupported("paint-order")
         }
-        return items.first(where: { $0 != "markers" }) == "stroke"
+        return items.map(String.init) + standard.filter { !items.contains(Substring($0)) }
     }
 }

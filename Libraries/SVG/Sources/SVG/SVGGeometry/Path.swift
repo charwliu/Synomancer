@@ -72,6 +72,7 @@ private extension Array where Element == PathElement2D {
 struct SVGPathParser {
     let bytes: [UInt8]
     var cursor = 0
+    var arcInteriors = Set<Int>()
     var allowComma = false
     var next: UInt8 { cursor < bytes.count ? bytes[cursor] : 0 }
     var digit: Bool { next >= 48 && next <= 57 }
@@ -175,8 +176,10 @@ struct SVGPathParser {
                 let large = try flag()
                 let sweep = try flag()
                 let p = try point(base)
+                let first = path.count
                 try path.arc(
                     from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
+                if path.count > first + 1 { arcInteriors.formUnion(first..<(path.count - 1)) }
                 current = p
             case "Z":
                 path.append(.close)

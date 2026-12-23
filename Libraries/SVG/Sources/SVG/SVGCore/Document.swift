@@ -60,7 +60,7 @@ public struct SVGDocument: Sendable {
                 try collectCSS(node.text)
                 styles.append((node.attributes["media"], sheet))
             }
-            for key in ["fill", "stroke", "clip-path", "mask", "filter", "marker-start", "marker-mid", "marker-end"] {
+            for key in ["fill", "stroke", "clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end"] {
                 if let value = node.attributes[key], let ref = CSSSyntax.address(value[...], quoted: false) {
                     try collect(ref.url)
                 }

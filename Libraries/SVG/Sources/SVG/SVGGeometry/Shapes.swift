@@ -80,11 +80,13 @@ struct Shapes {
 // These coordinates are independent of the viewport. Parse them once per XML node,
 // including definitions referenced by multiple use instances.
 extension Element {
-    func fixedPath(limit: Int) throws -> [PathElement2D]? {
+    mutating func fixedPath(limit: Int) throws -> [PathElement2D]? {
         switch name {
         case "path":
             var parser = SVGPathParser(bytes: Array((attributes["d"] ?? "").utf8))
-            return try parser.parse(limit: limit)
+            let result = try parser.parse(limit: limit)
+            arcInteriors = parser.arcInteriors
+            return result
         case "polygon", "polyline":
             let values = try svgNumbers(attributes["points"] ?? "", limit: limit * 2)
             guard values.count.isMultiple(of: 2) else { throw SVGError.invalidGeometry }
