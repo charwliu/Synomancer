@@ -4,7 +4,7 @@
 
 **状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../EBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
 
-### 前五阶段实现与验收边界
+### 前六阶段实现与验收边界
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。现有 EBook 和 MVG 阅读与绘制入口保持原样。
 
@@ -52,7 +52,20 @@ try SVGSystemRenderer.draw(scene, in: context)
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性与径向渐变及有限重复。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
-- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。MVG 录制、整页差异比较和阅读器接入留在后续阶段。
+- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。阅读器接入留在后续阶段。
+
+### 第六阶段 · Metal 对照
+
+[SVGMVGRenderer](../MVG/DESIGN.md) 在 MVG 包提供。使用 SVGRecorder.record(scene) 录制相同的不可变场景，随后通过 MVGRenderer 提交整页或局部请求。系统端和 Metal 端分别执行绘制，测试不启用回退。
+
+在 macOS 和 iPad Pro 模拟器的 Metal 路径上，[测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) 得到以下每通道平均绝对误差（0–255，非逐位相同）。采样区域、容差和明确拒绝的特效见 MVG 设计。
+
+| 样本 | 整页对系统 | 局部对系统 | 局部对 Metal 整页 |
+| --- | ---: | ---: | ---: |
+| 渐变、裁剪、非缩放描边和文字 | 1.058 | 0.795 | 0 |
+| 图案与 PNG | 1.000 | 2.000 | 0 |
+| 亮度蒙版和 textPath | 0.043 | 0.075 | 0 |
+| tiger.svg（495×510） | 1.188 | 1.831 | 0.0012 |
 
 ## 1. 模块与产品
 

@@ -1,0 +1,17 @@
+<svg width="128" height="96" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="a"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+    <radialGradient id="b"><stop stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
+    <clipPath id="circle"><circle cx="32" cy="72" r="20"/></clipPath>
+  </defs>
+  <rect width="64" height="48" fill="url(#a)"/>
+  <rect x="64" width="64" height="48" fill="url(#b)"/>
+  <g clip-path="url(#circle)" opacity="0.5">
+    <rect x="4" y="50" width="60" height="46" fill="red"/>
+    <rect x="32" y="54" width="25" height="40" fill="blue"/>
+  </g>
+  <g transform="translate(66 54) scale(2)">
+    <path d="M0 4 H28" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <text x="1" y="17" font-size="12" fill="black">SVG</text>
+  </g>
+</svg>

@@ -4,9 +4,18 @@ import PackageDescription
 let package = Package(
     name: "MVG",
     platforms: [.macOS(.v14), .iOS(.v17)],
-    products: [.library(name: "MVG", targets: ["MVG"])],
+    products: [
+        .library(name: "MVG", targets: ["MVG"]),
+        .library(name: "SVGMVGRenderer", targets: ["SVGMVGRenderer"])
+    ],
+    dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
         .target(name: "MVG", resources: [.copy("Kernels")]),
+        .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore"]),
+        .testTarget(name: "SVGMVGRendererTests", dependencies: [
+            "SVGMVGRenderer", "MVG", "SVG", "GraphicsCore",
+            .product(name: "SVGSystemRenderer", package: "SVG")
+        ], resources: [.copy("Fixtures")]),
         .testTarget(name: "MVGTests", dependencies: ["MVG"]),
     ]
 )
