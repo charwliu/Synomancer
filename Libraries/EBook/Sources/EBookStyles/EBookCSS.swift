@@ -51,7 +51,9 @@ public struct EBookCSS {
         var shorthand: String? = nil
     }
 
+    /// @brief 底层 `CSSSyntax` 解析生成的选择器类型别名。
     private typealias Selector = CSSSyntax.Selector
+    /// @brief 按元素路径缓存选择器匹配结果的样式查询缓存。
     private let selectorCache = CSSSyntax.Cache<[Int]>()
 
     /**
@@ -330,8 +332,19 @@ public struct EBookCSS {
         return Compiled(indexed: indexed, faces: faces, hasCustomProperties: hasCustomProperties)
     }
 
+    /**
+     * @brief 封装视口尺寸并将 CSS `@media` 查询委派给共享 `CSSSyntax.Media` 求值的轻量适配器。
+     */
     private struct Media {
+        /// @brief 当前排版的逻辑视口尺寸；未指定时为 `nil`。
         let viewport: CGSize?
+
+        /**
+         * @brief 判断给定的媒体查询表达式是否与当前视口条件匹配。
+         *
+         * @param expression CSS 媒体查询条件字符串；为 `nil` 时默认匹配。
+         * @return 媒体查询成立时返回 `true`。
+         */
         func matches(_ expression: String?) -> Bool {
             CSSSyntax.Media(viewport: viewport.map { .init(width: $0.width, height: $0.height) }).matches(expression)
         }

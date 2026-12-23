@@ -150,5 +150,3 @@ public struct EBookPageRegion {
         LayoutPagePoint(x: region.midX, y: region.midY)
     }
 }
-
-/// Shares decoded CSS image URLs across elements using the same style rule.

@@ -793,7 +793,9 @@ public struct EBookFixedPage {
         fileprivate var paintClip: CGPath?
         /// @brief 对应 SVG 元素的 `visibility` 是否可见；不可见时跳过绘制但仍可按 `pointer-events` 命中。
         fileprivate(set) var svgVisible = true
+        /// @brief 当前图层对应的 SVG 文档与 `<use>` 展开节点溯源信息，用于构建共享场景。
         fileprivate var svgNode: EBookSVGReplay.Origin?
+        /// @brief 可直接交由 `EBookSVGReplay` 同步重放的预构建静态 SVG 矢量场景。
         fileprivate var svgArtwork: SVGScene?
 
         /// @brief 当前图层是否被显式排除在指针命中测试之外。

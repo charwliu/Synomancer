@@ -243,8 +243,24 @@ public struct EBookLocator: Codable, Hashable, Sendable {
     }
     /// @brief `EBookLocator` 编解码键集合。
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, revision, rendition, spineID, spine, source
-        case utf16, downstream, normalized
+        /// @brief 定位器架构版本号键。
+        case schemaVersion
+        /// @brief 出版物内容修订标识键。
+        case revision
+        /// @brief 正文呈现分支键。
+        case rendition
+        /// @brief 书脊条目标识键。
+        case spineID
+        /// @brief 书脊零基索引键。
+        case spine
+        /// @brief 格式原生定位点键。
+        case source
+        /// @brief 流式文本 UTF-16 偏移键。
+        case utf16
+        /// @brief 文本亲和方向标志键。
+        case downstream
+        /// @brief 固定版式归一化坐标键。
+        case normalized
     }
 
     /**

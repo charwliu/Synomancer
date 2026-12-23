@@ -67,12 +67,22 @@ public final class EBookSVGImages {
     private let publication: any LayoutPublication
     /// @brief 底层 SVG 静态资源加载与缓存管理器。
     let resources: EBookSVGResources
+    /**
+     * @brief 供 `NSCache` 持有可选 `SVGScene` 场景缓存结果的引用包装类。
+     */
     private final class Artwork {
+        /// @brief 缓存的共享 SVG 场景；若该图像需回退至出版物原生绘制则为 `nil`。
         let scene: SVGScene?
+        /**
+         * @brief 使用可选场景初始化缓存包装器。
+         *
+         * @param scene 已构建的 `SVGScene` 或 `nil`。
+         */
         init(_ scene: SVGScene?) { self.scene = scene }
     }
-    /// 仅在当前出版物内按视口和引用缓存场景，包括需要书内绘制的结果。
+    /// @brief 仅在当前出版物内按视口与引用缓存的共享 SVG 场景（包含标记为需书内绘制的负缓存）。
     private let artwork = NSCache<NSString, Artwork>()
+    /// @brief 按资源路径与目标视口尺寸缓存的固定版式 SVG 渲染结果。
     private let layouts = NSCache<NSString, Layout>()
     /// @brief 按资源路径缓存的嵌套光栅图像尺寸。
     private let rasterSizes = NSCache<NSString, RasterSize>()

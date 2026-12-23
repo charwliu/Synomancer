@@ -23,6 +23,7 @@ public struct EBookFormula: Sendable {
     public let description: String
 }
 
+/// @brief 统一重导出自 `SwiftMath` 的数学表达式抽象语法树类型。
 public typealias EBookMathExpression = SwiftMath.EBookMathExpression
 
 extension EBookMathExpression {
@@ -149,5 +150,3 @@ extension EBookMathExpression {
         }
     }
 }
-
-/// Draws a formula in page coordinates. A box's origin is on its baseline.

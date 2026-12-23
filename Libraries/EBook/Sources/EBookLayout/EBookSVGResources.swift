@@ -103,7 +103,7 @@ final class EBookSVGResources {
      * @brief 已解析的独立静态 SVG 文档及其样式、DOM 索引与固有尺寸元数据。
      */
     struct Document {
-        /// Self-contained artwork only. Publication-specific resources stay with the host.
+        /// @brief 仅包含自给自足的静态 SVG 文档表示；依赖出版物上下文的资源仍由宿主持有。
         let artwork: SVGDocument?
         /// @brief SVG 文档解析生成的章节结构。
         let chapter: EBookChapter

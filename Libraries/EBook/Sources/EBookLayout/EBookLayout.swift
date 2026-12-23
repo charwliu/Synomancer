@@ -3122,9 +3122,9 @@ public final class EBookLayout {
      * @param underline 是否按下划线样式而非整块选区样式填充。
      * @param context 原点位于左上角、Y 轴向下的目标 Core Graphics 上下文。
      */
-    // Selection paths may be warped, clipped or local to a scrollable table.
     package func fillRange(_ range: Range<Int>, onPage index: Int, table: Bool, underline: Bool,
                            in context: CGContext) {
+        // Selection paths may be warped, clipped or local to a scrollable table.
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= chapter.text.length else { return }
         if let fixed = pages[index].fixedDrawing {
             for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed) {
