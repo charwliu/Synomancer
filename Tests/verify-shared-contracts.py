@@ -239,7 +239,7 @@ def verify(sdk, target, modules, root):
     for name, source in modules.items():
         src = work / f"{name}.swift"
         src.write_text(source)
-        if name in {"GraphicsCore", "GraphicsCoreCG"}:
+        if name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT"}:
             # Leave the shipping module in the search path for all downstream clients.
             expected = graphics_symbols(name, [src], "contract")
             files = sorted((LIB / "GraphicsCore" / "Sources" / name).rglob("*.swift"))

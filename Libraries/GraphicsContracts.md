@@ -16,11 +16,11 @@
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath。GraphicsCore 已提供纯 Swift 核心和 GraphicsCoreCG，GraphicsCoreCT、CSS、SVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath。GraphicsCore 已提供纯 Swift 核心、GraphicsCoreCG 和 GraphicsCoreCT，CSS、SVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
-| GraphicsCore | GraphicsCore、GraphicsCoreCG | 无 |
+| GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT | 无 |
 | SwiftMath | SwiftMath | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
@@ -44,4 +44,4 @@ PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身�
 
 ## 实现验收单独执行
 
-两个 SDK 分别比对 GraphicsCore 和 GraphicsCoreCG 的冻结声明与实际源码导出的公开符号及其声明，再用实际模块检查下游客户端。普通校验还用 `swift package dump-package` 对照当前产品表，检查七份清单的包名、产品和本地包依赖。加 `--behavior` 或执行冻结时，执行 GraphicsCore 的 macOS 测试与 iOS 构建，并使用 SwiftText 的实际构建产物在两个 SDK 上分别编译检查调用示例，另运行 macOS 包测试。接口检查不运行占位函数。实现后以真实产品重编译同一客户端，并以手工标注的独立样本做测试。文本验证三种单位每个合法端点往返、异域拒绝、双向插入点、字素完整性和投影。CSS 使用预期计算值，SVG 使用指定实例、路径点和颜色。电子书按书脊、链接、引文、分页锚点与跨章选区验证。Metal 独立检查整页与分块像素、异步取消、资源释放和峰值。两平台分别记录设备、倍率、时延分位数、内存峰值和异常。跳过、回退、模拟器与真机结果分开报告。
+两个 SDK 分别比对 GraphicsCore、GraphicsCoreCG 和 GraphicsCoreCT 的冻结声明与实际源码导出的公开符号及其声明，再用实际模块检查下游客户端。普通校验还用 `swift package dump-package` 对照当前产品表，检查七份清单的包名、产品和本地包依赖。加 `--behavior` 或执行冻结时，执行 GraphicsCore 的 macOS 测试与 iOS 构建，并使用 SwiftText 的实际构建产物在两个 SDK 上分别编译检查调用示例，另运行 macOS 包测试。接口检查不运行占位函数。实现后以真实产品重编译同一客户端，并以手工标注的独立样本做测试。文本验证三种单位每个合法端点往返、异域拒绝、双向插入点、字素完整性和投影。CSS 使用预期计算值，SVG 使用指定实例、路径点和颜色。电子书按书脊、链接、引文、分页锚点与跨章选区验证。Metal 独立检查整页与分块像素、异步取消、资源释放和峰值。两平台分别记录设备、倍率、时延分位数、内存峰值和异常。跳过、回退、模拟器与真机结果分开报告。
