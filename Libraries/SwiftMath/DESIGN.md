@@ -6,12 +6,12 @@
 
 ## 解析与布局
 
-SwiftMath 产品内分 MathCore、MathLaTeX、MathML、MathLayout 四个目录。保留一套带原文范围的树，只有语法前端按输入切换。解析无需字体，布局可对同一棵树反复执行。内部通过 SwiftGraphicsCoreCT 获取字形，禁止导入出版物、Markdown 或 UI 模块。
+SwiftMath 产品内分 MathCore、MathLaTeX、MathML、MathLayout 四个目录。保留一套带原文范围的树，只有语法前端按输入切换。解析无需字体，布局可对同一棵树反复执行。内部通过 GraphicsCoreCT 获取字形，禁止导入出版物、Markdown 或 UI 模块。
 
 ```swift
 // Module: SwiftMath
-import SwiftGraphicsCore
-import SwiftGraphicsCoreCT
+import GraphicsCore
+import GraphicsCoreCT
 
 public enum MathSyntax: Sendable { case latex, presentationMathML }
 public enum MathError: Error { case invalidInput, unsupported, limitExceeded, invalidLayout, missingFont }
@@ -79,7 +79,7 @@ public enum MathLayout {
 ```swift
 // Module: MathSystemRenderer
 import SwiftMath
-import SwiftGraphicsCore
+import GraphicsCore
 
 public enum MathSystem {
     public static func render(_ box: MathBox, scale: Double, maxBytes: Int) throws -> ImageResource { fatalError() }

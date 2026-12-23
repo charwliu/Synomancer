@@ -6,23 +6,23 @@
 
 ## 模块依赖
 
-以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath，MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../SwiftGraphicsCore/DESIGN.md)。
+以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath，MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |
-| SwiftEBook | SwiftGraphicsCore、SwiftSVG、SwiftMath | 公开会话、布局和页面输入 |
-| PublicationCore | SwiftGraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
-| EBookStyles | SwiftCSS、SwiftGraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [SwiftCSS](../SwiftCSS/DESIGN.md) |
-| EBookLayout | SwiftGraphicsCore、SwiftGraphicsCoreCT、SwiftCSS、SwiftSVG、SwiftMath | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SwiftSVG/DESIGN.md) 及节点到出版物的映射 |
+| SwiftEBook | GraphicsCore、SwiftSVG、SwiftMath | 公开会话、布局和页面输入 |
+| PublicationCore | GraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
+| EBookStyles | SwiftCSS、GraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [SwiftCSS](../SwiftCSS/DESIGN.md) |
+| EBookLayout | GraphicsCore、GraphicsCoreCT、SwiftCSS、SwiftSVG、SwiftMath | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SwiftSVG/DESIGN.md) 及节点到出版物的映射 |
 | EBookRenderer | SwiftEBook | 协调整组页面请求和取消，不导入具体后端 |
-| EBookSystemRenderer | SwiftEBook、EBookRenderer、MathSystemRenderer、SVGSystemRenderer、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookMVGRenderer | SwiftEBook、EBookRenderer、MathMVGRenderer、SwiftSVG、SwiftGraphicsCore、SwiftMVG、SVGMVGRenderer | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
+| EBookSystemRenderer | SwiftEBook、EBookRenderer、MathSystemRenderer、SVGSystemRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookMVGRenderer | SwiftEBook、EBookRenderer、MathMVGRenderer、SwiftSVG、GraphicsCore、SwiftMVG、SVGMVGRenderer | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
 
-PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。Core Text 与 CG 入口通过平台适配文件衔接， EBookLayout 若直接转换 CG 值也须声明 SwiftGraphicsCoreCG。场景不得反向持有会话、书包或排版器。
+PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。Core Text 与 CG 入口通过平台适配文件衔接， EBookLayout 若直接转换 CG 值也须声明 GraphicsCoreCG。场景不得反向持有会话、书包或排版器。
 
 ## 共享字体与文字接入
 
-- **打开与匹配**　每次打开创建一个 SwiftGraphicsCoreCT 注册表，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
+- **打开与匹配**　每次打开创建一个 GraphicsCoreCT 注册表，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
 - **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](docs/Typography.md)。从已排 CTLine 一次提取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextSnapshot 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
 - **绘制**　直接向系统后端与 SwiftMVG 交付共享 TextSnapshot 和 Paint。后端切换复用布局。
 - **失效与释放**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。

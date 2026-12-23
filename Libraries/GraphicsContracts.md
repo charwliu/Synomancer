@@ -4,7 +4,7 @@
 
 | 包 | 模块与边界 |
 | --- | --- |
-| [SwiftGraphicsCore](SwiftGraphicsCore/DESIGN.md) | SwiftGraphicsCore 仅依赖标准库。SwiftGraphicsCoreCG 和 SwiftGraphicsCoreCT 分别提供平台转换和原生塑形 |
+| [GraphicsCore](GraphicsCore/DESIGN.md) | GraphicsCore 仅依赖标准库。GraphicsCoreCG 和 GraphicsCoreCT 分别提供平台转换和原生塑形 |
 | [SwiftCSS](SwiftCSS/DESIGN.md) | SwiftCSS 只消费共享值 |
 | [SwiftSVG](SwiftSVG/DESIGN.md) | SwiftSVG 使用 CSS 与共享值，SVGSystemRenderer 负责系统输出 |
 | [SwiftMVG](SwiftMVG/SHARED-API.md) | SwiftMVG 核心不导入格式模块，SVGMVGRenderer 单向引入 SwiftSVG |
@@ -16,10 +16,11 @@
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 SwiftEBook 和它依赖的 SwiftMath。SwiftGraphicsCore、SwiftCSS、SwiftSVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 SwiftEBook 和它依赖的 SwiftMath。GraphicsCore 已提供第一阶段纯 Swift 值类型和算法，两个平台桥接模块、SwiftCSS、SwiftSVG 目前只有设计。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
+| GraphicsCore | GraphicsCore | 无 |
 | SwiftMath | SwiftMath | 无 |
 | SwiftPDF | SwiftPDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
@@ -29,7 +30,7 @@
 
 ## 边界与冻结范围
 
-包级直接依赖以 [SwiftGraphicsCore 表格](SwiftGraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。冻结指纹约束目标接口。当前产品表单独通过 SwiftPM 清单核对，不把尚未迁移的产品当作已实现的目标接口。
+包级直接依赖以 [GraphicsCore 表格](GraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。冻结指纹约束目标接口。当前产品表单独通过 SwiftPM 清单核对，不把尚未迁移的产品当作已实现的目标接口。
 
 SwiftPDF、SwiftEBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体快照。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 SwiftMVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
 
@@ -43,4 +44,4 @@ SwiftPDF、SwiftEBook、SwiftMarkdown 之间没有依赖。三者使用各自的
 
 ## 实现验收单独执行
 
-普通校验还用 `swift package dump-package` 对照当前产品表，检查六份清单的包名、产品和本地包依赖。加 `--behavior` 或执行冻结时，使用 SwiftText 的实际构建产物在两个 SDK 上分别编译检查调用示例，另运行 macOS 包测试。接口检查不运行占位函数。实现后以真实产品重编译同一客户端，并以手工标注的独立样本做测试。文本验证三种单位每个合法端点往返、异域拒绝、双向插入点、字素完整性和投影。CSS 使用预期计算值，SVG 使用指定实例、路径点和颜色。电子书按书脊、链接、引文、分页锚点与跨章选区验证。Metal 独立检查整页与分块像素、异步取消、资源释放和峰值。两平台分别记录设备、倍率、时延分位数、内存峰值和异常。跳过、回退、模拟器与真机结果分开报告。
+普通校验还用 `swift package dump-package` 对照当前产品表，检查七份清单的包名、产品和本地包依赖。加 `--behavior` 或执行冻结时，执行 GraphicsCore 的 macOS 测试与 iOS 构建，并使用 SwiftText 的实际构建产物在两个 SDK 上分别编译检查调用示例，另运行 macOS 包测试。接口检查不运行占位函数。实现后以真实产品重编译同一客户端，并以手工标注的独立样本做测试。文本验证三种单位每个合法端点往返、异域拒绝、双向插入点、字素完整性和投影。CSS 使用预期计算值，SVG 使用指定实例、路径点和颜色。电子书按书脊、链接、引文、分页锚点与跨章选区验证。Metal 独立检查整页与分块像素、异步取消、资源释放和峰值。两平台分别记录设备、倍率、时延分位数、内存峰值和异常。跳过、回退、模拟器与真机结果分开报告。

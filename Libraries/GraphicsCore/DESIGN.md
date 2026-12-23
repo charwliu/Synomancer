@@ -1,31 +1,41 @@
-# SwiftGraphicsCore · 共享颜色、几何、画刷、字体与文字
+# GraphicsCore · 共享颜色、几何、画刷、字体与文字
 
 **首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
 **状态**　九个包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。运行验证见[统一验收](../GraphicsContracts.md)。
 
+## 第一阶段实现
+
+[包清单](Package.swift) 目前只发布纯 Swift 的 GraphicsCore。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。图片解码、资源快照、字体、文本和 GraphicsCoreCG、GraphicsCoreCT 仍是后续目标。不同颜色空间之间的转换和渐变采样由后端执行。
+
+- [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
+- [ICC 校验](Sources/GraphicsCore/Color/RGBProfile.swift) 支持 RGB 到 XYZ 的 v2/v4 矩阵与曲线子集，配置最大 4 MiB，标签最多 4096 个。要求白点、非奇异矩阵与三个色调曲线。只做结构和参数检查，实际输出前由后端验证目标转换。未支持的配置不得回退到 sRGB。
+- [画刷](Sources/GraphicsCore/Paint/Paint.swift) 的枚举值在构造 Paint 时统一检查。空虚线表示实线，相位归零。画刷不能持有设备、平台对象或纹理。
+
+在本包目录运行 `swift test`，再用 `xcodebuild -scheme GraphicsCore -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test` 运行相同测试。模拟器型号可替换。
+
 ## 包边界
 
-一个包提供三个独立产品及同名 Target。SwiftGraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。SwiftGraphicsCoreCG → SwiftGraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。SwiftGraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+目标为一个包提供三个独立产品及同名 Target。GraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
-| SwiftGraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
-| [SwiftCSS](../SwiftCSS/DESIGN.md) | SwiftGraphicsCore | CSS 语法、值、层叠 |
-| [SwiftSVG](../SwiftSVG/DESIGN.md) | SwiftGraphicsCore、SwiftCSS | 静态场景、系统绘制 |
-| [SwiftMVG](../SwiftMVG/DESIGN.md) | SwiftGraphicsCore、SwiftSVG | 仅 SVGMVGRenderer 依赖 SwiftSVG，核心只依赖共享值 |
-| [SwiftMath](../SwiftMath/DESIGN.md) | SwiftGraphicsCore、可选 SwiftMVG | 数学语法、布局与绘制 |
-| [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | SwiftGraphicsCore、SwiftMath、可选 SwiftMVG | 源码编辑与预览 |
-| [SwiftPDF](../SwiftPDF/DESIGN.md) | SwiftGraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
-| [SwiftEBook](../SwiftEBook/DESIGN.md) | SwiftGraphicsCore、SwiftCSS、SwiftSVG、SwiftMath、可选 SwiftMVG | 书内环境、排版与后端选择 |
-| [SwiftText](../SwiftText/DESIGN.md) | SwiftGraphicsCore、SwiftPDF、SwiftEBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
+| GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
+| [SwiftCSS](../SwiftCSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
+| [SwiftSVG](../SwiftSVG/DESIGN.md) | GraphicsCore、SwiftCSS | 静态场景、系统绘制 |
+| [SwiftMVG](../SwiftMVG/DESIGN.md) | GraphicsCore、SwiftSVG | 仅 SVGMVGRenderer 依赖 SwiftSVG，核心只依赖共享值 |
+| [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 SwiftMVG | 数学语法、布局与绘制 |
+| [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 SwiftMVG | 源码编辑与预览 |
+| [SwiftPDF](../SwiftPDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |
+| [SwiftEBook](../SwiftEBook/DESIGN.md) | GraphicsCore、SwiftCSS、SwiftSVG、SwiftMath、可选 SwiftMVG | 书内环境、排版与后端选择 |
+| [SwiftText](../SwiftText/DESIGN.md) | GraphicsCore、SwiftPDF、SwiftEBook、SwiftMarkdown | 纯文本核心独立，格式适配器单向消费投影 |
 
 SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 SwiftMVG 分发，禁止 SwiftSVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 SwiftMVG。
 
 ## 公开接口
 
 ```swift
-// Module: SwiftGraphicsCore
+// Module: GraphicsCore
 public struct Point2D: Sendable, Hashable {
     public let x, y: Double
     public init(x: Double, y: Double) { self.x = x; self.y = y }
@@ -76,7 +86,7 @@ public enum Geometry64 {
 Paint 与 Font、Text 并列。几何和定位结果可独立复用，绘制命令组合形状、填充与描边。以下为已求值的最小子集。
 
 ```swift
-// Module: SwiftGraphicsCore
+// Module: GraphicsCore
 public enum FillRule: Sendable { case nonZero, evenOdd }
 public enum LineCap: Sendable { case butt, round, square }
 public enum LineJoin: Sendable { case miter, round, bevel }
@@ -119,12 +129,12 @@ public struct Paint: Sendable {
 - 色标至少两个，位置在 0…1 内非递减，等位置保留输入次序形成硬边。按指定空间预乘插值。线性端点不同，径向外半径为正、焦半径非负，扫角跨度非零。画刷到用户空间变换须可逆。CSS 与 SVG 各自处理继承、百分比、退化值、重复周期和对象包围盒。未支持的插值空间须明确报错。
 - Paint 仅引用共享 ImageID，不拥有纹理或图集。画刷变化仅使绘制缓存失效，描边变化还需更新墨迹边界、空间索引和命中区域。若宿主布局依赖这些边界，按依赖重新布局。逐项验证透明硬边、不同端点、斜接、负相位和文本描边，后端不能等价表达时必须报告。
 
-## Font 与 Text · SwiftGraphicsCore 的两个分区
+## Font 与 Text · GraphicsCore 的两个分区
 
 Font 负责文档内的字体身份、匹配请求、度量和资源快照。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与几何和资源声明一起组成该 Target 的接口。
 
 ```swift
-// Module: SwiftGraphicsCore
+// Module: GraphicsCore
 public enum FontError: Error {
     case invalidResource, wrongScope, missingGlyph, invalidRun, unsupported, limitExceeded
 }
@@ -258,7 +268,7 @@ public struct TextSnapshot: Sendable {
 
 ### 文本索引、字素簇与字形簇
 
-**命名**　客户端同时导入存在同名类型的平台模块时，使用 SwiftGraphicsCore.TextRange 全名。
+**命名**　客户端同时导入存在同名类型的平台模块时，使用 GraphicsCore.TextRange 全名。
 
 **坐标域**　TextIndexMap 绑定一份不可变、已解码的逻辑字符串。UTF-8 按字节、UTF-16 按码元、unicodeScalar 按 Unicode 标量计数，均以该字符串开头为零。宿主为每份新修订或不同起点创建新映射，同一段的行与样式片段共用它。相同内容、规范等价的字符串和子串都不能凭值相等互换映射。TextRange 强持有映射，结构相等要求同源、同单位和同边界。跨单位比较先显式转换。对象身份仅限进程内，持久化交给宿主。
 
@@ -281,7 +291,7 @@ public struct TextSnapshot: Sendable {
 ## 资源、路径和色彩
 
 ```swift
-// Module: SwiftGraphicsCore
+// Module: GraphicsCore
 public enum GraphicsSpace: Hashable, Sendable {
     case sRGB, linearSRGB, displayP3, icc(profile: [UInt8])
 }
@@ -342,7 +352,7 @@ public struct PathMeasure: Sendable {
 ## 字体请求与交互几何
 
 ```swift
-// Module: SwiftGraphicsCore
+// Module: GraphicsCore
 public struct FontFeatures: Sendable {
     public let values: [String: Int]
     public init(_ values: [String: Int]) throws { fatalError() }
@@ -399,14 +409,14 @@ public protocol TextGeometry: Sendable {
 - TextProjection 表示两份解码文本间的有序关系，所有源属于一个域，所有目标属于另一个域，各侧统一单位。每段是不可再分的对应关系，精确可分处须切段。允许一对多、多对一、重排和单侧空锚点。禁止两侧皆空。查询转换到对应单位，非空取全部重叠段并按输出逻辑序去重，保留不连续结果。空点按亲和性取对应侧邻段，内部不可分位置向上游取起点、下游取终点。无映射返回空数组。往返要求覆盖原范围，不要求有损变换一一可逆。跨章节用多份投影。
 - TextGeometry 由布局器实现，持有同一 mapping 和实际行几何。命中、插入点与轮廓均为应用 runToUser 后的用户坐标。精确模式在墨迹或排版命中区外返回 nil，最近模式保留 inside=false。双向边界返回两种亲和性，不能凭宽度估计连字插入点。选区按字素边界扩展后与本片段相交，空选区交由 carets。轮廓由至少三个有限顶点隐式闭合，按视觉片段分离，保留旋转与竖排。无法提供几何时报 unavailable。
 
-## SwiftGraphicsCoreCT · Core Text 适配
+## GraphicsCoreCT · Core Text 适配
 
-独立同名产品和 Target，直接依赖 SwiftGraphicsCore、SwiftGraphicsCoreCG、CoreText 和 CoreGraphics。注册表按文档共享，提取器在布局任务内使用。公开的 CT 类型仅出现在平台模块。以下接口用同一注册表支持新文本塑形和已有行提取。
+独立同名产品和 Target，直接依赖 GraphicsCore、GraphicsCoreCG、CoreText 和 CoreGraphics。注册表按文档共享，提取器在布局任务内使用。公开的 CT 类型仅出现在平台模块。以下接口用同一注册表支持新文本塑形和已有行提取。
 
 ```swift
-// Module: SwiftGraphicsCoreCT
+// Module: GraphicsCoreCT
 import CoreText
-import SwiftGraphicsCore
+import GraphicsCore
 
 public protocol CoreTextFontRegistry: FontProvider {
     func identify(_ actualFont: CTFont) throws -> FontID
@@ -424,15 +434,15 @@ public enum CoreTextFonts {
 
 - shape 处理独立的单一样式文本片段，返回基线原点处的 runs。使用书内匹配及系统回退，按实际 CTRun 字体切分。复杂段落、显式双向控制、富文本、断行和分页由宿主先排好再 extract。shape 用 input.source 和 input.unit，在独立片段中塑形后先加回片段的 UTF-16 起点，再转换到请求单位。extract 要求 source 精确对应 CTLine 所在的完整属性字符串，行范围已含原始偏移，禁止重复加行首。调用方保证输入来源，桥接检查范围和溢出。两者均返回带映射的快照。已有 CTFrame 由宿主逐行传入，行原点只计入 lineToUser 一次。提取不再次匹配或塑形。
 - 原生 UTF-16 索引只在 CT 适配器内解释。先检查 CFRange、无效索引及代理对边界，再按行覆盖范围、逻辑簇边界和实际字形顺序建立映射。禁止将视觉相邻索引相减作为簇长度。缺少可信映射时报告 TextIndexError.unavailable，不能伪造来源。
-- identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 SwiftGraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用快照轮廓或位图，禁止按名称重匹配。
+- identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 GraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用快照轮廓或位图，禁止按名称重匹配。
 - 文字模型不持有段落样式、SVG 锚点、画刷、字形图集或 GPU 资源。无 Apple 依赖的客户端可以自行实现 FontProvider 和 FontSnapshot，直接提交已定位文字。
 
-## SwiftGraphicsCoreCG · 平台边界
+## GraphicsCoreCG · 平台边界
 
 ```swift
-// Module: SwiftGraphicsCoreCG
+// Module: GraphicsCoreCG
 import CoreGraphics
-import SwiftGraphicsCore
+import GraphicsCore
 
 public enum GraphicsCG {
     public static func point(_ value: CGPoint) throws -> Point2D { fatalError() }
@@ -451,7 +461,7 @@ public enum GraphicsCG {
 ```
 
 - 所有通用转换在此实现。拒绝非有限数、负尺寸、null 和 infinite 矩形。逐段复制不可变路径，保留闭合和子路径顺序。颜色按显式 sRGB 空间转换，无法转换或超出目标范围时报错。坐标翻转、单位和缩放由宿主提供，桥接保持数值。
-- SwiftCSS 和 SwiftSVG 核心不得导入 CoreGraphics 或 SwiftGraphicsCoreCG，也不能通过 Foundation 在公开声明中泄漏 CG 类型。独立构建纯 Swift 目标并检查导出接口。禁止通过重新导出 CoreGraphics 或将 CGPoint 换个名字隐藏依赖。
+- SwiftCSS 和 SwiftSVG 核心不得导入 CoreGraphics 或 GraphicsCoreCG，也不能通过 Foundation 在公开声明中泄漏 CG 类型。独立构建纯 Swift 目标并检查导出接口。禁止通过重新导出 CoreGraphics 或将 CGPoint 换个名字隐藏依赖。
 - 共享模型使用 Rect2D、Affine2D 和 Point2D。系统绘制、Core Text 字形提取、图像解码及平台适配层可直接调用平台 API，统一使用本模块转换。绘制策略和 CGContext 生命周期留在后端。平台类型仅在平台模块公开。
 - 双端验证点、矩形、仿射、曲线路径往返及透明色、灰度、色域外输入。无损几何逐值比较，颜色按目标通道精度比较。
 

@@ -8,7 +8,7 @@
 
 ```swift
 // Module: SwiftPDF
-import SwiftGraphicsCore
+import GraphicsCore
 
 public enum PDFError: Error {
     case malformed, protectedDocument, unsupported, denied, invalidPage, invalidGeometry
@@ -119,7 +119,7 @@ lines 按逻辑阅读序排列，跨栏标题单独成组。column 在每个分�
 ```swift
 // Module: PDFRenderer
 import SwiftPDF
-import SwiftGraphicsCore
+import GraphicsCore
 
 public enum PDFRenderQuality: Sendable { case preview, final }
 public enum PDFNavigationIntent: Sendable { case keyboard, scroll, drag, zoom, jump, settled }

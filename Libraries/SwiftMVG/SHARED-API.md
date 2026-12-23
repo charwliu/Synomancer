@@ -1,12 +1,12 @@
 # SwiftMVG · 录制与 Metal 提交
 
-[主设计](DESIGN.md) · [共享值与坐标](../SwiftGraphicsCore/DESIGN.md) · [统一验收](../GraphicsContracts.md)
+[主设计](DESIGN.md) · [共享值与坐标](../GraphicsCore/DESIGN.md) · [统一验收](../GraphicsContracts.md)
 
 ## SwiftMVG
 
 ```swift
 // Module: SwiftMVG
-import SwiftGraphicsCore
+import GraphicsCore
 import Metal
 
 public enum MVGError: Error {
@@ -111,7 +111,7 @@ public actor MVGRenderer {
 
 ```swift
 // Module: SVGMVGRenderer
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftSVG
 import SwiftMVG
 

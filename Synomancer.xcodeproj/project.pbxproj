@@ -240,7 +240,7 @@
 		8E0B929B98B4A5098F95B6AD /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		91F4088E15D57CDB9595D098 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		9C477568A0F878D69985EA1A /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
-		A154B46B6C5A42808523FD42 /* SwiftGraphicsCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftGraphicsCore; sourceTree = "<group>"; };
+		A154B46B6C5A42808523FD42 /* GraphicsCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = GraphicsCore; sourceTree = "<group>"; };
 		B4D780AD9100000000000004 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources; sourceTree = "<group>"; };
 		B4D780AD9100000000000005 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Tests; sourceTree = "<group>"; };
 		B4D780AD9200000000000001 /* SwiftEBook */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwiftEBook; sourceTree = "<group>"; };
@@ -361,7 +361,7 @@
 				41E958EA21DF139C0602EBA7 /* StableDiffusion */,
 				5D013A8C453F4ED690622D9D /* SwiftCSS */,
 				B4D780AD9200000000000001 /* SwiftEBook */,
-				A154B46B6C5A42808523FD42 /* SwiftGraphicsCore */,
+				A154B46B6C5A42808523FD42 /* GraphicsCore */,
 				B4D780AD9100000000000001 /* SwiftMVG */,
 				C0AA324BE3F74540951B93E0 /* SwiftMarkdown */,
 				8DE05A66F64B4AEC8FF54B2D /* SwiftMath */,
@@ -731,6 +731,7 @@
 				D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */,
 				D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */,
 				D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */,
+				D2FBEAC03400000000000001 /* XCLocalSwiftPackageReference "Libraries/GraphicsCore" */,
 				B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */,
 				A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
 				A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */,
@@ -1188,6 +1189,10 @@
 		D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftPDF;
+		};
+		D2FBEAC03400000000000001 /* XCLocalSwiftPackageReference "Libraries/GraphicsCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/GraphicsCore;
 		};
 /* End XCLocalSwiftPackageReference section */
 

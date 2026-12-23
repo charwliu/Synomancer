@@ -16,45 +16,45 @@ CLIENT = ROOT / "Tests" / "SharedContractClient.swift"
 
 # Source of each public module and permitted imports in its interface model.
 MODULES = {
-    "SwiftGraphicsCore": ("SwiftGraphicsCore", ""),
-    "SwiftGraphicsCoreCG": ("SwiftGraphicsCore", "CoreGraphics SwiftGraphicsCore"),
-    "SwiftGraphicsCoreCT": ("SwiftGraphicsCore", "CoreText SwiftGraphicsCore"),
-    "SwiftCSS": ("SwiftCSS", "SwiftGraphicsCore"),
-    "SwiftSVG": ("SwiftSVG", "Foundation SwiftCSS SwiftGraphicsCore"),
+    "GraphicsCore": ("GraphicsCore", ""),
+    "GraphicsCoreCG": ("GraphicsCore", "CoreGraphics GraphicsCore"),
+    "GraphicsCoreCT": ("GraphicsCore", "CoreText GraphicsCore"),
+    "SwiftCSS": ("SwiftCSS", "GraphicsCore"),
+    "SwiftSVG": ("SwiftSVG", "Foundation SwiftCSS GraphicsCore"),
     "SVGSystemRenderer": ("SwiftSVG", "CoreGraphics SwiftSVG"),
-    "SwiftMath": ("SwiftMath", "SwiftGraphicsCore SwiftGraphicsCoreCT"),
-    "MathSystemRenderer": ("SwiftMath", "SwiftGraphicsCore SwiftMath"),
-    "SwiftMarkdown": ("SwiftMarkdown", "SwiftGraphicsCore SwiftMath"),
-    "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown SwiftGraphicsCore"),
-    "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer SwiftGraphicsCore MathSystemRenderer"),
-    "SwiftPDF": ("SwiftPDF", "SwiftGraphicsCore"),
-    "PDFRenderer": ("SwiftPDF", "SwiftPDF SwiftGraphicsCore"),
+    "SwiftMath": ("SwiftMath", "GraphicsCore GraphicsCoreCT"),
+    "MathSystemRenderer": ("SwiftMath", "GraphicsCore SwiftMath"),
+    "SwiftMarkdown": ("SwiftMarkdown", "GraphicsCore SwiftMath"),
+    "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown GraphicsCore"),
+    "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MathSystemRenderer"),
+    "SwiftPDF": ("SwiftPDF", "GraphicsCore"),
+    "PDFRenderer": ("SwiftPDF", "SwiftPDF GraphicsCore"),
     "PDFKitInteraction": ("SwiftPDF", "PDFKit SwiftPDF"),
-    "SwiftEBook": ("SwiftEBook", "SwiftGraphicsCore SwiftSVG SwiftMath"),
+    "SwiftEBook": ("SwiftEBook", "GraphicsCore SwiftSVG SwiftMath"),
     "EBookRenderer": ("SwiftEBook", "SwiftEBook"),
-    "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook SwiftGraphicsCore MathSystemRenderer"),
+    "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook GraphicsCore MathSystemRenderer"),
     "SwiftText": ("SwiftText", "Foundation CryptoKit"),
-    "SwiftTextProjection": ("SwiftText", "SwiftText SwiftGraphicsCore"),
-    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection SwiftPDF SwiftGraphicsCore"),
+    "SwiftTextProjection": ("SwiftText", "SwiftText GraphicsCore"),
+    "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection SwiftPDF GraphicsCore"),
     "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection SwiftEBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("SwiftPDF", "PDFRenderer Metal QuartzCore"),
-    "SwiftMVG": ("SwiftMVG", "Metal SwiftGraphicsCore"),
-    "SVGMVGRenderer": ("SwiftMVG", "SwiftMVG SwiftSVG SwiftGraphicsCore"),
+    "SwiftMVG": ("SwiftMVG", "Metal GraphicsCore"),
+    "SVGMVGRenderer": ("SwiftMVG", "SwiftMVG SwiftSVG GraphicsCore"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath SwiftMVG"),
-    "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer SwiftGraphicsCore SwiftMVG MathMVGRenderer"),
-    "EBookMVGRenderer": ("SwiftEBook", "EBookRenderer SwiftEBook SwiftGraphicsCore SwiftMVG SVGMVGRenderer MathMVGRenderer"),
+    "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore SwiftMVG MathMVGRenderer"),
+    "EBookMVGRenderer": ("SwiftEBook", "EBookRenderer SwiftEBook GraphicsCore SwiftMVG SVGMVGRenderer MathMVGRenderer"),
 }
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
-    "SwiftGraphicsCoreCT": {"SwiftGraphicsCoreCG"},
-    "SVGSystemRenderer": {"SwiftGraphicsCore", "SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
-    "MathSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
-    "SwiftMarkdown": {"SwiftGraphicsCoreCT"},
-    "MarkdownSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
-    "SwiftPDF": {"SwiftGraphicsCoreCG"},
-    "SwiftEBook": {"SwiftCSS", "SwiftGraphicsCoreCT"},
-    "EBookSystemRenderer": {"SVGSystemRenderer", "SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
+    "GraphicsCoreCT": {"GraphicsCoreCG"},
+    "SVGSystemRenderer": {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT"},
+    "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
+    "SwiftMarkdown": {"GraphicsCoreCT"},
+    "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
+    "SwiftPDF": {"GraphicsCoreCG"},
+    "SwiftEBook": {"SwiftCSS", "GraphicsCoreCT"},
+    "EBookSystemRenderer": {"SVGSystemRenderer", "GraphicsCoreCG", "GraphicsCoreCT"},
     "EBookMVGRenderer": {"SwiftSVG"},
 }
 TARGETS = [
@@ -62,14 +62,14 @@ TARGETS = [
     ("iphoneos", "arm64-apple-ios17.0"),
 ]
 PROBES = [
-    ("SwiftGraphicsCore", "func f(_ r: TextRange) { _ = r.bounds }", None),
-    ("SwiftGraphicsCore", "func f(_ m: TextIndexMap) throws { _ = try m.range(0..<1) }", "missing argument"),
-    ("SwiftGraphicsCore", "func f(_ m: TextMapping, _ s: any FontSnapshot) throws { "
+    ("GraphicsCore", "func f(_ r: TextRange) { _ = r.bounds }", None),
+    ("GraphicsCore", "func f(_ m: TextIndexMap) throws { _ = try m.range(0..<1) }", "missing argument"),
+    ("GraphicsCore", "func f(_ m: TextMapping, _ s: any FontSnapshot) throws { "
      "_ = try TextSnapshot(runs: [], fonts: s, mapping: m) }", "extra argument"),
     ("SwiftMVG", "let list = DisplayList()", "inaccessible"),
     ("SwiftMVG", "let tile = RenderedTile()", "inaccessible"),
     ("SwiftEBook", "let page = BookPage()", "inaccessible"),
-    ("SwiftGraphicsCore", "let bad = TextRange()", "inaccessible"),
+    ("GraphicsCore", "let bad = TextRange()", "inaccessible"),
     ("SwiftEBook", "let spread = PageSpread()", "inaccessible"),
     ("SwiftMath", "let box = MathBox()", "inaccessible"),
     ("SwiftMath", "let expr = MathExpression()", "inaccessible"),
@@ -109,7 +109,7 @@ def check_products():
     table = document.split(heading, 1)[1].split("\n## ", 1)[0]
     rows = {}
     for line in table.splitlines():
-        if line.startswith("| Swift"):
+        if line.startswith(("| Swift", "| GraphicsCore |")):
             name, products, dependencies = (part.strip() for part in line.strip("|").split("|"))
             if name in rows:
                 raise ValueError(f"Duplicate package: {name}")
@@ -154,8 +154,8 @@ def check_graph():
         seen.add(name)
     TopologicalSorter(graph).prepare()
     table = {}
-    for row in (LIB / "SwiftGraphicsCore/DESIGN.md").read_text().splitlines():
-        if row.startswith("| SwiftGraphicsCore |") or row.startswith("| [Swift"):
+    for row in (LIB / "GraphicsCore/DESIGN.md").read_text().splitlines():
+        if row.startswith("| GraphicsCore |") or row.startswith("| [Swift"):
             _, label, deps, _, _ = row.split("|")
             owner = label.strip().strip("[").split("]")[0]
             if owner in table:
@@ -259,11 +259,17 @@ def implementation_hashes():
 
 def check_behavior():
     package = LIB / "SwiftText"
-    options = ["--package-path", str(package), "--scratch-path", str(ROOT / ".build/swifttext"), "-j", "6"]
-    subprocess.run(["swift", "test", *options], check=True)
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
     ios = ["--triple", TARGETS[1][1], "--sdk", sdk]
-    subprocess.run(["swift", "build", *options, *ios], check=True)
+
+    def build_and_test(root):
+        flags = ["--package-path", str(root), "--scratch-path", str(ROOT / ".build" / root.name.lower()), "-j", "6"]
+        subprocess.run(["swift", "test", *flags], check=True)
+        subprocess.run(["swift", "build", *flags, *ios], check=True)
+        return flags
+
+    build_and_test(LIB / "GraphicsCore")
+    options = build_and_test(package)
     # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
     text = (package / "DESIGN.md").read_text()
     examples = re.findall(r"^```swift-example\n(.*?)^```$", text, re.M | re.S)
@@ -290,7 +296,7 @@ def check_behavior():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
-    parser.add_argument("--behavior", action="store_true", help="Also test SwiftText and build its iOS products")
+    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore and SwiftText and build their iOS products")
     args = parser.parse_args()
     check_products()
     sources = extract()

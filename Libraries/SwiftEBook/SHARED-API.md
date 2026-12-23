@@ -1,17 +1,17 @@
 # SwiftEBook · 共享文本与定位接口
 
-本文件规定[主设计](DESIGN.md)的文本、命中与绘制输入。所有调用方直接依赖[共享核心](../SwiftGraphicsCore/DESIGN.md)。出版物层负责文档身份和原文投影，排版层生成 TextSnapshot，系统与 [MVG](../SwiftMVG/SHARED-API.md) 后端使用同一份结果。运行时源码接口与磁盘记录分开版本化。
+本文件规定[主设计](DESIGN.md)的文本、命中与绘制输入。所有调用方直接依赖[共享核心](../GraphicsCore/DESIGN.md)。出版物层负责文档身份和原文投影，排版层生成 TextSnapshot，系统与 [MVG](../SwiftMVG/SHARED-API.md) 后端使用同一份结果。运行时源码接口与磁盘记录分开版本化。
 
 ```swift
 // Module: SwiftEBook
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftSVG
 import SwiftMath
 
 public struct EBookSpan: Sendable {
     public let spine: Int
-    public let range: SwiftGraphicsCore.TextRange
-    public init(spine: Int, range: SwiftGraphicsCore.TextRange) throws { fatalError() }
+    public let range: GraphicsCore.TextRange
+    public init(spine: Int, range: GraphicsCore.TextRange) throws { fatalError() }
 }
 public enum EBookLocation: Sendable {
     case text(point: EBookSpan, affinity: TextAffinity)
@@ -37,8 +37,8 @@ public enum ReadingHit: Sendable {
 public protocol EBookTextProjection: Sendable {
     var projections: [TextProjection] { get }
     func selection(_ selection: EBookSelection) throws -> [TextSelectionGeometry]
-    func logicalRanges(for layoutRange: SwiftGraphicsCore.TextRange) throws -> [EBookSpan]
-    func layoutRanges(for span: EBookSpan) throws -> [SwiftGraphicsCore.TextRange]
+    func logicalRanges(for layoutRange: GraphicsCore.TextRange) throws -> [EBookSpan]
+    func layoutRanges(for span: EBookSpan) throws -> [GraphicsCore.TextRange]
     func hitTest(_ pagePoint: Point2D) throws -> ReadingHit?
 }
 public enum EBookError: Error {
@@ -165,7 +165,7 @@ public enum SpreadRenderer {
 // Module: EBookSystemRenderer
 import SwiftEBook
 import EBookRenderer
-import SwiftGraphicsCore
+import GraphicsCore
 import CoreGraphics
 import MathSystemRenderer
 
@@ -180,7 +180,7 @@ public struct SystemBackend: SpreadBackend {
 // Module: EBookMVGRenderer
 import SwiftEBook
 import EBookRenderer
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftMVG
 import SVGMVGRenderer
 import MathMVGRenderer

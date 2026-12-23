@@ -8,7 +8,7 @@ Reader 笔记、独立文档和聊天共用语法树。SwiftMarkdown 内部分 M
 
 ```swift
 // Module: SwiftMarkdown
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftMath
 
 public enum MarkdownProfile: Sendable { case document, note, chat }
@@ -93,7 +93,7 @@ MarkdownPage 是当前宽度下一张连续的逻辑画布。左上原点、排�
 ```swift
 // Module: MarkdownRenderer
 import SwiftMarkdown
-import SwiftGraphicsCore
+import GraphicsCore
 
 public protocol MarkdownBackend: Sendable {
     func render(_ page: MarkdownPage, region: Rect2D, scale: Double, maxBytes: Int) async throws -> ImageResource
@@ -104,7 +104,7 @@ public protocol MarkdownBackend: Sendable {
 // Module: MarkdownSystemRenderer
 import SwiftMarkdown
 import MarkdownRenderer
-import SwiftGraphicsCore
+import GraphicsCore
 import MathSystemRenderer
 
 public struct MarkdownSystem: MarkdownBackend {
@@ -118,7 +118,7 @@ public struct MarkdownSystem: MarkdownBackend {
 // Module: MarkdownMVGRenderer
 import SwiftMarkdown
 import MarkdownRenderer
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftMVG
 import MathMVGRenderer
 

@@ -66,7 +66,7 @@ SwiftText 核心以 [Sources](Sources/SwiftText/DocumentText.swift) 实际声明
 ```swift
 // Module: SwiftTextProjection
 import SwiftText
-import SwiftGraphicsCore
+import GraphicsCore
 
 public struct TextFragment: Sendable {
     public let range: TextRange
@@ -100,20 +100,20 @@ public protocol TextSource: Sendable {
 
 TextUnit 自身不携带文档 ID、修订或单元序号。适配器须从同一次加载构造单元和索引，校验文档与修订非空、序号在 document.count 范围内。TextSection 构造时拒绝空身份和负序号，通过 SwiftText 包内校验方法比对 logical 与单元原始字符串的 UTF-8 字节。不能用删除隐藏内容、调整栏序后的 content 代替原始字符串，也不向包外暴露隐藏文本。
 
-每个 fragment 必须属于同一 logical 映射，边界落在完整字素上。按阅读顺序逐块拼接，首块 separatorBefore 为空，后续先加入 separatorBefore，再按顺序追加块内可见片段。必须逐段核对单元的可见范围、顺序与分隔符，拼接结果逐字节等于 content。即便两段文字相同也不能交换来源。空页使用空块列表。每个底层源域各有一份 [TextProjection](../SwiftGraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
+每个 fragment 必须属于同一 logical 映射，边界落在完整字素上。按阅读顺序逐块拼接，首块 separatorBefore 为空，后续先加入 separatorBefore，再按顺序追加块内可见片段。必须逐段核对单元的可见范围、顺序与分隔符，拼接结果逐字节等于 content。即便两段文字相同也不能交换来源。空页使用空块列表。每个底层源域各有一份 [TextProjection](../GraphicsCore/DESIGN.md)，目标域均为 logical。logicalRange 先校验同一快照内的完整锚点再换算；originalRanges 逐份逆投影，按资源及逻辑顺序保留所有不连续命中。缺映射返回空列表，区域可独立命中。合成分隔符不产生可点击的原始字形。一次调用绑定同一次加载，禁止重复读取后套用旧偏移。
 
 ```swift
 // Module: SwiftTextPDF
 import SwiftText
 import SwiftTextProjection
 import SwiftPDF
-import SwiftGraphicsCore
+import GraphicsCore
 
 public struct PDFTextSource: TextSource {
     public init(snapshot: PDFSnapshot, regions: @escaping @Sendable (PDFPageKey) async throws -> [PDFOCRRegion]) throws { fatalError() }
     public var document: DocumentText { fatalError() }
     public func section(at index: Int) async throws -> TextSection { fatalError() }
-    public func selection(for anchor: TextAnchor) async throws -> [SwiftGraphicsCore.TextSelectionGeometry] { fatalError() }
+    public func selection(for anchor: TextAnchor) async throws -> [GraphicsCore.TextSelectionGeometry] { fatalError() }
 }
 ```
 

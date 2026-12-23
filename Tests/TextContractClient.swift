@@ -1,4 +1,4 @@
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftEBook
 import SwiftPDF
 import SwiftMarkdown

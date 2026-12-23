@@ -1,7 +1,7 @@
 // External consumer of the documented interfaces. Type-check only.
-import SwiftGraphicsCore
-import SwiftGraphicsCoreCG
-import SwiftGraphicsCoreCT
+import GraphicsCore
+import GraphicsCoreCG
+import GraphicsCoreCT
 import SwiftCSS
 import SwiftSVG
 import SVGSystemRenderer
@@ -27,7 +27,7 @@ func textSample(_ style: CSSComputedStyle, parent: FontRequest, context: CSSLeng
     return try EBookTextFragment(text: snapshot, paint: paint, geometry: geometry, toPage: transform)
 }
 
-func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws -> SwiftGraphicsCore.ImageResource {
+func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws -> GraphicsCore.ImageResource {
     let book = try await BookSession.open(source, maxResidentBytes: 1 << 26)
     let spread = try await book.display(at: nil, layout: layout, highlights: [], overlayRevision: 0)
     if let next = spread.next {
@@ -52,7 +52,7 @@ func resolveSample<T: CSSElementTree>(_ tree: T, id: T.ID, sheets: [CSSSheet],
     }
 }
 
-func projectSample(_ projection: TextProjection, input: SwiftGraphicsCore.TextRange,
+func projectSample(_ projection: TextProjection, input: GraphicsCore.TextRange,
                    page: BookPage, point: Point2D, scene: SVGScene) throws {
     for range in try projection.forward(input, affinity: .downstream) {
         _ = try projection.reverse(range, affinity: .upstream)
@@ -77,7 +77,7 @@ import PDFKit
     try host.synchronize(request.viewport, with: view)
 }
 
-func formulaSample(_ source: SwiftGraphicsCore.TextRange, syntax: MathSyntax, font: FontRequest,
+func formulaSample(_ source: GraphicsCore.TextRange, syntax: MathSyntax, font: FontRequest,
                    color: ColorValue, placement: Affine2D) throws -> (PageContent, MarkdownItem) {
     let expression = try MathExpression.parse(source, syntax: syntax, maxBytes: 4096,
                                               maxNodes: 256, maxDepth: 24)

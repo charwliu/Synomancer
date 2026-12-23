@@ -2,14 +2,14 @@
 
 **首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
-**状态**　沿用[共享层的平台与依赖约定](../SwiftGraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../SwiftEBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
+**状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../SwiftEBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
 
 ## 1. 模块与产品
 
 | Target / 产品 | 直接依赖 | 负责 |
 | --- | --- | --- |
-| SwiftSVG | SwiftGraphicsCore、[SwiftCSS](../SwiftCSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGSystemRenderer | SwiftSVG、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT、CoreGraphics、CoreText、ImageIO | 同步系统绘制和平台资源解析 |
+| SwiftSVG | GraphicsCore、[SwiftCSS](../SwiftCSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
+| SVGSystemRenderer | SwiftSVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、CoreGraphics、CoreText、ImageIO | 同步系统绘制和平台资源解析 |
 
 SwiftSVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[SwiftMVG](../SwiftMVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
 
@@ -18,7 +18,7 @@ SwiftSVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变�
 ```swift
 // Module: SwiftSVG
 import Foundation
-import SwiftGraphicsCore
+import GraphicsCore
 import SwiftCSS
 
 public enum SVGError: Error {
@@ -55,11 +55,11 @@ public struct SVGTextLayout: Sendable {
 }
 public enum SVGTextAnchor: Sendable { case start, middle, end }
 public struct SVGTextPlacement: Sendable {
-    public let point: SwiftGraphicsCore.TextRange
+    public let point: GraphicsCore.TextRange
     public let x, y, dx, dy, radians: Double?
 }
 public struct SVGTextRequest: Sendable {
-    public let input: SwiftGraphicsCore.TextRange
+    public let input: GraphicsCore.TextRange
     public let style: CSSComputedStyle
     public let positions: [SVGTextPlacement]
     public let baseline: Double
@@ -110,7 +110,7 @@ public struct SVGScene: Sendable {
     public var resources: ResourceSnapshot { fatalError() }
     public var accessibility: [SVGAccessibleNode] { fatalError() }
     public func hitTest(_ point: Point2D) -> SVGHit? { fatalError() }
-    public func selection(_ range: SwiftGraphicsCore.TextRange, in instance: SVGInstance)
+    public func selection(_ range: GraphicsCore.TextRange, in instance: SVGInstance)
         throws -> [TextSelectionGeometry] { fatalError() }
 }
 ```
@@ -133,7 +133,7 @@ public enum SVGSystemRenderer {
 }
 ```
 
-调用者提供已映射到左上原点、向右向下的上下文。后端通过 SwiftGraphicsCoreCG 转换值，保存并恢复绘制状态。先检查全部能力、字体和图片。需要原子发布时使用宿主离屏目标，发生错误丢弃该目标，恢复状态无法撤销已写像素。
+调用者提供已映射到左上原点、向右向下的上下文。后端通过 GraphicsCoreCG 转换值，保存并恢复绘制状态。先检查全部能力、字体和图片。需要原子发布时使用宿主离屏目标，发生错误丢弃该目标，恢复状态无法撤销已写像素。
 
 ## 3. 生命周期与安全
 
@@ -146,7 +146,7 @@ public enum SVGSystemRenderer {
 
 ### 文字与样式适配
 
-SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SwiftSVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 SwiftGraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextSnapshot 与 Paint。
+SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SwiftSVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextSnapshot 与 Paint。
 
 ## 4. 功能验收
 
