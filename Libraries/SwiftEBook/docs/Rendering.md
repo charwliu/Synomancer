@@ -4,7 +4,7 @@
 
 ## 一份布局，两条路径
 
-设计上，系统和 MVG 后端共用 [EBookPageSnapshot](../DESIGN.md)。书内 CSS、SVG 引用、原文字节和字体匹配由解析与布局阶段解决。SwiftMVG 接收已定位字形和绘制命令，详见 [SwiftMVG V1](../../SwiftMVG/DESIGN.md)。
+设计上，系统和 MVG 后端共用 [EBookPageSnapshot](../DESIGN.md)。书内 CSS、SVG 引用、原文字节和字体匹配由解析与布局阶段解决。SwiftMVG 接收已定位字形和绘制命令，新接口直接传递 [共享文字片段](../SHARED-API.md) 给 [SwiftMVG](../../SwiftMVG/SHARED-API.md)，不再通过旧字体桥接协议。
 
 ## 第四阶段的系统路径
 

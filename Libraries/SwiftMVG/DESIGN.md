@@ -1,4 +1,10 @@
-# SwiftMVG V1 绘制与渲染接口设计
+# SwiftMVG · 共享核心迁移设计
+
+**当前目标**　下一主版本直接使用 [共享核心绘制接口](SHARED-API.md)，与 [SwiftEBook](../SwiftEBook/SHARED-API.md) 同步迁移。新设计尚未冻结，取消旧 API、类型别名、旧重载与字体 ID 映射。绘制入口统一消费共享模型。调用方自行解析 SVG、计算 CSS 样式和排版，Metal 后端不处理文本编码或重建字形簇。
+
+## 历史基线 · SwiftMVG V1
+
+以下各节记录当前实现和迁移前的声明、测试与性能基准。旧接口与冻结承诺仅适用于历史版本，不作为新包兼容层或目标声明。复用渲染和资源管理的行为要求，冲突处以共享核心设计为准。
 
 **状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一阶段已实现整页记录、编译与 Metal 重放。第二阶段已支持空间索引、局部重放、异步提交、有序分批和 GPU 资源预算。第三阶段已实现 Core Text 字体桥、已有排版提取、轮廓缓存、字形图集与 Metal 实例绘制，第四阶段已接入静态 SVG 单页文档、CSS 背景、边框、渐变与文字装饰。PDF 和电子书阅读路径保持原状。
 
@@ -1001,34 +1007,6 @@ SwiftEBook 继续解释样式并生成页面布局，SwiftMVG 接收已解析的
 - [Metal 面积覆盖率](Sources/SwiftMVG/Kernels/fine.metal) 在单像素内对线性边界用梯形平均值，跨像素时只对相交区间积分，避免竖边用极小分母相除而产生瓦片色差。
 - **限制**　渐变背景每个盒最多展开 4096 个图块，虚线边框每圈最多 4096 个周期，非实线和非双线装饰长度最多为粗细的 8192 倍。超限返回 capacityExceeded。space、round、复杂色彩空间、文字避墨分段、阴影和背景混合不在本轮接口内。宿主保留系统渲染路径。
 - [回归测试](Tests/SwiftMVGTests/CSSDrawingTests.swift) 使用合成表格、真实 Core Text 中英文字形和 SVG 样例检查叠放顺序、边框、渐变、重复图片、装饰和失败回滚。整页与局部重放逐通道最大差不超过一个 8 位色阶。
-
-### 第四阶段之后的共享包迁移（设计草案）
-
-依赖方向见[共享基础层](../SwiftGraphicsCore/DESIGN.md)。上述第四阶段描述现有实现。迁移时保持 SwiftMVG 产品、SVGDocument(data:viewport:) 和已冻结的绘制接口。包内分区的目标依赖如下。
-
-| 分区 | 依赖与约束 |
-| --- | --- |
-| 通用几何与画刷 | 使用 SwiftGraphicsCore 的 Geometry64、SRGBA。保留 Point64、Matrix64 和 RGBA 的公开身份及原有精度。在边界使用 SwiftGraphicsCoreCG，Metal 内核不解析颜色文本 |
-| SVG 适配 | 使用 [SwiftSVG](../SwiftSVG/DESIGN.md) 的场景和 SwiftGraphicsCore。SwiftMVG.SVGDocument 内部调用 SwiftSVG.SVGDocument，双 import 客户端显式限定模块名。适配器先留在现有 Target 内，避免入口与下游 Target 互相引用 |
-| CSS 盒绘制 | [SwiftCSS](../SwiftCSS/DESIGN.md) 的宿主传入物理边距、角半径、已定位装饰线与求值后的画刷。共用半径约束，保留边框分区、路径生成、图片 ID、渐变采样和事务性录制 |
-| Metal 后端 | 只消费编译后的场景、文字和资源快照。禁止读取样式表、XML 或调用宿主资源服务 |
-
-拟新增 MVGRecorder.recordSVG(_ scene: SwiftSVG.SVGScene) throws 供书内片段直接录制。先检查整组能力和资源，再在一次记录事务内转换路径、组状态、字形和图片。失败时回滚、报告具体原因，独立入口不自行选择电子书回退。已有入口的安全限制和单页行为保持不变。先验证旧客户端及真实 SVG 全页与瓦片，再逐项删除重复扫描器。冻结协议不增加必选方法。
-
-### V1 字体、文字与画刷兼容迁移
-
-第 7 节保留原有对外分工。迁移后，MVGFont、MVGText 和 MVGCoreText 的通用实现委托给 [SwiftGraphicsCore 与 SwiftGraphicsCoreCT](../SwiftGraphicsCore/DESIGN.md)。SwiftMVG 的平台适配文件直接依赖 SwiftGraphicsCoreCT、SwiftGraphicsCoreCG。MVGMetal 只接收录制结果。原有模块名、公开类型、枚举分支、构造器与协议要求均不变。适配器显式限定模块名，不重新导出共享模块。旧客户端仍只需 import SwiftMVG。
-
-| V1 入口 | 转换与所有权 |
-| --- | --- |
-| FontProvider、CoreTextFontBridge、CoreTextFontProvider | 保留 [现有桥](Sources/SwiftMVG/CoreTextFonts.swift) 的入口。每个桥绑定一个共享注册表，scopeID 与 scope 按 UUID 字节序一一对应。fontID(for:)、行提取和资源冻结使用同一注册表。旧第三方实现无需实现新协议，不能取得实际实例时继续使用原桥 |
-| SwiftMVG.FontID | 在作用域内维护 V1 UUID 与共享 FontID 的双向表。先检查作用域，再查完整实例。相同实例复用 UUID，跨域或缺失映射报 invalidResource。finish 连同被引用的映射冻结 FontSnapshot，在途重放不查活动会话 |
-| FontDescriptor、FontMetrics | 家族转单元素列表，保留具体面、轴及 em 度量。旧 resolve 缺少字号，保持旧匹配行为，禁止臆造字号参与光学匹配。已排版文字按实际 CTFont 注册 |
-| SwiftMVG.GlyphRun | 新适配器接收共享 TextSnapshot、对应 Paint 与每个 run 各自的稳定 UUID。按视觉顺序展开 UInt32、位置、向量和逐字矩阵，混合缺省矩阵补单位阵。保留字号、书写方向及 runToUser。来源簇与插入点由宿主另存。反向转换须保留原 UUID 和绘制状态，不能从字形号推测原文 |
-| Brush、Stroke64、TextDrawingMode | 将共享填充与描边分别映射到记录器画刷及 fill、stroke、fillAndStroke。保留轮廓规则、两端线帽、连接、虚线与相位。图像画刷继续绑定原 ImageID。双圆焦点、非等价矩阵、插值或虚线无法表达时报告 unsupportedFeature，不能简化后提交 |
-| MVGResources | 共享轮廓以 1 em 交付，位图转入原快照的图片资源，核对像素格式、边界和比例。GPU 图集、设备、相位、批次及提交预算仍归 SwiftMVG |
-
-先验证旧实现和第三方 V1 客户端，再让新旧路径读取同一行与字体实例进行对照。检查字形序列、变换、像素、关闭后重放和跨书拒绝。缺字映射 missingGlyph，预算超限映射 capacityExceeded，取消原样传播。组内失败整组撤销。只有通过等价验证的调用点才改用共享实现，撤回时保留原桥及资源生命周期。第 7 节声明和摘要不变。
 
 ## 8. 后续实施计划
 

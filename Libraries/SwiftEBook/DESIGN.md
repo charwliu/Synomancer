@@ -1,4 +1,35 @@
-# SwiftEBook V1 设计
+# SwiftEBook · 共享核心迁移设计
+
+**当前目标**　下一主版本直接采用 [共享文本与定位接口](SHARED-API.md)。统一 TextRange、TextAffinity、TextMapping 和字形快照。保留 EPUB、Kindle 格式自身的原文坐标与已有用户数据。旧公开接口、重载、协议适配和别名均退出目标产品，所有调用方同步更新。新设计尚未冻结。
+
+### 共享基础包接入计划（增量依赖，尚未实施）
+
+以下按现有模块列新增依赖。详见[共用颜色、几何和平台转换](../SwiftGraphicsCore/DESIGN.md)。
+
+| Target | 新增直接依赖 | 交接边界 |
+| --- | --- | --- |
+| SwiftEBook、PublicationCore | SwiftGraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
+| EBookStyles | SwiftCSS、SwiftGraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [SwiftCSS](../SwiftCSS/DESIGN.md) |
+| EBookLayout | SwiftGraphicsCore、SwiftGraphicsCoreCT、SwiftCSS、SwiftSVG | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SwiftSVG/DESIGN.md) 及节点到出版物的映射 |
+| EBookSystemRenderer | SVGSystemRenderer、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookMVGRenderer | SwiftSVG、SwiftGraphicsCore | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
+
+PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 保留原依赖和回退决策。现有 Core Text 及公开 CG 入口通过平台适配文件衔接，迁移中的 EBookLayout 若直接转换 CG 值也须声明 SwiftGraphicsCoreCG。场景不得反向持有会话、书包或排版器。
+
+### 共享字体与文字接入
+
+- **打开与匹配**　每次打开创建一个 SwiftGraphicsCoreCT 注册表，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
+- **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](docs/Typography.md)。从已排 CTLine 一次提取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextSnapshot 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
+- **绘制**　直接向系统后端与 SwiftMVG 交付共享 TextSnapshot 和 Paint。后端切换复用布局，不保留旧接口实现。
+- **失效与迁移**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。
+
+### 第四至五阶段之间的共享包验收
+
+依次对照颜色和几何、计算样式和来源、SVG 场景和命中、系统与 MVG 绘制。旧版本仅作外部对照。复用[样式](docs/CSS.md)和[书内 SVG](docs/SVG.md)专题中的选择器、媒体、可见性、链接、图案和滤镜基准。独立文档、内联树和书包图片分别验收。未覆盖的效果按新系统绘制契约处理。书内样式或字体变动须使相关布局与搜索索引失效，纯绘制倍率变化不得改动页界、CFI 或命中位置。
+
+## 历史基线 · SwiftEBook V1
+
+以下各节仅记录已有实现、测试与迁移前合同。旧声明、冻结指纹和源码兼容承诺仅适用于历史版本。新接口验收使用上方设计和共享核心，旧验证脚本不能证明新接口可用。
 
 **状态**　V1 源码接口已重新冻结。冻结范围包含第 1 节的四个公开模块名，以及第 2 至 4 节的公开 Swift 声明、默认入口、数据格式和行为约定。SwiftEBook、EBookSystemRenderer、EBookMVGRenderer、EBookRenderer 分别提供基础、系统绘制、可选矢量绘制和统一协调接口。下层 Target 拆分、格式解码器、存储结构、调度算法和性能参数属于实现细节。第 5 节定义后续迁移验收。
 
@@ -45,26 +76,6 @@ KindleCore → PublicationCore
 SwiftPM 提供组合产品 SwiftEBook、两个绘制产品和统一入口，格式产品暂不单独公开。组合产品通过显式类型别名或包装公开下层类型。只定义一份页面模型，包内用 package 可见性共享绘制片段。基础产品无需链接 Metal。第五阶段加入 EBookMVGRenderer 后，SwiftPM 仍需解析清单中的 SwiftMVG 路径。若要完全独立分发桥接包，应先定义可跨包访问的片段协议。
 
 **宿主所有权**　[EBookSession](../../Applications/Synomancer/Reader/EBookSession.swift) 持有书库身份、文件授权、同步、Handoff、AI、朗读、搜索索引、标记持久化和阅读历史。[EBookPageView](../../Applications/Synomancer/Reader/EBookPageView.swift) 与阅读窗口处理手势、视口变换、单双页选择、卷页、页眉及书签按钮。包输出正文、链接、书签叶位置、无障碍语义和选择几何。宿主决定呈现、保存和交互，不能把 SwiftUI、SwiftData、ReaderBook 或应用主题传入包内。
-
-### 共享基础包接入计划（增量依赖，尚未实施）
-
-以上依赖图保留 V1 分工。下列边在迁移时添加，保持四个公开模块及第 2 至 4 节接口。详见[共用颜色、几何和平台转换](../SwiftGraphicsCore/DESIGN.md)。
-
-| Target | 新增直接依赖 | 交接边界 |
-| --- | --- | --- |
-| EBookStyles | SwiftCSS | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [SwiftCSS](../SwiftCSS/DESIGN.md) |
-| EBookLayout | SwiftGraphicsCore、SwiftGraphicsCoreCT、SwiftCSS、SwiftSVG | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SwiftSVG/DESIGN.md) 及节点到出版物的映射 |
-| EBookSystemRenderer | SVGSystemRenderer、SwiftGraphicsCore、SwiftGraphicsCoreCG、SwiftGraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookMVGRenderer | SwiftSVG、SwiftGraphicsCore | 将相同场景交给 SwiftMVG 录制，禁止重新解析或重新塑形 |
-
-PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 保留原依赖和回退决策。现有 Core Text 及公开 CG 入口通过平台适配文件衔接，迁移中的 EBookLayout 若直接转换 CG 值也须声明 SwiftGraphicsCoreCG。场景不得反向持有会话、书包或排版器。
-
-### 共享字体与文字接入（V1 兼容）
-
-- **打开与匹配**　每次打开创建一个 SwiftGraphicsCoreCT 注册表，供正文、固定页、书内 SVG 和可选 MVG 桥共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
-- **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](docs/Typography.md)。从已排 CTLine 一次提取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextSnapshot 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
-- **兼容与回退**　第 4 节的 CoreTextFontBridge 在启用 MVG 时包装上述注册表，按 [SwiftMVG 的兼容约定](../SwiftMVG/DESIGN.md) 转换。系统路径不创建 MVG 桥，两个后端共享实际字体与定位。保留 EBookPageSnapshot、EBookPageDrawing、EBookPageRecording 和 EBookRenderer 现有签名及第三方实现。新数据只放在包内片段，旧快照不可恢复字体或 Paint 无法等价录制时按原显示单元回退，禁止重排后替换局部文字。
-- **失效与迁移**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。撤回只改变新会话的适配选择。
 
 ### 专题规范
 
@@ -1037,10 +1048,6 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
 | 四 | 宿主接入 SwiftEBook、EBookRenderer 和 EBookSystemRenderer | 原阅读位置、旧书签、高亮笔记和 Handoff 双向往返均恢复相同原文。横竖屏切换、从左页重开、连续滚动、卷页取消和多窗口不串页。EPUB、KF8、MOBI6 及 PDF 共享依赖回归全部通过 |
 | 五 | 引入 EBookMVGRenderer，按页面能力对照 | 同一页面只布局一次。普通正文、图片和表格样例强制走 MVG，回退不得计为成功。固定版式按能力清单逐项验证。页界与命中不变，无缺字、错色、图层错序或页角漂移。已知不支持的样例必须走预期回退且记录原因 |
 | 六 | 性能、内存和上线 | 两平台分别通过下列门槛后才调整对应页面类型的默认路径。未达标类型保留系统绘制。保留宿主开关，可独立撤回 MVG 或包接入 |
-
-### 第四至五阶段之间的共享包验收
-
-依次对照颜色和几何、计算样式和来源、SVG 场景和命中、系统与 MVG 绘制。每个调用点独立保留原路径至相应用例通过。复用[样式](docs/CSS.md)和[书内 SVG](docs/SVG.md)专题中的选择器、媒体、可见性、链接、图案和滤镜基准。独立文档、内联树和书包图片分别验收。最小场景尚不能表示的效果继续走完整旧路径。书内样式或字体变动须使相关布局与搜索索引失效，纯绘制倍率变化不得改动页界、CFI 或命中位置。
 
 ### 可重复的验证方案
 
