@@ -1,6 +1,6 @@
-# 五包公开接口 · 首版
+# 八包公开接口 · 首版
 
-**状态**　公开声明已冻结。五个包采用同一次接口评审，按模块独立记录指纹。首版从当前声明建立，不需要任何历史版本的源码、接口或测试结果。归档只供查阅。设计冻结针对公开声明、依赖方向与相应语义，不承诺 ABI，不代表 Package 已创建、实现已切换或性能验收完成。
+**状态**　公开声明已冻结。八个包采用同一次接口评审，按模块独立记录指纹。首版从当前声明建立，不需要任何历史版本的源码、接口或测试结果。归档只供查阅。设计冻结针对公开声明、依赖方向与相应语义，不承诺 ABI，不代表 Package 已创建、实现已切换或性能验收完成。
 
 | 包 | 模块与边界 |
 | --- | --- |
@@ -8,14 +8,23 @@
 | [SwiftCSS](SwiftCSS/DESIGN.md) | SwiftCSS 只消费共享值 |
 | [SwiftSVG](SwiftSVG/DESIGN.md) | SwiftSVG 使用 CSS 与共享值，SVGSystemRenderer 负责系统输出 |
 | [SwiftMVG](SwiftMVG/SHARED-API.md) | SwiftMVG 核心不导入格式模块，SVGMVGRenderer 单向引入 SwiftSVG |
-| [SwiftEBook](SwiftEBook/SHARED-API.md) | SwiftEBook、EBookRenderer、EBookSystemRenderer 不链接 SwiftMVG。EBookMVGRenderer 组合两个向量产品 |
+| [SwiftMath](SwiftMath/DESIGN.md) | SwiftMath 负责公式树与基线，MathSystemRenderer 和 MathMVGRenderer 复用 MathBox |
+| [SwiftMarkdown](SwiftMarkdown/DESIGN.md) | SwiftMarkdown、MarkdownRenderer 与两种后端，和电子书独立消费公式 |
+| [SwiftPDF](SwiftPDF/DESIGN.md) | SwiftPDF、PDFRenderer、PDFKitInteraction 与 PDFMetalRenderer。直接使用 Metal，不经过 SwiftMVG |
+| [SwiftEBook](SwiftEBook/SHARED-API.md) | SwiftEBook、EBookRenderer、EBookSystemRenderer 不链接 SwiftMVG。EBookMVGRenderer 组合 SwiftMVG、SVGMVGRenderer 和 MathMVGRenderer |
+
+## 边界与冻结范围
+
+包级直接依赖以 [SwiftGraphicsCore 表格](SwiftGraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。验证对象为目标设计，不读取现有 Package.swift，也不替代实现迁移后的依赖审计。
+
+SwiftPDF、SwiftEBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身份、编辑语义和输出请求。跨包共享 TextIndexMap、几何和字体快照。SwiftMath 只处理传入范围，逻辑源域由格式层映射，不能将 PDF 页文本范围当作 Markdown 源码。格式包不能从渲染器反向获取源文件。系统客户端在 PDF 部分仅使用文档、帧请求与原生交互，独立 Metal 客户端在没有 SwiftMVG 的目录中验证 PDF 呈现，最后组合所有向量产品。
 
 ## 可重复验证
 
-在安装双平台 SDK 的 Mac 仓库根目录运行 `python3 Tests/verify-shared-contracts.py`。脚本从五份 DESIGN 和两份 SHARED-API 中按 Module 标记提取 Swift 代码，按出现顺序保留块末换行、块间加一个 LF。每模块 UTF-8 的 SHA-256 见冻结清单 `GraphicsContracts.lock.json`。签名、默认参数与示意函数体都在指纹内，语义文字须同时人工评审。fatalError 仅为声明模型占位。测试从空目录构建，不依赖已安装的业务包。
+在安装双平台 SDK 的 Mac 仓库根目录运行 `python3 Tests/verify-shared-contracts.py`。脚本从八份 DESIGN 和两份 SHARED-API 中按 Module 标记提取 Swift 代码，按出现顺序保留块末换行、块间加一个 LF。每模块 UTF-8 的 SHA-256 见冻结清单 `GraphicsContracts.lock.json`。签名、默认参数与示意函数体都在指纹内，语义文字须同时人工评审。fatalError 仅为声明模型占位。测试从空目录构建，不依赖已安装的业务包。
 
 1. 核查链接、模块归属、允许的公开导入、依赖顺序与冻结指纹。内部实现依赖仍按各包设计核验。
-2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。先在没有 MVG 模块的目录编译系统客户端，再编译完整调用链。检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
+2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。先在没有 MVG 模块的目录编译系统客户端，再编译 PDF Metal 客户端和完整调用链。检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
 3. 变更须评审模块、调用方及错误语义。仅在批准重新冻结时运行 `python3 Tests/verify-shared-contracts.py --freeze`。双端全部通过才写清单，随后以默认模式复核。CI 和普通验证不能自动更新基准。
 
 ## 实现验收单独执行

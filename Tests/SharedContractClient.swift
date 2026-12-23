@@ -27,7 +27,7 @@ func textSample(_ style: CSSComputedStyle, parent: FontRequest, context: CSSLeng
     return try EBookTextFragment(text: snapshot, paint: paint, geometry: geometry, toPage: transform)
 }
 
-func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws -> ImageResource {
+func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws -> SwiftGraphicsCore.ImageResource {
     let book = try await BookSession.open(source, maxResidentBytes: 1 << 26)
     let spread = try await book.display(at: nil, layout: layout, highlights: [], overlayRevision: 0)
     if let next = spread.next {
@@ -63,11 +63,74 @@ func projectSample(_ projection: TextProjection, input: SwiftGraphicsCore.TextRa
     }
 }
 
+import SwiftMath
+import MathSystemRenderer
+import SwiftMarkdown
+import MarkdownRenderer
+import MarkdownSystemRenderer
+import SwiftPDF
+import PDFRenderer
+import PDFKitInteraction
+import PDFKit
+
+@MainActor func syncPDF(_ host: any PDFInteractionHost, view: PDFView, request: PDFFrameRequest) throws {
+    try host.synchronize(request.viewport, with: view)
+}
+
+func formulaSample(_ source: SwiftGraphicsCore.TextRange, syntax: MathSyntax, font: FontRequest,
+                   color: ColorValue, placement: Affine2D) throws -> (PageContent, MarkdownItem) {
+    let expression = try MathExpression.parse(source, syntax: syntax, maxBytes: 4096,
+                                              maxNodes: 256, maxDepth: 24)
+    let box = try MathLayout.typeset(expression, display: false, width: 360, font: font,
+                                     color: color, fonts: CoreTextFonts.makeRegistry(), maxBytes: 1 << 22)
+    _ = try MathSystem.render(box, scale: 2, maxBytes: 1 << 24)
+    return (.formula(box, placement), .formula(box, placement))
+}
+
+func markdownSample(font: FontRequest, color: ColorValue, region: Rect2D) async throws {
+    let doc = try MarkdownDocument.parse("🙂 $x$", profile: .note, maxBytes: 4096, maxNodes: 256, maxDepth: 24)
+    let edited = try doc.replacing(doc.source.range(0..<4, in: .utf8), with: "甲")
+    let page = try await MarkdownLayout.layout(edited, width: 360, font: font, color: color,
+        fonts: CoreTextFonts.makeRegistry(), resources: nil, maxBytes: 1 << 24)
+    let backend: any MarkdownBackend = MarkdownSystem()
+    _ = try await backend.render(page, region: region, scale: 2, maxBytes: 1 << 24)
+}
+
+func pdfSample(_ session: PDFSession, size: Size2D, offset: Point2D) async throws -> PDFFrameRequest {
+    let doc = try await session.snapshot()
+    let key = try doc.page(at: 0).key
+    let text = try await doc.text(on: key)
+    if let match = try text.matches("a").first { _ = try text.selection(match) }
+    let view = try doc.viewport(anchor: key, columns: .paired(coverAlone: false), continuous: true,
+                                size: size, scale: 2, zoom: 1, offset: offset, generation: 1)
+    return try PDFFrameRequest(snapshot: doc, viewport: view, overlayRevision: 0, overlays: [])
+}
+
 #if !SYSTEM_ONLY
+import Metal
+import QuartzCore
+import PDFMetalRenderer
+
+@MainActor func presentPDF(_ request: PDFFrameRequest, layer: CAMetalLayer,
+                           device: any MTLDevice) async throws -> PDFOutcome {
+    let canvas: any PDFPresenter = try PDFMetalCanvas(layer: layer, device: device,
+                                                       maxBytes: 1 << 26, maxInFlight: 2)
+    return try await canvas.present(request)
+}
+#endif
+
+#if !SYSTEM_ONLY && !PDF_ONLY
+import MathMVGRenderer
+import MarkdownMVGRenderer
+
+func markdownVector(_ renderer: MVGRenderer, box: MathBox) throws -> any MarkdownBackend {
+    _ = try MathRecorder.record(box)
+    return MarkdownVector(renderer: renderer)
+}
+
 import SwiftMVG
 import SVGMVGRenderer
 import EBookMVGRenderer
-import Metal
 
 func vectorSample(_ device: any MTLDevice, scene: SVGScene, spread: PageSpread,
                   request: RenderRequest, budget: MVGBudget) async throws {

@@ -1,5 +1,6 @@
-"""Check the five package specifications without linking production backends."""
+"""Check the eight package specifications without linking production backends."""
 import argparse
+from graphlib import TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
@@ -21,12 +22,36 @@ MODULES = {
     "SwiftCSS": ("SwiftCSS", "SwiftGraphicsCore"),
     "SwiftSVG": ("SwiftSVG", "Foundation SwiftCSS SwiftGraphicsCore"),
     "SVGSystemRenderer": ("SwiftSVG", "CoreGraphics SwiftSVG"),
-    "SwiftEBook": ("SwiftEBook", "SwiftGraphicsCore SwiftSVG"),
+    "SwiftMath": ("SwiftMath", "SwiftGraphicsCore"),
+    "MathSystemRenderer": ("SwiftMath", "SwiftGraphicsCore SwiftMath"),
+    "SwiftMarkdown": ("SwiftMarkdown", "SwiftGraphicsCore SwiftMath"),
+    "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown SwiftGraphicsCore"),
+    "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer SwiftGraphicsCore MathSystemRenderer"),
+    "SwiftPDF": ("SwiftPDF", "SwiftGraphicsCore"),
+    "PDFRenderer": ("SwiftPDF", "SwiftPDF SwiftGraphicsCore"),
+    "PDFKitInteraction": ("SwiftPDF", "PDFKit SwiftPDF"),
+    "SwiftEBook": ("SwiftEBook", "SwiftGraphicsCore SwiftSVG SwiftMath"),
     "EBookRenderer": ("SwiftEBook", "SwiftEBook"),
-    "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook SwiftGraphicsCore"),
+    "EBookSystemRenderer": ("SwiftEBook", "CoreGraphics EBookRenderer SwiftEBook SwiftGraphicsCore MathSystemRenderer"),
+    "PDFMetalRenderer": ("SwiftPDF", "PDFRenderer Metal QuartzCore"),
     "SwiftMVG": ("SwiftMVG", "Metal SwiftGraphicsCore"),
     "SVGMVGRenderer": ("SwiftMVG", "SwiftMVG SwiftSVG SwiftGraphicsCore"),
-    "EBookMVGRenderer": ("SwiftEBook", "EBookRenderer SwiftEBook SwiftGraphicsCore SwiftMVG SVGMVGRenderer"),
+    "MathMVGRenderer": ("SwiftMath", "SwiftMath SwiftMVG"),
+    "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer SwiftGraphicsCore SwiftMVG MathMVGRenderer"),
+    "EBookMVGRenderer": ("SwiftEBook", "EBookRenderer SwiftEBook SwiftGraphicsCore SwiftMVG SVGMVGRenderer MathMVGRenderer"),
+}
+# Additional local dependencies behind public products, including internal targets.
+INTERNAL = {
+    "SwiftGraphicsCoreCT": {"SwiftGraphicsCoreCG"},
+    "SVGSystemRenderer": {"SwiftGraphicsCore", "SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
+    "SwiftMath": {"SwiftGraphicsCoreCT"},
+    "MathSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
+    "SwiftMarkdown": {"SwiftGraphicsCoreCT"},
+    "MarkdownSystemRenderer": {"SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
+    "SwiftPDF": {"SwiftGraphicsCoreCG"},
+    "SwiftEBook": {"SwiftCSS", "SwiftGraphicsCoreCT"},
+    "EBookSystemRenderer": {"SVGSystemRenderer", "SwiftGraphicsCoreCG", "SwiftGraphicsCoreCT"},
+    "EBookMVGRenderer": {"SwiftSVG"},
 }
 TARGETS = [
     ("macosx", "arm64-apple-macosx14.0"),
@@ -42,6 +67,15 @@ PROBES = [
     ("SwiftEBook", "let page = BookPage()", "inaccessible"),
     ("SwiftGraphicsCore", "let bad = TextRange()", "inaccessible"),
     ("SwiftEBook", "let spread = PageSpread()", "inaccessible"),
+    ("SwiftMath", "let box = MathBox()", "inaccessible"),
+    ("SwiftMath", "let expr = MathExpression()", "inaccessible"),
+    ("SwiftPDF", "let key = PDFPageKey()", "inaccessible"),
+    ("SwiftPDF", "let viewport = PDFViewport()", "inaccessible"),
+    ("SwiftPDF", "let snapshot = PDFSnapshot()", "inaccessible"),
+    ("SwiftMarkdown", "let doc = MarkdownDocument()", "inaccessible"),
+    ("SwiftMarkdown", "let page = MarkdownPage()", "inaccessible"),
+    ("SwiftMarkdown", "func edit(_ d: MarkdownDocument) throws { "
+     '_ = try d.replacing(0..<1, with: "") }', "cannot convert"),
     ("SwiftSVG", "let scene = SVGScene()", "inaccessible"),
 ]
 
@@ -54,7 +88,39 @@ def check_links(path):
     return text
 
 
+def check_graph():
+    owners = {name: entry[0] for name, entry in MODULES.items()}
+    graph = {package: set() for package in owners.values()}
+    seen = set()
+    if INTERNAL.keys() - owners.keys():
+        raise ValueError("Unknown internal product")
+    for name, (package, allowed) in MODULES.items():
+        imports = set(allowed.split())
+        local = (imports & owners.keys()) | INTERNAL.get(name, set())
+        if local - seen:
+            raise ValueError(f"{name}: unknown or out-of-order dependencies {local - seen}")
+        if "Metal" in imports and name not in {"PDFMetalRenderer", "SwiftMVG"}:
+            raise ValueError(f"{name}: system path imports Metal")
+        graph[package].update(owners[dep] for dep in local if owners[dep] != package)
+        seen.add(name)
+    TopologicalSorter(graph).prepare()
+    table = {}
+    for row in (LIB / "SwiftGraphicsCore/DESIGN.md").read_text().splitlines():
+        if row.startswith("| SwiftGraphicsCore |") or row.startswith("| [Swift"):
+            _, label, deps, _, _ = row.split("|")
+            owner = label.strip().strip("[").split("]")[0]
+            if owner in table:
+                raise ValueError(f"Duplicate dependency row: {owner}")
+            entries = deps.strip().split("、")
+            if "SwiftMVG" in entries or any(d.startswith("可选 ") and d != "可选 SwiftMVG" for d in entries):
+                raise ValueError(f"{owner}: only SwiftMVG is an optional local backend")
+            table[owner] = {d.removeprefix("可选 ") for d in entries if d != "无"}
+    if graph != table:
+        raise ValueError(f"Check documented package dependencies against {graph}")
+
+
 def extract():
+    check_graph()
     blocks = {name: [] for name in MODULES}
     check_links(LIB / "GraphicsContracts.md")
     for package in sorted({entry[0] for entry in MODULES.values()}):
@@ -115,6 +181,8 @@ def verify(sdk, target, modules, root):
         if name == "EBookSystemRenderer":
             # No MVG module exists yet in this SDK's temporary search directory.
             swift("-typecheck", "-D", "SYSTEM_ONLY", CLIENT)
+        if name == "PDFMetalRenderer":
+            swift("-typecheck", "-D", "PDF_ONLY", CLIENT)
     swift("-typecheck", CLIENT)
     probe = work / "Probe.swift"
     for module, expression, expected in PROBES:
@@ -125,7 +193,7 @@ def verify(sdk, target, modules, root):
         elif run.returncode != 1 or not any(
                 "error:" in line and expected in line for line in run.stderr.splitlines()):
             raise RuntimeError(f"Unexpected result for {expression}: {run.stderr}")
-    print(f"{target}: {len(modules)} modules, system-only and combined clients, "
+    print(f"{target}: {len(modules)} modules, system-only, PDF Metal and combined clients, "
           f"{len(PROBES)} boundary probes passed", flush=True)
 
 
@@ -134,8 +202,10 @@ def main():
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
     args = parser.parse_args()
     sources = extract()
-    baseline = {"version": 1, "modules": {
-        name: {"package": MODULES[name][0], "sha256": hashlib.sha256(code.encode()).hexdigest()}
+    baseline = {"version": 2, "modules": {
+        name: {"package": MODULES[name][0], "imports": sorted(MODULES[name][1].split()),
+               "internal": sorted(INTERNAL.get(name, set())),
+               "sha256": hashlib.sha256(code.encode()).hexdigest()}
         for name, code in sources.items()
     }}
     if not args.freeze:

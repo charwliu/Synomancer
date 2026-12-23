@@ -6,6 +6,7 @@
 // Module: SwiftEBook
 import SwiftGraphicsCore
 import SwiftSVG
+import SwiftMath
 
 public struct EBookSpan: Sendable {
     public let spine: Int
@@ -92,6 +93,7 @@ public enum PageContent: Sendable {
     case text(EBookTextFragment)
     case image(ImageID, Rect2D)
     case vector(SVGScene, Affine2D)
+    case formula(MathBox, Affine2D)
     case path([PathElement2D], Paint)
     case push(Affine2D, clip: Rect2D?)
     case pop
@@ -161,6 +163,7 @@ import SwiftEBook
 import EBookRenderer
 import SwiftGraphicsCore
 import CoreGraphics
+import MathSystemRenderer
 
 public struct SystemBackend: SpreadBackend {
     public init(scale: Double, maxBytes: Int) throws { fatalError() }
@@ -176,6 +179,7 @@ import EBookRenderer
 import SwiftGraphicsCore
 import SwiftMVG
 import SVGMVGRenderer
+import MathMVGRenderer
 
 public struct VectorBackend: SpreadBackend {
     public init(renderer: MVGRenderer, request: RenderRequest) { fatalError() }

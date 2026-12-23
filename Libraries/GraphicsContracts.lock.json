@@ -1,53 +1,248 @@
 {
   "modules": {
     "EBookMVGRenderer": {
+      "imports": [
+        "EBookRenderer",
+        "MathMVGRenderer",
+        "SVGMVGRenderer",
+        "SwiftEBook",
+        "SwiftGraphicsCore",
+        "SwiftMVG"
+      ],
+      "internal": [
+        "SwiftSVG"
+      ],
       "package": "SwiftEBook",
-      "sha256": "6a47e0a49a5d35b0a0a6210a6f337be919d62ff915717788db6ab3721bd1cb4f"
+      "sha256": "e79737f36daa031360f3287680995bf41c028f588426b739b7c7dc959a0a93e9"
     },
     "EBookRenderer": {
+      "imports": [
+        "SwiftEBook"
+      ],
+      "internal": [],
       "package": "SwiftEBook",
       "sha256": "1d9d9702e5569e99482ea56a6a112ad70fee3182c049fd0d68bb7cb35892ed87"
     },
     "EBookSystemRenderer": {
+      "imports": [
+        "CoreGraphics",
+        "EBookRenderer",
+        "MathSystemRenderer",
+        "SwiftEBook",
+        "SwiftGraphicsCore"
+      ],
+      "internal": [
+        "SVGSystemRenderer",
+        "SwiftGraphicsCoreCG",
+        "SwiftGraphicsCoreCT"
+      ],
       "package": "SwiftEBook",
-      "sha256": "8f66f87a8b57f83259f2ea3455bbd524abf54dc7adb79cf7750111971d4b35c2"
+      "sha256": "11774143d923f20e6c89d6742c87d5457d5c747c666a6d6afac96e9e185ef5ab"
+    },
+    "MarkdownMVGRenderer": {
+      "imports": [
+        "MarkdownRenderer",
+        "MathMVGRenderer",
+        "SwiftGraphicsCore",
+        "SwiftMVG",
+        "SwiftMarkdown"
+      ],
+      "internal": [],
+      "package": "SwiftMarkdown",
+      "sha256": "569b2e4f0d8a611e3c76bc0c4c17e2831b36f7a13f62e7b5c6937cddbc25cded"
+    },
+    "MarkdownRenderer": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftMarkdown"
+      ],
+      "internal": [],
+      "package": "SwiftMarkdown",
+      "sha256": "51bf063d3845789dcbfed9f716eb5a597629ab4abc362cb340529f4208e484e5"
+    },
+    "MarkdownSystemRenderer": {
+      "imports": [
+        "MarkdownRenderer",
+        "MathSystemRenderer",
+        "SwiftGraphicsCore",
+        "SwiftMarkdown"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCG",
+        "SwiftGraphicsCoreCT"
+      ],
+      "package": "SwiftMarkdown",
+      "sha256": "9c7d416da821d0cc339994959f538c57635e161e0089239bf9c977a6e4dc288a"
+    },
+    "MathMVGRenderer": {
+      "imports": [
+        "SwiftMVG",
+        "SwiftMath"
+      ],
+      "internal": [],
+      "package": "SwiftMath",
+      "sha256": "495e1f2506cb3fb20721472eb26cb175adbdf39b53657ec46dab34114edbde29"
+    },
+    "MathSystemRenderer": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftMath"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCG",
+        "SwiftGraphicsCoreCT"
+      ],
+      "package": "SwiftMath",
+      "sha256": "18e9d6349d4d93edb0a5184a7e61d428ce4a3142cba9a092efa77eca20775f6f"
+    },
+    "PDFKitInteraction": {
+      "imports": [
+        "PDFKit",
+        "SwiftPDF"
+      ],
+      "internal": [],
+      "package": "SwiftPDF",
+      "sha256": "0fc6f74140dff0a2f9c17758c68cba8f3796eebd0b62efe8125c8b9f111d1311"
+    },
+    "PDFMetalRenderer": {
+      "imports": [
+        "Metal",
+        "PDFRenderer",
+        "QuartzCore"
+      ],
+      "internal": [],
+      "package": "SwiftPDF",
+      "sha256": "8e20861c222eef4e585201dd148f31f95f85de8884c67dc7870996e4cdb601ae"
+    },
+    "PDFRenderer": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftPDF"
+      ],
+      "internal": [],
+      "package": "SwiftPDF",
+      "sha256": "58cc7ac07e178c680596dfa532b4e54163cea2b3248e7fcf009b88cf251c89ef"
     },
     "SVGMVGRenderer": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftMVG",
+        "SwiftSVG"
+      ],
+      "internal": [],
       "package": "SwiftMVG",
       "sha256": "d98972bb7bc9e902700a36ce633dabb9f19c1a11a3792756b29bc7b92ea1afba"
     },
     "SVGSystemRenderer": {
+      "imports": [
+        "CoreGraphics",
+        "SwiftSVG"
+      ],
+      "internal": [
+        "SwiftGraphicsCore",
+        "SwiftGraphicsCoreCG",
+        "SwiftGraphicsCoreCT"
+      ],
       "package": "SwiftSVG",
       "sha256": "6f8572fd8e9b03605746e5ec555f286c2609ae0a0d383413d6fd4aeb38d058a5"
     },
     "SwiftCSS": {
+      "imports": [
+        "SwiftGraphicsCore"
+      ],
+      "internal": [],
       "package": "SwiftCSS",
       "sha256": "d8a541f8d6dc4cdf7b5188a37434de7381dbb466efec8e417814216f1e45a1e8"
     },
     "SwiftEBook": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftMath",
+        "SwiftSVG"
+      ],
+      "internal": [
+        "SwiftCSS",
+        "SwiftGraphicsCoreCT"
+      ],
       "package": "SwiftEBook",
-      "sha256": "b3e3add4798b1aea36998984b356ba0b45e1b1cace9e855f14da0d2593e7c481"
+      "sha256": "26e24d58d145d477a1f38778fb796459e0f1516c725ce073312781c61670a814"
     },
     "SwiftGraphicsCore": {
+      "imports": [],
+      "internal": [],
       "package": "SwiftGraphicsCore",
       "sha256": "68a41bf1b17e9a2225a0fe120f426faf6a2ad9b933a70c9f09b1420669981ce5"
     },
     "SwiftGraphicsCoreCG": {
+      "imports": [
+        "CoreGraphics",
+        "SwiftGraphicsCore"
+      ],
+      "internal": [],
       "package": "SwiftGraphicsCore",
       "sha256": "c2aa3e77ee357ca1a655cf2dd8443e6c30d951d2f3be086e537cbc8b2d3b181e"
     },
     "SwiftGraphicsCoreCT": {
+      "imports": [
+        "CoreText",
+        "SwiftGraphicsCore"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCG"
+      ],
       "package": "SwiftGraphicsCore",
       "sha256": "7d2b793371c1bb5f8553d2ff89f39561b41aba67c16f1a80bef1d1ca26d328f6"
     },
     "SwiftMVG": {
+      "imports": [
+        "Metal",
+        "SwiftGraphicsCore"
+      ],
+      "internal": [],
       "package": "SwiftMVG",
       "sha256": "18c528977678b535e4b3bd1e3ede06284f7c0373f7e8ef9d086087ad05458c1d"
     },
+    "SwiftMarkdown": {
+      "imports": [
+        "SwiftGraphicsCore",
+        "SwiftMath"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCT"
+      ],
+      "package": "SwiftMarkdown",
+      "sha256": "0697f9884b3aad1e78e3784e52857715579458298823d3cfc84c495083165838"
+    },
+    "SwiftMath": {
+      "imports": [
+        "SwiftGraphicsCore"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCT"
+      ],
+      "package": "SwiftMath",
+      "sha256": "6ef6cc755cfd12d11502e7a751d6acbcacc5a86026323ff2406f80c6b84011f0"
+    },
+    "SwiftPDF": {
+      "imports": [
+        "SwiftGraphicsCore"
+      ],
+      "internal": [
+        "SwiftGraphicsCoreCG"
+      ],
+      "package": "SwiftPDF",
+      "sha256": "3f0f6e8b843f7bcb353e2981352aee18b90516bcbb47b1e7e05552e7b0ee0ab6"
+    },
     "SwiftSVG": {
+      "imports": [
+        "Foundation",
+        "SwiftCSS",
+        "SwiftGraphicsCore"
+      ],
+      "internal": [],
       "package": "SwiftSVG",
       "sha256": "6dc0b1940f73a773c0651765004c79dfebfd6c1585bc3d04a5aee1507284e781"
     }
   },
-  "version": 1
+  "version": 2
 }
