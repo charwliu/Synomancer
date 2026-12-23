@@ -30,6 +30,25 @@
 		CD0000000000000000000006 /* Tools/CodeCheckService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000003 /* Tools/CodeCheckService/Service.swift */; };
 		CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000007 /* CodeCheckService.xpc */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F44100000000000000000001 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = F44100000000000000000002 /* CryptoExtras */; };
+		ADAD0000000000000000001C /* SwiftEBook in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001B /* SwiftEBook */; };
+		ADAD00000000000000000022 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000021 /* SwiftMath */; };
+		ADAD00000000000000000024 /* SwiftMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000023 /* SwiftMarkdown */; };
+		ADAD00000000000000000026 /* SwiftPDF in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000025 /* SwiftPDF */; };
+		ADAD00000000000000000020 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001F /* EBookRenderer */; };
+		ADAD0000000000000000001E /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000001D /* EBookSystemRenderer */; };
+		ADAD0000000000000000001A /* BookCompression in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000019 /* BookCompression */; };
+		ADAD00000000000000000027 /* CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000028 /* CryptoExtras */; };
+		ADAD0000000000000000000C /* Synogging in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000B /* Synogging */; };
+		ADAD0000000000000000000E /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000D /* BeanCountParser */; };
+		ADAD00000000000000000010 /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD0000000000000000000F /* AsyncAlgorithms */; };
+		ADAD00000000000000000012 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000011 /* BeanCountTax */; };
+		ADAD00000000000000000014 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000013 /* Logging */; };
+		ADAD00000000000000000016 /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000015 /* Alamofire */; };
+		ADAD00000000000000000018 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = ADAD00000000000000000017 /* HuggingFace */; };
+		A50000000000000000000012 /* Qwen3TTS in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000011 /* Qwen3TTS */; };
+		A70000000000000000000005 /* MyFilesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000003 /* MyFilesProvider.swift */; };
+		A70000000000000000000006 /* MyFilesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000004 /* MyFilesStore.swift */; };
+		A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000002 /* MyFilesProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -46,6 +65,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = CD000000000000000000000B;
 			remoteInfo = CodeCheckService;
+		};
+		A7000000000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0169ABA02C7C249D00F166DA /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A70000000000000000000001;
+			remoteInfo = MyFilesProvider;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -70,6 +96,25 @@
 				CD0000000000000000000008 /* CodeCheckService.xpc in Embed XPC Services */,
 			);
 			name = "Embed XPC Services";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ADAD00000000000000000009 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A70000000000000000000008 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (A70000000000000000000007 /* MyFilesProvider.appex in Embed App Extensions */, );
+			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -113,6 +158,10 @@
 		6E081E0CA3C5C5F7748E4207 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		62F63C703401EB7D345FAB87 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		487A24C4251299052384C411 /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
+		ADAD00000000000000000005 /* Synomancer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Synomancer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A70000000000000000000002 /* MyFilesProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyFilesProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A70000000000000000000003 /* MyFilesProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MyFilesProvider.swift; path = Extensions/MyFilesProvider/MyFilesProvider.swift; sourceTree = SOURCE_ROOT; };
+		A70000000000000000000004 /* MyFilesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MyFilesStore.swift; path = Applications/Synomancer/Reader/MyFilesStore.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -141,10 +190,35 @@
 			};
 			target = 01198B842C92A5E600BA8CA3 /* Synomancer */;
 		};
+		ADAD0000000000000000000A /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			platformFiltersByRelativePath = {
+				UI/iOS/ChatView_iOS.swift = (
+					ios,
+				);
+				UI/macOS/Chat/ChatView_macOS.swift = (
+					macos,
+					xros,
+				);
+				UI/macOS/Chat/Components/InputFieldsView_macOS.swift = (
+					macos,
+					xros,
+				);
+				UI/macOS/Chat/Components/ToolbarView_macOS.swift = (
+					macos,
+					xros,
+				);
+				UI/macOS/Components/SynoSidebarButtonStyle.swift = (
+					macos,
+					xros,
+				);
+			};
+			target = ADAD00000000000000000004 /* Synomancer-iPad */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		01198B862C92A5E600BA8CA3 /* Synomancer */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (018C6BBF2C9A6F6A0044DCE7 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Synomancer; sourceTree = "<group>"; };
+		01198B862C92A5E600BA8CA3 /* Synomancer */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (018C6BBF2C9A6F6A0044DCE7 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ADAD0000000000000000000A /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Synomancer; sourceTree = "<group>"; };
 		B4D780AD9100000000000004 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
 		B4D780AD9100000000000005 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
 		3DF7E2DF1566F2D956785FE6 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
@@ -197,6 +271,29 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		ADAD00000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ADAD0000000000000000001C /* SwiftEBook in Frameworks */,
+				ADAD00000000000000000022 /* SwiftMath in Frameworks */,
+				ADAD00000000000000000024 /* SwiftMarkdown in Frameworks */,
+				ADAD00000000000000000026 /* SwiftPDF in Frameworks */,
+				ADAD00000000000000000020 /* EBookRenderer in Frameworks */,
+				ADAD0000000000000000001E /* EBookSystemRenderer in Frameworks */,
+				ADAD0000000000000000001A /* BookCompression in Frameworks */,
+				ADAD00000000000000000018 /* HuggingFace in Frameworks */,
+				A50000000000000000000012 /* Qwen3TTS in Frameworks */,
+				ADAD00000000000000000016 /* Alamofire in Frameworks */,
+				ADAD00000000000000000027 /* CryptoExtras in Frameworks */,
+				ADAD00000000000000000012 /* BeanCountTax in Frameworks */,
+				ADAD00000000000000000010 /* AsyncAlgorithms in Frameworks */,
+				ADAD0000000000000000000E /* BeanCountParser in Frameworks */,
+				ADAD00000000000000000014 /* Logging in Frameworks */,
+				ADAD0000000000000000000C /* Synogging in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -222,6 +319,7 @@
 				CD0000000000000000000011 /* CodeCheckService */,
 				01B9B00A2CAA46A900C1712D /* Synomancer-Info.plist */,
 				01C628872C927A3D0009E8A0 /* Applications */,
+				A70000000000000000000003 /* MyFilesProvider.swift */,
 				01C627AC2C9279660009E8A0 /* Libraries */,
 				A60000000000000000000001 /* Project.xcconfig */,
 				A60000000000000000000002 /* App.xcconfig */,
@@ -237,6 +335,8 @@
 				BC0000000000000000000007 /* BookTeXService.xpc */,
 				CD0000000000000000000007 /* CodeCheckService.xpc */,
 				01198B852C92A5E600BA8CA3 /* Synomancer.app */,
+				ADAD00000000000000000005 /* Synomancer.app */,
+				A70000000000000000000002 /* MyFilesProvider.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -515,6 +615,58 @@
 			productReference = CD0000000000000000000007 /* CodeCheckService.xpc */;
 			productType = "com.apple.product-type.xpc-service";
 		};
+		ADAD00000000000000000004 /* Synomancer-iPad */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ADAD00000000000000000006 /* Build configuration list for PBXNativeTarget "Synomancer-iPad" */;
+			buildPhases = (
+				ADAD00000000000000000001 /* Sources */,
+				ADAD00000000000000000002 /* Frameworks */,
+				ADAD00000000000000000003 /* Resources */,
+				ADAD00000000000000000009 /* Embed Frameworks */,
+				A70000000000000000000008 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A7000000000000000000000A /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				01198B862C92A5E600BA8CA3 /* Synomancer */,
+			);
+			name = "Synomancer-iPad";
+			packageProductDependencies = (
+				ADAD0000000000000000001B /* SwiftEBook */,
+				ADAD00000000000000000021 /* SwiftMath */,
+				ADAD00000000000000000023 /* SwiftMarkdown */,
+				ADAD00000000000000000025 /* SwiftPDF */,
+				ADAD0000000000000000001F /* EBookRenderer */,
+				ADAD0000000000000000001D /* EBookSystemRenderer */,
+				ADAD00000000000000000019 /* BookCompression */,
+				ADAD00000000000000000017 /* HuggingFace */,
+				A50000000000000000000011 /* Qwen3TTS */,
+				ADAD00000000000000000013 /* Logging */,
+				ADAD00000000000000000015 /* Alamofire */,
+				ADAD00000000000000000028 /* CryptoExtras */,
+				ADAD0000000000000000000B /* Synogging */,
+				ADAD0000000000000000000D /* BeanCountParser */,
+				ADAD0000000000000000000F /* AsyncAlgorithms */,
+				ADAD00000000000000000011 /* BeanCountTax */,
+			);
+			productName = Synomancer;
+			productReference = ADAD00000000000000000005 /* Synomancer.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A70000000000000000000001 /* MyFilesProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A7000000000000000000000C /* Build configuration list for PBXNativeTarget "MyFilesProvider" */;
+			buildPhases = (A70000000000000000000009 /* Sources */, );
+			buildRules = ();
+			dependencies = ();
+			name = MyFilesProvider;
+			productName = MyFilesProvider;
+			productReference = A70000000000000000000002 /* MyFilesProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -525,6 +677,20 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 2720;
 				TargetAttributes = {
+					ADAD00000000000000000004 = {
+						CreatedOnToolsVersion = 16.1;
+						SystemCapabilities = {
+							com.apple.BackgroundModes = {
+								enabled = 1;
+							};
+							com.apple.Push = {
+								enabled = 1;
+							};
+							com.apple.iCloud = {
+								enabled = 1;
+							};
+						};
+					};
 					01198B842C92A5E600BA8CA3 = {
 						CreatedOnToolsVersion = 16.1;
 						SystemCapabilities = {
@@ -553,6 +719,7 @@
 			);
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
+				A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */,
 				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */,
 				D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */,
 				D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */,
@@ -575,12 +742,21 @@
 				BC000000000000000000000B /* BookTeXService */,
 				CD000000000000000000000B /* CodeCheckService */,
 				01198B842C92A5E600BA8CA3 /* Synomancer */,
+				ADAD00000000000000000004 /* Synomancer-iPad */,
+				A70000000000000000000001 /* MyFilesProvider */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		01198B832C92A5E600BA8CA3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ADAD00000000000000000003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -645,6 +821,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		ADAD00000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A70000000000000000000009 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A70000000000000000000005 /* MyFilesProvider.swift in Sources */, A70000000000000000000006 /* MyFilesStore.swift in Sources */, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -663,6 +852,11 @@
 			);
 			target = CD000000000000000000000B /* CodeCheckService */;
 			targetProxy = CD000000000000000000000F /* PBXContainerItemProxy */;
+		};
+		A7000000000000000000000A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A70000000000000000000001 /* MyFilesProvider */;
+			targetProxy = A7000000000000000000000B /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -805,6 +999,86 @@
 			};
 			name = Release;
 		};
+		ADAD00000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Applications/Synomancer/Synomancer-iOS.entitlements";
+				PRODUCT_NAME = Synomancer;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		ADAD00000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Applications/Synomancer/Synomancer-iOS.entitlements";
+				PRODUCT_NAME = Synomancer;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A7000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/MyFilesProvider/MyFilesProvider.entitlements;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				INFOPLIST_FILE = Extensions/MyFilesProvider/Info.plist;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.MyFilesProvider;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_INTEROP_MODE = objc;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A7000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A60000000000000000000002 /* App.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Extensions/MyFilesProvider/MyFilesProvider.entitlements;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				INFOPLIST_FILE = Extensions/MyFilesProvider/Info.plist;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.synomancer.notebook.MyFilesProvider;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_INTEROP_MODE = objc;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -841,6 +1115,21 @@
 				CD000000000000000000000D /* Debug */,
 				CD000000000000000000000E /* Release */,
 			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		ADAD00000000000000000006 /* Build configuration list for PBXNativeTarget "Synomancer-iPad" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ADAD00000000000000000007 /* Debug */,
+				ADAD00000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A7000000000000000000000C /* Build configuration list for PBXNativeTarget "MyFilesProvider" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A7000000000000000000000D /* Debug */, A7000000000000000000000E /* Release */, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
@@ -882,6 +1171,10 @@
 		B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/SwiftText;
+		};
+		A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Libraries/Qwen3ASR;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -1003,6 +1296,86 @@
 			isa = XCSwiftPackageProductDependency;
 			package = F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */;
 			productName = CryptoExtras;
+		};
+		ADAD0000000000000000001B /* SwiftEBook */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = SwiftEBook;
+		};
+		ADAD00000000000000000021 /* SwiftMath */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */;
+			productName = SwiftMath;
+		};
+		ADAD00000000000000000023 /* SwiftMarkdown */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */;
+			productName = SwiftMarkdown;
+		};
+		ADAD00000000000000000025 /* SwiftPDF */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D2FBEAC03300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftPDF" */;
+			productName = SwiftPDF;
+		};
+		ADAD0000000000000000001F /* EBookRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookRenderer;
+		};
+		ADAD0000000000000000001D /* EBookSystemRenderer */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = EBookSystemRenderer;
+		};
+		ADAD00000000000000000019 /* BookCompression */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftEBook" */;
+			productName = BookCompression;
+		};
+		ADAD00000000000000000028 /* CryptoExtras */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F44100000000000000000003 /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = CryptoExtras;
+		};
+		ADAD0000000000000000000B /* Synogging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000000A /* XCLocalSwiftPackageReference "Libraries/Synogging" */;
+			productName = Synogging;
+		};
+		ADAD0000000000000000000D /* BeanCountParser */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */;
+			productName = BeanCountParser;
+		};
+		ADAD0000000000000000000F /* AsyncAlgorithms */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0137174D2C927D3100ABDBCB /* XCRemoteSwiftPackageReference "swift-async-algorithms" */;
+			productName = AsyncAlgorithms;
+		};
+		ADAD00000000000000000011 /* BeanCountTax */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000000C /* XCLocalSwiftPackageReference "Libraries/BeanCountTax" */;
+			productName = BeanCountTax;
+		};
+		ADAD00000000000000000013 /* Logging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 01DF0FE42C92CB2700267DCC /* XCRemoteSwiftPackageReference "swift-log" */;
+			productName = Logging;
+		};
+		ADAD00000000000000000015 /* Alamofire */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */;
+			productName = Alamofire;
+		};
+		ADAD00000000000000000017 /* HuggingFace */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A40000000000000000000002 /* XCRemoteSwiftPackageReference "swift-huggingface" */;
+			productName = HuggingFace;
+		};
+		A50000000000000000000011 /* Qwen3TTS */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A50000000000000000000010 /* XCLocalSwiftPackageReference "Libraries/Qwen3ASR" */;
+			productName = Qwen3TTS;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -15,10 +15,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "01198B842C92A5E600BA8CA3"
+               BlueprintIdentifier = "ADAD00000000000000000004"
                BuildableName = "Synomancer.app"
-               BlueprintName = "Synomancer"
-               ReferencedContainer = "container:Synomancer-iPad.xcodeproj">
+               BlueprintName = "Synomancer-iPad"
+               ReferencedContainer = "container:Synomancer.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -31,9 +31,9 @@
       shouldAutocreateTestPlan = "YES">
    </TestAction>
    <LaunchAction
-      buildConfiguration = "Debug"
-      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
-      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      buildConfiguration = "Release"
+      selectedDebuggerIdentifier = ""
+      selectedLauncherIdentifier = "Xcode.IDEFoundation.Launcher.PosixSpawn"
       launchStyle = "0"
       useCustomWorkingDirectory = "NO"
       ignoresPersistentStateOnLaunch = "NO"
@@ -44,10 +44,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "01198B842C92A5E600BA8CA3"
+            BlueprintIdentifier = "ADAD00000000000000000004"
             BuildableName = "Synomancer.app"
-            BlueprintName = "Synomancer"
-            ReferencedContainer = "container:Synomancer-iPad.xcodeproj">
+            BlueprintName = "Synomancer-iPad"
+            ReferencedContainer = "container:Synomancer.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -61,10 +61,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "01198B842C92A5E600BA8CA3"
+            BlueprintIdentifier = "ADAD00000000000000000004"
             BuildableName = "Synomancer.app"
-            BlueprintName = "Synomancer"
-            ReferencedContainer = "container:Synomancer-iPad.xcodeproj">
+            BlueprintName = "Synomancer-iPad"
+            ReferencedContainer = "container:Synomancer.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

@@ -65,7 +65,14 @@
 
 ## 构建
 
-在 Xcode 中打开 `Synomancer.xcodeproj` 构建 macOS 版，打开 `Synomancer-iPad.xcodeproj` 构建 iPad 版。两个工程共用应用源码，各自解析 SwiftPM 依赖。`mlx-swift` 和 `Qwen3TTS` 由 iPad 工程解析。
+在 Xcode 中打开 `Synomancer.xcodeproj`。两个应用 Target 共用源码、Libraries 分组和 SwiftPM 版本锁，按平台选择 Scheme。两个平台的产物均为 `Synomancer.app`。
+
+| 平台 | 应用 Target | 调试 Scheme | 发布 Scheme | 专属依赖 |
+| --- | --- | --- | --- | --- |
+| macOS | Synomancer | Synomancer | Synomancer-Release | KernStride、BookTeXService、CodeCheckService |
+| iPadOS | Synomancer-iPad | Synomancer-iPad | Synomancer-iPad-Release | Qwen3TTS、MLX、MyFilesProvider |
+
+Xcode 会解析整个工程的依赖。平台专属依赖只参与对应 Target 的构建。
 
 ### macOS
 
@@ -90,10 +97,10 @@ Xcode 的 Embed KernStride 阶段复制本地库、着色器所在的二进制�
 
 ### iPad
 
-使用 `Synomancer-iPad.xcodeproj` 的 `Synomancer-Release` scheme。命令行构建可使用：
+使用 `Synomancer.xcodeproj` 的 `Synomancer-iPad-Release` scheme。命令行构建可使用：
 
 ```sh
-xcodebuild -project Synomancer-iPad.xcodeproj -scheme Synomancer-Release \
+xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
   -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath .build/DerivedData/iPad \
   -clonedSourcePackagesDirPath .build/SourcePackages/iPad \

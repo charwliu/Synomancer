@@ -27,7 +27,7 @@ macOS 上的书籍和聊天朗读共用「设置 → 语音 → Read Aloud」。
 
 ### iPad
 
-从 `Synomancer-iPad.xcodeproj` 构建 iPad 版，命令见 [构建说明](../README.md#ipad)。
+在 `Synomancer.xcodeproj` 中选择 `Synomancer-iPad-Release` 构建 iPad 版，命令见 [构建说明](../README.md#ipad)。
 
 在「设置 → 语音 → 朗读」中选择 **On-device Qwen3-TTS**，再通过 **Choose Qwen3-TTS Model Folder…**
 选择「文件」中的 CustomVoice 模型目录。目录应包含 `config.json`、`vocab.json`、模型权重和
