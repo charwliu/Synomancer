@@ -33,6 +33,8 @@ public final class MVGRecorder: MVGRecording {
     private var state = GraphicsState()
     private var stack: [(saved: GraphicsState, layer: Bool)] = []
     private var commands: [Command] = []
+    // Tile coordinates are resolved to texels only after image resources freeze.
+    private var normalizedPatterns = [Int]()
     private var sealed = false
     private var freezing = false
     private var depth = 1
@@ -127,6 +129,12 @@ public final class MVGRecorder: MVGRecording {
         commands.append(.shape(try Geometry64(path), paint, .nonZero, style, state))
     }
 
+    func fillPattern(_ path: Path64, image: ImageID, tile: CGRect) throws {
+        let unitToUser = Matrix64(translationX: tile.minX, y: tile.minY).scaledBy(x: tile.width, y: tile.height)
+        try fill(path, paint: .image(image, imageToUser: unitToUser, extend: .repeatPattern), rule: .nonZero)
+        normalizedPatterns.append(commands.count - 1)
+    }
+
     public func drawImage(_ image: ImageID, in rect: CGRect) throws {
         try writable()
         guard rect.validMVGRect else { throw MVGError.invalidGeometry }
@@ -202,11 +210,39 @@ public final class MVGRecorder: MVGRecording {
             resolved[id] = try snapshot.image(id)
         }
         var output = commands
+        for index in normalizedPatterns {
+            guard case .shape(let geometry, .image(let id, let unit, let mode), let rule, nil, let saved) = output[index],
+                  let image = resolved[id] else { throw MVGError.invalidResource }
+            let placement = try unit.scaledBy(x: 1 / CGFloat(image.width), y: 1 / CGFloat(image.height)).checked()
+            output[index] = .shape(geometry, .image(id, imageToUser: placement, extend: mode), rule, nil, saved)
+        }
         for _ in 0..<state.clips { output.append(.end) }
         let recording = Recording(commands: output, resources: snapshot, images: resolved,
                                   legacyOutlines: legacyOutlines, depth: depth)
         try Task.checkCancellation()
         sealed = true
         return DisplayList(id: UUID(), bounds: bounds, commandCount: commands.count, storage: recording)
+    }
+}
+
+extension MVGRecorder {
+    /// A compound drawing operation either records all its commands or none.
+    func recordGroup(_ body: () throws -> Void) throws {
+        try writable()
+        try Task.checkCancellation()
+        let count = commands.count, level = stack.count, original = state, oldDepth = depth
+        do {
+            try save()
+            try body()
+            try restore()
+            try Task.checkCancellation()
+        } catch {
+            commands.removeSubrange(count...)
+            while let index = normalizedPatterns.last, index >= count { normalizedPatterns.removeLast() }
+            stack.removeSubrange(level...)
+            state = original
+            depth = oldDepth
+            throw error
+        }
     }
 }

@@ -112,7 +112,7 @@ def verify(folder, sdk, target):
     module("SwiftMVG", bundle, sources)
     readme = (LIBRARIES / "SwiftMVG/README.md").read_text(encoding="utf-8")
     examples = re.findall(r"^```swift\n(.*?)^```$", readme, re.M | re.S)
-    for name in ("drawPage", "drawTile", "submitTile", "recordText", "drawSVG"):
+    for name in ("drawPage", "drawTile", "submitTile", "recordText", "drawSVG", "drawCSSCell"):
         example = folder / f"{name}.swift"
         example.write_text(next(code for code in examples if f"func {name}(" in code), encoding="utf-8")
         compile_swift("-parse-as-library", "-typecheck", example)

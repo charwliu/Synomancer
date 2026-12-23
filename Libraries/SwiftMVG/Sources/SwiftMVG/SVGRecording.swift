@@ -192,20 +192,31 @@ final class SVGRecording {
         let x = try svgLength(a["x"], user.width) - shift, y = try svgLength(a["y"], user.height)
         let transform = Matrix64(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y)
         let result = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
-        let brush = try Brush.solid(svgColor(fill, current: s["color"]))
+        let color = try svgColor(fill, current: s["color"])
         try recorder.setFillOpacity(svgOpacity(s["fill-opacity"]))
-        for run in result.shaped.runs { try recorder.drawGlyphs(run, paint: brush) }
-        for decoration in (s["text-decoration"] ?? "").split(separator: " ") {
+        let lines = (s["text-decoration-line"] ?? s["text-decoration"] ?? "").split(whereSeparator: { $0.isWhitespace })
+        var foreground = [CSSTextDecoration]()
+        for decoration in lines {
+            guard let style = CSSTextDecoration.Style(rawValue: s["text-decoration-style"] ?? "solid") else {
+                throw MVGError.unsupportedFeature
+            }
             let offset: CGFloat
             switch decoration {
             case "none": continue
-            case "underline": offset = -CTFontGetUnderlinePosition(font)
+            case "underline":
+                offset = try svgLength(s["text-underline-offset"], size, -CTFontGetUnderlinePosition(font))
             case "overline": offset = -CTFontGetAscent(font)
             case "line-through": offset = -CTFontGetXHeight(font) / 2
             default: throw MVGError.unsupportedFeature
             }
-            let rect = CGRect(x: x, y: y + offset, width: width, height: CTFontGetUnderlineThickness(font))
-            try recorder.fill(rect.mvgPath, paint: brush, rule: .nonZero)
+            let thickness = try svgLength(s["text-decoration-thickness"], size, CTFontGetUnderlineThickness(font))
+            let ink = try s["text-decoration-color"].map { try svgColor($0, current: s["color"]) } ?? color
+            let mark = CSSTextDecoration(start: .init(x, y), end: .init(x + width, y), offset: offset,
+                                         thickness: thickness, style: style, color: ink)
+            if decoration == "line-through" { foreground.append(mark) }
+            else { try recorder.drawCSSTextDecoration(mark) }
         }
+        for run in result.shaped.runs { try recorder.drawGlyphs(run, paint: .solid(color)) }
+        for mark in foreground { try recorder.drawCSSTextDecoration(mark) }
     }
 }

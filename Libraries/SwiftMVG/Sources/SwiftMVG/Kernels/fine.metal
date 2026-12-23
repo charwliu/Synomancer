@@ -276,6 +276,12 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             float d = ((lin.line_x * xy.x) + (lin.line_y * xy.y)) + lin.line_c;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float my_d = d + (lin.line_x * static_cast<float>(i));
+                // Tile origins can put an exact period boundary on opposite
+                // sides of zero after Float conversion. Snap within 1/100 of
+                // a ramp sample before fract selects the opposite endpoint.
+                if (lin.extend_mode == EXTEND_REPEAT && abs(my_d - rint(my_d)) < 0.01f / float(GRADIENT_WIDTH)) {
+                    my_d = rint(my_d);
+                }
                 float t = extend_mode_normalized(my_d, lin.extend_mode);
                 int x_coord = static_cast<int>(rint(t * float(GRADIENT_WIDTH - 1)));
                 float4 fg_rgba = gradients.read(uint2(int2(x_coord, static_cast<int>(lin.index))), 0);
@@ -529,12 +535,23 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             for (uint j = 0u; j < PIXELS_PER_THREAD; j += 1u) {
                 // 对每个像素计算线段下方的面积。
                 float i_f = static_cast<float>(j);
-                float xmin = min(xmin0_ - i_f, 1.0f) - 1.0e-6f;
-                float xmax = xmax0_ - i_f;
-                float b = min(xmax, 1.0f);
-                float c = max(b, 0.0f);
-                float d = max(xmin, 0.0f);
-                float a = ((b + (0.5f * ((d * d) - (c * c)))) - xmin) / (xmax - xmin);
+                // Integrate clamp(1-x, 0, 1) on the segment. The old
+                // epsilon denominator lost precision on vertical CSS borders.
+                // Inside one pixel the trapezoid average is exact at zero width too.
+                float lo = xmin0_ - i_f;
+                float hi = xmax0_ - i_f;
+                float a;
+                if (hi <= 0.0f) {
+                    a = 1.0f;
+                } else if (lo >= 1.0f) {
+                    a = 0.0f;
+                } else if (lo >= 0.0f && hi <= 1.0f) {
+                    a = 1.0f - 0.5f * (lo + hi);
+                } else {
+                    float l = max(lo, 0.0f);
+                    float r = min(hi, 1.0f);
+                    a = ((l - lo) + (r - l) * (1.0f - 0.5f * (l + r))) / (hi - lo);
+                }
                 area[j] += (a * dy);
             }
         }

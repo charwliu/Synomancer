@@ -31,7 +31,9 @@ struct SVGStyles {
     private static let inherited: Set<String> = [
         "fill", "color", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "clip-rule", "visibility",
-        "font-family", "font-size", "font-weight", "font-style", "text-anchor", "text-decoration"
+        "font-family", "font-size", "font-weight", "font-style", "text-anchor", "text-decoration",
+        "text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness",
+        "text-underline-offset"
     ]
     private static let properties = inherited.union(["opacity", "display", "clip-path", "stop-color", "stop-opacity",
         "stroke-dasharray", "stroke-dashoffset", "mask", "filter", "mix-blend-mode", "vector-effect",

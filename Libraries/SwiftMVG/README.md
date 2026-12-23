@@ -161,3 +161,29 @@ func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
 省略 viewport 时依次参考根元素的宽高、viewBox 及 300 × 150 默认值。重新计算百分比布局时传入新视口重建文档。单纯放大、平移或分块时复用原列表，修改 pageToPixels 和 region。解析器不读取外部文件、不访问网络。仅支持静态子集，详见[第四阶段说明](DESIGN.md#第四阶段静态-svg)。
 
 设置 `MVG_TIGER` 后会运行原有路径入口与文档入口的像素对照。可另设 `MVG_SVG_OUTPUT` 为可写 PNG 路径查看文档入口的结果。
+
+## CSS 盒与文字装饰
+
+宿主完成 CSS 级联、单位换算、表格边框冲突处理和排版后，将几何交给记录器。以下示例按页面坐标绘制圆角渐变单元格与波浪下划线。
+
+```swift
+import SwiftMVG
+import CoreGraphics
+
+func drawCSSCell(_ recorder: MVGRecorder) throws {
+    let colors = Gradient([.init(0, .white), .init(1, RGBA(0.8, 0.9, 1))])
+    let box = CSSBox(bounds: CGRect(x: 8, y: 8, width: 160, height: 64),
+                     corners: .init(8), borders: .init(.init(width: 2, color: .black)),
+                     color: .white, backgrounds: [
+                        .init(.gradient(.linear(colors, angle: .pi / 2)), clip: .padding)
+                     ])
+    try recorder.drawCSSBox(box)
+    try recorder.drawCSSTextDecoration(.init(start: .init(20, 44), end: .init(140, 44),
+                                             offset: 4, thickness: 1, style: .wavy,
+                                             color: RGBA(0.7, 0.1, 0.2)))
+}
+```
+
+- 分层时分别调用 `drawCSSBackground` 与 `drawCSSBorder`。背景按 CSS 从前到后传入，底色使用最后一层的裁剪区。边框与内边距按上右下左顺序，圆角从左上起顺时针排列。
+- 背景定位使用剩余空间的比例加逻辑坐标偏移。图片提供已解析的 ImageID 和目标尺寸，默认铺满定位区。可指定单轴或双轴重复。渐变的中心为图块比例，角度从正上方起顺时针计弧度。线性与锥形渐变的 span 是色带占全长或一周的比例，可搭配 Gradient 的 repeatPattern。
+- 文字装饰的起点、终点与偏移由布局提供。从左往右的基线正偏移向下。上划线和下划线在字形前绘制，删除线在字形后绘制。装饰不会改变字形定位和选择范围。
