@@ -92,11 +92,22 @@ PROBES = [
 ]
 
 
-def check_links(path):
+def check_links(path, *, designs_only=False):
     text = path.read_text()
     for ref in re.findall(r"\]\(([^)]+)\)", text):
-        if "://" not in ref and not (path.parent / unquote(ref.split("#")[0])).is_file():
+        if "://" in ref:
+            continue
+        name, _, anchor = unquote(ref).partition("#")
+        target = path.parent / name if name else path
+        if designs_only and target.name != "DESIGN.md":
+            continue
+        if not target.is_file():
             raise ValueError(f"{path}: unresolved link {ref}")
+        if anchor and target.name == "DESIGN.md":
+            titles = re.findall(r"^#{1,6} (.+)$", target.read_text(), re.M)
+            slugs = [re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in titles]
+            if slugs.count(anchor) != 1:
+                raise ValueError(f"{path}: missing or ambiguous heading {ref}")
     return text
 
 
@@ -172,31 +183,28 @@ def extract():
     check_graph()
     blocks = {name: [] for name in MODULES}
     check_links(LIB / "GraphicsContracts.md")
+    check_links(ROOT / "docs/Product Design.md", designs_only=True)
     for path in sorted((LIB / "SwiftText/Sources/SwiftText").glob("*.swift")):
         blocks["SwiftText"].append(path.read_text())
     for package in sorted({entry[0] for entry in MODULES.values()}):
         root = LIB / package
-        paths = [root / "DESIGN.md"]
         if package in ("MVG", "EBook"):
             check_links(root / "README.md")
-            paths.append(root / "SHARED-API.md")
-        for path in paths:
-            text = check_links(path)
-            snippets = re.findall(r"^```swift\n(.*?)^```$", text, re.M | re.S)
-            if len(snippets) != text.count("```swift\n"):
-                raise ValueError(f"{path}: malformed Swift fence")
-            for snippet in snippets:
-                header = snippet.partition("\n")[0]
-                name = header.removeprefix("// Module: ")
-                if header == name or name not in MODULES or MODULES[name][0] != package:
-                    raise ValueError(f"{path}: invalid module {header}")
-                blocks[name].append(snippet)
-    topics = LIB / "EBook/docs"
-    index = (topics.parent / "DESIGN.md").read_text()
-    for topic in topics.glob("*.md"):
-        check_links(topic)
-        if f"](docs/{topic.name})" not in index:
-            raise ValueError(f"Missing topic: {topic}")
+        path = root / "DESIGN.md"
+        text = check_links(path)
+        headings = re.findall(r"^## (.+)$", text, re.M)
+        if (headings.count("冻结接口") != 1 or headings.count("实施进展") != 1
+                or headings[-1] != "实施进展"):
+            raise ValueError(f"{path}: expected one frozen interface and a final progress section")
+        snippets = re.findall(r"^```swift\n(.*?)^```$", text, re.M | re.S)
+        if len(snippets) != text.count("```swift\n"):
+            raise ValueError(f"{path}: malformed Swift fence")
+        for snippet in snippets:
+            header = snippet.partition("\n")[0]
+            name = header.removeprefix("// Module: ")
+            if header == name or name not in MODULES or MODULES[name][0] != package:
+                raise ValueError(f"{path}: invalid module {header}")
+            blocks[name].append(snippet)
     result = {}
     for name, parts in blocks.items():
         source = "\n".join(parts)

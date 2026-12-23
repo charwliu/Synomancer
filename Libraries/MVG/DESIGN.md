@@ -1,16 +1,412 @@
-# MVG · 共享核心设计
+# MVG · 矢量绘制与 Metal 渲染架构
 
-**首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
+MVG 将已经排版的图形和文字录成可重放的页面。一次录制可以服务多个窗口、倍率和瓦片。核心问题是让每次局部绘制与同一页的完整绘制保持相同的几何、颜色和次序，同时限制每个设备的内存占用与在途工作量。
 
-**目标**　直接使用 [共享核心绘制接口](SHARED-API.md)，与 [EBook](../EBook/SHARED-API.md) 共享同一资源和定位模型。绘制入口统一消费共享模型。调用方自行解析 SVG、计算 CSS 样式和排版，Metal 后端不处理文本编码或重建字形簇。
+**阅读约定**　正文规定共享核心下的设计与验收要求。标为“实现”的段落解释源码中的具体算法与限制。公开声明集中在[冻结接口](#冻结接口)，实现差距和阶段记录集中在[实施进展](#实施进展)。迁移期间，冻结声明不代表可直接调用的完整产品。主机端使用 Swift，GPU 端使用 Metal，核心不持有书库、阅读会话或窗口。
 
-## 模块与记录
+[模块边界](#模块边界) · [录制与封存](#录制与封存) · [坐标与画刷](#坐标与画刷) · [文字](#文字) · [编译与瓦片](#编译与瓦片) · [Metal 流水线](#metal-流水线) · [提交与取消](#提交与取消) · [预算与缓存](#预算与缓存) · [宿主集成](#宿主集成) · [验收](#验收)
 
-当前 [MVG 包](Package.swift) 提供 MVG 和 SVGMVGRenderer 产品。MVG 核心保留 [CSS 背景绘制](Sources/MVG/CSSBackground.swift)，不解析 SVG。独立 SVGMVGRenderer Target 同时导入 SVG、MVG 和共享核心。依赖由适配器指向场景和录制模块，SVG 不导入 MVG。自定义图形客户端只链接核心即可。PDF 的 Metal 呈现独立于这两个包。SVGSystemRenderer 仍由 SVG 提供。高精度变换先在 CPU 组合并消除瓦片原点，再下转局部 Float。填充、图像、文字、透明组严格保持记录顺序，禁止为合批跨越其他命令。
+## 模块边界
 
-## MVG 核心迁移进度
+| 参与方 | 负责 | 交付物或边界 |
+| --- | --- | --- |
+| [GraphicsCore](../GraphicsCore/DESIGN.md) | 双精度几何、颜色、画刷、描边、字体与资源作用域、文本映射 | 不可变值、字体租约和已定位字形 |
+| GraphicsCoreCG、GraphicsCoreCT | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
+| [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
+| [SVGMVGRenderer](Sources/SVGMVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
+| 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
 
-现有实现已具备双精度录制、空间索引与局部重放、异步 Metal 编码与资源预算、字形轮廓和图集、CSS 绘制以及 SVG 场景录制。以下按[共享接口](SHARED-API.md)列出迁移顺序，和 SVG 格式适配的阶段分别计数。每步同步修改调用方和样本，移除已替换的类型。
+[CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的 Metal 呈现有自己的调度与资源管理，不能把它的性能结果算作 MVG 的验收结果。
+
+### 数据流与所有权
+
+```text
+路径、文字快照、图片引用、子列表 + 资源快照
+                 │
+           MVGRecorder.finish
+                 ↓
+           DisplayList  ── compile ──→  CompiledScene
+                                              │
+                            RenderRequest ── prepare
+                                              ↓
+                                         PreparedScene
+                                              │
+                          可选目标纹理 ── submit
+                                              ↓
+                                          MVGTicket ── result ──→ RenderedTile
+```
+
+| 对象 | 可共享范围 | 持有到何时 |
+| --- | --- | --- |
+| MVGRecorder | 一个录制任务，禁止并发写入与封存重入 | 成功封存或调用方放弃 |
+| DisplayList | 多个只读消费者，可重复放置 | 最后一个列表使用者释放，其子列表与资源各自保活 |
+| CompiledScene | 同一内容的整页、相邻瓦片和不同倍率 | 持有不可变编译计划。不能包含某次提交的可写缓冲区 |
+| PreparedScene | 同一渲染器、设备和请求 | 准备数据被释放或由在途任务接续持有 |
+| MVGTicket | 多个等待者 | 逻辑结果只能确定一次。GPU 使用的资源另由完成回调持有 |
+| RenderedTile | 只读消费，宿主负责代次核对 | 最后一个消费者和 GPU 读操作结束后才能复用存储 |
+
+录制只描述内容。编译把不随视口变化的工作移出滚动路径。准备才决定本次可见几何、采样、纹理槽和离屏计划。提交前分配设备资源，完成后恢复可复用状态。宿主可以丢弃过期结果，无需重新排版仍然有效的正文。
+
+## 录制与封存
+
+### 状态栈与绘制顺序
+
+初始变换是单位矩阵，裁剪从列表边界开始。每个绘制命令捕获当时的变换与绘制状态。save 保存状态，restore 只恢复匹配的保存点。beginLayer 创建独立的分组边界，endLayer 完成组内合成并恢复进入前状态。跨层恢复、栈下溢和未闭合分组均为 invalidState。顶层有效裁剪在封存时补齐结束标记。
+
+- clip 在调用时把路径、变换和填充规则固定下来，与已有裁剪取交。后续变换不能移动既有裁剪。空裁剪抑制绘制，但仍需处理配对的结束命令。
+- 普通路径先填充再描边。作者指定不同次序时，适配器按实际次序发出独立操作。图片、文字、子列表和透明组严格按记录次序叠放。
+- 隔离组先在透明背景内完成内部重叠，再按组边界映射图片蒙版，最后应用组透明度和混合。两块不透明图形组成 50% 透明组，重叠区仍应是 50%。逐个图形涂成 50% 会使重叠区达到 75%。
+- 子列表可多次放置。每次各有变换、透明度与裁剪，内部命令和资源保持共享。递归检查沿当前祖先链判环，兄弟位置复用同一子列表合法。实现对嵌套列表限制为 64 层，格式适配器可采用更紧的预算。
+
+[录制实现](Sources/MVG/Recorder.swift) 对多命令操作保存命令数、图案修正位置、图形状态、栈层级与深度。任何一步失败都回滚本次追加。对于无法等价合成的分组，必须在发布前报告 unsupportedFeature，禁止默默忽略蒙版或改变混合方式。
+
+### 资源快照与原子发布
+
+1. 宿主先构建 [ResourceSnapshot](../GraphicsCore/Sources/GraphicsCore/Resource/ResourceSnapshot.swift)。同一次打开的图片与字体使用同一作用域。图片由作用域、键和修订识别。重复标识必须具有相同像素、行跨度、格式、方向和色彩信息。累计字节数用溢出检查计算。
+2. finish 校验状态栈，按类型收集直接引用，包含图片画刷、图案、蒙版、文字字体和被裁掉的内容。当前视口不能决定哪些依赖可以省略。子列表继续持有自己的快照，禁止把两个出版物的同名键合并。
+3. 逐项检查作用域、修订和可用性。未驻留的轮廓或位图必须能从固定的字体租约重建。晚生成的彩色字形同样受该字体作用域约束。关闭文档后，重放不能再读取源文件、访问页面视图或查询可变注册表。
+4. 检查取消并一次发布列表。关闭先于租约取得且依赖已不可用时，拒绝发布。封存失败释放临时资源并允许修正后重试。成功后任何修改或再次封存均失败。
+
+父列表仅替换某一子列表时，重录包含替换位置的祖先，复用其余不变子树。编译缓存按内容身份区分版本，不能以文件路径、页号或命令数量推断内容相同。
+
+## 坐标与画刷
+
+### 坐标空间
+
+原点在左上，Y 轴向下。采用列向量，concat 右乘。设局部点为 p，当前列表变换为 C，从当前列表到根页面的祖先组合为 A，页面到设备像素的变换为 P，扩展采样区域左上角为 s。
+
+```text
+页面点       = A × C × p
+全局像素点   = P × A × C × p
+局部采样点   = Translate(−s.x, −s.y) × P × A × C × p
+目标纹理坐标 = 局部采样点 − (请求区域原点 − s)
+```
+
+先用 Double 完成组合与大坐标抵消，再把足够靠近采样区域的几何转成 Float。无穷、非数值、需要求逆却不可逆的矩阵及溢出的像素范围必须显式失败。不得用单位矩阵替代失败的逆变换。
+
+[路径实现](Sources/MVG/Geometry.swift) 直接存储 Point2D 与 PathElement2D，使用控制点包围盒做保守估计。单位变换复用原数组。[局部化](Sources/MVG/LocalPath.swift) 对远离原点的曲线在双精度像素空间二分。只有整个控制多边形位于同一外侧半平面时，才可用弦替代。保留闭合边与绕数，描边另计端帽和斜接。局部化后检查投影误差，超过 1/256 像素时拒绝错误结果。
+
+### 路径、描边和采样空间
+
+- FillRule 的非零绕数与奇偶规则同时用于填充和裁剪。描边保留开放子路径，填充需要闭合的轮廓不能反过来改变描边端帽。
+- 在画笔空间计算宽度、连接、斜接限制、端帽、虚线和相位。奇数长度数组重复一次得到完整周期。虚线先在完整子路径上展开，随后才做瓦片裁剪。非缩放描边先转换到规定的画笔空间，再把轮廓映回画刷空间。
+- 画刷采样点由画刷到用户空间的逆变换确定。几何与画刷不能重复应用同一个变换。渐变保留相同偏移色标的顺序、插值空间和延伸方式。焦点径向渐变需保留内圆，锥形渐变需保留角度起点。
+- 图片按固有方向解释像素与行跨度，映射到指定逻辑矩形。在准备阶段才分配批内稠密纹理槽。批次切换只能改变槽号，不能改变图片版本或图案相位。
+- 颜色按声明的源空间解释，插值和混合各遵守对应空间。直通与预乘分量在明确边界转换一次，零透明度避免除零。无法支持的色域或转换显式失败。
+
+## 文字
+
+### 塑形、映射与重放
+
+宿主负责选字、回退、分行、双向排序、连字、注音及竖排。MVG 消费 TextSnapshot 中的 runs 和 fonts，不接收字符串重新排版。文本映射可缺省，允许纯绘制快照。需要选区、搜索或朗读时，由宿主保留原文域、索引单位、字素边界和字形簇的映射。不得将字形编号、数组偏移或某一种编码的长度当作原文位置。
+
+每个字形使用实际字体实例和基线位置。对归一化到 1 em 的轮廓，依次应用字号、逐字形变换、字形位置平移、运行到用户空间的矩阵，再应用列表和页面变换。位置是绝对偏移，推进量供度量使用，禁止再次累加。组合符允许零推进，双向文本位置可以不单调。字体坐标翻转只做一次，已定位的竖排字形不能再次旋转。
+
+### 轮廓与图集
+
+| 情况 | 处理 |
+| --- | --- |
+| 大倍率、渐变、描边或复杂变换 | 优先复用归一化轮廓，沿路径管线绘制。轮廓为空表示已知无墨迹 |
+| 高频小字号纯色正文 | 缓存覆盖率，按相邻绘制次序批量提交实例。颜色由本次画刷决定 |
+| 彩色或仅有位图的字形 | 保留基线偏移、颜色和透明度，不用普通文字颜色覆盖彩色像素 |
+| 强制模式无法满足 | 明确失败。自动模式仅在能保持语义时切换，不能漏字或重新塑形 |
+
+[字形缓存](Sources/MVG/GlyphAtlas.swift) 按资源域、实际字体与字形、线性变换、亚像素相位、栅格策略和抗锯齿配置区分。整数平移可复用相同覆盖率。变体轴或字体修订变化必须产生新的字体身份。实现使用 1024 像素边长的图集页，单页最多 65,536 个实例。单色与彩色分开，遇到非文字操作、组边界或不兼容状态时结束批次。淘汰缓存不得使已提交的纹理槽失效。
+
+## 编译与瓦片
+
+### 从列表建立空间索引
+
+[编译器](Sources/MVG/Compiler.swift) 递归编译子列表和效果输入，共享相同子树。一次编译在临时表中完成，全部成功后才发布缓存。编译产物保留页面坐标的命令、轮廓、资源依赖和空间层次，不保存固定倍率的曲线展平结果、可写设备缓冲区或纹理槽。
+
+[空间索引](Sources/MVG/SpatialIndex.swift) 以页面墨迹范围建包围盒层次结构。当前实现沿较长轴按中心点划分，叶节点至多包含八个条目。一个文字命令可有多个字形条目。子列表的每次放置各有父级范围，进入子列表后复用它自己的索引。
+
+- 描边先在局部空间扩大端帽与斜接范围，再变换包围盒。斜切和非等比缩放下，直接给设备矩形增加半个线宽会漏掉尖角。
+- 轮廓、图片、效果和裁剪分别计算保守范围。无法证明安全时退到包含它的组或页面。只有确定无墨迹的条目才能排除。
+- intersecting 返回按原始绘制序排列、去重的零基命令号。字形子集供内部重放。父链接和匹配结束位置用于补回裁剪及分组，不能按索引树遍历顺序直接绘制。
+
+### 局部请求的等价性
+
+1. 校验 PixelRegion 的正宽高与坐标加法。请求矩形按半开区间解释。整页请求与局部请求使用相同算法。
+2. 从目标区域向外扩展覆盖率、采样和效果需要的邻域。逆变换扩展矩形的四角，向外取保守页面范围。遇到旋转或斜切时，两个对角点不够。
+3. 查询候选，补齐祖先开闭命令。逐个放置逆变换到子列表空间，分别计算裁剪。多个窗口、重复图案或双页对同一列表的放置不能共享可变裁剪状态。
+4. [重放](Sources/MVG/PageReplay.swift) 保留原顺序和组边界。效果输出与目标相交时，反查其输入需要的完整范围。模糊依赖核半径内的邻域，偏移需要反向平移，引用前一结果的滤镜需保留相应中间面。
+5. 只交付请求区域。假设请求为横向 [256, 512)，左侧需额外两个像素，则采样从 254 开始，输出从局部第 2 列复制 256 列。邻瓦片独立取得自己的边界样本，不能把重叠列重复混合。
+
+实现对整页可采用顺序扫描，对局部区域使用索引。两条路径的可见结果必须相同。针对不相交的透明组可以整体跳过，不能只跳过开头而让结束命令落入外层。
+
+## Metal 流水线
+
+### 准备与编码
+
+[设备准备](Sources/MVG/PageRenderer.swift) 在渲染器的串行执行域中复用编译器、字形缓存与容量反馈。按设备和内核配置复用管线。准备期间检查取消，构造本次采样区域的光栅计划，预热所需管线。异步等待期间仍须维护工作项的独立身份，不能假设 actor 跨挂起点独占所有状态。
+
+| 步骤 | 输入与处理 | 产物 |
+| --- | --- | --- |
+| [编码](Sources/MVG/Encoding.swift) | 按绘制次序编码路径标签、控制点、变换、画刷、裁剪和图片槽 | 紧凑的只读绘制流 |
+| [空间分配](Sources/MVG/Arena.swift) | 检查加法、乘法、对齐、设备单缓冲区限制和线程组数量 | 本次提交的分段缓冲布局 |
+| 路径与命令扫描 | 标签归约与前缀扫描，计算各段偏移，曲线展平，求绘制范围和裁剪层次 | 线段、边界和裁剪信息 |
+| 分箱与粗处理 | 将命令分配到相交区域，计数并分配瓦片段，计算背景绕数 | 各瓦片保持顺序的局部命令 |
+| 精细覆盖与着色 | 按填充规则求覆盖率，在画刷空间采样，合成图像、文字和分组 | 预乘像素和中间效果面 |
+| [提交工作](Sources/MVG/MetalWork.swift) | 执行各批次与依赖的计算内核，裁掉外扩区，检查容量反馈 | 单采样输出纹理 |
+
+[内核目录](Sources/MVG/Kernels/coarse.metal) 包含路径扫描、分箱、裁剪、瓦片覆盖、字形图集及图层效果。主机编码的标签、结构跨度和资源绑定必须与内核一致。GPU 计数超过预留范围时置溢出标志，禁止越界写。即使命令缓冲区正常结束，仍要检查容量标志才能发布。
+
+### 有序分批
+
+[光栅计划](Sources/MVG/RasterPlan.swift) 将绘制流划为顺序单元。每批重新映射输入纹理，后批以先前结果为背景。仅第一批清空目标。所有中间面都必须避免同时作为未同步的读写目标。
+
+- 当前每批最多 64 张输入图片、65,536 条绘制指令，包含裁剪起止。优先在完整命令或完整组边界拆批。普通无混合、单位透明度的裁剪可在每个子批重新建立。
+- 透明组、蒙版、隔离混合和跨命令滤镜必须保持整体语义。能先离屏合成时将结果视为一个输入，否则不可拆单元超限返回 capacityExceeded。不能跨过图片或效果命令合并两个文字批次。
+- 分区按 256 × 256 像素计算，一次后端计划最多 256 个分区。大请求可按条带组织，保持统一的页面原点与跨界采样。单个临时缓冲区同时受设备上限与 512 MiB 限制。单项限制不替代总预算。
+- 输入耗尽时可切换批次。数据相关的段数溢出只有在反馈给出更大的有效容量、预算允许且重试有界时才可重新准备。不能以减小画质、丢弃尾部命令或发布半张纹理解决。
+
+### 采样与输出
+
+冻结接口区分解析覆盖与四样本覆盖。多样本用于几何覆盖，输出解析成单采样纹理。覆盖率与画刷着色分开，不能把四个覆盖样本解释成四次图片解码。设备不支持指定策略时显式拒绝。具体内核的采样档位和迁移差距见文末。
+
+| 请求 | 目标契约 |
+| --- | --- |
+| sRGB | bgra8Unorm，预乘透明度 |
+| 线性 sRGB 或 Display P3 | rgba16Float，预乘透明度，按请求的空间解释 |
+| 其他未实现的色彩转换 | unsupportedFeature，不得直接重标色域 |
+| 宿主提供的目标 | 同一设备，尺寸等于 region，格式相符，单采样，具备 renderTarget 用途。计算写入另需可写中间面或目标能力 |
+
+## 提交与取消
+
+submit 是共享接口中唯一的异步提交入口。render 顺序执行 prepare、submit 和票据等待。调用方负责保证提交期间目标没有其他写者。准备结果绑定设备与渲染器，另一实例不得拿它直接提交。设备不匹配与目标不合法分别报 deviceMismatch 和 invalidTarget。
+
+### 两条生命周期
+
+| 事件 | 结果状态 | 资源状态 |
+| --- | --- | --- |
+| 预检或准入失败 | 返回错误，不交付可用结果 | 释放已取得的临时预留 |
+| 已获准，尚未交给 GPU | 可取消或放弃 | 不再提交时立即归还资源和名额 |
+| 已提交，等待 GPU | 等待者可挂起，允许取消发布 | 所有输入、输出、图集页、临时面及缓冲区继续保活 |
+| GPU 完成且所有检查通过 | 若尚未取消则原子发布成功 | 归还工作资源，输出租约转给结果 |
+| GPU 失败或溢出无法恢复 | 禁止发布，唤醒全部等待者 | 完成回调回收本批占用，失败目标不可读取 |
+| 提交后取消 | 票据不再发布成功 | 仍等 GPU 完成才能回收，外部目标也不能提前重写 |
+
+票据终态只决定一次。成功和取消竞争时先确定的终态获胜。cancel 幂等，result 可多次等待同一结果。取消某一个共享等待者只结束该等待，取消拥有整个 render 的任务则传播至其票据。CPU 取消不能证明 GPU 已经停止。宿主若需要立即复用外部目标，必须等设备完成的可验证信号，不能仅依据等待者退出。
+
+[提交记录](Sources/MVG/Submission.swift) 和 [Metal 提交实现](Sources/MVG/MetalSubmission.swift) 处理命令缓冲区的生命周期。多个工作项共享一次完成回调时，先统一归还名额与工作租约，再唤醒等待者，避免排队者看到仅归还了一部分的状态。唤醒与用户回调在锁外完成。
+
+### 错误与恢复
+
+| 情形 | 宿主处理 |
+| --- | --- |
+| invalidState、invalidGeometry | 修正命令配对、数值或范围，不重复提交相同无效输入 |
+| staleResource | 依据同一出版物修订重新获取快照，丢弃旧准备结果 |
+| unsupportedFeature | 在宿主允许时对同一内容代次整体切换后端 |
+| capacityExceeded | 缩小请求区域或重新划分语义独立的组。不可切分时明确失败 |
+| busy | 释放不可见输出或等待已有任务完成。合并被新视口覆盖的请求 |
+| abandoned、任务取消 | 终止对应工作，保留最后一张有效画面，不触发质量降级 |
+| gpuFailure | 丢弃输出并记录设备错误。重建设备资源后才可重试 |
+
+## 预算与缓存
+
+### 预算准入
+
+MVGBudget 分别限制 CPU 字节、GPU 字节与在途数。所有值为正。每一类内存按唯一分配计费，资源被多个列表或命令引用时增加租约，不重复增加物理分配大小。共享内存设备仍要区分引擎的逻辑预算与操作系统报告的物理占用。
+
+- CPU 计入编译计划、索引、可重建字形、输入转换和上传暂存。GPU 计入引擎持有的输入、图集、设备缓冲、离屏面、抗锯齿开销以及仍在被读取的输出。宿主自有目标单列，其引发的中间分配仍计入引擎。
+- 对每个池分别计算本次新增峰值。先检查单项与整批是否能独立装入，再检查现有不可回收占用。先预留，后分配。分配失败回滚全部预留。增长重试必须计入新旧存储重叠的时间段。
+- 区分永久超限和暂时占用。若单批需要 90 MiB、预算为 80 MiB，空池也无法满足。若需要 50 MiB、宿主仍持有 40 MiB 输出且没有工作将自动释放，返回 busy。只有独立完成的在途工作能腾出空间时，才允许有界等待。
+- [资源池](Sources/MVG/ResourcePool.swift) 在取消排队、提交失败和完成回调中必须恰好释放一次。trim 仅清理无租约的可重建对象。usage 的当前值反映仍持有的分配，峰值从实例创建开始累计，不能因 trim 重置。
+
+### 缓存身份与失效
+
+以下是各层必须区分的输入，宿主可按相同规则复用结果。缓存未命中不能改变绘制内容。
+
+| 对象 | 关键输入 | 可复用与失效条件 |
+| --- | --- | --- |
+| 编译计划 | 列表身份、传递资源版本和编译规则 | 平移、倍率、请求优先级变化不重编译。引用修订变化重建受影响的祖先 |
+| 路径与字形轮廓 | 路径内容，或字体实例、变体轴与字形号 | 不含画刷颜色。轮廓与设备采样结果分别缓存 |
+| 图片与覆盖率 | 图片作用域、键和修订，或字形身份、变换和相位 | 区分方向、采样方式、颜色表示与设备。禁止同名跨书复用 |
+| 管线与临时分配 | 设备、内核配置、格式与容量 | 设备切换重新创建。容量提示只预测空间，不证明内容相同 |
+| 宿主瓦片 | 内容代次、完整像素变换、区域、采样、文字策略和输出空间 | 请求顺序不影响结果。涉及背景的混合还需区分所依赖的背景 |
+
+实现中编译器保留最近 16 项计划。字形印模缓存采用 8 MiB 和 4096 项清理阈值。准备阶段最多保存 128 项增长提示，不借此保留整张纹理。上述局部阈值不能替代 CPU 和 GPU 总峰值统计。
+
+
+## 宿主集成
+
+### SVG 场景与效果
+
+SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证引用、定义、资源与效果支持范围，再在临时列表中录制。任何子树失败都丢弃本次结果。适配器不重新解析 XML、不重新匹配 CSS，也不把文字交回系统塑形。宿主可以将成功的列表放入页面多次。
+
+1. [资源转换](Sources/SVGMVGRenderer/Resources.swift) 保留已定向的预乘图片和实际字体。字形按字体、字号与字形号区分，保留逐字位置、局部变换和运行矩阵。当前彩色位图字形采样上限为每 em 128 像素。
+2. [画刷转换](Sources/SVGMVGRenderer/Geometry.swift) 对齐画笔与画刷空间。支持线性、双圆径向和锥形渐变。保留 sRGB 色标与 sRGB 或线性 sRGB 插值、重复、反射和边缘延伸。径向渐变保留焦点、内半径和圆锥外透明区域。变换可包含斜切和非等比缩放。
+3. 图案按定义坐标、平铺范围和目标裁剪展开。无效果的单路径裁剪直接进入裁剪栈。复杂裁剪按并集求覆盖，不能把并集误写为多次连续取交。
+4. [离屏合成](Sources/MVG/LayerEffects.swift) 分开录制内容、裁剪与蒙版。[效果内核](Sources/MVG/Kernels/layer_effect.metal) 按依赖顺序执行双轴高斯模糊、偏移、非预乘颜色矩阵及引用已有结果的 normal、multiply、screen 混合。随后应用裁剪并集、Alpha 或亮度蒙版，最后应用组透明度。相交的效果组需要保留完整输入，不能先截掉瓦片外的滤镜源。
+
+**实现限制**　适配器的临时列表递归深度上限为 32，图案与效果共用 10 万条命令预算，重复实例按展开成本计入。虚线数组最多 4096 项，控制多边形长度与子路径重启次数估算的上限为 50 万段。效果层单轴最多 16,384 像素，还受分区上限约束。高斯滤镜单轴标准差最多 256 像素，半径为三倍标准差向上取整，每轴最多 2.56 亿次采样。无法保持语义时报告 unsupportedFeature，超过容量报告 capacityExceeded。
+
+### CSS 盒与装饰
+
+宿主提供最终盒范围、边距、背景定位区、圆角、边框和字形基线。按共同缩放因子约束相邻圆角，内外曲线采用同一盒坐标。背景色先绘制，多层背景按从后到前的顺序分别定位、平铺与裁剪。用完整定位区计算渐变和图案起点，不能以可见瓦片重新设置起点。
+
+[背景](Sources/MVG/CSSBackground.swift)、[边框](Sources/MVG/CSSBorder.swift)和[文字装饰](Sources/MVG/CSSTextDecoration.swift)转换为普通绘制命令。装饰随基线方向和局部变换定位，跨片段的相位由宿主保持。宿主明确下划线、上划线、文字和删除线的前后次序。图形装饰不能产生额外的文本范围。
+
+### 电子书页面、交互与呈现
+
+[EBook 页面契约](../EBook/DESIGN.md#冻结接口) 决定布局、文字映射、图片、公式与矢量子树。每叶可录制为独立列表，双页组合只增加叶到整组的变换与裁剪。跨章左右页各自保持资源域。RTL 影响叶的放置顺序，不能改变原文顺序。表格滚动偏移只扣除一次。
+
+- 视图命中按窗口、整组、叶、局部片段的逆变换回到排版空间，再由宿主查询文字映射、链接和无障碍节点。跨页选择按原文域分段。设备像素和字形序号不能充当书签或 CFI。
+- 把可以独立合成的纸张、底层高亮、正文和顶层标记分别缓存。更改选区或朗读范围只替换动态片段。若混合需要下层像素，则重放受影响的最小完整组，不得把底层高亮直接改画到正文上方。
+- 窗口为内容、布局和视口维护代次。发布前核对代次与目标区域，双页两叶必须属于同一显示请求。过期结果可以释放，不能覆盖新画面。阅读器在下一组就绪前继续显示已完成的一组。
+- 前向预取服从可见区域预算。换向时保留仍可见和刚离开的内容，撤销过期预取。设备呈现时间由宿主采集，GPU 回调时间只能证明渲染工作完成。
+- 对允许回退的错误，宿主可将同一快照的整个显示单元交给独立系统后端一次。禁止左、右叶混用不同代次，禁止遇到取消或失效快照时重新启动回退。MVG 核心不打开书包、不管理窗口，也不自行切换后端。
+
+## 验收
+
+下表是设计门槛。每份报告要记录设备、系统、样本、字体、构建、预算、倍率、采样、冷热状态、样本数、失败数及跳过原因。像素比较统一方向、色域和预乘表示。不得用两个共享错误的实现互相证明正确。
+
+| 项目 | 输入与判定 |
+| --- | --- |
+| 精度和接缝 | 原点及 ±8,388,608 偏移下分别测 0.25、0.5、0.75 像素位置。局部投影误差 ≤ 1/256 像素。平移等价图及确定性拼接逐通道差 ≤ 1，另测十亿量级的曲线控制点 |
+| 索引与复用 | 对同一页完整扫描和索引重放，覆盖旋转、斜切、负坐标、裁剪、虚线、图案与透明组。预热后两个倍率交替查询 100 个瓦片，新增解析、布局和编译次数均为 0 |
+| 有序分批 | 63、64、65、129 张独立纹理与跨界裁剪组，和等价参考图逐通道差 ≤ 1。不可切分的超限组发布数为 0 |
+| SVG 对照 | 同一场景分别检查系统与 Metal 整页和中央半宽半高区域。8 位通道平均绝对误差 < 3，任一通道差超过 32 的像素占比 < 5.5%。Metal 局部与自身整页对应区平均误差 < 0.5。另查内部采样点与外部虎图的已知几何 |
+| 文字与字体 | 与 Core Text 原生输出核对中英文、阿拉伯文、连字、组合符、竖排、注音和 Emoji。两书同名字体交替 100 次，错误命中为 0。强制图集淘汰并维持三帧在途，检查槽位和颜色 |
+| 封存与关书 | 模拟关闭与封存竞争、缺图、失效修订、不同作用域同名资源、重复子树和环。失败不得留下半成品，成功快照在文档关闭且设备缓存淘汰后仍能重放 |
+| 并发与资源 | 三窗口，三个在途名额，1,000 次提交。覆盖错误设备、提交前后取消、等待者退出、乱序完成、GPU 失败及有界溢出重试。CPU、GPU 峰值各自不越预算，释放结果并排空后在途数和未归还租约数均为 0 |
+| 阅读交互 | 跨章双页、RTL、图片页和表格局部坐标往返误差 ≤ 0.01 逻辑点。页界、原文域、合法插入点和书签往返保持一致。静态层可独立复用时更新高亮 100 次，正文不重编码，无旧标记残留 |
+| 持续呈现 | 固定滚速预热后每次 30 秒，重复三次。按实际刷新档位分段，目标为新内容呈现帧数 ≥ 目标帧数的 99%，P95 帧间隔 ≤ 1.1 个刷新周期。重复提交不计为新帧 |
+
+单页冷渲染、热缓存、连续拖动、反向翻页分别报告 P50、P95、资源峰值和在途峰值。持续滚动另报每秒屏高、预取命中、重复帧和丢帧。120 Hz 的 8.33 ms 是呈现周期，不能直接用作所有复杂页冷渲染的时限。模拟器可验功能，设备吞吐与内存门槛需要真机实测。
+
+### 验证入口
+
+- [整页](Tests/MVGTests/WholePageTests.swift)、[瓦片](Tests/MVGTests/TileTests.swift)、[多样本](Tests/MVGTests/MSAATests.swift)、[文字](Tests/MVGTests/CoreTextTests.swift)、[CSS](Tests/MVGTests/CSSDrawingTests.swift)和[提交](Tests/MVGTests/SubmissionTests.swift)分别验证录制、重放和资源生命周期。
+- [SVG 对照](Tests/SVGMVGRendererTests/ComparisonTests.swift)、[场景](Tests/SVGMVGRendererTests/SVGTests.swift)和[路径](Tests/SVGMVGRendererTests/SVGPathTests.swift)验证系统与 Metal 输出。外部 tiger.svg 由宿主提供，缺少时显式记录跳过。
+- 在包目录运行下列命令。模拟器样本应随测试资源提供或通过可访问的测试路径传入。九包脚本在仓库根目录运行，检查接口指纹、依赖和客户端边界，不能代替 Metal 像素测试。
+
+```sh
+MVG_TIGER="$TIGER_SVG" swift test
+TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
+  -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test
+```
+
+## 冻结接口
+
+以下两段声明是[九包验证脚本](../../Tests/verify-shared-contracts.py)读取的唯一 MVG 接口来源。函数体占位仅供类型检查。接口变更须依照[统一契约](../GraphicsContracts.md)评审，文档移动不改变声明指纹。
+
+### MVG
+
+```swift
+// Module: MVG
+import GraphicsCore
+import Metal
+
+public enum MVGError: Error {
+    case invalidState, invalidGeometry, staleResource, unsupportedFeature, deviceMismatch
+    case invalidTarget, capacityExceeded, busy, abandoned, gpuFailure
+}
+public enum MVGBlend: Sendable { case normal, multiply, screen, overlay, darken, lighten }
+public enum MVGMask: Sendable { case alpha(ImageID), luminance(ImageID) }
+public struct MVGLayer: Sendable {
+    public init(bounds: Rect2D, opacity: Double, blend: MVGBlend = .normal,
+        mask: MVGMask? = nil, isolated: Bool = true) throws { fatalError() }
+}
+public protocol MVGContext: AnyObject {
+    var transform: Affine2D { get }
+    func save() throws
+    func restore() throws
+    func concat(_ matrix: Affine2D) throws
+    func clip(_ path: [PathElement2D], rule: FillRule) throws
+    func beginLayer(_ layer: MVGLayer) throws
+    func endLayer() throws
+    func draw(path: [PathElement2D], paint: Paint) throws
+    func draw(text: TextSnapshot, paint: Paint) throws
+    func draw(image: ImageID, in frame: Rect2D) throws
+    func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws
+}
+public struct DisplayList: Sendable {
+    public var bounds: Rect2D { fatalError() }
+    public var resources: ResourceSnapshot { fatalError() }
+    public var commandCount: Int { fatalError() }
+}
+public final class MVGRecorder: MVGContext {
+    public init(bounds: Rect2D, resources: ResourceSnapshot) throws { fatalError() }
+    public var transform: Affine2D { fatalError() }
+    public func save() throws { fatalError() }
+    public func restore() throws { fatalError() }
+    public func concat(_ matrix: Affine2D) throws { fatalError() }
+    public func clip(_ path: [PathElement2D], rule: FillRule) throws { fatalError() }
+    public func beginLayer(_ layer: MVGLayer) throws { fatalError() }
+    public func endLayer() throws { fatalError() }
+    public func draw(path: [PathElement2D], paint: Paint) throws { fatalError() }
+    public func draw(text: TextSnapshot, paint: Paint) throws { fatalError() }
+    public func draw(image: ImageID, in frame: Rect2D) throws { fatalError() }
+    public func draw(list: DisplayList, transform: Affine2D, opacity: Double) throws { fatalError() }
+    public func finish() throws -> DisplayList { fatalError() }
+}
+public struct MVGBudget: Sendable {
+    public let cpuBytes, gpuBytes, inFlight: Int
+    public init(cpuBytes: Int, gpuBytes: Int, inFlight: Int) throws { fatalError() }
+}
+public enum MVGSampling: Sendable { case analytic, msaa4 }
+public enum MVGTextMode: Sendable { case automatic, outlines, atlas }
+public struct PixelRegion: Hashable, Sendable {
+    public let x, y, width, height: Int
+    public init(x: Int, y: Int, width: Int, height: Int) throws { fatalError() }
+}
+public struct RenderRequest: Sendable {
+    public let pageToPixels: Affine2D
+    public let region: PixelRegion
+    public let sampling: MVGSampling
+    public let text: MVGTextMode
+    public let output: GraphicsSpace
+    public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
+        text: MVGTextMode = .automatic, output: GraphicsSpace = .sRGB) throws { fatalError() }
+}
+public struct CompiledScene: Sendable {
+    public var bounds: Rect2D { fatalError() }
+    public func intersecting(_ bounds: Rect2D) throws -> [Int] { fatalError() }
+}
+public struct PreparedScene: Sendable {
+    public var request: RenderRequest { fatalError() }
+}
+public struct RenderedTile: Sendable {
+    public var region: PixelRegion { fatalError() }
+    public var texture: any MTLTexture { fatalError() }
+}
+public protocol MVGTicket: Sendable {
+    func cancel()
+    func result() async throws -> RenderedTile
+}
+public struct MVGUsage: Sendable {
+    public let cpuBytes, gpuBytes, peakCPUBytes, peakGPUBytes, inFlight: Int
+}
+public actor MVGRenderer {
+    public init(device: any MTLDevice, budget: MVGBudget) throws { fatalError() }
+    public func compile(_ list: DisplayList) async throws -> CompiledScene { fatalError() }
+    public func prepare(_ scene: CompiledScene, request: RenderRequest) async throws -> PreparedScene { fatalError() }
+    public func submit(_ prepared: PreparedScene, target: (any MTLTexture)? = nil)
+        async throws -> any MVGTicket { fatalError() }
+    public func render(_ scene: CompiledScene, request: RenderRequest) async throws -> RenderedTile { fatalError() }
+    public func usage() -> MVGUsage { fatalError() }
+    public func trim() { fatalError() }
+}
+```
+
+### SVGMVGRenderer
+
+```swift
+// Module: SVGMVGRenderer
+import GraphicsCore
+import SVG
+import MVG
+
+public enum SVGRecorder {
+    public static func record(_ scene: SVGScene) throws -> DisplayList { fatalError() }
+}
+```
+
+## 实施进展
+
+### 核心迁移
 
 | 阶段 | 状态 | 范围与验收 |
 | --- | --- | --- |
@@ -18,38 +414,21 @@
 | 2 · 变换和边界 | 待迁移 | 将 Matrix64 和页面 CGRect 收敛到 Affine2D 和 Rect2D。验证组合顺序、逆变换、奇异输入、瓦片边界与高倍率定位 |
 | 3 · 画刷和资源 | 待迁移 | 用共享 Paint、StrokeStyle、ResourceSnapshot 统一录制和资源作用域。核对图案、虚线、渐变、图像版本和关书后重放 |
 | 4 · 文字和录制接口 | 待迁移 | 直接消费 TextSnapshot 和字体租约，接通 MVGContext、MVGLayer 和嵌套列表。验证字形簇、回退字体、组透明度和失败原子性 |
-| 5 · 提交和验收 | 待迁移 | 对齐 RenderRequest、MVGBudget、MVGTicket、usage 和 trim，测试取消、并发、资源回收和系统绘制对照，再按下文进行设备验收 |
+| 5 · 提交和验收 | 待迁移 | 对齐 RenderRequest、MVGBudget、MVGTicket、usage 和 trim，测试取消、并发、资源回收和系统绘制对照，再按上文进行设备验收 |
 
-[录制器](Sources/MVG/Recorder.swift) 保留共享双精度路径，内部 RecordedPath 额外记录控制点包围盒。SVG 无变换时直接复用数组，非单位变换与字形共用[路径变换](Sources/MVG/Geometry.swift)。Core Text 轮廓、虚线及描边展开后的 CGPath 经 GraphicsCoreCG 统一读回。底层 VectorPath 在局部像素空间使用 Float。[回归测试](Tests/MVGTests/WholePageTests.swift) 检查十亿量级坐标的小数控制点、奇偶裁剪和单位变换的数组复用。
+### 实现与契约的差距
 
-## SVG 第七阶段 · 统一入口
+- **变换与资源**　已实现双精度录制、资源固定、空间索引和局部重放。平台变换、矩形、画刷和资源提供方式仍有内部差异。迁移需保持现有双精度行为和关书后重放能力，不能仅更换类型名称。
+- **文字**　已有 Core Text 桥接、轮廓、图集与彩色位图。现有适配器还在转换已排版的运行。共享 TextSnapshot 的直接消费与跨书租约隔离仍需按上文验收。
+- **设备输出**　当前计算内核提供面积覆盖、8 样本与 16 样本覆盖。现有外部计算目标为可供着色器写入的单采样 RGBA8，大小匹配采样窗口。不能据此宣称冻结的四样本、BGRA8 或半精度广色域目标已经可用。
+- **提交与预算**　已有在途保护、优先级等待、容量反馈和有限重试。仍需统一提交所有权、可重复等待的结果与取消语义，分开核算 CPU 和 GPU 的驻留及峰值。现有池计数不能证明整套预算达标。
 
-单页入口 [SVGMVGDocument](Sources/SVGMVGRenderer/SVGMVGDocument.swift) 接受已排版的 SVGScene，在构造时只调用一次 SVGRecorder.record，符合 MVGDocument 和 MVGPage。重复请求第 0 页返回同一列表标识，越界请求失败。取消时不交付列表。宿主按[示例](README.md#静态-svg)复用文档与场景。核心已移除旧 SVGDocument、XML、样式、画刷、图片和录制实现，无兼容别名。
+### 格式适配记录
 
-单独读写 d 属性的 [VectorPath 扩展](Sources/SVGMVGRenderer/SVGPath.swift) 随适配器提供，通过包间 SPI 调用 [SVG 的唯一路径扫描器](../SVG/Sources/SVG/SVGGeometry/Path.swift)。仅在转换到 VectorPath 时收窄到 Float，超出范围显式失败。整份文档仍在双精度下构建场景。测试分别覆盖[单页与视口](Tests/SVGMVGRendererTests/SVGTests.swift)及[路径与虎图](Tests/SVGMVGRendererTests/SVGPathTests.swift)。虎图独立解析属性和绘制顺序，路径扫描器共享，另由 SVG 包检查已知坐标与颜色。
+| 工作 | 已验证范围 | 尚需区分 |
+| --- | --- | --- |
+| SVG 第六阶段 | 共享场景录制、虚线、复杂裁剪、蒙版、滤镜与特殊渐变的整页及局部 Metal 对照 | 只承诺有对照样本和明确支持的效果，不能推断任意滤镜均可用 |
+| SVG 第七阶段 | [单页适配](Sources/SVGMVGRenderer/SVGMVGDocument.swift) 在构造时录制一次，重复取页复用列表。独立路径属性复用 SVG 的有界扫描器。补齐嵌套视口与文字装饰 | 文档解析属于 SVG 包。宿主更新视口或资源后重新构建对应场景 |
+| SVG 第八阶段 | EBook 系统绘制接入共享场景，保留书内交互与文字定位 | 电子书整页通过 MVG 提交和宿主持续呈现需独立验收 |
 
-## SVG 第六阶段 · 场景录制与 Metal 重放
-
-[SVGRecorder.record](Sources/SVGMVGRenderer/SVGRecorder.swift) 消费已排版的 SVGScene。应用可把返回值作为子列表插入自己的 MVGRecorder，也可直接传给 MVGRenderer.render。录制端只导入 SVG、MVG、GraphicsCore 及平台值类型，SVGSystemRenderer 仅用于对照测试。SVGDocument 由 SVG 包独立提供。
-
-```swift-example
-let list = try SVGRecorder.record(scene)
-let tile = try await renderer.render(list, options: options)
-```
-
-- [资源](Sources/SVGMVGRenderer/Resources.swift) 按列表分配图片和字体标识。读取共享快照中已定向的预乘 RGBA8 和真实字体的字形轮廓，按字体、采样字号与字形去重。彩色位图字形按各运行字号采样，上限 128 像素每 em。CGImage 仅封装已有像素。命令保留字形位置、逐字变换、推进和运行矩阵，使用默认自动文字模式，无 XML 重解析、二次塑形或整页栅格化。
-- [几何与画刷](Sources/SVGMVGRenderer/Geometry.swift) 在画笔坐标中展开描边，再逆变换到画刷空间。虚线在整条路径上用 Core Graphics 生成矢量轮廓，Metal 负责覆盖率和着色，瓦片边界不重置相位。支持奇数虚线数组、负偏移、非缩放描边和渐变描边。虚线数组上限 4096 项，按控制多边形长度及子路径重启次数估计的展开上限为 50 万段。
-- 渐变使用 sRGB 色标，支持 sRGB 与线性 sRGB 插值、斜切及非等比变换的线性渐变、双圆径向渐变（焦点、内半径、圆锥外透明）和 CSS 锥形渐变。角度起点跟随画刷变换。重复、反射及边缘延伸在采样时处理。
-- 无滤镜和蒙版的单路径裁剪直接重放。[离屏合成](Sources/MVG/LayerEffects.swift) 将内容、复杂裁剪及蒙版分别录为子列表。[Metal 计算内核](Sources/MVG/Kernels/layer_effect.metal) 按序执行双轴高斯模糊、偏移、非预乘颜色矩阵和引用已有结果的 normal、multiply、screen 混合，然后应用裁剪并集、Alpha 或亮度蒙版，最后应用组透明度。中间纹理计入提交预算，随在途任务保留。
-- 局部请求跳过不相交的组，相交时绘制完整效果区域，保留瓦片外的滤镜输入。单层每轴最多 16384 像素，按 256×256 分块最多 256 块。高斯滤镜单轴标准差不超过 256 像素，截断半径为三倍标准差向上取整，单轴采样上限 2.56 亿次。
-- 私有临时列表限制递归深度为 32，图案展开与效果子列表共享 10 万条命令预算，重复实例计入嵌套成本。超限抛 capacityExceeded，无法等价处理的画刷或混合模式抛 unsupportedFeature。失败不返回部分列表。宿主负责决定是否改用独立系统入口。
-- [对照测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 从同一场景分别绘制系统 sRGB 和 Metal RGBA8，读取预乘像素。整页及中央半宽半高区域逐通道平均绝对误差须小于 3（0–255），任一通道偏差超过 32 的像素比例须低于 5.5%。Metal 局部与自身整页对应区域平均误差须小于 0.5。另取内部采样验证颜色、裁剪、方向及组透明度。
-- 在包目录设置 MVG_TIGER 为外部 tiger.svg 绝对路径运行 swift test。iPad 模拟器使用 TEST_RUNNER_MVG_TIGER 指向同一文件，执行 xcodebuild -scheme MVG-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test。缺失外部样本时跳过项单独报告。
-
-## 上线前验收
-
-完整绘制与多个有重叠边缘的瓦片逐像素对照，检查高倍率曲线、字形图集、彩色字形、透明组和跨页边界。分别记录冷启动、热缓存、连续拖动和反向翻页的 P50/P95、CPU 与 GPU 峰值及峰值在途数。覆盖三个并发窗口、设备不匹配、超预算、提交前后取消、GPU 失败、资源修订和关书后重放。稳定内容不得因选区变化重新编译。固定设备、样本与预算，真实 GPU 验收不能用协议替身代替。
-
-## 版本与验证
-
-[统一验收](../GraphicsContracts.md)规定接口边界和检查方法。[历史 V1](archive/DESIGN-V1.md)仅供查阅，不参与验收。
+核心迁移第一阶段在 macOS 和 iPad 模拟器各通过 58 项核心与 30 项 SVG 适配测试，包含外部虎图、双精度路径、奇偶裁剪和单位变换数组复用。独立资源测试与九包契约验证通过。上述记录不包含真机持续帧率与内存验收。

@@ -4,7 +4,7 @@ MVG 代表 Metal Vector Graphics。
 
 独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/MVG")` 并将产品 `MVG` 加入目标依赖。运行需要 Metal 设备。
 
-[共享核心设计](DESIGN.md) 与[九包接口契约](../GraphicsContracts.md) 规定目标接口。下文示例使用当前实现。[历史 V1](archive/DESIGN-V1.md) 仅供查阅，不作为现行验收基准。
+[共享核心设计](DESIGN.md) 与[九包接口契约](../GraphicsContracts.md) 规定目标接口。下文示例使用当前实现。已接入范围及差距见[实施进展](DESIGN.md#实施进展)。
 
 ## 记录与重放
 
@@ -106,7 +106,7 @@ MSAA 沿用 mmvg/encoding/mask.h 的采样点排列。Metal 计算内核在每�
 
 ## 实现范围
 
-Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders，基准版本为 `3a45e24963e67de5b39e3d09c0147b1145041e15`。主机端使用 Swift，无 C++ 桥接和外部包依赖。Scene 记录绘制操作，Encoding 编码路径、样式和画刷，Arena 计算缓冲区布局和各阶段线程组数量，VectorRenderer 编排计算与溢出重试。
+Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders，基准版本为 `3a45e24963e67de5b39e3d09c0147b1145041e15`。主机端使用 Swift，依赖本地 GraphicsCore，SVG 适配器另依赖本地 SVG，无 C++ 桥接。Scene 记录绘制操作，Encoding 编码路径、样式和画刷，Arena 计算缓冲区布局和各阶段线程组数量，VectorRenderer 编排计算与溢出重试。
 
 包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。未提供 CPU 后端。静态 SVG 支持范围见设计文档。
 

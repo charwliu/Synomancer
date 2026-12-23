@@ -10,6 +10,16 @@
 
 格式包不依赖 SwiftText。现有书籍由宿主打开，传入惰性章节加载器，避免再解析一份容器、样式和权限信息。独立调用者可通过 DocumentText 的异步加载闭包接入其他格式。包级依赖解析需要相邻的 [EBook](../EBook/Package.swift) 及其依赖 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift)、[GraphicsCore](../GraphicsCore/Package.swift)，核心 Target 可独立编译。[跨包客户端](../../Tests/TextContractClient.swift)验证后续按 BookSession 或 PDFSnapshot 接入的调用方向，纳入[九包冻结清单](../GraphicsContracts.md)。
 
+[提取与投影](#提取与投影) · [调用](#调用) · [PDF 结构](#pdf-结构) · [引用与富文本](#引用与富文本) · [冻结接口](#冻结接口) · [验证](#验证) · [实施进展](#实施进展)
+
+## 提取与投影
+
+宿主固定文档身份、修订和提取策略，按页或按章惰性读取。格式适配器提供原文、可见范围、阅读顺序和格式信息。核心在片段之间生成分隔符，按用途切分，再由调用方选择纯文本、富文本、分词窗口或朗读。原始字符串、拼接后的字符和模型 token 属于不同坐标空间。
+
+例如 PDF 的两页之间有一张空白页，导出时仍保留两个分页符。引文跨页时按来源单元分别保存锚点，合成的分页符不指向任一页的字形。电子书同一段在两个阅读字号下可以跨不同的页，只要原文、可见范围与提取策略相同，章内引用应可复用。朗读回调先回到片段，再映射到原文，不能把发音时长或窗口偏移当作来源位置。
+
+宿主缓存按文档、修订、单元、来源、策略和格式需求分区。分词窗口另依赖分词器与预算。OCR 覆盖范围变化后重建身份，样式改变只更新富文本投影。取消时停止拉取下一单元，失败不能被当成空白页缓存。调用方在展示恢复结果前再次核对当前文档身份。
+
 ## 调用
 
 ```swift-example
@@ -43,10 +53,6 @@ func chapters(id: String, revision: String, count: Int,
 
 默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按行框中心与高度分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。同一行内的片段在水平间隙大于较大行高的 0.15 倍时插入一个空格，否则直接拼接。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的原生行范围时，若没有区域识别输入则保留 PDFKit 原文，否则抛出 invalidRange，禁止在缺少几何信息时猜测去重。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
 
-## 验证
-
-在仓库根目录执行 `swift test --package-path Libraries/SwiftText` 和 `python3 Tests/verify-shared-contracts.py`。测试包含合成三页 PDF、空页、双栏、段距、OCR 回调、真实章节解析器处理的 XHTML、字素边界、来源往返与修订隔离。SDK 类型检查不替代真机阅读与语音验收。
-
 ## 引用与富文本
 
 本包的 [来源身份](Sources/SwiftText/Identity.swift)、[富文本](Sources/SwiftText/Formatting.swift)、[分词窗口](Sources/SwiftText/Windows.swift) 和 [提取入口](Sources/SwiftText/DocumentText.swift) 共同组成核心契约。SwiftText 核心不导入任何格式、UI 或绘图模块。
@@ -59,7 +65,7 @@ TextUnit.attributedContent 和 DocumentText.attributedText(for:) 按需生成 Fo
 
 LLM 与 Speech 的通用策略直接放在 SwiftText 核心，避免两个只转发参数的产品。windows 接受宿主分词计数函数、上下文预算、预留量与重叠片段数。按完整拼接结果重新计数，超限片段按字素二分，无法再分报 tokenBudgetExceeded。重叠不足以容纳新片段时减少重叠，保证每个窗口推进。分词器须确定且返回非负结果。朗读片段回调只允许片段内的非空 UTF-16 区间，扩展字素后返回带独立引文的子锚点。
 
-## 目标格式适配接口
+## 冻结接口
 
 SwiftText 核心以 [Sources](Sources/SwiftText/DocumentText.swift) 实际声明为准。以下四个模块给出依赖格式包冻结接口的目标设计。当前 PDFKit 与 Reader SPI 入口仍由独立包测试，尚未实现的投影桥与 Markdown 适配器只参加声明验证。
 
@@ -144,3 +150,13 @@ public struct MarkdownTextSource: TextSource {
 ```
 
 PDFTextSource 使用 PDFPageText.source、lines 和 nativeProjection，策略独立于 PDFKit。selection 只接受同域已校验锚点并通过同一个 PDFPageText 查询。PublicationTextSource 从会话获取发布身份、版本及书脊正文。MarkdownTextSource 用 displayText 和 projection 生成一个单元，将隐藏标记和附件映射回源码。格式包不得反向导入 SwiftText。关闭、取消、权限和预算错误原样抛出，不得转为空文本。
+
+## 验证
+
+在仓库根目录执行 `swift test --package-path Libraries/SwiftText` 和 `python3 Tests/verify-shared-contracts.py`。测试包含合成三页 PDF、空页、双栏、段距、OCR 回调、真实章节解析器处理的 XHTML、字素边界、来源往返与修订隔离。SDK 类型检查不替代真机阅读与语音验收。
+
+覆盖原生行与 OCR 区域重叠、多栏跨栏行、空白页、同文多次出现、组合字素及双向文本。对每个窗口核对完整计数与新增内容。对每个可恢复锚点核对原文字节、可见性和来源。纯文本与富文本的字符应相同，跨版本或有歧义的恢复不得静默命中。
+
+## 实施进展
+
+核心、PDF 和 EBook 适配已有独立产品，核心契约由源码直接校验。上文的目标格式接口规定统一快照、出版物会话及 Markdown 页面的接入方向。具体产品以[包清单](Package.swift)为准，调用示例与冻结声明分开验证。

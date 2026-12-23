@@ -4,31 +4,7 @@
 
 **状态**　九个包均面向 Swift 6、macOS 14、iOS 17。文档中的 Swift 片段用于检查类型和调用方向，fatalError 代表待实现的方法体。运行验证见[统一验收](../GraphicsContracts.md)。
 
-## 第一阶段实现
-
-[包清单](Package.swift) 的 GraphicsCore 仅依赖 Swift 标准库。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
-
-- [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
-- [ICC 校验](Sources/GraphicsCore/Color/RGBProfile.swift) 支持 RGB 到 XYZ 的 v2/v4 矩阵与曲线子集，配置最大 4 MiB，标签最多 4096 个。要求白点、非奇异矩阵与三个色调曲线。只做结构和参数检查，实际输出前由后端验证目标转换。未支持的配置不得回退到 sRGB。
-- [画刷](Sources/GraphicsCore/Paint/Paint.swift) 的枚举值在构造 Paint 时统一检查。空虚线表示实线，相位归零。画刷不能持有设备、平台对象或纹理。
-
-## 第二阶段实现
-
-- [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源快照](Sources/GraphicsCore/Resource/ResourceSnapshot.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
-- [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文字快照](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
-- [文本索引](Sources/GraphicsCore/TextMapping/TextIndexMap.swift) 每段一次建立标量和字素边界表，按二分查找转换偏移。[字形映射](Sources/GraphicsCore/TextMapping/TextMapping.swift) 支持视觉顺序、跨 run 的来源和空锚点。[投影](Sources/GraphicsCore/TextMapping/TextProjection.swift) 在两份文本之间转换选区和光标。实际行命中由布局器实现 [TextGeometry](Sources/GraphicsCore/TextGeometry/TextGeometry.swift)。
-- [GraphicsCoreCG](Sources/GraphicsCoreCG/GraphicsCG.swift) 单独发布。闭合后可从子路径起点继续画线。连续 move 或连续 close 不能无损往返，转换时报告 unsupported。颜色先转扩展 sRGB 再检查通道范围。
-
-## 第三阶段实现
-
-[GraphicsCoreCT](Sources/GraphicsCoreCT/CoreTextFonts.swift) 单独发布。宿主每个文档调用一次 CoreTextFonts.makeRegistry()，按任务创建提取器，关闭文档时停止派发新任务并释放注册表。
-
-- [注册与选择](Sources/GraphicsCoreCT/Registry.swift) 从数据描述符加载书内字体，不做进程级注册。按家族顺序查找，每个家族优先书内面，按样式、宽度、字重选取候选，其余家族加入 Core Text 的级联列表。显式轴按首选面的轴范围校验。实际 CTFont 和字体数据保留在本会话内。
-- [塑形和提取](Sources/GraphicsCoreCT/Extractor.swift) 对独立片段建立 CTLine，已有行直接读取。match 只读实际字体、字形和逻辑范围，按完整字素合并相邻同面片段。跨面的字素取首个逻辑标量的面作为候选，最终绘制以各 run 的真实面为准。脚本由 Core Text 依据内容判断，未指定语言时使用脚本生成语言提示。隐藏控制字符的 0xFFFF 占位保留逻辑边界，不发布绘制字形。缺字和 LastResort 报 missingGlyph。
-- [字体快照](Sources/GraphicsCoreCT/FrozenFonts.swift) 仅保留引用面。每面最多缓存 4096 个路径和 65536 个路径元素，超过后继续按需提取。位图按需生成，单边及每 em 像素数上限 16384，单图上限 64 MiB。单色返回 alpha8，彩色返回预乘 sRGBA8。
-- [平台测试](Tests/GraphicsCoreCTTests/FontsTests.swift) 包含系统字体及两份自制的最小 TrueType 样本。样本的家族名、面名和字形编号相同，A 是宽度分别为 400 和 800 单位的三角形，每 em 1000 单位，用于检验文档隔离、数据修订、并发注册和快照持有。测试不依赖外部书库。
-
-在本包目录运行 `swift test`，再用 `xcodebuild -scheme GraphicsCore-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test` 运行相同测试。模拟器型号可替换。
+[包边界](#包边界) · [数据流与所有权](#数据流与所有权) · [几何和颜色的数值约束](#几何和颜色的数值约束) · [资源与平台转换](#资源与平台转换) · [文字处理链](#文字处理链) · [冻结接口](#冻结接口) · [验收条件](#验收条件) · [实施进展](#实施进展)
 
 ## 包边界
 
@@ -48,7 +24,47 @@
 
 SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 SVG 反向引用它。可选指 Target 链接关系，启用本地包依赖后 SwiftPM 仍可能解析清单。系统客户端可独立使用 PDF 文档、交互与其他格式的系统后端。PDF 呈现单独链接 PDFMetalRenderer，无需 MVG。
 
-## 公开接口
+## 数据流与所有权
+
+格式包按来源解析数值和单位，布局或场景构建层解算参考盒，GraphicsCore 保存可跨任务传递的几何、画刷和文本值。平台桥只在输入和输出边界转换。设备、窗口、文件访问、异步调度及最终页面缓存属于调用方。一个文档关闭后，仍被显示列表或页面快照引用的资源必须存活到最后一次读取结束。
+
+| 值 | 形成时机 | 失效条件 |
+| --- | --- | --- |
+| 路径与测量结果 | 确定局部坐标与精度要求后 | 路径内容或测量容差改变 |
+| 画刷与描边 | 样式层给出颜色、坐标及描边参数后 | 资源修订、参考空间或样式改变 |
+| 字体选择与字形 | 确定文本域、字体注册作用域和排版请求后 | 输入范围、方向、特性、字体实例或回退序列改变 |
+| 平台对象 | 进入 CG 或 CT 桥后 | 平台对象所属作用域、颜色转换或资源租约失效 |
+
+## 几何和颜色的数值约束
+
+[包清单](Package.swift) 的 GraphicsCore 仅依赖 Swift 标准库。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
+
+- [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
+- [ICC 校验](Sources/GraphicsCore/Color/RGBProfile.swift) 支持 RGB 到 XYZ 的 v2/v4 矩阵与曲线子集，配置最大 4 MiB，标签最多 4096 个。要求白点、非奇异矩阵与三个色调曲线。只做结构和参数检查，实际输出前由后端验证目标转换。未支持的配置不得回退到 sRGB。
+- [画刷](Sources/GraphicsCore/Paint/Paint.swift) 的枚举值在构造 Paint 时统一检查。空虚线表示实线，相位归零。画刷不能持有设备、平台对象或纹理。
+
+曲线边界要包含曲线内部极值。命中与绘制使用相同的路径和填充规则，描边还要考虑端帽、连接和斜接限制。逆变换失败时终止该次反向定位。局部坐标一直保留双精度，到设备端才选择局部原点和可表示精度。插值色域、目标输出色域与透明度分别处理，透明像素不能通过反除零恢复颜色。
+
+## 资源与平台转换
+
+- [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源快照](Sources/GraphicsCore/Resource/ResourceSnapshot.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
+- [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文字快照](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
+- [文本索引](Sources/GraphicsCore/TextMapping/TextIndexMap.swift) 每段一次建立标量和字素边界表，按二分查找转换偏移。[字形映射](Sources/GraphicsCore/TextMapping/TextMapping.swift) 支持视觉顺序、跨 run 的来源和空锚点。[投影](Sources/GraphicsCore/TextMapping/TextProjection.swift) 在两份文本之间转换选区和光标。实际行命中由布局器实现 [TextGeometry](Sources/GraphicsCore/TextGeometry/TextGeometry.swift)。
+- [GraphicsCoreCG](Sources/GraphicsCoreCG/GraphicsCG.swift) 单独发布。闭合后可从子路径起点继续画线。连续 move 或连续 close 不能无损往返，转换时报告 unsupported。颜色先转扩展 sRGB 再检查通道范围。
+
+## 文字处理链
+
+先按原文和修订建立索引映射，按字素边界选择回退字体，再按方向、脚本及字体实例塑形。字形簇可覆盖多个字素，一个字素也可能产生多个字形。平台范围只在桥内转换。保存逻辑顺序、视觉顺序和原文覆盖关系，调用方才能从视觉命中回到正确的原文边界。轮廓缓存按实际字体实例与字形区分，颜色字形不能当成空白轮廓。
+
+例如一段含连字、组合重音和阿拉伯文的文本，选区先检验文本域和单位，再扩展到可选边界。视觉矩形可以不连续。重绘只读字形和映射，不能通过排序字形编号来还原原文。
+
+[GraphicsCoreCT](Sources/GraphicsCoreCT/CoreTextFonts.swift) 单独发布。宿主每个文档调用一次 CoreTextFonts.makeRegistry()，按任务创建提取器，关闭文档时停止派发新任务并释放注册表。
+
+- [注册与选择](Sources/GraphicsCoreCT/Registry.swift) 从数据描述符加载书内字体，不做进程级注册。按家族顺序查找，每个家族优先书内面，按样式、宽度、字重选取候选，其余家族加入 Core Text 的级联列表。显式轴按首选面的轴范围校验。实际 CTFont 和字体数据保留在本会话内。
+- [塑形和提取](Sources/GraphicsCoreCT/Extractor.swift) 对独立片段建立 CTLine，已有行直接读取。match 只读实际字体、字形和逻辑范围，按完整字素合并相邻同面片段。跨面的字素取首个逻辑标量的面作为候选，最终绘制以各 run 的真实面为准。脚本由 Core Text 依据内容判断，未指定语言时使用脚本生成语言提示。隐藏控制字符的 0xFFFF 占位保留逻辑边界，不发布绘制字形。缺字和 LastResort 报 missingGlyph。
+- [字体快照](Sources/GraphicsCoreCT/FrozenFonts.swift) 仅保留引用面。每面最多缓存 4096 个路径和 65536 个路径元素，超过后继续按需提取。位图按需生成，单边及每 em 像素数上限 16384，单图上限 64 MiB。单色返回 alpha8，彩色返回预乘 sRGBA8。
+
+## 冻结接口
 
 ```swift
 // Module: GraphicsCore
@@ -97,7 +113,7 @@ public enum Geometry64 {
 - 圆角按左上、右上、右下、左下传入。统一系数取 1 和四条边长除以各自相邻半径分量之和的最小值，忽略零分母。百分比和逻辑边方向由上层先解算。100×60 的盒子四角均为 (80,20) 时得到 (50,12.5)。
 - 本层不解释 currentColor、CSS 单位、viewBox、路径语法或像素倍率。格式特有的色标补全与重复周期、段落排版、布尔路径、GPU 缓冲布局留在调用方。新增共享算法需有两个相同语义的调用点及独立测试。
 
-## Paint · 路径与文字共用的绘制值
+### Paint · 路径与文字共用的绘制值
 
 Paint 与 Font、Text 并列。几何和定位结果可独立复用，绘制命令组合形状、填充与描边。以下为已求值的最小子集。
 
@@ -145,7 +161,7 @@ public struct Paint: Sendable {
 - 色标至少两个，位置在 0…1 内非递减，等位置保留输入次序形成硬边。按指定空间预乘插值。线性端点不同，径向外半径为正、焦半径非负，扫角跨度非零。画刷到用户空间变换须可逆。CSS 与 SVG 各自处理继承、百分比、退化值、重复周期和对象包围盒。未支持的插值空间须明确报错。
 - Paint 仅引用共享 ImageID，不拥有纹理或图集。画刷变化仅使绘制缓存失效，描边变化还需更新墨迹边界、空间索引和命中区域。若宿主布局依赖这些边界，按依赖重新布局。逐项验证透明硬边、不同端点、斜接、负相位和文本描边，后端不能等价表达时必须报告。
 
-## Font 与 Text · GraphicsCore 的两个分区
+### Font 与 Text · GraphicsCore 的两个分区
 
 Font 负责文档内的字体身份、匹配请求、度量和资源快照。Text 负责已定位字形及其来源。两个分区与几何同属纯 Swift Target，不引入 UUID、Data、CTFont、CSS 类型或后端画刷。下列声明与几何和资源声明一起组成该 Target 的接口。
 
@@ -274,7 +290,7 @@ public struct TextSnapshot: Sendable {
 }
 ```
 
-### 身份、坐标与所有权
+#### 身份、坐标与所有权
 
 1. 每个文档会话分配独立 128 位 scope。实例键包括实际字体数据修订（系统字体用可验证的系统版本与面身份）、面索引、有效轴、光学尺寸、合成样式和影响轮廓的字体矩阵。同一作用域内按完整键去重，instance 为不复用的 128 位令牌。相同请求可能因字符回退生成多个实际面。禁止只凭家族名、URL 或令牌重建字体。外部构造的 ID 仍须查注册表，跨域报 wrongScope，未知实例报 invalidResource。不得将 ID 持久化为书签或跨启动缓存键。
 2. 匹配按有序家族、具体面和可用特征进行。weight 为 1…1000，width 为正比例，FontStyle.oblique 使用倾角度数，轴标签为四字节 OpenType 标记。缺失面、非法索引、未知显式轴与非有限值均拒绝。字号为正的用户单位，参与光学尺寸选择。度量除正整数 unitsPerEm 外均按 em，升部与降部取非负距离。书内字体仅在本会话可见。
@@ -282,7 +298,7 @@ public struct TextSnapshot: Sendable {
 4. 轮廓以基线为原点、1 em、Y 向下。先按字号缩放，再做可选字形变换、position 平移、runToUser 和宿主变换。position 与 advance 已是 run 用户单位，后者不再累加到位置。orientation 不触发二次旋转。构造时校验数值、变换和区间。路径空数组表示合法无墨迹，nil 表示需位图，缺字报 missingGlyph。彩色字形必须保留颜色。位图按行紧排，检查尺寸乘法溢出、字节数和预算，按 emBounds 定位。
 5. 布局完成后按实际引用集合一次 freeze。TextSnapshot 校验所有 run 引用均存在且属于同一作用域。快照强持有不可变字体数据或等价的原生面租约，允许线程安全的惰性轮廓与位图缓存。关闭文档拒绝新任务，已发布快照可继续重放，最后一份在途引用释放后回收。取消、缺失或超限不发布半成品。字体修订变化使匹配、排版和绘制失效，纯缩放只更新设备资源。
 
-### 文本索引、字素簇与字形簇
+#### 文本索引、字素簇与字形簇
 
 **命名**　客户端同时导入存在同名类型的平台模块时，使用 GraphicsCore.TextRange、GraphicsCore.GlyphID、GraphicsCore.ImageResource 全名。
 
@@ -304,7 +320,7 @@ public struct TextSnapshot: Sendable {
 | ffi 连字、阿拉伯文与数字混排、字体回退 | 用合成映射验证三字素共一字形、一字素跨 run、逆序、双位置和空锚点，不假定某字体必然产生连字 |
 | 同文不同修订、非零起点、长段落 | 拒绝错源和溢出。每个标量边界在三种单位间往返相同，比较按段建表和重复查询的时间及峰值内存 |
 
-## 资源、路径和色彩
+### 资源、路径和色彩
 
 ```swift
 // Module: GraphicsCore
@@ -365,7 +381,7 @@ public struct PathMeasure: Sendable {
 - 注册表按文档分配 scope。相同 ID 必须具有相同不可变内容和元数据，冲突即失败。修订改变产生新 ID，缓存键还包括解码参数、目标色域和倍率。快照对重复 ID 只计费一次，图片预算含行填充和配置数据。字体与文字快照共享租约，所有引用的实际 FontID 都须在资源集合内。封存前校验传递依赖。缓存按最近使用次序淘汰未在途条目，关闭禁止新任务，已有租约保持到最后一次 GPU 完成。拒绝隐式重新打开书包。
 - 路径长度按子路径求和，忽略移动，包含显式闭合边。bounds 包含曲线极值，描边边界保守覆盖端点和斜接。正误差按用户单位控制自适应细分，达到深度或工作预算时失败。采样范围为 0…length，返回单位切向量，接缝取后段、终点取前段，零长无切向时失败。填充命中隐式闭合，边界计入。
 
-## 字体请求与交互几何
+### 字体请求与交互几何
 
 ```swift
 // Module: GraphicsCore
@@ -425,7 +441,7 @@ public protocol TextGeometry: Sendable {
 - TextProjection 表示两份解码文本间的有序关系，所有源属于一个域，所有目标属于另一个域，各侧统一单位。每段是不可再分的对应关系，精确可分处须切段。允许一对多、多对一、重排和单侧空锚点。禁止两侧皆空。查询转换到对应单位，非空取全部重叠段并按输出逻辑序去重，保留不连续结果。空点按亲和性取对应侧邻段，内部不可分位置向上游取起点、下游取终点。无映射返回空数组。往返要求覆盖原范围，不要求有损变换一一可逆。跨章节用多份投影。
 - TextGeometry 由布局器实现，持有同一 mapping 和实际行几何。命中、插入点与轮廓均为应用 runToUser 后的用户坐标。精确模式在墨迹或排版命中区外返回 nil，最近模式保留 inside=false。双向边界返回两种亲和性，不能凭宽度估计连字插入点。选区按字素边界扩展后与本片段相交，空选区交由 carets。轮廓由至少三个有限顶点隐式闭合，按视觉片段分离，保留旋转与竖排。无法提供几何时报 unavailable。
 
-## GraphicsCoreCT · Core Text 适配
+### GraphicsCoreCT · Core Text 适配
 
 独立同名产品和 Target，直接依赖 GraphicsCore、GraphicsCoreCG、CoreText 和 CoreGraphics。注册表按文档共享，提取器在布局任务内使用。公开的 CT 类型仅出现在平台模块。以下接口用同一注册表支持新文本塑形和已有行提取。
 
@@ -453,7 +469,7 @@ public enum CoreTextFonts {
 - identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 GraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用快照轮廓或位图，禁止按名称重匹配。
 - 文字模型不持有段落样式、SVG 锚点、画刷、字形图集或 GPU 资源。无 Apple 依赖的客户端可以自行实现 FontProvider 和 FontSnapshot，直接提交已定位文字。
 
-## GraphicsCoreCG · 平台边界
+### GraphicsCoreCG · 平台边界
 
 ```swift
 // Module: GraphicsCoreCG
@@ -484,3 +500,11 @@ public enum GraphicsCG {
 ## 验收条件
 
 在两平台独立编译纯值模块与两套平台模块。核对异源拒绝、字体覆盖、组合字符、RTL、空映射、关闭后重放和资源峰值。色彩和几何使用明确的输入与预期值，真实渲染要求另行验收。详见[统一验证](../GraphicsContracts.md)。
+
+在本包目录运行 `swift test`，再用 `xcodebuild -scheme GraphicsCore-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test` 运行相同测试。模拟器型号可替换。
+
+## 实施进展
+
+几何、颜色、画刷与描边已进入纯值产品。图片、字体、文本映射和 GraphicsCoreCG 完成第二阶段接入。GraphicsCoreCT 已提供注册、回退、塑形和轮廓提取。各消费包的接入范围由各自的实施进展说明。
+
+- [平台测试](Tests/GraphicsCoreCTTests/FontsTests.swift) 包含系统字体及两份自制的最小 TrueType 样本。样本的家族名、面名和字形编号相同，A 是宽度分别为 400 和 800 单位的三角形，每 em 1000 单位，用于检验文档隔离、数据修订、并发注册和快照持有。测试不依赖外部书库。

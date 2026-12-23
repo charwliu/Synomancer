@@ -2,37 +2,11 @@
 
 **首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
-**状态**　平台与依赖见[共享基础层](../GraphicsCore/DESIGN.md)。支持范围以[书内 CSS 用例](../EBook/docs/CSS.md)及 SVG 回归为准。
+**状态**　平台与依赖见[共享基础层](../GraphicsCore/DESIGN.md)。支持范围以[书内 CSS 用例](../EBook/DESIGN.md#样式与层叠)及 SVG 回归为准。
 
-## 第一阶段实现
+[模块边界](#模块边界) · [从规则到绘制值](#从规则到绘制值) · [颜色与量纲](#颜色与量纲) · [规则索引与层叠](#规则索引与层叠) · [背景、边框、文字与字体](#背景边框文字与字体) · [宿主与失效边界](#宿主与失效边界) · [冻结接口](#冻结接口) · [失败、缓存与验收](#失败缓存与验收) · [实施进展](#实施进展)
 
-[CSS 包](Package.swift) 仅依赖 [GraphicsCore](../GraphicsCore/Package.swift) 的纯值产品。第一阶段实现 CSSError、CSSColor、CSSLengthContext、CSSLength 和 CSSComputedStyle 的颜色、长度及原始值访问器。
-
-- [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。
-- [数值](Sources/CSS/CSSValues/CSSNumeric.swift) 先校验量纲再保存表达式。支持绝对单位、百分比、em、rem、ex、ch、视口单位、calc、min、max、clamp、round 和数学函数。vi、vb 按水平书写模式，动态视口变体使用同一个宿主视口。每值限 4096 个 UTF-8 字节、数值表达式限 256 个词元、嵌套深度小于 24。单个数值字面量绝对值不超过 1000000。非法或超限的值访问器返回 nil，原始声明仍可查询。缺少百分比基准或结果非有限时抛 invalidEnvironment。
-- [值访问器](Sources/CSS/CSSValues/Values.swift) 的输入是已处理的属性名、值文本及来源，普通属性键用小写，自定义属性区分大小写。应用通过 CSSCascade 获取计算样式。测试和 EBook 通过 `@_spi(Values)` 访问数值和颜色分量。EBook 保留既有视口开关、限幅与原生颜色空间，未提供实际字体度量时不自行推算 ex、ch。
-
-在包目录运行 `swift test` 和 `xcodebuild -scheme CSS -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。EBook 中的 [适配测试](../EBook/Tests/EBookTests/CSSValuesTests.swift) 另行验证读者使用的原生颜色和度量。仓库根目录运行 `bash Tests/run-reader-library-tests.sh --epub-css-values` 检查 macOS 样书的颜色、字间距、裁剪和渐变。九包验证直接比对 CSS 全部公开符号。
-
-## 第二阶段实现
-
-- [样式表](Sources/CSS/CSSCore/Sheet.swift) 和[声明](Sources/CSS/CSSCore/Declarations.swift) 按 UTF-8 字节记录位置。注释在字符串外用等长空白替换。无效声明、未知选择器、无法展开的导入和未知规则提供含来源、位置的诊断。导入由调用方显式展开，回调先接收当前表来源，再接收已解码引用。返回表的 source 作为递归链身份，继承顶层来源级别。未展开的导入不参与匹配。
-- [选择器](Sources/CSS/CSSCascade/Selector.swift) 按最右端 ID、类、类型或通配符分桶。支持命名空间、属性比较、四种组合器、结构伪类、:lang、:is、:where 和 :not。外层列表和 :not 严格检查，:is 和 :where 忽略无效分支。原始树由宿主提供。无前缀属性使用 nil 命名空间，通配属性另以 "*" 请求宿主提供命名空间值。EBook 适配器可枚举全部同名属性，并按原文 CFI 和实例根缓存筛选位置。
-- [层叠器](Sources/CSS/CSSCascade/Cascade.swift) 依据[媒体查询](Sources/CSS/CSSCascade/Media.swift) 选择规则和字体候选。调用方按父到子的顺序传入计算样式。普通与重要来源、行内权重、SVG 表现属性及源序共同决定胜出声明。继承值保留来源，行内与表现属性使用空来源表示宿主文档。支持自定义属性、循环检测、var 回退、margin、padding、inset、四边宽度、样式和颜色、gap、overflow、marker 的展开。未指定的普通属性按需由宿主取默认值，color 默认黑色。
-- 单表上限 2 MiB、4096 条规则或语句，最多 16 层媒体嵌套。展开后上限 8 MiB、16384 条规则或语句、256 次导入、16 层导入链。层叠器最多 256 份表、16384 个有效选择器、256 个活动字体声明。每次匹配独立限制树遍历和选择器工作量，变量与普通属性展开分别受 2 MiB 总量约束。超限和取消通过抛错退出。每表至多保留 256 条诊断。
-- [独立行为测试](Tests/CSSTests/CascadeTests.swift) 通过公开接口验证声明恢复、来源、优先级、字体与预算。[章节测试](../EBook/Tests/EBookTests/ChapterTests.swift) 验证共享解析与匹配。macOS 另运行 `bash Tests/run-reader-library-tests.sh --epub-render` 覆盖原生 EPUB 与内嵌 SVG 的显示、命中和文字位置。
-
-## 第三阶段实现
-
-- [复杂值](Sources/CSS/CSSValues/Styles.swift) 通过 CSSComputedStyle 提供。普通简写在比较优先级前展开，无效简写不覆盖已接受的长属性。含变量的简写先按长属性竞争，再按胜出的声明替换变量并统一拆分。相对 URL 保留胜出图像声明的来源。
-- [背景](Sources/CSS/CSSValues/Background.swift) 按图像列表循环取用位置、大小、重复和盒类型。none 占用列表索引但不生成可绘制层。tile 的输入为已选取的定位盒，结果包含盒原点。支持物理边偏移、内在比例、cover、contain、round 和 space。背景简写上限为 16 KiB，每个列表至多 32 层。非 scroll 附着与不支持的图像函数由类型访问器报告 unsupported。
-- [渐变](Sources/CSS/CSSValues/Gradient.swift) 到使用时才解算直线、圆形、椭圆或锥形几何。支持双位置色标、缺省位置分配、重复周期、currentColor、sRGB、线性 sRGB 和 Display P3。函数参数至多 1025 段。GraphicsCore 不能直接表示的插值空间、色标提示和负起始半径返回 unsupported。EBook 继续通过原生采样处理 Oklab、OkLCh 与提示点。
-- [边框](Sources/CSS/CSSValues/Border.swift) 保留声明宽度、线型及颜色。宿主根据 none、hidden 和表格冲突规则决定实际宽度。圆角分别以盒宽、高为基准，重叠时四角按同一比例缩小。
-- [文字装饰](Sources/CSS/CSSValues/Decoration.swift) 保留发起元素的颜色与层次，子元素的 none 不清除祖先装饰。原子行内盒中断传播，最多保留 256 层祖先装饰。厚度和偏移仍是相对量。
-- [字体请求](Sources/CSS/CSSValues/Font.swift) 按父请求计算相对字号、字重，保留语言、脚本、轴、特性及方向。继承字号不会再次乘以 em 或百分比。无单位行高随当前字号变化，normal 留给宿主。字体选择、注册和字形塑形由宿主完成。
-- [类型测试](Tests/CSSTests/StyleTests.swift) 从样式表走到绘制参数，覆盖声明优先级、来源、尺寸、周期、装饰传播、字体继承与失败路径。[EBook 适配测试](../EBook/Tests/EBookTests/LayoutTests.swift) 另检查章节简写与逻辑位置。两端运行 CSS 与 EBook 包测试。macOS 额外运行上述两组阅读器回归。
-
-## 1. 模块边界
+## 模块边界
 
 首版一个 CSS 产品和同名 Target。下列分区先用目录隔离，避免客户端导入多个模块。所有分区只向下使用系统基础类型及 GraphicsCore。
 
@@ -44,7 +18,45 @@
 
 [SVG](../SVG/DESIGN.md) 提供表现属性、实例树和 SVG 单位环境。[EBook](../EBook/DESIGN.md) 提供 XHTML、阅读偏好、字体注册、书包资源与分页上下文。[MVG](../MVG/DESIGN.md) 接收求值后的物理绘制参数。三者均不把宿主对象交给样式缓存。
 
-## 2. 公开接口
+## 从规则到绘制值
+
+样式表保存规则、条件、声明次序和来源。宿主提供只读元素树、环境与属性语义。匹配只生成候选集，完整选择器决定是否参与竞争。层叠得到每个属性的胜出声明，计算阶段沿父链处理继承和变量。等布局提供参考盒、方向及字体度量后再求使用值。模型中不保存设备画布或书籍会话。
+
+例如同一份样式表给两个宽度分别为 240 和 400 的容器指定 50% 背景尺寸。二者可复用同一声明与表达式，使用宽度分别为 120 和 200。若图片 URL 来自导入表，即使通过变量传递，宿主也要按声明来源核准资源。媒体变化重选规则，尺寸变化至少重算依赖该尺寸的使用值。
+
+## 颜色与量纲
+
+[CSS 包](Package.swift) 仅依赖 [GraphicsCore](../GraphicsCore/Package.swift) 的纯值产品。提供 CSSError、CSSColor、CSSLengthContext、CSSLength 和 CSSComputedStyle 的颜色、长度及原始值访问器。
+
+- [颜色](Sources/CSS/CSSValues/CSSColorParser.swift) 支持命名色、透明色、短长十六进制、RGB、HSL、HWB、Oklab、Oklch，以及 color 的 sRGB、Display P3 和对应线性变体。currentColor 保留到继承或使用阶段。普通颜色用 ColorValue 保存，Oklab 和 Oklch 转为线性 sRGB，线性 P3 使用带符号的传递函数转为 Display P3，超出常规范围的通道不提前裁切。
+- [数值](Sources/CSS/CSSValues/CSSNumeric.swift) 先校验量纲再保存表达式。支持绝对单位、百分比、em、rem、ex、ch、视口单位、calc、min、max、clamp、round 和数学函数。vi、vb 按水平书写模式，动态视口变体使用同一个宿主视口。每值限 4096 个 UTF-8 字节、数值表达式限 256 个词元、嵌套深度小于 24。单个数值字面量绝对值不超过 1000000。非法或超限的值访问器返回 nil，原始声明仍可查询。缺少百分比基准或结果非有限时抛 invalidEnvironment。
+- [值访问器](Sources/CSS/CSSValues/Values.swift) 的输入是已处理的属性名、值文本及来源，普通属性键用小写，自定义属性区分大小写。应用通过 CSSCascade 获取计算样式。测试和 EBook 通过 `@_spi(Values)` 访问数值和颜色分量。EBook 保留既有视口开关、限幅与原生颜色空间，未提供实际字体度量时不自行推算 ex、ch。
+
+## 规则索引与层叠
+
+- [样式表](Sources/CSS/CSSCore/Sheet.swift) 和[声明](Sources/CSS/CSSCore/Declarations.swift) 按 UTF-8 字节记录位置。注释在字符串外用等长空白替换。无效声明、未知选择器、无法展开的导入和未知规则提供含来源、位置的诊断。导入由调用方显式展开，回调先接收当前表来源，再接收已解码引用。返回表的 source 作为递归链身份，继承顶层来源级别。未展开的导入不参与匹配。
+- [选择器](Sources/CSS/CSSCascade/Selector.swift) 按最右端 ID、类、类型或通配符分桶。支持命名空间、属性比较、四种组合器、结构伪类、:lang、:is、:where 和 :not。外层列表和 :not 严格检查，:is 和 :where 忽略无效分支。原始树由宿主提供。无前缀属性使用 nil 命名空间，通配属性另以 "*" 请求宿主提供命名空间值。EBook 适配器可枚举全部同名属性，并按原文 CFI 和实例根缓存筛选位置。
+- [层叠器](Sources/CSS/CSSCascade/Cascade.swift) 依据[媒体查询](Sources/CSS/CSSCascade/Media.swift) 选择规则和字体候选。调用方按父到子的顺序传入计算样式。普通与重要来源、行内权重、SVG 表现属性及源序共同决定胜出声明。继承值保留来源，行内与表现属性使用空来源表示宿主文档。支持自定义属性、循环检测、var 回退、margin、padding、inset、四边宽度、样式和颜色、gap、overflow、marker 的展开。未指定的普通属性按需由宿主取默认值，color 默认黑色。
+- 单表上限 2 MiB、4096 条规则或语句，最多 16 层媒体嵌套。展开后上限 8 MiB、16384 条规则或语句、256 次导入、16 层导入链。层叠器最多 256 份表、16384 个有效选择器、256 个活动字体声明。每次匹配独立限制树遍历和选择器工作量，变量与普通属性展开分别受 2 MiB 总量约束。超限和取消通过抛错退出。每表至多保留 256 条诊断。
+
+候选索引不能替代结构匹配。隐藏兄弟仍参与位置计数，作用域根限制祖先查询。逗号列表的多个分支命中同一元素时，按命中分支的最高优先级参与排序。简写与长写必须在同一属性粒度上竞争，禁止在所有长写求值后再整体覆盖。语法无效的声明不参选，变量替换后才失效的胜出值按属性的继承或初始规则处理。
+
+## 背景、边框、文字与字体
+
+- [复杂值](Sources/CSS/CSSValues/Styles.swift) 通过 CSSComputedStyle 提供。普通简写在比较优先级前展开，无效简写不覆盖已接受的长属性。含变量的简写先按长属性竞争，再按胜出的声明替换变量并统一拆分。相对 URL 保留胜出图像声明的来源。
+- [背景](Sources/CSS/CSSValues/Background.swift) 按图像列表循环取用位置、大小、重复和盒类型。none 占用列表索引但不生成可绘制层。tile 的输入为已选取的定位盒，结果包含盒原点。支持物理边偏移、内在比例、cover、contain、round 和 space。背景简写上限为 16 KiB，每个列表至多 32 层。非 scroll 附着与不支持的图像函数由类型访问器报告 unsupported。
+- [渐变](Sources/CSS/CSSValues/Gradient.swift) 到使用时才解算直线、圆形、椭圆或锥形几何。支持双位置色标、缺省位置分配、重复周期、currentColor、sRGB、线性 sRGB 和 Display P3。函数参数至多 1025 段。GraphicsCore 不能直接表示的插值空间、色标提示和负起始半径返回 unsupported。EBook 继续通过原生采样处理 Oklab、OkLCh 与提示点。
+- [边框](Sources/CSS/CSSValues/Border.swift) 保留声明宽度、线型及颜色。宿主根据 none、hidden 和表格冲突规则决定实际宽度。圆角分别以盒宽、高为基准，重叠时四角按同一比例缩小。
+- [文字装饰](Sources/CSS/CSSValues/Decoration.swift) 保留发起元素的颜色与层次，子元素的 none 不清除祖先装饰。原子行内盒中断传播，最多保留 256 层祖先装饰。厚度和偏移仍是相对量。
+- [字体请求](Sources/CSS/CSSValues/Font.swift) 按父请求计算相对字号、字重，保留语言、脚本、轴、特性及方向。继承字号不会再次乘以 em 或百分比。无单位行高随当前字号变化，normal 留给宿主。字体选择、注册和字形塑形由宿主完成。
+
+## 宿主与失效边界
+
+EBook 负责书内导入、授权、原文树、分页环境和用户偏好。SVG 负责实例树、呈现属性、画刷引用和视口。CSS 返回值及其来源。属性消费端决定哪些值影响排版、命中或仅影响绘制。字体族与字重变化需要重新匹配和度量，装饰颜色变化通常只需更新绘制值。继承值、语言及自定义属性变化要检查依赖它们的后代。
+
+解析缓存按内容和基址区分，规则索引依赖导入结果与顺序，匹配缓存还依赖树修订、作用域和环境。计算结果需区分父样式及宿主策略。任何缺少可靠修订的输入只在本次求值内复用。取消或超限不能发布截断的样式表。
+
+## 冻结接口
 
 结果由库创建，使用者提供元素视图及资源标识。样式表按传入顺序排列。
 
@@ -167,8 +179,18 @@ CSSSheet.imports 的 byteOffset 仅指原样式表 UTF-8 字节位置。它和�
 - font 使用父级字号和父字体 ex、ch 解算字号，继承斜体、轴和 OpenType 特征，生成 FontRequest。其余值使用当前字体实测 x 高与零字推进量。百分比缺少 basis 时抛 invalidEnvironment 并等待包含块确定。normal 行高用 nil。媒体条件、字体实例和视口变化都必须验证失效。未知插值或复杂样式不能安全求值时抛 unsupported，禁止静默近似。
 - CSS 背景和边框在宿主确定物理盒、色标和单位后转换为共享 Brush、StrokeStyle 与 Paint。多层背景、边框冲突和文字装饰的绘制顺序留在上层。纯颜色变化应复用文字定位。模块不导入 GraphicsCoreCT、CoreText 或 Metal。
 
-## 3. 失败、缓存与验收
+## 失败、缓存与验收
 
 - 非法声明按 CSS 恢复边界跳过并记录来源与偏移。未知选择器不得退化为通配符。遇影响可见输出且无法等价转换的值，适配器报告 unsupported。限制输入字节、嵌套、规则数、导入链及匹配工作量，耗尽即失败。长循环检查任务取消，禁止发布半成品。树必须有限无环，遍历仍受工作量限制。
 - 宿主拥有缓存。解析键包括内容修订、来源基址和来源级别。层叠键另含有序样式表版本、树与实例修订、元素、父样式、profile、媒体视口和阅读偏好。使用值另含字体和百分比基准。仅滚动或改变绘制倍率复用计算结果。
 - 先提取颜色和长度，再迁移声明、选择器及层叠，最后迁移复杂值。每步在 macOS 和 iPad 模拟器核对预定义样本。覆盖转义 URL、同名不同目录、循环导入、命名空间、隐藏兄弟、行内与重要规则、媒体切换、字体变化、渐变透明边界及超限取消。对照计算值与来源，再核对电子书页界、文字可见性、命中和 SVG 像素。差异需有明确预期和独立断言。
+
+在包目录运行 `swift test` 和 `xcodebuild -scheme CSS -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。EBook 中的 [适配测试](../EBook/Tests/EBookTests/CSSValuesTests.swift) 另行验证读者使用的原生颜色和度量。仓库根目录运行 `bash Tests/run-reader-library-tests.sh --epub-css-values` 检查 macOS 样书的颜色、字间距、裁剪和渐变。九包验证直接比对 CSS 全部公开符号。
+
+## 实施进展
+
+已完成基础颜色与数值、规则匹配与层叠、复合绘制值和字体请求。EBook 与 SVG 按各自文档语义消费结果，排版和绘制验收分别由宿主执行。
+
+- [独立行为测试](Tests/CSSTests/CascadeTests.swift) 通过公开接口验证声明恢复、来源、优先级、字体与预算。[章节测试](../EBook/Tests/EBookTests/ChapterTests.swift) 验证共享解析与匹配。macOS 另运行 `bash Tests/run-reader-library-tests.sh --epub-render` 覆盖原生 EPUB 与内嵌 SVG 的显示、命中和文字位置。
+
+- [类型测试](Tests/CSSTests/StyleTests.swift) 从样式表走到绘制参数，覆盖声明优先级、来源、尺寸、周期、装饰传播、字体继承与失败路径。[EBook 适配测试](../EBook/Tests/EBookTests/LayoutTests.swift) 另检查章节简写与逻辑位置。两端运行 CSS 与 EBook 包测试。macOS 额外运行上述两组阅读器回归。

@@ -2,11 +2,39 @@
 
 **首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
-**状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../EBook/docs/SVG.md)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
+**状态**　沿用[共享层的平台与依赖约定](../GraphicsCore/DESIGN.md)。覆盖独立文档和[书内 SVG](../EBook/DESIGN.md#书内-svg)。首版处理静态内容，禁用脚本、动画、网络及任意文件读取。
 
-### 前七阶段实现与验收边界
+## 从文档到像素
 
-[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
+宿主提供字节、来源与限制。解析建立只读文档和引用清单。宿主核准资源并绑定修订后，以视口、样式环境和文字服务生成场景。场景包含可重放的命令、局部定义、交互几何和资源依赖。系统绘制、Metal 录制及命中共享同一个场景。重放只消费已解析的值。
+
+| 变化 | 最小重建范围 | 必须保留 |
+| --- | --- | --- |
+| 来源或 XML 字节改变 | 文档、引用清单和派生场景 | 新来源的授权边界 |
+| 视口、继承样式、字体回退或图片修订改变 | 依赖它的场景及输出 | 不受影响的文档和资源 |
+| 仅滚动、局部脏区或显示倍率改变 | 输出变换、设备资源或受影响区域 | 文档、场景、文字来源与命中顺序 |
+
+[模块与产品](#模块与产品) · [实例与坐标](#实例与坐标) · [系统绘制](#图片和系统绘制) · [Metal 录制](#metal-录制) · [冻结接口](#冻结接口) · [验收](#功能验收) · [实施进展](#实施进展)
+
+## 模块与产品
+
+| Target / 产品 | 直接依赖 | 负责 |
+| --- | --- | --- |
+| SVG | GraphicsCore、[CSS](../CSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
+| SVGSystemRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、CoreGraphics、CoreText、ImageIO、Accelerate | 同步系统绘制和平台资源解析 |
+
+SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGText（文字收集、定位和轮廓）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[MVG](../MVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
+
+## 生命周期与安全
+
+1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域，用当前引用链判环。不同实例可重复使用同一定义。
+2. source 是不透明基址。references 列出待宿主处理的引用。默认仅允许片段与受限内嵌资源。书内适配器规范化并校验基址和路径后提供只读资源表，键为相对于 source 规范化后的完整引用，嵌套资源按各自基址解析，禁止越出书包。资源先异步预取，场景构造不做 I/O。链接作为命中结果返回，不自动打开。
+先确定视口，按宽高、viewBox 比例及既有 300×150 缺省规则处理独立文档，再解算 preserveAspectRatio、嵌套视口和媒体条件。百分比使用属性对应的视口或对象包围盒。CSS 渐变函数由 CSS 解释，SVG 渐变节点、href 继承和坐标映射归 SVG。
+4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回含共享 TextSnapshot 和同一映射几何的 SVGTextLayout，以实际 FontID 绑定 FontSnapshot。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务依据字形簇应用逐字定位、基线、锚点和路径切向旋转，返回最终几何。服务返回的 mapping.coverage 必须等于 request.input，来源沿用原域和请求单位，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 EBook 保存。
+5. 默认独立入口沿用 16 MiB UTF-8、XML 和引用各 96 层、节点与绘制访问各 10 万、图片合计 16 Mi 像素的上限。书内路径同时受章节预算约束。图案展开、离屏像素及滤镜中间结果计入预算，分配前检查乘加溢出。长循环检查取消，失败不发布部分场景。
+6. 文档缓存绑定来源与内容修订。场景键另含视口、样式与继承环境、资源和字体修订、文字服务版本。仅改变显示倍率复用场景，设备纹理按倍率另存。上层持有缓存和资源租约，场景不持有服务或上下文。
+
+## 解析与样式
 
 - [文档](Sources/SVG/SVGCore/Document.swift) 和 [XML](Sources/SVG/SVGCore/XML.swift) 解析 UTF-8 静态文档，保留元素次序、命名空间、ID、文本及相对资源引用。引用以原始 source 为基址，按发现顺序去重。解析时不解码图像，不主动打开链接。拒绝 DTD、实体声明、脚本、动画、事件属性、处理指令和未授权的外部资源。XML 深度默认 96，显式配置最多 256。
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
@@ -15,20 +43,33 @@
 - [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。就近选取公共属性、同类坐标和首组直接色标。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。每次使用按当前对象框或用户视口绑定坐标，保留 gradientTransform、spreadMethod、sRGB 和 linearRGB。
 - [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。局部画刷缺失时可使用显式备用色或 none，环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
 - 解析和场景展开分别限制 50 万个路径元素。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。缺少对应服务的图片和文字显式失败。仅有基础图形时 definitions 与文字选区为空。
-- [验收测试](Tests/SVGTests/SVGTests.swift) 覆盖独立坐标、样式、视口、实例、命中、预算和取消。在包目录执行 `swift test` 及 `xcodebuild -scheme SVG-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。真实样本由 macOS 环境变量 `MVG_TIGER` 或临时测试资源 `Tests/SVGTests/Fixtures/tiger.svg` 提供，未提供时单独标记跳过。仓库只保留自制的 Shapes.svg。真实样本核对 495×510 视口、301 条路径、首个坐标、填色与描边宽度。以上为场景级验收，不代表系统或 Metal 像素验收。
 
-### 第三阶段 · 局部特效与命中
+## 实例与坐标
 
-本阶段生成后端无关的命令流。以下引用限同一静态文档的片段。宿主控制外部 SVG 读取，Metal 输出见第六阶段。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
+定义标识定位 XML 节点，实例标识区分每一次展开。同一 symbol 经两个 use 引用时，路径数据可以共享，继承样式、视口裁剪、链接归属及最终变换分别求解。引用检查跟踪当前展开链，退出时弹栈。兄弟引用允许复用，递归回到链上节点必须终止，累计展开量仍计入预算。
+
+例如将 100 × 50 的 viewBox 以 xMidYMid meet 映入原点为 (10, 20) 的 200 × 200 视口。统一倍率为 2，上下各留 50，局部原点映到 (10, 70)。slice 时倍率为 4，局部原点映到 (−90, 20)。剪裁矩形仍从 (10, 20) 开始。命中先验证各祖先裁剪，再逆映射到局部图元，奇异变换不得用单位矩阵替代。设备缩放只在输出边界应用一次。
+
+- 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。显式 overflow 为 visible 时允许溢出。奇异变换下子树不可见且不参与命中。
+- [文字装饰](Sources/SVG/SVGText/Decorations.swift) 使用 CSS 求值结果，在定位后的基线上合并相邻水平字形簇，输出实线、双线、虚线、点线或波浪线矢量命令。装饰继承文字分组、裁剪和填充透明度，不产生新的原文或命中。下划线与上划线先于字形绘制，删除线最后绘制。虚线、点线与波浪线的展开计入场景段数预算。未显式指定的线宽和偏移按字号估算。
+
+## 局部特效与命中
+
+场景构建生成后端无关的命令流。以下引用限同一静态文档的片段。宿主控制外部 SVG 读取，Metal 输出见下文 Metal 录制。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
 - [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feColorMatrix 的 matrix 类型，以及 feBlend 的 normal、multiply、screen。第 0 步输入 SourceGraphic，此后只能消费上一步，blend.input 是 in2 命中的前序结果下标，从 0 开始。支持 filterUnits 和 primitiveUnits。前向引用、任意分支、SourceAlpha、独立步骤裁切、非透明边缘延伸和未列出的操作显式失败。
 - [标记](Sources/SVG/SVGRendering/Markers.swift) 在 path、line、polyline 和 polygon 上按 paint-order 插入子命令。支持 strokeWidth、userSpaceOnUse、参考点、独立 viewBox、默认视口裁剪、固定角度、auto 和 auto-start-reverse。曲线使用端点切线，圆弧内部转换节点不添加标记，闭合点保留首尾两枚。context-fill 和 context-stroke 支持纯色及沿原图形坐标绑定的渐变，图案上下文尚未支持。装饰内容不单独生成链接命中或无障碍节点。
 - [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和循环。实际设备倍率和像素格式由后端另行检查。
-- [专项测试](Tests/SVGTests/EffectTests.swift) 检查命令配对、引用完整性、坐标、裁剪命中、滤镜顺序、标记方向和容量边界。与基础及渐变测试一起执行。像素差异见第六阶段。
 
-### 第四阶段 · 文字与交互几何
+### 场景执行规则
+
+- 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
+- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜首输入为 SourceGraphic，后续默认前一结果，blend 仅引用此前结果，模式限 normal、multiply、screen。颜色矩阵为行优先 4×5。无效引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
+- 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
+
+## 文字与交互几何
 
 通过 `import SVG` 与 `import SVGSystemRenderer` 引入文字适配器。一个文档复用一个 [SVGCoreTextProvider](Sources/SVGSystemRenderer/SVGCoreTextProvider.swift)，调用 `try document.scene(text: provider)`。可在初始化时传入已登记书内字体的 CoreTextFontRegistry。SVG 核心继续只依赖 CSS 和 GraphicsCore。现有阅读器保持原入口。
 
@@ -36,9 +77,12 @@
 - [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。垂直书写、textLength、拉伸路径文字和外部路径暂不支持。
 - [轮廓与租约](Sources/SVG/SVGText/Outlines.swift) 在场景中保留实际使用的字体快照，拒绝不同注册作用域混用。常规文字发出 glyphs 命令，轮廓按 em、字号、字形变换、位置和运行变换计算边界。裁剪使用轮廓，只有位图的彩色字形以非透明像素行段构造裁剪路径，采样上限 128 像素每 em。保留彩色字形的原始字体供正常重放。
 - [场景](Sources/SVG/SVGText/TextScene.swift) 验证服务返回的覆盖范围，按绘制逆序和祖先裁剪命中。普通文字按簇的排版区域命中，裁剪文字按墨迹命中。SVGScene.selection 接受同一来源域的不同索引单位，返回场景坐标中的字素扩展轮廓。选区几何保留完整簇，绘制方仍需应用裁剪。每个 text 限 64 层、4096 片段和 10 万标量，另受访问、轮廓段和解码像素预算约束。
-- [专项测试](Tests/SVGTests/TextTests.swift) 在 macOS 与 iPad 模拟器使用系统字体，核对字体回退、组合字符、混合方向、曲线、选区、链接、重复实例、轮廓镂空、彩色字形、错误来源域和作用域。测试场景命令和几何，不作后端像素结论。
 
-### 第五阶段 · 图片和系统绘制
+### 文字与样式适配
+
+SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextSnapshot 与 Paint。
+
+## 图片和系统绘制
 
 宿主先预取文档 references 对应的书内资源。图片与字体共用一个注册作用域，只有图片的文档也要传入系统服务。context 采用左上原点、Y 轴向下，倍率由宿主设置。
 
@@ -52,55 +96,22 @@ try SVGSystemRenderer.draw(scene, in: context)
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体快照中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
-- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。书内接入范围见第八阶段。
 
-### 第六阶段 · Metal 对照
+## Metal 录制
+
+MVG 客户端使用[单页适配器](../MVG/Sources/SVGMVGRenderer/SVGMVGDocument.swift)。XML、路径、层叠和布局由 SVG 统一处理。同一文档可为不同视口构建场景。只有启用适配器的客户端需要导入 SVGMVGRenderer。SVG 核心及系统产品不引入 Metal。
 
 [SVGMVGRenderer](../MVG/DESIGN.md) 在 MVG 包提供。使用 SVGRecorder.record(scene) 录制相同的不可变场景，随后通过 MVGRenderer 提交整页或局部请求。系统端和 Metal 端分别执行绘制，测试不启用回退。
 
-在 macOS 和 iPad Pro 模拟器的 Metal 路径上，[测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) 得到以下每通道平均绝对误差（0–255，非逐位相同）。采样区域、容差和明确拒绝的特效见 MVG 设计。
+局部重放以最终输出裁切为界。滤镜需要的输入可能在裁切外，须先按效果依赖扩大取样，再截取结果。透明组内两个重叠图形先合成一次，组透明度只施加到合成结果。无法安全裁剪的组保留完整依赖。遇到不支持的命令时丢弃未完成的录制，宿主只可对完整对象选择替代路径，避免透明边缘被重复覆盖。
 
-| 样本 | 整页对系统 | 局部对系统 | 局部对 Metal 整页 |
-| --- | ---: | ---: | ---: |
-| 渐变、裁剪、非缩放描边和文字 | 0.608 | 0.586 | 0 |
-| 图案与 PNG | 1.000 | 2.000 | 0 |
-| 亮度蒙版和 textPath | 0.043 | 0.075 | 0 |
-| 直线与曲线虚线 | 0.195 | 0.340 | 0 |
-| 复合亮度蒙版与多路径裁剪 | 0.750 | 0.776 | 0 |
-| 复合 Alpha 蒙版与多路径裁剪 | 0.262 | 0.000 | 0 |
-| 模糊、偏移、颜色矩阵与 multiply 混合 | 0.010 | 0.022 | 0 |
-| 旋转 27° 的偏移滤镜 | 0.929 | 2.220 | 0 |
-| 偏心双圆径向渐变 | 0.404 | 0.501 | 0 |
-| 带内半径的反射渐变 | 1.246 | 0.905 | 0 |
-| 斜切线性渐变 | 0.713 | 0.713 | 0 |
-| 线性 RGB 插值 | 0.669 | 0.458 | 0 |
-| CSS 锥形渐变 | 0.170 | 0.169 | 0 |
-| tiger.svg（495×510） | 1.188 | 1.831 | 0.0012 |
-
-### 第七阶段 · MVG 入口迁移
-
-旧 MVG 文档入口已迁移至[单页适配器](../MVG/Sources/SVGMVGRenderer/SVGMVGDocument.swift)。XML、路径、层叠和布局由 SVG 统一处理。同一文档可为不同视口构建场景。只有启用适配器的客户端需要导入 SVGMVGRenderer。SVG 核心及系统产品不引入 Metal。
-
-- 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。显式 overflow 为 visible 时允许溢出。奇异变换下子树不可见且不参与命中。
-- [文字装饰](Sources/SVG/SVGText/Decorations.swift) 使用 CSS 求值结果，在定位后的基线上合并相邻水平字形簇，输出实线、双线、虚线、点线或波浪线矢量命令。装饰继承文字分组、裁剪和填充透明度，不产生新的原文或命中。下划线与上划线先于字形绘制，删除线最后绘制。虚线、点线与波浪线的展开计入场景段数预算。未显式指定的线宽和偏移按字号估算。
-- 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
-
-### 第八阶段 · EBook 书内 SVG
+## 出版物接入
 
 - EBookLayout 为独立 SVG 书页和固定 XHTML 的内联 SVG 保存[已求值图形](Sources/SVG/SVGRendering/ResolvedArtwork.swift)。标准路径使用同一套有界扫描器。书内样式、描边轮廓和变换已经求值，绘制时按图层顺序提交填充命令，保留原文档路径、节点和 use 链。这个仅供绘制的 SPI 不生成第二份文字、命中或无障碍树。
-- 普通书包 SVG 图片由 EBook 在已授权字节上建立 SVGDocument，按实际视口生成完整场景。需要书内字体、嵌套资源、条件选择或特殊视图的图片，以及不能无损转换的混合图层，沿用出版物绘制逻辑。适用条件及缓存边界见[书内 SVG](../EBook/docs/SVG.md)。
+- 普通书包 SVG 图片由 EBook 在已授权字节上建立 SVGDocument，按实际视口生成完整场景。需要书内字体、嵌套资源、条件选择或特殊视图的图片，以及不能无损转换的混合图层，沿用出版物绘制逻辑。适用条件及缓存边界见[书内 SVG](../EBook/DESIGN.md#书内-svg)。
 - EBookSystemRenderer 在单次同步绘制范围内调用 SVGSystemRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文字快照和整页 MVG 录制仍是后续工作。公开声明保持冻结。
 
-## 1. 模块与产品
-
-| Target / 产品 | 直接依赖 | 负责 |
-| --- | --- | --- |
-| SVG | GraphicsCore、[CSS](../CSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGSystemRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、CoreGraphics、CoreText、ImageIO、Accelerate | 同步系统绘制和平台资源解析 |
-
-SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGText（文字收集、定位和轮廓）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[MVG](../MVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
-
-## 2. 公开接口
+## 冻结接口
 
 ```swift
 // Module: SVG
@@ -202,12 +213,6 @@ public struct SVGScene: Sendable {
 }
 ```
 
-### 场景执行规则
-
-- 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
-- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜首输入为 SourceGraphic，后续默认前一结果，blend 仅引用此前结果，模式限 normal、multiply、screen。颜色矩阵为行优先 4×5。无效引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
-- 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
-
 ### 系统后端
 
 ```swift
@@ -222,23 +227,48 @@ public enum SVGSystemRenderer {
 
 调用者提供已映射到左上原点、向右向下的上下文。后端通过 GraphicsCoreCG 转换值，保存并恢复绘制状态。先检查全部能力、字体和图片。需要原子发布时使用宿主离屏目标，发生错误丢弃该目标，恢复状态无法撤销已写像素。
 
-## 3. 生命周期与安全
+## 功能验收
 
-1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域，用当前引用链判环。不同实例可重复使用同一定义。
-2. source 是不透明基址。references 列出待宿主处理的引用。默认仅允许片段与受限内嵌资源。书内适配器规范化并校验基址和路径后提供只读资源表，键为相对于 source 规范化后的完整引用，嵌套资源按各自基址解析，禁止越出书包。资源先异步预取，场景构造不做 I/O。链接作为命中结果返回，不自动打开。
-3. 先确定视口，按宽高、viewBox 比例及既有 300×150 缺省规则处理独立文档，再解算 preserveAspectRatio、嵌套视口和媒体条件。百分比使用属性对应的视口或对象包围盒。CSS 渐变函数由 CSS 解释，SVG 渐变节点、href 继承和坐标映射归 SVG。
-4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回含共享 TextSnapshot 和同一映射几何的 SVGTextLayout，以实际 FontID 绑定 FontSnapshot。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务依据字形簇应用逐字定位、基线、锚点和路径切向旋转，返回最终几何。服务返回的 mapping.coverage 必须等于 request.input，来源沿用原域和请求单位，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 EBook 保存。
-5. 默认独立入口沿用 16 MiB UTF-8、XML 和引用各 96 层、节点与绘制访问各 10 万、图片合计 16 Mi 像素的上限。书内路径同时受章节预算约束。图案展开、离屏像素及滤镜中间结果计入预算，分配前检查乘加溢出。长循环检查取消，失败不发布部分场景。
-6. 文档缓存绑定来源与内容修订。场景键另含视口、样式与继承环境、资源和字体修订、文字服务版本。仅改变显示倍率复用场景，设备纹理按倍率另存。上层持有缓存和资源租约，场景不持有服务或上下文。
-
-### 文字与样式适配
-
-SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextSnapshot 与 Paint。
-
-## 4. 功能验收
-
-先提取 XML 和几何，再接 CSS 与简单场景，然后补齐书内特效、文字和系统绘制，最后切换 MVG 录制。每步分别对照预先定义的几何与颜色样本。macOS 和 iPad 模拟器运行以下用例。
+每步分别对照预先定义的几何与颜色样本。macOS 和 iPad 模拟器运行以下用例。
 
 - 独立 SVG、内联 SVG、固定页与嵌入图片分别覆盖视口变化、复用、旋转、渐变、图案、遮罩、滤镜和文字。几何、命中、字形顺序及来源逐项核对。真实 tiger.svg 配合独立路径坐标和色值断言，避免两端共享错误。
 - 对同一场景比较系统与 Metal 的整页、局部输出，固定色域和倍率，逐样本记录容差、差异区域及后端。预期原生绘制的用例不得通过回退计为成功。不支持的组按[电子书回退规则](../EBook/DESIGN.md)处理。
 - 恶意引用、超深嵌套、取消、字体缺失和超预算须明确失败。缓存测试分别改变视口、资源与倍率，记录解析次数、重复绘制耗时和峰值内存。独立客户端验证系统路径不导入 MVG。
+
+## 实施进展
+
+[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
+
+### 解析、样式、特效、文字和图片
+
+- [验收测试](Tests/SVGTests/SVGTests.swift) 覆盖独立坐标、样式、视口、实例、命中、预算和取消。在包目录执行 `swift test` 及 `xcodebuild -scheme SVG-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test`。真实样本由 macOS 环境变量 `MVG_TIGER` 或临时测试资源 `Tests/SVGTests/Fixtures/tiger.svg` 提供，未提供时单独标记跳过。仓库只保留自制的 Shapes.svg。真实样本核对 495×510 视口、301 条路径、首个坐标、填色与描边宽度。以上为场景级验收，不代表系统或 Metal 像素验收。
+- [专项测试](Tests/SVGTests/EffectTests.swift) 检查命令配对、引用完整性、坐标、裁剪命中、滤镜顺序、标记方向和容量边界。与基础及渐变测试一起执行。像素差异见下表。
+- [专项测试](Tests/SVGTests/TextTests.swift) 在 macOS 与 iPad 模拟器使用系统字体，核对字体回退、组合字符、混合方向、曲线、选区、链接、重复实例、轮廓镂空、彩色字形、错误来源域和作用域。测试场景命令和几何，不作后端像素结论。
+- [像素测试](Tests/SVGTests/SystemTests.swift) 覆盖图片方向、资源修订、共享预算、文字和特效、画布状态与失败前预检。外部 tiger.svg 使用 librsvg 在原始 495×510 视口的六处内部像素作为独立基准。书内接入范围见第八阶段。
+
+### Metal 对照记录
+
+在 macOS 和 iPad Pro 模拟器的 Metal 路径上，[测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) 得到以下每通道平均绝对误差（0–255，非逐位相同）。采样区域、容差和明确拒绝的特效见 MVG 设计。
+
+| 样本 | 整页对系统 | 局部对系统 | 局部对 Metal 整页 |
+| --- | ---: | ---: | ---: |
+| 渐变、裁剪、非缩放描边和文字 | 0.608 | 0.586 | 0 |
+| 图案与 PNG | 1.000 | 2.000 | 0 |
+| 亮度蒙版和 textPath | 0.043 | 0.075 | 0 |
+| 直线与曲线虚线 | 0.195 | 0.340 | 0 |
+| 复合亮度蒙版与多路径裁剪 | 0.750 | 0.776 | 0 |
+| 复合 Alpha 蒙版与多路径裁剪 | 0.262 | 0.000 | 0 |
+| 模糊、偏移、颜色矩阵与 multiply 混合 | 0.010 | 0.022 | 0 |
+| 旋转 27° 的偏移滤镜 | 0.929 | 2.220 | 0 |
+| 偏心双圆径向渐变 | 0.404 | 0.501 | 0 |
+| 带内半径的反射渐变 | 1.246 | 0.905 | 0 |
+| 斜切线性渐变 | 0.713 | 0.713 | 0 |
+| 线性 RGB 插值 | 0.669 | 0.458 | 0 |
+| CSS 锥形渐变 | 0.170 | 0.169 | 0 |
+| tiger.svg（495×510） | 1.188 | 1.831 | 0.0012 |
+
+### 入口与书内接入
+
+- 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
+
+MVG 单页适配和 EBook 书内场景接入已完成。书内可重放的范围见[出版物接入](#出版物接入)，独立 SVG 的像素对照不覆盖整本书的分页和交互。
