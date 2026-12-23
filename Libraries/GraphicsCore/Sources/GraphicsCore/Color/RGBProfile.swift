@@ -1,6 +1,22 @@
-// Only accept invertible RGB matrix / tone-curve profiles. No platform color
-// service is needed to validate this subset or to retain the original bytes.
+/**
+ * @file RGBProfile.swift
+ * @brief 提供无平台依赖的 RGB 矩阵/色调曲线 ICC 配置文件结构与可逆性校验。
+ */
+
+/**
+ * @brief ICC RGB 配置文件静态校验器。
+ *
+ * @note 仅接受可逆的 RGB 矩阵/色调响应曲线（TRC）配置文件子集，无需依赖平台色彩管理服务即可完成校验并安全保留原始字节。
+ */
 enum RGBProfile {
+    /**
+     * @brief 校验给定的 ICC 配置文件字节序列是否符合可逆 RGB 矩阵/TRC 子集规范。
+     *
+     * @param bytes 原始 ICC 配置文件字节数组，最大允许 4 MiB。
+     * @throws ResourceError.limitExceeded 当配置文件大小超过 4 MiB 或标签数量超过 4096 时抛出。
+     * @throws ResourceError.invalid 当文件头、标签表布局、非重叠约束、白点、三基色矩阵行列式或 TRC 曲线数据非法时抛出。
+     * @throws ResourceError.unsupported 当 ICC 版本、色彩空间、PCS、设备类别或 TRC 标签类型不受支持时抛出。
+     */
     static func validate(_ bytes: [UInt8]) throws {
         guard bytes.count <= 4 * 1024 * 1024 else { throw ResourceError.limitExceeded }
         func u16(_ i: Int) -> Int { Int(bytes[i]) << 8 | Int(bytes[i + 1]) }

@@ -1,8 +1,30 @@
+/**
+ * @file PathMeasure.swift
+ * @brief 实现二维矢量路径的离散化展平、紧致包围盒计算、弧长采样、点包含判定及描边包围盒估算。
+ */
+
+/**
+ * @brief 为 `Point2D` 提供路径展平与采样所需的私有线性插值与欧氏距离计算方法。
+ */
 private extension Point2D {
+    /**
+     * @brief 在当前点与目标点之间按参数 `t` 执行线性插值。
+     *
+     * @param other 目标点。
+     * @param t 插值系数，默认为 `0.5`（中点）。
+     * @return 插值后的二维点。
+     */
     func mix(_ other: Self, _ t: Double = 0.5) -> Self {
         Self(x: x + (other.x - x) * t, y: y + (other.y - y) * t)
     }
 
+    /**
+     * @brief 以防溢出缩放方式计算当前点到另一点的欧氏距离。
+     *
+     * @param other 目标点。
+     * @return 两点间的有限欧氏距离。
+     * @throws GraphicsValueError.nonFinite 当距离结果溢出为非有限值时抛出。
+     */
     func distance(_ other: Self) throws -> Double {
         let dx = abs(other.x - x), dy = abs(other.y - y)
         let scale = max(dx, dy)
@@ -14,25 +36,53 @@ private extension Point2D {
     }
 }
 
+/**
+ * @brief 表示路径展平后的一条有向直线段及其在整条路径上的累计弧长区间。
+ */
 private struct Edge: Sendable {
+    /// @brief 分别表示线段起点 `from` 与终点 `to`。
     let from, to: Point2D
+    /// @brief 分别表示该线段在整条路径上的起始累计弧长 `start` 与结束累计弧长 `end`。
     let start, end: Double
 }
 
+/**
+ * @brief 内部路径构建器，负责在工作量配额内计算精确极值包围盒并将曲线自适应展平为线段集合。
+ */
 private struct PathBuilder {
+    /// @brief 展平后的显式路径线段列表，用于弧长采样与命中测试。
     var edges: [Edge] = []
+    /// @brief 开放子路径用于填充包含判定的隐式闭合边列表。
     var closures: [Edge] = []
+    /// @brief 当前累计的路径总弧长。
     var length = 0.0
+    /// @brief 当前已记录几何点的最小坐标边界。
     var low = Point2D(x: .infinity, y: .infinity)
+    /// @brief 当前已记录几何点的最大坐标边界。
     var high = Point2D(x: -.infinity, y: -.infinity)
+    /// @brief 剩余允许执行的路径元素与曲线细分工作量配额。
     var work = 1 << 20
 
+    /**
+     * @brief 校验指定点并将其纳入路径包围盒范围。
+     *
+     * @param p 待纳入包围盒的二维点。
+     * @throws GraphicsValueError.nonFinite 当点坐标非有限时抛出。
+     */
     mutating func include(_ p: Point2D) throws {
         try p.validate()
         low = Point2D(x: min(low.x, p.x), y: min(low.y, p.y))
         high = Point2D(x: max(high.x, p.x), y: max(high.y, p.y))
     }
 
+    /**
+     * @brief 追加一条非退化直线段并累加路径总长度。
+     *
+     * @param p 线段起点。
+     * @param q 线段终点；若与 `p` 相等则忽略。
+     * @throws GraphicsValueError.nonFinite 当线段长度或累计长度非有限时抛出。
+     * @throws GraphicsValueError.outOfRange 当浮点精度导致累计长度无法严格递增时抛出。
+     */
     mutating func append(_ p: Point2D, _ q: Point2D) throws {
         if p == q { return }
         let end = try length + p.distance(q)
@@ -42,7 +92,15 @@ private struct PathBuilder {
         length = end
     }
 
-    // A Bézier coordinate is monotonic between successive roots of its derivative.
+    /**
+     * @brief 求解二次或三次贝塞尔曲线各轴导数根以更新精确包围盒，并递归展平为线段。
+     *
+     * @note 贝塞尔曲线在每个坐标轴上于相邻导数根之间保持单调，因此极值必然出现在端点或 `(0, 1)` 内的导数根处。
+     * @param points 贝塞尔曲线控制点数组（3 个点表示二次曲线，4 个点表示三次曲线）。
+     * @param tolerance 允许的最大弦偏离与回退容差。
+     * @throws GraphicsValueError.nonFinite 当控制点或导数系数非有限时抛出。
+     * @throws ResourceError.limitExceeded 当展平细分深度或总工作量超过配额时抛出。
+     */
     mutating func curve(_ points: [Point2D], tolerance: Double) throws {
         for p in points { try p.validate() }
         for axis in [\Point2D.x, \Point2D.y] {
@@ -74,6 +132,15 @@ private struct PathBuilder {
         try flatten(points, tolerance: tolerance, depth: 0)
     }
 
+    /**
+     * @brief 使用 de Casteljau 二分细分法在给定容差内将贝塞尔曲线展平为直线段序列。
+     *
+     * @param p 当前子曲线的控制点数组（长度为 3 或 4）。
+     * @param tolerance 展平允许的最大偏离与弦长差容差。
+     * @param depth 当前递归细分深度（最大不超过 32）。
+     * @throws ResourceError.limitExceeded 当剩余工作量耗尽或递归深度超过 32 时抛出。
+     * @throws GraphicsValueError 当几何计算出现非有限值或长度无法严格递增时抛出。
+     */
     mutating func flatten(_ p: [Point2D], tolerance: Double, depth: Int) throws {
         guard work > 0, depth <= 32 else { throw ResourceError.limitExceeded }
         work -= 1
@@ -105,6 +172,16 @@ private struct PathBuilder {
         }
     }
 
+    /**
+     * @brief 遍历路径指令序列，生成展平边与隐式闭合边并返回紧致包围盒。
+     *
+     * @param path 路径元素序列。
+     * @param tolerance 曲线展平容差。
+     * @return 路径的精确轴对齐包围盒；若路径不含任何绘制段则返回零矩形。
+     * @throws ResourceError.limitExceeded 当路径元素数或曲线细分工作量超限时抛出。
+     * @throws GraphicsValueError.outOfRange 当绘制指令前缺少 `.move` 起点或尺寸非法时抛出。
+     * @throws GraphicsValueError.nonFinite 当坐标或包围盒尺寸非有限时抛出。
+     */
     mutating func build(_ path: [PathElement2D], tolerance: Double) throws -> Rect2D {
         guard path.count <= work else { throw ResourceError.limitExceeded }
         work -= path.count
@@ -153,11 +230,25 @@ private struct PathBuilder {
     }
 }
 
+/**
+ * @brief 不可变二维路径度量对象，提供精确包围盒、总弧长、沿路径采样、点包含判定及描边边界估算。
+ */
 public struct PathMeasure: Sendable {
+    /// @brief 路径的精确轴对齐包围盒。
     public let bounds: Rect2D
+    /// @brief 路径展平后的总弧长。
     public let length: Double
+    /// @brief 分别表示用于采样与命中的显式展平边列表 `edges` 和开放子路径隐式闭合边列表 `closures`。
     private let edges, closures: [Edge]
 
+    /**
+     * @brief 使用路径元素数组和展平容差构造路径度量对象。
+     *
+     * @param path 待度量的二维路径指令序列。
+     * @param tolerance 曲线展平允许的最大几何误差，必须有限且大于 `0`。
+     * @throws GraphicsValueError 当容差无效、路径缺少起点或几何计算溢出时抛出。
+     * @throws ResourceError.limitExceeded 当路径过于复杂或细分次数超过配额时抛出。
+     */
     public init(_ path: [PathElement2D], tolerance: Double) throws {
         try requireFinite(tolerance)
         guard tolerance > 0 else { throw GraphicsValueError.outOfRange }
@@ -168,6 +259,14 @@ public struct PathMeasure: Sendable {
         closures = builder.closures
     }
 
+    /**
+     * @brief 沿展平后的折线按弧长采样位置和单位切向量。恰好落在分段交界时使用后一段，路径终点使用最后一段。
+     *
+     * @param distance 沿路径的弧长偏移，必须有限且位于 `[0, length]` 区间内。
+     * @return 包含采样点位置 `point` 与对应单位方向切向量 `tangent` 的元组。
+     * @throws GraphicsValueError.nonFinite 当 `distance` 或边长计算结果为非有限值时抛出。
+     * @throws GraphicsValueError.outOfRange 当路径无有效边或 `distance` 超出 `[0, length]` 时抛出。
+     */
     public func sample(distance: Double) throws -> (point: Point2D, tangent: Point2D) {
         try requireFinite(distance)
         guard !edges.isEmpty, (0...length).contains(distance) else { throw GraphicsValueError.outOfRange }
@@ -183,6 +282,13 @@ public struct PathMeasure: Sendable {
                 Point2D(x: (edge.to.x - edge.from.x) / span, y: (edge.to.y - edge.from.y) / span))
     }
 
+    /**
+     * @brief 按给定填充规则检查点是否在展平后的路径内部或边界上。开放子路径在此检查中按闭合处理。
+     *
+     * @param point 待检测的二维点；若坐标非有限则直接返回 `false`。
+     * @param rule 填充判定规则（非零环绕或奇偶规则）。
+     * @return 若点落在路径边界上或按规则位于填充区域内部则返回 `true`，否则返回 `false`。
+     */
     public func contains(_ point: Point2D, rule: FillRule) -> Bool {
         guard point.x.isFinite, point.y.isFinite else { return false }
         var winding = 0
@@ -202,6 +308,13 @@ public struct PathMeasure: Sendable {
         return rule == .evenOdd ? !winding.isMultiple(of: 2) : winding != 0
     }
 
+    /**
+     * @brief 根据描边样式的线宽、线帽和尖角限制保守估算路径描边后的外扩包围盒。
+     *
+     * @param style 描边样式配置。
+     * @return 保证覆盖描边几何的轴对齐包围盒。
+     * @throws GraphicsValueError.nonFinite 当外扩后的边界坐标或尺寸溢出为非有限值时抛出。
+     */
     public func strokeBounds(_ style: StrokeStyle) throws -> Rect2D {
         let cap = style.startCap == .square || style.endCap == .square ? 2.0.squareRoot() : 1
         let factor = style.join == .miter ? max(cap, style.miterLimit) : cap
