@@ -427,7 +427,13 @@ struct EBookReadingSurface: View {
                 }
             }
         }
-        if acceptsArrows {
+        #if os(iOS)
+        // While narration owns the cursor, ordinary taps reveal or dismiss controls.
+        let allowsCursorPlacement = !speech.isReading(for: session.speechID)
+        #else
+        let allowsCursorPlacement = true
+        #endif
+        if acceptsArrows && allowsCursorPlacement {
             page.onReadingCursor = { offset, point in
                 if continuous { session.interactWithContinuousPage(layout, index: index) }
                 session.placeReadingCursor(at: offset, on: layout, point: point)

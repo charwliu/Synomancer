@@ -4343,7 +4343,9 @@ struct ReaderPDFView: View {
             selectIPadShape(at:)
         } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, placedCursor: placedCursor, addSelectionToNote: addSelection,
+                                     translateSelection: translate, readAloud: readAloud,
+                                     placedCursor: speech.isReading(for: speechID) ? nil : placedCursor,
+                                     addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      annotateSelection: annotateSelection,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
@@ -14142,7 +14144,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
-    let placedCursor: () -> Void
+    let placedCursor: (() -> Void)?
     let addSelectionToNote: (() -> Void)?
     let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
     let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
@@ -14233,7 +14235,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
                 target = node.superview
             }
             if gestureRecognizer === wordPress {
-                draggingCursor = view.isNearReadingCursor(at: point)
+                draggingCursor = view.onReadingCursor != nil && view.isNearReadingCursor(at: point)
                 pressesNativeSelection = view.containsNativeSelection(at: point)
                 pressesMarkup = !pressesNativeSelection && view.selectedOCRText == nil && markupColorAction?(point) != nil
                 pressesRecognizedWord = !pressesMarkup && view.canSelectRecognizedWord(at: point)
@@ -14279,7 +14281,8 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
                 if hadSelection || view.currentSelection?.string?.isEmpty == false { return }
                 let point = tap.location(in: view)
                 if selectShape?(point) == true { return }
-                if view.canToggleReadingControls(at: point), view.placeReadingCursor(at: point) { return }
+                if view.onReadingCursor != nil, view.canToggleReadingControls(at: point),
+                   view.placeReadingCursor(at: point) { return }
             }
             surface?.focusReader()
             toggleControls?()
@@ -14299,7 +14302,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             guard let view = wordPress.view as? ReaderPDFNavigationView else { return }
             let point = wordPress.location(in: view)
             if draggingCursor {
-                if wordPress.state == .changed || wordPress.state == .ended { view.placeReadingCursor(at: point) }
+                if view.onReadingCursor != nil, wordPress.state == .changed || wordPress.state == .ended {
+                    view.placeReadingCursor(at: point)
+                }
                 if wordPress.state != .changed && wordPress.state != .began { draggingCursor = false }
                 return
             }

@@ -509,7 +509,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @ViewBuilder
     private func withStableTopInset<Content: View>(@ViewBuilder content: @escaping (CGFloat) -> Content) -> some View {
         #if os(iOS)
-        ReaderStabilizedTopSafeArea(content: content)
+        ReaderStabilizedTopSafeArea(revealControls: isActive && (isEPUB || usesGroupedDocumentToolbar), content: content)
         #else
         content(0)
         #endif
@@ -1263,6 +1263,8 @@ struct ReaderPublicationToolbarGroup: ViewModifier {
 
 #if os(iOS)
 private struct ReaderStabilizedTopSafeArea<Content: View>: View {
+    @Environment(\.readerControls) private var controls
+    let revealControls: Bool
     @ViewBuilder let content: (CGFloat) -> Content
     @State private var statusBarInset: CGFloat?
 
@@ -1270,7 +1272,30 @@ private struct ReaderStabilizedTopSafeArea<Content: View>: View {
         GeometryReader { geometry in
             let top = geometry.safeAreaInsets.top
             // Keep the last visible status bar height when the system reports zero in immersive mode.
-            content(top > 0 ? top : statusBarInset ?? 32)
+            let inset = top > 0 ? top : statusBarInset ?? 32
+            content(inset)
+                .overlayPreferenceValue(ReaderPageBookmarkHitRegions.self) { bookmarks in
+                    if revealControls, UIDevice.current.userInterfaceIdiom == .pad,
+                       let controls, controls.hidden {
+                        // Cover the hidden toolbar without turning a page or moving the cursor.
+                        GeometryReader { header in
+                            let bounds = CGRect(origin: .zero, size: header.size)
+                            let area = Path { path in
+                                path.addRect(bounds)
+                                for bookmark in bookmarks {
+                                    let overlap = bounds.intersection(header[bookmark])
+                                    if !overlap.isEmpty { path.addRect(overlap) }
+                                }
+                            }
+                            Color.clear
+                                .contentShape(area, eoFill: true)
+                                .onTapGesture { controls.show() }
+                                .accessibilityHidden(true)
+                        }
+                        .frame(height: inset + ReaderPresentation.toolbarHeight)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                    }
+                }
                 .ignoresSafeArea(.container, edges: .top)
                 .onChange(of: top, initial: true) { _, inset in
                     if inset > 0 { statusBarInset = inset }

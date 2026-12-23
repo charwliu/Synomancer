@@ -824,7 +824,8 @@ private struct EBookPlatformPage: UIViewRepresentable {
             let point = gesture.location(in: self)
             if UIDevice.current.userInterfaceIdiom == .pad {
                 if gesture.state == .began {
-                    movingCursor = page.readingCaret?.insetBy(dx: -12, dy: -6).contains(page.uncroppedPoint(point)) == true
+                    movingCursor = page.onReadingCursor != nil
+                        && page.readingCaret?.insetBy(dx: -12, dy: -6).contains(page.uncroppedPoint(point)) == true
                 }
                 if movingCursor {
                     if gesture.state == .changed || gesture.state == .ended,
