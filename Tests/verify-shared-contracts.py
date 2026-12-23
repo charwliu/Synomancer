@@ -184,6 +184,11 @@ def verify(sdk, target, modules, root):
         if name == "PDFMetalRenderer":
             swift("-typecheck", "-D", "PDF_ONLY", CLIENT)
     swift("-typecheck", CLIENT)
+    # Check the real consumer separately. It is not a ninth frozen graphics declaration.
+    core = LIB / "SwiftText/Sources/SwiftText"
+    swift("-emit-module", "-module-name", "SwiftText", "-package-name", "SwiftText",
+          *sorted(core.glob("*.swift")))
+    swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
     probe = work / "Probe.swift"
     for module, expression, expected in PROBES:
         probe.write_text(f"import {module}\n{expression}\n")
@@ -193,7 +198,7 @@ def verify(sdk, target, modules, root):
         elif run.returncode != 1 or not any(
                 "error:" in line and expected in line for line in run.stderr.splitlines()):
             raise RuntimeError(f"Unexpected result for {expression}: {run.stderr}")
-    print(f"{target}: {len(modules)} modules, system-only, PDF Metal and combined clients, "
+    print(f"{target}: {len(modules)} modules, system-only, PDF Metal, combined and SwiftText clients, "
           f"{len(PROBES)} boundary probes passed", flush=True)
 
 
