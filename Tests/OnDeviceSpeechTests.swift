@@ -1,7 +1,7 @@
 #if os(iOS) && !targetEnvironment(simulator)
 import SwiftUI
 
-// Run in an isolated test container with an official CustomVoice snapshot in Documents/model.
+// Run in an isolated test container with a KernStride INT8 CustomVoice snapshot in Documents/model.
 private actor Recording {
     private var samples = Data()
     func append(_ chunk: AudioChunk) throws {
@@ -58,7 +58,9 @@ struct OnDeviceSpeechTests: App {
             Text("Synomancer · KernStride").task {
                 do {
                     try await testSpeech(bits: 8)
-                    try await testSpeech(bits: 16)
+                    if !CommandLine.arguments.contains("--int8-only") {
+                        try await testSpeech(bits: 16)
+                    }
                     fflush(nil)
                     exit(0)
                 } catch {

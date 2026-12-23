@@ -2955,12 +2955,12 @@
         }
       }
     },
-    "Choose the official Qwen3-TTS 1.7B CustomVoice BF16 folder with speech_tokenizer. INT8 converts weights on device." : {
+    "Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请选择包含 speech_tokenizer 的官方 Qwen3-TTS 1.7B CustomVoice BF16 目录。INT8 模式会在本机量化权重。"
+            "value" : "请选择包含 speech_tokenizer 的 Qwen3-TTS 1.7B CustomVoice 目录。INT8 直接读取预量化的 model.int8.safetensors，BF16 读取 model.safetensors。"
           }
         }
       }
@@ -3028,12 +3028,12 @@
         }
       }
     },
-    "Select the official Qwen3-TTS 1.7B CustomVoice BF16 folder in Read Aloud settings." : {
+    "Select a Qwen3-TTS 1.7B CustomVoice folder matching the chosen precision in Read Aloud settings." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在朗读设置中选择官方 Qwen3-TTS 1.7B CustomVoice BF16 目录。"
+            "value" : "请在朗读设置中选择与推理精度匹配的 Qwen3-TTS 1.7B CustomVoice 模型目录。"
           }
         }
       }

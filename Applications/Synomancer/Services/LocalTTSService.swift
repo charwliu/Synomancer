@@ -69,7 +69,7 @@ actor LocalTTSService {
         return (preferred == "auto" ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
     }
 
-    static func snapshot(_ root: URL) -> URL? {
+    static func snapshot(_ root: URL, prequantized: Bool = false) -> URL? {
         let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
         var candidates = [root]
         for hub in [root, root.appendingPathComponent("hub")] {
@@ -77,7 +77,7 @@ actor LocalTTSService {
             candidates += (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         }
         return candidates.first { url in
-            ["model.safetensors", "speech_tokenizer/model.safetensors", "config.json", "vocab.json"].allSatisfy {
+            [prequantized ? "model.int8.safetensors" : "model.safetensors", "speech_tokenizer/model.safetensors", "config.json", "vocab.json"].allSatisfy {
                 FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path)
             }
         }

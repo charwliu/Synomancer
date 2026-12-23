@@ -15,12 +15,16 @@
 
 ## iPad 进程内朗读
 
-在朗读设置中选择 KernStride · Qwen3-TTS 1.7B。选择官方 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照或包含该快照的 Hugging Face 缓存根目录。快照需要 `config.json`、`vocab.json`、`model.safetensors` 和 `speech_tokenizer/model.safetensors`。旧 MLX 预量化目录和 0.6B 模型无法直接加载。系统朗读仍可用。
+在朗读设置中选择 KernStride · Qwen3-TTS 1.7B。默认 INT8 直接读取 KernStride 预量化权重。用装有 NumPy 的 Python 3 在 Mac 上转换官方 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` 快照，输出目录需尚未创建。
 
-- INT8 为默认值。首次使用时按 128 个权重分组量化投影矩阵，复用到本次朗读结束，不改写模型文件。
-- BF16 直接映射原始矩阵。两种模式都使用原始语音解码器，输出 24 kHz 单声道浮点音频。
+```sh
+python3 ../kernstride/packaging/ios/pack_tts.py /path/to/official-snapshot /path/to/CustomVoice-INT8
+```
+
+- 将整个 CustomVoice-INT8 目录复制到 iPad，在朗读设置中选中它。保留 `model.int8.safetensors`、`config.json`、`vocab.json` 和 `speech_tokenizer`。无需传输原始主模型。旧 MLX 权重和 0.6B 模型不兼容。
+- BF16 需要选择包含原始 `model.safetensors` 的官方快照目录。两种模式都使用原始语音解码器，输出 24 kHz 单声道浮点音频。
 - 书籍和聊天共用串行的设备会话，保留文件授权直到关闭。音频队列最多暂存两个待消费的块。取消后等待推理结束再复用模型。
-- 执行 `Tests/build-ipad-speech-tests.sh` 生成独立的测试应用。用开发证书签名安装后，在它的 Documents/model 放入快照。测试分别用两种精度合成，取消英文朗读并重放相同中文，检查采样率、有限值及重放一致性。输出为 `app-8.f32` 和 `app-16.f32`。测试程序退出后可用离线转写核对内容。
+- 执行 `Tests/build-ipad-speech-tests.sh` 生成独立的测试应用。用开发证书签名安装后，在它的 Documents/model 放入 INT8 目录内容。仅测试 INT8 时传入 `--int8-only`。默认还需放入原始 `model.safetensors`，测试分别用两种精度合成，取消英文朗读并重放相同中文，检查采样率、有限值及重放一致性。输出为 `app-8.f32` 和 `app-16.f32`。测试程序退出后可用离线转写核对内容。
 
 ## 生命周期
 

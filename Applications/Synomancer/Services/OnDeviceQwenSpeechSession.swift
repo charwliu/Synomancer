@@ -78,7 +78,7 @@ private enum OnDeviceSpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingModel:
-            String(localized: "Select the official Qwen3-TTS 1.7B CustomVoice BF16 folder in Read Aloud settings.")
+            String(localized: "Select a Qwen3-TTS 1.7B CustomVoice folder matching the chosen precision in Read Aloud settings.")
         case .insufficientMemory:
             String(localized: "Not enough memory for Qwen3-TTS. Close other apps or use Native.")
         }
@@ -96,9 +96,11 @@ private final class SpeechModel: @unchecked Sendable {
         let root = try configuration.resolve()
         let scoped = root.startAccessingSecurityScopedResource()
         do {
-            guard let folder = LocalTTSService.snapshot(root) else { throw OnDeviceSpeechError.missingModel }
             let precision = UserDefaults.standard.integer(forKey: "kernStrideSpeechPrecision") == 16
                 ? KS_TTS_BF16 : KS_TTS_INT8
+            guard let folder = LocalTTSService.snapshot(root, prequantized: precision == KS_TTS_INT8) else {
+                throw OnDeviceSpeechError.missingModel
+            }
             guard os_proc_available_memory() > 3_000_000_000 else { throw OnDeviceSpeechError.insufficientMemory }
             var error = [CChar](repeating: 0, count: 1024)
             guard let model = ks_tts_open(folder.path, precision, &error, error.count) else {

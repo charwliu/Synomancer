@@ -72,7 +72,7 @@ struct LocalTTSSettings: View {
                     Text(verbatim: "INT8").tag(8)
                     Text(verbatim: "BF16").tag(16)
                 }
-                Text("Choose the official Qwen3-TTS 1.7B CustomVoice BF16 folder with speech_tokenizer. INT8 converts weights on device.")
+                Text("Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Choose Qwen3-TTS Model Folder…") { choosingModel = true }
                 if modelFolder != SpeechCacheAccess.defaultPath {
