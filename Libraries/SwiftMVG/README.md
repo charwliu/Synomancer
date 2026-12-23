@@ -84,7 +84,7 @@ let texture = try renderer.render(scene, width: 160, height: 120)
 let image = try VectorRenderer.snapshot(texture)
 ```
 
-坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。SVG 接口只读写路径 d 属性，测试中的 XML 读取器仅用于样例。
+坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性可用 VectorPath。整份文档使用下文的 SVGDocument。
 
 首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。VectorRenderer 同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
@@ -103,7 +103,7 @@ MSAA 沿用 mmvg/encoding/mask.h 的采样点排列。Metal 计算内核在每�
 
 Metal 计算内核及其着色器头文件来自 AlgorithmicTrading 的 Shaders，基准版本为 `3a45e24963e67de5b39e3d09c0147b1145041e15`。主机端使用 Swift，无 C++ 桥接和外部包依赖。Scene 记录绘制操作，Encoding 编码路径、样式和画刷，Arena 计算缓冲区布局和各阶段线程组数量，VectorRenderer 编排计算与溢出重试。
 
-包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。未提供 CPU 后端或完整 SVG 文档解析。
+包内副本去除了主机端声明，统一了裁剪标签与载荷长度，修正了裁剪分支落入渐变逻辑、透明像素输出及瓦片分配失败后的写入。未提供 CPU 后端。静态 SVG 支持范围见设计文档。
 
 每个后端批次最多 65,536 条绘制指令，含裁剪起止，最多 64 张输入图片。画布按 256 × 256 像素分区，向上取整后分区总数最多 256。单个临时缓冲区受设备上限和 512 MiB 限制。超限时抛出错误。该限制不包含输出纹理与渐变纹理。
 
@@ -141,3 +141,23 @@ func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: CGRect,
 ```
 
 对 CTFrame 使用 `extract(_:frameToUser:)`，返回的 run 已包含行原点。设置 `RenderOptions` 的 `textRasterization` 为 `.glyphAtlas` 可将轮廓覆盖率按像素相位缓存并由 Metal 批量绘制。使用上述字体资源时，`.nativeBitmap` 直接按目标位置调用 Core Text 绘制字形再送入图集。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。
+
+## 静态 SVG
+
+`SVGDocument` 直接接受 UTF-8 数据，同时符合 `MVGDocument` 和 `MVGPage`。初始化会同步解析、记录和封存。大文件应放在后台任务中处理。以下示例把页面适配到 800 × 600 像素。
+
+```swift
+import Foundation
+import SwiftMVG
+
+func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
+    let svg = try SVGDocument(data: data, viewport: CGSize(width: 800, height: 600))
+    let list = try await svg.displayList()
+    let canvas = PixelRect(x: 0, y: 0, width: 800, height: 600)
+    return try await renderer.render(list, options: .init(canvas: canvas, pageToPixels: .identity, region: canvas))
+}
+```
+
+省略 viewport 时依次参考根元素的宽高、viewBox 及 300 × 150 默认值。重新计算百分比布局时传入新视口重建文档。单纯放大、平移或分块时复用原列表，修改 pageToPixels 和 region。解析器不读取外部文件、不访问网络。仅支持静态子集，详见[第四阶段说明](DESIGN.md#第四阶段静态-svg)。
+
+设置 `MVG_TIGER` 后会运行原有路径入口与文档入口的像素对照。可另设 `MVG_SVG_OUTPUT` 为可写 PNG 路径查看文档入口的结果。

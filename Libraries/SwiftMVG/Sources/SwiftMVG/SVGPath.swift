@@ -1,7 +1,7 @@
 import Foundation
 
-private extension Point {
-    func checked() throws -> Point {
+private extension Point64 {
+    func checked() throws -> Point64 {
         guard x.isFinite, y.isFinite else { throw VectorError.invalidGeometry }
         return self
     }
@@ -10,8 +10,22 @@ private extension Point {
 extension VectorPath {
     /// Parse an SVG path's d attribute. Arcs are split into cubic segments of at most 90°.
     public init(svgPath: String) throws {
-        var parser = PathParser(bytes: Array(svgPath.utf8))
-        self = try parser.parse()
+        var parser = SVGPathParser(bytes: Array(svgPath.utf8))
+        func narrow(_ p: Point64) throws -> Point {
+            let value = Point(p)
+            guard value.x.isFinite, value.y.isFinite else { throw VectorError.invalidGeometry }
+            return value
+        }
+        self.init()
+        for element in try parser.parse() {
+            switch element {
+            case .move(let p): try move(to: narrow(p))
+            case .line(let p): try line(to: narrow(p))
+            case .quad(let c, let p): try quad(to: narrow(p), control: narrow(c))
+            case .cubic(let a, let b, let p): try cubic(to: narrow(p), control1: narrow(a), control2: narrow(b))
+            case .close: close()
+            }
+        }
     }
 
     public var svgPath: String {
@@ -26,23 +40,25 @@ extension VectorPath {
             }
         }.joined(separator: " ")
     }
+}
 
-    fileprivate mutating func arc(
-        from start: Point, to end: Point, radii: Point, rotation: Float,
+private extension Array where Element == PathElement {
+    mutating func arc(
+        from start: Point64, to end: Point64, radii: Point64, rotation: Double,
         large: Bool, sweep: Bool
     ) throws {
         guard start != end else { return }
-        var rx = abs(Double(radii.x))
-        var ry = abs(Double(radii.y))
+        var rx = abs(radii.x)
+        var ry = abs(radii.y)
         guard rx > 0, ry > 0 else {
-            line(to: end)
+            append(.line(end))
             return
         }
-        let angle = Double(rotation) * .pi / 180
+        let angle = rotation * .pi / 180
         let c = cos(angle)
         let s = sin(angle)
-        let dx = (Double(start.x) - Double(end.x)) / 2
-        let dy = (Double(start.y) - Double(end.y)) / 2
+        let dx = (start.x - end.x) / 2
+        let dy = (start.y - end.y) / 2
         var x = (c * dx + s * dy) / rx
         var y = (-s * dx + c * dy) / ry
         let length = hypot(x, y)
@@ -53,7 +69,7 @@ extension VectorPath {
             x /= length
             y /= length
         }
-        let k = (large == sweep ? -1.0 : 1.0) * sqrt(max(0, 1 / (x * x + y * y) - 1))
+        let k = (large == sweep ? -1.0 : 1.0) * sqrt(Swift.max(0, 1 / (x * x + y * y) - 1))
         let cx = k * y
         let cy = -k * x
         let theta = atan2(y - cy, x - cx)
@@ -61,26 +77,25 @@ extension VectorPath {
         if sweep && delta < 0 { delta += 2 * .pi }
         if !sweep && delta > 0 { delta -= 2 * .pi }
         guard delta.isFinite else { throw VectorError.invalidGeometry }
-        let n = max(1, Int(ceil(abs(delta) / (.pi / 2))))
+        let n = Swift.max(1, Int(ceil(abs(delta) / (.pi / 2))))
         let step = delta / Double(n)
         let tangent = 4 / 3 * tan(step / 4)
-        func at(_ a: Double, _ t: Double) -> Point {
+        func at(_ a: Double, _ t: Double) -> Point64 {
             let u = rx * (cx + cos(a) - t * sin(a))
             let v = ry * (cy + sin(a) + t * cos(a))
-            return Point(
-                Float(c * u - s * v + Double(start.x) - dx), Float(s * u + c * v + Double(start.y) - dy))
+            return Point64(
+                c * u - s * v + start.x - dx, s * u + c * v + start.y - dy)
         }
         for i in 0..<n {
             let a = theta + Double(i) * step
             let b = a + step
-            try cubic(
-                to: i == n - 1 ? end : at(b, 0).checked(),
-                control1: at(a, tangent).checked(), control2: at(b, -tangent).checked())
+            try append(.cubic(at(a, tangent).checked(), at(b, -tangent).checked(),
+                              i == n - 1 ? end : at(b, 0).checked()))
         }
     }
 }
 
-private struct PathParser {
+struct SVGPathParser {
     let bytes: [UInt8]
     var cursor = 0
     var next: UInt8 { cursor < bytes.count ? bytes[cursor] : 0 }
@@ -95,7 +110,7 @@ private struct PathParser {
             whitespace()
         }
     }
-    mutating func number() throws -> Float {
+    mutating func number() throws -> Double {
         separator()
         let start = cursor
         if next == 43 || next == 45 { cursor += 1 }
@@ -109,13 +124,13 @@ private struct PathParser {
             if next == 43 || next == 45 { cursor += 1 }
             while digit { cursor += 1 }
         }
-        guard let n = Float(String(decoding: bytes[start..<cursor], as: UTF8.self)), n.isFinite else {
+        guard let n = Double(String(decoding: bytes[start..<cursor], as: UTF8.self)), n.isFinite else {
             throw VectorError.invalidGeometry
         }
         return n
     }
-    mutating func point(_ base: Point) throws -> Point {
-        try (base + Point(number(), number())).checked()
+    mutating func point(_ base: Point64) throws -> Point64 {
+        try (base + Point64(number(), number())).checked()
     }
     mutating func flag() throws -> Bool {
         separator()
@@ -123,23 +138,25 @@ private struct PathParser {
         defer { cursor += 1 }
         return next == 49
     }
-    mutating func parse() throws -> VectorPath {
-        var path = VectorPath()
+    mutating func parse() throws -> Path64 {
+        var path = Path64()
         var op: Character = " "
         var relative = false
-        var current = Point.zero
-        var start = Point.zero
-        var cubic: Point?
-        var quad: Point?
+        var current = Point64.zero
+        var start = Point64.zero
+        var cubic: Point64?
+        var quad: Point64?
         while true {
             whitespace()
             if cursor == bytes.count { return path }
+            if path.count >= 500_000 { throw MVGError.capacityExceeded }
+            if path.count % 1024 == 0 { try Task.checkCancellation() }
             if (65...90).contains(next) || (97...122).contains(next) {
                 relative = next >= 97
                 op = Character(UnicodeScalar(next & 0xdf))
                 cursor += 1
             }
-            if path.commands.isEmpty && op != "M" { throw VectorError.invalidGeometry }
+            if path.isEmpty && op != "M" { throw VectorError.invalidGeometry }
             let base = relative ? current : .zero
             let oldCubic = cubic
             let oldQuad = quad
@@ -148,28 +165,28 @@ private struct PathParser {
             switch op {
             case "M":
                 current = try point(base)
-                path.move(to: current)
+                path.append(.move(current))
                 start = current
                 op = "L"
             case "H":
-                current = try Point(base.x + number(), current.y).checked()
-                path.line(to: current)
+                current = try Point64(base.x + number(), current.y).checked()
+                path.append(.line(current))
             case "V":
-                current = try Point(current.x, base.y + number()).checked()
-                path.line(to: current)
+                current = try Point64(current.x, base.y + number()).checked()
+                path.append(.line(current))
             case "L":
                 current = try point(base)
-                path.line(to: current)
+                path.append(.line(current))
             case "C", "S":
                 let a = try op == "C" ? point(base) : (current + (current - (oldCubic ?? current))).checked()
                 let b = try point(base)
                 current = try point(base)
-                path.cubic(to: current, control1: a, control2: b)
+                path.append(.cubic(a, b, current))
                 cubic = b
             case "Q", "T":
                 let a = try op == "Q" ? point(base) : (current + (current - (oldQuad ?? current))).checked()
                 current = try point(base)
-                path.quad(to: current, control: a)
+                path.append(.quad(a, current))
                 quad = a
             case "A":
                 let radii = try point(.zero)
@@ -181,7 +198,7 @@ private struct PathParser {
                     from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
                 current = p
             case "Z":
-                path.close()
+                path.append(.close)
                 current = start
                 op = " "
             default: throw VectorError.invalidGeometry

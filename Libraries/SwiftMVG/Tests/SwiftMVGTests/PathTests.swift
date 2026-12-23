@@ -88,7 +88,7 @@ final class PathTests: XCTestCase {
     }
 }
 
-private final class Tiger: NSObject, XMLParserDelegate {
+final class Tiger: NSObject, XMLParserDelegate {
     var count = 0
     var scene = Scene()
     var failure: Error?

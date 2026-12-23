@@ -116,23 +116,6 @@ final class AtlasBuilder {
     }
 }
 
-private extension Geometry64 {
-    var cgPath: CGPath {
-        let result = CGMutablePath()
-        func point(_ p: Point64) -> CGPoint { CGPoint(x: p.x, y: p.y) }
-        for element in path {
-            switch element {
-            case .move(let p): result.move(to: point(p))
-            case .line(let p): result.addLine(to: point(p))
-            case .quad(let a, let b): result.addQuadCurve(to: point(b), control: point(a))
-            case .cubic(let a, let b, let c): result.addCurve(to: point(c), control1: point(a), control2: point(b))
-            case .close: result.closeSubpath()
-            }
-        }
-        return result
-    }
-}
-
 extension PageReplay {
     func flushAtlas() {
         guard let builder = atlasBuilder else { return }

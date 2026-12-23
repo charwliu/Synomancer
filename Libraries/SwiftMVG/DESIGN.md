@@ -1,6 +1,6 @@
 # SwiftMVG V1 绘制与渲染接口设计
 
-**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一阶段已实现整页记录、编译与 Metal 重放。第二阶段已支持空间索引、局部重放、异步提交、有序分批和 GPU 资源预算。第三阶段已实现 Core Text 字体桥、已有排版提取、轮廓缓存、字形图集与 Metal 实例绘制，PDF 和电子书阅读路径保持原状。
+**状态**　SwiftMVG V1 源代码接口已重新冻结。当前可用 API 见 [README](README.md)。第一阶段已实现整页记录、编译与 Metal 重放。第二阶段已支持空间索引、局部重放、异步提交、有序分批和 GPU 资源预算。第三阶段已实现 Core Text 字体桥、已有排版提取、轮廓缓存、字形图集与 Metal 实例绘制，第四阶段已接入静态 SVG 单页文档。PDF 和电子书阅读路径保持原状。
 
 **版本边界**　第 2 至 5 节及第 7 节的 Swift 声明、坐标与文字语义、资源所有权、错误与提交规则构成 V1。第 6 节是宿主适配示例。内部存储、Target 拆分、性能调优参数、第四至七阶段的格式功能和应用策略允许独立演进。破坏调用方或协议实现方兼容性的改动需要新的主版本和迁移说明。新增可选能力使用独立细化协议或带默认实现的扩展。
 
@@ -978,6 +978,17 @@ public protocol CoreTextFontBridge: FontProvider, MVGResources {
 - 每页最多 1024 × 1024，字形四周留两个像素。相邻的普通混合纯色填充可共用一个 Metal 实例绘制，每批至多 65536 个实例。遇到裁剪、图形或子列表边界先结束当前批。每次编码独占上传纹理、实例缓冲与裁剪后的合成目标，计入 GPU 硬预算，直到命令结束。缓存淘汰不修改已准备或在途的图集页。当前跨帧复用 CPU 字形像素，GPU 图集页按提交上传。
 - [双端测试](Tests/SwiftMVGTests/CoreTextTests.swift) 对照 CTLineDraw 和 CTFrameDraw。覆盖率误差取逐像素 alpha 绝对差之和除以参考 alpha 总和，另验彩色输出、局部与整页一致性，以及三帧在途时清空缓存的资源隔离。
 
+
+### 第四阶段静态 SVG
+
+[SVGDocument](Sources/SwiftMVG/SVGDocument.swift) 在格式层实现单页 MVGDocument 和 MVGPage，页号为 0。构造时解析并封存 DisplayList，后续整页、瓦片、异步提交和预算共用既有 Metal 后端。单纯变换不解析 XML。新的视口生成新列表。此入口不改变已冻结的协议。
+
+- **几何**　[路径解析](Sources/SwiftMVG/SVGPath.swift) 共用双精度扫描器，兼容入口在构造 VectorPath 时才收窄至 Float。支持相对与绝对路径、椭圆弧、基本图形、变换列表、物理长度和百分比。根与嵌套视口处理 viewBox、preserveAspectRatio、meet、slice、none 和对齐。支持 g、defs、symbol 与文档内 use。
+- **样式**　[样式解析](Sources/SwiftMVG/SVGStyle.swift) 依次应用继承值、表现属性、通配符、标签、类、ID 和内联声明。支持十六进制、RGB、RGBA、常用命名色及 currentColor。支持填充规则、描边连接与端点、整组透明度、单个基本图形的用户坐标裁剪。单行 text 由 Core Text 定位，支持锚点和基本文字装饰。
+- **渐变**　[渐变适配](Sources/SwiftMVG/SVGGradient.swift) 支持线性、同心径向渐变、同类引用、渐变变换与三种延展模式。按真实几何边界计算 objectBoundingBox，先将几何逆变换到渐变坐标，再通过记录器恢复变换。渐变描边在变换前展开，避免非等比变换改变线宽。
+- **资源与限制**　[图片](Sources/SwiftMVG/SVGImage.swift) 只接受内嵌 Base64 PNG 和 JPEG，缓存独立的图片子列表。UTF-8 输入上限 16 MiB，XML 深度与引用嵌套分别限制为 96 层，节点和绘制访问分别不超过 10 万次，图片总计不超过 16 Mi 像素。拒绝 DTD、实体声明、脚本、事件处理器和循环引用。解析失败不发布部分列表。
+- **范围**　不支持网络或文件资源、外部样式表、复杂 CSS 选择器、动画、滤镜、软遮罩、图案、虚线、复合裁剪、tspan 和路径文字。未知绘制元素和已识别但无法表达的效果报 unsupportedFeature。非绘制元数据可忽略。通用 HTML 表格与 CSS 盒模型绘制仍属后续工作。
+- **验证**　[SVGTests](Tests/SwiftMVGTests/SVGTests.swift) 将真实 tiger.svg 的文档输出与旧路径入口逐通道比较，另用合成图验证大坐标精度、裁剪、视口重排、分组透明度、渐变与局部重放、文字、内嵌图片、符号复用及错误处理。旧入口与新入口共用路径扫描器，独立坐标和颜色断言用于发现共用逻辑的错误。
 
 ## 8. 后续实施计划
 
