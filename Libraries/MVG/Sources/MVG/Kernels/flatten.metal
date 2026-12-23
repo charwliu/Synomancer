@@ -1137,10 +1137,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         bool is_stroke_cap_marker = (tag.tag_byte & PATH_TAG_SUBPATH_END) != 0u;
 
         if (is_stroke_cap_marker) {
-            // 仅为开放路径的起始点绘制线帽
+            // A zero tangent on an open marker represents a point contour.
             if (is_open) {
                 float2 tangent = pts.p3 - pts.p0;
-                float2 offset_tangent = offset * normalize(tangent);
+                bool point_contour = all(tangent == float2(0.0f));
+                float2 offset_tangent = point_contour ? float2(offset, 0.0f) : offset * normalize(tangent);
 
                 float2 n = offset_tangent.yx * float2(-1.0, 1.0);
                 draw_cap(path_ix,
@@ -1154,6 +1155,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                          bump,
                          lines,
                          bbox);
+                if (point_contour) {
+                    draw_cap(path_ix, style_flags & STYLE_FLAGS_END_CAP_MASK,
+                             pts.p0, pts.p0 + n, pts.p0 - n, offset_tangent,
+                             transform, config, bump, lines, bbox);
+                }
             }
         } else {
             // 绘制路径段主体和连接/结束线帽

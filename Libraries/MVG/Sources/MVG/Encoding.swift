@@ -195,8 +195,21 @@ struct Encoding {
         var first: Point?
         var last = Point.zero
         var tangent: Point?
+        var hasSegment = false
         func finish(closed: Bool) throws {
-            guard let origin = first, let direction = tangent else { return }
+            defer { hasSegment = false }
+            guard let origin = first else { return }
+            guard let direction = tangent else {
+                // A move alone has no caps. A point contour uses one open
+                // marker whose coincident tangent encodes both half-caps.
+                if stroke && hasSegment {
+                    tags.append(10 | 4)
+                    try append(origin)
+                    try append(origin)
+                    try append(origin)
+                }
+                return
+            }
             if (closed || !stroke) && last != origin {
                 tags.append(9)
                 try append(origin)
@@ -241,12 +254,14 @@ struct Encoding {
             case .close: try finish(closed: true)
             case .line(let p):
                 guard first != nil, p.valid else { throw VectorError.invalidGeometry }
+                hasSegment = true
                 if p == last { continue }
                 try begin(p, 9)
                 try append(p)
                 last = p
             case .quad(let c, let p):
                 guard first != nil, c.valid, p.valid else { throw VectorError.invalidGeometry }
+                hasSegment = true
                 if c == last && p == last { continue }
                 try begin(c != last ? c : p, 10)
                 try append(c)
@@ -254,6 +269,7 @@ struct Encoding {
                 last = p
             case .cubic(let c, let d, let p):
                 guard first != nil, c.valid, d.valid, p.valid else { throw VectorError.invalidGeometry }
+                hasSegment = true
                 if c == last && d == last && p == last { continue }
                 try begin(c != last ? c : (d != last ? d : p), 11)
                 try append(c)

@@ -776,3 +776,38 @@ extension WholePageTests {
         }
     }
 }
+
+extension WholePageTests {
+    @MainActor
+    func testPointContoursAcrossTiles() async throws {
+        let recorder = try MVGRecorder(bounds: page, resources: testResources())
+        let p = Point2D(10, 16), q = Point2D(24, 16), r = Point2D(38, 16)
+        let path: [PathElement2D] = [
+            .move(p), .line(p), .line(p), .move(q), .quad(q, q),
+            .move(r), .cubic(r, r, r), .close, .move(.init(54, 16))
+        ]
+        let style = try StrokeStyle(width: 8, startCap: .round, endCap: .square)
+        try recorder.stroke(path, paint: .solid(.white), style: style)
+        let data = try await checkGlyphTile(recorder.finish())
+        for x in [10, 24, 38] {
+            XCTAssertEqual(data[12*64+x-4], 0)
+            XCTAssertEqual(data[15*64+x-3], 0xffffffff)
+            XCTAssertEqual(data[12*64+x+3], 0xffffffff)
+            XCTAssertEqual(data[15*64+x+4], 0)
+        }
+        XCTAssertEqual(data[16*64+54], 0)
+    }
+
+    func testExpandedPointCapsInPenSpace() throws {
+        let p = Point2D(10, 16)
+        let path = try RecordedPath([.move(p), .line(p), .move(.init(20, 16)), .line(.init(30, 16))])
+        let square = try path.stroked(.init(width: 8, startCap: .square, endCap: .square)).cgPath
+        XCTAssertTrue(square.contains(.init(x: 6.5, y: 12.5)))
+        XCTAssertFalse(square.contains(.init(x: 5, y: 16)))
+        XCTAssertTrue(square.contains(.init(x: 33, y: 13)))
+        let mixed = try path.stroked(.init(width: 8, startCap: .round, endCap: .square)).cgPath
+        XCTAssertFalse(mixed.contains(.init(x: 6.5, y: 12.5)))
+        XCTAssertTrue(mixed.contains(.init(x: 7, y: 16)))
+        XCTAssertTrue(mixed.contains(.init(x: 13.5, y: 12.5)))
+    }
+}

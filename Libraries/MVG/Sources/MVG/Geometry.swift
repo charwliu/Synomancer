@@ -187,10 +187,32 @@ extension RecordedPath {
         return try Self.convert(dashed)
     }
 
+    // Quartz chooses a diagonal orientation for a directionless square.
+    // Detect point contours before asking it to generate symmetric caps.
+    private var hasPointContour: Bool {
+        var start = Point2D.zero
+        var segment = false, moved = false
+        for item in path {
+            switch item {
+            case .move, .close:
+                if segment && !moved { return true }
+                if case .move(let p) = item { start = p }
+                segment = false
+                moved = false
+                continue
+            case .line(let p): moved = moved || p != start
+            case .quad(let a, let b): moved = moved || a != start || b != start
+            case .cubic(let a, let b, let c): moved = moved || a != start || b != start || c != start
+            }
+            segment = true
+        }
+        return segment && !moved
+    }
+
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
         let centerline = try dashed(style)
         if centerline.path.isEmpty { return centerline }
-        let symmetric = style.startCap == style.endCap
+        let symmetric = style.startCap == style.endCap && !(style.startCap == .square && centerline.hasPointContour)
         let cap: CGLineCap = symmetric && style.startCap == .round ? .round :
             symmetric && style.startCap == .square ? .square : .butt
         let outline = centerline.cgPath.copy(strokingWithWidth: style.width, lineCap: cap,
@@ -209,12 +231,13 @@ extension RecordedPath {
         let radius = style.width / 2
         var start = Point2D.zero, previous = start
         var first: Point2D?, last: Point2D?
+        var hasSegment = false
         var count = 0
-        func cap(_ kind: LineCap, at p: Point2D, awayFrom q: Point2D) throws {
+        func cap(_ kind: LineCap, at p: Point2D, direction: Point2D) throws {
             guard kind != .butt else { return }
             count += 1
             guard count <= 200_000 else { throw MVGError.capacityExceeded }
-            let dx = p.x - q.x, dy = p.y - q.y
+            let dx = direction.x, dy = direction.y
             let length = hypot(dx, dy)
             guard length.isFinite, length > 0 else { throw MVGError.invalidGeometry }
             let m = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length, d: dx / length,
@@ -231,13 +254,21 @@ extension RecordedPath {
             }
             result.closeSubpath()
         }
-        func finish() throws {
-            guard let first, let last else { return }
-            try cap(style.startCap, at: start, awayFrom: first)
-            try cap(style.endCap, at: previous, awayFrom: last)
+        func finish(closed: Bool = false) throws {
+            defer { hasSegment = false }
+            guard hasSegment else { return }
+            if let first, let last {
+                guard !closed else { return }
+                try cap(style.startCap, at: start, direction: start - first)
+                try cap(style.endCap, at: previous, direction: previous - last)
+            } else {
+                try cap(style.startCap, at: start, direction: .init(-1, 0))
+                try cap(style.endCap, at: start, direction: .init(1, 0))
+            }
         }
         // Walking the control polygon also finds tangents with repeated controls.
         func advance(_ p: Point2D) {
+            hasSegment = true
             guard p != previous else { return }
             if first == nil { first = p }
             last = previous
@@ -256,6 +287,7 @@ extension RecordedPath {
             case .quad(let p, let q): advance(p); advance(q)
             case .cubic(let p, let q, let r): advance(p); advance(q); advance(r)
             case .close:
+                try finish(closed: true)
                 first = nil
                 last = nil
                 previous = start
