@@ -801,3 +801,35 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testDropShadowReusesEachInput() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <rect x="28" y="24" width="12" height="16" fill="red"
+                filter="drop-shadow(blue 8 0) drop-shadow(20 0 rgba(0, 255, 0, .5))"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "shadow-chain", tolerance: 0.5)
+        func sample(_ x: Int) -> [UInt8] {
+            let i = 4 * (32 * 96 + x)
+            return Array(pixels[i..<i+4])
+        }
+        XCTAssertEqual(sample(37), [255, 0, 0, 255]) // original over blue
+        XCTAssertEqual(sample(44), [0, 0, 255, 255])
+        XCTAssertEqual(sample(64), [0, 128, 0, 128]) // green cast by blue
+        XCTAssertEqual(sample(69), [0, 0, 0, 0])
+
+        let renderer = try MVGRenderer()
+        let page = try await renderer.compile(SVGRecorder.record(s))
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        let tile = try await renderer.render(page, request: request)
+        var wide = SIMD4<Float16>.zero
+        withUnsafeMutableBytes(of: &wide) {
+            tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(40, 16, 1, 1), mipmapLevel: 0)
+        }
+        XCTAssertEqual(Double(wide.y), 0.5, accuracy: 0.002)
+        XCTAssertEqual(Double(wide.w), 0.5, accuracy: 0.002)
+    }
+}

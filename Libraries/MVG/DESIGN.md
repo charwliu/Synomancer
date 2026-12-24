@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、复杂曲线和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、长路径和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1162,4 +1162,12 @@ macOS 与 iPad 模拟器的严格集从 139 例增至 152 例，阈值不变。�
 
 [录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)把 CSS 矩阵的截断要求传给[绘制计划](Sources/MVG/RasterPlan.swift)。浮点目标也对 CSS 的每一步使用核模式 2，保留普通广色域矩阵的模式 7。连续矩阵之间的截断不可省略。[整页及局部重放测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对白色先加倍亮度再减半，反向执行作对照。模糊后叠加 50% 透明度，中心预乘 sRGB8 通道分别约为 64 和 128，线性浮点约为 0.107 和 0.5。
 
-macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,679 例中系统匹配 1,041 例，Metal 匹配 1,043 例，各增加 14 例，无既有匹配回退。后续需补齐 drop-shadow 和多引用组合，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,679 例中系统匹配 1,041 例，Metal 匹配 1,043 例，各增加 14 例，无既有匹配回退。该阶段尚未支持 drop-shadow 和多引用组合，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第二十七阶段 · CSS 投影与曲线离屏范围
+
+[场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)把 drop-shadow() 展开为已有滤镜步骤。保留当前输入表面，按需执行高斯模糊和偏移。颜色矩阵忽略输入 RGB，使用指定的 sRGB 颜色，将输入 Alpha 与颜色 Alpha 相乘。最后把原输入叠在阴影上。SVG 内部按步骤标记前景索引，[系统绘制](../SVG/Sources/SVGSystemRenderer/Effects.swift)与 [Metal 计划](Sources/MVG/RasterPlan.swift)据此绑定两张输入表面，复用 normal 混合运算。普通 feBlend 的操作数顺序保持不变。
+
+[离屏范围](../SVG/Sources/SVG/SVGRendering/Effects.swift)对短填充路径纳入贝塞尔控制点。参考图 drop-shadow-function-filter-region 的圆直径为 120，标准差为 30，局部范围从 380×380 缩至 300×300。按 2.5 倍绘制时，每轴卷积的采样数从 950²×451 降至 750²×451，落在原有的 256,000,000 次上限内。描边与多命令组仍使用保守范围。
+
+[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证原图覆盖阴影、第二次投影包含第一次投影、半透明颜色、整页与局部重放和线性浮点输出。macOS 与 iPad 模拟器各通过 175 例双后端严格回归。全量 1,679 例中系统匹配 1,050 例，Metal 匹配 1,052 例，各新增 9 例，无原有匹配回退。多 URL 和 URL 与函数混排仍待实现，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。

@@ -347,3 +347,40 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testDropShadowInputsAndBounds() throws {
+        let xml = """
+        <rect x="50" y="30" width="40" height="20" color="blue" font-size="20px"
+              style="filter:opacity(.5) drop-shadow(-.5em 4px 2px currentColor) drop-shadow(red 3 -5)"/>
+        """
+        let group = try XCTUnwrap(groups(scene(xml)).first)
+        // X support = 10 + 6 + 3, Y support = 4 + 6 + 5.
+        XCTAssertEqual(group.region.origin, Point2D(x: 31, y: 15))
+        XCTAssertEqual(group.region.size.width, 78)
+        XCTAssertEqual(group.region.size.height, 50)
+        guard group.filters.count == 8,
+              case .blur(2, 2) = group.filters[1],
+              case .offset(let p) = group.filters[2],
+              case .colorMatrix(let blue) = group.filters[3],
+              case .blend(0, "normal") = group.filters[4],
+              case .blend(4, "normal") = group.filters[7] else { return XCTFail("wrong shadow chain") }
+        XCTAssertEqual(p, Point2D(x: -10, y: 4))
+        XCTAssertEqual(blue[14], 1)
+        XCTAssertEqual(blue[18], 1)
+        let circle = try scene("<circle cx='100' cy='50' r='30' filter='drop-shadow(0 0 2)'/>")
+        let bounds = try XCTUnwrap(groups(circle).first?.region)
+        XCTAssertEqual(bounds.size.width, 72, accuracy: 0.0001)
+        XCTAssertEqual(bounds.size.height, 72, accuracy: 0.0001)
+    }
+
+    func testInvalidDropShadowAndExpandedLimit() throws {
+        for value in ["", "3", "2 4 -1", "2 4 6 8", "blue 1px 2px red", "1 red 2", "10% 2", "2, 3", "auto 1"] {
+            XCTAssertThrowsError(try scene("<rect width='10' height='10' filter='drop-shadow(\(value))'/>"), value)
+        }
+        let chain = String(repeating: "drop-shadow(1 1 1) ", count: 16)
+        XCTAssertThrowsError(try scene("<rect width='10' height='10' filter='\(chain)'/>")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected expanded step limit") }
+        }
+    }
+}

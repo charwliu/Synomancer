@@ -11,7 +11,7 @@ package enum LayerFilter: Sendable {
     case offset(Double, Double)
     case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
-    case blend(Int, Blend, linear: Bool)
+    case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
 }
 
 struct EffectLayer: Sendable {

@@ -145,7 +145,8 @@ private final class Builder {
             return .matrix(values, linear: !options.sRGBSteps.contains(index), clamp: options.cssFunctions)
         case .blend(let input, let mode):
             guard let blend = SVGGroupBlend(rawValue: mode) else { throw MVGError.unsupportedFeature }
-            return .blend(input, blend.rasterMode, linear: !options.sRGBSteps.contains(index))
+            return .blend(input, blend.rasterMode, linear: !options.sRGBSteps.contains(index),
+                          savedIsFront: options.foregroundInputs.contains(index))
         }
     }
 

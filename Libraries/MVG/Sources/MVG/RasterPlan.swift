@@ -283,9 +283,11 @@ extension RasterPlan {
                 let maxY = minY + area.size.height * layer.scale.y
                 let c = wide ? try InputConversion.linear(color) : color
                 try step(&self, [10, Float(minX), Float(minY), Float(maxX), Float(maxY), c.x, c.y, c.z, c.w])
-            case .blend(let i, let blend, let linear):
+            case .blend(let i, let blend, let linear, let savedIsFront):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
-                try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: results[i])
+                let backdrop = savedIsFront ? output : results[i]
+                if savedIsFront { output = results[i] }
+                try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: backdrop)
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
                 let direction = transfer(linear)

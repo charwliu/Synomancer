@@ -174,25 +174,36 @@ extension SceneBuilder {
         var region = try Geometry64.inverse(world).enclosing(output.target)
         let filter = output.clipping ? nil : style["filter"]?.tokens
         if let filter, filter != "none", !filter.lowercased().hasPrefix("url(") {
-            let chain = try cssFilters(filter, user: user)
+            let chain = try cssFilters(filter, user: user, style: style, options: &filterOptions)
             filters = chain.steps
             filterOptions.cssFunctions = true
             filterOptions.sRGBSteps = Set(filters.indices)
-            // Only a single unstroked polygon has exact, self-contained ink
-            // bounds here. Other content may contribute outside its geometry.
+            // A Bézier curve lies inside the convex hull of its control
+            // points. Include them so a flattened bound cannot trim the ink.
             if output.commands.count == index + 2,
                case .path(let path, let paint, _) = output.commands[index + 1],
-               paint.stroke == nil, path.count <= 64, path.allSatisfy({
-                   switch $0 { case .move, .line, .close: return true; default: return false }
-               }), let bounds, bounds.size.width > 0, bounds.size.height > 0,
-               bounds.origin.x >= region.origin.x, bounds.origin.y >= region.origin.y,
-               bounds.origin.x + bounds.size.width <= region.origin.x + region.size.width,
-               bounds.origin.y + bounds.size.height <= region.origin.y + region.size.height {
-                region = bounds
+               paint.stroke == nil, path.count <= 64, var ink = bounds {
+                for element in path {
+                    switch element {
+                    case .quad(let a, _):
+                        ink = try ink.union(Rect2D(origin: a, size: .init(width: 0, height: 0)))
+                    case .cubic(let a, let b, _):
+                        for point in [a, b] {
+                            ink = try ink.union(Rect2D(origin: point, size: .init(width: 0, height: 0)))
+                        }
+                    default: break
+                    }
+                }
+                if ink.size.width > 0, ink.size.height > 0,
+                   ink.origin.x >= region.origin.x, ink.origin.y >= region.origin.y,
+                   ink.origin.x + ink.size.width <= region.origin.x + region.size.width,
+                   ink.origin.y + ink.size.height <= region.origin.y + region.size.height {
+                    region = ink
+                }
             }
-            let pad = chain.padding
-            region = try Rect2D(origin: Point2D(region.origin.x - pad, region.origin.y - pad),
-                                size: Size2D(width: region.size.width + 2 * pad, height: region.size.height + 2 * pad).checked())
+            let size = try Size2D(width: region.size.width + 2 * chain.padX,
+                                  height: region.size.height + 2 * chain.padY).checked()
+            region = Rect2D(origin: Point2D(region.origin.x - chain.padX, region.origin.y - chain.padY), size: size)
         } else if let id = try reference(filter, "filter") {
             region = try space.rect(document.nodes[id].attributes, "filterUnits")
             let plan = try primitives(id, space, region: region)

@@ -169,7 +169,9 @@ extension Planner {
                 try copy(layer, rect.offsetBy(dx: p.x, dy: p.y), out)
             case .blend(let i, let mode):
                 guard results.indices.contains(i) else { throw SVGError.invalidDocument }
-                try filterBlend(layer, results[i], out, mode: mode, linear: !group.filterOptions.sRGBSteps.contains(index))
+                let savedIsFront = group.filterOptions.foregroundInputs.contains(index)
+                try filterBlend(savedIsFront ? results[i] : layer, savedIsFront ? layer : results[i],
+                                out, mode: mode, linear: !group.filterOptions.sRGBSteps.contains(index))
             case .colorMatrix(let matrix):
                 if let area = group.filterOptions.floodAreas[index] {
                     out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])

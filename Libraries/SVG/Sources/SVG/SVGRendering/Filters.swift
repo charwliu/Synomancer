@@ -49,10 +49,11 @@ extension SceneBuilder {
 
     // CSS functions operate in sRGB and clamp between steps. Keep each
     // matrix separate even when two adjacent transforms are affine.
-    func cssFilters(_ token: String, user: Size2D) throws -> (steps: [SVGFilter], padding: Double) {
+    func cssFilters(_ token: String, user: Size2D, style: CSSComputedStyle,
+                    options: inout SVGFilterOptions) throws -> (steps: [SVGFilter], padX: Double, padY: Double) {
         var rest = token[...]
         var steps = [SVGFilter]()
-        var padding = 0.0
+        var padX = 0.0, padY = 0.0
         var count = 0
         while !rest.isEmpty {
             guard count < 64 else { throw SVGError.limitExceeded }
@@ -69,15 +70,72 @@ extension SceneBuilder {
                 let sigma = argument.isEmpty ? 0 : try svgLength(argument, basis: 0, viewport: user)
                 guard sigma.isFinite, sigma >= 0 else { throw SVGError.invalidGeometry }
                 if sigma > 0 {
-                    padding += 3 * sigma
+                    padX += 3 * sigma
+                    padY += 3 * sigma
                     steps.append(.blur(x: sigma, y: sigma))
                 }
+            } else if name == "drop-shadow" {
+                let shadow = try dropShadow(argument, style, user)
+                // Retain the input to this function, including all earlier filters.
+                // A zero offset aliases the original surface for a leading shadow.
+                if steps.isEmpty { steps.append(.offset(.zero)) }
+                let input = steps.count - 1
+                let sigma = shadow.sigma
+                padX += 3 * sigma + abs(shadow.offset.x)
+                padY += 3 * sigma + abs(shadow.offset.y)
+                if sigma > 0 { steps.append(.blur(x: sigma, y: sigma)) }
+                if shadow.offset != .zero { steps.append(.offset(shadow.offset)) }
+                let c = shadow.color.channels
+                steps.append(.colorMatrix([0,0,0,0,c[0], 0,0,0,0,c[1], 0,0,0,0,c[2], 0,0,0,c[3],0]))
+                options.foregroundInputs.insert(steps.count)
+                steps.append(.blend(input: input, mode: "normal"))
             } else {
                 steps.append(.colorMatrix(try adjustment(name, argument)))
             }
+            guard steps.count <= 64 else { throw SVGError.limitExceeded }
         }
         guard count > 0 else { throw SVGError.invalidGeometry }
-        return (steps, padding)
+        return (steps, padX, padY)
+    }
+
+    private func dropShadow(_ argument: String, _ style: CSSComputedStyle, _ user: Size2D) throws
+        -> (offset: Point2D, sigma: Double, color: ColorValue) {
+        var words = CSSSyntax.words(in: argument[...])[...]
+        guard (2...4).contains(words.count) else { throw SVGError.invalidGeometry }
+        let color: ColorValue
+        if let first = try? style.paintColor(String(words[words.startIndex])) {
+            color = first
+            words = words.dropFirst()
+        } else if let last = words.last, let value = try? style.paintColor(String(last)) {
+            color = value
+            words = words.dropLast()
+        } else {
+            color = try style.paintColor("currentColor")
+        }
+        guard color.space == .sRGB else { throw SVGError.unsupported("shadow color space") }
+        guard (2...3).contains(words.count) else { throw SVGError.invalidGeometry }
+        var em = 16.0
+        if let size = style["font-size"]?.tokens, words.contains(where: { $0.lowercased().contains("em") }) {
+            if let n = Double(size), n.isFinite, n >= 0 {
+                em = n
+            } else {
+                let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
+                                           language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
+                let sizeStyle = CSSComputedStyle(values: ["font-size": (size, "")])
+                let context = try CSSLengthContext(basis: 16, em: 16, rem: 16, ex: 8, ch: 8, viewport: user)
+                em = try sizeStyle.font(parent: base, context: context).request.size
+            }
+        }
+        let lengths = try words.map { word -> Double in
+            if let n = Double(word), n.isFinite { return n }
+            guard !word.contains("%"),
+                  let value = CSSNumeric(String(word), allowsViewportUnits: true, allowsFontMetrics: false)
+            else { throw SVGError.invalidGeometry }
+            return try value.resolve(in: CSSLengthContext(basis: 0, em: em, rem: 16, ex: 0, ch: 0, viewport: user))
+        }
+        let sigma = lengths.count == 3 ? lengths[2] : 0
+        guard sigma >= 0 else { throw SVGError.invalidGeometry }
+        return (Point2D(lengths[0], lengths[1]), sigma, color)
     }
 
     private func adjustment(_ name: String, _ argument: String) throws -> [Double] {
