@@ -1120,6 +1120,71 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testClipDefinitionsIgnoreRootDisplayAndUseOnlyDirectShapes() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <defs>
+            <rect id="shape" width="16" height="20"/>
+            <g id="group"><rect width="16" height="20"/></g>
+            <symbol id="symbol"><rect width="16" height="20"/></symbol>
+            <use id="indirect" href="#shape"/>
+            <clipPath id="crop" display="none">
+              <use href="#shape" x="4"/>
+              <use href="#group" x="24"/>
+              <use href="#symbol" x="44"/>
+              <use href="#indirect" x="64"/>
+              <rect x="84" width="16" height="20" display="none"/>
+            </clipPath>
+          </defs>
+          <rect id="clipped" width="100" height="20" clip-path="url(#crop)" fill="blue"/>
+          <use href="#group" x="24" y="28" fill="lime"/>
+          <use href="#symbol" x="44" y="28" fill="lime"/>
+          <use href="#indirect" x="64" y="28" fill="lime"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "clip-children.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        XCTAssertEqual(scene.hitTest(.init(x: 10, y: 8))?.instance.node, "clipped")
+        for x in [30, 50, 70, 90] {
+            XCTAssertNil(scene.hitTest(.init(x: Double(x), y: 8)))
+        }
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[(8 * 100 + 10) * 4 + 3], 255)
+            for x in [30, 50, 70, 90] {
+                XCTAssertEqual(pixels[(8 * 100 + x) * 4 + 3], 0)
+            }
+            for x in [30, 50, 70] {
+                XCTAssertEqual(pixels[(36 * 100 + x) * 4 + 3], 255)
+            }
+        }
+    }
+
+    func testMaskDefinitionIgnoresRootEffectsButAppliesChildEffects() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <filter id="empty" width="0"><feFlood/></filter>
+          <mask id="gate" mask-type="alpha"><rect width="100" height="48"/></mask>
+          <mask id="m" mask-type="alpha" display="none" opacity=".2"
+                filter="url(#empty)" mask="url(#gate)">
+            <rect x="8" y="8" width="20" height="20" opacity=".5"/>
+            <rect x="32" y="8" width="20" height="20"/>
+            <rect x="56" y="8" width="16" height="20" display="none"/>
+            <rect x="76" y="8" width="16" height="20" filter="url(#empty)"/>
+          </mask>
+          <rect width="100" height="48" fill="lime" mask="url(#m)"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "mask-definition-style.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        for pixels in [system, metal] {
+            for (x, alpha) in [(16, 128), (40, 255), (64, 0), (84, 0)] {
+                XCTAssertEqual(Int(pixels[(16 * 100 + x) * 4 + 3]), alpha, accuracy: 1, "x = \(x)")
+            }
+        }
+    }
+
     func testHiddenClipGeometryDoesNotRevealContent() async throws {
         let doc = try document("""
         <style>.hidden { display: none }</style>

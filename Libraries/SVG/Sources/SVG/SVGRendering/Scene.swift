@@ -393,7 +393,7 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
-                                    strokeBounds: frame.strokeBounds)
+                                    strokeBounds: frame.strokeBounds, maskDefinition: document.nodes[frame.id].name == "mask")
                 }
                 if let rect = frame.viewportClip {
                     output.commands.append(.endGroup)
@@ -451,14 +451,21 @@ final class SceneBuilder {
     /// @brief 当前嵌套定义展开（`expand`）的递归深度计数。
     private var expansionDepth = 0
 
+    private func acceptsUseTarget(_ name: String) -> Bool {
+        if output.clipping {
+            // A clip use must reference a shape or text directly.
+            return Self.shapeElements.contains(name) || name == "text"
+        }
+        return Self.renderableElements.contains(name) || name == "symbol"
+    }
+
     private func localUseTarget(_ href: String?, from id: Int) -> Int? {
         guard let href = href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { return nil }
         guard href.hasPrefix("#") else { return nil }
         guard let target = document.ids[String(href.dropFirst())], target != id, !ancestors.contains(target) else {
             return nil
         }
-        let name = document.nodes[target].name
-        return Self.renderableElements.contains(name) || name == "symbol" ? target : nil
+        return acceptsUseTarget(document.nodes[target].name) ? target : nil
     }
 
     private func externalUse(_ href: String, style: CSSComputedStyle, user: Size2D,
@@ -469,8 +476,7 @@ final class SceneBuilder {
         guard key != document.source, !activeExternalDocuments.contains(key) else { return nil }
         guard let source = try suppliedSVGDocument(key) else { throw SVGError.forbiddenResource }
         guard let target = source.ids[reference.fragment] else { return nil }
-        let name = source.nodes[target].name
-        guard Self.renderableElements.contains(name) || name == "symbol" else { return nil }
+        guard acceptsUseTarget(source.nodes[target].name) else { return nil }
         let child = try externalBuilder(source, viewport: user, inherited: style)
         child.activeExternalDocuments.insert(document.source)
         child.output = Output(target: output.target, toScene: output.toScene)
@@ -632,7 +638,9 @@ final class SceneBuilder {
         } else {
             style = try cascade.style(for: id, in: tree, inheriting: parent)
         }
-        if style["display"]?.tokens == "none" { return }
+        let maskDefinition = node.name == "mask"
+        // A referenced clip or mask remains available even with display:none.
+        if style["display"]?.tokens == "none", !maskDefinition, node.name != "clipPath" { return }
         let useTarget: Int?
         var externalHref: String?
         if node.name == "use" {
@@ -711,7 +719,7 @@ final class SceneBuilder {
         // Hidden leaf geometry still sizes its ancestors. It does not set up
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
-        let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style) : nil
+        let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
         var children: ArraySlice<Int> = []

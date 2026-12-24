@@ -185,24 +185,30 @@ extension SceneBuilder {
         surfaceBytes -= cost
     }
 
+    private func groupFilter(_ style: CSSComputedStyle, maskDefinition: Bool) -> String? {
+        output.clipping || maskDefinition ? nil : style["filter"]?.tokens
+    }
+
     /**
      * @brief 检查样式是否需要开启离屏合成组，若需要则在命令流中占位并返回命令索引。
      *
      * @param style 当前元素的计算样式。
+     * @param maskDefinition 是否为被引用的 `mask` 定义根节点，其 opacity 和 filter 不适用。
      * @return 占位的 `.beginGroup` 命令索引；若无需开启合成组则返回 `nil`。
      * @throws 当 `opacity` 解析失败时抛出错误。
      */
-    func reserveGroup(_ style: CSSComputedStyle) throws -> Int? {
-        let opacity = try output.clipping ? 1 : style.opacity("opacity")
-        let keys = output.clipping ? ["clip-path"] : ["clip-path", "filter", "mask"]
+    func reserveGroup(_ style: CSSComputedStyle, maskDefinition: Bool = false) throws -> Int? {
+        let opacity = try output.clipping || maskDefinition ? 1 : style.opacity("opacity")
+        let hasClip = (style["clip-path"]?.tokens ?? "none") != "none"
+        let hasMask = !output.clipping && (style["mask"]?.tokens ?? "none") != "none"
+        let hasFilter = (groupFilter(style, maskDefinition: maskDefinition) ?? "none") != "none"
         // An ordinary group lets children blend against the existing backdrop.
         // Explicit isolation, opacity and effects start a transparent backdrop.
         let blend = output.clipping ? .normal : style["mix-blend-mode"].flatMap {
             SVGGroupBlend(rawValue: $0.tokens.lowercased())
         } ?? SVGGroupBlend.normal
         let isolate = !output.clipping && style["isolation"]?.tokens.lowercased() == "isolate"
-        guard isolate || blend != .normal || opacity < 1 ||
-              keys.contains(where: { (style[$0]?.tokens ?? "none") != "none" }) else { return nil }
+        guard isolate || blend != .normal || opacity < 1 || hasClip || hasMask || hasFilter else { return nil }
         let index = output.commands.count
         // The final object box is known only after all children have contributed.
         output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: nil, maskMode: .alpha,
@@ -352,9 +358,10 @@ extension SceneBuilder {
      */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int,
-                     referenceViewport: Rect2D? = nil, strokeBounds: Rect2D? = nil) throws {
+                     referenceViewport: Rect2D? = nil, strokeBounds: Rect2D? = nil,
+                     maskDefinition: Bool = false) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
-        let filter = output.clipping ? nil : style["filter"]?.tokens
+        let filter = groupFilter(style, maskDefinition: maskDefinition)
         var stages = try filterStages(filter, user: user, style: style)
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)),
                                 viewport: referenceViewport ?? .init(origin: .zero, size: user))

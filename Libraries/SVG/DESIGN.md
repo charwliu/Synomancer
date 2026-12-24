@@ -1058,6 +1058,39 @@ macOS 与 iPad 模拟器分别使用 HarfBuzz 和 Core Text 完成 692 例严格
 1,679 例全量对照。四例在系统和 Metal 后端均由超差转为匹配。系统剩余 137 例
 像素差异，Metal 剩余 136 例。其他用例的逐例像素指标与第七十三阶段一致。
 
+#### MVG 第七十五阶段裁剪与蒙版像素差异
+
+`clipPath` 内的 `<use>` 只采集直接引用的基本图形和文字。无效目标不生成轮廓，
+同一裁剪路径内的其他有效轮廓照常参与绘制和命中。普通 `<use>` 仍可实例化组和
+`symbol`。被引用的 `clipPath` 和 `mask` 定义根上的 `display` 不参与绘制，
+蒙版定义根上的 `opacity` 和 `filter` 也不参与合成。子节点的样式及蒙版的链接关系
+继续正常求值。[CSS Masking 裁剪元素](https://www.w3.org/TR/css-masking-1/#ClipPathElement) ·
+[CSS Masking 蒙版元素](https://www.w3.org/TR/css-masking-1/#MaskElement)
+
+`symbol-via-use-is-not-a-valid-child.svg`、`with-invalid-child-via-use.svg`
+和 `none-on-clipPath.svg` 加入严格回归。合成用例验证同一裁剪中有效与无效实例、裁剪
+命中、普通 `<use>` 和蒙版定义及子图元的像素透明度。
+
+其余用例沿用固定 PNG，并用 resvg 0.51.0、librsvg 2.63.5 和显式几何分别核对：
+
+| 用例 | 核查结论 |
+| --- | --- |
+| `clip/simple-case.svg`、`on-the-root-svg-without-size.svg` | 固定 PNG 与新生成的参考不同。两个后端均匹配 resvg 和 librsvg 的新参考。 |
+| `circle-shorthand-with-stroke-box.svg`、`circle-shorthand-with-view-box.svg` | 固定 PNG 已合成白底，沿用白底对照。两个后端均匹配对应半径的显式圆形参考图，包含透明度。 |
+| `transform-on-clipPath.svg` | 保留对象框归一化坐标中的局部变换。两个后端均匹配 librsvg 及等价子图元变换生成的参考。 |
+| `mask/invalid-FuncIRI.svg` | 固定 PNG 保留原图，CSS Masking 对缺失蒙版定义透明黑。 |
+| `mask/recursive-on-child.svg`、`mask/recursive-on-self.svg` | 保留按当前活动展开链截断循环的规则。子图元互引的截断顺序未定义，定义根互引的两层合成匹配 librsvg。 |
+
+| 修复用例 | 系统平均 RGBA 通道误差 | Metal 平均 RGBA 通道误差 |
+| --- | ---: | ---: |
+| `symbol-via-use-is-not-a-valid-child.svg` | 81.601 → 0.001 | 81.603 → 0.003 |
+| `with-invalid-child-via-use.svg` | 26.791 → 0.001 | 26.790 → 0.003 |
+| `none-on-clipPath.svg` | 20.118 → 0.003 | 20.122 → 0.006 |
+
+macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 完成 695 例严格回归与 1,679 例全量对照。
+三个用例在双后端均转为匹配，其他像素指标与第七十四阶段逐例一致。系统匹配 1,545 例，
+Metal 匹配 1,546 例。两端的系统和 Metal 也均匹配三张独立生成的显式几何参考图。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
