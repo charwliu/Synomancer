@@ -3244,6 +3244,52 @@ public final class EBookLayout {
         }
     }
 
+    struct FlowBoxFragment {
+        let rect: CGRect
+        let background: CGColor?
+        let borders: [EBookBoxBorder.Side: EBookBoxBorder]
+    }
+
+    func flowBoxFragments(onPage index: Int) -> [FlowBoxFragment] {
+        guard !text.boxes.isEmpty, pages.indices.contains(index) else { return [] }
+        let page = pages[index]
+        return text.boxes.filter { $0.range.overlaps(page.layoutRange) }.flatMap { box in
+            page.columns.compactMap { column in
+                guard let first = column.lines.first, let last = column.lines.last,
+                      box.range.overlaps(first.layoutRange.lowerBound..<last.layoutRange.upperBound),
+                      let start = column.lines.first(where: { $0.layoutRange.overlaps(box.range) }),
+                      let end = column.lines.last(where: { $0.layoutRange.overlaps(box.range) }) else { return nil }
+                let opens = start.layoutRange.contains(box.range.lowerBound)
+                let closes = end.layoutRange.upperBound >= box.range.upperBound
+                let top = opens ? start.bounds.minY + box.style.margin.top : column.bounds.minY
+                let bottom = closes ? end.bounds.maxY - box.style.margin.bottom : column.bounds.maxY
+                let rect = CGRect(x: column.bounds.minX + box.style.left, y: top,
+                                  width: max(0, column.bounds.width - box.style.left - box.style.right),
+                                  height: max(0, bottom - top)).intersection(column.bounds)
+                guard !rect.isEmpty else { return nil }
+                var borders = box.style.borders
+                if !opens { borders.removeValue(forKey: .top) }
+                if !closes { borders.removeValue(forKey: .bottom) }
+                return FlowBoxFragment(rect: rect, background: box.style.background, borders: borders)
+            }
+        }
+    }
+
+    package func drawFlowBoxes(onPage index: Int, in context: CGContext) {
+        for fragment in flowBoxFragments(onPage: index) {
+            if let background = fragment.background {
+                context.setFillColor(background)
+                context.fill(fragment.rect)
+            }
+            let corners = EBookBoxCorners(horizontal: [0, 0, 0, 0], vertical: [0, 0, 0, 0], size: fragment.rect.size)
+            for (path, color) in EBookBoxBorder.paints(for: fragment.borders, in: fragment.rect, corners: corners) {
+                context.setFillColor(color)
+                context.addPath(path)
+                context.fillPath()
+            }
+        }
+    }
+
     /**
      * @brief 绘制单个文本栏的正文以及该栏内全部内联元素（纵中横、注音、数学公式与行内插图）。
      *
@@ -5421,12 +5467,16 @@ private struct EBookLayoutText {
         /// @brief 强制块级换行符（`\n`）。
         case lineBreak
         case pageBoundary
+        case imageParagraphBoundary(endsParagraph: Bool)
+        case listMarker(String)
+        case boxEdge(path: [Int], opening: Bool)
+        case transformedText(String, Range<Int>)
         /// @brief 防止注音基准字被拆行的词连接符（`U+2060`）。
         case rubyJoiner
         /// @brief 预留注音垂直空间的零宽占位符。
         case rubyMarker(EBookTypography.Ruby)
         /// @brief 行内附着插图占位符。
-        case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?)
+        case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?, paragraph: CTParagraphStyle?)
         /// @brief 替换公式原文本的嵌入式数学公式占位符。
         case formula(EBookLayout.EmbeddedFormula)
         /// @brief 浮动插图或浮动图组的零宽锚点占位符。
@@ -5454,6 +5504,7 @@ private struct EBookLayoutText {
 
         /// @brief 该编辑所消耗的章节源文本范围（纯插入为空范围，公式与纵中横为被替换的源范围）。
         var sourceRange: Range<Int> {
+            if case .transformedText(_, let range) = value { return range }
             if case .combined(let group) = value { return group.source }
             if case .formula(let item) = value { return item.formula.range }
             return sourceOffset..<sourceOffset
@@ -5508,6 +5559,11 @@ private struct EBookLayoutText {
     private let formulaMarks: [EBookLayout.EmbeddedFormula]
     /// @brief 按顺序记录的源-排版索引映射编辑表。
     private let offsets: [OffsetEdit]
+    struct Box {
+        let range: Range<Int>
+        let style: EBookTypography.FlowBox
+    }
+    let boxes: [Box]
     let authoredPageBoundaries: [Int]
     let startsOnNewPage: Bool
     let endsWithPageBreak: Bool
@@ -5612,8 +5668,25 @@ private struct EBookLayoutText {
             }
         }
         var pendingPageBreaks: [EBookChapter.Element] = []
+        var pendingBoxes: [EBookChapter.Element] = []
+        func finishBoxes(before path: [Int]?) {
+            while let box = pendingBoxes.last, path?.starts(with: box.path) != true {
+                edits.append(Edit(sourceOffset: box.range.upperBound, value: .boxEdge(path: box.path, opening: false)))
+                pendingBoxes.removeLast()
+            }
+        }
+        var pendingImageParagraph: (path: [Int], offset: Int)?
+        func finishImageParagraph() {
+            guard let pending = pendingImageParagraph else { return }
+            edits.append(Edit(sourceOffset: pending.offset, value: .imageParagraphBoundary(endsParagraph: true)))
+            pendingImageParagraph = nil
+        }
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
+            if let pending = pendingImageParagraph, !element.path.starts(with: pending.path) {
+                finishImageParagraph()
+            }
+            finishBoxes(before: element.path)
             while let preceding = pendingPageBreaks.last, !element.path.starts(with: preceding.path) {
                 edits.append(Edit(sourceOffset: preceding.range.upperBound, value: .pageBoundary))
                 pendingPageBreaks.removeLast()
@@ -5621,6 +5694,13 @@ private struct EBookLayoutText {
             if let rule = typography.authoredPageBreaks[element.path] {
                 if rule.before { edits.append(Edit(sourceOffset: element.range.lowerBound, value: .pageBoundary)) }
                 if rule.after { pendingPageBreaks.append(element) }
+            }
+            if mode == .horizontal, typography.flowBoxes[element.path] != nil {
+                edits.append(Edit(sourceOffset: element.range.lowerBound, value: .boxEdge(path: element.path, opening: true)))
+                pendingBoxes.append(element)
+            }
+            if let marker = typography.listMarkers[element.path] {
+                edits.append(Edit(sourceOffset: element.range.lowerBound, value: .listMarker(marker)))
             }
             if let clear = typography.floatClearances[element.path] {
                 let offset = element.range.lowerBound
@@ -5663,7 +5743,8 @@ private struct EBookLayoutText {
                 || container?.name == "figure" || style["display"] == "block" || betweenBlocks || (followsParagraph && nextBlock)
             // Before the first source character of a new block, the image can share that
             // character's paragraph, but it must never extend the preceding paragraph.
-            let position = followsParagraph && !block ? sourceOffset + 1 : sourceOffset
+            let imageParagraph = typography.imageParagraphs[element.path]
+            let position = followsParagraph && !block && imageParagraph == nil ? sourceOffset + 1 : sourceOffset
             let insertion: Insertion
             if let reference = element.image, original.width > 0, original.height > 0 {
                 if mode == .horizontal, element.name == "img",
@@ -5692,7 +5773,8 @@ private struct EBookLayoutText {
                 let scale = min(1, maximum("max-width", relativeTo: limit.width) / original.width,
                                 maximum("max-height", relativeTo: limit.height) / original.height)
                 let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
-                insertion = .image(reference, size, speech: speech, link: Self.imageLink(element, in: chapter))
+                insertion = .image(reference, size, speech: speech, link: Self.imageLink(element, in: chapter),
+                                   paragraph: imageParagraph?.style)
             } else {
                 guard element.name == "img", let alt = element.attributes["alt"] else { continue }
                 let value = alt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -5705,6 +5787,15 @@ private struct EBookLayoutText {
                                                            speech: speech, usesDisplayedLabel: speech?.label == value), mode: localMode))
                 continue
             }
+            if let imageParagraph {
+                if pendingImageParagraph?.path != imageParagraph.path {
+                    finishImageParagraph()
+                    edits.append(Edit(sourceOffset: position, value: .imageParagraphBoundary(endsParagraph: false)))
+                }
+                edits.append(Edit(sourceOffset: position, value: insertion, mode: localMode))
+                pendingImageParagraph = (imageParagraph.path, position)
+                continue
+            }
             if block, position > 0, originalText.character(at: position - 1) != 0x0a {
                 edits.append(Edit(sourceOffset: position, value: .lineBreak, mode: localMode))
             }
@@ -5713,6 +5804,8 @@ private struct EBookLayoutText {
                 edits.append(Edit(sourceOffset: position, value: .lineBreak, mode: localMode))
             }
         }
+        finishImageParagraph()
+        finishBoxes(before: nil)
         // Fixed-layout image elements keep their authored boxes in EBookFixedPage.
         let fixedMathRanges = chapter.fixedMarkup ? Set(chapter.elements.lazy.filter { $0.name == "math" }.map(\.range)) : []
         for formula in chapter.formulas where !chapter.fixedMarkup || fixedMathRanges.contains(formula.range) {
@@ -5727,6 +5820,20 @@ private struct EBookLayoutText {
             edits.append(Edit(sourceOffset: element.range.upperBound, value: .pageBoundary))
         }
         edits += typography.combinedText.map { Edit(sourceOffset: $0.source.lowerBound, value: .combined($0)) }
+        edits += typography.flowBoxLineBreaks.map { Edit(sourceOffset: $0, value: .transformedText("\u{2028}", $0..<($0 + 1))) }
+        attributed.enumerateAttribute(EBookTypography.uppercaseText, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+            guard value as? Bool == true else { return }
+            let run = originalText.substring(with: range)
+            var offset = range.location
+            for character in run {
+                let size = character.utf16.count
+                let uppercase = String(character).uppercased()
+                if uppercase != String(character) {
+                    edits.append(Edit(sourceOffset: offset, value: .transformedText(uppercase, offset..<(offset + size))))
+                }
+                offset += size
+            }
+        }
         let ordered = edits.enumerated().sorted { ($0.element.sourceOffset, $0.offset) < ($1.element.sourceOffset, $1.offset) }.map(\.element)
         let output = NSMutableAttributedString()
         var attachments: [Attachment] = []
@@ -5739,6 +5846,11 @@ private struct EBookLayoutText {
         var formulaMarks: [EBookLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
         var pageBoundaries: [Int] = []
+        var boxStarts: [[Int]: Int] = [:]
+        var boxes: [Box] = []
+        let boxLineFeed = NSAttributedString(string: "\n", attributes: [
+            .init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 1, nil)
+        ])
         let blockEnds = Set(authoredBlocks.map(\.element.range.upperBound))
         var trailingImages: [Int: Int] = [:]
         var offset = 0
@@ -5752,16 +5864,52 @@ private struct EBookLayoutText {
                 pageBoundaries.append(start)
                 offset = edit.sourceOffset
                 continue
+            case .imageParagraphBoundary(let endsParagraph):
+                let sourceHasBreak = edit.sourceOffset == attributed.length
+                    || originalText.character(at: edit.sourceOffset) == 0x0a
+                if start > 0, output.mutableString.character(at: start - 1) != 0x0a,
+                   !endsParagraph || !sourceHasBreak {
+                    let key = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
+                    let attributes = output.attribute(key, at: start - 1, effectiveRange: nil).map { [key: $0] } ?? [:]
+                    output.append(NSAttributedString(string: "\n", attributes: attributes))
+                }
+                if output.length == start {
+                    offset = edit.sourceOffset
+                    continue
+                }
+            case .boxEdge(let path, let opening):
+                guard let box = typography.flowBoxes[path] else { preconditionFailure("Missing flow box") }
+                if start > 0, output.mutableString.character(at: start - 1) != 0x0a { output.append(boxLineFeed) }
+                let edge = output.length
+                let height = opening ? box.topSpace : box.bottomSpace
+                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal))
+                if edit.sourceOffset == attributed.length || originalText.character(at: edit.sourceOffset) != 0x0a || opening {
+                    output.append(boxLineFeed)
+                }
+                if opening {
+                    boxStarts[path] = edge
+                } else if let lower = boxStarts.removeValue(forKey: path) {
+                    boxes.append(Box(range: lower..<output.length, style: box))
+                }
+            case .transformedText(let value, _):
+                let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
+                output.append(NSAttributedString(string: value, attributes: attributes))
+            case .listMarker(let marker):
+                let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
+                output.append(NSAttributedString(string: marker + "\t", attributes: attributes))
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
                 let index = min(max(0, edit.sourceOffset - 1), attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
                 output.append(NSAttributedString(string: isJoiner ? "\u{2060}" : "\n", attributes: style))
-            case let .image(reference, size, speech, link):
+            case let .image(reference, size, speech, link, paragraph):
                 attachments.append(.init(reference: reference, layoutOffset: output.length, size: size, speech: speech, link: link))
                 let ascent = localMode == .horizontal ? size.height : size.width
                 let advance = localMode == .horizontal ? size.width : size.height
-                output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode))
+                let attributes: [NSAttributedString.Key: Any] = paragraph.map {
+                    [.init(kCTParagraphStyleAttributeName as String): $0]
+                } ?? [:]
+                output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode, attributes: attributes))
             case .floatingImage(var item):
                 item.offset = output.length
                 floatingImages.append(item)
@@ -5865,6 +6013,7 @@ private struct EBookLayoutText {
         self.combinedMarks = combinedMarks
         self.formulaMarks = formulaMarks
         self.offsets = offsets
+        self.boxes = boxes.sorted { $0.range.lowerBound < $1.range.lowerBound }
         var blocks: [HorizontalBlock] = []
         for style in authoredBlocks {
             let source = style.element.range

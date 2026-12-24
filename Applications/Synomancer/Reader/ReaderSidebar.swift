@@ -167,7 +167,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedPDFToolbar
     @Environment(\.readerPDFSidebarInsets) private var pdfSidebarInsets
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
-    @Environment(\.readerWindowIsFullScreen) private var windowIsFullScreen
     @Environment(\.readerUsesNativeEbookTitlebar) private var usesNativeEbookTitlebar
     private var pdfSidebarInsetsChanged: ((PDFSidebarInsets) -> Void)?
     private var toolbarPosition: ReaderPDFToolbarPosition = .top
@@ -354,7 +353,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         #if os(macOS)
         .preference(key: ReaderEbookToolbarTheme.self,
-                    value: showsNativeEbookToolbar && isActive ? toolbarTheme : nil)
+                    value: showsNativeEbookToolbar && isActive ? publicationTheme : nil)
         .toolbar {
             if showsNativeEbookToolbar, let publicationTitle, isActive {
                 ToolbarItem(placement: .navigation) {
@@ -411,8 +410,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .menuIndicator(.hidden)
-            .foregroundStyle(Color(cgColor: EBookTypography.foreground(toolbarTheme)))
-            .environment(\.colorScheme, toolbarTheme == .dark ? .dark : .light)
+            .foregroundStyle(Color(cgColor: EBookTypography.foreground(publicationTheme)))
+            .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
             .readerTitlebarControls()
             .opacity(controlsVisible ? 1 : 0)
             .disabled(!controlsVisible)
@@ -649,15 +648,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         case .dark: Color(white: 0.10)
         }
     }
-    private var toolbarTheme: ReaderWebAppearance.Theme {
-        #if os(macOS)
-        if isEPUB && showsNativeEbookToolbar && windowIsFullScreen { return .light }
-        #endif
-        return publicationTheme
-    }
-
     private var publicationNavigation: some View {
-        let ink: Color = toolbarTheme == .dark ? .white : .black
+        let ink: Color = publicationTheme == .dark ? .white : .black
         return HStack(spacing: 12) {
             if showsPublicationBackButton {
                 #if os(iOS)

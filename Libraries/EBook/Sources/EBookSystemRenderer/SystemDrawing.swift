@@ -47,6 +47,7 @@ extension EBookLayout {
             drawRubyMatch(rubyMatch, page: index, in: context)
             return
         }
+        drawFlowBoxes(onPage: index, in: context)
         for table in page.inlineTables {
             context.saveGState()
             context.clip(to: table.frame)

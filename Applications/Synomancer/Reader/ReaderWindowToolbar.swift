@@ -96,11 +96,15 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     // The native title bar inherits the window appearance even with a custom toolbar background.
     private var epubColorScheme: ColorScheme? {
         guard isEPUB else { return nil }
-        return !isFullScreen && ebookTheme == .dark ? .dark : .light
+        return ebookTheme == .dark ? .dark : .light
+    }
+
+    private var ebookPaper: CGColor? {
+        ebookTheme.map(EBookTypography.background)
     }
 
     private var toolbarBackground: AnyShapeStyle {
-        if let ebookTheme { return AnyShapeStyle(Color(cgColor: EBookTypography.background(ebookTheme))) }
+        if let ebookPaper { return AnyShapeStyle(Color(cgColor: ebookPaper)) }
         return AnyShapeStyle(.background)
     }
 
@@ -112,6 +116,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .background {
                 ReaderWindowButtons(hidden: immersive, compactTitlebar: showsTabs,
+                                    titlebarPaper: isEPUB ? ebookPaper.flatMap(NSColor.init(cgColor:)) : nil,
                                     supportsTitlebarMouseActions: !immersive,
                                     titlebarChanged: { height, fullScreen in
                                         titlebarHeight = height
@@ -150,6 +155,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
 struct ReaderWindowButtons: NSViewRepresentable {
     let hidden: Bool
     let compactTitlebar: Bool
+    var titlebarPaper: NSColor?
     var supportsTitlebarMouseActions = false
     var titlebarChanged: ((CGFloat, Bool) -> Void)?
     var revealControls: (() -> Void)?
@@ -158,6 +164,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
 
     func updateNSView(_ view: Attachment, context: Context) {
         view.configureToolbar(compact: compactTitlebar)
+        view.setTitlebarPaper(titlebarPaper)
         view.setButtonsHidden(hidden)
         view.setTitlebarMouseActions(supportsTitlebarMouseActions)
         view.setImmersionReveal(hidden ? revealControls : nil)
@@ -167,6 +174,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
 
     static func dismantleNSView(_ view: Attachment, coordinator: ()) {
         view.restoreToolbarStyle()
+        view.setTitlebarPaper(nil)
         view.titlebarChanged = nil
         view.setTitlebarMouseActions(false)
         view.setImmersionReveal(nil)
@@ -180,6 +188,8 @@ struct ReaderWindowButtons: NSViewRepresentable {
         private var fullScreen = false
         private var compactTitlebar = false
         private var originalToolbarStyle: NSWindow.ToolbarStyle?
+        private var titlebarPaper: NSColor?
+        private var originalTitlebar: (backgroundColor: NSColor, isTransparent: Bool)?
         private var hidesButtons = false
         private var originalVisibility: [NSWindow.ButtonType: Bool] = [:]
         private var enablesTitlebarMouseActions = false
@@ -198,6 +208,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
                 }
                 contentLayoutObservation = nil
                 restoreToolbarStyle()
+                restoreTitlebarPaper()
                 titlebarHeight = nil
                 removeTitlebarMouseMonitor()
                 removeImmersionMonitor()
@@ -210,6 +221,7 @@ struct ReaderWindowButtons: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             configureToolbar(compact: compactTitlebar)
+            setTitlebarPaper(titlebarPaper)
             setButtonsHidden(hidesButtons)
             setTitlebarMouseActions(enablesTitlebarMouseActions)
             setImmersionReveal(revealControls)
@@ -244,7 +256,30 @@ struct ReaderWindowButtons: NSViewRepresentable {
             if toolbar.displayMode != .iconOnly { toolbar.displayMode = .iconOnly }
         }
 
+        func setTitlebarPaper(_ paper: NSColor?) {
+            titlebarPaper = paper
+            guard let window else { return }
+            guard let paper else {
+                restoreTitlebarPaper()
+                return
+            }
+            if originalTitlebar == nil {
+                originalTitlebar = (window.backgroundColor, window.titlebarAppearsTransparent)
+            }
+            if window.backgroundColor != paper { window.backgroundColor = paper }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        }
+
+        private func restoreTitlebarPaper() {
+            if let originalTitlebar, let window {
+                window.titlebarAppearsTransparent = originalTitlebar.isTransparent
+                window.backgroundColor = originalTitlebar.backgroundColor
+            }
+            originalTitlebar = nil
+        }
+
         @objc private func fullScreenChanged(_ notification: Notification) {
+            setTitlebarPaper(titlebarPaper)
             updateTitlebar()
         }
 

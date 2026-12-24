@@ -312,6 +312,12 @@ public struct EBookTypography {
         var alignment: CTTextAlignment = .natural
         /// @brief 嵌套列表项累计的起始侧缩进量。
         var listInset: CGFloat = 0
+        var listMarkerWidth: CGFloat?
+        var boxLeft: CGFloat = 0
+        var boxRight: CGFloat = 0
+        var marginBefore: CGFloat?
+        var marginAfter: CGFloat?
+        var uppercase = false
         /// @brief 段落首行缩进（`text-indent`）。
         var firstLineIndent: CGFloat = 0
         /// @brief 基础双向文本书写方向。
@@ -468,6 +474,29 @@ public struct EBookTypography {
     /// @brief 流式章节中各 `<table>` 元素路径到其对应书写坐标轴的映射。
     let tableAxes: [[Int]: EBookTableAxes]
     /// @brief 由内联元素通过 CSS `display: block` 引入的显式块级换行 UTF-16 偏移列表（升序）。
+    struct ImageParagraph {
+        let path: [Int]
+        let style: CTParagraphStyle
+    }
+    let imageParagraphs: [[Int]: ImageParagraph]
+    let listMarkers: [[Int]: String]
+    static let uppercaseText = NSAttributedString.Key("EBookUppercaseText")
+
+    struct FlowBox {
+        let background: CGColor?
+        let borders: [EBookBoxBorder.Side: EBookBoxBorder]
+        let padding: EBookBoxInsets
+        let margin: EBookBoxInsets
+        let left: CGFloat
+        let right: CGFloat
+
+        var topSpace: CGFloat { margin.top + padding.top + (borders[.top]?.visibleWidth ?? 0) }
+        var bottomSpace: CGFloat { margin.bottom + padding.bottom + (borders[.bottom]?.visibleWidth ?? 0) }
+    }
+
+    let flowBoxes: [[Int]: FlowBox]
+    let flowBoxLineBreaks: Set<Int>
+
     let authoredBlockBreaks: [Int]
     let authoredPageBreaks: [[Int]: (before: Bool, after: Bool)]
     /// @brief 流式横排章节中带有 CSS/HTML `clear` 清除浮动属性的元素路径到取值的映射。
@@ -520,19 +549,23 @@ public struct EBookTypography {
         var recentAttributes: [(style: Style, mode: EBookWritingMode, paragraph: CTParagraphStyle,
                                 values: [NSAttributedString.Key: Any])] = []
         var nextSlot = 0
+        func coreTextParagraph(for paragraph: Style) -> CTParagraphStyle {
+            let key = ParagraphKey(alignment: paragraph.alignment, direction: paragraph.direction,
+                                   size: paragraph.size, lineHeight: paragraph.lineHeight,
+                                   listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent,
+                                   listMarkerWidth: paragraph.listMarkerWidth,
+                                   boxLeft: paragraph.boxLeft, boxRight: paragraph.boxRight,
+                                   marginBefore: paragraph.marginBefore, marginAfter: paragraph.marginAfter)
+            if let cached = paragraphs[key] { return cached }
+            let resolved = Self.paragraph(key, appearance: appearance)
+            if paragraphs.count < 128 { paragraphs[key] = resolved }
+            return resolved
+        }
+
         func textAttributes(for style: Style, mode: EBookWritingMode,
                             enclosing: Style? = nil) -> [NSAttributedString.Key: Any] {
             let paragraph = enclosing ?? style
-            let key = ParagraphKey(alignment: paragraph.alignment, direction: paragraph.direction,
-                                   size: paragraph.size, lineHeight: paragraph.lineHeight,
-                                   listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent)
-            let resolved: CTParagraphStyle
-            if let cached = paragraphs[key] {
-                resolved = cached
-            } else {
-                resolved = Self.paragraph(key, appearance: appearance)
-                if paragraphs.count < 128 { paragraphs[key] = resolved }
-            }
+            let resolved = coreTextParagraph(for: paragraph)
             if !chapter.fixedMarkup, let cached = recentAttributes.first(where: {
                 $0.paragraph === resolved && $0.mode == mode && $0.style == style
             }) {
@@ -540,6 +573,7 @@ public struct EBookTypography {
             }
             var attributes = Self.attributes(for: style, mode: mode, appearance: appearance, paragraph: resolved,
                                              fonts: &fontCache, embedded: &embedded)
+            if style.uppercase { attributes[Self.uppercaseText] = true }
             if style.direction != paragraph.direction, style.direction != .natural {
                 attributes[.init(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
             }
@@ -587,6 +621,10 @@ public struct EBookTypography {
         var hidden: Set<[Int]> = []
         var clearances: [[Int]: String] = [:]
         var paragraphPaths = Set<[Int]>()
+        var listMarkers: [[Int]: String] = [:]
+        var flowBoxes: [[Int]: FlowBox] = [:]
+        var insideFlowBox = Set<[Int]>()
+        var flowBoxLineBreaks = Set<Int>()
         let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
         var bodyStyle: Style?
@@ -596,7 +634,75 @@ public struct EBookTypography {
             let inherited = styles[parent] ?? initialStyle
             let declarations = chapter.fixedMarkup && element.namespace == EBookMarkup.svgNamespace
                 ? stylesheet.svgDeclarations(for: element) : stylesheet.declarations(for: element)
-            let style = resolve(element, declarations: declarations, inherited: inherited)
+            var style = resolve(element, declarations: declarations, inherited: inherited)
+            style.listMarkerWidth = nil
+            let display = declarations["display"]?.lowercased()
+            if display == "none" || hidden.contains(parent) { hidden.insert(element.path) }
+            style.marginBefore = nil
+            style.marginAfter = nil
+            if !chapter.fixedMarkup {
+                switch declarations["text-transform"]?.lowercased() {
+                case "uppercase": style.uppercase = true
+                case "none", "lowercase", "capitalize", "initial": style.uppercase = false
+                default: break
+                }
+            }
+            if !chapter.fixedMarkup, !hidden.contains(element.path), !tableContent.contains(parent),
+               style.mode == .horizontal, declarations["visibility"] != "hidden" {
+                func insets(_ property: String) -> EBookBoxInsets {
+                    func side(_ side: String) -> CGFloat {
+                        let points = declarations[property + "-" + side].flatMap {
+                            Self.spacingLength($0, em: style.size, rem: baseSize)
+                        } ?? 0
+                        return points.isFinite ? min(max(0, points), baseSize * 5) : 0
+                    }
+                    return .init(top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left"))
+                }
+                var boxed = insideFlowBox.contains(parent)
+                if !element.range.isEmpty, ["div", "aside", "section", "blockquote"].contains(element.name),
+                   display == "block" || (display == nil && element.isBlock) {
+                    let color = EBookCSSColor.resolve(declarations["background-color"])
+                    let borders = EBookBoxBorder.resolve(declarations) {
+                        (style.size, EBookCSSColor.resolve(declarations["color"] ?? style.color))
+                    }
+                    if color.map({ $0.alpha > 0 }) == true || borders.values.contains(where: { $0.visibleWidth > 0 }) {
+                        let padding = insets("padding")
+                        let margin = insets("margin")
+                        let widths = EBookBoxBorder.insets(for: borders)
+                        flowBoxes[element.path] = .init(background: color, borders: borders,
+                            padding: padding, margin: margin,
+                            left: inherited.boxLeft + margin.left, right: inherited.boxRight + margin.right)
+                        style.boxLeft += margin.left + padding.left + widths.left
+                        style.boxRight += margin.right + padding.right + widths.right
+                        boxed = true
+                    }
+                } else if boxed, Self.paragraphNames.contains(element.name) || display == "block" {
+                    let margin = insets("margin")
+                    style.boxLeft += margin.left
+                    style.boxRight += margin.right
+                    if declarations["margin-top"] != nil { style.marginBefore = margin.top }
+                    if declarations["margin-bottom"] != nil { style.marginAfter = margin.bottom }
+                }
+                if boxed {
+                    insideFlowBox.insert(element.path)
+                    if element.name == "br", let offset = element.range.last, source.character(at: offset) == 0x0a {
+                        flowBoxLineBreaks.insert(offset)
+                    }
+                    if let color = declarations["color"], EBookCSSColor.resolve(color) != nil { style.color = color }
+                }
+            }
+            if !chapter.fixedMarkup, !hidden.contains(element.path), !element.range.isEmpty,
+               style.mode == .horizontal, style.direction != .rightToLeft,
+               element.name == "li", display == nil || display == "list-item",
+               let list = chapter.element(at: parent), list.name == "ul" {
+                let kind = declarations["list-style-type"] ?? stylesheet.declarations(for: list)["list-style-type"] ?? "disc"
+                if let marker = ["disc": "•", "circle": "◦", "square": "▪"][kind.lowercased()] {
+                    listMarkers[element.path] = marker
+                    let width = style.size
+                    style.listMarkerWidth = width
+                    style.listInset += width
+                }
+            }
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
             styles[element.path] = style
             if !chapter.fixedMarkup, element.name == "table" {
@@ -607,8 +713,6 @@ public struct EBookTypography {
                 combinationScopes[element.path] = style.combination == inherited.combination
                     ? combinationScopes[parent] ?? element.path : element.path
             }
-            let display = declarations["display"]?.lowercased()
-            if display == "none" || hidden.contains(parent) { hidden.insert(element.path) }
             if !chapter.fixedMarkup, !hidden.contains(element.path), element.namespace != EBookMarkup.svgNamespace,
                display == "block" || (display != "inline" && element.isBlock) {
                 func forcesPage(_ property: String) -> Bool {
@@ -645,6 +749,9 @@ public struct EBookTypography {
         let documentStyle = bodyStyle ?? styles[[]] ?? initialStyle
         let mode = documentStyle.mode
         writingMode = mode
+        self.listMarkers = listMarkers
+        self.flowBoxes = flowBoxes
+        self.flowBoxLineBreaks = flowBoxLineBreaks
         authoredBlockBreaks = blockBreaks.sorted()
         authoredPageBreaks = pageBreaks
         floatClearances = clearances
@@ -664,6 +771,7 @@ public struct EBookTypography {
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         let definitionOutput = NSMutableAttributedString(string: chapter.fixedMarkup ? chapter.svgDefinitionText.string : "",
                                                          attributes: defaults)
+        var imageParagraphs: [[Int]: ImageParagraph] = [:]
         // Reuse the resolved styles. Only previously visited parents have a run mode,
         // so the root still compares against the document defaults, not its own style.
         for element in chapter.elements {
@@ -677,6 +785,12 @@ public struct EBookTypography {
             let runMode = local ? style.mode : horizontalPaths.contains(element.path) ? .horizontal : writingMode
             let parentMode = inheritedMode ?? writingMode
             modeByPath[element.path] = runMode
+            if !chapter.fixedMarkup, element.image != nil || element.name == "img",
+               let path = Self.paragraphPath(for: element, paragraphs: paragraphPaths),
+               path != element.path, let block = chapter.element(at: path), block.range.isEmpty,
+               let paragraph = styles[path] {
+                imageParagraphs[element.path] = ImageParagraph(path: path, style: coreTextParagraph(for: paragraph))
+            }
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
             if definitionRange != nil || (!element.range.isEmpty && (style != parent || runMode != parentMode)) {
                 let enclosing = Self.paragraphStyle(for: element, in: styles, paragraphs: paragraphPaths)
@@ -697,6 +811,7 @@ public struct EBookTypography {
                 target.addAttributes(attributes, range: range)
             }
         }
+        self.imageParagraphs = imageParagraphs
         let wordSpacings = styles.compactMapValues { $0.wordSpacing == 0 ? nil : $0.wordSpacing }
         try Self.applyWordSpacing(to: output, source: chapter.text, spacings: wordSpacings, scale: textScale)
         try Self.applyWordSpacing(to: definitionOutput, source: chapter.svgDefinitionText, spacings: wordSpacings, scale: textScale)
@@ -1027,9 +1142,13 @@ public struct EBookTypography {
      */
     private static func paragraphStyle(for element: EBookChapter.Element, in styles: [[Int]: Style],
                                        paragraphs: Set<[Int]>) -> Style? {
+        paragraphPath(for: element, paragraphs: paragraphs).flatMap { styles[$0] }
+    }
+
+    private static func paragraphPath(for element: EBookChapter.Element, paragraphs: Set<[Int]>) -> [Int]? {
         var path = element.path
         while true {
-            if paragraphs.contains(path) { return styles[path] }
+            if paragraphs.contains(path) { return path }
             guard !path.isEmpty else { return nil }
             path.removeLast()
         }
@@ -1951,6 +2070,11 @@ public struct EBookTypography {
         let listInset: CGFloat
         /// @brief 首行缩进基准量。
         let firstLineIndent: CGFloat
+        let listMarkerWidth: CGFloat?
+        let boxLeft: CGFloat
+        let boxRight: CGFloat
+        let marginBefore: CGFloat?
+        let marginAfter: CGFloat?
     }
 
     /**
@@ -1964,27 +2088,34 @@ public struct EBookTypography {
         let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var alignment = style.alignment
         var direction = style.direction
-        var gap = 6.0 * textScale
-        let head = style.listInset * textScale
-        let indent = head + style.firstLineIndent * textScale
-        var leading = appearance.lineSpacing.additionalLeading(at: style.size, publicationLineHeight: style.lineHeight) * textScale
-        return withUnsafePointer(to: &alignment) { alignment in
-            withUnsafePointer(to: &direction) { direction in
-                withUnsafePointer(to: &gap) { gap in
-                    withUnsafePointer(to: &leading) { leading in
-                        withUnsafePointer(to: indent) { indent in
-                            withUnsafePointer(to: head) { head in
-                                let settings = [
-                                    CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
-                                    CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
-                                    CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
-                                    CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading),
-                                    CTParagraphStyleSetting(spec: .headIndent, valueSize: MemoryLayout<CGFloat>.size, value: head),
-                                    CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: indent)
-                                ]
-                                return CTParagraphStyleCreate(settings, settings.count)
-                            }
-                        }
+        let rtl = direction == .rightToLeft
+        let head = (style.listInset + (rtl ? style.boxRight : style.boxLeft)) * textScale
+        let indent = head + (style.listMarkerWidth.map { -$0 } ?? style.firstLineIndent) * textScale
+        let lengths: [(CTParagraphStyleSpecifier, CGFloat)] = [
+            (.headIndent, head), (.firstLineHeadIndent, indent),
+            (.tailIndent, -(rtl ? style.boxLeft : style.boxRight) * textScale),
+            (.paragraphSpacingBefore, (style.marginBefore ?? 0) * textScale),
+            (.paragraphSpacing, (style.marginAfter ?? (style.listMarkerWidth == nil ? 6 : 0)) * textScale),
+            (.lineSpacingAdjustment, appearance.lineSpacing.additionalLeading(at: style.size, publicationLineHeight: style.lineHeight) * textScale)
+        ]
+        let values = lengths.map(\.1)
+        return values.withUnsafeBufferPointer { values in
+            withUnsafePointer(to: &alignment) { alignment in
+                withUnsafePointer(to: &direction) { direction in
+                    var settings = [
+                        CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
+                        CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction)
+                    ]
+                    for (index, length) in lengths.enumerated() {
+                        settings.append(CTParagraphStyleSetting(spec: length.0, valueSize: MemoryLayout<CGFloat>.size,
+                                                                value: values.baseAddress! + index))
+                    }
+                    guard style.listMarkerWidth != nil else { return CTParagraphStyleCreate(settings, settings.count) }
+                    let tabs = [CTTextTabCreate(.left, head, [:] as CFDictionary)] as CFArray
+                    return withUnsafePointer(to: tabs) { tabStops in
+                        settings.append(CTParagraphStyleSetting(spec: .tabStops,
+                                                                valueSize: MemoryLayout<CFArray>.size, value: tabStops))
+                        return CTParagraphStyleCreate(settings, settings.count)
                     }
                 }
             }

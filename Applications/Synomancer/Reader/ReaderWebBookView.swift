@@ -183,11 +183,15 @@ struct ReaderReflowBookView: View {
         #endif
     }
 
+    private var effectivePaperTheme: ReaderWebAppearance.Theme {
+        session.layout?.configuration.appearance.theme ?? appearance.theme
+    }
+
     private var readerAndSidebar: some View {
         let sections: [ReaderSidebarSection] = (bookmarkPanel == nil ? [.contents, .annotations]
             : [.contents, .bookmarks, .annotations]) + (canOpenAI ? [.ai] : [])
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
-                                         publicationTitle: book.title, publicationTheme: appearance.theme,
+                                         publicationTitle: book.title, publicationTheme: effectivePaperTheme,
                                          isEPUB: book.format == .epub,
                                          publicationPosition: publicationNavigatorPosition,
                                          publicationDeletion: publicationDeletion,
@@ -336,7 +340,7 @@ struct ReaderReflowBookView: View {
         let showsFooterOptions = !editsDesktopBookmarks && !hasIPadEPUBToolbar
         let footerOptionsWidth: CGFloat = hasIPadEPUBToolbar ? 0 : 48
         let position = canScrub ? session.ebookPosition : nil
-        let theme = session.layout?.configuration.appearance.theme ?? appearance.theme
+        let theme = effectivePaperTheme
         let paper = Color(cgColor: EBookTypography.background(theme))
         let footerInk = progressInFooter ? Color(cgColor: EBookTypography.foreground(theme)) : nil
         return ZStack {

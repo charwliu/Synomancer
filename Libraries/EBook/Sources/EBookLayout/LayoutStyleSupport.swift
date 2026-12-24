@@ -31,7 +31,7 @@ public protocol LayoutStyleSupport: ChapterStyleSupport {}
 
 /// @brief 排版层额外纳入保留与处理的 CSS 属性名集合（含 Flex、Grid、边框与圆角属性）。
 private let layoutProperties = EBookFlexLayout.properties.union(EBookGridLayout.properties)
-    .union(["font", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"])
+    .union(["font", "list-style-type", "text-transform", "text-decoration-style", "text-decoration-color", "text-decoration-thickness", "text-underline-offset"])
     .union(EBookBoxBorder.properties).union(EBookBoxCorners.properties)
 
 public extension LayoutStyleSupport {
@@ -152,14 +152,14 @@ public extension LayoutStyleSupport {
      * @return 属于字体、文字装饰、边框、Flex 或 Grid 简写属性时返回 `true`。
      */
     static func isShorthand(_ property: String) -> Bool {
-        property == "font" || property == "text-decoration" || EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
+        property == "font" || property == "text-decoration" || property == "padding" || EBookBoxBorder.isShorthand(property) || EBookFlexLayout.shorthands.contains(property)
             || EBookGridLayout.shorthands.contains(property)
     }
 
     /**
      * @brief 将排版层支持的 CSS 简写属性展开为对应的长写属性字典。
      *
-     * 支持 Flex、Grid、`inset`、`margin`、`mask`、`marker`、`border-radius`、
+     * 支持 Flex、Grid、`inset`、`margin`、`padding`、`mask`、`marker`、`border-radius`、
      * `background` 以及各类 `border` 简写属性。
      *
      * @param property CSS 简写属性名。
@@ -177,15 +177,18 @@ public extension LayoutStyleSupport {
         switch property {
         case "font", "text-decoration":
             return CSSSyntax.typographyDeclarations(property, value: value, pending: pending)
-        case "inset", "margin":
-            let sides = EBookBoxBorder.Side.allCases.map { property == "margin" ? "margin-\($0.rawValue)" : $0.rawValue }
+        case "inset", "margin", "padding":
+            let sides = EBookBoxBorder.Side.allCases.map { property == "inset" ? $0.rawValue : "\(property)-\($0.rawValue)" }
             if pending { return Dictionary(uniqueKeysWithValues: sides.map { ($0, value) }) }
             let insets = EBookCSS.words(in: value[...]).map { $0.lowercased() }
             if insets.count == 1, ["inherit", "initial", "unset", "revert", "revert-layer"].contains(insets[0]) {
                 return Dictionary(uniqueKeysWithValues: sides.map { ($0, insets[0]) })
             }
             guard (1...4).contains(insets.count),
-                  insets.allSatisfy({ $0 == "auto" || EBookCSSMeasurement($0, allowsViewportUnits: true) != nil }) else { return [:] }
+                  insets.allSatisfy({
+                      ($0 == "auto" && property != "padding") ||
+                          EBookCSSMeasurement($0, nonnegative: property == "padding", allowsViewportUnits: true) != nil
+                  }) else { return [:] }
             return Dictionary(uniqueKeysWithValues: zip(sides, EBookBoxCorners.expand(insets)))
         case "mask":
             return EBookSVGMasks.shorthand(value)

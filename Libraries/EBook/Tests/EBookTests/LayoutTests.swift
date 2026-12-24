@@ -4,6 +4,7 @@
 import SVG
 import SVGSystemRenderer
 import EBookStyles
+import PDFKit
 import XCTest
 @_spi(Reader) import EBook
 
@@ -193,6 +194,214 @@ final class LayoutTests: XCTestCase {
             XCTAssertTrue(contents.pages[page].columns.contains { $0.bounds.insetBy(dx: -0.5, dy: -0.5).contains(first) })
             print("EFFORTLESS_ENGLISH columns=\(columns) titlePage=\(title + 1) copyrightPage=\(copyright + 1) contentsSectionPage=\(page + 1)")
         }
+    }
+
+    func testWrappedImagesKeepTheirCenteredParagraphs() throws {
+        let art = """
+          <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+            <rect width="100" height="50" fill="blue"/>
+          </svg>
+          """
+        let book = try LayoutBook(["""
+            <p>Before.</p>
+            <p style="text-align:center"><span><img src="art.svg" alt="One"/></span></p>
+            <p style="text-align:center"><a href="#target"><span><img src="art.svg" alt="Two"/></span></a></p>
+            <p style="text-align:center"><span><img src="art.svg" alt="Pair left"/><img src="art.svg" alt="Pair right"/></span></p>
+            <p>After.</p>
+            """], images: ["art.svg": Data(art.utf8)])
+        let chapter = try book.chapter(at: 0)
+        let size = CGSize(width: 460, height: 540)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: [:])
+        XCTAssertEqual(layout.pages.count, 1)
+        let bounds = try XCTUnwrap(layout.pages.first?.columns.first?.bounds)
+        let images = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: size)).filter(\.isImage)
+        XCTAssertEqual(images.map(\.label), ["One", "Two", "Pair left", "Pair right"])
+        guard images.count == 4 else { return }
+        for image in images.prefix(2) {
+            XCTAssertEqual(image.frame.midX, bounds.midX, accuracy: 1)
+        }
+        XCTAssertLessThanOrEqual(images[0].frame.maxY, images[1].frame.minY)
+        XCTAssertLessThanOrEqual(images[1].frame.maxY, images[2].frame.minY)
+        XCTAssertEqual(images[2].frame.minY, images[3].frame.minY, accuracy: 1)
+        XCTAssertEqual(images[2].frame.union(images[3].frame).midX, bounds.midX, accuracy: 1)
+        let source = chapter.text.string as NSString
+        let before = try XCTUnwrap(layout.selectionRects(for: 0..<1, onPage: 0).first)
+        let afterOffset = source.range(of: "After.").location
+        XCTAssertNotEqual(afterOffset, NSNotFound)
+        guard afterOffset != NSNotFound else { return }
+        let after = try XCTUnwrap(layout.selectionRects(for: afterOffset..<(afterOffset + 1), onPage: 0).first)
+        XCTAssertLessThanOrEqual(before.maxY, images[0].frame.minY)
+        XCTAssertLessThanOrEqual(images[3].frame.maxY, after.minY)
+    }
+
+    func testEffortlessEnglishChapterOneIllustrationLines() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
+        }
+        let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
+                                  paths: ["text/part0002.html"])
+        let chapter = try book.chapter(at: 0)
+        let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        // Leave room for both drawings and their neighboring paragraphs.
+        let size = CGSize(width: 1100, height: 3000)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: images)
+        let column = try XCTUnwrap(layout.pages.first?.columns.first?.bounds)
+        let excerpt = chapter.text.string as NSString
+        let visible = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: size))
+        let ink = CharacterSet.whitespacesAndNewlines.inverted
+        var frames: [CGRect] = []
+        for name in ["00003.jpeg", "00004.jpeg"] {
+            let element = try XCTUnwrap(chapter.elements.first { $0.image?.path.hasSuffix("/" + name) == true })
+            let graphic = try XCTUnwrap(visible.first { $0.id == .image(element.path) })
+            XCTAssertEqual(graphic.frame.midX, column.midX, accuracy: 1, name)
+            let offset = element.range.lowerBound
+            let preceding = excerpt.rangeOfCharacter(from: ink, options: .backwards, range: NSRange(0..<offset))
+            let following = excerpt.rangeOfCharacter(from: ink, range: NSRange(offset..<excerpt.length))
+            XCTAssertNotEqual(preceding.location, NSNotFound, name)
+            XCTAssertNotEqual(following.location, NSNotFound, name)
+            guard preceding.location != NSNotFound, following.location != NSNotFound else { return }
+            let before = try XCTUnwrap(layout.selectionRects(for: preceding.location..<NSMaxRange(preceding), onPage: 0).first)
+            let after = try XCTUnwrap(layout.selectionRects(for: following.location..<NSMaxRange(following), onPage: 0).first)
+            XCTAssertLessThanOrEqual(before.maxY, graphic.frame.minY + 1, name)
+            XCTAssertLessThanOrEqual(graphic.frame.maxY, after.minY + 1, name)
+            frames.append(graphic.frame)
+        }
+        XCTAssertLessThan(frames[0].maxY, frames[1].minY)
+    }
+
+    func testEffortlessEnglishCalloutContinuesAcrossPages() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
+        }
+        let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
+                                  paths: ["text/part0002.html"])
+        let chapter = try book.chapter(at: 0)
+        let size = CGSize(width: 440, height: 420)
+        let appearance = LayoutAppearance(theme: .paper, columns: .single)
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+        let callout = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "magglassbg" })
+        let title = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "boxtitle" })
+        let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+        let source = chapter.text.string as NSString
+        let needle = "Not \"lazy\" English"
+        let titleRange = source.range(of: needle, range: NSRange(title.range))
+        XCTAssertNotEqual(titleRange.location, NSNotFound)
+        guard titleRange.location != NSNotFound else { return }
+        XCTAssertEqual(typography.attributed.attribute(EBookTypography.uppercaseText,
+                                                        at: titleRange.location, effectiveRange: nil) as? Bool, true)
+
+        let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance),
+                                     imageDimensions: dimensions)
+        let pages = layout.pages.indices.filter { !layout.flowBoxFragments(onPage: $0).isEmpty }
+        XCTAssertGreaterThan(pages.count, 2)
+        let head = try XCTUnwrap(pages.first)
+        let tail = try XCTUnwrap(pages.last)
+        let opening = try XCTUnwrap(layout.flowBoxFragments(onPage: head).first)
+        XCTAssertEqual(opening.borders[.top]?.width, 20)
+        XCTAssertEqual(opening.borders[.top]?.color, EBookCSSColor.resolve("#000"))
+        XCTAssertNil(opening.borders[.bottom])
+        XCTAssertEqual(opening.background, EBookCSSColor.resolve("#ccc"))
+        let closing = try XCTUnwrap(layout.flowBoxFragments(onPage: tail).last)
+        XCTAssertNil(closing.borders[.top])
+        XCTAssertEqual(closing.borders[.bottom]?.width, 20)
+        for page in pages.dropFirst().dropLast() {
+            let fragment = try XCTUnwrap(layout.flowBoxFragments(onPage: page).first)
+            let bounds = try XCTUnwrap(layout.pages[page].columns.first?.bounds)
+            XCTAssertEqual(fragment.background, opening.background)
+            XCTAssertTrue(fragment.borders.isEmpty)
+            XCTAssertEqual(fragment.rect.minY, bounds.minY, accuracy: 0.5)
+            XCTAssertEqual(fragment.rect.maxY, bounds.maxY, accuracy: 0.5)
+        }
+
+        func assertPixel(on page: Int, x: CGFloat, y: CGFloat, gray: UInt8) throws {
+            let context = try XCTUnwrap(CGContext(data: nil, width: Int(size.width), height: Int(size.height),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+            SystemPageRenderer().draw(EBookNativePage(layout: layout, index: page), in: context)
+            let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let offset = Int(y) * context.bytesPerRow + Int(x) * 4
+            for channel in 0..<3 {
+                XCTAssertEqual(Int(pixels[offset + channel]), Int(gray), accuracy: 1)
+            }
+        }
+        try assertPixel(on: head, x: opening.rect.minX + 3, y: opening.rect.minY + 10, gray: 0)
+        try assertPixel(on: tail, x: closing.rect.minX + 3, y: closing.rect.maxY - 10, gray: 0)
+        let middle = try XCTUnwrap(pages.dropFirst().dropLast().first)
+        let middleBox = try XCTUnwrap(layout.flowBoxFragments(onPage: middle).first)
+        try assertPixel(on: middle, x: middleBox.rect.minX + 3, y: middleBox.rect.minY + 3, gray: 204)
+        try assertPixel(on: middle, x: middleBox.rect.minX + 3, y: middleBox.rect.maxY - 3, gray: 204)
+
+        let titlePage = try XCTUnwrap(layout.pageIndex(forLogicalOffset: titleRange.location))
+        let titleRects = layout.selectionRects(for: titleRange.location..<NSMaxRange(titleRange), onPage: titlePage)
+        let titleBounds = titleRects.reduce(CGRect.null) { $0.union($1) }
+        let titleBox = try XCTUnwrap(layout.flowBoxFragments(onPage: titlePage).first)
+        XCTAssertEqual(titleBounds.midX, titleBox.rect.midX, accuracy: 1)
+        let data = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        var mediaBox = CGRect(origin: .zero, size: size)
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &mediaBox, nil))
+        pdf.beginPDFPage(nil)
+        pdf.translateBy(x: 0, y: size.height)
+        pdf.scaleBy(x: 1, y: -1)
+        SystemPageRenderer().draw(EBookNativePage(layout: layout, index: titlePage), in: pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let renderedText = try XCTUnwrap(PDFDocument(data: data as Data)?.page(at: 0)?.string)
+        XCTAssertTrue(renderedText.contains(needle.uppercased()))
+        XCTAssertTrue(layout.visibleText(onPage: titlePage).contains(needle))
+
+        let paragraph = try XCTUnwrap(chapter.elements.first {
+            $0.attributes["class"] == "boxtext" && $0.path.starts(with: callout.path)
+        })
+        let textPage = try XCTUnwrap(layout.pageIndex(forLogicalOffset: paragraph.range.lowerBound))
+        let paragraphBox = try XCTUnwrap(layout.flowBoxFragments(onPage: textPage).first)
+        let text = layout.selectionRects(for: paragraph.range, onPage: textPage)
+        XCTAssertFalse(text.isEmpty)
+        for line in text {
+            XCTAssertGreaterThanOrEqual(line.minX + 0.5, paragraphBox.rect.minX + 8)
+            XCTAssertLessThanOrEqual(line.maxX - 0.5, paragraphBox.rect.maxX - 8)
+        }
+    }
+
+    func testEffortlessEnglishChapterFourBulletList() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
+        }
+        let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
+                                  paths: ["text/part0005.html"])
+        let chapter = try book.chapter(at: 0)
+        let list = try XCTUnwrap(chapter.elements.first { $0.name == "ul" })
+        let items = chapter.elements.filter { $0.name == "li" && Array($0.path.dropLast()) == list.path }
+        XCTAssertEqual(items.count, 11)
+        let size = CGSize(width: 440, height: 3200)
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+        let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: .init(), publication: book)
+        XCTAssertEqual(items.compactMap { typography.listMarkers[$0.path] }, Array(repeating: "•", count: items.count))
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: [:])
+        let column = try XCTUnwrap(layout.pages.first?.columns.first)
+        var itemTop: CGFloat = 0
+        var bodyIndent: CGFloat?
+        for item in items {
+            let start = item.range.lowerBound
+            let first = try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: 0).first)
+            XCTAssertGreaterThan(first.minY, itemTop)
+            itemTop = first.minY
+            XCTAssertGreaterThan(first.minX, column.bounds.minX + 8)
+            if let bodyIndent { XCTAssertEqual(first.minX, bodyIndent, accuracy: 1) }
+            bodyIndent = first.minX
+        }
+        let longItem = try XCTUnwrap(items.dropFirst(8).first)
+        let wrapped = layout.selectionRects(for: longItem.range, onPage: 0)
+        XCTAssertGreaterThan(wrapped.count, 1)
+        let start = try XCTUnwrap(bodyIndent)
+        for line in wrapped { XCTAssertEqual(line.minX, start, accuracy: 1) }
+        XCTAssertFalse(layout.visibleText(onPage: 0).contains("•"))
     }
 
     func testWhereMoneyIndexLeadingPadding() throws {
