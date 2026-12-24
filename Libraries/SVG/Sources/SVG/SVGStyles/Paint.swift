@@ -26,10 +26,14 @@ extension CSSComputedStyle {
     /**
      * @brief 指示该元素在水平与垂直方向上是否均允许内容溢出显示。
      *
-     * @note `CSSCascade` 会在 SVG 布局前将 `overflow` 简写展开为 `overflow-x` 与 `overflow-y`。
+     * @note 静态 SVG 视口没有滚动容器，`auto` 与 `visible` 均允许溢出。
      */
     var showsOverflow: Bool {
-        self["overflow-x"]?.tokens.lowercased() == "visible" && self["overflow-y"]?.tokens.lowercased() == "visible"
+        func allowsOverflow(_ axis: String) -> Bool {
+            let value = self[axis]?.tokens.lowercased()
+            return value == "visible" || value == "auto"
+        }
+        return allowsOverflow("overflow-x") && allowsOverflow("overflow-y")
     }
 
     /**

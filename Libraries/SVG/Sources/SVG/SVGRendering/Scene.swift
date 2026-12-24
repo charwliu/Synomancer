@@ -685,16 +685,17 @@ final class SceneBuilder {
             guard width >= 0, height >= 0 else { throw SVGError.invalidGeometry }
             if width == 0 || height == 0 { return }
             let size = try Size2D(width: width, height: height).checked()
-            var mapping = Affine2D.identity
-            if let box = try svgViewBox(node.attributes["viewBox"]) {
-                mapping = try svgMapping(box, size, node.attributes["preserveAspectRatio"])
-                local = try Geometry64.compose(local, mapping)
-                childSize = box.size
-                referenceViewport = box
-            } else {
-                childSize = size
-                referenceViewport = .init(origin: .zero, size: size)
+            let box = try svgViewBox(node.attributes["viewBox"])
+            let mapping = try box.map { try svgMapping($0, size, node.attributes["preserveAspectRatio"]) } ?? .identity
+            referenceViewport = box ?? .init(origin: .zero, size: size)
+            childSize = referenceViewport.size
+            if node.name == "symbol" {
+                let position = try Point2D(shapes.x("x"), shapes.y("y"))
+                let reference = try svgSymbolReference(node.attributes, mapping: mapping, user: childSize)
+                let placement = position - reference
+                local = try Geometry64.compose(local, .init(translationX: placement.x, y: placement.y))
             }
+            if box != nil { local = try Geometry64.compose(local, mapping) }
             if id != 0, !style.showsOverflow {
                 viewportClip = try Geometry64.inverse(mapping).enclosing(.init(origin: .zero, size: size))
             }

@@ -115,6 +115,8 @@ public struct SVGDocument: Sendable {
             }
             if let inline = node.attributes["style"] { try collectCSS(inline) }
             if node.name == "style" {
+                let type = node.attributes["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                guard type.isEmpty || type == "text/css" else { continue }
                 guard styles.count < 256 else { throw SVGError.limitExceeded }
                 let sheet = try CSSSheet(node.text, source: source)
                 for entry in sheet.imports { try collect(entry.reference) }

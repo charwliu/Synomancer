@@ -62,7 +62,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 例如将 100 × 50 的 viewBox 以 xMidYMid meet 映入原点为 (10, 20) 的 200 × 200 视口。统一倍率为 2，上下各留 50，局部原点映到 (10, 70)。slice 时倍率为 4，局部原点映到 (−90, 20)。剪裁矩形仍从 (10, 20) 开始。命中先验证各祖先裁剪，再逆映射到局部图元，奇异变换不得用单位矩阵替代。设备缩放只在输出边界应用一次。
 
-- 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。显式 overflow 为 visible 时允许溢出。奇异变换下子树不可见且不参与命中。
+- 嵌套 svg 与 symbol 默认裁剪到实例视口。viewBox 映射前的视口反算到局部坐标，绘制和命中使用相同范围。静态视口在两个轴上均允许 `overflow: visible` 或 `auto` 时显示溢出内容。symbol 可声明位置与内容参考点，各次 use 独立绑定宽高、参考点和裁剪。奇异变换下子树不可见且不参与命中。
 - [文字装饰](Sources/SVG/SVGText/Decorations.swift) 使用 CSS 求值结果，在定位后的基线上合并相邻水平字形簇，输出实线、双线、虚线、点线或波浪线矢量命令。装饰继承文字分组、裁剪和填充透明度，不产生新的原文或命中。下划线与上划线先于字形绘制，删除线最后绘制。虚线、点线与波浪线的展开计入场景段数预算。未显式指定的线宽和偏移按字号估算。
 
 ## 局部特效与命中
@@ -1090,6 +1090,47 @@ macOS 与 iPad 模拟器分别使用 HarfBuzz 和 Core Text 完成 692 例严格
 macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 完成 695 例严格回归与 1,679 例全量对照。
 三个用例在双后端均转为匹配，其他像素指标与第七十四阶段逐例一致。系统匹配 1,545 例，
 Metal 匹配 1,546 例。两端的系统和 Metal 也均匹配三张独立生成的显式几何参考图。
+
+#### MVG 第七十六阶段结构与视口映射
+
+静态场景中的嵌套 `svg`、`symbol` 和 `marker` 将 `overflow="auto"` 按可见溢出处理。
+省略该属性时仍使用各元素的默认裁剪，显式的 `hidden` 和 `scroll` 仍裁剪到视口。
+绘制与命中共用同一映射。[SVG 2 溢出规则](https://www.w3.org/TR/SVG2/render.html#OverflowAndClipProperties)
+
+`symbol` 先根据自身及 `use` 覆盖的宽高构建实例视口，再将内容中的
+`refX` 和 `refY` 经 `viewBox` 映射到视口坐标。实例位置扣除这两个偏移，
+随后应用 `symbol` 和外层 `use` 变换。省略的轴保持视口边缘对准实例位置。
+显式的零值、百分比和定位关键字按内容坐标解析。裁剪和命中随实例视口一起移动。
+[SVG 2 symbol 与 use](https://www.w3.org/TR/SVG2/struct.html#SymbolElement)
+
+内嵌 `style` 的语言在解析正文和收集资源引用前检查。缺省、空值以及大小写不敏感的
+`text/css` 进入 CSS 层叠，其他类型跳过。[SVG 2 内嵌样式表](https://www.w3.org/TR/SVG2/styling.html#StyleElement)
+
+新增像素与命中测试覆盖嵌套溢出、经变换的 `symbol`、单轴宽高覆盖、非零
+`viewBox` 和显式零参考点。独立的嵌套 `svg` 及矩阵作为 `symbol` 的像素对照。
+固定回归新增嵌套视口自动溢出、标记自动溢出及非法样式类型三例。
+
+| 固定参考用例 | 系统平均 RGBA 通道误差 | Metal 平均 RGBA 通道误差 |
+| --- | ---: | ---: |
+| `nested-svg-with-overflow-auto.svg` | 53.825 → 0.084 | 53.835 → 0.137 |
+| `auto-on-marker.svg` | 5.503 → 0.028 | 5.504 → 0.036 |
+| `invalid-type.svg` | 61.281 → 0.001 | 61.283 → 0.003 |
+
+对 `structure/` 下第七十五阶段仍超差的 18 例重新生成参考。除本轮修复的两例，
+其余 16 例保留固定 PNG 与原始判定。诊断另包含与视口相关的标记用例。
+
+| 用例组 | 核查结论 |
+| --- | --- |
+| 图片六例、外部样式一例、FuncIRI 和 ID 四例 | 系统与 Metal 均匹配 resvg 0.51.0 的新参考。 |
+| 两个 `non-presentational-attribute.svg` | 固定参考沿用 SVG 1.1 几何属性行为。现有 SVG 2 CSS 几何结果匹配 librsvg 2.63.5。 |
+| `symbol/with-transform.svg` | 固定参考按 SVG 1.1 忽略 `symbol` 的变换。SVG 2 行为用内容内的等价变换作独立参照。 |
+| `svg/no-size.svg` | 保留独立文档在无宿主尺寸和固有尺寸时的 `300×150` 回退。另用显式 `200×200` 视口核对参考图所用的近方形比例。 |
+| `use/xlink-to-an-external-file.svg` | 继续以固定 PNG 的白底结果验证。 |
+| `marker/with-viewBox-1.svg` | 两个后端均匹配 resvg 和 librsvg 的新参考。 |
+
+macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 完成 698 例严格回归与 1,679 例全量对照。
+三个用例在系统和 Metal 后端均转为匹配，其余逐例像素指标与第七十五阶段一致。
+系统匹配 1,548 例，Metal 匹配 1,549 例。
 
 ## 实施进展
 

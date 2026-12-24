@@ -1185,6 +1185,100 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testNestedViewportAutoOverflowPreservesDrawingAndHits() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <svg x="12" y="16" width="12" height="8" viewBox="-4 -3 6 4" overflow="auto">
+            <rect id="overflow" x="-8" y="-7" width="16" height="15" fill="green"/>
+          </svg>
+          <svg x="52" y="16" width="12" height="8" viewBox="-4 -3 6 4">
+            <rect id="clipped" x="-8" y="-7" width="16" height="15" fill="green"/>
+          </svg>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "nested-overflow.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        for (x, y, id) in [(7, 12, "overflow"), (56, 19, "clipped"), (47, 12, nil), (69, 23, nil)] {
+            XCTAssertEqual(scene.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
+            for pixels in [system, metal] {
+                XCTAssertEqual(pixels[(y * 100 + x) * 4 + 3], id == nil ? 0 : 255)
+            }
+        }
+    }
+
+    func testSymbolPlacementUsesContentReferenceAndClippedInstanceViewport() async throws {
+        func scene(_ body: String) throws -> SVGScene {
+            let xml = """
+            <svg width="160" height="100">
+              <svg x="8" y="6" width="140" height="88" viewBox="0 0 140 88">\(body)</svg>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "symbol-placement.svg", limits: SVGLimits()).scene()
+        }
+        let anchored = try scene("""
+        <symbol id="offset" x="6" y="4" width="40" height="20" refX="20" transform="translate(2 0)"
+                viewBox="10 20 20 20" preserveAspectRatio="xMaxYMid meet">
+          <rect id="large" x="0" y="15" width="40" height="30" fill="green"/>
+        </symbol>
+        <symbol id="keyword" x="4" y="1" width="20" height="24" refX="center" refY="75%" viewBox="0 0 10 12">
+          <rect id="small" width="10" height="12" fill="blue"/>
+        </symbol>
+        <symbol id="zero" width="20" height="20" refX="0" viewBox="10 0 10 10">
+          <rect id="explicit-zero" x="10" width="10" height="10" fill="red"/>
+        </symbol>
+        <use href="#offset" x="44" y="12" width="48" transform="scale(2 1)"/>
+        <use href="#keyword" x="52" y="70"/>
+        <use href="#zero" x="92" y="56"/>
+        """)
+        let explicit = try scene("""
+        <g transform="scale(2 1) translate(44 12) translate(2 0)">
+          <svg x="-32" y="4" width="48" height="20" viewBox="10 20 20 20" preserveAspectRatio="xMaxYMid meet">
+            <rect x="0" y="15" width="40" height="30" fill="green"/>
+          </svg>
+        </g>
+        <svg x="46" y="53" width="20" height="24" viewBox="0 0 10 12">
+          <rect width="10" height="12" fill="blue"/>
+        </svg>
+        <svg x="112" y="56" width="20" height="20" viewBox="10 0 10 10">
+          <rect x="10" width="10" height="10" fill="red"/>
+        </svg>
+        """)
+        let system = try renderSystemSVG(anchored, width: 160, height: 100)
+        let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
+        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 160, height: 100)))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == metalReference)
+        for (x, y, id) in [(90, 30, "large"), (62, 64, "small"), (126, 68, "explicit-zero"),
+                           (135, 30, nil), (90, 43, nil), (105, 68, nil)] {
+            XCTAssertEqual(anchored.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
+            for pixels in [system, metal] {
+                XCTAssertEqual(pixels[(y * 160 + x) * 4 + 3], id == nil ? 0 : 255)
+            }
+        }
+    }
+
+    func testSVGStyleIgnoresUnsupportedTypesBeforeResolvingImports() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <style type="application/unsupported">@import "unused.css"; rect { fill: red }</style>
+          <style type="text/CSS">#valid { fill: blue }</style>
+          <rect width="20" height="20" fill="lime"/>
+          <rect id="valid" x="24" width="20" height="20" fill="lime"/>
+        </svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "style-type.svg", limits: SVGLimits())
+        XCTAssertTrue(document.references.isEmpty)
+        let scene = try document.scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        for pixels in [system, metal] {
+            let first = (8 * 100 + 8) * 4, second = (8 * 100 + 32) * 4
+            XCTAssertEqual(Array(pixels[first..<(first + 4)]), [0, 255, 0, 255])
+            XCTAssertEqual(Array(pixels[second..<(second + 4)]), [0, 0, 255, 255])
+        }
+    }
+
     func testHiddenClipGeometryDoesNotRevealContent() async throws {
         let doc = try document("""
         <style>.hidden { display: none }</style>
