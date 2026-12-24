@@ -10,6 +10,7 @@ import GraphicsCore
 private struct TextGuide {
     let measure: PathMeasure
     let offset: Double
+    let closed: Bool
     let warp: TextWarp?
 }
 
@@ -68,6 +69,12 @@ extension SceneBuilder {
         // Measure in local coordinates, with a viewport-space error bound.
         let scale = 0.5 * (hypot(world.a + world.d, world.b - world.c)
                          + hypot(world.a - world.d, world.b + world.c))
+        let closed = path.last == .close && !path.dropFirst().dropLast().contains {
+            switch $0 {
+            case .move, .close: return true
+            default: return false
+            }
+        }
         let guide = side == "right" ? try reversedGuide(path, transform: transform) : path.map { $0.mapped(transform) }
         let stretch = method == "stretch"
         if stretch, guide.dropFirst().contains(where: { if case .move = $0 { return true }; return false }) {
@@ -77,8 +84,8 @@ extension SceneBuilder {
         let measure = try PathMeasure(guide, tolerance: (stretch ? 0.001 : 0.05) / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
         let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: user)
-        return TextGuide(measure: measure, offset: offset,
-                         warp: stretch ? TextWarp(guide: measure, scale: max(1, scale)) : nil)
+        return TextGuide(measure: measure, offset: closed ? measure.wrappedDistance(offset) : offset, closed: closed,
+                         warp: stretch ? TextWarp(guide: measure, scale: max(1, scale), closed: closed) : nil)
     }
 
     /**
@@ -121,7 +128,14 @@ extension SceneBuilder {
         // A change of style does not end an anchored chunk. Shape each styled
         // fragment once, and share its advance with the positioning pass.
         var prepared: [Int: TextBlob] = [:]
-        var anchorShift: [Int: Double] = [:]
+        var anchorShift: [Int: (amount: Double, anchor: SVGTextAnchor)] = [:]
+        func textAnchor(_ style: CSSComputedStyle) -> SVGTextAnchor {
+            switch style["text-anchor"]?.tokens.lowercased() {
+            case "middle": return .middle
+            case "end": return .end
+            default: return .start
+            }
+        }
         let shaper = text as? any SVGTextShaper
         var patternOwners = Set<Int>()
         if output.useGeometry == nil && !output.clipping {
@@ -163,8 +177,8 @@ extension SceneBuilder {
                         p.x != nil || p.y != nil { break }
                     end += 1
                 }
-                let anchor = start.style["text-anchor"]?.tokens ?? "start"
-                if end > first + 1 && (anchor == "middle" || anchor == "end") {
+                let anchor = textAnchor(start.style)
+                if end > first + 1 && anchor != .start {
                     let vertical = start.font.orientation != .horizontal
                     var advance = 0.0
                     for index in first..<end {
@@ -182,11 +196,11 @@ extension SceneBuilder {
                             }
                         }
                         advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
-                        anchorShift[index] = 0
+                        anchorShift[index] = (0, anchor)
                     }
                     let initial = content.positions[start.range.lowerBound]
                     advance -= (vertical ? initial.dy : initial.dx) ?? 0
-                    anchorShift[first] = anchor == "end" ? advance : advance / 2
+                    anchorShift[first] = (anchor == .end ? advance : advance / 2, anchor)
                 }
                 first = end
             }
@@ -203,22 +217,18 @@ extension SceneBuilder {
                 let p = content.positions[i]
                 let first = i == part.range.lowerBound
                 let point = try map.range(i..<i, in: input.unit)
-                let shift = anchorShift[index] ?? 0
+                let shift = anchorShift[index]?.amount ?? 0
                 let vertical = part.font.orientation != .horizontal
                 let x = first ? (p.x ?? cursor.x) - (vertical ? 0 : shift) : p.x
                 let y = first ? (p.y ?? cursor.y) - (vertical ? shift : 0) : p.y
                 return SVGTextPlacement(point: point, x: x, y: y, dx: p.dx, dy: p.dy, radians: p.radians)
             }
-            let anchor: SVGTextAnchor
-            switch part.style["text-anchor"]?.tokens.lowercased() {
-            case "middle": anchor = .middle
-            case "end": anchor = .end
-            default: anchor = .start
-            }
+            let anchor = textAnchor(part.style)
             var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,
                                          path: line?.measure, startOffset: line?.offset ?? 0)
             request.legacyVerticalBaseline = legacyVertical
+            if line?.closed == true { request.closedPathAnchor = anchorShift[index]?.anchor ?? anchor }
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             request.baselineShift = part.baselineShift
             let layout: SVGTextLayout

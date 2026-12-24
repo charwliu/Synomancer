@@ -239,15 +239,27 @@ extension SVGTextRequest {
             var origin = vertical ? Point2D(-cross, start) : Point2D(start, cross)
             if vertical && path == nil { angle += .pi / 2 }
             if let path {
-                let d = startOffset + start + width / 2
-                guard d >= 0, d <= path.length else { continue }
-                let normal = cross
-                if warp != nil {
-                    origin = Point2D(startOffset + start, normal)
+                let mid = start + width / 2
+                let distance = startOffset + start + width / 2
+                let sampleDistance: Double
+                if let closedPathAnchor {
+                    // A closed contour admits one circuit relative to the
+                    // text anchor, even when the glyph crosses its seam.
+                    let lower = closedPathAnchor == .start ? 0 : -path.length * (closedPathAnchor == .middle ? 0.5 : 1)
+                    guard mid >= lower, mid <= lower + path.length else { continue }
+                    sampleDistance = path.wrappedDistance(distance)
                 } else {
-                    let sample = try path.sample(distance: d)
+                    guard distance >= 0, distance <= path.length else { continue }
+                    sampleDistance = distance
+                }
+                if warp != nil {
+                    origin = Point2D(startOffset + start, cross)
+                } else {
+                    let sample = try path.sample(distance: sampleDistance)
                     let t = sample.tangent
-                    origin = sample.point + Point2D(-width / 2 * t.x - normal * t.y, -width / 2 * t.y + normal * t.x)
+                    // The shifted alignment point stays fixed as the glyph's
+                    // supplemental rotation is added to the path angle.
+                    origin = sample.point + Point2D(-width / 2 * t.x - cross * t.y, -width / 2 * t.y + cross * t.x)
                     angle += atan2(t.y, t.x)
                 }
             }

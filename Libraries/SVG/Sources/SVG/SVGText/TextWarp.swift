@@ -6,22 +6,25 @@ import GraphicsCore
 struct TextWarp {
     let guide: PathMeasure
     let scale: Double
+    let closed: Bool
 
     func point(_ p: Point2D) throws -> Point2D {
         guard p.x.isFinite, p.y.isFinite else { throw SVGError.invalidGeometry }
-        let s = min(guide.length, max(0, p.x))
+        let s = closed ? guide.wrappedDistance(p.x) : min(guide.length, max(0, p.x))
         let sample = try guide.sample(distance: s)
         // A centered chord avoids jumps in the normal at flattening vertices.
-        let radius = min(0.5 / scale, guide.length / 8, s, guide.length - s)
+        let window = min(0.5 / scale, guide.length / 8)
+        let radius = closed ? window : min(window, s, guide.length - s)
         var t = sample.tangent
         if radius > 0 {
-            let v = try guide.sample(distance: min(guide.length, s + radius)).point
-                      - guide.sample(distance: max(0, s - radius)).point
+            let before = closed ? guide.wrappedDistance(s - radius) : max(0, s - radius)
+            let after = closed ? guide.wrappedDistance(s + radius) : min(guide.length, s + radius)
+            let v = try guide.sample(distance: after).point - guide.sample(distance: before).point
             let length = hypot(v.x, v.y)
             if length > radius { t = Point2D(v.x / length, v.y / length) }
         }
         // Keep overhanging ink past the endpoints on the endpoint tangents.
-        let extra = p.x - s
+        let extra = closed ? 0 : p.x - s
         let q = sample.point + Point2D(extra * t.x - p.y * t.y, extra * t.y + p.y * t.x)
         guard q.x.isFinite, q.y.isFinite else { throw SVGError.invalidGeometry }
         return q
@@ -81,5 +84,12 @@ struct TextWarp {
             }
         }
         return output
+    }
+}
+
+extension PathMeasure {
+    func wrappedDistance(_ distance: Double) -> Double {
+        let remainder = distance.truncatingRemainder(dividingBy: length)
+        return remainder < 0 ? remainder + length : remainder
     }
 }

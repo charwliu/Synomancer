@@ -598,9 +598,13 @@ SMOKE = [
     "text/textPath/dy-with-tiny-coordinates.svg",
     "text/textPath/with-baseline-shift.svg",
     "text/textPath/m-L-Z-path.svg",
+    "text/textPath/link-to-rect.svg",
     "text/textPath/tspan-with-absolute-position.svg",
     "text/textPath/tspan-with-relative-position.svg",
     "text/textPath/two-paths.svg",
+    "text/textPath/with-invalid-path-and-xlink-href.svg",
+    "text/textPath/with-path-and-xlink-href.svg",
+    "text/textPath/with-path.svg",
     # Transparent gradients, mask coverage and compositing.
     "masking/mask/color-interpolation=linearRGB.svg",
     "masking/mask/mask-on-child.svg",
@@ -796,6 +800,10 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     "structure/use/xlink-to-an-external-file.svg",
+    "text/textPath/link-to-rect.svg",
+    "text/textPath/with-invalid-path-and-xlink-href.svg",
+    "text/textPath/with-path-and-xlink-href.svg",
+    "text/textPath/with-path.svg",
 } | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 

@@ -763,6 +763,34 @@ extension TextTests {
 }
 
 extension TextTests {
+    func testClosedPathKeepsBaselineShiftAndRotationInTheLocalFrame() throws {
+        let result = try scene("""
+        <text rotate="30"><textPath path="M40 120H140V220H40Z" startOffset="-12"
+          baseline-shift="6">A<tspan baseline-shift="-2" rotate="-20">B</tspan></textPath></text>
+        """, provider: NativeVerticalText())
+        let fragments = layouts(result)
+        XCTAssertEqual(fragments.count, 2)
+        let expected = [(34.0, 132.0, -60.0), (38.0, 116.0, -20.0)]
+        for (part, (x, y, angle)) in zip(fragments, expected) {
+            let origin = try XCTUnwrap(part.geometry.mapping.carets.first?.position)
+            let matrix = try XCTUnwrap(part.text.runs.first?.runToUser)
+            XCTAssertEqual(origin.x, x, accuracy: 0.001)
+            XCTAssertEqual(origin.y, y, accuracy: 0.001)
+            XCTAssertEqual(atan2(matrix.b, matrix.a) * 180 / .pi, angle, accuracy: 0.001)
+            let point = Point2D(x: x + matrix.a * 2, y: y + matrix.b * 2)
+            XCTAssertNotNil(result.hitTest(point)?.text)
+        }
+    }
+
+    func testClosedPathUsesOneCircuitAcrossCenteredStyleFragments() throws {
+        let result = try scene("""
+        <text text-anchor="middle"><textPath path="M40 120H60V130H40Z" startOffset="215%"
+          side="right">ABC<tspan fill="red">DEFGH</tspan></textPath></text>
+        """, provider: NativeVerticalText())
+        XCTAssertEqual(layouts(result).flatMap { $0.geometry.mapping.clusters.map(\.source.bounds.lowerBound) },
+                       [1, 2, 3, 4, 5, 6])
+    }
+
     func testStretchBendsInkSelectionAndHitCell() throws {
         func letter(_ method: String) throws -> SVGScene {
             try scene("""

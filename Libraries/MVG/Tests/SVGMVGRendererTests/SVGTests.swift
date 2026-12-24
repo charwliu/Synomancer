@@ -56,6 +56,35 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testPathTextShiftAndRotationAcrossClosedSeamMatchAnUnwrappedGuide() async throws {
+        func scene(guide: String, offset: Int, method: String) throws -> SVGScene {
+            let xml = """
+            <svg width="220" height="200">
+              <text font-family="Helvetica" font-size="22" rotate="25"><textPath path="\(guide)"
+                startOffset="\(offset)" method="\(method)" baseline-shift="8">A<tspan rotate="-30"
+                baseline-shift="-3" fill="green">B</tspan>C</textPath></text>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "seam.svg", limits: SVGLimits())
+                .scene(text: SVGCoreTextProvider())
+        }
+
+        for method in ["align", "stretch"] {
+            let closed = try scene(guide: "M60 80H180V180H40V80Z", offset: -14, method: method)
+            let open = try scene(guide: "M40 80H180", offset: 6, method: method)
+            let system = try renderSystemSVG(closed, width: 220, height: 200)
+            let systemReference = try renderSystemSVG(open, width: 220, height: 200)
+            let metal = try await renderSVG(SVGMVGDocument(scene: closed))
+            let metalReference = try await renderSVG(SVGMVGDocument(scene: open))
+            XCTAssertTrue(system == systemReference, method)
+            XCTAssertTrue(metal == metalReference, method)
+            for pixels in [system, metal] {
+                XCTAssertEqual(pixels[3], 0)
+                XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] == 255 })
+            }
+        }
+    }
+
     func testUseContextPaintRetainsHostGradientAndConsumerOpacity() async throws {
         let xml = """
         <svg width="64" height="48">
