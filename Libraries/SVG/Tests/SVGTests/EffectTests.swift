@@ -32,6 +32,34 @@ final class EffectTests: XCTestCase {
         scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
     }
 
+    func testFilterTemplateChainsAndInvalidReferences() throws {
+        let drawing = try scene("""
+        <filter id="base" filterUnits="userSpaceOnUse" x="8" y="12" width="50" height="24">
+          <feOffset dx="6"/>
+        </filter>
+        <filter id="middle" href="#base" height="20"><title>Metadata</title></filter>
+        <filter id="inherited" href="#middle" x="2"/>
+        <filter id="replaced" href="#inherited"><feOffset dy="3"/></filter>
+        <rect width="70" height="40" filter="url(#inherited)"/>
+        <rect width="70" height="40" filter="url(#replaced)"/>
+        """)
+        let filters = groups(drawing)
+        XCTAssertEqual(filters.count, 2)
+        for filter in filters {
+            XCTAssertEqual(filter.region, .init(origin: .init(x: 2, y: 12), size: .init(width: 50, height: 20)))
+        }
+        guard case let .offset(first)? = filters.first?.filters.first,
+              case let .offset(second)? = filters.last?.filters.first else { return XCTFail("Expected offset primitives") }
+        XCTAssertEqual(first, .init(x: 6, y: 0))
+        XCTAssertEqual(second, .init(x: 0, y: 3))
+        for definitions in [
+            "<filter id='a' href='#b'/><filter id='b' href='#a'/>",
+            "<filter id='a' href='other.svg#b'/>"
+        ] {
+            XCTAssertThrowsError(try scene(definitions + "<rect width='10' height='10' filter='url(#a)'/>"))
+        }
+    }
+
     func testPatternTemplateAndPerObjectBinding() throws {
         let result = try scene("""
         <pattern id="base" width="25%" height="50%" viewBox="0 0 10 10" preserveAspectRatio="none">
@@ -151,8 +179,8 @@ final class EffectTests: XCTestCase {
                 guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
             }
         }
-        for primitive in ["<feBlend in2='later'/>", "<feOffset in='SourceAlpha'/>",
-                          "<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage/>"] {
+        for primitive in ["<feBlend in2='later'/>", "<feOffset in='BackgroundAlpha'/>",
+            "<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage href='missing.png'/>"] {
             XCTAssertThrowsError(try scene("<filter id='f'>\(primitive)</filter><rect width='1' height='1' filter='url(#f)'/>"))
         }
         let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"

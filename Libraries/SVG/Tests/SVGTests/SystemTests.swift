@@ -397,7 +397,7 @@ extension SystemTests {
         let data = try image().base64EncodedString()
         let body = """
         <filter id="f" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox">
-          <feImage x=".25" width=".5" preserveAspectRatio="none" href="data:image/png;base64,\(data)"/>
+          <feImage in="SourceAlpha" x=".25" width=".5" preserveAspectRatio="none" href="data:image/png;base64,\(data)"/>
         </filter>
         <rect id="source" width="64" height="32" fill="green" filter="url(#f)"/>
         """
@@ -409,5 +409,23 @@ extension SystemTests {
         XCTAssertEqual(pixel(ctx, 32, 24), [0, 0, 255, 255])
         XCTAssertEqual(scene.hitTest(.init(x: 8, y: 8))?.instance.node, "source")
         XCTAssertThrowsError(try document(body, pixels: 127).scene(text: provider))
+    }
+
+    func testSourceAlphaAndBlurSubregionAreSavedAsSeparateResults() throws {
+        let scene = try document("""
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+          <feOffset in="SourceGraphic" dx="30"/>
+          <feGaussianBlur in="SourceAlpha" stdDeviation="0" x="4" y="0" width="16" height="32" result="crop"/>
+          <feOffset in="SourceGraphic" dx="36" result="original"/>
+          <feMerge><feMergeNode in="crop"/><feMergeNode in="original"/></feMerge>
+        </filter>
+        <rect width="24" height="32" fill="red" fill-opacity=".5" filter="url(#f)"/>
+        """).scene()
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 2, 6), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(ctx, 10, 6), [0, 0, 0, 128])
+        XCTAssertEqual(pixel(ctx, 22, 6), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(ctx, 46, 6), [128, 0, 0, 128])
     }
 }

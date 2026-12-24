@@ -386,13 +386,45 @@ extension SceneBuilder {
             .scaledAlpha(style.opacity("flood-opacity"))
     }
 
+    // Resolve template attributes independently from the primitive list. Local
+    // primitives replace the inherited list as a unit.
+    func filterDefinition(_ id: Int) throws -> (attributes: [String: String], children: [Int]) {
+        let keys = ["x", "y", "width", "height", "filterUnits", "primitiveUnits"]
+        var attributes: [String: String] = [:]
+        var children: [Int] = []
+        var seen = Set<Int>()
+        var current = id
+        while true {
+            try gradients.charge()
+            guard seen.insert(current).inserted else { throw SVGError.cyclicReference }
+            let node = document.nodes[current]
+            for key in keys where attributes[key] == nil {
+                attributes[key] = node.attributes[key]
+            }
+            if children.isEmpty {
+                for child in node.children {
+                    try gradients.charge()
+                    if !["title", "desc", "metadata"].contains(document.nodes[child].name) {
+                        children.append(child)
+                    }
+                }
+            }
+            guard let href = node.href else { break }
+            guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
+            guard let target = document.ids[String(href.dropFirst())],
+                  document.nodes[target].name == "filter" else { break }
+            current = target
+        }
+        return (attributes, children)
+    }
+
     /**
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
-     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
+     * 当前支持 `feImage`、`feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
      * `feBlend`、`feMerge`、`feMorphology`、`feComponentTransfer` 与 `feComposite`，限制原语数量不超过 64 个，按当前段已有结果校验 `in`/`result`。
      *
-     * @param id `<filter>` 元素在文档中的节点索引。
+     * @param filter 解析后的滤镜模板属性及原语索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
      * @param region 滤镜在用户空间的裁剪区域。
      * @param remaining 整条滤镜链剩余的原语预算。
@@ -400,21 +432,21 @@ extension SceneBuilder {
      * @return 可替代源图的绘制命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D, world: Affine2D, remaining: inout Int) throws
+    func primitives(_ filter: (attributes: [String: String], children: [Int]), _ space: EffectSpace, region: Rect2D, world: Affine2D, remaining: inout Int) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
-        let filter = document.nodes[id]
-        guard filter.href == nil else { throw SVGError.unsupported("filter href") }
         let (size, map) = try space.units(filter.attributes["primitiveUnits"])
         var results: [String: Int] = [:]
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
         var flood: (area: Rect2D, color: ColorValue)?
-        // Retain a source alias for binary operations, even when the first primitive is a flood.
+        // Retain a source alias for operations that can read the original input.
         let keepSource = try filter.children.enumerated().contains { offset, child in
             try gradients.charge()
             let node = document.nodes[child]
-            if offset > 0 && node.attributes["in"] == "SourceGraphic" { return true }
+            if ["feFlood", "feImage"].contains(node.name) { return false }
+            if node.attributes["in"] == "SourceAlpha" ||
+                (offset > 0 && node.attributes["in"] == "SourceGraphic") { return true }
             if node.name == "feComposite" || node.name == "feMerge" { return true }
             return node.name == "feBlend" && (node.attributes["in2"] == "SourceGraphic" ||
                 node.attributes["in"] == "SourceGraphic" || node.attributes["in2"] == nil)
@@ -436,7 +468,17 @@ extension SceneBuilder {
             let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
                 ["multiply", "screen", "darken", "lighten"].contains(a["mode"] ?? "") &&
                 a["in2"].flatMap { results[$0] } == steps.indices.last
-            if node.name != "feFlood", node.name != "feComposite", !reversed, let input = a["in"] {
+            if !["feFlood", "feImage", "feComposite", "feMerge"].contains(node.name),
+               !reversed, let input = a["in"] {
+                if input == "SourceAlpha", results[input] == nil, let original = results["SourceGraphic"] {
+                    guard remaining > 0 else { throw SVGError.limitExceeded }
+                    remaining -= 1
+                    let alpha = SVGComposite(source: original, sourceAlpha: true, backdropAlpha: false,
+                                             area: nil, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                    options.composites[steps.count] = alpha
+                    steps.append(.blend(input: original, mode: "arithmetic"))
+                    results[input] = steps.count - 1
+                }
                 let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
                 if !valid {
                     guard node.name != "feBlend", node.name != "feMerge", let source = results[input] else {
@@ -447,7 +489,7 @@ extension SceneBuilder {
                 }
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
-            guard !hasArea || node.name == "feImage" || node.name == "feFlood" || node.name == "feComposite" || node.name == "feMerge" else {
+            guard !hasArea || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur"].contains(node.name) else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
@@ -466,7 +508,9 @@ extension SceneBuilder {
                 let area = try primitiveArea(a, region, space, size, map, clipToFilter: false)
                 let visible = intersection(area, region)
                 if visible.size.width > 0, visible.size.height > 0 {
-                    imageSource = try filterImage(child, target: area, world: world)
+                    let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: area.origin.x, ty: area.origin.y)
+                    imageSource = try filterImage(child, target: area, visible: visible, user: size,
+                                                  mapping: placement, world: world)
                 } else {
                     imageSource = []
                 }
@@ -500,6 +544,14 @@ extension SceneBuilder {
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
                 steps.append(.blur(x: sigma.x, y: sigma.y))
+                if hasArea, let result = steps.indices.last {
+                    guard remaining > 0 else { throw SVGError.limitExceeded }
+                    remaining -= 1
+                    let area = try primitiveArea(a, region, space, size, map)
+                    options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
+                        backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                    steps.append(.blend(input: result, mode: "arithmetic"))
+                }
             case "feOffset":
                 steps.append(.offset(try primitiveOffset(a, map: map, fallback: 0)))
             case "feDropShadow":

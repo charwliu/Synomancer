@@ -211,8 +211,9 @@ extension SceneBuilder {
             case .reference(let id):
                 // Each URL uses the same object geometry but a new input,
                 // result namespace, primitive units and clipping region.
-                region = try space.rect(document.nodes[id].attributes, "filterUnits")
-                let plan = try primitives(id, space, region: region, world: world, remaining: &remaining)
+                let definition = try filterDefinition(id)
+                region = try space.rect(definition.attributes, "filterUnits")
+                let plan = try primitives(definition, space, region: region, world: world, remaining: &remaining)
                 filters = plan.steps
                 filterOptions = plan.options
                 if region.size.width == 0 || region.size.height == 0 {

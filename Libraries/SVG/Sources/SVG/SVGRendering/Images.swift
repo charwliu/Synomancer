@@ -205,10 +205,21 @@ extension SceneBuilder {
         return target
     }
 
-    func filterImage(_ id: Int, target: Rect2D, world: Affine2D) throws -> [SVGCommand] {
+    func filterImage(_ id: Int, target: Rect2D, visible: Rect2D, user: Size2D,
+                     mapping: Affine2D, world: Affine2D) throws -> [SVGCommand] {
         let node = document.nodes[id]
-        guard let href = node.href, !href.hasPrefix("#") else { throw SVGError.unsupported("feImage reference") }
-        guard target.size.width > 0, target.size.height > 0 else { return [] }
+        guard let href = node.href, !href.isEmpty else { return [] }
+        if href.hasPrefix("#") {
+            guard let targetID = document.ids[String(href.dropFirst())],
+                  !ancestors.contains(targetID) else { return [] }
+            let referenced = document.nodes[targetID]
+            guard ["svg", "g", "a", "use", "path", "rect", "circle", "ellipse", "line",
+                   "polygon", "polyline", "text", "image"].contains(referenced.name) else { return [] }
+            let content = try expand(targetID, key: key(referenced.key), user: user, mapping: mapping,
+                                     placement: world, target: visible)
+            try reserve(visible, in: world)
+            return try cropped(content.commands, to: visible)
+        }
         let content = try nodeImages[id] ?? resource(href, node: node)
         nodeImages[id] = content
         return try imageCommands(content, target: target, node: node, world: world).0

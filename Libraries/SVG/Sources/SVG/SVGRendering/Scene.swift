@@ -211,7 +211,7 @@ final class SceneBuilder {
     /// @brief 按节点索引缓存的静态路径几何度量表（供 `<use>` 复用）。
     private var measures: [Int: PathMeasure] = [:]
     /// @brief 当前遍历调用栈上的活跃祖先节点集合，用于检测循环引用与深度限制。
-    private var ancestors: Set<Int> = []
+    private(set) var ancestors: Set<Int> = []
 
     /**
      * @brief 使用文档、样式级联、视口与可选提供器初始化场景构建器。
