@@ -768,3 +768,36 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testCSSFilterOrderAndWideClamping() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        // White doubled then halved is 50% sRGB after intermediate clipping.
+        // Reversing the order yields white. Opacity applies to alpha only.
+        for (filter, byte, linear) in [
+            ("brightness(2) brightness(.5)", 64, 0.107),
+            ("brightness(.5) brightness(2)", 128, 0.5)
+        ] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <rect x="10" y="10" width="76" height="44" fill="white"
+                    filter="\(filter) blur(1px) opacity(50%)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: filter, tolerance: 1)
+            let index = 4 * (32 * 96 + 48)
+            XCTAssertEqual(Int(pixels[index]), byte, accuracy: 1)
+            XCTAssertEqual(Int(pixels[index + 3]), 128, accuracy: 1)
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let tile = try await renderer.render(page, request: request)
+            var sample = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &sample) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(sample.x), linear, accuracy: 0.002)
+            XCTAssertEqual(Double(sample.w), 0.5, accuracy: 0.001)
+        }
+    }
+}

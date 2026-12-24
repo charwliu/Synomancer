@@ -9,7 +9,7 @@ import Metal
 package enum LayerFilter: Sendable {
     case gaussian(Double, Double, linear: Bool)
     case offset(Double, Double)
-    case matrix([Double], linear: Bool)
+    case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
     case blend(Int, Blend, linear: Bool)
 }

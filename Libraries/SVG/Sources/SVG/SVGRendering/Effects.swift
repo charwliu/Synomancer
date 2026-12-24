@@ -173,20 +173,26 @@ extension SceneBuilder {
         var filterOptions = SVGFilterOptions()
         var region = try Geometry64.inverse(world).enclosing(output.target)
         let filter = output.clipping ? nil : style["filter"]?.tokens
-        if let filter, filter.lowercased().hasPrefix("blur("), filter.hasSuffix(")") {
-            let argument = filter.dropFirst(5).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !argument.contains("%"), argument != "auto" else { throw SVGError.invalidGeometry }
-            let sigma = argument.isEmpty ? 0 : try svgLength(argument, basis: 0, viewport: user)
-            guard sigma.isFinite, sigma >= 0 else { throw SVGError.invalidGeometry }
-            if sigma > 0 {
-                // CSS filter functions use sRGB. Include off-viewport input up to
-                // the kernel radius, even for strokes with zero geometric height.
-                let pad = 3 * sigma
-                region = try Rect2D(origin: Point2D(region.origin.x - pad, region.origin.y - pad),
-                                    size: Size2D(width: region.size.width + 2 * pad, height: region.size.height + 2 * pad).checked())
-                filters = [.blur(x: sigma, y: sigma)]
-                filterOptions.sRGBSteps.insert(0)
+        if let filter, filter != "none", !filter.lowercased().hasPrefix("url(") {
+            let chain = try cssFilters(filter, user: user)
+            filters = chain.steps
+            filterOptions.cssFunctions = true
+            filterOptions.sRGBSteps = Set(filters.indices)
+            // Only a single unstroked polygon has exact, self-contained ink
+            // bounds here. Other content may contribute outside its geometry.
+            if output.commands.count == index + 2,
+               case .path(let path, let paint, _) = output.commands[index + 1],
+               paint.stroke == nil, path.count <= 64, path.allSatisfy({
+                   switch $0 { case .move, .line, .close: return true; default: return false }
+               }), let bounds, bounds.size.width > 0, bounds.size.height > 0,
+               bounds.origin.x >= region.origin.x, bounds.origin.y >= region.origin.y,
+               bounds.origin.x + bounds.size.width <= region.origin.x + region.size.width,
+               bounds.origin.y + bounds.size.height <= region.origin.y + region.size.height {
+                region = bounds
             }
+            let pad = chain.padding
+            region = try Rect2D(origin: Point2D(region.origin.x - pad, region.origin.y - pad),
+                                size: Size2D(width: region.size.width + 2 * pad, height: region.size.height + 2 * pad).checked())
         } else if let id = try reference(filter, "filter") {
             region = try space.rect(document.nodes[id].attributes, "filterUnits")
             let plan = try primitives(id, space, region: region)

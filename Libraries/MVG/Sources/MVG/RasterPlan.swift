@@ -273,9 +273,9 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
-            case .matrix(let values, let linear):
+            case .matrix(let values, let linear, let clamp):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
-                try step(&self, [wide ? 7 : 2, transfer(linear)] + values.map(Float.init))
+                try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init))
             case .flood(let area, let color):
                 let minX = (area.origin.x - layer.origin.x) * layer.scale.x
                 let minY = (area.origin.y - layer.origin.y) * layer.scale.y

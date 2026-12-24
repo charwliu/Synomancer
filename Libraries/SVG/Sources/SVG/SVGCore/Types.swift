@@ -249,6 +249,7 @@ public enum SVGMaskMode: Sendable {
 
 // Indices refer to compiled steps, including any retained SourceGraphic.
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
+    public internal(set) var cssFunctions = false
     public internal(set) var sRGBSteps: Set<Int> = []
     public internal(set) var floodAreas: [Int: Rect2D] = [:]
 }

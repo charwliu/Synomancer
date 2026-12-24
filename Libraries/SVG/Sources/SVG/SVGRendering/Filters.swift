@@ -5,12 +5,14 @@
 
 import Foundation
 import GraphicsCore
+@_spi(Parsing) @_spi(Values) import CSS
+
+private let identityRGBA: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
 
 extension SceneBuilder {
     // Compile all variants to a row-major matrix on straight RGBA.
     private func colorMatrix(_ attributes: [String: String]) throws -> [Double] {
         let type = attributes["type"] ?? "matrix"
-        let identity: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
         if type == "luminanceToAlpha" {
             return [0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0.2125,0.7154,0.0721,0,0]
         }
@@ -18,18 +20,23 @@ extension SceneBuilder {
             throw SVGError.unsupported("color matrix")
         }
         let values = try svgNumbers(attributes["values"] ?? "", limit: type == "matrix" ? 20 : 1)
-        guard let value = values.first else { return identity }
+        guard let value = values.first else { return identityRGBA }
         if type == "matrix" {
             guard values.count == 20 else { throw SVGError.invalidGeometry }
             return values
         }
-        // Both transforms interpolate from the same luminance matrix.
+        if type == "saturate" {
+            guard (0...1).contains(value) else { throw SVGError.invalidGeometry }
+            return colorRotation(scale: value, rotation: 0)
+        }
+        let angle = value.truncatingRemainder(dividingBy: 360) * .pi / 180
+        return colorRotation(scale: cos(angle), rotation: sin(angle))
+    }
+
+    private func colorRotation(scale: Double, rotation: Double) -> [Double] {
         let weights = [0.213, 0.715, 0.072]
         let skew = [-0.213, -0.715, 0.928, 0.143, 0.140, -0.283, -0.787, 0.715, 0.072]
-        let angle = value.truncatingRemainder(dividingBy: 360) * .pi / 180
-        let scale = type == "saturate" ? value : cos(angle)
-        let rotation = type == "saturate" ? 0 : sin(angle)
-        guard type != "saturate" || (0...1).contains(value) else { throw SVGError.invalidGeometry }
+        let identity = identityRGBA
         var result = identity
         for row in 0..<3 {
             for column in 0..<3 {
@@ -38,6 +45,75 @@ extension SceneBuilder {
             }
         }
         return result
+    }
+
+    // CSS functions operate in sRGB and clamp between steps. Keep each
+    // matrix separate even when two adjacent transforms are affine.
+    func cssFilters(_ token: String, user: Size2D) throws -> (steps: [SVGFilter], padding: Double) {
+        var rest = token[...]
+        var steps = [SVGFilter]()
+        var padding = 0.0
+        var count = 0
+        while !rest.isEmpty {
+            guard count < 64 else { throw SVGError.limitExceeded }
+            count += 1
+            try gradients.charge()
+            guard let open = rest.firstIndex(of: "(") else { throw SVGError.invalidGeometry }
+            let name = rest[..<open].lowercased()
+            let body = rest[rest.index(after: open)...]
+            guard let close = CSSSyntax.endOfFunction(body) else { throw SVGError.invalidGeometry }
+            let argument = body[..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+            rest = body[body.index(after: close)...].drop(while: \.isWhitespace)
+            if name == "blur" {
+                guard !argument.contains("%"), argument.lowercased() != "auto" else { throw SVGError.invalidGeometry }
+                let sigma = argument.isEmpty ? 0 : try svgLength(argument, basis: 0, viewport: user)
+                guard sigma.isFinite, sigma >= 0 else { throw SVGError.invalidGeometry }
+                if sigma > 0 {
+                    padding += 3 * sigma
+                    steps.append(.blur(x: sigma, y: sigma))
+                }
+            } else {
+                steps.append(.colorMatrix(try adjustment(name, argument)))
+            }
+        }
+        guard count > 0 else { throw SVGError.invalidGeometry }
+        return (steps, padding)
+    }
+
+    private func adjustment(_ name: String, _ argument: String) throws -> [Double] {
+        if name == "hue-rotate" {
+            guard let angle = CSSSyntax.gradientAngle(argument.isEmpty ? "0" : argument) else {
+                throw SVGError.invalidGeometry
+            }
+            return colorRotation(scale: cos(angle), rotation: sin(angle))
+        }
+        guard let amount = CSSNumeric.numberOrPercentage(argument.isEmpty ? "1" : argument, nonnegative: true),
+              amount >= 0, Float(amount).isFinite else { throw SVGError.invalidGeometry }
+        let fraction = min(1, amount)
+        var matrix = identityRGBA
+        switch name {
+        case "saturate": return colorRotation(scale: amount, rotation: 0)
+        case "opacity": matrix[18] = fraction
+        case "brightness", "contrast", "invert":
+            let scale = name == "invert" ? 1 - 2 * fraction : amount
+            let bias = name == "brightness" ? 0 : (1 - scale) / 2
+            for row in 0..<3 {
+                matrix[row * 6] = scale
+                matrix[row * 5 + 4] = bias
+            }
+        case "grayscale", "sepia":
+            let target = name == "grayscale"
+                ? Array(repeating: [0.2126, 0.7152, 0.0722], count: 3)
+                : [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]]
+            for row in 0..<3 {
+                for column in 0..<3 {
+                    let i = 5 * row + column
+                    matrix[i] += (target[row][column] - matrix[i]) * fraction
+                }
+            }
+        default: throw SVGError.unsupported(name)
+        }
+        return matrix
     }
 
     /// A flood defaults independently to the filter rectangle on each axis.

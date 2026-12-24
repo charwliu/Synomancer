@@ -303,7 +303,7 @@ extension EffectTests {
         }
         XCTAssertEqual(x, 96 / 25.4, accuracy: 1e-8)
         XCTAssertEqual(x, y)
-        for value in ["blur(-1)", "blur(10%)", "blur(2 3)", "blur(auto)", "blur(2px) blur(1px)"] {
+        for value in ["blur(-1)", "blur(10%)", "blur(2 3)", "blur(auto)", "blur(2px) unknown(1px)"] {
             XCTAssertThrowsError(try make(value))
         }
         for value in ["-1", "1 -2", "1 2 3"] {
@@ -311,6 +311,39 @@ extension EffectTests {
             <filter id="f"><feGaussianBlur stdDeviation="\(value)"/></filter>
             <rect width="40" height="20" filter="url(#f)"/>
             """))
+        }
+    }
+}
+
+extension EffectTests {
+    func testCSSFilterChainAndSurfaceBudget() throws {
+        let rect = """
+        <rect x="12" y="15" width="40" height="20"
+              style="filter: blur(2px) contrast(150%) blur(1px) opacity(calc(1 / 2))"/>
+        """
+        // Five surfaces of 58 x 38 pixels instead of five padded viewports.
+        let budget = 58 * 38 * 4 * 5
+        let group = try XCTUnwrap(groups(scene(rect, bytes: budget)).first)
+        XCTAssertEqual(group.region.origin, Point2D(x: 3, y: 6))
+        XCTAssertEqual(group.region.size.width, 58)
+        XCTAssertEqual(group.region.size.height, 38)
+        XCTAssertThrowsError(try scene(rect, bytes: budget - 1))
+        guard group.filters.count == 4, case .blur(2, 2) = group.filters[0],
+              case .colorMatrix(let contrast) = group.filters[1],
+              case .blur(1, 1) = group.filters[2],
+              case .colorMatrix(let opacity) = group.filters[3] else { return XCTFail("filter order") }
+        XCTAssertEqual(contrast[0], 1.5)
+        XCTAssertEqual(contrast[4], -0.25)
+        XCTAssertEqual(opacity[18], 0.5)
+        let stroke = try scene("<rect width='40' height='20' stroke='red' filter='blur(1px)'/>")
+        XCTAssertEqual(groups(stroke).first?.region.size.width, 206)
+    }
+
+    func testCSSFilterChainRejectsInvalidSteps() throws {
+        for token in ["contrast(2) unknown() opacity()", "brightness(-1)", "opacity(1px)", "hue-rotate(1)",
+                      "saturate(1 2)", "sepia(20%) trailing", "invert(1),blur()", "grayscale(30%",
+                      String(repeating: "blur() ", count: 65)] {
+            XCTAssertThrowsError(try scene("<rect width='40' height='20' filter='\(token)'/>"), token)
         }
     }
 }

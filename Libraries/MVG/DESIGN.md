@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、CSS 模糊的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、复杂曲线和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1154,4 +1154,12 @@ macOS 与 iPad 模拟器的严格集从 128 例增至 139 例，阈值不变。�
 
 [专项测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对黑白交界使用标准差为 2 的卷积。黑侧相邻像素的白色贡献约为 40%，默认线性模糊输出约 170，显式 sRGB 和 CSS blur 均约 102。对应线性浮点值约为 0.400 和 0.133。另测局部重放、半透明红色边缘、零轴、长度单位、无效参数和工作平面预算。
 
-macOS 与 iPad 模拟器的严格集从 139 例增至 152 例，阈值不变。全量 1,679 例中系统匹配 1,027 例，Metal 匹配 1,029 例，均新增 4 例，原有匹配无回退。尚未支持非透明边缘扩展和 CSS 多函数链，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+macOS 与 iPad 模拟器的严格集从 139 例增至 152 例，阈值不变。全量 1,679 例中系统匹配 1,027 例，Metal 匹配 1,029 例，均新增 4 例，原有匹配无回退。该阶段尚未支持非透明边缘扩展和 CSS 多函数链，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第二十六阶段 · CSS 滤镜链与浮点输出
+
+[SVG 场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)将八种颜色调整与 blur() 顺序编译为已有的颜色矩阵和高斯模糊步骤。CSS saturate 可超过 1，SVG feColorMatrix 的 saturate 保留原范围校验。各步独立标记 sRGB，避免继承 SVG 原语默认的 linearRGB。单个简单填充路径可以收紧离屏范围，模糊边距逐步累加。场景测试中 40×20 的矩形经过标准差 2 和 1 的两次模糊及两次颜色调整，五份 58×38 表面合计预算 44,080 字节，少一字节即拒绝。
+
+[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)把 CSS 矩阵的截断要求传给[绘制计划](Sources/MVG/RasterPlan.swift)。浮点目标也对 CSS 的每一步使用核模式 2，保留普通广色域矩阵的模式 7。连续矩阵之间的截断不可省略。[整页及局部重放测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对白色先加倍亮度再减半，反向执行作对照。模糊后叠加 50% 透明度，中心预乘 sRGB8 通道分别约为 64 和 128，线性浮点约为 0.107 和 0.5。
+
+macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,679 例中系统匹配 1,041 例，Metal 匹配 1,043 例，各增加 14 例，无既有匹配回退。后续需补齐 drop-shadow 和多引用组合，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
