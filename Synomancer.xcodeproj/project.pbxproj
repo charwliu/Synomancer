@@ -32,6 +32,14 @@
 		B4D780AD9300000000000005 /* EBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9300000000000004 /* EBook */; };
 		B4D780AD9400000000000005 /* EBookSystemRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9400000000000004 /* EBookSystemRenderer */; };
 		B4D780AD9500000000000005 /* EBookRenderer in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9500000000000004 /* EBookRenderer */; };
+		B4D780AD9B00000000000001 /* SwiftText in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000001 /* SwiftText */; };
+		B4D780AD9B00000000000002 /* SwiftTextPDF in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000002 /* SwiftTextPDF */; };
+		B4D780AD9B00000000000003 /* SwiftTextEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000003 /* SwiftTextEBook */; };
+		B4D780AD9B00000000000004 /* SwiftTextMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000004 /* SwiftTextMarkdown */; };
+		B4D780AD9C00000000000001 /* SwiftText in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000001 /* SwiftText */; };
+		B4D780AD9C00000000000002 /* SwiftTextPDF in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000002 /* SwiftTextPDF */; };
+		B4D780AD9C00000000000003 /* SwiftTextEBook in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000003 /* SwiftTextEBook */; };
+		B4D780AD9C00000000000004 /* SwiftTextMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = B4D780AD9A00000000000004 /* SwiftTextMarkdown */; };
 		BC0000000000000000000004 /* Applications/Synomancer/Services/BookTeX.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000001 /* Applications/Synomancer/Services/BookTeX.swift */; };
 		BC0000000000000000000005 /* Tools/BookTeXService/TeXRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000002 /* Tools/BookTeXService/TeXRunner.swift */; };
 		BC0000000000000000000006 /* Tools/BookTeXService/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0000000000000000000003 /* Tools/BookTeXService/Service.swift */; };
@@ -225,6 +233,10 @@
 			files = (
 				B4D780AD9300000000000005 /* EBook in Frameworks */,
 				D2FBEAC03100000000000005 /* SwiftMath in Frameworks */,
+				B4D780AD9B00000000000001 /* SwiftText in Frameworks */,
+				B4D780AD9B00000000000002 /* SwiftTextPDF in Frameworks */,
+				B4D780AD9B00000000000003 /* SwiftTextEBook in Frameworks */,
+				B4D780AD9B00000000000004 /* SwiftTextMarkdown in Frameworks */,
 				D2FBEAC03200000000000005 /* SwiftMarkdown in Frameworks */,
 				D2FBEAC03300000000000005 /* PDF in Frameworks */,
 				B4D780AD9500000000000005 /* EBookRenderer in Frameworks */,
@@ -245,6 +257,10 @@
 			files = (
 				ADAD0000000000000000001C /* EBook in Frameworks */,
 				ADAD00000000000000000022 /* SwiftMath in Frameworks */,
+				B4D780AD9C00000000000001 /* SwiftText in Frameworks */,
+				B4D780AD9C00000000000002 /* SwiftTextPDF in Frameworks */,
+				B4D780AD9C00000000000003 /* SwiftTextEBook in Frameworks */,
+				B4D780AD9C00000000000004 /* SwiftTextMarkdown in Frameworks */,
 				ADAD00000000000000000024 /* SwiftMarkdown in Frameworks */,
 				ADAD00000000000000000026 /* PDF in Frameworks */,
 				ADAD00000000000000000020 /* EBookRenderer in Frameworks */,
@@ -442,6 +458,10 @@
 			packageProductDependencies = (
 				B4D780AD9300000000000004 /* EBook */,
 				D2FBEAC03100000000000004 /* SwiftMath */,
+				B4D780AD9A00000000000001 /* SwiftText */,
+				B4D780AD9A00000000000002 /* SwiftTextPDF */,
+				B4D780AD9A00000000000003 /* SwiftTextEBook */,
+				B4D780AD9A00000000000004 /* SwiftTextMarkdown */,
 				D2FBEAC03200000000000004 /* SwiftMarkdown */,
 				D2FBEAC03300000000000004 /* PDF */,
 				B4D780AD9500000000000004 /* EBookRenderer */,
@@ -495,6 +515,10 @@
 			packageProductDependencies = (
 				ADAD0000000000000000001B /* EBook */,
 				ADAD00000000000000000021 /* SwiftMath */,
+				B4D780AD9A00000000000001 /* SwiftText */,
+				B4D780AD9A00000000000002 /* SwiftTextPDF */,
+				B4D780AD9A00000000000003 /* SwiftTextEBook */,
+				B4D780AD9A00000000000004 /* SwiftTextMarkdown */,
 				ADAD00000000000000000023 /* SwiftMarkdown */,
 				ADAD00000000000000000025 /* PDF */,
 				ADAD0000000000000000001F /* EBookRenderer */,
@@ -1231,6 +1255,26 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */;
 			productName = EBookRenderer;
+		};
+		B4D780AD9A00000000000001 /* SwiftText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */;
+			productName = SwiftText;
+		};
+		B4D780AD9A00000000000002 /* SwiftTextPDF */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */;
+			productName = SwiftTextPDF;
+		};
+		B4D780AD9A00000000000003 /* SwiftTextEBook */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */;
+			productName = SwiftTextEBook;
+		};
+		B4D780AD9A00000000000004 /* SwiftTextMarkdown */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B4D780AD9400000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftText" */;
+			productName = SwiftTextMarkdown;
 		};
 		D2FBEAC03100000000000004 /* SwiftMath */ = {
 			isa = XCSwiftPackageProductDependency;

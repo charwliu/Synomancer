@@ -1,5 +1,7 @@
 import Foundation
 import PDFKit
+import SwiftText
+import SwiftTextPDF
 
 @MainActor
 final class ReaderPDFSpeech {
@@ -30,6 +32,18 @@ final class ReaderPDFSpeech {
     private typealias Line = ReaderPDFTranslation.Line
     private typealias Passage = ReaderPDFTranslation.Passage
 
+    private struct PageText {
+        let index: Int
+        let paragraphs: [Passage]
+        let speech: PDFSpeechText
+
+        init(index: Int, paragraphs: [Passage], hasOCR: Bool) throws {
+            self.index = index
+            self.paragraphs = paragraphs
+            speech = try PDFSpeechText(passages: paragraphs.map(\.text), hasOCR: hasOCR)
+        }
+    }
+
     private let document: PDFDocument
     private let recognition: [Int: [ReaderPDFRecognizedLine]]
     private let bySentence: Bool
@@ -37,7 +51,7 @@ final class ReaderPDFSpeech {
     private let lastPage: Int
     private let start: Start?
     private let selection: PDFSelection?
-    private var cachedPage: (index: Int, paragraphs: [Passage])?
+    private var cachedPage: PageText?
 
     init?(document: PDFDocument, recognition: [Int: [ReaderPDFRecognizedLine]], selection: PDFSelection?, origin: Origin,
           bySentence: Bool = false) {
@@ -76,7 +90,8 @@ final class ReaderPDFSpeech {
             self.start = .visible(first.region)
             let passages = bySentence ? Self.sentences(first.paragraphs, page: document.page(at: first.index),
                                                         ocr: recognition[first.index] ?? []) : first.paragraphs
-            self.cachedPage = (first.index, passages)
+            self.cachedPage = try? PageText(index: first.index, paragraphs: passages,
+                                            hasOCR: recognition[first.index]?.isEmpty == false)
         case .recognized(let page, let line, let offset):
             self.selection = nil
             self.firstPage = page
@@ -95,13 +110,11 @@ final class ReaderPDFSpeech {
             guard let fragment = selection.fragments.first(where: {
                 $0.page > position.section || ($0.page == position.section && position.offset == 0)
             }) else { return nil }
-            let text: String
-            if selection.fragments.count == 1 {
-                text = selection.text
-            } else {
-                text = fragment.excerpts.reduce(into: "") { ReaderTranslationText.append($1, to: &$0) }
-            }
-            return Segment(text: text, language: nil, start: .init(section: fragment.page, offset: 0),
+            let text = selection.fragments.count == 1 ? selection.text
+                : fragment.excerpts.reduce(into: "") { ReaderTranslationText.append($1, to: &$0) }
+            let speech = try PDFSpeechText(passages: [text], hasOCR: true)
+            guard let part = try speech.passage(at: 0) else { return nil }
+            return Segment(text: part.text, language: part.language, start: .init(section: fragment.page, offset: 0),
                            end: .init(section: fragment.page, offset: 1), pageRegions: fragment.regions)
         }
     }
@@ -110,8 +123,8 @@ final class ReaderPDFSpeech {
         guard (firstPage...lastPage).contains(position.section) else { return nil }
         for index in position.section...lastPage {
             try Task.checkCancellation()
-            let paragraphs: [Passage]
-            if let cachedPage, cachedPage.index == index { paragraphs = cachedPage.paragraphs }
+            let pageText: PageText
+            if let cachedPage, cachedPage.index == index { pageText = cachedPage }
             else {
                 guard let page = document.page(at: index) else {
                     throw ReaderFailure.storage(String(appLocalized: "The PDF page could not be opened."))
@@ -123,20 +136,23 @@ final class ReaderPDFSpeech {
                     passages = Self.passages(on: page, index: index, recognition: recognition[index] ?? [],
                                                start: index == firstPage ? start : nil)
                 }
-                paragraphs = bySentence ? Self.sentences(passages, page: page, ocr: recognition[index] ?? []) : passages
-                cachedPage = (index, paragraphs)
+                let ocr = recognition[index] ?? []
+                let paragraphs = bySentence ? Self.sentences(passages, page: page, ocr: ocr) : passages
+                pageText = try PageText(index: index, paragraphs: paragraphs, hasOCR: !ocr.isEmpty)
+                cachedPage = pageText
             }
-            if paragraphs.isEmpty, index == firstPage {
+            if pageText.paragraphs.isEmpty, index == firstPage {
                 switch start {
                 case .point?, .recognized?: return nil
                 default: break
                 }
             }
             let next = index == position.section ? position.offset : 0
-            guard paragraphs.indices.contains(next) else { continue }
-            let paragraph = paragraphs[next]
-            return Segment(text: paragraph.text, language: nil, start: .init(section: index, offset: next),
-                           end: .init(section: index, offset: next + 1), pageRegions: paragraph.bounds)
+            for passage in pageText.paragraphs.indices.dropFirst(max(0, next)) {
+                guard let part = try pageText.speech.passage(at: passage) else { continue }
+                return Segment(text: part.text, language: part.language, start: .init(section: index, offset: passage),
+                               end: .init(section: index, offset: passage + 1), pageRegions: pageText.paragraphs[passage].bounds)
+            }
         }
         return nil
     }
@@ -144,7 +160,7 @@ final class ReaderPDFSpeech {
     private static func sentences(_ passages: [Passage], page: PDFPage?, ocr: [ReaderPDFRecognizedLine]) -> [Passage] {
         passages.flatMap { passage -> [Passage] in
             let text = passage.text as NSString
-            let ranges = SpeechReadingStream.sentenceRanges(in: text, range: NSRange(0..<text.length))
+            let ranges = SpeechText.sentenceRanges(in: text, range: NSRange(0..<text.length))
             guard ranges.count > 1, let page else { return [passage] }
 
             // Passage text may join lines, remove spaces or use OCR instead of

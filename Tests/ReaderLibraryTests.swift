@@ -269,6 +269,7 @@ struct ReaderLibraryTests {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
             try checkPDFSpeech(in: root)
+            try await checkRasterPDFNarration(in: root)
             let fixture = figureNarrationFixture()
             try checkPDFFigureNarration(in: fixture, pageIndex: 1)
             let fixtureChapter = try checkPDFChapterArtworkNarration(in: fixture, pageIndex: 2)
@@ -3035,6 +3036,50 @@ struct ReaderLibraryTests {
             precondition(ReaderPDFTranslation.text(for: selection).isEmpty)
         }
         print("PDF translation paragraphs, running headers, page numbers, hyphens and copy permissions passed")
+    }
+
+    @MainActor
+    private static func checkRasterPDFNarration(in directory: URL) async throws {
+        let bitmap = CGContext(data: nil, width: 800, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 800, height: 240))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 44, nil)
+        let phrase = "Harbor pilots report at dawn."
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: phrase, attributes: [
+            .init(kCTFontAttributeName as String): font,
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+        ]))
+        bitmap.textPosition = CGPoint(x: 40, y: 110)
+        CTLineDraw(line, bitmap)
+        var bounds = CGRect(x: 0, y: 0, width: 400, height: 120)
+        let url = directory.appending(path: "Raster narration.pdf")
+        let pdf = CGContext(url as CFURL, mediaBox: &bounds, nil)!
+        pdf.beginPDFPage(nil)
+        pdf.draw(bitmap.makeImage()!, in: bounds)
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        let document = PDFDocument(url: url)!
+        precondition(document.page(at: 0)?.numberOfCharacters == 0)
+        let lines = try ReaderPDFRecognition.recognize(source: url, target: .init(pageID: "scan", index: 0, region: nil),
+                                                       languages: ["en-US"])
+        let recognized = lines.first { $0.text.localizedCaseInsensitiveContains("Harbor pilots") }!
+        let reader = ReaderPDFSpeech(document: document, recognition: [0: lines], selection: nil,
+                                     origin: .recognized(page: 0, line: recognized.id, offset: 7), bySentence: true)!
+        var stream = reader.stream()
+        let segment = try await stream.load(stream.position)!
+        precondition(segment.text.localizedCaseInsensitiveContains("pilots report at dawn"))
+        precondition(!segment.pageRegions.isEmpty && segment.pageRegions.allSatisfy { recognized.bounds.intersects($0) })
+        let request = stream.request()!
+        precondition(stream.receive(segment, for: request) && stream.startSegment() == segment)
+        let resumed = try await stream.load(segment.start)
+        precondition(resumed == segment)
+        stream.completeSegment()
+        precondition(stream.position == segment.end)
+        let after = try await stream.load(stream.position)
+        precondition(after == nil)
+        print("Vision OCR on an image-only PDF reached SwiftText narration with a restart anchor and highlight geometry")
     }
 
     @MainActor

@@ -1,4 +1,6 @@
 import Foundation
+import SwiftText
+import SwiftTextMarkdown
 
 /// One immutable projection of a Markdown revision into selectable UTF-16 text.
 struct ReaderMarkdownDocument {
@@ -401,22 +403,24 @@ struct ReaderMarkdownDocument {
     }
 
     func narration(from start: Int, to end: Int? = nil) -> SpeechReadingStream {
-        SpeechReadingStream(start: .init(section: 0, offset: start)) { position in
-            let source = text as NSString
-            let limit = min(end ?? source.length, source.length)
+        var extractor: SpeechText?
+        return SpeechReadingStream(start: .init(section: 0, offset: start)) { position in
+            let length = text.utf16.count
+            let limit = min(end ?? length, length)
             guard position.offset >= 0, position.offset < limit else { return nil }
-            for block in blocks where block.range.upperBound > position.offset && block.range.lowerBound < limit {
-                let lower = max(block.range.lowerBound, position.offset)
-                let upper = min(block.range.upperBound, limit)
-                guard lower < upper else { continue }
-                let range = lower..<upper
-                let prose = readableText(in: range, blocks: CollectionOfOne(block))
-                let spoken = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
-                guard !spoken.isEmpty else { continue }
-                return .init(text: spoken, language: nil, start: .init(section: 0, offset: lower),
-                             end: .init(section: 0, offset: upper))
+            if extractor == nil {
+                let readable = blocks.filter { $0.kind != .thematicBreak }.map(\.range)
+                extractor = try SpeechText(TextUnit.markdown(text, readableUTF16: readable))
             }
-            return nil
+            let fragment = try extractor?.next(in: position.offset..<limit, spokenText: { range in
+                guard let block = blocks.first(where: { $0.range.contains(range.lowerBound) }) else { return "" }
+                let prose = readableText(in: range, blocks: CollectionOfOne(block))
+                return ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
+            })
+            guard let fragment else { return nil }
+            return .init(text: fragment.text, language: fragment.language,
+                         start: .init(section: 0, offset: fragment.range.lowerBound),
+                         end: .init(section: 0, offset: fragment.range.upperBound))
         }
     }
 

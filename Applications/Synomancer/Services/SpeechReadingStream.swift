@@ -16,25 +16,6 @@ struct SpeechReadingStream {
         var pageRegions: [CGRect] = []
     }
 
-    // Keep UTF-16 positions in the source, including separators. A stopped
-    // reader can replay the current sentence without estimating audio timing.
-    static func sentenceRanges(in source: NSString, range: NSRange, firstOnly: Bool = false) -> [NSRange] {
-        guard range.length > 0 else { return [] }
-        var result: [NSRange] = []
-        var start = range.location
-        source.enumerateSubstrings(in: range, options: [.bySentences, .substringNotRequired]) { _, _, enclosing, stop in
-            let end = min(NSMaxRange(range), NSMaxRange(enclosing))
-            guard end > start else { return }
-            result.append(NSRange(start..<end))
-            start = end
-            if firstOnly { stop.pointee = true }
-        }
-        if start < NSMaxRange(range), !firstOnly || result.isEmpty {
-            result.append(NSRange(start..<NSMaxRange(range)))
-        }
-        return result
-    }
-
     enum State {
         case idle, loading(UUID), ready(Segment?), speaking(Segment), failed
     }

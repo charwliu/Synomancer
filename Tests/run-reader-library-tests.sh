@@ -55,6 +55,10 @@ for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")
 done
+for module in SwiftText SwiftTextPDF SwiftTextEBook SwiftTextMarkdown; do
+    build_reader_module "$module_dir" SwiftText "$module" "${module_flags[@]}"
+    ebook_flags+=("$module_dir/lib$module.a")
+done
 xcrun swiftc "${ebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \

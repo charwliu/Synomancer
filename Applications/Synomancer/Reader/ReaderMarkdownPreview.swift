@@ -17,8 +17,15 @@ private typealias PreviewColor = UIColor
 @MainActor
 @Observable
 final class ReaderNoteNarration {
+    struct Cursor {
+        let source: Data
+        let selection: NSRange
+    }
+
     let id = UUID()
     var error: String?
+    var cursor: Cursor?
+    @ObservationIgnored var playingDocument: ReaderMarkdownDocument?
 }
 
 struct ReaderMarkdownPreview: View {
@@ -48,6 +55,7 @@ struct ReaderMarkdownPreview: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var document = ReaderMarkdownDocument("")
     @State private var selection = NSRange(location: 0, length: 0)
+    @State private var hasSelectedPosition = false
     @State private var viewport = ReaderMarkdownViewport()
     @State private var translationText = ""
     @State private var showingTranslation = false
@@ -77,11 +85,18 @@ struct ReaderMarkdownPreview: View {
             GeometryReader { size in
                 ReaderMarkdownTextView(document: document, bodySize: bodySize, width: size.size.width,
                                        colorScheme: colorScheme, viewport: viewport,
-                                       selectionChanged: { selection = $0 },
+                                       selectionChanged: { range in
+                    if selection != range {
+                        narration.cursor = nil
+                        hasSelectedPosition = true
+                    }
+                    selection = range
+                },
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, passageFocus: passageFocus, passageReady: passageReady, shouldRevealPassage: shouldRevealPassage,
+                }, passageFocus: passageFocus, readingHighlight: readingHighlight,
+                                       passageReady: passageReady, shouldRevealPassage: shouldRevealPassage,
                                        noteImages: noteImages,
                                        useComputerModern: true,
                                        noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
@@ -100,6 +115,7 @@ struct ReaderMarkdownPreview: View {
             document = parseNote(markdown)
             selection = sourceSelection?.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch)
                 ?? NSRange(location: 0, length: 0)
+            hasSelectedPosition = selection.length > 0
             showingTranslation = false
             translationText = ""
         }
@@ -211,6 +227,14 @@ struct ReaderMarkdownPreview: View {
 
     private var speechID: UUID { narration.id }
 
+    private var readingHighlight: NSRange? {
+        guard let segment = speech.readingHighlight(for: speechID), let original = narration.playingDocument,
+              original.source.utf8.elementsEqual(document.source.utf8) else { return nil }
+        let range = NSRange(segment.start.offset..<segment.end.offset)
+        if original.text.utf8.elementsEqual(document.text.utf8) { return range }
+        return original.sourceSelectionForModeSwitch(range).flatMap(document.displaySelectionForModeSwitch)
+    }
+
     private var readingActions: ReaderSpeechActions {
         var actions = ReaderSpeechActions(sessionID: speechID, readHere: readFromViewport)
         if document.validRange(selection) != nil { actions.readSelection = { readSelection(selection) } }
@@ -252,7 +276,14 @@ struct ReaderMarkdownPreview: View {
     }
 
     private func readFromViewport() {
-        guard let start = document.validRange(selection)?.lowerBound ?? viewport.firstVisible?(document) else {
+        if let cursor = narration.cursor, cursor.source.elementsEqual(document.source.utf8),
+           let selection = document.displaySelectionForModeSwitch(cursor.selection) {
+            read(from: selection.location, to: selection.length == 0 ? nil : NSMaxRange(selection))
+            return
+        }
+        let caret = hasSelectedPosition && document.isReadableNarrationCharacter(at: selection.location)
+            ? selection.location : nil
+        guard let start = caret ?? viewport.firstVisible?(document) else {
             speech.stopReading(for: speechID)
             narration.error = String(appLocalized: "There is no readable text at this position.")
             return
@@ -262,13 +293,22 @@ struct ReaderMarkdownPreview: View {
 
     private func read(from start: Int, to end: Int? = nil) {
         narration.error = nil
+        narration.cursor = nil
+        let original = document
         let empty = String(appLocalized: "There is no readable text at this position.")
         do {
-            try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: { [weak narration] in
+            try speech.read(original.narration(from: original.characterStart(at: start) ?? start, to: end), for: speechID,
+                            onSegmentStarted: { [weak narration] position in
+                let range = NSRange(position.offset..<(end ?? position.offset))
+                if let sourceRange = original.sourceSelectionForModeSwitch(range) {
+                    narration?.cursor = .init(source: Data(original.source.utf8), selection: sourceRange)
+                }
+            }, onEmpty: { [weak narration] in
                 narration?.error = empty
             }, onInterrupted: { [weak narration] message in
                 narration?.error = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
             })
+            narration.playingDocument = original
         } catch { narration.error = error.localizedDescription }
     }
 }
@@ -431,6 +471,7 @@ private struct ReaderMarkdownTextView {
     let selectionChanged: ((NSRange) -> Void)?
     let perform: ((ReaderMarkdownCommand) -> Void)?
     var passageFocus: PassageFocus? = nil
+    var readingHighlight: NSRange? = nil
     var passageReady: (() -> Void)? = nil
     var shouldRevealPassage = true
     var noteImages: [UUID: URL] = [:]
@@ -647,6 +688,9 @@ private struct ReaderMarkdownTextView {
         if let passageFocus {
             result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: passageFocus.range)
         }
+        if let readingHighlight, let range = document.validRange(readingHighlight) {
+            result.addAttribute(.backgroundColor, value: PreviewColor.systemBlue.withAlphaComponent(0.22), range: NSRange(range))
+        }
         #if os(macOS)
         let linkColor = PreviewColor.linkColor
         #else
@@ -742,6 +786,7 @@ private struct ReaderMarkdownTextView {
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
         return passageFocus != previous.passageFocus
+            || readingHighlight != previous.readingHighlight
             || useComputerModern != previous.useComputerModern
             || !document.hasSameAICitations(as: previous.document)
             || (openAICitation == nil) != (previous.openAICitation == nil)

@@ -28,7 +28,7 @@
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
 | EBook | EBook、EBookRenderer、EBookSystemRenderer、BookCompression | CSS、GraphicsCore、SVG、SwiftMath |
 | MVG | MVG、SVGMVGRenderer | GraphicsCore、SVG |
-| SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook | EBook |
+| SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook |
 
 ## 边界与冻结范围
 
