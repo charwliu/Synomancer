@@ -7,12 +7,17 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 SUITE = BUILD / "resvg-test-suite"
 URL = "https://github.com/linebender/resvg-test-suite.git"
 REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
+COLOR_DODGE = "painting/mix-blend-mode/color-dodge.svg"
+EMOJIS = "text/text/emojis.svg"
+JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
+BACKENDS = ("system", "metal")
 SMOKE = [
     "filters/enable-background/accumulate-with-new.svg",
     "filters/enable-background/accumulate.svg",
@@ -481,6 +486,8 @@ SMOKE = [
     "structure/use/xlink-to-an-invalid-element-2.svg",
     "structure/image/external-png.svg",
     "text/text/simple-case.svg",
+    EMOJIS,
+    JAPANESE_FALLBACK,
     "text/alignment-baseline/two-textPath-with-middle-on-first.svg",
     "text/lengthAdjust/spacingAndGlyphs.svg",
     "text/lengthAdjust/text-on-path.svg",
@@ -588,11 +595,11 @@ SMOKE = [
     "paint-servers/stop/hsla-color.svg",
     "paint-servers/stop/invalid-offset-1.svg",
     "paint-servers/stop/invalid-offset-2.svg",
-    # Core Graphics color-dodge differs for partial alpha. Keep it in the survey.
     "painting/isolation/as-property.svg",
     "painting/isolation/isolate.svg",
     "painting/mix-blend-mode/as-property.svg",
     "painting/mix-blend-mode/color-burn.svg",
+    COLOR_DODGE,
     "painting/mix-blend-mode/color.svg",
     "painting/mix-blend-mode/darken.svg",
     "painting/mix-blend-mode/difference.svg",
@@ -648,6 +655,46 @@ def summarize(rows):
     return groups
 
 
+def font_profile(fonts):
+    names = sorted(unicodedata.normalize("NFC", font.name).casefold() for font in fonts)
+    if not names:
+        return "suite-default"
+    if names == sorted(["pingfang.ttc", "ヒラギノ角ゴシック w3.ttc"]):
+        return "apple-cjk"
+    return "custom"
+
+
+def expected_pixel_status(case, backend, text_backend, profile):
+    if case == COLOR_DODGE and backend == "system":
+        return "difference"
+    if case == EMOJIS and text_backend == "coretext" and profile in {"suite-default", "apple-cjk"}:
+        return "difference"
+    if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
+        return "difference"
+    return "match"
+
+
+def annotate_acceptance(rows, selected, text_backend, profile, survey):
+    known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK}
+    acceptance = Counter()
+    for row in rows:
+        name, backend = row["name"], row["backend"]
+        if name not in selected or backend not in BACKENDS:
+            verdict = "unexpected"
+        elif survey and name not in known_cases and name not in SMOKE:
+            verdict = "unclassified"
+        else:
+            expected = expected_pixel_status(name, backend, text_backend, profile)
+            row["expectedStatus"] = expected
+            if row["status"] != expected:
+                verdict = "unexpected"
+            else:
+                verdict = "knownDifference" if expected == "difference" else "match"
+        row["acceptance"] = verdict
+        acceptance[verdict] += 1
+    return acceptance
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true", help="download missing fixtures at the pinned revision")
@@ -678,8 +725,16 @@ def main():
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
     manifest = folder / "manifest.json"
+    profile = font_profile(fonts)
+    expectations = {}
+    for case in selected:
+        differences = {backend: expected_pixel_status(case, backend, args.text_backend, profile)
+                       for backend in BACKENDS}
+        if "difference" in differences.values():
+            expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
-                                         textBackend=args.text_backend, fontFiles=[str(font) for font in fonts])))
+                                         textBackend=args.text_backend, fontFiles=[str(font) for font in fonts],
+                                         expectedStatuses=expectations)))
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
                "-destination", f"platform=iOS Simulator,id={args.ipad}",
@@ -700,22 +755,26 @@ def main():
             rows.append(json.loads(line.split("RESVG_RESULT ", 1)[1]))
         elif "RESVG_FONT_UNAVAILABLE " in line:
             unavailable_fonts.append(line.split("RESVG_FONT_UNAVAILABLE ", 1)[1])
-    backends = ["system", "metal"]
     actual = Counter((row["name"], row["backend"]) for row in rows)
-    expected = Counter((name, backend) for name in selected for backend in backends)
-    counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in backends}
-    report = dict(revision=REV, platform=platform, simulator=args.ipad, textBackend=args.text_backend, survey=args.survey, counts=counts,
+    expected = Counter((name, backend) for name in selected for backend in BACKENDS)
+    counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in BACKENDS}
+    acceptance = annotate_acceptance(rows, set(selected), args.text_backend, profile, args.survey)
+    complete = actual == expected
+    passed = complete and run.returncode == 0 and acceptance["unexpected"] == 0
+    report = dict(revision=REV, platform=platform, simulator=args.ipad, textBackend=args.text_backend,
+                  fontProfile=profile, survey=args.survey, counts=counts, acceptanceCounts=acceptance,
                   byCategorySystemMetal=summarize(rows), unavailableFonts=unavailable_fonts,
-                  extraFonts=[font.name for font in fonts], complete=actual == expected,
-                  exitCode=run.returncode, results=rows)
+                  extraFonts=[font.name for font in fonts], complete=complete,
+                  strictPassed=None if args.survey else passed, exitCode=run.returncode, results=rows)
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(counts), "unavailable fonts:", unavailable_fonts)
-    if actual != expected or run.returncode:
+    print(f"{args.text_backend} / {profile} | acceptance {json.dumps(acceptance)}")
+    if not complete or run.returncode:
         raise SystemExit(f"Failed or incomplete run. See {log}")
     if args.survey:
-        print("Survey only. Differences and unsupported inputs are recorded, not passes.")
-    elif any(row["status"] != "match" for row in rows):
-        raise SystemExit("Reference mismatch")
+        print("Survey only. Pixel results and acceptance classifications are recorded separately.")
+    elif not passed:
+        raise SystemExit("Unexpected reference comparison status")
 
 
 if __name__ == "__main__":

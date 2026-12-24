@@ -1,5 +1,7 @@
-"""Exercise resvg CLI font errors before any fixture or Xcode access."""
+"""Verify resvg font arguments and pixel acceptance rules without rendering."""
 from pathlib import Path
+import runpy
+import unicodedata
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,56 @@ class ResvgFontArgumentTests(unittest.TestCase):
             unsupported.touch()
             for path in (fonts, unsupported):
                 self.assert_font_error(path, "requires a local TTF, OTF, TTC or OTC file")
+
+
+class ResvgAcceptanceTests(unittest.TestCase):
+    rules = runpy.run_path(str(Path(__file__).with_name("run-resvg.py")))
+
+    def test_font_profiles_use_the_exact_external_font_pair(self):
+        profile = self.rules["font_profile"]
+        pingfang = Path("/fonts/PingFang.ttc")
+        hiragino = Path(unicodedata.normalize("NFD", "/fonts/ヒラギノ角ゴシック W3.ttc"))
+        self.assertEqual(profile([]), "suite-default")
+        self.assertEqual(profile([hiragino, pingfang]), "apple-cjk")
+        self.assertEqual(profile([pingfang]), "custom")
+        self.assertEqual(profile([hiragino, pingfang, Path("other.otf")]), "custom")
+
+    def test_expected_status_by_backend_and_fonts(self):
+        expected = self.rules["expected_pixel_status"]
+        for text_backend in ("coretext", "harfbuzz"):
+            for backend in ("system", "metal"):
+                with self.subTest(text_backend=text_backend, backend=backend):
+                    self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
+                                     "difference" if backend == "system" else "match")
+                    self.assertEqual(expected(self.rules["EMOJIS"], backend, text_backend, "suite-default"),
+                                     "difference" if text_backend == "coretext" else "match")
+                    self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, "suite-default"),
+                                     "difference" if text_backend == "harfbuzz" else "match")
+                    for profile in ("apple-cjk", "custom"):
+                        self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, profile),
+                                         "match")
+
+    def test_known_difference_keeps_raw_status_and_rejects_errors(self):
+        annotate = self.rules["annotate_acceptance"]
+        case = self.rules["COLOR_DODGE"]
+        for status, verdict in (("difference", "knownDifference"), ("match", "unexpected"), ("draw", "unexpected")):
+            with self.subTest(status=status):
+                rows = [{"name": case, "backend": "system", "status": status}]
+                totals = annotate(rows, {case}, "harfbuzz", "suite-default", False)
+                self.assertEqual(totals, {verdict: 1})
+                self.assertEqual(rows[0]["status"], status)
+                self.assertEqual(rows[0]["expectedStatus"], "difference")
+                self.assertEqual(rows[0]["acceptance"], verdict)
+
+    def test_survey_classifies_named_cases_and_leaves_other_cases_unclassified(self):
+        annotate = self.rules["annotate_acceptance"]
+        case = self.rules["JAPANESE_FALLBACK"]
+        rows = [{"name": case, "backend": "metal", "status": "match"},
+                {"name": "untracked.svg", "backend": "metal", "status": "difference"}]
+        totals = annotate(rows, {case, "untracked.svg"}, "harfbuzz", "apple-cjk", True)
+        self.assertEqual(totals, {"match": 1, "unclassified": 1})
+        self.assertEqual(rows[0]["expectedStatus"], "match")
+        self.assertNotIn("expectedStatus", rows[1])
 
 
 if __name__ == "__main__":

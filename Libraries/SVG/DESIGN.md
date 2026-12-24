@@ -302,7 +302,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 594 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 597 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -313,10 +313,31 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 - 素材保存在 `.build/resvg-test-suite`，不加入应用或包资源。保留上游 MIT 许可和各字体随附许可。已存在的副本须匹配固定提交，测试、资源和字体目录不得有本地改动。只把上游 resources 目录交给只读资源表，保留相对基址和生产解析限制。字体仅尝试在测试进程注册，结束时撤销本次注册。
 - [对照测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)用默认文档视口构建一次场景，映射到参考 PNG 尺寸。系统和 Metal 分别对照 sRGB 预乘 RGBA8，逐通道平均绝对差小于 3，且任一通道差超过 32 的像素占比小于 5.5% 才计为匹配。超差样本另报 `meanOnWhite` 和 `outliersOnWhite`，将两图的预乘颜色加上 255 减去各自的 alpha，合成后 alpha 均为 255。此诊断不改变原始判定。该阈值用于筛查，细线、文字和命中仍需专门断言。
-- `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到任一差异或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
+- `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到预期之外的像素结果或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。`textBackend` 和 `fontProfile` 标识本次配置，逐项 `status` 保留原始像素判定，`expectedStatus` 与 `acceptance` 单独记录验收结果。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
 - 调查包含 `filters/feGaussianBlur/huge-stdDeviation.svg` 时，两个后端的结果另报 `alphaSamples`。该用例用独立离散高斯计算验证 Alpha 和滤镜区域外的透明度。PNG 比较仍按原阈值单独给出判定。
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
+
+#### 三个用例的验收矩阵
+
+以下规则适用于 macOS 和 iPad 模拟器。系统后端指 Core Graphics，字体后端 Core Text 和 HarfBuzz 可以分别配合两种渲染后端使用。
+
+| 样例 | 字体后端与配置 | 系统 | Metal |
+| --- | --- | --- | --- |
+| `painting/mix-blend-mode/color-dodge.svg` | 任一字体后端及配置 | 已知超差 | 匹配 |
+| `text/text/emojis.svg` | HarfBuzz | 匹配 | 匹配 |
+| `text/text/emojis.svg` | Core Text，套件默认字体或 Apple CJK | 已知超差 | 已知超差 |
+| `text/text/xml-lang=ja.svg` | HarfBuzz，套件默认字体 | 已知超差 | 已知超差 |
+| `text/text/xml-lang=ja.svg` | HarfBuzz，Apple CJK | 匹配 | 匹配 |
+| `text/text/xml-lang=ja.svg` | Core Text | 匹配 | 匹配 |
+
+套件默认字体指未通过 `--font` 加入额外文件。Apple CJK 配置指同时加入
+`PingFang.ttc` 和 `ヒラギノ角ゴシック W3.ttc`，文件名按 Unicode NFC
+归一化识别。其他外部字体组合记为自定义，文字用例仍按原阈值要求匹配。
+
+已知超差只接受完成渲染后得到的 `difference`。解析、场景构建或渲染失败仍会导致严格验收失败。
+原先预期超差的样例如果变成匹配，报告会标记为预期变化，供复核后更新基线。
+参考图和像素阈值保持原样，原始 `difference` 也继续计入差异统计。
 
 #### MVG 第四十二阶段调查与缺口
 
@@ -335,7 +356,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
    - feConvolveMatrix 的 25 个用例均进入绘制。10 个双后端匹配，15 个仍超差。9 个无效核尺寸、矩阵长度或目标点样例采用输入传递，参考图中的滤镜内容为空。divisor=0 使用默认除数，参考图中的滤镜内容为空。4 个参考图标为 UB，涵盖 3 个极端或非零 bias 用例和 1 个跨周期循环边缘用例。edgeMode=none 的系统与 Metal 平均 RGBA 差约为 3.023 和 3.016，白底差约为 0.060 和 0.063。解析阶段剩余 7 例为 4 例 DTD 或实体声明、1 例 Windows-1251 编码及 2 例无效根尺寸。
    - two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 的参考图继续执行其余函数。当前整条声明失效，原图保持可见。重复偏移、分段裁切、颜色及透明度另有像素断言。
    - feGaussianBlur 的 13 例中 12 例匹配，超大半径仍触发预算限制。CSS blur 的 6 例均匹配。feColorMatrix 的 16 例中 14 例匹配，另 2 例越界饱和度的参考图标为 UB。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
-3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
+3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。当时该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。当前验收规则见上表。
 4. painting/stroke-linecap 的 9 项和路径文字的 17 项、writing-mode 的 21 项纳入严格集。writing-mode 共 23 项，余下的 tb-with-rotate 和 tb-with-rotate-and-underline 参考图均标为 UB，仍按原始 RGBA 计为超差。text/textPath 目录 44 项在两端各后端均有 38 项匹配，全部进入绘制，6 项像素超差。
    - writing-mode=tb 已匹配。complex 的参考图仅含 UB 标记，实际图已渲染，仍计为超差。method=stretch 的参考 PNG 与 simple-case 完全相同，另用曲线上的大写 H 验证双侧墨迹扩展、选区、命中和局部重放。
    - 3 项内联路径与 link-to-rect 的参考图为白底，实际输出保留透明度。合成至白底后，前三项的系统和 Metal 平均通道差分别为 0.620013、0.652377，矩形为 0.620553、0.633996。四项仍计为超差。

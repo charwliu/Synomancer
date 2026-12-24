@@ -20,6 +20,7 @@ final class ResvgSuiteTests: XCTestCase {
         let survey: Bool
         let textBackend: String?
         let fontFiles: [String]?
+        let expectedStatuses: [String: [String: String]]?
     }
 
     private struct Result: Encodable {
@@ -283,7 +284,10 @@ final class ResvgSuiteTests: XCTestCase {
                         XCTAssertEqual(sample.rendered, sample.gaussian, "\(row.backend) alpha at (\(sample.x), \(sample.y))")
                     }
                 }
-                if !selection.survey { XCTAssertEqual(row.status, "match", json) }
+                if !selection.survey {
+                    let expected = selection.expectedStatuses?[name]?[row.backend] ?? "match"
+                    XCTAssertEqual(row.status, expected, json)
+                }
             }
             await renderer.trim()
         }
