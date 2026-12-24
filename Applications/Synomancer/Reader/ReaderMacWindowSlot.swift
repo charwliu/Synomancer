@@ -73,6 +73,23 @@ final class ReaderMacWindowSlot: NSObject {
                       width: width, height: height)
     }
 
+    static var builtInScreen: NSScreen? {
+        NSScreen.screens.first { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+            return CGDisplayIsBuiltin(number.uint32Value) != 0
+        }
+    }
+
+    static func epubWindowFitsHalfBuiltInScreen(windowWidth: CGFloat, availableWidth: CGFloat?) -> Bool {
+        guard let availableWidth, availableWidth.isFinite, availableWidth > 0,
+              windowWidth.isFinite, windowWidth > 0 else { return false }
+        return windowWidth <= availableWidth / 2
+    }
+
+    static func epubAutomaticUsesSinglePage(viewportWidth: CGFloat, fitsHalfBuiltInScreen: Bool) -> Bool {
+        fitsHalfBuiltInScreen || viewportWidth < 880
+    }
+
     static func initialPlacement(displayHeight: CGFloat) -> WindowPlacement {
         let frame: CGRect
         if let openingFrame {
@@ -80,11 +97,7 @@ final class ReaderMacWindowSlot: NSObject {
         } else {
             let screens = NSScreen.screens
             guard let active = NSScreen.main ?? screens.first else { return WindowPlacement() }
-            let builtIn = screens.first { screen in
-                guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-                return CGDisplayIsBuiltin(number.uint32Value) != 0
-            }
-            frame = defaultFrame(builtIn: builtIn?.visibleFrame.size, available: active.visibleFrame)
+            frame = defaultFrame(builtIn: builtInScreen?.visibleFrame.size, available: active.visibleFrame)
         }
         // SwiftUI uses a top-left origin. AppKit stores the lower-left corner.
         return WindowPlacement(CGPoint(x: frame.minX, y: displayHeight - frame.maxY), size: frame.size)

@@ -209,6 +209,18 @@ struct EBookReadingSurface: View {
                 #endif
             }
         }
+        #if os(macOS)
+        .background(ReaderMacWindowAttachment { window in
+            session.attachReadingWindow(window)
+        })
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { notification in
+            guard let window = notification.object as? NSWindow else { return }
+            session.refreshReadingWindowPageMode(for: window)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            session.refreshReadingWindowPageMode()
+        }
+        #endif
         .onPreferenceChange(EBookPageFrames.self) { frames in
             pageFrames = frames
             reportReadingViewport()

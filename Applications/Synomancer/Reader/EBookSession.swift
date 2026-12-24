@@ -2,6 +2,9 @@ import EBookLayout
 import EBookStyles
 import Observation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 @Observable
@@ -160,6 +163,10 @@ final class EBookSession: ReaderReflowSession {
     private var chapter: EBookChapter?
     private var address: Address?
     private var viewport = CGSize.zero
+    #if os(macOS)
+    @ObservationIgnored private weak var readingWindow: NSWindow?
+    @ObservationIgnored private var fitsHalfBuiltInScreen = false
+    #endif
     private var openingSection: Int?
     private var rotationPageStart: EBookLayout.Configuration.PageStart?
     private var appearance = ReaderWebAppearance()
@@ -480,9 +487,43 @@ final class EBookSession: ReaderReflowSession {
         }
     }
 
+    #if os(macOS)
+    func attachReadingWindow(_ window: NSWindow) {
+        readingWindow = window
+        refreshReadingWindowPageMode()
+    }
+
+    func refreshReadingWindowPageMode(for resizedWindow: NSWindow? = nil) {
+        if let resizedWindow, readingWindow !== resizedWindow { return }
+        let fits = readingWindowFitsHalfBuiltInScreen
+        guard fits != fitsHalfBuiltInScreen else { return }
+        let wasSingle = macEPUBAutomaticUsesSinglePage
+        fitsHalfBuiltInScreen = fits
+        guard package is EPUBPackage, appearance.columns == .automatic, !usesContinuousLayout,
+              macEPUBAutomaticUsesSinglePage != wasSingle else { return }
+        retainVisibleFixedPanFocus()
+        zoomFocus = nil
+        rebuild()
+    }
+
+    private var macEPUBAutomaticUsesSinglePage: Bool {
+        ReaderMacWindowSlot.epubAutomaticUsesSinglePage(viewportWidth: viewport.width,
+                                                        fitsHalfBuiltInScreen: fitsHalfBuiltInScreen)
+    }
+
+    private var readingWindowFitsHalfBuiltInScreen: Bool {
+        guard let readingWindow else { return false }
+        return ReaderMacWindowSlot.epubWindowFitsHalfBuiltInScreen(windowWidth: readingWindow.frame.width,
+            availableWidth: ReaderMacWindowSlot.builtInScreen?.visibleFrame.width)
+    }
+    #endif
+
     func setViewport(_ size: CGSize) {
         let rounded = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
         guard rounded.width >= 1, rounded.height >= 1, viewport != rounded else { return }
+        #if os(macOS)
+        fitsHalfBuiltInScreen = readingWindowFitsHalfBuiltInScreen
+        #endif
         if layout?.configuration.singleColumnInPortrait == true, !fixed, appearance.flow == .paginated,
            (viewport.width < viewport.height) != (rounded.width < rounded.height) {
             rotationPageStart = address.map { .init(section: $0.section, offset: $0.offset) }
@@ -617,7 +658,13 @@ final class EBookSession: ReaderReflowSession {
         #else
         let singleColumnInPortrait = false
         #endif
-        return .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification,
+        var effectiveAppearance = appearance
+        #if os(macOS)
+        if package is EPUBPackage, appearance.columns == .automatic, macEPUBAutomaticUsesSinglePage {
+            effectiveAppearance.columns = .single
+        }
+        #endif
+        return .init(viewport: viewport, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
                      singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart,
                      leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
     }
