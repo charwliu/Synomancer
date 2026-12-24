@@ -13,6 +13,9 @@ import XCTest
 @MainActor
 final class ResvgSuiteTests: XCTestCase {
     private static let hugeGaussianBlur = "filters/feGaussianBlur/huge-stdDeviation.svg"
+    private static let rotatedVerticalCases: Set<String> = [
+        "text/writing-mode/tb-with-rotate.svg", "text/writing-mode/tb-with-rotate-and-underline.svg",
+    ]
 
     private struct Selection: Decodable {
         let root: String
@@ -36,6 +39,8 @@ final class ResvgSuiteTests: XCTestCase {
         var meanOnWhite: Double?
         var outliersOnWhite: Double?
         var equivalentPixels: Bool?
+        var equivalentMean: Double?
+        var equivalentOutliers: Double?
         var alphaSamples: [AlphaSample]?
         var filterAlphaSamples: [Int]?
     }
@@ -277,6 +282,88 @@ final class ResvgSuiteTests: XCTestCase {
         return Data(source.utf8)
     }
 
+    private func rotatedVerticalReference(_ data: Data, name: String, resources: [String: SVGResource],
+                                          text: any SVGTextProvider) throws -> Data {
+        var source = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let textStart = try XCTUnwrap(source.range(of: #"<text id="text1""#)?.lowerBound)
+        let textEnd = try XCTUnwrap(source.range(of: "</text>", range: textStart..<source.endIndex)?.upperBound)
+        let original = String(source[textStart..<textEnd])
+        let rotation = #"rotate="-45""#
+        let decoration = #"text-decoration="underline""#
+        XCTAssertTrue(original.contains(rotation), name)
+        let underlined = original.contains(decoration)
+        var unrotated = source
+        unrotated.replaceSubrange(textStart..<textEnd, with: original.replacingOccurrences(of: rotation, with: "")
+            .replacingOccurrences(of: decoration, with: ""))
+        let document = try SVGDocument(data: Data(unrotated.utf8), source: "tests/" + name, limits: SVGLimits())
+        let layout = try document.scene(resources: resources, text: text, preferredLanguages: ["en"])
+        let diagonal = sqrt(0.5)
+        var replacement = ""
+        var orientations: Set<Bool> = []
+
+        func coordinates(_ p: Point2D) -> String { "\(p.x) \(p.y)" }
+        func map(_ t: Affine2D, _ p: Point2D) -> Point2D {
+            Point2D(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty)
+        }
+        for command in layout.commands {
+            guard case .glyphs(let part, _) = command else { continue }
+            let runs = part.text.runs
+            let cells = try part.geometry.selection(part.geometry.mapping.coverage)
+            XCTAssertEqual(runs.count, cells.count, name)
+            var lines = "", ink = ""
+            for (run, cell) in zip(runs, cells) {
+                let upright = run.orientation != .horizontal
+                orientations.insert(upright)
+                let first = try XCTUnwrap(run.glyphs.first, name)
+                let pivot: Point2D
+                if upright {
+                    let box = try XCTUnwrap(cell.contours.first, name)
+                    XCTAssertEqual(box.count, 4, name)
+                    let top = try XCTUnwrap(box.first, name), bottom = try XCTUnwrap(box.last, name)
+                    pivot = Point2D(x: (top.x + bottom.x) / 2, y: (top.y + bottom.y) / 2)
+                } else {
+                    pivot = map(run.runToUser, first.position)
+                }
+                func turn(_ p: Point2D) -> Point2D {
+                    let dx = p.x - pivot.x, dy = p.y - pivot.y
+                    return Point2D(x: pivot.x + (dx + dy) * diagonal, y: pivot.y + (dy - dx) * diagonal)
+                }
+                for glyph in run.glyphs {
+                    func point(_ p: Point2D) -> String {
+                        let scaled = map(glyph.transform ?? .identity,
+                                         Point2D(x: p.x * run.fontSize, y: p.y * run.fontSize))
+                        let local = Point2D(x: scaled.x + glyph.position.x, y: scaled.y + glyph.position.y)
+                        return coordinates(turn(map(run.runToUser, local)))
+                    }
+                    let outline = try XCTUnwrap(part.text.fonts.outline(glyph.id, in: run.font), name)
+                    for element in outline {
+                        switch element {
+                        case .move(let p): ink += "M\(point(p))"
+                        case .line(let p): ink += "L\(point(p))"
+                        case .quad(let a, let b): ink += "Q\(point(a)) \(point(b))"
+                        case .cubic(let a, let b, let c): ink += "C\(point(a)) \(point(b)) \(point(c))"
+                        case .close: ink += "Z"
+                        }
+                    }
+                }
+                if underlined {
+                    let length = run.glyphs.reduce(0.0) { sum, glyph in
+                        sum + (upright && glyph.advance.x == 0 ? glyph.advance.y : glyph.advance.x)
+                    }
+                    guard length > 0 else { continue }
+                    let offset = (upright ? 0.5 : 0) + 0.125
+                    let start = Point2D(x: pivot.x - run.fontSize * offset, y: pivot.y)
+                    let end = Point2D(x: start.x, y: start.y + length)
+                    lines += "<path d=\"M\(coordinates(turn(start)))L\(coordinates(turn(end)))\" fill=\"none\" stroke=\"black\" stroke-width=\"\(run.fontSize / 16)\"/>"
+                }
+            }
+            replacement += lines + "<path d=\"\(ink)\"/>"
+        }
+        XCTAssertEqual(orientations, [true, false], name)
+        source.replaceSubrange(textStart..<textEnd, with: replacement)
+        return Data(source.utf8)
+    }
+
     private func systemPixels(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
         let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
         let ctx = try bitmap(width, height)
@@ -307,6 +394,30 @@ final class ResvgSuiteTests: XCTestCase {
         return bytes
     }
 
+    private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
+        result.equivalentPixels = actual == control
+        guard Self.rotatedVerticalCases.contains(result.name), actual.count == control.count else { return }
+        var sum = 0, outliers = 0
+        for index in stride(from: 0, to: actual.count, by: 4) {
+            var maxDelta = 0
+            for channel in index..<(index + 4) {
+                let delta = abs(Int(actual[channel]) - Int(control[channel]))
+                sum += delta
+                maxDelta = max(maxDelta, delta)
+            }
+            if maxDelta > 32 { outliers += 1 }
+        }
+        let mean = Double(sum) / Double(actual.count)
+        let fraction = Double(outliers * 4) / Double(actual.count)
+        result.equivalentMean = mean
+        result.equivalentOutliers = fraction
+        // Metal's glyph and filled-outline edges can round differently.
+        // Bound both the total difference and the number of affected pixels.
+        if result.backend == "metal" {
+            result.equivalentPixels = mean <= 0.002 && fraction <= 0.00005
+        }
+    }
+
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
                        checkEquivalence: Bool, usingCoreText: Bool, filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
@@ -333,7 +444,10 @@ final class ResvgSuiteTests: XCTestCase {
 
         let equivalent: SVGScene?
         if checkEquivalence {
-            let document = try SVGDocument(data: equivalentSVG(data, name: name, usingCoreText: usingCoreText),
+            let control = try Self.rotatedVerticalCases.contains(name)
+                ? rotatedVerticalReference(data, name: name, resources: resources, text: text)
+                : equivalentSVG(data, name: name, usingCoreText: usingCoreText)
+            let document = try SVGDocument(data: control,
                                            source: "tests/" + name, limits: SVGLimits())
             let candidate = try document.scene(resources: resources, text: text, preferredLanguages: ["en"])
             XCTAssertEqual(candidate.bounds, scene.bounds, name)
@@ -348,7 +462,7 @@ final class ResvgSuiteTests: XCTestCase {
             var result = try compare(bytes, reference: reference, name: name, backend: "system",
                                      filterAlphaProbes: filterAlphaProbes)
             if let equivalent {
-                result.equivalentPixels = try bytes == systemPixels(equivalent, width: w, height: h)
+                checkEquivalent(bytes, try systemPixels(equivalent, width: w, height: h), result: &result)
             }
             results.append(result)
         } catch {
@@ -361,7 +475,7 @@ final class ResvgSuiteTests: XCTestCase {
                                      filterAlphaProbes: filterAlphaProbes)
             if let equivalent {
                 let expected = try await metalPixels(equivalent, width: w, height: h, renderer: renderer, stage: &stage)
-                result.equivalentPixels = bytes == expected
+                checkEquivalent(bytes, expected, result: &result)
             }
             results.append(result)
         } catch {

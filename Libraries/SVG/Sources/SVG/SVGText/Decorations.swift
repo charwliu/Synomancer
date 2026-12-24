@@ -32,19 +32,26 @@ extension SceneBuilder {
             let frame = run.orientation == .horizontal ? nil : baselines.next()
             let start = frame == nil ? first.position : Point2D(0, run.fontSize / 2)
             let a = (frame ?? run.runToUser).map(start)
-            var b = (frame ?? run.runToUser).map(start + Point2D(width, 0))
-            if !layout.decorationSpacing.isEmpty, layout.decorationSpacing[index] > 0 {
-                let direction = b - a
-                let length = hypot(direction.x, direction.y)
-                if length > 0 {
-                    let ratio = layout.decorationSpacing[index] / length
-                    b = b + Point2D(direction.x * ratio, direction.y * ratio)
+            let naturalEnd = (frame ?? run.runToUser).map(start + Point2D(width, 0))
+            let direction = naturalEnd - a
+            let length = hypot(direction.x, direction.y)
+            guard length > 0 else { continue }
+            let spacing = layout.decorationSpacing.isEmpty ? 0 : layout.decorationSpacing[index]
+            let adjusted = length + spacing
+            guard adjusted > 0 else { continue }
+            let b = spacing == 0 ? naturalEnd : a + Point2D(direction.x * adjusted / length,
+                                                           direction.y * adjusted / length)
+            if let last = spans.last, last.size == run.fontSize,
+               abs(last.end.x - a.x) < 1e-6, abs(last.end.y - a.y) < 1e-6 {
+                let previous = last.end - last.start
+                let dot = previous.x * direction.x + previous.y * direction.y
+                let cross = previous.x * direction.y - previous.y * direction.x
+                if dot > 0 && abs(cross) <= 1e-8 * hypot(previous.x, previous.y) * length {
+                    spans[spans.count - 1].end = b
+                    continue
                 }
             }
-            if let last = spans.last, last.size == run.fontSize, last.start.y == last.end.y,
-               a.y == b.y, abs(last.end.y - a.y) < 1e-6, abs(last.end.x - a.x) < 1e-6 {
-                spans[spans.count - 1].end = b
-            } else { spans.append((a, b, run.fontSize)) }
+            spans.append((a, b, run.fontSize))
         }
         for span in spans {
             let d = span.end - span.start

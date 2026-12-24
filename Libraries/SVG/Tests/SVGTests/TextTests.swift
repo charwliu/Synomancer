@@ -981,4 +981,43 @@ extension TextTests {
             XCTAssertEqual(try XCTUnwrap(lines.last?.1.y), 30 + length, accuracy: 1e-8)
         }
     }
+
+    func testVerticalDashContinuesUntilACharacterRotates() throws {
+        let drawing = try scene("""
+        <text x="120" y="30" font-size="20" writing-mode="tb" rotate="0 0 -45 0"
+              style="text-decoration:underline dashed">水木日月山</text>
+        """, provider: NativeVerticalText())
+        let strokes = drawing.commands.compactMap { command -> (Point2D, Point2D)? in
+            guard case .path(let path, let paint, _) = command, paint.stroke != nil,
+                  case .move(let start) = path.first, case .line(let end) = path.last else { return nil }
+            return (start, end)
+        }
+        XCTAssertEqual(strokes.count, 3)
+        for ((start, end), y) in zip([strokes.first, strokes.last].compactMap { $0 }, [30.0, 90]) {
+            XCTAssertEqual(start.x, 107.5, accuracy: 1e-8)
+            XCTAssertEqual(end.x, start.x, accuracy: 1e-8)
+            XCTAssertEqual(start.y, y, accuracy: 1e-8)
+            XCTAssertEqual(end.y, y + 40, accuracy: 1e-8)
+        }
+        let (start, end) = try XCTUnwrap(strokes.dropFirst().first)
+        let expected = 20 * sqrt(0.5)
+        XCTAssertEqual(end.x - start.x, expected, accuracy: 1e-8)
+        XCTAssertEqual(end.y - start.y, expected, accuracy: 1e-8)
+    }
+
+    func testCompressedRotatedUnderlineUsesSignedSpacing() throws {
+        let drawing = try scene("""
+        <text x="120" y="30" font-size="20" writing-mode="tb-rl" rotate="-45"
+              textLength="50" lengthAdjust="spacing" text-decoration="underline">水木日</text>
+        """, provider: NativeVerticalText())
+        let lengths = drawing.commands.compactMap { command -> Double? in
+            guard case .path(let path, let paint, _) = command, paint.stroke != nil,
+                  case .move(let start) = path.first, case .line(let end) = path.last else { return nil }
+            return hypot(end.x - start.x, end.y - start.y)
+        }
+        XCTAssertEqual(lengths.count, 3)
+        for (length, expected) in zip(lengths, [15.0, 15, 20]) {
+            XCTAssertEqual(length, expected, accuracy: 1e-8)
+        }
+    }
 }

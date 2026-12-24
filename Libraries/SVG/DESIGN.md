@@ -1286,6 +1286,30 @@ macOS 与 iPad 模拟器各以 Core Text、HarfBuzz 通过 712 例严格回归�
 系统仍匹配 1,551 例，Metal 仍匹配 1,552 例。两端 SVG 包各通过 166 项测试，新增旋转像素对照
 在两个塑形器和两个绘制后端均通过。
 
+#### MVG 第八十三阶段竖排旋转与装饰线
+
+`tb-with-rotate.svg` 和 `tb-with-rotate-and-underline.svg` 的固定 PNG 与套件 UB 占位图逐字节相同。
+严格回归保留原始 PNG 判定，另从移除逐字旋转和装饰线的同一输入取得各塑形器的实际字形。
+对照用显式路径围绕每个字形簇的排版原点旋转 −45°。直立字形的原点取字格起始边中点，侧转字形
+的原点取字母基线起点。带下划线的用例按簇推进量和原有线宽、法线偏移生成独立线段，覆盖同一列
+内的日文、拉丁和阿拉伯文字。逐字旋转不改变下一字形的推进方向。
+[固定 resvg 用例](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72/tests/text/writing-mode) ·
+[SVG 2 字符旋转](https://www.w3.org/TR/SVG2/text.html#TextElementRotateAttribute)
+
+旧实现只在水平线段上续接装饰线，竖排共线簇的虚线相位会重置。现在同字号、同方向且首尾
+相接的区间合并，逐字旋转形成的非共线段仍分别绘制。`textLength` 的负间距也用于缩短装饰线，
+防止压缩后的文字在旋转下划线尾部留下多画的线段。场景测试分别核对虚线分段与压缩后长度。
+
+系统后端要求独立对照逐字节相等。Metal 的字形和填充路径边缘允许少量采样差异，平均误差
+上限为 0.002（通道取值 0–255），通道误差大于 32 的像素占比上限为 0.005%。两个限值只适用于
+这两例的独立几何对照，固定 PNG 的判定沿用原阈值。
+
+macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 通过 714 例严格回归和 1,679 例全量对照。
+系统匹配 1,551 例，Metal 匹配 1,552 例，已有匹配判定无回退。两例独立对照的系统像素完全一致，
+Metal 的平均通道误差最高为 0.000767，通道误差大于 32 的像素最多 7 个。固定 PNG 的原始像素
+指标在两例中保持原值。`mixed-languages-with-tb-and-underline.svg` 的平均误差上升至多 0.001242，
+仍判定匹配。两端 SVG 包各通过 168 项测试。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

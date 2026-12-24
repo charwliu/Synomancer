@@ -40,6 +40,8 @@ TEXT_EQUIVALENCE_CASES = {
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
+    "text/writing-mode/tb-with-rotate.svg",
+    "text/writing-mode/tb-with-rotate-and-underline.svg",
 }
 LIGHTING_EQUIVALENCE_CASES = {
     POINT_SPECULAR, HSLA_SPECULAR, SPOT_SPECULAR, SPOT_SPECULAR_EXPONENT, SPOT_SPECULAR_CONSTANT,
