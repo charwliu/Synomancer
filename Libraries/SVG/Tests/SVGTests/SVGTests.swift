@@ -153,6 +153,61 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(try paths(doc.scene(viewport: .init(width: 90, height: 90), sheets: sheets)).count, 5)
     }
 
+    func testInvalidShapeLengthsRecoverLocally() throws {
+        let scene = try document(##"""
+        <svg width="240" height="120">
+          <filter id="flood" filterUnits="userSpaceOnUse" x="0" y="0" width="240" height="120">
+            <feFlood flood-color="red"/>
+          </filter>
+          <rect width="120invalid" height="40"/>
+          <rect width="80" height="-10" filter="url(#flood)"/>
+          <rect width="calc(0px / 0)" height="40"/>
+          <rect id="rounded" x="40" width="50" height="20" rx="-5" ry="18"/>
+          <rect id="square" x="100" width="20" height="20" rx="-1" ry="invalid"/>
+          <rect id="zero" x="130" width="20" height="20" rx="0" ry="8"/>
+          <rect id="position" x="invalid" y="35" width="20" height="20"/>
+          <ellipse id="ellipse" cx="75" cy="65" rx="-5" ry="15"/>
+          <ellipse cx="180" cy="65" rx="-5" ry="-2"/>
+          <circle cx="195" cy="60" r="-10"/>
+          <rect id="last" x="200" width="20" height="20"/>
+        </svg>
+        """##).scene()
+        let drawings = paths(scene)
+        XCTAssertEqual(drawings.count, 6)
+        XCTAssertFalse(scene.commands.contains { if case .beginGroup = $0 { return true }; return false })
+        XCTAssertEqual(drawings.first?.elements.first, .move(.init(x: 58, y: 0)))
+        XCTAssertEqual(scene.hitTest(.init(x: 65, y: 10))?.instance.node, "rounded")
+        XCTAssertNil(scene.hitTest(.init(x: 41, y: 1)))
+        XCTAssertEqual(scene.hitTest(.init(x: 101, y: 1))?.instance.node, "square")
+        XCTAssertEqual(scene.hitTest(.init(x: 131, y: 1))?.instance.node, "zero")
+        XCTAssertEqual(scene.hitTest(.init(x: 5, y: 40))?.instance.node, "position")
+        XCTAssertEqual(scene.hitTest(.init(x: 63, y: 65))?.instance.node, "ellipse")
+        XCTAssertNil(scene.hitTest(.init(x: 180, y: 65)))
+        XCTAssertEqual(scene.hitTest(.init(x: 207, y: 10))?.instance.node, "last")
+    }
+
+    func testShapeLengthsUseInheritedAndRootFontContexts() throws {
+        let scene = try document(##"""
+        <svg width="260" height="140" font-size="20" line-height="30px">
+          <g font-size="150%">
+            <rect id="units" x="1em" y="1rem" width="calc(1cap + 1ex + 1ch + 1ic)"
+                  height="calc(1lh + 1rlh)" line-height="2" rx="1ex"/>
+          </g>
+          <defs><rect id="tile" width="2em" height="calc(1lh + 1rlh)"/></defs>
+          <use href="#tile" x="160" font-size="24"/>
+        </svg>
+        """##).scene()
+        let drawings = paths(scene)
+        XCTAssertEqual(drawings.count, 2)
+        XCTAssertEqual(drawings.first?.elements.first, .move(.init(x: 45, y: 20)))
+        XCTAssertEqual(scene.hitTest(.init(x: 115, y: 65))?.instance.node, "units")
+        XCTAssertEqual(scene.hitTest(.init(x: 75, y: 109))?.instance.node, "units")
+        XCTAssertNil(scene.hitTest(.init(x: 75, y: 111)))
+        XCTAssertEqual(scene.hitTest(.init(x: 207, y: 59))?.instance.node, "tile")
+        XCTAssertNil(scene.hitTest(.init(x: 209, y: 59)))
+        XCTAssertNil(scene.hitTest(.init(x: 207, y: 61)))
+    }
+
     func testEmbeddedMediaReevaluatesWithViewport() throws {
         let doc = try document("""
         <svg><style media="print">rect { display: none }</style>

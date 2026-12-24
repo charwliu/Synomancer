@@ -517,6 +517,13 @@ final class SceneBuilder {
         }
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
+        let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
+        let sizedShape: [PathElement2D]?
+        if visible, node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
+            let path = try shapePath(shapes, id: id, usingSceneAncestry: true)
+            guard !path.isEmpty else { return }
+            sizedShape = path
+        } else { sizedShape = nil }
         ancestors.insert(id)
         let commandStart = output.commands.count
         output.commands.append(.push(instance, local))
@@ -544,7 +551,7 @@ final class SceneBuilder {
                 }
             }
         case "image":
-            if (style["visibility"]?.tokens ?? "visible") == "visible" {
+            if visible {
                 bounds = try image(id, shapes, world: world, instance: instance, link: link)
             }
         case "text":
@@ -566,8 +573,8 @@ final class SceneBuilder {
             instances.append(node.key)
             children = [target]
         default:
-            if (style["visibility"]?.tokens ?? "visible") == "visible" {
-                let path = try shapes.path()
+            if visible {
+                let path = try sizedShape ?? shapePath(shapes, id: id, usingSceneAncestry: true)
                 guard path.count <= segments else { throw SVGError.limitExceeded }
                 segments -= path.count
                 if !path.isEmpty {
@@ -598,6 +605,26 @@ final class SceneBuilder {
                            local: local, outputID: ObjectIdentifier(output), commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: viewportClip,
                            regionStart: start, bounds: bounds, children: children))
+    }
+
+    func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {
+        var lengths: ShapeFontLengths?
+        return try shape.path { units, basis in
+            if let lengths { return try lengths.context(for: units, basis: basis, viewport: shape.user) }
+            let frames = usingSceneAncestry
+                ? Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed()) : []
+            var inherited: [CSSComputedStyle] = []
+            var ancestor = document.nodes[frames.first?.id ?? id].parent
+            while let current = ancestor {
+                inherited.append(try gradients.style(current))
+                ancestor = document.nodes[current].parent
+            }
+            let styles = Array(inherited.reversed()) + frames.map(\.style) + [shape.style]
+            try gradients.charge(styles.count)
+            let resolved = try ShapeFontLengths(styles: styles, viewport: viewport.size, shaper: text as? any SVGTextShaper)
+            lengths = resolved
+            return try resolved.context(for: units, basis: basis, viewport: shape.user)
+        }
     }
 }
 

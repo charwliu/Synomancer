@@ -83,25 +83,47 @@ struct Shapes {
 
     /**
      * @brief 生成当前元素对应的矢量路径元素数组。
+     * @param fontContext 图形属性使用字体相对单位时的求值环境。
      *
      * @return 若元素已存在预解析几何则直接返回，否则根据元素类型（`rect`/`circle`/`ellipse`/`line`）构造路径。
-     * @throws SVGError.invalidGeometry 当几何尺寸、半径或坐标非法时抛出。
+     * @throws SVGError.invalidGeometry 当路径边界溢出或线段坐标无效时抛出。
      * @throws SVGError.unsupported 当元素标签不是受支持的图形类型时抛出。
      */
-    func path() throws -> [PathElement2D] {
+    func path(fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> [PathElement2D] {
         if let path = node.geometry { return path }
+        func length(_ key: String, _ basis: Double) throws -> Double? {
+            guard let token = style[key]?.tokens ?? node.attributes[key] else { return nil }
+            let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let number = Double(value), number.isFinite { return number }
+            guard let expression = CSSNumeric(value, allowsViewportUnits: true) else { return nil }
+            let context = try expression.fontUnits.isEmpty
+                ? CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 8, ch: 8, viewport: user)
+                : fontContext(expression.fontUnits, basis)
+            do { return try expression.resolve(in: context) }
+            catch CSSError.invalidEnvironment { return nil }
+        }
+        func radii() throws -> (Double, Double) {
+            let rx = try length("rx", user.width).flatMap { $0 >= 0 ? $0 : nil }
+            let ry = try length("ry", user.height).flatMap { $0 >= 0 ? $0 : nil }
+            return (rx ?? ry ?? 0, ry ?? rx ?? 0)
+        }
         switch node.name {
         case "rect":
-            let w = try x("width"), h = try y("height")
-            let rx = try x("rx"), ry = try y("ry")
-            let autoX = (style["rx"]?.tokens ?? "auto") == "auto"
-            let autoY = (style["ry"]?.tokens ?? "auto") == "auto"
-            return try rounded(x("x"), y("y"), w, h, autoX ? ry : rx, autoY ? rx : ry)
+            guard let w = try length("width", user.width), w > 0,
+                  let h = try length("height", user.height), h > 0 else { return [] }
+            let (rx, ry) = try radii()
+            return try rounded(length("x", user.width) ?? 0, length("y", user.height) ?? 0, w, h, rx, ry)
         case "circle", "ellipse":
-            let r = try svgLength(style["r"]?.tokens, basis: user.diagonal, viewport: user)
-            let rx = try node.name == "circle" ? r : x("rx")
-            let ry = try node.name == "circle" ? r : y("ry")
-            return try rounded(x("cx") - rx, y("cy") - ry, rx * 2, ry * 2, rx, ry)
+            let rx, ry: Double
+            if node.name == "circle" {
+                guard let r = try length("r", user.diagonal), r > 0 else { return [] }
+                (rx, ry) = (r, r)
+            } else {
+                (rx, ry) = try radii()
+                guard rx > 0, ry > 0 else { return [] }
+            }
+            return try rounded((length("cx", user.width) ?? 0) - rx, (length("cy", user.height) ?? 0) - ry,
+                               rx * 2, ry * 2, rx, ry)
         case "line":
             return try [.move(Point2D(x("x1"), y("y1"))), .line(Point2D(x("x2"), y("y2")))]
         default: throw SVGError.unsupported(node.name)

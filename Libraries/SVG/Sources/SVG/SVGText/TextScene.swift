@@ -51,7 +51,7 @@ extension SceneBuilder {
             guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
             let shape = document.nodes[target]
             let style = try gradients.style(target)
-            path = try Shapes(user: user, style: style, node: shape).path()
+            path = try shapePath(Shapes(user: user, style: style, node: shape), id: target, usingSceneAncestry: false)
             // The shared rounded-rect builder starts at twelve o’clock.
             // SVG ellipse and circle equivalent paths start at three.
             if (shape.name == "circle" || shape.name == "ellipse"), path.count == 6,

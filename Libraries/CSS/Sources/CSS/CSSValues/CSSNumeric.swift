@@ -13,6 +13,12 @@ import GraphicsCore
  * 三角函数与指数对数等 CSS Values 4 数学函数；其中的百分比、字体相对项与视口项会在实际使用点延迟求值。
  */
 @_spi(Values) public struct CSSNumeric: Sendable {
+    private struct Scale {
+        let relative, em, rem: Double
+        var ex = Double.nan, ch = Double.nan
+        let viewport: Size2D?
+        var cap: Double? = nil, ic: Double? = nil, lh: Double? = nil, rlh: Double? = nil
+    }
     /**
      * @brief CSS 表达式的量纲类别，用于在解析期校验运算与函数参数兼容性。
      */
@@ -43,6 +49,7 @@ import GraphicsCore
         case ex
         /// @brief 字体 `"0"` 字形宽度相对单位 `ch`。
         case ch
+        case cap, ic, lh, rlh
         /// @brief 派卡单位 `pc`（`1pc = 16px`）。
         case pc
         /// @brief 英寸单位 `in`（`1in = 96px`）。
@@ -98,24 +105,25 @@ import GraphicsCore
             }
         }
 
-        /**
-         * @brief 计算将当前单位转换为基准单位（长度转 CSS `px`，角度转弧度 `rad`）所需的缩放因子。
-         *
-         * @param relative 百分比所对应的基准参考值。
-         * @param em 当前元素的字号（`1em` 对应的像素值）。
-         * @param rem 根元素的字号（`1rem` 对应的像素值）。
-         * @param ex 当前字体的 x 高度度量（`1ex` 对应的像素值）。
-         * @param ch 当前字体 `"0"` 字形的宽度度量（`1ch` 对应的像素值）。
-         * @param viewport 可选视口逻辑尺寸；缺少视口时视口单位返回 `.nan`。
-         * @return 单位换算系数。
-         */
-        func factor(relative: Double, em: Double, rem: Double, ex: Double, ch: Double, viewport: Size2D?) -> Double {
+        var isFontRelative: Bool {
             switch self {
-            case .percent: relative / 100
-            case .em: em
-            case .rem: rem
-            case .ex: ex
-            case .ch: ch
+            case .em, .rem, .ex, .ch, .cap, .ic, .lh, .rlh: true
+            default: false
+            }
+        }
+
+        /// @brief 将单位转换为 CSS 像素或弧度的换算系数。
+        func factor(_ scale: Scale) -> Double {
+            switch self {
+            case .percent: scale.relative / 100
+            case .em: scale.em
+            case .rem: scale.rem
+            case .ex: scale.ex
+            case .ch: scale.ch
+            case .cap: scale.cap ?? scale.em
+            case .ic: scale.ic ?? scale.em
+            case .lh: scale.lh ?? 1.2 * scale.em
+            case .rlh: scale.rlh ?? 1.2 * scale.rem
             case .pt: 4 / 3
             case .pc: 16
             case .inch: 96
@@ -123,10 +131,10 @@ import GraphicsCore
             case .mm: 96 / 25.4
             case .q: 96 / 101.6
             // Fixed pages have a single intrinsic viewport and a horizontal inline axis.
-            case .vw, .vi: viewport.map { Double($0.width) / 100 } ?? .nan
-            case .vh, .vb: viewport.map { Double($0.height) / 100 } ?? .nan
-            case .vmin: viewport.map { Double(min($0.width, $0.height)) / 100 } ?? .nan
-            case .vmax: viewport.map { Double(max($0.width, $0.height)) / 100 } ?? .nan
+            case .vw, .vi: scale.viewport.map { Double($0.width) / 100 } ?? .nan
+            case .vh, .vb: scale.viewport.map { Double($0.height) / 100 } ?? .nan
+            case .vmin: scale.viewport.map { Double(min($0.width, $0.height)) / 100 } ?? .nan
+            case .vmax: scale.viewport.map { Double(max($0.width, $0.height)) / 100 } ?? .nan
             case .deg: .pi / 180
             case .grad: .pi / 200
             case .turn: 2 * .pi
@@ -322,24 +330,14 @@ import GraphicsCore
         /// @brief CSS `round()` 舍入表达式节点。
         case rounded(Rounding, Value, Value)
 
-        /**
-         * @brief 在给定上下文参数下递归求值整棵表达式树。
-         *
-         * @param relative 百分比基准值。
-         * @param em 当前字体尺寸。
-         * @param rem 根字体尺寸，默认为 `16`。
-         * @param ex 当前字体 x 高度度量，默认为 `.nan`。
-         * @param ch 当前字体 `"0"` 字形宽度度量，默认为 `.nan`。
-         * @param viewport 可选视口尺寸，默认为 `nil`。
-         * @return 表达式求值后的双精度浮点结果。
-         */
-        func resolve(relative: Double, em: Double, rem: Double = 16, ex: Double = .nan, ch: Double = .nan, viewport: Size2D? = nil) -> Double {
+        /// @brief 在同一长度环境下递归求值整棵表达式树。
+        func resolve(_ scale: Scale) -> Double {
             switch self {
             case let .literal(value, unit):
-                return value * (unit?.factor(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport) ?? 1)
+                return value * (unit?.factor(scale) ?? 1)
             case let .operation(op, left, right):
-                let lhs = left.resolve(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport)
-                let rhs = right.resolve(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport)
+                let lhs = left.resolve(scale)
+                let rhs = right.resolve(scale)
                 switch op {
                 case "+": return lhs + rhs
                 case "-": return lhs - rhs
@@ -347,10 +345,10 @@ import GraphicsCore
                 default: return lhs / rhs
                 }
             case let .function(function, children):
-                return function.resolve(children.map { $0.resolve(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport) })
+                return function.resolve(children.map { $0.resolve(scale) })
             case let .rounded(strategy, value, step):
-                return strategy.resolve(value.resolve(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport),
-                                        step: step.resolve(relative: relative, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport))
+                return strategy.resolve(value.resolve(scale),
+                                        step: step.resolve(scale))
             }
         }
     }
@@ -436,7 +434,7 @@ import GraphicsCore
                 let dimension: Dimension
                 if token.text == "/" {
                     guard rhs.dimension == .number || lhs.dimension == rhs.dimension,
-                          rhs.value.resolve(relative: .nan, em: .nan, rem: .nan) != 0 else { return nil }
+                          rhs.value.resolve(Scale(relative: .nan, em: .nan, rem: .nan, viewport: nil)) != 0 else { return nil }
                     dimension = lhs.dimension == rhs.dimension ? .number : lhs.dimension
                 } else {
                     guard lhs.dimension == .number || rhs.dimension == .number else { return nil }
@@ -522,6 +520,7 @@ import GraphicsCore
     private let nonnegative: Bool
     /// @brief 长度表达式是否依赖百分比基准值 `CSSLengthContext.basis`。
     private let needsBasis: Bool
+    public let fontUnits: Set<String>
 
     /**
      * @brief 解析单个 CSS 数值字面量或数学函数表达式。
@@ -533,7 +532,7 @@ import GraphicsCore
      * @param dimension 期望的最终量纲，默认为 `.length`。
      * @param nonnegative 是否禁止负数并在求值时钳制下界为 `0`，默认为 `false`。
      * @param allowsViewportUnits 是否允许使用视口单位（如 `vw`/`vh`/`vmin`/`vmax`），默认为 `false`。
-     * @param allowsFontMetrics 是否允许使用依赖字形度量的 `ex` 与 `ch` 单位，默认为 `true`。
+     * @param allowsFontMetrics 是否允许除 `em`、`rem` 外的字体相对单位，默认为 `true`。
      */
     public init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false, allowsFontMetrics: Bool = true) {
         guard source.utf8.count <= 4096 else { return nil }
@@ -541,6 +540,7 @@ import GraphicsCore
         let matches = Self.tokenPattern.matches(in: source, range: NSRange(location: 0, length: text.length))
         guard !matches.isEmpty, matches.count <= 256 else { return nil }
         var tokens: [Token] = []
+        var fontUnits = Set<String>()
         var end = 0
         for match in matches {
             let gap = text.substring(with: NSRange(end..<match.range.location))
@@ -555,7 +555,10 @@ import GraphicsCore
                 else {
                     guard let parsed = Unit.parse(text.substring(with: match.range(at: 2)).lowercased(),
                                                   allowsViewportUnits: allowsViewportUnits) else { return nil }
-                    guard allowsFontMetrics || (parsed != .ex && parsed != .ch) else { return nil }
+                    if parsed.isFontRelative {
+                        guard allowsFontMetrics || parsed == .em || parsed == .rem else { return nil }
+                        fontUnits.insert(parsed.rawValue)
+                    }
                     unit = parsed
                 }
                 if unit == .percent, dimension != .length {
@@ -579,6 +582,7 @@ import GraphicsCore
             value = term.value
         }
         self.nonnegative = nonnegative
+        self.fontUnits = fontUnits
         needsBasis = dimension == .length && source.contains("%")
     }
 
@@ -615,8 +619,9 @@ import GraphicsCore
     public func resolve(in context: CSSLengthContext) throws -> Double {
         try Task.checkCancellation()
         guard !needsBasis || context.basis != nil else { throw CSSError.invalidEnvironment }
-        let result = value.resolve(relative: context.basis ?? 0, em: context.em, rem: context.rem,
-                                   ex: context.ex, ch: context.ch, viewport: context.viewport)
+        let result = value.resolve(Scale(relative: context.basis ?? 0, em: context.em, rem: context.rem,
+                                         ex: context.ex, ch: context.ch, viewport: context.viewport,
+                                         cap: context.cap, ic: context.ic, lh: context.lh, rlh: context.rlh))
         guard result.isFinite else { throw CSSError.invalidEnvironment }
         return result
     }
@@ -634,7 +639,7 @@ import GraphicsCore
      */
     public func resolve(relative: Double, em: Double, rem: Double = 16, viewport: Size2D? = nil) -> Double {
         // Preserve the existing reader's limits at the adaptation boundary.
-        let result = value.resolve(relative: relative, em: em, rem: rem, viewport: viewport)
+        let result = value.resolve(Scale(relative: relative, em: em, rem: rem, viewport: viewport))
         if result.isNaN { return 0 }
         return min(1_000_000, max(nonnegative ? 0 : -1_000_000, result))
     }

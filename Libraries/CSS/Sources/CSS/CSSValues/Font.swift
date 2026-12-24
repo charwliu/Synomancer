@@ -117,6 +117,16 @@ extension CSSComputedStyle {
      * @throws CSSError 当任意字体属性取值非法或不受支持时抛出。
      */
     public func font(parent: FontRequest, context: CSSLengthContext) throws -> CSSFont {
+        try resolvedFont(parent: parent, context: context, svg: false, inheritedLineHeight: nil)
+    }
+
+    @_spi(Values) public func svgFont(parent: FontRequest, context: CSSLengthContext,
+                                     inheritedLineHeight: Double?) throws -> CSSFont {
+        try resolvedFont(parent: parent, context: context, svg: true, inheritedLineHeight: inheritedLineHeight)
+    }
+
+    private func resolvedFont(parent: FontRequest, context: CSSLengthContext, svg: Bool,
+                              inheritedLineHeight: Double?) throws -> CSSFont {
         func local(_ key: String) -> String? { inheritedKeys.contains(key) ? nil : self[key]?.tokens }
         let base = parent.descriptor
         var size = parent.size, weight = base.weight, width = base.width, style = parent.style
@@ -124,6 +134,7 @@ extension CSSComputedStyle {
             if let absolute = CSSSyntax.sizes[value] { size = absolute }
             else if value == "larger" { size *= 1.2 }
             else if value == "smaller" { size /= 1.2 }
+            else if svg, let absolute = Double(value) { size = absolute }
             else if let length = CSSLength(value) { size = try length.resolve(in: context.relative(to: size, em: size)) }
             else { throw CSSError.unsupported(value) }
         }
@@ -186,11 +197,13 @@ extension CSSComputedStyle {
         if let value = self["line-height"]?.tokens.lowercased(), value != "normal" {
             if let multiplier = CSSNumeric(value, dimension: .number) {
                 height = try multiplier.resolve(in: context) * size
+            } else if svg, inheritedKeys.contains("line-height") {
+                height = inheritedLineHeight
             } else if let length = CSSLength(value) {
                 let basis = inheritedKeys.contains("line-height") ? parent.size : size
                 height = try length.resolve(in: context.relative(to: basis, em: basis))
             } else { throw CSSError.unsupported(value) }
-            guard let height, height.isFinite, height >= 0 else { throw CSSError.unsupported(value) }
+            if let height, !height.isFinite || height < 0 { throw CSSError.unsupported(value) }
         }
         return CSSFont(request: request, lineHeight: height)
     }

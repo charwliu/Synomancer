@@ -41,6 +41,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - 重复 ID 按文档顺序取首个定义解析引用。后续同名元素仍参与样式匹配和绘制，命中与无障碍实例改用其文档路径键。空 ID 和以斜线开头的 ID 仍报错。
 - 文档中的 path 在首个无效参数组前停止，保留此前完整段。若椭圆弧分解失败，撤销该弧已追加的曲线。polygon 和 polyline 逐对读取坐标，遇到残缺或非法数据时保留完整点对，polygon 仍闭合。独立 pathData 接口保持严格，textPath 沿用原有引用回退。配额超限和取消继续上抛。包内 SVGDocument.recovery 只记录截断几何、重复 ID 和跳过子树的次数，不保留原始错误内容。
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
+- [基础形状容错](Sources/SVG/SVGGeometry/Shapes.swift)在宽高无效或非正时省略该矩形。非法或负圆角视为 auto，先借用有效的另一轴半径，再分别按矩形半宽、半高钳制。显式零半径生成直角矩形。椭圆缺失或非法的单轴半径借用另一轴，圆和椭圆没有正半径时省略。非法位置采用零，有限负坐标继续作为位置使用。省略形状时，在建立其滤镜等合成效果之前退出，场景遍历继续绘制其他图形。根视口和路径预算独立校验。[SVG 2 几何属性](https://www.w3.org/TR/SVG2/geometry.html) · [SVG 2 基本形状](https://www.w3.org/TR/SVG2/shapes.html)
+- [形状字体环境](Sources/SVG/SVGGeometry/ShapeLengths.swift)沿场景的继承链解析字号、字体与行高。em 和 lh 使用当前元素，rem 和 rlh 使用文档根元素。ex 和 cap 读取字体度量，ch 和 ic 分别使用 `0` 和 `水` 的字形推进。无塑形提供器或无法取得度量时采用字体相对回退。每个形状只解析一次字体环境，按需在同一形状内复用测量结果。形状和被 textPath 引用的基本图形使用相同的几何求值入口。[CSS Values 4 字体相对单位](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
 - [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标，按当前链判环，允许兄弟实例重复引用同一定义。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
 - [条件处理](Sources/SVG/SVGCore/Conditions.swift) 在构建场景时读取一次系统首选语言，并传给嵌入的 SVG 子文档。`systemLanguage` 接受逗号分隔的标签，复用 CSS 的 BCP 47 校验与别名规范化，并以首选语言作为完整子标签前缀。静态引擎拒绝任何显式 `requiredExtensions`，旧式 `requiredFeatures` 只接受 BasicStructure、Structure、ConditionalProcessing 和 Shape，空列表或含任一未支持的特性均不通过。`switch` 按文档顺序选择首个符合条件的可绘制子元素，保留组样式、变换、命中及无障碍语义。选中的元素若被 display 或 visibility 隐藏，后续分支仍跳过。检查过的候选计入访问预算。图形、文本片段及定义内的可绘制子节点同样检查条件，`defs`、`clipPath` 和渐变定义自身不参与筛选。裁剪路径中的 `switch` 不产生几何。公开场景入口沿用原签名，固定语言的入口仅供测试。[SVG 2 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing) · [SVG 1.1 特性标识](https://www.w3.org/TR/SVG11/feature.html)
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
@@ -294,7 +296,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 500 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 520 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -422,6 +424,17 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 13 个 `structure/switch/` 用例和 `masking/clipPath/switch-is-not-a-valid-child.svg` 均从场景构建失败转为匹配参考图。`structure/systemLanguage/` 的 `on-svg.svg`、`on-tspan.svg` 和 `ru-Ru.svg` 从像素差异转为匹配。同目录其余 7 个用例核对已有输出，包括不筛选裁剪及渐变定义自身。上述 24 例全部纳入严格回归。
 
 系统与 Metal 共用条件选择结果。参考测试固定使用 resvg 的通用英语 `en`。以 resvg 0.51.0 实测，`en` 可匹配 `en-GB` 与 `en-US`，仅首选 `en-US` 时选择结果与之不同。场景测试使用显式偏好覆盖地域、大小写、空偏好及备用分支，并核对命中、变换、隐藏分支与文本字符位置。[SVG 1.1 systemLanguage](https://www.w3.org/TR/SVG11/struct.html#SystemLanguageAttribute) · [CSS Masking 裁剪路径](https://www.w3.org/TR/css-masking-1/#ClipPathElement)
+
+#### MVG 第五十一阶段基本形状与长度
+
+16 例形状场景失败恢复绘制，其中矩形 12 例、圆和椭圆 4 例。`painting/marker/invalid-child.svg` 的负高度矩形也被局部省略，主路径恢复绘制。17 例恢复后有 15 例匹配参考图，另有 5 例原先有像素差异的字号或椭圆用例转为匹配。这 20 例纳入严格回归。`text/font-size/named-value.svg` 中的矩形按字号计算，平均通道误差降低。基础形状中剩余的构建失败是 `shapes/path/invalid-transform.svg`。
+
+| 用例 | 参考图差异 |
+| --- | --- |
+| `shapes/rect/ex-values.svg` | 固定 PNG 的绿色矩形从 20 用户单位开始，对应 40 字号的 0.5 em。测试字体 Noto Sans 的 x 高度为 536/1000 em，两个后端按该字体度量绘制。 |
+| `shapes/rect/ic-values.svg` | 固定 PNG 和 resvg 0.51.0 都只绘制外框。两个后端从表意字推进量求得正尺寸，绘制可见的绿色矩形。 |
+
+这两例沿用原参考图的像素差异判定。专项测试核对非法尺寸、圆角互补后的独立钳制、零圆角、错误位置、相邻图形命中、字体度量回退及 `use` 实例的字号继承。[CSS Values 4 字体度量](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
 
 ## 实施进展
 

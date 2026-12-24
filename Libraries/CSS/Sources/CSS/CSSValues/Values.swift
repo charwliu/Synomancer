@@ -35,6 +35,7 @@ public struct CSSLengthContext: Sendable {
     public let basis: Double?
     /// @brief 字体相关相对单位基准：`em`、根字号 `rem`、x 高度 `ex` 与字符宽度 `ch`。
     public let em, rem, ex, ch: Double
+    let cap, ic, lh, rlh: Double?
     /// @brief 视口尺寸，用于计算 `vw`/`vh`/`vmin`/`vmax` 等视口单位。
     public let viewport: Size2D
 
@@ -51,8 +52,15 @@ public struct CSSLengthContext: Sendable {
      */
     public init(basis: Double?, em: Double, rem: Double, ex: Double, ch: Double,
                 viewport: Size2D) throws {
+        try self.init(basis: basis, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport,
+                      cap: nil, ic: nil, lh: nil, rlh: nil)
+    }
+
+    @_spi(Values) public init(basis: Double?, em: Double, rem: Double, ex: Double, ch: Double,
+                             viewport: Size2D, cap: Double?, ic: Double?, lh: Double?, rlh: Double?) throws {
         guard basis?.isFinite != false,
-              [em, rem, ex, ch, viewport.width, viewport.height].allSatisfy({ $0.isFinite && $0 >= 0 })
+              [em, rem, ex, ch, viewport.width, viewport.height, cap ?? 0, ic ?? 0, lh ?? 0, rlh ?? 0]
+                .allSatisfy({ $0.isFinite && $0 >= 0 })
         else { throw CSSError.invalidEnvironment }
         self.basis = basis
         self.em = em
@@ -60,6 +68,10 @@ public struct CSSLengthContext: Sendable {
         self.ex = ex
         self.ch = ch
         self.viewport = viewport
+        self.cap = cap
+        self.ic = ic
+        self.lh = lh
+        self.rlh = rlh
     }
 }
 

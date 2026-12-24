@@ -43,6 +43,16 @@ final class ValuesTests: XCTestCase {
         XCTAssertEqual(try length("0"), 0)
     }
 
+    func testFontMetricsAndLineHeightUnits() throws {
+        let expression = try XCTUnwrap(CSSNumeric("calc(2cap + 1ic + 1lh + 1rlh)"))
+        XCTAssertEqual(expression.fontUnits, ["cap", "ic", "lh", "rlh"])
+        let context = try CSSLengthContext(basis: nil, em: 20, rem: 16, ex: 9, ch: 11, viewport: viewport,
+                                           cap: 14, ic: 18, lh: 30, rlh: 24)
+        XCTAssertEqual(try expression.resolve(in: context), 100)
+        XCTAssertEqual(try length("calc(1cap + 1ic + 1lh + 1rlh)"), 83.2, accuracy: 1e-10)
+        XCTAssertNil(CSSNumeric("1lh", allowsFontMetrics: false))
+    }
+
     func testViewportAndMath() throws {
         XCTAssertEqual(try length("calc(10vw + 10vh + 1vmin + 1vmax)"), 154)
         XCTAssertEqual(try length("clamp(4px, min(5vw, 10em), 3rem)"), 40)
