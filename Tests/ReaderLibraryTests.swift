@@ -3086,6 +3086,12 @@ struct ReaderLibraryTests {
         let played = try reader.segment(after: reader.stream().position)!
         precondition(played.text == "二。", played.text)
         let cursorView = ReaderPDFNavigationView(frame: CGRect(x: 0, y: 0, width: 600, height: 700))
+        let cursorWindow = NSWindow(contentRect: cursorView.frame, styleMask: [.borderless],
+                                    backing: .buffered, defer: false)
+        cursorWindow.isReleasedWhenClosed = false
+        cursorWindow.contentView = cursorView
+        cursorWindow.orderFrontRegardless()
+        defer { cursorWindow.close() }
         cursorView.document = document
         cursorView.selectsReaderWords = true
         cursorView.layoutDocumentView()
@@ -3117,6 +3123,7 @@ struct ReaderLibraryTests {
         precondition(initial.text == "重复。" && following.text == initial.text)
         precondition(following.pageRegions[0].minX > initial.pageRegions[0].minX)
         cursorView.document = repeated
+        cursorView.layoutDocumentView()
         cursorView.followReadingCursor(following, in: repeatedReader.stream())
         precondition(cursorView.readingCursor?.stream?.position == following.start)
         let left = page.selection(for: source.range(of: "左二。"))!
@@ -3144,6 +3151,11 @@ struct ReaderLibraryTests {
         precondition(excerpt == "左二。右一", excerpt)
         let secondPage = document.page(at: 1)!
         let secondText = secondPage.string! as NSString
+        let currentPage = ReaderPDFSpeech(document: document, recognition: recognition,
+                                          selection: nil, origin: .page(1))!
+        precondition(currentPage.stream().position.section == 1)
+        let currentPageText = try passage(currentPage)
+        precondition(currentPageText == "下一页。", currentPageText)
         let mixedSelection = PDFSelection(document: document)
         mixedSelection.add(left)
         mixedSelection.add(secondPage.selection(for: secondText.range(of: "下一"))!)
@@ -3788,18 +3800,14 @@ struct ReaderLibraryTests {
         for _ in 0..<100 where confirmations.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         precondition(confirmations == [.visible, .visible] && view.isReadingPageVisible(textPage, region: lower))
         precondition(!view.isReadingPageVisible(textPage, region: upper))
-        let zoomedPages = view.visibleSpeechPages
-        guard let clip = zoomedPages.first(where: { $0.index == 0 })?.region,
-              let speech = ReaderPDFSpeech(document: document, recognition: [:], selection: nil, origin: .viewport(zoomedPages)) else {
-            preconditionFailure("The PDFKit viewport did not supply a visible speech position")
+        guard let page = view.readingFocusPage,
+              let speech = ReaderPDFSpeech(document: document, recognition: [:], selection: nil,
+                                           origin: .page(document.index(for: page))) else {
+            preconditionFailure("The PDFKit viewport did not supply a current page")
         }
-        precondition(clip.intersects(lower) && !clip.intersects(upper))
-        let visiblePassage = try speech.segment(after: speech.stream().position)
-        precondition(visiblePassage?.text.hasSuffix("copper lamp") == true)
-        if let visiblePassage {
-            let more = try speech.segment(after: visiblePassage.end)
-            precondition(more == nil)
-        }
+        let firstPassage = try speech.segment(after: speech.stream().position)
+        precondition(firstPassage?.text == phrase)
+        precondition(firstPassage?.pageRegions.contains(where: { $0.intersects(upper) && !$0.intersects(lower) }) == true)
 
         view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
         view.restoreReadingPage(scanPage, region: scanBox) { confirmations.append($0) }
@@ -13420,11 +13428,8 @@ struct ReaderLibraryTests {
             preconditionFailure("Both chapters must be mounted before measuring narration")
         }
         let anchor = (second.chapter.text.string as NSString).range(of: "岸")
-        let char = second.selectionRects(for: anchor.location..<NSMaxRange(anchor), onPage: 0).first!
-        let clipped = char.insetBy(dx: char.width * 0.22, dy: char.height * 0.22)
-        let visible = EBookSession.NarrationPage(layout: second, index: 0, visible: clipped, tableOffset: nil)
-        let margin = EBookSession.NarrationPage(layout: first, index: 0,
-                                                    visible: CGRect(x: 0, y: 0, width: 2, height: 2), tableOffset: nil)
+        let previous = EBookSession.NarrationPage(layout: first, index: 0)
+        let current = EBookSession.NarrationPage(layout: second, index: 0)
         let presentation = session.presentation
         var streams: [SpeechReadingStream] = []
         SpeechSynthesizer.shared.onRead = { stream, owner, _ in
@@ -13433,21 +13438,25 @@ struct ReaderLibraryTests {
         }
         defer { SpeechSynthesizer.shared.onRead = nil }
 
-        // Keep the old chapter active while the visible portion has reached the following chapter.
-        session.showNarrationViewport([visible, margin], for: presentation)
+        session.placeReadingCursor(at: 0, on: first)
+        precondition(session.readingCursor == .init(section: 0, offset: 0))
+        session.pageScrolled(to: .init(section: 1, page: 0), visibleOffset: anchor.location,
+                             reachedScrollEnd: false, savesReadingPosition: false)
+        session.showNarrationViewport([previous, current], for: presentation)
+        let pageStart = second.logicalRange(onPage: 0)!.lowerBound
         session.readAloud()
-        precondition(streams.count == 1 && session.layout === first && positions == 0)
+        precondition(streams.count == 1 && session.layout === second && positions == 0)
         let stream = streams[0]
-        precondition(stream.position == .init(section: 1, offset: anchor.location))
+        precondition(stream.position == .init(section: 1, offset: pageStart) && pageStart < anchor.location)
         let narration = try await stream.load(stream.position)
-        precondition(narration?.text == "岸。")
+        precondition(narration?.start == stream.position)
 
         session.setViewport(CGSize(width: 400, height: 380))
         precondition(session.presentation != presentation)
-        session.showNarrationViewport([visible], for: presentation)
+        session.showNarrationViewport([previous], for: presentation)
         session.readAloud()
-        precondition(streams.count == 1 && session.speechError != nil && positions == 0)
-        print("Native ebook narration used the first visible grapheme during a chapter crossing and rejected the old viewport")
+        precondition(streams.count == 2 && streams[1].position == stream.position && positions == 0)
+        print("Native ebook narration started at the current page despite a stale cursor and viewport geometry")
     }
 
     @MainActor
@@ -13475,6 +13484,8 @@ struct ReaderLibraryTests {
                 stream = input
                 didPlay = callback
             }
+            session.readAloud()
+            precondition(stream?.position == .init(section: 0, offset: layout.logicalRange(onPage: 0)!.lowerBound))
             session.readAloudFromContext(at: 0, on: layout)
             let narration = stream!
             let first = try await narration.load(narration.position)!

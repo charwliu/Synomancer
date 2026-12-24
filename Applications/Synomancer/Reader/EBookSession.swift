@@ -216,8 +216,6 @@ final class EBookSession: ReaderReflowSession {
     struct NarrationPage {
         let layout: EBookLayout
         let index: Int
-        let visible: CGRect
-        let tableOffset: CGFloat?
     }
     @ObservationIgnored private var narrationViewport: (presentation: UUID, pages: [NarrationPage])?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
@@ -2986,21 +2984,25 @@ final class EBookSession: ReaderReflowSession {
             return
         }
         guard selection == nil else { return }
-        if let readingCursor {
-            startNarration(from: readingCursor, to: nil, in: retainedChapter(for: readingCursor.section) ?? chapter)
+        guard let layout, let pageRange = layout.logicalRange(onPage: pageIndex) else { return }
+        if let readingCursor, let cursorChapter = narrationCursorChapter(readingCursor, in: layout) {
+            startNarration(from: readingCursor, to: nil, in: cursorChapter)
             return
         }
-        if let viewport = narrationViewport, viewport.presentation == presentation {
-            for page in viewport.pages {
-                if let offset = page.layout.firstVisibleTextOffset(onPage: page.index, in: page.visible,
-                                                                   tableOffset: page.tableOffset) {
-                    let chapter = page.layout.chapter
-                    startNarration(from: .init(section: chapter.spineIndex, offset: offset), to: nil, in: chapter)
-                    return
-                }
-            }
+        startNarration(from: .init(section: layout.chapter.spineIndex, offset: pageRange.lowerBound),
+                       to: nil, in: layout.chapter)
+    }
+
+    private func narrationCursorChapter(_ cursor: SpeechReadingStream.Position, in layout: EBookLayout) -> EBookChapter? {
+        if cursor.section == layout.chapter.spineIndex,
+           layout.logicalRange(onPage: pageIndex)?.contains(cursor.offset) == true {
+            return layout.chapter
         }
-        speechError = String(appLocalized: "There is no readable text at this position.")
+        guard continuousWritingMode == nil, let viewport = narrationViewport, viewport.presentation == presentation else { return nil }
+        return viewport.pages.first {
+            $0.layout.chapter.spineIndex == cursor.section
+                && $0.layout.logicalRange(onPage: $0.index)?.contains(cursor.offset) == true
+        }?.layout.chapter
     }
 
     func readAloudFromContext(at offset: Int, on page: EBookLayout) {

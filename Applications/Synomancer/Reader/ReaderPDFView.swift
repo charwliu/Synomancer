@@ -4424,15 +4424,15 @@ struct ReaderPDFView: View {
         showingTranslation = true
     }
 
-    private func readFromViewport() {
+    private func readFromCurrentPage() {
         if pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false {
             readPDF(.fromSelection)
             return
         }
         if let cursor = pdfView.readingCursor {
             readPDF(cursor.origin, resuming: cursor.stream)
-        } else {
-            readPDF(.viewport(pdfView.visibleSpeechPages))
+        } else if let document, let page = pdfView.readingFocusPage, page.document === document {
+            readPDF(.page(document.index(for: page)))
         }
     }
 
@@ -4500,7 +4500,7 @@ struct ReaderPDFView: View {
     }
 
     private var readingActions: ReaderSpeechActions {
-        var actions = ReaderSpeechActions(sessionID: speechID, readHere: readFromViewport)
+        var actions = ReaderSpeechActions(sessionID: speechID, readHere: readFromCurrentPage)
         if selectedText { actions.readSelection = { readPDF(.selection) } }
         return actions
     }

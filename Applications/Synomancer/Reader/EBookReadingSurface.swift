@@ -701,7 +701,7 @@ struct EBookReadingSurface: View {
                 ?? CGRect(origin: .zero, size: page.pages[key.page].size)
             let visible = viewport.intersection(content)
             guard !visible.isEmpty else { return nil }
-            return .init(layout: page, index: key.page, visible: visible, tableOffset: tableOffset(for: key, in: page))
+            return .init(layout: page, index: key.page)
         }
         session.showNarrationViewport(pages, for: presentation)
     }

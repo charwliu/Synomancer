@@ -11,6 +11,7 @@ final class ReaderPDFSpeech {
     enum Origin {
         case selection
         case fromSelection
+        case page(Int)
         case character(page: Int, offset: Int)
         case point(page: Int, point: CGPoint)
         case viewport([VisiblePage])
@@ -56,6 +57,10 @@ final class ReaderPDFSpeech {
             self.selection = nil
             self.firstPage = point.page
             self.start = .offset(point.offset)
+        case .page(let index):
+            self.selection = nil
+            self.firstPage = index
+            self.start = nil
         case .character(let page, let offset):
             self.selection = nil
             self.firstPage = page
