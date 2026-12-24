@@ -6,6 +6,7 @@
 import Foundation
 import GraphicsCore
 import CSS
+import zlib
 
 /**
  * @brief 由宿主或平台渲染器实现的 SVG 光栅图像解码协议。
@@ -31,13 +32,61 @@ package protocol SVGImageDecoder {
  * @brief 检测 `data:` URI 前缀是否声明了受支持的内联 Base64 图像格式。
  *
  * @param href `<image>` 元素的 `href` 字符串。
- * @return 支持的 UTI 类型字符串（`public.png` 或 `public.jpeg`）；非内联或不受支持时返回 `nil`。
+ * @return 支持的 UTI 或自动检测标记；非内联或不受支持时返回 `nil`。
  */
 func embeddedType(_ href: String) -> String? {
     switch href.prefix(32).prefix(while: { $0 != "," }).lowercased() {
     case "data:image/png;base64": return "public.png"
-    case "data:image/jpeg;base64": return "public.jpeg"
+    case "data:image/jpeg;base64", "data:image/jpg;base64": return "public.jpeg"
+    case "data:image/gif;base64": return "com.compuserve.gif"
+    case "data:image/svg+xml;base64": return "public.svg-image"
+    case "data:;base64": return "auto"
     default: return nil
+    }
+}
+
+func remoteImage(_ href: String) -> Bool {
+    let prefix = href.prefix(8).lowercased()
+    return prefix.hasPrefix("https://") || prefix.hasPrefix("http://")
+}
+
+enum ImageContent {
+    case raster(ImageResource)
+    case vector(SVGDocument)
+
+    var size: Size2D {
+        switch self {
+        case .raster(let image): return .init(width: Double(image.width), height: Double(image.height))
+        case .vector(let doc): return doc.intrinsicSize ?? .init(width: 300, height: 150)
+        }
+    }
+}
+
+// Accept one complete gzip member. Account for actual output, never trust ISIZE.
+private func inflateSVG(_ bytes: Data, limit: Int) throws -> Data {
+    guard let count = UInt32(exactly: bytes.count) else { throw SVGError.limitExceeded }
+    var stream = z_stream()
+    guard inflateInit2_(&stream, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+        throw SVGError.invalidDocument
+    }
+    defer { inflateEnd(&stream) }
+    return try bytes.withUnsafeBytes { input in
+        stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: UInt8.self).baseAddress)
+        stream.avail_in = count
+        var result = Data(), chunk = [UInt8](repeating: 0, count: 16384)
+        while true {
+            try Task.checkCancellation()
+            let status = chunk.withUnsafeMutableBufferPointer { buffer in
+                stream.next_out = buffer.baseAddress
+                stream.avail_out = UInt32(buffer.count)
+                return inflate(&stream, Z_NO_FLUSH)
+            }
+            let n = chunk.count - Int(stream.avail_out)
+            guard n <= limit - result.count else { throw SVGError.limitExceeded }
+            result.append(contentsOf: chunk.prefix(n))
+            if status == Z_STREAM_END, stream.avail_in == 0 { return result }
+            guard status == Z_OK else { throw SVGError.invalidDocument }
+        }
     }
 }
 
@@ -46,10 +95,11 @@ extension SceneBuilder {
      * @brief 按 `href` 解析、缓存并解码 SVG 引用的内联或外部供给图像资源。
      *
      * @param href 图像引用地址（支持内联 Base64 `data:` URI 或已供给的本地相对资源键）。
-     * @return 解码并记入像素与字节预算后的 `ImageResource`。
+     * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    private func resource(_ href: String) throws -> ImageResource {
+    private func resource(_ href: String, node: Element) throws -> ImageContent {
+        let nearest = node.attributes["image-rendering"]?.lowercased() == "optimizespeed"
         let type = embeddedType(href)
         let key: String
         let payload: String?
@@ -64,8 +114,9 @@ extension SceneBuilder {
             key = try document.resourceKey(base: document.source, reference: href)
             payload = nil
         }
-        if let cached = images[key] { return cached }
-        guard let decoder = text as? any SVGImageDecoder else { throw SVGError.unsupported("image decoder") }
+        let cacheKey = nearest ? "nearest:" + key : key
+        if let cached = images[cacheKey] { return .raster(cached) }
+        if let cached = embeddedDocuments[key] { return .vector(cached) }
         let bytes: Data, revision: String
         if let payload {
             guard let data = Data(base64Encoded: payload) else { throw SVGError.invalidDocument }
@@ -78,16 +129,33 @@ extension SceneBuilder {
         }
         guard bytes.count <= encodedRemaining, revision.utf8.count <= 4096 else { throw SVGError.limitExceeded }
         encodedRemaining -= bytes.count
+        let gzip = bytes.starts(with: [31, 139])
+        let autoXML = type == "auto" && (gzip || bytes.starts(with: [239, 187, 191]) ||
+            bytes.first(where: { ![9, 10, 13, 32].contains($0) }) == 60)
+        let suppliedSVG = type == nil && (key.lowercased().hasSuffix(".svg") || key.lowercased().hasSuffix(".svgz"))
+        if type == "public.svg-image" || autoXML || suppliedSVG {
+            let xml = gzip ? try inflateSVG(bytes, limit: encodedRemaining) : bytes
+            if gzip { encodedRemaining -= xml.count }
+            let child = try SVGDocument(data: xml, source: "embedded/\(embeddedDocuments.count)", limits: document.limits)
+            guard child.references.isEmpty, !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) })
+            else { throw SVGError.forbiddenResource }
+            try gradients.charge(child.nodes.count)
+            embeddedDocuments[key] = child
+            return .vector(child)
+        }
+        guard let decoder = text as? any SVGImageDecoder else { throw SVGError.unsupported("image decoder") }
         var hash = Hasher()
         hash.combine(bytes)
         hash.combine(revision)
+        hash.combine(nearest)
         let version = UInt64(truncatingIfNeeded: hash.finalize())
         let id = try ImageID(scope: decoder.imageScope, key: type == nil ? key : "data:\(version)", revision: version)
-        let result = try decoder.decode(bytes, type: type, id: id, maxPixels: remainingPixels)
+        let result = try decoder.decode(bytes, type: type == "auto" ? nil : type, id: id, maxPixels: remainingPixels)
         guard result.width <= remainingPixels / result.height else { throw SVGError.limitExceeded }
         remainingPixels -= result.width * result.height
-        images[key] = result
-        return result
+        images[cacheKey] = result
+        if nearest { nearestImages.insert(id) }
+        return .raster(result)
     }
 
     /**
@@ -105,6 +173,7 @@ extension SceneBuilder {
         guard !output.clipping else { throw SVGError.unsupported("image clip") }
         let node = shapes.node
         guard let href = node.href else { throw SVGError.missingResource("href") }
+        if remoteImage(href) { return nil }
         func dimension(_ key: String) throws -> Double? {
             guard let token = shapes.style[key]?.tokens ?? node.attributes[key], token != "auto" else { return nil }
             let value = try key == "width" ? shapes.x(key) : shapes.y(key)
@@ -113,26 +182,18 @@ extension SceneBuilder {
         }
         let w = try dimension("width"), h = try dimension("height")
         guard w != 0, h != 0 else { return nil }
-        let image = try nodeImages[id] ?? resource(href)
+        let image = try nodeImages[id] ?? resource(href, node: node)
         nodeImages[id] = image
-        let size = Size2D(width: Double(image.width), height: Double(image.height))
+        let size = image.size
         let ratio = size.width / size.height
         let width = w ?? h.map { $0 * ratio } ?? size.width
         let height = h ?? (width / ratio)
         let target = try Rect2D(origin: Point2D(shapes.x("x"), shapes.y("y")),
                                 size: Size2D(width: width, height: height).checked())
-        let source = Rect2D(origin: .zero, size: size)
-        let map = try svgMapping(source, target.size, node.attributes["preserveAspectRatio"])
-        let frame = Rect2D(origin: target.origin + map.map(.zero),
-                           size: Size2D(width: size.width * map.a, height: size.height * map.d))
-        let cmd = SVGCommand.image(image.id, frame: frame)
-        let slice = frame.size.width > width + 1e-8 || frame.size.height > height + 1e-8
-        if slice {
-            try reserve(target, in: world)
-            output.commands += try cropped([cmd], to: target)
-        } else { output.commands.append(cmd) }
+        let (commands, visible) = try imageCommands(image, target: target, node: node, world: world)
+        output.commands += commands
         if shapes.style["pointer-events"]?.tokens != "none" {
-            let measure = try PathMeasure((slice ? target : frame).outline, tolerance: 0.05)
+            let measure = try PathMeasure(visible.outline, tolerance: 0.05)
             output.regions.append(try Region(inverse: Geometry64.inverse(world), measure: measure, rule: .nonZero,
                                              hit: SVGHit(instance: instance, link: link, text: nil)))
         }
@@ -142,5 +203,55 @@ extension SceneBuilder {
                                            bounds: world.enclosing(target)))
         }
         return target
+    }
+
+    func filterImage(_ id: Int, target: Rect2D, world: Affine2D) throws -> [SVGCommand] {
+        let node = document.nodes[id]
+        guard let href = node.href, !href.hasPrefix("#") else { throw SVGError.unsupported("feImage reference") }
+        guard target.size.width > 0, target.size.height > 0 else { return [] }
+        let content = try nodeImages[id] ?? resource(href, node: node)
+        nodeImages[id] = content
+        return try imageCommands(content, target: target, node: node, world: world).0
+    }
+
+    private func imageCommands(_ content: ImageContent, target: Rect2D, node: Element,
+                               world: Affine2D) throws -> ([SVGCommand], Rect2D) {
+        let size = content.size
+        let map = try svgMapping(.init(origin: .zero, size: size), target.size, node.attributes["preserveAspectRatio"])
+        let frame = Rect2D(origin: target.origin + map.map(.zero),
+                           size: Size2D(width: size.width * map.a, height: size.height * map.d))
+        let slice = frame.size.width > target.size.width + 1e-8 || frame.size.height > target.size.height + 1e-8
+        let visible = slice ? target : frame
+        let commands: [SVGCommand]
+        switch content {
+        case .raster(let image):
+            commands = [.image(image.id, frame: frame)]
+            if !slice { return (commands, visible) }
+        case .vector(let doc):
+            // The child has its own CSS, IDs and viewport. Share remaining work
+            // quotas and font leases, but never expose its links or hit regions.
+            let local = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: frame.origin.x, ty: frame.origin.y)
+            let child = try doc.builder(size, text: text)
+            child.fonts = fonts
+            child.serial = serial
+            child.remainingPixels = remainingPixels
+            child.segments = segments
+            child.surfaceBytes = surfaceBytes
+            try child.gradients.charge(doc.limits.visits - gradients.remaining)
+            child.output = Output(target: child.viewport, toScene: try Geometry64.compose(output.toScene, Geometry64.compose(world, local)))
+            let scene = try child.build()
+            try gradients.charge(gradients.remaining - child.gradients.remaining)
+            fonts = child.fonts
+            serial = child.serial
+            remainingPixels = child.remainingPixels
+            segments = child.segments
+            surfaceBytes = child.surfaceBytes
+            for (key, value) in scene.definitions {
+                guard table.updateValue(value, forKey: key) == nil else { throw SVGError.invalidDocument }
+            }
+            commands = [.push(key("image"), local)] + scene.commands + [.pop]
+        }
+        try reserve(visible, in: world)
+        return (try cropped(commands, to: visible), visible)
     }
 }

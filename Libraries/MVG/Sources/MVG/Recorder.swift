@@ -21,6 +21,7 @@ struct GraphicsState: Sendable {
     var stroke: Float = 1
     var blend = Blend.normal
     var clips = 0
+    var nearestImage = false
 }
 
 /// The positioned glyph array is shared with the text blob. Only paint-space
@@ -229,9 +230,15 @@ public final class MVGRecorder: MVGContext {
     }
 
     public func draw(image: ImageID, in rect: Rect2D) throws {
+        try draw(image: image, in: rect, nearest: false)
+    }
+
+    package func draw(image: ImageID, in rect: Rect2D, nearest: Bool) throws {
         try writable()
         guard rect.validMVGRect else { throw MVGError.invalidGeometry }
-        commands.append(.image(image, rect, state))
+        var placement = state
+        placement.nearestImage = nearest
+        commands.append(.image(image, rect, placement))
     }
 
     public func draw(text: TextBlob, paint: GraphicsCore.Paint) throws {

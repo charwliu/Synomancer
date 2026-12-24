@@ -6,7 +6,7 @@
 import CoreGraphics
 import GraphicsCore
 import GraphicsCoreCG
-import SVG
+@_spi(MVG) import SVG
 
 /**
  * @brief 基于 CoreGraphics 的系统级 SVG 场景渲染器命名空间。
@@ -144,7 +144,12 @@ final class Planner {
                 }
                 guard let image = images[id] else { throw SVGError.invalidDocument }
                 let rect = try GraphicsCG.rect(frame)
-                draw = { blit(image, in: rect, to: $0) }
+                let nearest = scene.nearestImages.contains(id)
+                draw = { ctx in
+                    if nearest { ctx.saveGState(); ctx.interpolationQuality = .none }
+                    blit(image, in: rect, to: ctx)
+                    if nearest { ctx.restoreGState() }
+                }
             case .path(let path, let paint, let fixed):
                 draw = try painted(systemPath(path), paint, device: scale, fixed: fixed ? world : nil)
             case .glyphs(let layout, let paint):

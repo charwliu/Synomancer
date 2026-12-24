@@ -198,7 +198,7 @@ final class PageReplay {
                 let matrix = try transform.compose(state.transform).checked()
                 guard rect.applying(matrix).intersects(canvas) else { continue }
                 guard let image = plan.recording.images[id] else { throw MVGError.invalidResource }
-                try drawImage(image, rect: rect, matrix: matrix, opacity: state.fill, blend: state.blend)
+                try drawImage(image, rect: rect, matrix: matrix, opacity: state.fill, blend: state.blend, nearest: state.nearestImage)
             case .text(let run, let brush, let state):
                 try glyphs(run, brush: brush, state: state, matrix: transform.compose(state.transform).checked(),
                              plan: plan, indices: indices)
@@ -271,15 +271,16 @@ final class PageReplay {
     }
 
     func drawImage(_ image: CGImage, rect: Rect2D, matrix: Affine2D, opacity: Float, blend: Blend,
-                   tint: RGBA? = nil) throws {
+                   tint: RGBA? = nil, nearest: Bool = false) throws {
         let w = image.width, h = image.height
         let pixels = Affine2D(a: rect.width / CGFloat(w), b: 0, c: 0, d: rect.height / CGFloat(h),
                               tx: rect.minX, ty: rect.minY)
         let placement = try matrix.compose(pixels).checked()
         let index = try slot(image, tint: tint)
         withBlend(blend) {
-            scene.fill(.rect(0, 0, Float(w), Float(h)), with: .image(index, opacity: opacity),
-                       transform: placement.localTransform)
+            scene.draws.append(.init(path: .rect(0, 0, Float(w), Float(h)), transform: placement.localTransform,
+                                     rule: .nonZero, stroke: nil, operation: .paint(.image(index, opacity: opacity)),
+                                     nearestImage: nearest))
         }
     }
 

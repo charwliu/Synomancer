@@ -93,7 +93,7 @@ final class GradientResolver {
     /// @brief 按渐变节点索引缓存的已解析渐变定义。
     private var definitions: [Int: GradientDefinition] = [:]
     /// @brief 剩余允许执行的节点与色标访问配额。
-    private var remaining: Int
+    private(set) var remaining: Int
 
     /**
      * @brief 创建面向指定 SVG 文档的渐变求解器。

@@ -205,7 +205,13 @@ private struct PathBuilder {
             case .move: continue
             case .close:
                 end = first
-                try append(start, end)
+                // Relative SVG curves can return to the start within a few ulps.
+                // Keep the fill edge even if its length cannot advance the arc table.
+                if start != first, try length + start.distance(first) == length {
+                    closeFill()
+                } else {
+                    try append(start, end)
+                }
             case let .line(p):
                 end = p
                 try append(start, p)

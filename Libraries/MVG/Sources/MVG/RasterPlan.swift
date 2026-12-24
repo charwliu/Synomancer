@@ -80,7 +80,7 @@ private extension Scene.Draw {
     func remap(_ slot: Int) -> Self {
         guard case .paint(.image(_, let opacity, let mode)) = operation else { return self }
         return .init(path: path, transform: transform, rule: rule, stroke: stroke,
-                     operation: .paint(.image(slot, opacity: opacity, extend: mode)))
+                     operation: .paint(.image(slot, opacity: opacity, extend: mode)), nearestImage: nearestImage)
     }
 }
 

@@ -64,6 +64,7 @@ public struct SVGScene: Sendable {
     let viewport: Rect2D
     /// @brief 顶层渲染命令流。
     let stream: [SVGCommand]
+    @_spi(MVG) public let nearestImages: Set<ImageID>
     /// @brief 场景引用的图像与字体资源表。
     let resourceTable: ResourceTable
     /// @brief 按绘制顺序记录的交互命中区域列表。
@@ -147,7 +148,9 @@ final class SceneBuilder {
     /// @brief 按资源键缓存的已解码图像资源映射。
     var images: [String: ImageResource] = [:]
     /// @brief 按 `<image>` 节点索引缓存的已解析图像资源映射。
-    var nodeImages: [Int: ImageResource] = [:]
+    var nodeImages: [Int: ImageContent] = [:]
+    var nearestImages = Set<ImageID>()
+    var embeddedDocuments: [String: SVGDocument] = [:]
     /// @brief 剩余允许消费的原始编码图像输入字节预算。
     var encodedRemaining: Int
     /// @brief 当前文档的 CSS 级联求值器。
@@ -296,7 +299,7 @@ final class SceneBuilder {
         let resources = try ResourceTable(scope: scope, images: Array(images.values),
                                              fonts: fonts.scope == nil ? nil : fonts,
                                              maxImageBytes: min(document.limits.decodedPixels, Int.max / 4) * 4)
-        return SVGScene(viewport: viewport, stream: output.commands, resourceTable: resources,
+        return SVGScene(viewport: viewport, stream: output.commands, nearestImages: nearestImages, resourceTable: resources,
                         regions: output.regions, labels: output.labels, surfaceLimit: document.limits.surfaceBytes, table: table)
     }
 

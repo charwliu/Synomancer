@@ -5,6 +5,14 @@ private func p(_ x: Double, _ y: Double) -> Point2D { Point2D(x: x, y: y) }
 private func size(_ x: Double, _ y: Double) -> Size2D { Size2D(width: x, height: y) }
 
 final class GeometryTests: XCTestCase {
+    func testClosingEdgeBelowCumulativePrecision() throws {
+        let path: [PathElement2D] = [.move(p(1, 0)), .line(p(100, 0)), .line(p(1, 100)),
+                                     .line(p(1.nextUp, 0)), .close]
+        let measure = try PathMeasure(path, tolerance: 0.1)
+        XCTAssertTrue(measure.contains(p(5, 5), rule: .nonZero))
+        XCTAssertEqual(try measure.sample(distance: measure.length).point.x, 1, accuracy: 1e-12)
+    }
+
     func testCompositionAndInverse() throws {
         let scale = Affine2D(a: 2, b: 0, c: 0, d: 4, tx: 0, ty: 0)
         let rotation = Affine2D(a: 0, b: 1, c: -1, d: 0, tx: 3, ty: 5)

@@ -29,7 +29,7 @@ extension SVGScene {
         }
         commands.append(.pop)
         let empty = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
-        self.init(viewport: bounds, stream: commands, resourceTable: empty, regions: [], labels: [],
+        self.init(viewport: bounds, stream: commands, nearestImages: [], resourceTable: empty, regions: [], labels: [],
                   surfaceLimit: 0, table: [:])
     }
 }

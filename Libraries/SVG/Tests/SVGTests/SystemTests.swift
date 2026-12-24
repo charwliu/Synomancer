@@ -108,7 +108,7 @@ final class SystemTests: XCTestCase {
         XCTAssertThrowsError(try doc.scene(text: provider))
         XCTAssertThrowsError(try doc.scene(resources: table))
         for ref in ["../../a.png", "data:image/jpeg;base64,\(data)", "data:image/png;base64,???",
-                    "data:image/svg+xml;base64,\(data)", "https://host/a.png"] {
+                    "data:image/svg+xml;base64,\(data)", "file:///a.png"] {
             XCTAssertThrowsError(try document("<image href='\(ref)'/>").scene(resources: table, text: provider))
         }
         XCTAssertThrowsError(try document("<image href='a.png' width='-1'/>").scene(resources: table, text: provider))
@@ -333,5 +333,81 @@ extension SystemTests {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(pixel(try draw("0", budget: budget), 32, 7)[3], 0)
+    }
+}
+
+extension SystemTests {
+    func testIsolatedVectorImageAndOfflineReferences() throws {
+        let inner = "<svg viewBox='0 0 10 10'><rect id='box' width='10' height='10' fill='red'/></svg>"
+        let data = Data(inner.utf8).base64EncodedString()
+        let doc = try document("""
+        <style>rect {fill:blue}</style>
+        <image href="https://host/a.png" width="64" height="32"/>
+        <image id="icon" href="data:;base64,\(data)" width="32" height="16"/>
+        <image id="box" href="icon.svg" x="32" width="32" height="16" preserveAspectRatio="none"/>
+        """)
+        XCTAssertEqual(doc.references.map(\.reference), ["icon.svg"])
+        let scene = try doc.scene(resources: ["art/icon.svg": .init(bytes: Data(inner.utf8), revision: "1")])
+        XCTAssertTrue(scene.resources.images.isEmpty)
+        XCTAssertNil(scene.hitTest(.init(x: 4, y: 4)))
+        XCTAssertEqual(scene.hitTest(.init(x: 14, y: 4))?.instance.node, "icon")
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 4, 4)[3], 0)
+        XCTAssertEqual(pixel(ctx, 16, 4), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(ctx, 33, 4), [255, 0, 0, 255])
+        for body in ["<script/>", "<image href='https://host/x'/>", "<image href='icon.svg'/>", "<use href='other.svg#id'/>"] {
+            let encoded = Data("<svg>\(body)</svg>".utf8).base64EncodedString()
+            XCTAssertThrowsError(try document("<image href='data:image/svg+xml;base64,\(encoded)'/>").scene())
+        }
+    }
+
+    func testGzipIntegrityAndExpandedSize() throws {
+        let encoded = "H4sIAAAAAAAA/7MpLktXKM9MKcmwVbJQUshIzUzPKAEx7WyKUpNLsEoppGXm5NgqFaWmKOnb2egDTbADACmF7OpHAAAA"
+        let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
+        let input = Data("<svg><image href='x.svgz'/></svg>".utf8)
+        func build(_ data: Data, limit: Int) throws -> SVGScene {
+            try SVGDocument(data: input, source: "x.svg", limits: SVGLimits(inputBytes: limit))
+                .scene(resources: ["x.svgz": .init(bytes: data, revision: "1")])
+        }
+        XCTAssertNoThrow(try build(bytes, limit: bytes.count + 71))
+        XCTAssertThrowsError(try build(bytes, limit: bytes.count + 70)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected expansion quota") }
+        }
+        XCTAssertThrowsError(try build(bytes.dropLast(), limit: 4096))
+        XCTAssertThrowsError(try build(bytes + bytes, limit: 4096))
+    }
+
+    func testNearestImageDoesNotChangeOtherPlacements() throws {
+        let uri = "data:image/png;base64," + (try image()).base64EncodedString()
+        let doc = try document("""
+        <image href="\(uri)" width="32" height="32" preserveAspectRatio="none" image-rendering="optimizeSpeed"/>
+        <image href="\(uri)" x="32" width="32" height="32" preserveAspectRatio="none"/>
+        """)
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(doc.scene(text: provider), in: ctx)
+        XCTAssertEqual(pixel(ctx, 16, 15), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(ctx, 16, 16), [0, 0, 255, 255])
+        let interpolated = pixel(ctx, 48, 15)
+        XCTAssertGreaterThan(interpolated[0], 0)
+        XCTAssertGreaterThan(interpolated[2], 0)
+    }
+
+    func testFilterImageSubregionAndPixelQuota() throws {
+        let data = try image().base64EncodedString()
+        let body = """
+        <filter id="f" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox">
+          <feImage x=".25" width=".5" preserveAspectRatio="none" href="data:image/png;base64,\(data)"/>
+        </filter>
+        <rect id="source" width="64" height="32" fill="green" filter="url(#f)"/>
+        """
+        let scene = try document(body, pixels: 128).scene(text: provider)
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 8, 8)[3], 0)
+        XCTAssertEqual(pixel(ctx, 32, 8), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(ctx, 32, 24), [0, 0, 255, 255])
+        XCTAssertEqual(scene.hitTest(.init(x: 8, y: 8))?.instance.node, "source")
+        XCTAssertThrowsError(try document(body, pixels: 127).scene(text: provider))
     }
 }

@@ -213,10 +213,10 @@ extension SceneBuilder {
         return matrix
     }
 
-    /// A flood or composite defaults independently to the filter rectangle on each axis.
-    /// Explicit values use primitiveUnits, then intersect the filter region.
+    /// Each missing coordinate defaults to the corresponding filter rectangle value.
+    /// Explicit values use primitiveUnits. Image placement needs the unclipped rectangle.
     private func primitiveArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
-                           _ size: Size2D, _ map: Affine2D) throws -> Rect2D {
+                           _ size: Size2D, _ map: Affine2D, clipToFilter: Bool = true) throws -> Rect2D {
         if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) { return region }
         func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
             guard let token = a[key] else { return fallback }
@@ -229,7 +229,8 @@ extension SceneBuilder {
         let w = try value("width", size.width, map.a, 0, region.size.width)
         let h = try value("height", size.height, map.d, 0, region.size.height)
         guard w >= 0, h >= 0, (x + w).isFinite, (y + h).isFinite else { throw SVGError.invalidGeometry }
-        return intersection(Rect2D(origin: .init(x, y), size: .init(width: w, height: h)), region)
+        let area = Rect2D(origin: .init(x, y), size: .init(width: w, height: h))
+        return clipToFilter ? intersection(area, region) : area
     }
 
     private func intersection(_ rect: Rect2D, _ region: Rect2D) -> Rect2D {
@@ -395,17 +396,19 @@ extension SceneBuilder {
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
      * @param region 滤镜在用户空间的裁剪区域。
      * @param remaining 整条滤镜链剩余的原语预算。
-     * @return 可替代源图的填色命令与按执行顺序排列的滤镜步骤列表。
+     * @param world 当前用户空间到输出空间的变换。
+     * @return 可替代源图的绘制命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D, remaining: inout Int) throws
-        -> (source: SVGCommand?, steps: [SVGFilter], options: SVGFilterOptions) {
+    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D, world: Affine2D, remaining: inout Int) throws
+        -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
         let filter = document.nodes[id]
         guard filter.href == nil else { throw SVGError.unsupported("filter href") }
         let (size, map) = try space.units(filter.attributes["primitiveUnits"])
         var results: [String: Int] = [:]
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
+        var imageSource: [SVGCommand]?
         var flood: (area: Rect2D, color: ColorValue)?
         // Retain a source alias for binary operations, even when the first primitive is a flood.
         let keepSource = try filter.children.enumerated().contains { offset, child in
@@ -444,7 +447,7 @@ extension SceneBuilder {
                 }
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
-            guard !hasArea || node.name == "feFlood" || node.name == "feComposite" || node.name == "feMerge" else {
+            guard !hasArea || node.name == "feImage" || node.name == "feFlood" || node.name == "feComposite" || node.name == "feMerge" else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
@@ -458,6 +461,16 @@ extension SceneBuilder {
                 }
             }
             switch node.name {
+            case "feImage":
+                guard steps.isEmpty else { throw SVGError.unsupported("feImage branch") }
+                let area = try primitiveArea(a, region, space, size, map, clipToFilter: false)
+                let visible = intersection(area, region)
+                if visible.size.width > 0, visible.size.height > 0 {
+                    imageSource = try filterImage(child, target: area, world: world)
+                } else {
+                    imageSource = []
+                }
+                steps.append(.offset(.zero))
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
                 let area = try primitiveArea(a, region, space, size, map)
@@ -531,7 +544,7 @@ extension SceneBuilder {
                 results[name] = steps.count - 1
             }
         }
-        guard let flood else { return (nil, steps, options) }
+        guard let flood else { return (imageSource, steps, options) }
         var rect = flood.area
         // A chain of offsets inherits its input subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.
@@ -544,6 +557,6 @@ extension SceneBuilder {
             steps.removeAll()
         }
         let source = SVGCommand.path(rect.outline, paint: try Paint(fill: .color(flood.color)), nonScalingStroke: false)
-        return (source, steps, options)
+        return ([source], steps, options)
     }
 }

@@ -33,7 +33,7 @@ extension SVGCoreTextProvider: SVGImageDecoder {
     package var imageScope: SIMD2<UInt64> { registry.scope }
 
     /**
-     * @brief 使用 ImageIO 将 PNG 或 JPEG 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
+     * @brief 使用 ImageIO 将 PNG、单帧 GIF 或 JPEG 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
      *
      * @param bytes 原始图像编码数据。
      * @param type 可选的预期统一类型标识符（UTI）；非 `nil` 时须与文件头检测结果一致。
@@ -47,6 +47,7 @@ extension SVGCoreTextProvider: SVGImageDecoder {
         let uti: String
         if bytes.starts(with: [137,80,78,71,13,10,26,10]) { uti = "public.png" }
         else if bytes.starts(with: [255,216,255]) { uti = "public.jpeg" }
+        else if bytes.starts(with: "GIF87a".utf8) || bytes.starts(with: "GIF89a".utf8) { uti = "com.compuserve.gif" }
         else { throw SVGError.unsupported("image format") }
         guard type == nil || type == uti,
               let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),

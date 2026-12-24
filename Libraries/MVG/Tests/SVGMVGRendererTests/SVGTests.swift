@@ -170,6 +170,44 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(bytes[(55 * 100 + 70) * 4 + 2], 255)
     }
 
+    func testFilterImageClipsWithoutResizingSource() async throws {
+        let source = """
+        <svg width="32" height="16">
+          <rect width="16" height="16" fill="red"/>
+          <rect x="16" width="16" height="16" fill="blue"/>
+        </svg>
+        """
+        let payload = Data(source.utf8).base64EncodedString()
+        let xml = """
+        <svg width="64" height="32">
+          <filter id="f" filterUnits="userSpaceOnUse" x="16" y="0" width="32" height="16">
+            <feImage x="0" y="0" width="32" height="16" preserveAspectRatio="none"
+                     href="data:image/svg+xml;base64,\(payload)"/>
+          </filter>
+          <rect width="64" height="32" fill="green" filter="url(#f)"/>
+        </svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
+        let scene = try document.scene()
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 256, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 32)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        ctx.flush()
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        let samples: [(x: Int, rgba: [UInt8])] = [(8, [0, 0, 0, 0]), (20, [0, 0, 255, 255]), (40, [0, 0, 0, 0])]
+        try withExtendedLifetime(ctx) {
+            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            for (x, expected) in samples {
+                let offset = (8 * 64 + x) * 4
+                XCTAssertEqual(Array(UnsafeBufferPointer(start: system + offset, count: 4)), expected)
+                XCTAssertEqual(Array(metal[offset..<(offset + 4)]), expected)
+            }
+        }
+    }
+
     func testGradientBorderAndSlice() async throws {
         let doc = try document("""
         <defs><linearGradient id="base"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
@@ -226,7 +264,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     }
 
     func testInvalidOrUnsupportedContent() {
-        for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='https://example.org/a'/>", "<use href='#missing'/>",
+        for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='file:///a'/>", "<use href='#missing'/>",
                      "<use id='a' href='#a'/>", "<g id=''/>", "<rect filter='url(#f)'/>",
                      "<g xmlns='urn:other' onclick='x()'/>", "<g>", "<foreignObject/>"] {
             XCTAssertThrowsError(try document(body), body)

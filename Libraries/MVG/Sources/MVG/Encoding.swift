@@ -169,7 +169,7 @@ struct Encoding {
                     try colorWord(color), size.x.bitPattern, size.y.bitPattern,
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
-            case .paint(let paint): try brush(paint, images: images, transform: t)
+            case .paint(let paint): try brush(paint, images: images, transform: t, nearest: draw.nearestImage)
             case .end: break
             }
         }
@@ -364,7 +364,7 @@ struct Encoding {
     }
 
     private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>],
-                                transform: Transform) throws {
+                                transform: Transform, nearest: Bool) throws {
         switch paint {
         case .solid(let color):
             draws.append(68)
@@ -391,10 +391,10 @@ struct Encoding {
                 throw VectorError.invalidPaint
             }
             let size = images[index]
-            // Only a unit grid with integral translation permits direct texel reads.
+            // Use direct texel reads on aligned grids or for explicit nearest-neighbor sampling.
             let aligned = transform.x == Point(1, 0) && transform.y == Point(0, 1)
                 && transform.origin.rounded(.toNearestOrEven) == transform.origin
-            let quality: UInt32 = aligned ? 0x8000_4000 : 0x8000_6000
+            let quality: UInt32 = aligned || nearest ? 0x8000_4000 : 0x8000_6000
             let sampling = quality | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
             data += [wide ? alpha.bitPattern : 0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]

@@ -212,7 +212,7 @@ extension SceneBuilder {
                 // Each URL uses the same object geometry but a new input,
                 // result namespace, primitive units and clipping region.
                 region = try space.rect(document.nodes[id].attributes, "filterUnits")
-                let plan = try primitives(id, space, region: region, remaining: &remaining)
+                let plan = try primitives(id, space, region: region, world: world, remaining: &remaining)
                 filters = plan.steps
                 filterOptions = plan.options
                 if region.size.width == 0 || region.size.height == 0 {
@@ -220,12 +220,12 @@ extension SceneBuilder {
                     groups.removeAll()
                     continue
                 }
-                if let flood = plan.source {
+                if let source = plan.source {
                     // A source-independent stage replaces only the visual
                     // input. Preserve hit regions and accessibility.
                     guard segments >= 5 else { throw SVGError.limitExceeded }
                     segments -= 5
-                    output.commands.replaceSubrange((index + 1)..., with: [flood])
+                    output.commands.replaceSubrange((index + 1)..., with: source)
                     groups.removeAll()
                 }
             }

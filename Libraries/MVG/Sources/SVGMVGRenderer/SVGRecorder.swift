@@ -109,7 +109,7 @@ private final class Builder {
                 guard grouped else { throw MVGError.invalidState }
                 return
             case .image(let id, let frame):
-                try r.draw(image: id, in: frame)
+                try r.draw(image: id, in: frame, nearest: scene.nearestImages.contains(id))
             case .path(let elements, let paint, let fixed):
                 try r.draw(path: elements, paint: paint,
                            userToPen: fixed ? parent.compose(r.transform) : .identity)
