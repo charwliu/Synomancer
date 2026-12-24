@@ -59,7 +59,8 @@ extension SceneBuilder {
             guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
             let shape = document.nodes[target]
             let style = try gradients.style(target)
-            path = try shapePath(Shapes(user: user, style: style, node: shape), id: target, usingSceneAncestry: false)
+            path = try shapePath(Shapes(user: user, viewport: viewport.size, style: style, node: shape),
+                                 id: target, usingSceneAncestry: false)
             transform = try svgElementTransform(style["transform"]?.tokens)
         }
         guard path.count <= segments else { throw SVGError.limitExceeded }

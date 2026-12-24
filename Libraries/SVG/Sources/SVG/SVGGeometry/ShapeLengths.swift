@@ -1,3 +1,4 @@
+import Foundation
 import GraphicsCore
 @_spi(Values) import CSS
 
@@ -26,7 +27,8 @@ final class ShapeFontLengths {
                 do {
                     let blob = try shaper.shape(text.range(0..<1, in: .unicodeScalar), font: request)
                     if let run = blob.runs.first, let glyph = run.glyphs.first, glyph.id.value != 0 {
-                        result.advance = abs(glyph.advance.x)
+                        // Core Text and HarfBuzz represent vertical inline advances on different axes.
+                        result.advance = hypot(glyph.advance.x, glyph.advance.y)
                         result.metrics = try blob.fonts.face(run.font).metrics
                     }
                 } catch FontError.invalidResource {
@@ -66,7 +68,7 @@ final class ShapeFontLengths {
             let size = font.request.size
             let context = try CSSLengthContext(basis: size, em: size, rem: root?.request.size ?? 16,
                 ex: size / 2, ch: size / 2, viewport: viewport, cap: nil, ic: nil,
-                lh: font.lineHeight, rlh: root?.lineHeight)
+                lh: font.lineHeight, rlh: root?.lineHeight, verticalInlineAxis: style.verticalViewportInlineAxis)
             do { font = try style.svgFont(parent: font.request, context: context, inheritedLineHeight: font.lineHeight) }
             catch CSSError.unsupported { }
             catch CSSError.invalidEnvironment { }
@@ -78,7 +80,8 @@ final class ShapeFontLengths {
         self.shaper = shaper
     }
 
-    func context(for units: Set<String>, basis: Double, viewport: Size2D) throws -> CSSLengthContext {
+    func context(for units: Set<String>, basis: Double, viewport: Size2D,
+                 verticalInlineAxis: Bool = false) throws -> CSSLengthContext {
         let size = current.request.size
         let zero = units.isDisjoint(with: ["ex", "ch", "cap"]) ? Sample() : try current.sample("0", using: shaper)
         let cap = zero.metrics.map { ($0.capHeight ?? $0.ascent) * size }
@@ -88,6 +91,6 @@ final class ShapeFontLengths {
         let chFallback = current.request.orientation == .horizontal ? size / 2 : size
         return try CSSLengthContext(basis: basis, em: size, rem: root.request.size,
             ex: zero.metrics?.xHeight.map { $0 * size } ?? size / 2, ch: zero.advance ?? chFallback,
-            viewport: viewport, cap: cap, ic: ic, lh: lh, rlh: rlh)
+            viewport: viewport, cap: cap, ic: ic, lh: lh, rlh: rlh, verticalInlineAxis: verticalInlineAxis)
     }
 }

@@ -18,6 +18,7 @@ import GraphicsCore
         var ex = Double.nan, ch = Double.nan
         let viewport: Size2D?
         var cap: Double? = nil, ic: Double? = nil, lh: Double? = nil, rlh: Double? = nil
+        var verticalInlineAxis = false
     }
     /**
      * @brief CSS 表达式的量纲类别，用于在解析期校验运算与函数参数兼容性。
@@ -130,9 +131,10 @@ import GraphicsCore
             case .cm: 96 / 2.54
             case .mm: 96 / 25.4
             case .q: 96 / 101.6
-            // Fixed pages have a single intrinsic viewport and a horizontal inline axis.
-            case .vw, .vi: scale.viewport.map { Double($0.width) / 100 } ?? .nan
-            case .vh, .vb: scale.viewport.map { Double($0.height) / 100 } ?? .nan
+            case .vw: scale.viewport.map { $0.width / 100 } ?? .nan
+            case .vh: scale.viewport.map { $0.height / 100 } ?? .nan
+            case .vi: scale.viewport.map { (scale.verticalInlineAxis ? $0.height : $0.width) / 100 } ?? .nan
+            case .vb: scale.viewport.map { (scale.verticalInlineAxis ? $0.width : $0.height) / 100 } ?? .nan
             case .vmin: scale.viewport.map { Double(min($0.width, $0.height)) / 100 } ?? .nan
             case .vmax: scale.viewport.map { Double(max($0.width, $0.height)) / 100 } ?? .nan
             case .deg: .pi / 180
@@ -621,7 +623,8 @@ import GraphicsCore
         guard !needsBasis || context.basis != nil else { throw CSSError.invalidEnvironment }
         let result = value.resolve(Scale(relative: context.basis ?? 0, em: context.em, rem: context.rem,
                                          ex: context.ex, ch: context.ch, viewport: context.viewport,
-                                         cap: context.cap, ic: context.ic, lh: context.lh, rlh: context.rlh))
+                                         cap: context.cap, ic: context.ic, lh: context.lh, rlh: context.rlh,
+                                         verticalInlineAxis: context.verticalInlineAxis))
         guard result.isFinite else { throw CSSError.invalidEnvironment }
         return result
     }

@@ -190,7 +190,7 @@ extension CSSLengthContext {
      */
     func relative(to basis: Double, em: Double? = nil) throws -> Self {
         try Self(basis: basis, em: em ?? self.em, rem: rem, ex: ex, ch: ch, viewport: viewport,
-                 cap: cap, ic: ic, lh: lh, rlh: rlh)
+                 cap: cap, ic: ic, lh: lh, rlh: rlh, verticalInlineAxis: verticalInlineAxis)
     }
 }
 

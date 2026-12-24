@@ -454,6 +454,7 @@ SMOKE = [
     "shapes/rect/cap-values.svg",
     "shapes/rect/ch-values.svg",
     "shapes/rect/em-values.svg",
+    "shapes/rect/invalid-coordinates.svg",
     "shapes/rect/invalid-length.svg",
     "shapes/rect/lh-values.svg",
     "shapes/rect/negative-height-attribute-processing.svg",

@@ -113,6 +113,13 @@ extension CSSSyntax {
 }
 
 extension CSSComputedStyle {
+    @_spi(Values) public var verticalViewportInlineAxis: Bool {
+        guard let keyword = self["writing-mode"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        if let orientation = CSSSyntax.writingOrientation(keyword) { return orientation != .horizontal }
+        return keyword == "sideways-rl" || keyword == "sideways-lr"
+    }
+
     /**
      * @brief 结合父级字体请求与长度上下文计算当前元素的最终字体请求与可选行高。
      *

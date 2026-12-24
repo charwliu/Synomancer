@@ -192,7 +192,8 @@ final class TextContent {
         let keep = xml.map { $0 == "preserve" } ?? preserve
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
         let context = try CSSLengthContext(basis: parentSize, em: parentSize, rem: 16,
-                                           ex: parentSize / 2, ch: parentSize / 2, viewport: user)
+                                           ex: parentSize / 2, ch: parentSize / 2, viewport: builder.viewport.size,
+                                           verticalInlineAxis: style.verticalViewportInlineAxis)
         var values: [String: (String, String)] = [:]
         for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch",
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {

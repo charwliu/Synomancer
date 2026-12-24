@@ -100,8 +100,21 @@ struct Tree: CSSElementTree {
      * @return 过滤后的表现属性名到属性值的映射。
      */
     func presentation(_ id: Int) -> [String: String] {
-        nodes[id].attributes.filter { Self.properties.contains($0.key) }
+        let node = nodes[id]
+        return node.attributes.filter { property, _ in
+            if let tags = Self.geometryProperties[property] { return tags.contains(node.name) }
+            return Self.properties.contains(property)
+        }
     }
+
+    private static let geometryProperties: [String: Set<String>] = {
+        let viewportElements: Set<String> = ["svg", "symbol", "use", "rect", "image", "foreignObject"]
+        return [
+            "x": viewportElements, "y": viewportElements, "width": viewportElements, "height": viewportElements,
+            "rx": ["rect", "ellipse"], "ry": ["rect", "ellipse"],
+            "r": ["circle"], "cx": ["circle", "ellipse"], "cy": ["circle", "ellipse"]
+        ]
+    }()
 
     /// @brief 可参与 CSS 层叠的 SVG 表现属性名称集合。
     private static let properties: Set<String> = [
@@ -113,7 +126,7 @@ struct Tree: CSSElementTree {
         "text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "mask", "filter", "clip-path", "marker-start", "marker-mid",
         "marker", "clip-rule", "mask-type", "overflow", "flood-color", "flood-opacity", "lighting-color", "stop-color", "stop-opacity", "offset", "color-interpolation", "color-interpolation-filters",
-        "marker-end", "paint-order", "enable-background", "x", "y", "width", "height", "rx", "ry", "r", "cx", "cy"
+        "marker-end", "paint-order", "enable-background"
     ]
 }
 

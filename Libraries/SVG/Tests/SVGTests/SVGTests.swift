@@ -431,6 +431,40 @@ final class SVGTests: XCTestCase {
         XCTAssertNil(scene.hitTest(.init(x: 207, y: 61)))
     }
 
+    func testVerticalShapeLengthsUseGlyphAdvanceOnTheInlineAxis() throws {
+        struct VerticalMetrics: SVGTextProvider, SVGTextShaper, FontResources {
+            let id = FontID(scope: .init(1, 1), instance: .init(1, 2))
+            var fonts: Set<FontID> { [id] }
+
+            func face(_ id: FontID) throws -> FontFace {
+                try FontFace(id: id, metrics: .init(unitsPerEm: 1000, ascent: 0.8, descent: 0.2, leading: 0,
+                                                    capHeight: 0.7, xHeight: 0.6))
+            }
+            func outline(_ glyph: GraphicsCore.GlyphID, in font: FontID) throws -> [PathElement2D]? { nil }
+            func bitmap(_ glyph: GraphicsCore.GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
+                throw FontError.invalidResource
+            }
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout { throw FontError.invalidResource }
+
+            func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+                let glyph = PositionedGlyph(id: .init(1), position: .init(x: 0, y: 0), advance: .init(x: 0, y: 17))
+                let run = try GlyphRun(font: id, fontSize: font.size, glyphs: [glyph], orientation: font.orientation,
+                                       runToUser: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+                return try TextBlob(drawingOnly: [run], fonts: self)
+            }
+        }
+        let scene = try document("""
+        <svg width="64" height="40">
+          <g writing-mode="vertical-rl" font-size="20">
+            <rect id="relative" x="1ch" y="1ex" width="1ic" height="1em"/>
+          </g>
+        </svg>
+        """).scene(text: VerticalMetrics())
+        XCTAssertEqual(paths(scene).first?.elements.first, .move(.init(x: 17, y: 12)))
+        XCTAssertEqual(scene.hitTest(.init(x: 30, y: 15))?.instance.node, "relative")
+        XCTAssertNil(scene.hitTest(.init(x: 35, y: 15)))
+    }
+
     func testEmbeddedMediaReevaluatesWithViewport() throws {
         let doc = try document("""
         <svg><style media="print">rect { display: none }</style>

@@ -38,6 +38,7 @@ public struct CSSLengthContext: Sendable {
     let cap, ic, lh, rlh: Double?
     /// @brief 视口尺寸，用于计算 `vw`/`vh`/`vmin`/`vmax` 等视口单位。
     public let viewport: Size2D
+    let verticalInlineAxis: Bool
 
     /**
      * @brief 校验并构造 CSS 长度求值上下文。
@@ -57,7 +58,14 @@ public struct CSSLengthContext: Sendable {
     }
 
     @_spi(Values) public init(basis: Double?, em: Double, rem: Double, ex: Double, ch: Double,
-                             viewport: Size2D, cap: Double?, ic: Double?, lh: Double?, rlh: Double?) throws {
+                             viewport: Size2D, verticalInlineAxis: Bool) throws {
+        try self.init(basis: basis, em: em, rem: rem, ex: ex, ch: ch, viewport: viewport,
+                      cap: nil, ic: nil, lh: nil, rlh: nil, verticalInlineAxis: verticalInlineAxis)
+    }
+
+    @_spi(Values) public init(basis: Double?, em: Double, rem: Double, ex: Double, ch: Double,
+                             viewport: Size2D, cap: Double?, ic: Double?, lh: Double?, rlh: Double?,
+                             verticalInlineAxis: Bool = false) throws {
         guard basis?.isFinite != false,
               [em, rem, ex, ch, viewport.width, viewport.height, cap ?? 0, ic ?? 0, lh ?? 0, rlh ?? 0]
                 .allSatisfy({ $0.isFinite && $0 >= 0 })
@@ -68,6 +76,7 @@ public struct CSSLengthContext: Sendable {
         self.ex = ex
         self.ch = ch
         self.viewport = viewport
+        self.verticalInlineAxis = verticalInlineAxis
         self.cap = cap
         self.ic = ic
         self.lh = lh

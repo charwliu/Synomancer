@@ -413,7 +413,7 @@ private enum Properties {
             case "font-size":
                 if let number = Double(token) { return !number.isFinite || number < 0 }
                 return CSSSyntax.sizes[token] == nil && token != "larger" && token != "smaller"
-                    && CSSNumeric(token, nonnegative: true) == nil
+                    && CSSNumeric(token, nonnegative: true, allowsViewportUnits: true) == nil
             case "font-weight":
                 if let number = Double(token) { return !(1...1000).contains(number) }
                 return !["normal", "bold", "lighter", "bolder"].contains(token)

@@ -654,7 +654,7 @@ final class SceneBuilder {
         // Keep duplicate IDs for CSS matching, but never alias hit-test identities.
         let uniqueID = node.attributes["id"].flatMap { document.ids[$0] == id ? $0 : nil }
         let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
-        let shapes = Shapes(user: user, style: style, node: node)
+        let shapes = Shapes(user: user, viewport: viewport.size, style: style, node: node)
         let geometry = output.useGeometry
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
@@ -676,9 +676,11 @@ final class SceneBuilder {
             // both against the parent viewport before applying the target viewBox.
             func dimension(_ key: String, basis: Double) throws -> Double {
                 if id == 0 { return basis }
-                let override = id == root ? parent?[key]?.tokens : nil
-                let token = override == nil || override == "auto" ? style[key]?.tokens : override
-                return try svgLength(token, basis: basis, viewport: user, fallback: basis)
+                let specified: CSSComputedStyle
+                if id == root, let parent, let override = parent[key]?.tokens, override != "auto" { specified = parent }
+                else { specified = style }
+                return try svgLength(specified[key]?.tokens, basis: basis, viewport: viewport.size, fallback: basis,
+                                     verticalInlineAxis: specified.verticalViewportInlineAxis)
             }
             let width = try dimension("width", basis: user.width)
             let height = try dimension("height", basis: user.height)
@@ -836,11 +838,12 @@ final class SceneBuilder {
     func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {
         var lengths: ShapeFontLengths?
         return try shape.path { units, basis in
-            if let lengths { return try lengths.context(for: units, basis: basis, viewport: shape.user) }
-            let styles = try fontStyles(id, style: shape.style, usingSceneAncestry: usingSceneAncestry)
-            let resolved = try ShapeFontLengths(styles: styles, viewport: viewport.size, shaper: text as? any SVGTextShaper)
+            let resolved = try lengths ?? ShapeFontLengths(
+                styles: fontStyles(id, style: shape.style, usingSceneAncestry: usingSceneAncestry),
+                viewport: shape.viewport, shaper: text as? any SVGTextShaper)
             lengths = resolved
-            return try resolved.context(for: units, basis: basis, viewport: shape.user)
+            return try resolved.context(for: units, basis: basis, viewport: shape.viewport,
+                                        verticalInlineAxis: shape.style.verticalViewportInlineAxis)
         }
     }
 

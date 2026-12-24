@@ -1279,6 +1279,59 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testShapeLengthsSeparateDocumentViewportFromPercentagesAndWritingMode() async throws {
+        func scene(_ body: String) throws -> SVGScene {
+            let xml = """
+            <svg width="160" height="120" viewBox="0 0 80 60">
+              <svg x="10" y="10" width="40" height="30" viewBox="0 0 40 30">\(body)</svg>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "svg-length-context.svg", limits: SVGLimits()).scene()
+        }
+        let relative = try scene("""
+        <rect id="physical" x="5vw" y="5vh" width="calc(10vw + 10%)" height="5vmin" fill="green"/>
+        <rect id="logical" writing-mode="vertical-rl" x="50%" y="10vb" width="10vi" height="5vb" fill="blue"/>
+        <g font-size="5vb">
+          <line x1="1em" x2="calc(1em + 1ex + 25%)" y1="1vh" y2="1vh" stroke="red"/>
+        </g>
+        """)
+        let explicit = try scene("""
+        <rect x="8" y="6" width="20" height="6" fill="green"/>
+        <rect x="20" y="16" width="12" height="8" fill="blue"/>
+        <line x1="6" x2="19" y1="1.2" y2="1.2" stroke="red"/>
+        """)
+        let system = try renderSystemSVG(relative, width: 160, height: 120)
+        let metal = try await renderSVG(SVGMVGDocument(scene: relative))
+        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 160, height: 120)))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == metalReference)
+        XCTAssertEqual(relative.hitTest(.init(x: 55, y: 37))?.instance.node, "physical")
+        XCTAssertEqual(relative.hitTest(.init(x: 70, y: 58))?.instance.node, "logical")
+        XCTAssertNil(relative.hitTest(.init(x: 86, y: 58)))
+    }
+
+    func testSVGGeometryInheritanceUsesApplicablePresentationAttributes() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <g x="30">
+            <rect id="initial" x="inherit" y="6" width="20" height="12" fill="lime"/>
+          </g>
+          <g style="x: 30px">
+            <rect id="explicit" x="inherit" y="26" width="20" height="12" fill="lime"/>
+          </g>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "svg-geometry-inheritance.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        for (x, y, id) in [(10, 10, "initial"), (35, 10, nil), (10, 30, nil), (35, 30, "explicit")] {
+            XCTAssertEqual(scene.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
+            for pixels in [system, metal] {
+                XCTAssertEqual(pixels[(y * 100 + x) * 4 + 3], id == nil ? 0 : 255)
+            }
+        }
+    }
+
     func testHiddenClipGeometryDoesNotRevealContent() async throws {
         let doc = try document("""
         <style>.hidden { display: none }</style>

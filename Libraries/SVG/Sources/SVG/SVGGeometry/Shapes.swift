@@ -33,10 +33,11 @@ extension Size2D {
  * @param basis 百分比长度所参照的基准数值。
  * @param viewport 用于解析视口单位（`vw`/`vh` 等）的当前视口尺寸。
  * @param fallback 当输入缺失或为 `"auto"` 时返回的默认数值，默认 `0`。
+ * @param verticalInlineAxis 元素内联轴是否垂直。
  * @return 解析后的双精度用户坐标长度。
  * @throws SVGError.invalidGeometry 当长度语法非法或求值失败时抛出。
  */
-func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Double = 0,
+func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Double = 0, verticalInlineAxis: Bool = false,
                fontContext: ((Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> Double {
     guard let token, token != "auto" else { return fallback }
     let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,7 +48,8 @@ func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Doub
     if let fontContext, !expression.fontUnits.isEmpty {
         return try expression.resolve(in: fontContext(expression.fontUnits, basis))
     }
-    return try expression.resolve(in: CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 0, ch: 0, viewport: viewport))
+    return try expression.resolve(in: CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 0, ch: 0, viewport: viewport,
+                                                       verticalInlineAxis: verticalInlineAxis))
 }
 
 /**
@@ -56,6 +58,8 @@ func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Doub
 struct Shapes {
     /// @brief 当前用户坐标系的参考视口尺寸。
     let user: Size2D
+    /// @brief CSS 视口单位使用文档的初始视口。
+    let viewport: Size2D
     /// @brief 元素对应的 CSS 计算样式（用于读取几何表现属性）。
     let style: CSSComputedStyle
     /// @brief 待转换的 SVG 元素节点。
@@ -70,7 +74,8 @@ struct Shapes {
      * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
      */
     func x(_ key: String, fallback: Double = 0) throws -> Double {
-        try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.width, viewport: user, fallback: fallback)
+        try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.width, viewport: viewport, fallback: fallback,
+                      verticalInlineAxis: style.verticalViewportInlineAxis)
     }
 
     /**
@@ -82,7 +87,8 @@ struct Shapes {
      * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
      */
     func y(_ key: String, fallback: Double = 0) throws -> Double {
-        try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.height, viewport: user, fallback: fallback)
+        try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.height, viewport: viewport, fallback: fallback,
+                      verticalInlineAxis: style.verticalViewportInlineAxis)
     }
 
     /**
@@ -101,7 +107,8 @@ struct Shapes {
             if let number = Double(value), number.isFinite { return number }
             guard let expression = CSSNumeric(value, allowsViewportUnits: true) else { return nil }
             let context = try expression.fontUnits.isEmpty
-                ? CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 8, ch: 8, viewport: user)
+                ? CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 8, ch: 8, viewport: viewport,
+                                   verticalInlineAxis: style.verticalViewportInlineAxis)
                 : fontContext(expression.fontUnits, basis)
             do { return try expression.resolve(in: context) }
             catch CSSError.invalidEnvironment { return nil }
@@ -136,7 +143,8 @@ struct Shapes {
             }
             return [.move(right), outline[2], outline[3], outline[4], outline[1], .close]
         case "line":
-            return try [.move(Point2D(x("x1"), y("y1"))), .line(Point2D(x("x2"), y("y2")))]
+            return try [.move(Point2D(length("x1", user.width) ?? 0, length("y1", user.height) ?? 0)),
+                        .line(Point2D(length("x2", user.width) ?? 0, length("y2", user.height) ?? 0))]
         default: throw SVGError.unsupported(node.name)
         }
     }
