@@ -7,7 +7,7 @@ import Foundation
 import Metal
 
 package enum LayerFilter: Sendable {
-    case gaussian(Double, Double)
+    case gaussian(Double, Double, linear: Bool)
     case offset(Double, Double)
     case matrix([Double], linear: Bool)
     case flood(Rect2D, SIMD4<Float>)

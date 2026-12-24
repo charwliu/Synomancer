@@ -308,3 +308,30 @@ extension SystemTests {
         XCTAssertEqual(Int(value[3]), 55, accuracy: 2)
     }
 }
+
+extension SystemTests {
+    func testGaussianPremultipliedEdgeAndScratchBudget() throws {
+        func draw(_ deviation: String, budget: Int = 1 << 20) throws -> CGContext {
+            let scene = try document("""
+            <filter id="b" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+              <feGaussianBlur stdDeviation="\(deviation)"/>
+            </filter>
+            <rect x="16" y="8" width="32" height="16" fill="red" fill-opacity="0.5" filter="url(#b)"/>
+            """, surface: budget).scene()
+            let ctx = try canvas()
+            try SVGSystemRenderer.draw(scene, in: ctx)
+            return ctx
+        }
+        let ctx = try draw("0 2")
+        let edge = pixel(ctx, 32, 7)
+        XCTAssertEqual(Int(edge[3]), 51, accuracy: 1)
+        XCTAssertEqual(edge[0], edge[3])
+        XCTAssertEqual(pixel(ctx, 15, 16)[3], 0)
+        // Two RGBA8 surfaces fit, three extra Float planes do not.
+        let budget = 64 * 32 * 8
+        XCTAssertThrowsError(try draw("2", budget: budget)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(pixel(try draw("0", budget: budget), 32, 7)[3], 0)
+    }
+}

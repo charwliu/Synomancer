@@ -117,7 +117,7 @@ extension SceneBuilder {
             guard node.name == "feFlood" || ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
                 throw SVGError.unsupported("primitive subregion")
             }
-            if node.name == "feColorMatrix" || node.name == "feBlend" {
+            if ["feColorMatrix", "feBlend", "feGaussianBlur"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": options.sRGBSteps.insert(steps.count)
@@ -146,10 +146,12 @@ extension SceneBuilder {
                 }
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
-                let v = try svgNumbers(a["stdDeviation"] ?? "0", limit: 2)
-                guard let first = v.first, let last = v.last, first >= 0, last >= 0,
-                      (first * map.a).isFinite, (last * map.d).isFinite else { throw SVGError.invalidGeometry }
-                steps.append(.blur(x: first * map.a, y: last * map.d))
+                let v = try svgNumbers(a["stdDeviation"] ?? "", limit: 2)
+                let x = v.first ?? 0, y = v.last ?? x
+                guard x >= 0, y >= 0, (x * map.a).isFinite, (y * map.d).isFinite else {
+                    throw SVGError.invalidGeometry
+                }
+                steps.append(.blur(x: x * map.a, y: y * map.d))
             case "feOffset":
                 let x = try svgLength(a["dx"], basis: size.width, viewport: space.user) * map.a
                 let y = try svgLength(a["dy"], basis: size.height, viewport: space.user) * map.d

@@ -172,7 +172,22 @@ extension SceneBuilder {
         var filters: [SVGFilter] = []
         var filterOptions = SVGFilterOptions()
         var region = try Geometry64.inverse(world).enclosing(output.target)
-        if !output.clipping, let id = try reference(style["filter"]?.tokens, "filter") {
+        let filter = output.clipping ? nil : style["filter"]?.tokens
+        if let filter, filter.lowercased().hasPrefix("blur("), filter.hasSuffix(")") {
+            let argument = filter.dropFirst(5).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !argument.contains("%"), argument != "auto" else { throw SVGError.invalidGeometry }
+            let sigma = argument.isEmpty ? 0 : try svgLength(argument, basis: 0, viewport: user)
+            guard sigma.isFinite, sigma >= 0 else { throw SVGError.invalidGeometry }
+            if sigma > 0 {
+                // CSS filter functions use sRGB. Include off-viewport input up to
+                // the kernel radius, even for strokes with zero geometric height.
+                let pad = 3 * sigma
+                region = try Rect2D(origin: Point2D(region.origin.x - pad, region.origin.y - pad),
+                                    size: Size2D(width: region.size.width + 2 * pad, height: region.size.height + 2 * pad).checked())
+                filters = [.blur(x: sigma, y: sigma)]
+                filterOptions.sRGBSteps.insert(0)
+            }
+        } else if let id = try reference(filter, "filter") {
             region = try space.rect(document.nodes[id].attributes, "filterUnits")
             let plan = try primitives(id, space, region: region)
             // A degenerate object bounding box cannot produce filter pixels.

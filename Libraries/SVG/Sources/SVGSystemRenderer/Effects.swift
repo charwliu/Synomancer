@@ -159,6 +159,10 @@ extension Planner {
                 results.append(layer)
                 continue
             }
+            if case .blur(0, 0) = step {
+                results.append(layer)
+                continue
+            }
             let out = try surface(rect, device)
             switch step {
             case .offset(let p):
@@ -174,9 +178,8 @@ extension Planner {
                     try matrixTransform(layer, out, matrix, linear: !group.filterOptions.sRGBSteps.contains(index))
                 }
             case .blur(let x, let y):
-                let temp = try surface(rect, device)
-                try blur(layer, temp, sigma: x * out.ctm.a, horizontal: true)
-                try blur(temp, out, sigma: y * abs(out.ctm.d), horizontal: false)
+                try blur(layer, out, x: x * abs(out.ctm.a), y: y * abs(out.ctm.d),
+                         linear: !group.filterOptions.sRGBSteps.contains(index))
             }
             layer = out
             results.append(out)
@@ -282,35 +285,70 @@ private func matrixTransform(_ layer: CGContext, _ out: CGContext, _ matrix: [Do
     }
 }
 
-/**
- * @brief 使用 vImage 对预乘 RGBA8 位图执行水平或垂直一维高斯模糊卷积。
- *
- * @param input 源离屏位图上下文。
- * @param output 写入模糊结果的目标离屏位图上下文。
- * @param sigma 沿卷积轴的高斯标准差（设备像素单位）。
- * @param horizontal 为 `true` 时执行水平一维卷积，为 `false` 时执行垂直一维卷积。
- * @throws SVGError.limitExceeded 当 `sigma` 超过上限或图像像素数与卷积核长度乘积超限时抛出。
- * @throws SVGError.unsupported 当 `vImageConvolve_ARGB8888` 返回错误状态时抛出。
- * @note 所有预乘通道采用相同卷积核，滤镜区域外按全透明像素填充。
- */
-private func blur(_ input: CGContext, _ output: CGContext, sigma: CGFloat, horizontal: Bool) throws {
-    guard sigma <= 256 else { throw SVGError.limitExceeded }
-    let radius = Int(ceil(sigma * 3))
-    let kernel = (-radius...radius).map { i -> Int16 in
-        if i == 0 { return 8192 }
-        let z = Double(i) / Double(sigma)
-        return Int16((8192 * exp(-0.5 * z * z)).rounded())
+extension Planner {
+    // Keep unquantized alpha and two reusable float planes. Both axes operate
+    // on premultiplied channels in the primitive's color space.
+    private func blur(_ input: CGContext, _ output: CGContext, x: Double, y: Double, linear: Bool) throws {
+        let count = input.width * input.height
+        var axes: [(width: UInt32, height: UInt32, weights: [Float])] = []
+        for (axis, sigma) in [x, y].enumerated() where sigma != 0 {
+            guard sigma > 0, sigma <= 256 else { throw SVGError.limitExceeded }
+            let radius = Int(ceil(sigma * 3))
+            guard count <= 256_000_000 / (2 * radius + 1) else { throw SVGError.limitExceeded }
+            let weights = (-radius...radius).map { i -> Float in
+                let z = Double(i) / sigma
+                return Float((8192 * exp(-0.5 * z * z)).rounded())
+            }
+            let sum = weights.reduce(0, +)
+            let n = UInt32(weights.count)
+            axes.append((axis == 0 ? n : 1, axis == 1 ? n : 1, weights.map { $0 / sum }))
+        }
+        let bytes = count * 3 * MemoryLayout<Float>.stride
+        guard bytes <= remaining else { throw SVGError.limitExceeded }
+        remaining -= bytes
+        input.flush()
+        output.flush()
+        guard let src = input.data?.assumingMemoryBound(to: UInt8.self),
+              let dst = output.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
+        let alpha = UnsafeMutablePointer<Float>.allocate(capacity: 3 * count)
+        defer { alpha.deallocate() }
+        func buffer(_ plane: UnsafeMutablePointer<Float>) -> vImage_Buffer {
+            vImage_Buffer(data: plane, height: UInt(input.height), width: UInt(input.width),
+                          rowBytes: input.width * MemoryLayout<Float>.stride)
+        }
+        for channel in [3, 0, 1, 2] {
+            var plane = alpha + count, scratch = alpha + 2 * count
+            for row in 0..<input.height {
+                try Task.checkCancellation()
+                let pixels = src + row * input.bytesPerRow
+                for col in 0..<input.width {
+                    let a = pixels[col * 4 + 3]
+                    let value = channel == 3 ? 1 : decodeChannel(pixels[col * 4 + channel], a, linear: linear)
+                    plane[row * input.width + col] = Float(value * Double(a) / 255)
+                }
+            }
+            for axis in axes {
+                try Task.checkCancellation()
+                var from = buffer(plane), to = buffer(scratch)
+                let status = vImageConvolve_PlanarF(&from, &to, nil, 0, 0, axis.weights, axis.height, axis.width,
+                                                   0, vImage_Flags(kvImageBackgroundColorFill))
+                guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
+                swap(&plane, &scratch)
+            }
+            for row in 0..<output.height {
+                try Task.checkCancellation()
+                let pixels = dst + row * output.bytesPerRow
+                for col in 0..<output.width {
+                    let i = row * output.width + col
+                    if channel == 3 {
+                        alpha[i] = min(1, max(0, plane[i]))
+                        pixels[col * 4 + 3] = UInt8((alpha[i] * 255).rounded())
+                    } else {
+                        let value = alpha[i] > 0 ? Double(plane[i] / alpha[i]) : 0
+                        pixels[col * 4 + channel] = encodeChannel(value, Double(alpha[i]), linear: linear)
+                    }
+                }
+            }
+        }
     }
-    guard input.width * input.height <= 256_000_000 / kernel.count else { throw SVGError.limitExceeded }
-    func buffer(_ ctx: CGContext) -> vImage_Buffer {
-        ctx.flush()
-        return vImage_Buffer(data: ctx.data, height: UInt(ctx.height), width: UInt(ctx.width), rowBytes: ctx.bytesPerRow)
-    }
-    var src = buffer(input), dst = buffer(output)
-    let n = UInt32(kernel.count)
-    let divisor = kernel.reduce(Int32(0)) { $0 + Int32($1) }
-    var clear: Pixel_8888 = (0, 0, 0, 0)
-    let status = vImageConvolve_ARGB8888(&src, &dst, nil, 0, 0, kernel, horizontal ? 1 : n,
-                                          horizontal ? n : 1, divisor, &clear, vImage_Flags(kvImageBackgroundColorFill))
-    guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
 }

@@ -292,3 +292,25 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testGaussianArgumentsAndCSSLengths() throws {
+        func make(_ filter: String) throws -> SVGScene {
+            try scene("<rect width='40' height='20' filter='\(filter)'/>")
+        }
+        guard case .blur(let x, let y) = try groups(make("blur(1mm)")).first?.filters.first else {
+            return XCTFail("missing CSS blur")
+        }
+        XCTAssertEqual(x, 96 / 25.4, accuracy: 1e-8)
+        XCTAssertEqual(x, y)
+        for value in ["blur(-1)", "blur(10%)", "blur(2 3)", "blur(auto)", "blur(2px) blur(1px)"] {
+            XCTAssertThrowsError(try make(value))
+        }
+        for value in ["-1", "1 -2", "1 2 3"] {
+            XCTAssertThrowsError(try scene("""
+            <filter id="f"><feGaussianBlur stdDeviation="\(value)"/></filter>
+            <rect width="40" height="20" filter="url(#f)"/>
+            """))
+        }
+    }
+}

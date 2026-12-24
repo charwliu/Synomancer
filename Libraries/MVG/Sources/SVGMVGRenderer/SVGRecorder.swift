@@ -135,7 +135,7 @@ private final class Builder {
 
     private func filter(_ step: SVGFilter, index: Int, options: SVGFilterOptions) throws -> LayerFilter {
         switch step {
-        case .blur(let x, let y): return .gaussian(x, y)
+        case .blur(let x, let y): return .gaussian(x, y, linear: !options.sRGBSteps.contains(index))
         case .offset(let p): return .offset(p.x, p.y)
         case .colorMatrix(let values):
             if let area = options.floodAreas[index] {

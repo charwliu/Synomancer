@@ -68,15 +68,19 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
+        case 11:
+            a = a.a > 0 ? float4(filter_transfer(a.rgb / a.a, p[1]) * a.a, a.a) : float4(0);
+            break;
         case 4: {
             int2 direction = p[1] == 0 ? int2(1,0) : int2(0,1);
             int2 extent = int2(src.get_width(), src.get_height());
-            a *= p[3];
+            a *= p[4];
             for (int i = 1; i <= int(p[2]); ++i) {
                 int2 l = int2(xy) - i * direction, r = int2(xy) + i * direction;
-                if (all(l >= 0)) a += src.read(uint2(l)) * p[3+i];
-                if (all(r < extent)) a += src.read(uint2(r)) * p[3+i];
+                if (all(l >= 0)) a += src.read(uint2(l)) * p[4+i];
+                if (all(r < extent)) a += src.read(uint2(r)) * p[4+i];
             }
+            if (p[3] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[3]) * a.a;
             break;
         }
         case 5: a *= other.read(xy).a; break;

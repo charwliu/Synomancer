@@ -43,9 +43,10 @@ struct Surface: Sendable {
     var upload: BitmapUpload?
     var floating = false
     var renderTarget = false
+    var halfPrecision = false
 
     var descriptor: MTLTextureDescriptor {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget || halfPrecision ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
         if renderTarget { d.usage = [.shaderRead, .renderTarget] }
@@ -253,11 +254,12 @@ extension RasterPlan {
         var results: [Int] = []
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
-        func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil) throws {
+        func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil, intermediate: Bool = false) throws {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide))
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide || intermediate,
+                                         halfPrecision: intermediate && !plan.wide))
             plan.effects[plan.batches.count, default: []].append(
                 EffectPass(input: output, other: other ?? output, target: id, values: values))
             output = id
@@ -284,8 +286,10 @@ extension RasterPlan {
             case .blend(let i, let blend, let linear):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
                 try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: results[i])
-            case .gaussian(let x, let y):
-                for (axis, sigma) in [x * layer.scale.x, y * layer.scale.y].enumerated() where sigma != 0 {
+            case .gaussian(let x, let y, let linear):
+                let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
+                let direction = transfer(linear)
+                for (axis, sigma) in axes {
                     guard sigma > 0, sigma <= 256 else { throw MVGError.capacityExceeded }
                     let radius = Int(ceil(3 * sigma))
                     guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1)
@@ -295,7 +299,13 @@ extension RasterPlan {
                         return Float((8192 * exp(-0.5 * t * t)).rounded())
                     }
                     let sum = weights[0] + 2 * weights.dropFirst().reduce(0, +)
-                    try step(&self, [4, Float(axis), Float(radius)] + weights.map { $0 / sum })
+                    // Convert once per pixel, never once per convolution sample.
+                    if axis == axes.first?.offset, direction != 0 {
+                        try step(&self, [11, direction], intermediate: true)
+                    }
+                    let last = axis == axes.last?.offset
+                    let params: [Float] = [4, Float(axis), Float(radius), last ? -direction : 0]
+                    try step(&self, params + weights.map { $0 / sum }, intermediate: !last)
                 }
             }
             results.append(output)

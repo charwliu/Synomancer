@@ -731,3 +731,40 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testGaussianInterpolationAndFloatingReplay() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        // At the black side of a step edge, the positive half of a sigma-2
+        // kernel contributes ~40%. sRGB and linear filtering must differ.
+        for (filter, attributes, expected, wide) in [
+            ("url(#b)", "", 170, 0.400),
+            ("url(#b)", "color-interpolation-filters='sRGB'", 102, 0.133),
+            ("blur(2px)", "", 102, 0.133)
+        ] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="b" \(attributes)><feGaussianBlur stdDeviation="2"/></filter>
+              <g filter="\(filter)">
+                <rect x="8" y="8" width="40" height="48" fill="black"/>
+                <rect x="48" y="8" width="40" height="48" fill="white"/>
+              </g>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "gaussian-\(filter)-\(expected)", tolerance: 0.8)
+            let index = 4 * (32 * 96 + 47)
+            XCTAssertEqual(Int(pixels[index]), expected, accuracy: 1)
+            XCTAssertEqual(pixels[index + 3], 255)
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let tile = try await renderer.render(page, request: request)
+            var sample = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &sample) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(23, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(sample.x), wide, accuracy: 0.002)
+            XCTAssertEqual(Double(sample.w), 1, accuracy: 0.001)
+        }
+    }
+}
