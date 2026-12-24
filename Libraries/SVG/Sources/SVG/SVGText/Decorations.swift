@@ -21,7 +21,7 @@ extension SceneBuilder {
      */
     func drawDecorations(_ layers: [CSSTextDecoration], layout: SVGTextLayout,
                          style: CSSComputedStyle, user: Size2D, warp: TextWarp?,
-                         patterns: [Int: (tile: PatternTile, opacity: Double)], world: Affine2D) throws -> [SVGCommand] {
+                         bindings: [Int: (paint: PaintBinding, opacity: Double)], world: Affine2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let alpha = try style.opacity("fill-opacity")
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
@@ -56,14 +56,20 @@ extension SceneBuilder {
                                tx: span.start.x, ty: span.start.y)
             for (index, layer) in layers.enumerated() {
                 try Task.checkCancellation()
-                let pattern = patterns[index]
-                let color: ColorValue
-                if pattern != nil { color = try white() }
-                else {
+                let binding = bindings[index]
+                let brush: Brush
+                switch binding?.paint {
+                case .tile?: brush = try .color(white())
+                case .brush(let resolved)?:
+                    guard let resolved else { continue }
+                    brush = resolved
+                case nil:
+                    let color: ColorValue
                     switch layer.color {
                     case .currentColor: color = try style.paintColor("currentColor")
                     case .value(let value): color = value
                     }
+                    brush = try .color(color.scaledAlpha(alpha))
                 }
                 let width = try layer.thickness?.resolve(in: context) ?? em / 16
                 guard width > 0 else { continue }
@@ -98,13 +104,13 @@ extension SceneBuilder {
                     guard path.count <= segments else { throw SVGError.limitExceeded }
                     segments -= path.count
                     let stroke = try StrokeStyle(width: width, startCap: cap, endCap: cap, dash: dash)
-                    let paint = try Paint(fill: nil, stroke: .color(color.scaledAlpha(pattern == nil ? alpha : 1)), style: stroke)
+                    let paint = try Paint(fill: nil, stroke: brush, style: stroke)
                     let linePath = path.map { $0.mapped(map) }
                     let drawn = try warp?.path(linePath, remaining: &segments) ?? linePath
                     let commands: [SVGCommand]
-                    if let pattern {
+                    if let binding, case .tile(let tile) = binding.paint {
                         let measure = try PathMeasure(drawn, tolerance: 0.05)
-                        commands = try patternCommands(pattern.tile, path: drawn, paint: paint, fixed: false, opacity: pattern.opacity,
+                        commands = try patternCommands(tile, path: drawn, paint: paint, fixed: false, opacity: binding.opacity,
                                                        space: EffectSpace(bounds: measure.bounds, user: user),
                                                        world: world, paintArea: measure.strokeBounds(stroke))
                     } else {

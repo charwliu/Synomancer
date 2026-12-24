@@ -7,10 +7,9 @@ import Foundation
 import GraphicsCore
 @_spi(Parsing) import CSS
 
-enum PatternPaint {
+enum PaintBinding {
     case tile(PatternTile)
-    case fallback(ColorValue?)
-    case unpainted
+    case brush(Brush?)
 }
 
 struct PatternTile {
@@ -35,15 +34,21 @@ struct PatternReference {
 
 // One binding per channel of a <use> element. Nested context keywords
 // forward this source so its bounds and coordinates stay anchored at the host.
-final class UsePatternBinding {
-    let reference: PatternReference
+final class UsePaintBinding {
+    enum Source {
+        case pattern(PatternReference)
+        case brush(String)
+        case resolved(PaintBinding)
+    }
+
+    let source: Source
     let style: CSSComputedStyle
     let space: EffectSpace
     let world: Affine2D
-    var paint: PatternPaint?
+    var paint: PaintBinding?
 
-    init(reference: PatternReference, style: CSSComputedStyle, space: EffectSpace, world: Affine2D) {
-        self.reference = reference
+    init(source: Source, style: CSSComputedStyle, space: EffectSpace, world: Affine2D) {
+        self.source = source
         self.style = style
         self.space = space
         self.world = world
@@ -64,7 +69,7 @@ extension SceneBuilder {
         guard segments >= 5 else { throw SVGError.limitExceeded }
         segments -= 5
         let path = region.outline
-        let pattern = try patternPaint(style[name]?.tokens, style: style, in: space, world: world)
+        let pattern = try paintBinding(style[name]?.tokens, style: style, in: space, world: world)
         if case .tile(let tile)? = pattern {
             let saved = output
             defer { output = saved }
@@ -104,10 +109,10 @@ extension SceneBuilder {
             return paint
         }
         let space = EffectSpace(bounds: measure.bounds, user: user)
-        var patterns: [String: PatternPaint] = [:]
+        var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
             let strokeWidth = name == "stroke" ? style["stroke-width"]?.tokens : nil
-            patterns[name] = try patternPaint(style[name]?.tokens, style: style, in: space, world: world,
+            patterns[name] = try paintBinding(style[name]?.tokens, style: style, in: space, world: world,
                                               strokeWidth: strokeWidth)
         }
         let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients,
@@ -172,36 +177,58 @@ extension SceneBuilder {
         return node.href != nil
     }
 
-    private func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PatternPaint {
+    private func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PaintBinding {
         if let tile = try patternTile(ref.id, in: space) { return .tile(tile) }
-        return try .fallback(style.paintFallback(ref.fallback))
+        return try .brush(style.paintFallback(ref.fallback).map(Brush.color))
     }
 
-    func patternPaint(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
-                      strokeWidth: String? = nil) throws -> PatternPaint? {
-        let channel = UsePatternBinding.channel(token)
-        let binding = channel.flatMap { usePatterns[$0] }
-        let reference = binding?.reference ?? patternReference(token)
+    func paintBinding(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
+                      strokeWidth: String? = nil) throws -> PaintBinding? {
+        let channel = UsePaintBinding.channel(token)
+        let binding = channel.flatMap { usePaints[$0] }
+        let reference = patternReference(token)
         let marker = output.context
         let markerTile = channel.flatMap { marker?.pattern($0) }
-        guard reference != nil || markerTile != nil else { return nil }
+        guard binding != nil || reference != nil || markerTile != nil else { return nil }
         if let strokeWidth, try svgLength(strokeWidth, basis: space.user.diagonal, viewport: space.user) == 0 {
-            return .unpainted
+            return .brush(nil)
         }
-        if reference == nil, let marker, let tile = markerTile {
-            guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else { return .unpainted }
+        if let binding { return try contextualPaint(binding, world: world) }
+        if let reference { return try resolvePattern(reference, style: style, in: space) }
+        if let marker, let tile = markerTile {
+            guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else { return .brush(nil) }
             let inverse = try Geometry64.inverse(Geometry64.compose(marker.placement, world))
             return try .tile(tile.relocated(inverse))
         }
-        guard let reference else { return nil }
-        guard let binding else { return try resolvePattern(reference, style: style, in: space) }
-        let paint = try binding.paint ?? resolvePattern(reference, style: binding.style, in: binding.space)
-        binding.paint = paint
-        guard case .tile(let tile) = paint else { return paint }
-        guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else {
-            return try .fallback(binding.style.paintFallback(reference.fallback))
+        return nil
+    }
+
+    private func contextualPaint(_ binding: UsePaintBinding, world: Affine2D) throws -> PaintBinding {
+        let paint: PaintBinding
+        if let cached = binding.paint {
+            paint = cached
+        } else {
+            switch binding.source {
+            case .pattern(let ref): paint = try resolvePattern(ref, style: binding.style, in: binding.space)
+            case .brush(let token):
+                paint = try .brush(binding.style.resolvePaint(token, user: binding.space.user,
+                                                               bounds: binding.space.bounds, resolver: gradients))
+            case .resolved(let value): paint = value
+            }
+            binding.paint = paint
         }
-        return try .tile(tile.relocated(Geometry64.compose(Geometry64.inverse(world), binding.world)))
+        switch paint {
+        case .tile(let tile):
+            if ancestors.contains(tile.id) || ancestors.contains(tile.content) {
+                guard case .pattern(let ref) = binding.source else { return .brush(nil) }
+                return try .brush(binding.style.paintFallback(ref.fallback).map(Brush.color))
+            }
+            return try .tile(tile.relocated(Geometry64.compose(Geometry64.inverse(world), binding.world)))
+        case .brush(.gradient(let gradient)):
+            let map = try Geometry64.compose(Geometry64.inverse(world), binding.world)
+            return try .brush(.gradient(gradient.relocated(map)))
+        case .brush: return paint
+        }
     }
 
     private func patternTile(_ id: Int, in space: EffectSpace) throws -> PatternTile? {

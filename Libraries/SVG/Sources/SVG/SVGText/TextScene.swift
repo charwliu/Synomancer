@@ -314,11 +314,11 @@ extension SceneBuilder {
             return
         }
         let space = EffectSpace(bounds: ink.measure.bounds, user: user)
-        var patterns: [String: PatternPaint] = [:]
+        var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
             let strokeWidth = name == "stroke" ? part.style["stroke-width"]?.tokens : nil
             let bounds = objectBounds[content.paintOwner(name, at: part.node)] ?? space.bounds
-            patterns[name] = try patternPaint(part.style[name]?.tokens, style: part.style,
+            patterns[name] = try paintBinding(part.style[name]?.tokens, style: part.style,
                                               in: EffectSpace(bounds: bounds, user: user),
                                               world: world, strokeWidth: strokeWidth)
         }
@@ -330,23 +330,29 @@ extension SceneBuilder {
         let groupIndex = try part.node == root ? nil : reserveGroup(part.style)
         let start = output.regions.count
         let decorations = try part.style.decorations()
-        var decorationPatterns: [Int: (tile: PatternTile, opacity: Double)] = [:]
+        var decorationPaints: [Int: (paint: PaintBinding, opacity: Double)] = [:]
         for (index, source) in content.decorationSources(at: part.node).enumerated() {
             guard let source, let sourceStyle = content.styles[source] else { continue }
-            let pattern: PatternPaint?
+            let pattern: PaintBinding?
             if source == part.node { pattern = patterns["fill"] }
             else {
                 let bounds = objectBounds[content.paintOwner("fill", at: source)] ?? space.bounds
-                pattern = try patternPaint(sourceStyle["fill"]?.tokens, style: sourceStyle,
+                pattern = try paintBinding(sourceStyle["fill"]?.tokens, style: sourceStyle,
                                            in: EffectSpace(bounds: bounds, user: user), world: world)
             }
-            if case .tile(let tile)? = pattern {
-                decorationPatterns[index] = (tile, try sourceStyle.opacity("fill-opacity"))
+            switch pattern {
+            case .tile(let tile)?:
+                decorationPaints[index] = (.tile(tile), try sourceStyle.opacity("fill-opacity"))
+            case .brush? where UsePaintBinding.channel(sourceStyle["fill"]?.tokens) != nil:
+                let brush = try sourceStyle.paintBrush("fill", user: user, bounds: space.bounds, resolver: gradients,
+                                                       pattern: pattern, context: output.context, world: world)
+                decorationPaints[index] = (.brush(brush), 1)
+            default: break
             }
         }
         let foreground = try decorations.isEmpty ? [] :
             drawDecorations(decorations, layout: ink.layout, style: part.style, user: user, warp: ink.warp,
-                            patterns: decorationPatterns, world: world)
+                            bindings: decorationPaints, world: world)
         try drawTextPaint(ink.layout, path: ink.path, measure: ink.measure, paint: paint, style: part.style,
                           patterns: patterns, space: space, world: world, warped: ink.warp != nil)
         output.commands += foreground
@@ -361,7 +367,7 @@ extension SceneBuilder {
     }
 
     private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], measure: PathMeasure, paint: Paint,
-                               style: CSSComputedStyle, patterns: [String: PatternPaint], space: EffectSpace,
+                               style: CSSComputedStyle, patterns: [String: PaintBinding], space: EffectSpace,
                                world: Affine2D, warped: Bool) throws {
         func command(_ paint: Paint) -> SVGCommand {
             warped ? .path(path, paint: paint, nonScalingStroke: false) : .glyphs(layout, paint: paint)

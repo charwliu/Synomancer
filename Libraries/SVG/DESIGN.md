@@ -846,6 +846,162 @@ macOS 与 iPad 模拟器的 HarfBuzz、Core Text 各通过 678 例严格回归�
 1,679 例全量对照。所有固定图的逐例像素指标与第七十阶段一致。全量对照仍有
 150 个不同用例存在像素差异，其中 149 个为两后端共有，另 1 个仅影响系统后端。
 
+#### MVG 第七十二阶段剩余像素差异归因与 use 上下文画刷
+
+以第七十一阶段默认 HarfBuzz 配置中任一后端超出固定 PNG 阈值的 150 个去重用例
+为基线。Core Text 同为 150 例，其日文字体回退与 emoji 用例各替换一例，两种塑形
+配置的并集为 151。使用固定 PNG 的尺寸和随套件提供的字体，用 resvg 0.51.0 独立
+重绘全部 150 例。修复前，系统和 Metal 各有 83 例与重绘匹配。归类优先依据已确认的
+占位图、等价输入或可重复的场景问题，每例只进入一组。
+
+| 根因或证据 | 用例数 | 归类依据 |
+| --- | ---: | --- |
+| 黑圆占位参考图 | 56 | PNG 与已确认的占位图字节相同。其中 42 例已与独立重绘匹配。 |
+| 历史透明度、合成和光照参考图 | 17 | 10 例滤镜 Alpha、3 例白底、4 例光照，已有合成、Alpha 样点或独立重绘对照。 |
+| 参考版本差异 | 12 | 两个后端与新版重绘均匹配，旧图差异机制仍有待细分。 |
+| 卷积无效参数的回退 | 10 | 固定图主体透明。现有实现对无效核透传输入，对零除数使用默认除数。 |
+| `<use>` 上下文画刷绑定 | 7 | 纯色和渐变没有绑定到宿主，固定图与新版重绘都能复现。 |
+| 填色引用回退 | 2 | 固定图与新版重绘在中心都使用显式绿色备用色。 |
+| 外部图片资源 | 2 | 输入引向网络图片，授权资源中没有对应文件。 |
+| 历史文字排版 | 2 | 已有显式坐标或字体度量等价对照。 |
+| 隐藏图元的包围盒 | 2 | 将隐藏图元改为零不透明度并保留几何，两例都匹配固定图。 |
+| 旧版上下文图案参考图 | 1 | 对象框图案的宿主坐标与独立重绘匹配，沿用第五十九阶段的记录。 |
+| 塑形与回退字体配置 | 1 | HarfBuzz 与 Core Text 的判定随回退字体变化。 |
+| 系统色彩减淡混合 | 1 | 相同场景在 Metal 匹配，系统后端超差。 |
+| 根因待确认 | 37 | 结构与变换 10、形状与单位 6、滤镜 5、裁剪和蒙版 5、文字布局 5、画笔和描边 3、渐变和图案 3。 |
+
+卷积的核项数不符、零除数等有独立的容错规则，保留现有语义。缺少 `<use>` 纯色与
+渐变绑定是本轮验证影响最多的同一实现缺口。共享场景现在以同文档的 `<use>` 宿主为上下文，
+为填色和描边分别绑定纯色、渐变或图案。渐变与图案复用宿主几何框和坐标系，消费端
+以自身局部变换的逆映射取样，避免子图元之间发生颜色或相位重置。嵌套的
+`context-fill` 和 `context-stroke` 转发原绑定。透明度在绘制端应用一次，
+文字装饰继承声明处的上下文画刷，显式装饰色和标记的宿主规则继续生效。
+[SVG 2 上下文画刷](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint) ·
+[滤镜卷积参数](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement)
+
+macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 各完成 1,679 例全量对照和 685 例
+严格回归。7 例从双后端超差变为匹配，系统匹配增至 1,536 例，Metal 增至 1,537 例。
+其余用例的逐例像素指标一致。macOS 的 SVG 特效组另通过 47 例，覆盖图案、
+标记、滤镜子区域和资源预算。
+
+<details>
+<summary>150 例逐项归因</summary>
+
+用例路径相对于固定版本 resvg-test-suite 的 `tests/`。每个用例只列在一个组。
+
+**黑圆占位参考图（56 例）**
+
+- `filters/enable-background/` 下的 `with-mask.svg`
+- `filters/feColorMatrix/` 下的 `type=saturate-with-a-large-coefficient.svg`、`type=saturate-with-negative-coefficient.svg`
+- `filters/feConvolveMatrix/` 下的 `bias=-0.5.svg`、`bias=0.5.svg`、`bias=9999.svg`、`edgeMode=wrap-with-matrix-larger-than-target.svg`
+- `filters/feTile/` 下的 `complex-transform.svg`
+- `filters/feTurbulence/` 下的 `stitchTiles=stitch.svg`
+- `filters/filter/` 下的 `in=FillPaint-on-g-without-children.svg`、`in=FillPaint-with-gradient.svg`、`in=FillPaint-with-pattern.svg`、`in=FillPaint-with-target-on-g.svg`、`in=FillPaint.svg`、`in=StrokePaint.svg`、`on-the-root-svg.svg`
+- `filters/filter-functions/` 下的 `two-exact-urls.svg`
+- `masking/clipPath/` 下的 `on-the-root-svg-without-size.svg`
+- `masking/mask/` 下的 `recursive-on-child.svg`
+- `paint-servers/linearGradient/` 下的 `invalid-gradientTransform.svg`
+- `paint-servers/pattern/` 下的 `invalid-patternTransform.svg`、`overflow=visible.svg`
+- `paint-servers/radialGradient/` 下的 `fr=-1.svg`、`fr=0.5.svg`、`invalid-gradientTransform.svg`、`invalid-gradientUnits.svg`、`negative-r.svg`
+- `painting/fill/` 下的 `icc-color.svg`、`rgb-int-int-int.svg`
+- `painting/marker/` 下的 `target-with-subpaths-2.svg`、`with-viewBox-1.svg`
+- `painting/stroke-linejoin/` 下的 `arcs.svg`
+- `painting/stroke-width/` 下的 `negative.svg`
+- `structure/image/` 下的 `float-size.svg`、`no-height-on-svg.svg`、`no-width-and-height-on-svg.svg`、`no-width-on-svg.svg`
+- `structure/svg/` 下的 `funcIRI-parsing.svg`、`funcIRI-with-invalid-characters.svg`、`invalid-id-attribute-1.svg`、`invalid-id-attribute-2.svg`
+- `text/alignment-baseline/` 下的 `after-edge.svg`、`baseline.svg`、`ideographic.svg`、`text-after-edge.svg`
+- `text/direction/` 下的 `rtl-with-vertical-writing-mode.svg`
+- `text/dominant-baseline/` 下的 `reset-size.svg`、`use-script.svg`
+- `text/font-size/` 下的 `negative-size.svg`
+- `text/letter-spacing/` 下的 `large-negative.svg`
+- `text/text/` 下的 `complex-grapheme-split-by-tspan.svg`
+- `text/textPath/` 下的 `complex.svg`、`with-baseline-shift-and-rotate.svg`
+- `text/word-spacing/` 下的 `large-negative.svg`
+- `text/writing-mode/` 下的 `tb-with-rotate-and-underline.svg`、`tb-with-rotate.svg`
+
+**历史透明度、合成和光照参考图（17 例）**
+
+- `filters/feConvolveMatrix/` 下的 `edgeMode=none.svg`
+- `filters/feSpecularLighting/` 下的 `lighting-color=hsla.svg`、`with-fePointLight.svg`、`with-feSpotLight-and-specular-and-exponent.svg`、`with-feSpotLight-and-specularConstant=5.svg`
+- `filters/filter/` 下的 `complex-order-and-xlink-href.svg`、`everything-via-xlink-href.svg`、`negative-subregion.svg`、`some-attributes-via-xlink-href.svg`、`subregion-and-primitiveUnits=objectBoundingBox-1.svg`、`subregion-and-primitiveUnits=objectBoundingBox-2.svg`、`with-region-and-subregion.svg`、`with-subregion-1.svg`、`with-subregion-2.svg`
+- `masking/clipPath/` 下的 `circle-shorthand-with-stroke-box.svg`、`circle-shorthand-with-view-box.svg`
+- `structure/use/` 下的 `xlink-to-an-external-file.svg`
+
+**参考版本差异（12 例）**
+
+- `filters/feGaussianBlur/` 下的 `huge-stdDeviation.svg`
+- `filters/filter-functions/` 下的 `url-and-grayscale.svg`
+- `masking/clip/` 下的 `simple-case.svg`
+- `structure/style/` 下的 `external-CSS.svg`
+- `text/font/` 下的 `simple-case.svg`
+- `text/font-size-adjust/` 下的 `simple-case.svg`
+- `text/kerning/` 下的 `10percent.svg`
+- `text/text-anchor/` 下的 `coordinates-list.svg`
+- `text/textPath/` 下的 `link-to-rect.svg`、`with-invalid-path-and-xlink-href.svg`、`with-path-and-xlink-href.svg`、`with-path.svg`
+
+**卷积无效参数的回退（10 例）**
+
+- `filters/feConvolveMatrix/` 下的 `divisor=0.svg`、`empty-kernelMatrix.svg`、`kernelMatrix-with-not-enough-values.svg`、`kernelMatrix-with-too-many-values.svg`、`no-kernelMatrix.svg`、`order-with-a-negative-value-1.svg`、`order-with-a-negative-value-2.svg`、`order=0.svg`、`targetX=-1.svg`、`targetX=3.svg`
+
+**use 上下文画刷绑定（7 例）**
+
+- `painting/color/` 下的 `recursive-nested-context.svg`
+- `painting/context/` 下的 `in-nested-use-and-marker.svg`、`in-nested-use.svg`、`in-use.svg`、`with-gradient-and-gradient-transform.svg`、`with-gradient-in-use.svg`、`with-text.svg`
+
+**填色引用回退（2 例）**
+
+- `painting/fill/` 下的 `invalid-FuncIRI-with-a-currentColor-fallback.svg`、`invalid-FuncIRI-with-a-fallback-color.svg`
+
+**外部图片资源（2 例）**
+
+- `structure/image/` 下的 `url-to-png.svg`、`url-to-svg.svg`
+
+**历史文字排版（2 例）**
+
+- `text/text/` 下的 `compound-emojis-and-coordinates-list.svg`、`em-and-ex-coordinates.svg`
+
+**隐藏图元的包围盒（2 例）**
+
+- `painting/visibility/` 下的 `bbox-impact-1.svg`、`bbox-impact-2.svg`
+
+**旧版上下文图案参考图（1 例）**
+
+- `painting/context/` 下的 `with-pattern-objectBoundingBox-in-use.svg`
+
+**塑形与回退字体配置（1 例）**
+
+- `text/text/` 下的 `xml-lang=ja.svg`
+
+**系统色彩减淡混合（1 例）**
+
+- `painting/mix-blend-mode/` 下的 `color-dodge.svg`
+
+**根因待确认（37 例）**
+
+- `filters/enable-background/` 下的 `inherit.svg`
+- `filters/feTurbulence/` 下的 `primitiveUnits=objectBoundingBox.svg`
+- `filters/filter/` 下的 `invalid-FuncIRI.svg`、`no-children.svg`
+- `filters/filter-functions/` 下的 `one-invalid-url-in-list.svg`
+- `masking/clipPath/` 下的 `symbol-via-use-is-not-a-valid-child.svg`、`transform-on-clipPath.svg`、`with-invalid-child-via-use.svg`
+- `masking/mask/` 下的 `invalid-FuncIRI.svg`、`recursive-on-self.svg`
+- `paint-servers/radialGradient/` 下的 `fr=0.7.svg`
+- `paint-servers/stop/` 下的 `stops-with-equal-offset-5.svg`、`stops-with-equal-offset-6.svg`
+- `painting/display/` 下的 `none-on-clipPath.svg`
+- `painting/marker/` 下的 `percent-values.svg`
+- `painting/overflow/` 下的 `auto-on-marker.svg`
+- `shapes/rect/` 下的 `ex-values.svg`、`ic-values.svg`、`invalid-coordinates.svg`、`vi-and-vb-values.svg`、`vmin-and-vmax-values.svg`、`vw-and-vh-values.svg`
+- `structure/style/` 下的 `invalid-type.svg`、`non-presentational-attribute.svg`
+- `structure/style-attribute/` 下的 `non-presentational-attribute.svg`
+- `structure/svg/` 下的 `nested-svg-with-overflow-auto.svg`、`no-size.svg`
+- `structure/symbol/` 下的 `with-transform.svg`
+- `structure/transform-origin/` 下的 `on-clippath-objectBoundingBox.svg`、`on-clippath.svg`、`on-gradient-object-bounding-box.svg`、`on-gradient-user-space-on-use.svg`
+- `text/baseline-shift/` 下的 `nested-with-baseline-1.svg`、`nested-with-baseline-2.svg`
+- `text/lengthAdjust/` 下的 `vertical.svg`
+- `text/letter-spacing/` 下的 `filter-bbox.svg`
+- `text/text/` 下的 `filter-bbox.svg`
+
+</details>
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

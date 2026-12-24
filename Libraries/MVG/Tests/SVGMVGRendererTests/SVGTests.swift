@@ -56,6 +56,40 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testUseContextPaintRetainsHostGradientAndConsumerOpacity() async throws {
+        let xml = """
+        <svg width="64" height="48">
+          <defs>
+            <linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+            <g id="pair">
+              <rect width="16" height="16" fill="context-fill" stroke="none"/>
+              <rect width="16" height="16" transform="translate(16)" fill="context-fill" stroke="none"/>
+            </g>
+            <rect id="swatch" width="16" height="16" fill="context-stroke" stroke="none"/>
+            <use id="nested" href="#swatch" stroke="context-fill"/>
+          </defs>
+          <use href="#pair" x="8" y="4" fill="url(#g)" fill-opacity=".5"/>
+          <use href="#nested" x="8" y="26" fill="blue" fill-opacity=".5"/>
+        </svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "use-context.svg", limits: SVGLimits())
+        let scene = try document.scene()
+        let system = try renderSystemSVG(scene, width: 64, height: 48)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        let left = (10 * 64 + 23) * 4
+        let right = (10 * 64 + 24) * 4
+        let solid = (32 * 64 + 16) * 4
+        for pixels in [system, metal] {
+            XCTAssertEqual(Int(pixels[left + 3]), 128, accuracy: 1)
+            XCTAssertEqual(Int(pixels[right + 3]), 128, accuracy: 1)
+            XCTAssertEqual(Int(pixels[left]), 66, accuracy: 2)
+            XCTAssertEqual(Int(pixels[right]), 62, accuracy: 2)
+            XCTAssertEqual(Int(pixels[solid]), 0)
+            XCTAssertEqual(Int(pixels[solid + 2]), 128, accuracy: 1)
+            XCTAssertEqual(Int(pixels[solid + 3]), 128, accuracy: 1)
+        }
+    }
+
     func testSVGDecorationLonghands() async throws {
         let data = Data("""
         <svg width="192" height="144"><text x="12" y="50" font-size="28"

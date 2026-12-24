@@ -4,7 +4,7 @@
  */
 
 import Foundation
-@_spi(Values) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 import GraphicsCore
 
 /**
@@ -264,7 +264,7 @@ final class SceneBuilder {
         // Cache belongs to one parent instance, not its source node. A second
         // <use> may supply different inherited colors or a different viewport.
         var paths: SiblingPaths? = nil
-        var usePatterns: [String: UsePatternBinding] = [:]
+        var usePaints: [String: UsePaintBinding] = [:]
         /// @brief 当前节点索引（`id`）及其所属子树根节点索引（`root`）。
         let id, root: Int
         /// @brief 当前节点的计算样式。
@@ -308,9 +308,9 @@ final class SceneBuilder {
 
     private var stack: [Frame] = []
 
-    var usePatterns: [String: UsePatternBinding] {
+    var usePaints: [String: UsePaintBinding] {
         guard let frame = stack.last, frame.outputID == ObjectIdentifier(output) else { return [:] }
-        return frame.usePatterns
+        return frame.usePaints
     }
 
     /// Replay only completed siblings in the nearest background scope. Open
@@ -517,26 +517,46 @@ final class SceneBuilder {
         }
     }
 
-    private func bindUsePatterns(_ target: Int, in index: Int) throws {
+    private func bindUsePaints(_ target: Int, in index: Int) throws {
         let host = stack[index]
-        var patterns = [String: UsePatternBinding]()
-        var references = [String: PatternReference]()
+        var bindings = [String: UsePaintBinding]()
+        var sources = [String: UsePaintBinding.Source]()
+        var needsBounds = false
         for key in ["fill", "stroke"] {
-            let token = host.style[key]?.tokens
-            if let channel = UsePatternBinding.channel(token) {
-                patterns[key] = host.usePatterns[channel]
+            let token = host.style[key]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? (key == "fill" ? "black" : "none")
+            if let channel = UsePaintBinding.channel(token) {
+                if let inherited = host.usePaints[channel] {
+                    bindings[key] = inherited
+                } else if let marker = output.context {
+                    if let tile = marker.pattern(channel) {
+                        let map = try Geometry64.inverse(Geometry64.compose(marker.placement, host.world))
+                        sources[key] = try .resolved(.tile(tile.relocated(map)))
+                    } else {
+                        sources[key] = try .resolved(.brush(marker.brush(fill: channel == "fill", world: host.world)))
+                    }
+                }
+            } else if let pattern = patternReference(token) {
+                sources[key] = .pattern(pattern)
+                needsBounds = needsBounds || patternNeedsObjectBounds(pattern)
             } else {
-                references[key] = patternReference(token)
+                sources[key] = .brush(token)
+                if let address = CSSSyntax.address(token[...], quoted: false), address.url.hasPrefix("#"),
+                   let id = document.ids[String(address.url.dropFirst())] {
+                    let node = document.nodes[id]
+                    if ["linearGradient", "radialGradient"].contains(node.name),
+                       node.attributes["gradientUnits"] != "userSpaceOnUse" { needsBounds = true }
+                } else if token.lowercased().contains("gradient(") {
+                    needsBounds = true
+                }
             }
         }
-        if !references.isEmpty {
-            let bounds = try references.values.contains(where: patternNeedsObjectBounds) ? measureUse(target, host: host) : nil
-            let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: host.user)
-            for (key, reference) in references {
-                patterns[key] = UsePatternBinding(reference: reference, style: host.style, space: space, world: host.world)
-            }
+        let bounds = try needsBounds ? measureUse(target, host: host) : nil
+        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: host.user)
+        for (key, source) in sources {
+            bindings[key] = UsePaintBinding(source: source, style: host.style, space: space, world: host.world)
         }
-        stack[index].usePatterns = patterns
+        stack[index].usePaints = bindings
     }
 
     private func measureUse(_ target: Int, host: Frame) throws -> Rect2D? {
@@ -711,7 +731,7 @@ final class SceneBuilder {
             // Inline filter groups need the already painted text prefix as well
             // as completed siblings of the outer text element.
             let index = stack.count
-            stack.append(Frame(usePatterns: usePatterns, id: id, root: root, style: style, user: user,
+            stack.append(Frame(usePaints: usePaints, id: id, root: root, style: style, user: user,
                                referenceViewport: referenceViewport, world: world,
                                chain: chain, link: link, local: local, outputID: ObjectIdentifier(output),
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
@@ -767,7 +787,7 @@ final class SceneBuilder {
             }
         }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
-                           usePatterns: usePatterns,
+                           usePaints: usePaints,
                            id: id, root: scope, style: style, user: childSize,
                            referenceViewport: referenceViewport, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
@@ -775,7 +795,7 @@ final class SceneBuilder {
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
                            regionStart: start, bounds: bounds, strokeBounds: strokeBounds, children: children))
         if let useTarget, geometry == nil, !output.clipping {
-            try bindUsePatterns(useTarget, in: stack.count - 1)
+            try bindUsePaints(useTarget, in: stack.count - 1)
         }
     }
 

@@ -73,8 +73,8 @@ extension CSSComputedStyle {
      * @return 解析得到的画刷；当值为 `none` 或回退为空时返回 `nil`。
      * @throws SVGError 当引用解析失败、语法不受支持或资源受限时抛出。
      */
-    private func server(_ token: String, user: Size2D, bounds: Rect2D,
-                        resolver: GradientResolver) throws -> Brush? {
+    func resolvePaint(_ token: String, user: Size2D, bounds: Rect2D,
+                      resolver: GradientResolver) throws -> Brush? {
         if token.lowercased() == "none" { return nil }
         if let address = CSSSyntax.address(token[...], quoted: false) {
             do { return try resolver.resolve(address.url, bounds: bounds, user: user) }
@@ -99,17 +99,16 @@ extension CSSComputedStyle {
     }
 
     func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
-                    pattern: PatternPaint? = nil, context: MarkerContext?, world: Affine2D) throws -> Brush? {
+                    pattern: PaintBinding? = nil, context: MarkerContext?, world: Affine2D) throws -> Brush? {
         let token = paintToken(key) ?? (key == "fill" ? "black" : "none")
         let keyword = token.lowercased()
         let source: Brush?
         if case .tile? = pattern { return .color(try paintColor("white")) }
-        if case .unpainted? = pattern { return nil }
-        if case .fallback(let color)? = pattern {
-            source = color.map(Brush.color)
+        if case .brush(let brush)? = pattern {
+            source = brush
         } else if keyword == "context-fill" || keyword == "context-stroke" {
             source = try context?.brush(fill: keyword == "context-fill", world: world)
-        } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
+        } else { source = try resolvePaint(token, user: user, bounds: bounds, resolver: resolver) }
         guard let brush = source else { return nil }
         let alpha = try opacity(key + "-opacity")
         switch brush {
@@ -137,7 +136,7 @@ extension CSSComputedStyle {
      * @throws SVGError 当颜色、渐变、描边参数、虚线数量限制或填充规则无效时抛出。
      */
     func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
-                  patterns: [String: PatternPaint], context: MarkerContext?, world: Affine2D,
+                  patterns: [String: PaintBinding], context: MarkerContext?, world: Affine2D,
                   dashFontContext: @escaping (String, Set<String>, Double) throws -> CSSLengthContext) throws -> Paint? {
         let fill = try paintBrush("fill", user: user, bounds: bounds, resolver: resolver,
                                   pattern: patterns["fill"], context: context, world: world)
@@ -177,5 +176,12 @@ extension CSSComputedStyle {
 
     private func paintToken(_ key: String) -> String? {
         self[key]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension GraphicsCore.Gradient {
+    func relocated(_ transform: Affine2D) throws -> Self {
+        try .init(geometry: geometry, stops: stops, interpolation: interpolation,
+                  spread: spread, toUser: Geometry64.compose(transform, toUser))
     }
 }
