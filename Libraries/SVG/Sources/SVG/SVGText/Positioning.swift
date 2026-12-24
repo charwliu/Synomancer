@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import GraphicsCore
+@_spi(FontTables) import GraphicsCore
 
 /**
  * @brief 提供原始文本塑形能力的内部协议，供 SVG 文本定位管线与平台字体引擎解耦。
@@ -202,6 +202,7 @@ extension SVGTextRequest {
         let initial = positions.first
         var cursor = Point2D(initial?.x ?? 0, initial?.y ?? baseline)
         let normalShift = path == nil && font.orientation == .verticalLeftToRight ? -baselineShift : baselineShift
+        var faces: [FontID: FontFace] = [:]
         for (i, c) in original.clusters.enumerated() {
             if i.isMultiple(of: 128) { try Task.checkCancellation() }
             let run = original.runs[c.runIndex]
@@ -220,16 +221,25 @@ extension SVGTextRequest {
             cursor = vertical ? Point2D(x, y + advance) : Point2D(x + advance, y)
             let start = (vertical ? y : x) - factor * total
             let upright = run.orientation != .horizontal
-            let metrics = try shaped.fonts.face(run.font).metrics
+            let face = try faces[run.font] ?? shaped.fonts.face(run.font)
+            faces[run.font] = face
+            let metrics = face.metrics
+            let needsScript = face.baselines != nil && (baselineTable != nil || vertical && !legacyVerticalBaseline)
+            let script = needsScript ? try TextBaseline.scriptTag(for: c.source) : nil
             // Legacy SVG tb centers sideways text on the x-height. Modern
             // vertical modes use the midpoint of the typographic extents.
             var shift = 0.0
-            if vertical && !upright {
+            if let baselineTable {
+                shift = baselineTable.displacement(for: face, script: script, vertical: vertical, upright: upright)
+            } else if vertical, !legacyVerticalBaseline,
+                      let row = face.baselines?.coordinates(script: script, vertical: true),
+                      let center = TextBaseline.central.coordinate(in: row, units: metrics.unitsPerEm,
+                                                                   vertical: true, upright: upright, usesScriptDefault: false) {
+                shift = center * run.fontSize
+            } else if vertical && !upright {
                 let extent = metrics.ascent - metrics.descent
                 let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
                 shift = (height ?? extent) * run.fontSize / 2
-            } else if !vertical, let baselineTable {
-                shift = baselineTable.baseline.displacement(metrics) * baselineTable.size
             }
             let cross = (vertical ? -x : y) + shift - normalShift
             let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil

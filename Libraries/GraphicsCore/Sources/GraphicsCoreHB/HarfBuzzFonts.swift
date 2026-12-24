@@ -1,7 +1,7 @@
 import CHarfBuzz
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(FontTables) import GraphicsCore
 import ImageIO
 
 /// A collection of application-supplied OpenType fonts. It does not register system fonts.
@@ -55,7 +55,8 @@ public struct HarfBuzzFonts: FontResources {
         return try FontFace(id: id, metrics: FontMetrics(unitsPerEm: face.units,
             ascent: Double(extents.ascender) / face.scale, descent: -Double(extents.descender) / face.scale,
             leading: Double(extents.line_gap) / face.scale,
-            capHeight: height(HB_OT_METRICS_TAG_CAP_HEIGHT), xHeight: height(HB_OT_METRICS_TAG_X_HEIGHT)))
+            capHeight: height(HB_OT_METRICS_TAG_CAP_HEIGHT), xHeight: height(HB_OT_METRICS_TAG_X_HEIGHT)),
+            baselines: face.baselines)
     }
 
     public func outline(_ glyph: GlyphID, in id: FontID) throws -> [PathElement2D]? {
@@ -147,6 +148,7 @@ private final class OpenTypeFace: @unchecked Sendable {
     let font: OpaquePointer
     let id: FontID
     let units: Int
+    let baselines: OpenTypeBaselines?
     let names: [String]
     let weight: Double
     let width: Double
@@ -163,6 +165,7 @@ private final class OpenTypeFace: @unchecked Sendable {
         self.id = id
         font = hb_font_create(face)!
         hb_ot_font_set_funcs(font)
+        baselines = Self.readBaselines(in: face)
         names = [HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY,
                  HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].compactMap {
             Self.name(in: face, id: $0.rawValue)
@@ -187,12 +190,21 @@ private final class OpenTypeFace: @unchecked Sendable {
             UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
         self.font = font
         units = base.units
+        baselines = base.baselines
         names = base.names
         weight = base.weight
         width = base.width
         italic = base.italic
         axes = base.axes
         namedStyles = base.namedStyles
+    }
+
+    private static func readBaselines(in face: OpaquePointer) -> OpenTypeBaselines? {
+        let table = hb_face_reference_table(face, 0x42415345) // BASE
+        defer { hb_blob_destroy(table) }
+        var length: UInt32 = 0
+        guard let bytes = hb_blob_get_data(table, &length), length > 0 else { return nil }
+        return OpenTypeBaselines(Data(bytes: bytes, count: Int(length)))
     }
 
     private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t) -> String? {

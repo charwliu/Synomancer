@@ -74,6 +74,7 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 - [注册与选择](Sources/GraphicsCoreCT/Registry.swift) 从数据描述符加载书内字体，不做进程级注册。按家族顺序查找，每个家族优先书内面，按样式、宽度、字重选取候选，其余家族加入 Core Text 的级联列表。显式轴按首选面的轴范围校验。实际 CTFont 和字体数据保留在本会话内。
 - [塑形和提取](Sources/GraphicsCoreCT/Extractor.swift) 对独立片段建立 CTLine，已有行直接读取。match 只读实际字体、字形和逻辑范围，按完整字素合并相邻同面片段。跨面的字素取首个逻辑标量的面作为候选，最终绘制以各 run 的真实面为准。脚本由 Core Text 依据内容判断，未指定语言时使用脚本生成语言提示。隐藏控制字符的 0xFFFF 占位保留逻辑边界，不发布绘制字形。缺字和 LastResort 报 missingGlyph。
 - `FontProvider.freeze(_:)` 返回只读的 `FontResources`。排版和渲染通过稳定的 `FontID` 查询字体度量、字形轮廓与位图。[Core Text 实现](Sources/GraphicsCoreCT/FrozenFonts.swift) 仅保留所选字体。每面最多缓存 4096 个路径和 65536 个路径元素，超过后继续按需提取。位图按需生成，单边及每 em 像素数上限 16384，单图上限 64 MiB。单色返回 alpha8，彩色返回预乘 sRGBA8。
+- Core Text 和 HarfBuzz 从实际字体面读取 `BASE` 1.0 或 1.1，共用越界检查和有符号设计单位解析，并在字体租约内保留解析结果。按横轴或竖轴查找脚本记录，缺少对应脚本时查找 `DFLT`，缺表、缺轴或无效记录时由排版端合成基线。BaseCoord 1、2、3 读取名义坐标，轮廓提示、Device 和 VariationIndex 的修正量暂不应用。度量经包间 SPI 共享，`FontFace` 的公开初始化接口保持原样。[共享解析器](Sources/GraphicsCore/Font/OpenTypeBaselines.swift) · [OpenType BASE](https://learn.microsoft.com/en-us/typography/opentype/spec/base)
 
 ## 冻结接口
 

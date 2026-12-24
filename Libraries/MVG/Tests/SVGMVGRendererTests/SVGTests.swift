@@ -1,4 +1,5 @@
 import Foundation
+import CoreText
 import Metal
 import ImageIO
 import XCTest
@@ -56,6 +57,43 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testOpenTypeBASEMatchesExplicitHorizontalAndVerticalPositions() async throws {
+        let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
+                                                   subdirectory: "Fixtures"))
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
+        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
+        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        let cases = [
+            ("horizontal-tb", "A", "hanging", 120.0, 88.0),
+            ("vertical-rl", "水", "ideographic", 135, 60),
+            ("vertical-lr", "水", "ideographic", 135, 60),
+            ("vertical-lr", "水", "text-before-edge", 105, 60),
+            ("vertical-rl", "A", "hanging", 101.6, 60),
+            ("vertical-lr", "A", "middle", 110, 60),
+        ]
+        for provider in providers {
+            func scene(_ mode: String, _ label: String, _ baseline: String, _ x: Double, _ y: Double) throws -> SVGScene {
+                let xml = """
+                <svg width="200" height="180"><text x="\(x)" y="\(y)" writing-mode="\(mode)"
+                  font-family="GC Baseline Test" font-size="40" alignment-baseline="\(baseline)">\(label)</text></svg>
+                """
+                return try SVGDocument(data: Data(xml.utf8), source: "base.svg", limits: SVGLimits()).scene(text: provider)
+            }
+            for (mode, label, baseline, x, y) in cases {
+                let actual = try scene(mode, label, baseline, 120, 60)
+                let reference = try scene(mode, label, label == "水" ? "central" : "alphabetic", x, y)
+                let system = try renderSystemSVG(actual, width: 200, height: 180)
+                let systemReference = try renderSystemSVG(reference, width: 200, height: 180)
+                let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+                let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
+                XCTAssertTrue(system == systemReference, "\(mode) \(label) \(baseline)")
+                XCTAssertTrue(metal == metalReference, "\(mode) \(label) \(baseline)")
+                XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+                XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
+            }
+        }
+    }
+
     func testPathTextShiftAndRotationAcrossClosedSeamMatchAnUnwrappedGuide() async throws {
         func scene(guide: String, offset: Int, method: String) throws -> SVGScene {
             let xml = """

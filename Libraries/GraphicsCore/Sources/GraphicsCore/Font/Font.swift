@@ -123,6 +123,7 @@ public struct FontFace: Sendable {
     public let id: FontID
     /// @brief 该字面的排版度量数据。
     public let metrics: FontMetrics
+    @_spi(FontTables) public let baselines: OpenTypeBaselines?
 
     /**
      * @brief 使用字体标识和度量数据初始化字面对象。
@@ -130,7 +131,13 @@ public struct FontFace: Sendable {
      * @param id 字体的唯一标识。
      * @param metrics 字体排版度量信息。
      */
-    public init(id: FontID, metrics: FontMetrics) { self.id = id; self.metrics = metrics }
+    public init(id: FontID, metrics: FontMetrics) { self.init(id: id, metrics: metrics, baselines: nil) }
+
+    @_spi(FontTables) public init(id: FontID, metrics: FontMetrics, baselines: OpenTypeBaselines?) {
+        self.id = id
+        self.metrics = metrics
+        self.baselines = baselines
+    }
 }
 
 /**

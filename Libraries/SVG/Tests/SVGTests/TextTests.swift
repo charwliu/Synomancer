@@ -362,6 +362,29 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testVerticalBaselineFallsBackForFontsWithoutBASE() throws {
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let drawing = try scene("""
+            <text x="120" y="30" font-size="20" writing-mode="\(mode)"
+              dominant-baseline="text-top">水A</text>
+            """, provider: NativeVerticalText())
+            let parts = layouts(drawing)
+            XCTAssertEqual(parts.count, 2)
+            for (part, target) in zip(parts, [Point2D(x: 110, y: 30), Point2D(x: 104, y: 50)]) {
+                let caret = try XCTUnwrap(part.geometry.mapping.carets.first?.position)
+                XCTAssertEqual(caret.x, target.x, accuracy: 0.001)
+                XCTAssertEqual(caret.y, target.y, accuracy: 0.001)
+            }
+        }
+        let path = try scene("""
+        <text y="20" font-size="20" writing-mode="vertical-rl"><textPath path="M40 100H200"
+          alignment-baseline="text-bottom" baseline-shift="3">水</textPath></text>
+        """, provider: NativeVerticalText())
+        let caret = try XCTUnwrap(layouts(path).first?.geometry.mapping.carets.first?.position)
+        XCTAssertEqual(caret.x, 60, accuracy: 0.001)
+        XCTAssertEqual(caret.y, 87, accuracy: 0.001)
+    }
+
     func testVerticalTextLengthUsesNativeAdvancesAcrossUprightAndSidewaysRuns() throws {
         let parts = layouts(try scene("""
         <text x="120" y="100" writing-mode="vertical-rl" text-anchor="middle" textLength="140"

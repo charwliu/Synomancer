@@ -128,9 +128,9 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
 - 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 向当前塑形器请求竖排字形。各片段共享原文索引，锚定和 `textLength` 使用相同的行内推进量。当前处理单行定位，列间换行与双向段落重排未在此实现。
-- 旧式 tb 和 tb-rl 的侧转文字按实际字体 x 高度的一半定位，缺少正值时沿用升部与降部的中点。现代 vertical-rl 和 vertical-lr 保持该中点基线。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。簇中心决定切向，直立字形从原生竖排坐标变换到行内坐标后只应用一次切向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。
+- 无显式基线时，旧式 tb 和 tb-rl 的侧转文字按实际字体 x 高度的一半定位，缺少正值时沿用升部与降部的中点。现代 vertical-rl 和 vertical-lr 优先使用字面的中央基线，缺失时直立字取 em 中心，侧转字取升部与降部的中点。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。簇中心决定切向，直立字形从原生竖排坐标变换到行内坐标后只应用一次切向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。
 - 文本子元素的数值与长度型 `baseline-shift` 沿祖先链叠加。百分比以声明所在片段的字号为基准，`baseline` 的本级偏移为零。水平文字向上、竖排沿书写模式的块轴反向、路径文字沿法线应用偏移。字形、光标和交互区域一起移动，下一片段仍从原基线推进。
-- 水平 `dominant-baseline` 为文字及其子片段提供默认基线，显式 `alignment-baseline` 可以覆盖。根据实际塑形字面合成基线度量，再与 `baseline-shift` 一起应用于横排高度或路径法线。旧式 `no-change` 和 `reset-size` 分别沿用或重设基线度量的字号。`use-script` 在声明覆盖的文字范围内选择主导文字系统。[CSS Inline 基线对齐](https://www.w3.org/TR/css-inline-3/#baseline-alignment)
+- 横排和竖排的 `dominant-baseline` 为文字及其子片段提供默认基线，显式 `alignment-baseline` 可以覆盖。优先使用塑形字面的 `BASE` 度量，再与 `baseline-shift` 一起应用于横排高度、竖排横向位置或路径法线。旧式 `no-change` 和 `reset-size` 分别沿用或重设基线度量的字号。`use-script` 使用字面的脚本默认基线，缺失时按声明覆盖范围的主导文字系统合成。[CSS Inline 基线对齐](https://www.w3.org/TR/css-inline-3/#baseline-alignment)
 - [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
 - 单个闭合子路径可跨接缝排版。按路径周长折回 `startOffset` 与采样弧长，按文字块的锚点裁定一圈内可见的字形簇。`align` 先用切线和法线确定已偏移的字形原点，再叠加字符旋转。`stretch` 让轮廓、插入符和选区沿同一环形弧长变形。[SVG 2 路径文字定位](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm)
 - 水平路径沿用 text、tspan 和 tref 的 x、dx、dy、rotate，忽略绝对 y 和 textPath 自身的字符位置列表。嵌套 textPath 子树不消耗字符位置。
@@ -1222,8 +1222,7 @@ macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 完成 705 例严格回归�
 | `reset-size` | 根文本沿用默认字母基线，原点 `y=100`。另用嵌套 20、40、50 字号验证重设和冻结字号。 |
 | `use-script` | 天城文使用悬挂基线。Noto Sans Devanagari 的升部为每 em 896 单位，按升部的 80% 合成，原点 `y=125.8048`。另测跨样式片段和中日韩文字。 |
 
-基线定位沿用共享场景中的字形、插入符、命中与选区计算。当前从实际字面的升部、降部与
-x 高度合成基线，文本路径共用横排度量。竖排字面度量和 OpenType `BASE` 表解析仍待接入。
+第八十阶段从实际字面的升部、降部与 x 高度合成基线，共享字形、插入符、命中与选区计算。
 resvg 0.51.0 可重绘六个测试文档，其 `reset-size` 与 `use-script` 回退到默认基线。本阶段
 按 SVG 1.1 的旧式含义处理这两个关键词，并验证它们在嵌套和脚本场景中的效果。
 [SVG 1.1 旧式主基线](https://www.w3.org/TR/SVG11/text.html#DominantBaselineProperty) ·
@@ -1235,6 +1234,30 @@ resvg 0.51.0 可重绘六个测试文档，其 `reset-size` 与 `use-script` 回
 macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 通过 711 例严格回归和 1,679 例全量对照。
 两种后端的 29 个既有匹配用例平均像素误差下降，匹配判定无回退。原始 PNG 对照仍为系统
 匹配 1,551 例、Metal 匹配 1,552 例。提供本地 `tiger.svg` 时，两端 SVG 包各通过 163 项测试。
+
+#### MVG 第八十一阶段竖排基线与 OpenType BASE
+
+根据字形簇的文字系统选取实际字体面的 `BASE` 记录。当前识别中日韩、拉丁、希腊、西里尔、
+希伯来、阿拉伯和部分南亚文字，其他文字或缺少脚本记录时使用 `DFLT`。横排使用横轴坐标。
+竖排使用向右递增的竖轴坐标，直立字形以 em 中心为原点，侧转字形以竖轴的 `romn` 为原点。
+`central` 可从 `ideo` 和 `idtp` 求得。两种现代竖排模式共用横向基线坐标，分列方向由书写模式决定。
+字形、插入符和选区共用最终位置，路径文字沿法线应用相同的偏移。
+[OpenType 基线标签](https://learn.microsoft.com/en-us/typography/opentype/spec/baselinetags) ·
+[CSS Writing Modes 竖排基线](https://www.w3.org/TR/css-writing-modes-3/#line-directions)
+
+缺少竖轴的侧转字形可从横轴取得度量。仍缺度量时，直立字形以 em 中心或两侧边缘合成，
+侧转字形沿用字体升部、降部和 x 高度。无显式对齐时，旧式 `tb` 和 `tb-rl` 保留已有的 x 高度定位。
+解析只使用分辨率无关的名义坐标，未应用设备、轮廓提示或可变字体坐标修正。
+
+回归用自制字体分别验证 `latn` 横轴悬挂坐标、竖轴罗马和悬挂坐标，以及 `hani` 直立字形的表意边缘。
+Core Text 和 HarfBuzz 各自塑形，由系统和 Metal 后端与显式位置逐像素对照。
+另用缺表字面验证直立字、侧转字与路径插入符的回退。
+
+macOS 和 iPad 模拟器各以 Core Text、HarfBuzz 通过 711 例严格回归。四组 1,679 例全量报告
+与第八十阶段逐例对照，系统匹配 1,551 例，Metal 匹配 1,552 例，无原匹配用例退化。
+仅 `text/alignment-baseline/hanging-on-vertical.svg` 的像素指标变化，两个绘制后端的平均误差均下降。
+Core Text 沿用套件原有的 `NotoColorEmoji.ttf` 系统字体回退，HarfBuzz 使用完整套件字体。
+SVG 包两端各通过 164 项测试，含本地提供的可选 `tiger.svg` 用例。
 
 ## 实施进展
 

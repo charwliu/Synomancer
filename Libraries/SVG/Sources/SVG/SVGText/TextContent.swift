@@ -244,11 +244,11 @@ final class TextContent {
         guard baselineShift.isFinite else { throw SVGError.invalidGeometry }
         var dominantBaseline = inheritedBaseline
         var scriptStart: Int?
-        if font.orientation == .horizontal {
+        do {
             let keyword = style["dominant-baseline"]?.tokens.lowercased()
             let local = lists.isEmpty || !style.inheritsProperty("dominant-baseline")
             if local, keyword == "use-script" {
-                dominantBaseline = TextBaselineTable(baseline: .script(id), size: resolved.size)
+                dominantBaseline = TextBaselineTable(baseline: .script(id), size: resolved.size, usesScriptDefault: true)
                 scriptStart = value.utf8.count
             } else if local, let baseline = TextBaseline(keyword: keyword) {
                 dominantBaseline = TextBaselineTable(baseline: baseline, size: resolved.size)

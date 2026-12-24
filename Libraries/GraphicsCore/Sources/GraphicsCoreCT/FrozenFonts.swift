@@ -5,7 +5,7 @@
 
 import CoreText
 import Foundation
-import GraphicsCore
+@_spi(FontTables) import GraphicsCore
 import GraphicsCoreCG
 
 /**
@@ -40,7 +40,8 @@ struct FrozenFonts: FontResources {
      * @throws 当作用域不匹配或字体不存在时抛出 `FontError`。
      */
     func face(_ id: FontID) throws -> FontFace {
-        try FontFace(id: id, metrics: lookup(id).metrics)
+        let face = try lookup(id)
+        return FontFace(id: id, metrics: face.metrics, baselines: face.baselines)
     }
 
     /**
@@ -79,6 +80,7 @@ final class NativeFace: @unchecked Sendable {
     let font: CTFont
     /// @brief 按字号归一化到 em 空间的字体度量信息。
     let metrics: FontMetrics
+    let baselines: OpenTypeBaselines?
     /// @brief 保护字形轮廓缓存字典与计数器的互斥锁。
     private let lock = NSLock()
     /// @brief 已提取的字形归一化轮廓路径缓存，键为原生 `CGGlyph`。
@@ -103,6 +105,7 @@ final class NativeFace: @unchecked Sendable {
                                   leading: CTFontGetLeading(font) / size,
                                   capHeight: CTFontGetCapHeight(font) / size,
                                   xHeight: CTFontGetXHeight(font) / size)
+        baselines = CTFontCopyTable(font, CTFontTableTag(0x42415345), []).flatMap { OpenTypeBaselines($0 as Data) }
     }
 
     /**

@@ -1596,3 +1596,14 @@ macOS 和 iPad 模拟器均通过 705 例严格回归。1,679 例全量对照的
 
 macOS 和 iPad 模拟器均通过 711 例严格回归与 1,679 例全量对照。两种后端的 29 个原匹配
 用例平均像素误差下降，已有匹配用例无回退。
+
+### 第八十一阶段 · 竖排基线与 OpenType BASE
+
+GraphicsCore 从实际塑形字体面提供分轴、分脚本的 `BASE` 名义坐标。SVG 在共享场景中确定
+横排、直立竖排和侧转字形的位置，同时更新插入符与选区。缺表或缺少所需坐标时，使用合成度量。
+系统与 Metal 继续消费同一份定位结果。
+[SVG 基线映射和回退](../SVG/DESIGN.md#mvg-第八十一阶段竖排基线与-opentype-base) ·
+[基线对照字体](Tests/SVGMVGRendererTests/Fixtures/BaselineMetrics.md)
+
+macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 通过 711 例严格回归，并完成 1,679 例全量对照。
+系统匹配 1,551 例，Metal 匹配 1,552 例，已有匹配用例无回退。
