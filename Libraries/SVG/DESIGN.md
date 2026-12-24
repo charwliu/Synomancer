@@ -80,6 +80,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - feDropShadow 默认偏移 (2, 2)，stdDeviation 默认 2，可指定两个非负数分别控制两轴。flood-color 默认黑色，支持 currentColor，颜色自身的 Alpha 与 flood-opacity、输入像素的模糊后 Alpha 相乘。使用滤镜区域裁剪，沿用单输入步骤的 in 和 result 约束，命名结果指向合成后的整层。模糊和最终合成遵循 color-interpolation-filters，常量着色矩阵始终以 sRGB 解释颜色。暂不支持非 sRGB 投影色和单独指定原语子区域。
 - feMorphology 默认 erode，operator 为 dilate 时执行膨胀。radius 接受一个或两个非负数，单值用于两轴，按 primitiveUnits 分轴换算，再乘实际离屏倍率并向下取整。无效、负数或缺省半径保留输入和结果索引。零半径轴跳过。矩形窗口含中心和两侧端点，区外视为透明黑，在指定插值空间内对预乘 RGBA 独立取最小值或最大值。沿用单输入步骤的引用约束，尚不接受该原语单独指定的子区域。
 - feGaussianBlur 的 stdDeviation 接受一或两个非负数，按 primitiveUnits 换算。单值同时用于两轴，缺失、空值或零表示无模糊。跳过零值轴，两轴均为零时保留原结果索引。edgeMode 目前仅支持 none，区域外按全透明处理。解预乘并转换 RGB 后重新预乘，两个方向对颜色和 Alpha 使用相同权重，最后一次卷积结束才转换回工作空间。
+- [照明滤镜](Sources/SVG/SVGRendering/Lighting.swift) 支持 feDiffuseLighting 和 feSpecularLighting。按文档顺序取首个 feDistantLight、fePointLight 或 feSpotLight，缺省光源输出透明。lighting-color 由 CSS 层叠解析，默认白色，光源取颜色分量。点光与聚光坐标按 primitiveUnits 转换，Z 使用包围盒的归一化对角线换算。显式 kernelUnitLength 按滤镜单位映射，缺省使用离屏图像相邻像素。
+- 两个后端使用 Alpha 高度图的 Sobel 法线，按可用邻居修正边缘与角落的权重。点光和聚光按像素位置与表面高度计算入射方向，聚光锥边界按像素覆盖估计平滑过渡。漫反射在子区域内不透明，镜面反射使用 Blinn–Phong 半角向量，Alpha 为裁剪后最大颜色分量。照明颜色按 color-interpolation-filters 转换。乘以光强前保留扩展色域分量，随后限制输出颜色并裁剪子区域。
 - CSS 滤镜函数按声明顺序使用 sRGB，最多 64 项，空操作也计数。blur() 接受空参数或非负 SVG 长度，包括 px 和 mm，拒绝百分比和多值。brightness、contrast、grayscale、invert、opacity、saturate 和 sepia 接受非负数值或百分比，省略时为 1。grayscale、invert、opacity 和 sepia 限制到 1。hue-rotate 接受 deg、grad、rad、turn 和无单位零，省略时为零。颜色调整逐步处理非预乘通道，每步截断后重新预乘。任一步无效则拒绝整条链。同一声明可穿插多个本地 URL 引用。
 - [滤镜列表](Sources/SVG/SVGRendering/Filters.swift)按配对括号扫描，保留引号内的片段和嵌套函数。每个 url(#id) 单独成组，相邻 CSS 函数合并为一组。相同 URL 出现多次就执行多次。每个引用沿用原对象包围盒计算 filterUnits 和 primitiveUnits，重新建立 result 名称表，将上一组的完整输出作为 SourceGraphic。缺失、非 filter 目标、外部引用和非法函数均拒绝整条链。各引用的原语和 CSS 展开步骤共享 64 步预算，填色与偏移合并前即计数。各组分别预扣离屏表面，后端继续检查递归深度和设备预算。
 - [合成组](Sources/SVG/SVGRendering/Effects.swift)从内向外执行，各自裁切到本组区域。URL 后的 CSS 函数以上一组输出范围为基础扩展，保留已移出原始几何范围的像素。独立填色可替换前面的绘制命令，保留原图命中区域。元素透明度、混合模式、裁剪和蒙版只绑定最外组。
@@ -280,7 +282,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 326 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 373 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -295,17 +297,17 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第三十六阶段调查与缺口
+#### MVG 第三十七阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 326 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 373 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 1194 | 1196 | 1194 | 0 | 2 |
-| iPad 模拟器 | 1194 | 1196 | 1194 | 0 | 2 |
+| macOS | 1241 | 1243 | 1241 | 0 | 2 |
+| iPad 模拟器 | 1241 | 1243 | 1241 | 0 | 2 |
 
-1. 两端各有 7 例在解析阶段停止，336 例在场景构建阶段停止。filters 的 397 例中，220 例匹配、13 例超差、163 例场景停止，另有 1 例超大模糊半径触发预算限制。
-2. 相对第三十五阶段，33 个滤镜用例恢复场景构建，24 个双后端匹配并纳入严格集。新增匹配包含 18 个 feImage、1 个 SourceAlpha、2 个无效模板目标回退以及 3 个高斯模糊子区域。9 个已构建用例仍与参考图存在差异，其中 3 个涉及模板继承，6 个涉及模糊子区域。新增像素测试验证子区域裁剪和 SourceAlpha 与 SourceGraphic 的独立结果。解析阶段剩余 7 例为 4 例 DTD 或实体声明、1 例 Windows-1251 编码及 2 例无效根尺寸。
+1. 两端各有 7 例在解析阶段停止，286 例在场景构建阶段停止。filters 的 397 例中，267 例匹配、16 例超差、113 例场景停止，另有 1 例超大模糊半径触发预算限制。剩余滤镜场景失败主要涉及滤镜输入、卷积、湍流和 feTile。
+2. 相对第三十六阶段，50 个照明用例恢复场景构建，47 个双后端匹配并纳入严格集。仍超差的 3 例均来自 feSpecularLighting，包括 with-fePointLight、with-feSpotLight-and-specular-and-exponent 和 with-feSpotLight-and-specularConstant=5。预乘 RGBA 的平均差约为 23.35、10.71 和 82.97。合成到白底后平均差均低于 0.81。白底数值仅供诊断，比较阈值及参考文件保持原样。解析阶段剩余 7 例为 4 例 DTD 或实体声明、1 例 Windows-1251 编码及 2 例无效根尺寸。
    - two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 缺失本地引用，场景构建报错。重复偏移、分段裁切、颜色及透明度另有像素断言。
    - feGaussianBlur 目录的 13 例中 10 例匹配，负值和多余参数被拒绝，超大半径触发预算限制。CSS blur 的 6 例中 3 例匹配，负值、百分比和双参数被拒绝。feColorMatrix 的 16 例中 11 例进入严格集，另 5 例因未知类型、矩阵过长或过短、两项标有 UB 的越界饱和度而拒绝构建。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
 3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。

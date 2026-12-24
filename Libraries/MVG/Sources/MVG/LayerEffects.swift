@@ -2,6 +2,8 @@ import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
+import struct GraphicsCore.ColorValue
+import struct GraphicsCore.Size2D
 import CoreGraphics
 import Foundation
 import Metal
@@ -36,7 +38,34 @@ package enum LayerChannelFunction: Sendable {
     case gamma(Float, Float, Float)
 }
 
+package struct LayerLighting: Sendable {
+    package enum Light: Sendable {
+        case distant(SIMD3<Double>)
+        case point(SIMD3<Double>)
+        case spot(position: SIMD3<Double>, direction: SIMD3<Double>, exponent: Double, cone: Double)
+    }
+
+    let light: Light
+    let color: ColorValue
+    let surfaceScale, constant: Double
+    let exponent: Double?
+    let kernel: Size2D?
+    let area: Rect2D?
+
+    package init(light: Light, color: ColorValue, surfaceScale: Double, constant: Double, exponent: Double?,
+                 kernel: Size2D?, area: Rect2D?) {
+        self.light = light
+        self.color = color
+        self.surfaceScale = surfaceScale
+        self.constant = constant
+        self.exponent = exponent
+        self.kernel = kernel
+        self.area = area
+    }
+}
+
 package enum LayerFilter: Sendable {
+    case lighting(LayerLighting, linear: Bool)
     case componentTransfer([LayerChannelFunction], linear: Bool)
     case composite(LayerComposite, linear: Bool)
     case reference(Int)

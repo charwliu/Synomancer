@@ -16,12 +16,12 @@ import SVG
  * @return 对应的 `CGColorSpace` 实例。
  * @throws SVGError.unsupported 当平台无法创建目标色彩空间或 ICC 配置数据无效时抛出。
  */
-private func space(_ value: ColorSpace) throws -> CGColorSpace {
+private func space(_ value: ColorSpace, extended: Bool = false) throws -> CGColorSpace {
     let result: CGColorSpace?
     switch value {
-    case .sRGB: result = CGColorSpace(name: CGColorSpace.sRGB)
-    case .linearSRGB: result = CGColorSpace(name: CGColorSpace.linearSRGB)
-    case .displayP3: result = CGColorSpace(name: CGColorSpace.displayP3)
+    case .sRGB: result = CGColorSpace(name: extended ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB)
+    case .linearSRGB: result = CGColorSpace(name: extended ? CGColorSpace.extendedLinearSRGB : CGColorSpace.linearSRGB)
+    case .displayP3: result = CGColorSpace(name: extended ? CGColorSpace.extendedDisplayP3 : CGColorSpace.displayP3)
     case .icc(let bytes): result = CGColorSpace(iccData: Data(bytes) as CFData)
     }
     guard let result else { throw SVGError.unsupported("color space") }
@@ -35,9 +35,9 @@ private func space(_ value: ColorSpace) throws -> CGColorSpace {
  * @return 构造完成的 `CGColor` 实例。
  * @throws 当色彩空间不受支持时抛出 `SVGError.unsupported`，当颜色分量构造失败时抛出 `SVGError.invalidDocument`。
  */
-private func color(_ value: ColorValue) throws -> CGColor {
+func color(_ value: ColorValue, extended: Bool = false) throws -> CGColor {
     let c = value.channels
-    guard let result = CGColor(colorSpace: try space(value.space), components: [c.x,c.y,c.z,c.w])
+    guard let result = CGColor(colorSpace: try space(value.space, extended: extended), components: [c.x,c.y,c.z,c.w])
     else { throw SVGError.invalidDocument }
     return result
 }

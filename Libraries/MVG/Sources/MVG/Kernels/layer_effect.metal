@@ -39,6 +39,83 @@ inline float channel_transfer(float v, constant float *fn, constant float *param
     }
 }
 
+// Lighting samples alpha only. Manual bilinear sampling also works on
+// wide textures without hardware filtering support.
+inline float light_alpha(texture2d<float, access::sample> src, float2 at, int2 end) {
+    at = clamp(at, float2(0), float2(end));
+    int2 i = int2(at);
+    int2 j = min(i + 1, end);
+    float2 f = fract(at);
+    float p = src.read(uint2(i)).a;
+    if (all(f == 0)) return p;
+    return mix(mix(p, src.read(uint2(j.x, i.y)).a, f.x),
+               mix(src.read(uint2(i.x, j.y)).a, src.read(uint2(j)).a, f.x), f.y);
+}
+
+inline float3 light_unit(float3 vector) {
+    float scale = max(abs(vector.x), max(abs(vector.y), abs(vector.z)));
+    return scale > 0 && isfinite(scale) ? normalize(vector / scale) : float3(0);
+}
+
+inline float4 lighting(texture2d<float, access::sample> src, uint2 xy, float height, constant float *p) {
+    float2 lo = max(float2(xy), float2(p[25], p[26]));
+    float2 hi = min(float2(xy) + 1, float2(p[27], p[28]));
+    float2 coverage = saturate(hi - lo);
+    if (any(coverage == 0)) return float4(0);
+    int2 end = int2(src.get_width(), src.get_height()) - 1;
+    bool left = xy.x > 0, right = int(xy.x) < end.x;
+    bool top = xy.y > 0, bottom = int(xy.y) < end.y;
+    float2 at = float2(xy);
+    float fromX = at.x - (left ? p[21] : 0), toX = at.x + (right ? p[21] : 0);
+    float fromY = at.y - (top ? p[22] : 0), toY = at.y + (bottom ? p[22] : 0);
+
+    // The Sobel weights along each perpendicular axis sum only available rows/columns.
+    float gx = 2 * (light_alpha(src, float2(toX, at.y), end) - light_alpha(src, float2(fromX, at.y), end));
+    if (top) gx += light_alpha(src, float2(toX, fromY), end) - light_alpha(src, float2(fromX, fromY), end);
+    if (bottom) gx += light_alpha(src, float2(toX, toY), end) - light_alpha(src, float2(fromX, toY), end);
+    float gy = 2 * (light_alpha(src, float2(at.x, toY), end) - light_alpha(src, float2(at.x, fromY), end));
+    if (left) gy += light_alpha(src, float2(fromX, toY), end) - light_alpha(src, float2(fromX, fromY), end);
+    if (right) gy += light_alpha(src, float2(toX, toY), end) - light_alpha(src, float2(toX, fromY), end);
+    gx *= (left && right ? 1.0f : 2.0f) * p[23] / (2.0f + float(top) + float(bottom));
+    gy *= (top && bottom ? 1.0f : 2.0f) * p[24] / (2.0f + float(left) + float(right));
+    float3 normal = light_unit(float3(-p[7] * float2(gx, gy), 1));
+    float3 light = float3(p[9], p[10], p[11]);
+    float strength = p[6];
+    if (p[8] != 0) {
+        float2 primitive = float2(p[17], p[18]) + (at + 0.5f) * float2(p[19], p[20]);
+        float3 ray = light - float3(primitive, p[7] * height);
+        light = light_unit(ray);
+        if (p[8] == 2) {
+            float3 direction = float3(p[12], p[13], p[14]);
+            float alignment = min(1.0f, dot(-light, direction));
+            float cutoff = p[16];
+            if (cutoff >= 1 || alignment <= 0) {
+                strength = 0;
+            } else {
+                float coneCoverage = 1;
+                if (cutoff > 0) {
+                    float2 gradient = direction.xy + alignment * light.xy;
+                    float halfWidth = 0.5f * dot(abs(gradient), float2(p[19], p[20]));
+                    coneCoverage = halfWidth > 0
+                        ? saturate(0.5f + (alignment - cutoff) * length(ray) / (2 * halfWidth))
+                        : float(alignment >= cutoff);
+                }
+                strength *= coneCoverage * pow(alignment, p[15]);
+            }
+        }
+    }
+    if (p[5] == 0) {
+        strength *= max(0.0f, dot(normal, light));
+    } else {
+        float3 halfway = light_unit(light + float3(0, 0, 1));
+        strength *= dot(light, light) > 0 ? pow(max(0.0f, dot(normal, halfway)), p[5]) : 0;
+    }
+    float3 rgb = saturate(float3(p[2], p[3], p[4]) * strength);
+    float alpha = p[5] == 0 ? 1 : max(rgb.x, max(rgb.y, rgb.z));
+    return alpha > 0 ? float4(saturate(filter_transfer(rgb / alpha, -p[1])) * alpha, alpha)
+        * (coverage.x * coverage.y) : float4(0);
+}
+
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::read> other [[texture(1)]],
                          texture2d<float, access::write> dst [[texture(2)]],
@@ -90,6 +167,9 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
+        case 15:
+            a = lighting(src, xy, a.a, p);
+            break;
         case 14: {
             int2 axis = p[1] == 0 ? int2(1, 0) : int2(0, 1);
             for (int i = 1; i <= int(p[2]); ++i) {

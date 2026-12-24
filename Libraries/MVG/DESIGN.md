@@ -1247,3 +1247,11 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各通过 271 例双后端严格对
 [滤镜解析](../SVG/Sources/SVG/SVGRendering/Filters.swift)按本地优先顺序合并模板区域及单位，使用链上首个包含原语的定义。缺失或类型不符的模板目标终止继承，循环及外部模板引用会被拒绝。SourceAlpha 从保留的源图提取，独立于中间结果。显式高斯模糊子区域在保存中间结果前裁剪，后续步骤无法取回已裁去的像素。两条后端复用已有合成与资源预算。
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例全量对照。滤镜场景失败由 196 降至 163，24 个新匹配纳入严格集，另有 9 个已能构建但仍超差。严格集共 326 例。全量系统匹配 1,194 例，Metal 匹配 1,196 例。详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第三十七阶段 · SVG 漫反射与镜面照明
+
+[共享解析器](../SVG/Sources/SVG/SVGRendering/Lighting.swift)编译远距光、点光和聚光参数，允许滤镜读取原图、SourceAlpha 或已有中间结果。按滤镜单位映射光源坐标和采样距离，光色随 CSS 层叠及滤镜插值空间求值。
+
+[系统绘制](../SVG/Sources/SVGSystemRenderer/Lighting.swift)和 [Metal 内核](Sources/MVG/Kernels/layer_effect.metal)从 Alpha 高度图计算法线，分别输出漫反射和 Blinn–Phong 镜面反射。在保存结果前应用子区域裁剪。Metal 使用一次计算提交和一张受预算约束的目标表面。分块重放沿用完整滤镜范围，避免分块边界截断光照输入。
+
+在 macOS 和 iPad Pro 13 英寸（M5）模拟器上，50 个照明样例均通过场景构建，47 个在系统和 Metal 路径匹配，严格集扩至 373 例。全量 1,679 例中系统匹配 1,241 例、Metal 匹配 1,243 例。3 个镜面样例仍有预乘 RGBA 差异，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。

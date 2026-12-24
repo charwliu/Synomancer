@@ -268,6 +268,21 @@ public enum SVGMaskMode: Sendable {
     public let coefficients: SIMD4<Double>
 }
 
+@_spi(MVG) public struct SVGLighting: Sendable {
+    public enum Light: Sendable {
+        case distant(SIMD3<Double>)
+        case point(SIMD3<Double>)
+        case spot(position: SIMD3<Double>, direction: SIMD3<Double>, exponent: Double, cone: Double)
+    }
+
+    public let light: Light
+    public let color: ColorValue
+    public let surfaceScale, constant: Double
+    public let exponent: Double?
+    public let kernel: Size2D?
+    public let area: Rect2D?
+}
+
 // Indices refer to compiled steps, including any retained SourceGraphic.
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
@@ -276,6 +291,7 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var references: [Int: Int] = [:]
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
+    public internal(set) var lighting: [Int: SVGLighting] = [:]
     public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]
     public internal(set) var composites: [Int: SVGComposite] = [:]
     public internal(set) var cssFunctions = false

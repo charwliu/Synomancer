@@ -489,12 +489,13 @@ extension SceneBuilder {
                 }
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
-            guard !hasArea || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur"].contains(node.name) else {
+            let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
+            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur"].contains(node.name) else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
             var encoded = false
-            if ["feColorMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if isLighting || ["feColorMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -515,6 +516,14 @@ extension SceneBuilder {
                     imageSource = []
                 }
                 steps.append(.offset(.zero))
+            case "feDiffuseLighting", "feSpecularLighting":
+                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                if let lighting = try lighting(child, map: map, area: area) {
+                    options.lighting[start] = lighting
+                    steps.append(.colorMatrix(identityRGBA))
+                } else {
+                    steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
+                }
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
                 let area = try primitiveArea(a, region, space, size, map)

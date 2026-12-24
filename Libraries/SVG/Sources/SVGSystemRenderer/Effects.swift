@@ -269,7 +269,10 @@ extension Planner {
                                     out, mode: mode, linear: linear)
                 }
             case .colorMatrix(let matrix):
-                if let functions = group.filterOptions.transfers[index] {
+                if let light = group.filterOptions.lighting[index] {
+                    try renderLighting(layer, out, rect: rect, info: light,
+                                       linear: !group.filterOptions.sRGBSteps.contains(index))
+                } else if let functions = group.filterOptions.transfers[index] {
                     try componentTransfer(layer, out, functions, linear: !group.filterOptions.sRGBSteps.contains(index))
                 } else if let area = group.filterOptions.floodAreas[index] {
                     out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])

@@ -284,6 +284,37 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .lighting(let info, let linear):
+                let unitsPerPixel = SIMD2(1.0, 1.0) / layer.scale
+                let origin = layer.origin
+                // The default differentiates in the intermediate pixel grid.
+                // An explicit kernel instead sets a distance in user units.
+                let units = info.kernel.map { SIMD2($0.width, $0.height) } ?? SIMD2(1.0, 1.0)
+                let spacing = info.kernel == nil ? SIMD2(1.0, 1.0) : units / unitsPerPixel
+                let converted = try InputConversion(from: info.color.space, to: linear ? .linearSRGB : .sRGB)
+                    .apply(SIMD4<Float>(info.color.channels))
+                let box = info.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
+                let kind: Float
+                let position: SIMD3<Double>, direction: SIMD3<Double>
+                let spotExponent: Double, cone: Double
+                switch info.light {
+                case .distant(let vector):
+                    (kind, position, direction, spotExponent, cone) = (0, vector, .zero, 0, 0)
+                case .point(let point):
+                    (kind, position, direction, spotExponent, cone) = (1, point, .zero, 0, 0)
+                case .spot(let point, let toward, let exponent, let limit):
+                    (kind, position, direction, spotExponent, cone) = (2, point, toward, exponent, limit)
+                }
+                let params: [Float] = [
+                    15, transfer(linear), converted.x, converted.y, converted.z,
+                    Float(info.exponent ?? 0), Float(info.constant), Float(info.surfaceScale),
+                    kind, Float(position.x), Float(position.y), Float(position.z),
+                    Float(direction.x), Float(direction.y), Float(direction.z), Float(spotExponent), Float(cone),
+                    Float(origin.x), Float(origin.y), Float(unitsPerPixel.x), Float(unitsPerPixel.y),
+                    Float(spacing.x), Float(spacing.y), Float(1 / units.x), Float(1 / units.y),
+                    box.x, box.y, box.z, box.w
+                ]
+                try step(&self, params)
             case .componentTransfer(let channels, let linear):
                 guard channels.count == 4 else { throw MVGError.invalidResource }
                 // Four fixed descriptors followed by table data. Keep setBytes below 4 KiB.

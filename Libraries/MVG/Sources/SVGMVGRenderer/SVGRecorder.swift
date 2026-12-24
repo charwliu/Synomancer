@@ -145,6 +145,17 @@ private final class Builder {
             if let source = options.references[index] { return .reference(source) }
             return .offset(p.x, p.y)
         case .colorMatrix(let values):
+            if let info = options.lighting[index] {
+                let light: LayerLighting.Light = switch info.light {
+                case .distant(let direction): .distant(direction)
+                case .point(let position): .point(position)
+                case .spot(let position, let direction, let exponent, let cone):
+                    .spot(position: position, direction: direction, exponent: exponent, cone: cone)
+                }
+                return .lighting(.init(light: light, color: info.color, surfaceScale: info.surfaceScale,
+                    constant: info.constant, exponent: info.exponent,
+                    kernel: info.kernel, area: info.area), linear: !options.sRGBSteps.contains(index))
+            }
             if let functions = options.transfers[index] {
                 let channels = functions.map { function -> LayerChannelFunction in
                     switch function {

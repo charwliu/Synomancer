@@ -208,6 +208,58 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testLightingAlphaNormalAndPrimitiveClipping() async throws {
+        let xml = """
+        <svg width="96" height="32">
+          <filter id="diffuse" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                  lighting-color="red" x="0" y="0" width="32" height="32">
+            <feDiffuseLighting in="SourceAlpha" diffuseConstant=".5" kernelUnitLength=".5 2"
+                               x="4" y="4" width="24" height="24">
+              <feDistantLight elevation="90"/>
+            </feDiffuseLighting>
+          </filter>
+          <filter id="specular" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                  x="32" y="0" width="32" height="32">
+            <feSpecularLighting specularConstant=".5" specularExponent="4" lighting-color="blue">
+              <feDistantLight elevation="90"/>
+            </feSpecularLighting>
+          </filter>
+          <filter id="wideColor" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                  x="64" y="0" width="32" height="32">
+            <feDiffuseLighting diffuseConstant=".5" lighting-color="color(display-p3 1 0 0)">
+              <feDistantLight elevation="90"/>
+            </feDiffuseLighting>
+          </filter>
+          <rect width="32" height="32" fill="green" fill-opacity=".25" filter="url(#diffuse)"/>
+          <rect x="32" width="32" height="32" fill="green" fill-opacity=".25" filter="url(#specular)"/>
+          <rect x="64" width="32" height="32" filter="url(#wideColor)"/>
+        </svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "lighting.svg", limits: SVGLimits())
+        let scene = try document.scene()
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 96, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 384, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 32)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        ctx.flush()
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        let samples: [(x: Int, rgba: [Int])] = [
+            (2, [0, 0, 0, 0]), (16, [128, 0, 0, 255]), (48, [0, 0, 128, 128]), (80, [139, 0, 0, 255])
+        ]
+        try withExtendedLifetime(ctx) {
+            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            for (x, expected) in samples {
+                let offset = (16 * 96 + x) * 4
+                for i in 0..<4 {
+                    XCTAssertEqual(Int(system[offset + i]), expected[i], accuracy: 1)
+                    XCTAssertEqual(Int(metal[offset + i]), expected[i], accuracy: 1)
+                }
+            }
+        }
+    }
+
     func testGradientBorderAndSlice() async throws {
         let doc = try document("""
         <defs><linearGradient id="base"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
