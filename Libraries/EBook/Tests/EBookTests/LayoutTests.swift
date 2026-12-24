@@ -50,6 +50,48 @@ private struct LayoutBook: ChapterFlowPublication {
     func stylesheet(for reference: EBookReference, limit: Int) throws -> String? { nil }
 }
 
+private struct FileLayoutBook: ChapterFlowPublication {
+    enum Source {
+        case archive(Archive)
+        case directory(URL)
+    }
+    let source: Source
+    let paths: [String]
+    let chapterOpenings = EBookChapterOpenings()
+    let decodedImages = EBookDecodedImages()
+    let language: String? = "en"
+    let readingDirection: String? = nil
+    var chapterStyles: any ChapterStyleSupport.Type { TestStyles.self }
+    var spine: [ChapterModel.SpineItem] {
+        paths.enumerated().map { .kindle(index: $0.offset, id: $0.element,
+                                        mediaType: "application/xhtml+xml", isLinear: true) }
+    }
+
+    func chapter(at index: Int) throws -> ParsedChapter {
+        let path = paths[index]
+        let bytes = try XCTUnwrap(data(for: .init(path: path), limit: LayoutResourceLimit.bytes))
+        var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: path))
+        try builder.read(Markup.read(bytes), publicationLanguage: language, stylesheetPublication: self)
+        return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil)
+    }
+
+    func isSVGImage(_ reference: EBookReference) -> Bool { reference.path.hasSuffix(".svg") }
+    func data(for reference: EBookReference, limit: Int) throws -> Data? {
+        switch source {
+        case .archive(let archive): return try archive.data(for: reference.path, limit: limit)
+        case .directory(let directory):
+            let bytes = try Data(contentsOf: directory.appendingPathComponent(reference.path))
+            guard bytes.count <= limit else { throw ArchiveError.resourceLimit }
+            return bytes
+        }
+    }
+    func fontData(for reference: EBookReference, limit: Int) throws -> Data? { try data(for: reference, limit: limit) }
+    func styleResource(_ href: String, from source: String) -> EBookReference? { .init(href: href, from: source) }
+    func stylesheet(for reference: EBookReference, limit: Int) throws -> String? {
+        try data(for: reference, limit: limit).flatMap { String(data: $0, encoding: .utf8) }
+    }
+}
+
 final class LayoutTests: XCTestCase {
     func testSharedStyleShorthands() throws {
         let font = TestStyles.expand("font", value: "italic bold 20px/1.4 'A B', serif", pending: false)
@@ -69,6 +111,110 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(TestStyles.expand("border", value: "1px solid red", pending: false)["border-right-style"], "solid")
     }
 
+
+    func testAdjacentForcedPageBreaksAndChapterBoundaries() throws {
+        let book = try LayoutBook([
+            """
+            <p style="break-before:page">First.</p>
+            <div style="page-break-after:always"></div>
+            <div style="page-break-before:always"></div>
+            <p style="break-after:page">Second.</p>
+            """,
+            "<p>Third.</p>",
+            "<h1 style='page-break-before:always'>New section.</h1>"
+        ])
+        var config = EBookLayout.Configuration(viewport: CGSize(width: 960, height: 640),
+                                               appearance: .init(columns: .double))
+        func layout(_ index: Int) throws -> EBookLayout {
+            try .paginatedSection(package: book, chapter: book.chapter(at: index), configuration: config, imageDimensions: [:])
+        }
+        let paged = try layout(0)
+        XCTAssertEqual(paged.pages.count, 2)
+        XCTAssertTrue(paged.visibleText(onPage: 0).contains("First."))
+        XCTAssertFalse(paged.visibleText(onPage: 0).contains("Second."))
+        XCTAssertTrue(paged.visibleText(onPage: 1).contains("Second."))
+        XCTAssertNil(paged.followingContinuation)
+        XCTAssertNil(try layout(1).followingContinuation)
+        XCTAssertNil(try layout(2).openingLeaf)
+        config.appearance.flow = .scrolled
+        XCTAssertEqual(try layout(0).pages.count, 1)
+    }
+
+    func testHangingIndentKeepsFirstLineInsideColumn() throws {
+        let book = try LayoutBook([
+            "<p style='margin:0 0 0 1.2em;text-indent:-1.2em'><a href='#chapter'>Chapter 1: "
+            + String(repeating: "directory entry ", count: 16) + "</a></p>"
+        ])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 390, height: 640), appearance: .init()), imageDimensions: [:])
+        let column = try XCTUnwrap(layout.pages.first?.columns.first)
+        XCTAssertGreaterThan(column.lines.count, 1)
+        XCTAssertEqual(column.lines[0].baseline.x, column.bounds.minX, accuracy: 0.5)
+        XCTAssertGreaterThan(column.lines[1].baseline.x, column.lines[0].baseline.x + 10)
+        let letter = try XCTUnwrap(layout.selectionRects(for: 0..<1, onPage: 0).first)
+        XCTAssertGreaterThanOrEqual(letter.minX, column.bounds.minX - 0.5)
+    }
+
+    func testEffortlessEnglishAuthoredPageBreakAndContents() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
+        }
+        let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
+                                     paths: ["text/part0000.html", "text/part0001.html"])
+        for columns in [LayoutAppearance.Columns.single, .double] {
+            let config = EBookLayout.Configuration(viewport: CGSize(width: 1100, height: 760),
+                                                   appearance: .init(columns: columns))
+            func layout(_ index: Int) throws -> EBookLayout {
+                let chapter = try book.chapter(at: index)
+                let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+                return try .paginatedSection(package: book, chapter: chapter, configuration: config, imageDimensions: images)
+            }
+            let front = try layout(0)
+            let title = try XCTUnwrap(front.pages.indices.first { page in
+                front.illustrationsToDecode(onPage: page).contains { $0.reference.path == "images/00002.jpeg" }
+            })
+            let copyright = try XCTUnwrap(front.pages.indices.first { page in
+                front.visibleText(onPage: page).contains("is published by")
+            })
+            XCTAssertEqual(copyright, title + 1)
+            XCTAssertNil(front.followingContinuation)
+
+            let contents = try layout(1)
+            XCTAssertNil(contents.openingLeaf)
+            let source = contents.chapter.text.string as NSString
+            let firstLetter = source.range(of: "Chapter 1:")
+            XCTAssertNotEqual(firstLetter.location, NSNotFound)
+            let page = try XCTUnwrap(contents.pageIndex(forLogicalOffset: firstLetter.location))
+            XCTAssertTrue(contents.visibleText(onPage: page).contains("Chapter 1:"))
+            let first = try XCTUnwrap(contents.selectionRects(for: firstLetter.location..<(firstLetter.location + 1), onPage: page).first)
+            let last = try XCTUnwrap(contents.selectionRects(for: (NSMaxRange(firstLetter) - 1)..<NSMaxRange(firstLetter), onPage: page).first)
+            XCTAssertGreaterThan(first.width, 2)
+            XCTAssertLessThan(first.minX, last.minX)
+            XCTAssertTrue(contents.pages[page].columns.contains { $0.bounds.insetBy(dx: -0.5, dy: -0.5).contains(first) })
+            print("EFFORTLESS_ENGLISH columns=\(columns) titlePage=\(title + 1) copyrightPage=\(copyright + 1) contentsSectionPage=\(page + 1)")
+        }
+    }
+
+    func testWhereMoneyIndexLeadingPadding() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_WHERE_MONEY_IS_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_WHERE_MONEY_IS_FIXTURE to the unpacked EPUB directory")
+        }
+        let book = FileLayoutBook(source: .directory(URL(fileURLWithPath: path)),
+                                  paths: ["e9781982185169/xhtml/index.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let entry = try XCTUnwrap(chapter.elements.first { $0.attributes["id"] == "idx1_1" })
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: CGSize(width: 480, height: 740))
+        let authoredStyle = css.declarations(for: entry)
+        XCTAssertEqual(authoredStyle["padding-left"], "0.8em")
+        XCTAssertEqual(authoredStyle["text-indent"], "-0.8em")
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 480, height: 740), appearance: .init()), imageDimensions: [:])
+        let start = entry.range.lowerBound
+        let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: start))
+        let initial = try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: page).first)
+        XCTAssertGreaterThan(initial.width, 2)
+        XCTAssertTrue(layout.pages[page].columns.contains { $0.bounds.insetBy(dx: -0.5, dy: -0.5).contains(initial) })
+    }
 
     func testSourceCoverageAndHitTesting() throws {
         let book = try LayoutBook(["<p>" + String(repeating: "Chapter 漢字 😀 example. ", count: 220) + "</p>"])

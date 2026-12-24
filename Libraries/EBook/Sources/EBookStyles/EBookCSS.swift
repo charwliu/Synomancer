@@ -77,7 +77,7 @@ public struct EBookCSS {
         "text-decoration", "text-decoration-line", "color", "position", "inset", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",
         "object-fit", "object-position",
-        "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "display", "visibility", "break-before", "break-after", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
@@ -1242,6 +1242,8 @@ public struct EBookCSS {
             case "-webkit-transform": "transform"
             case "-webkit-transform-origin": "transform-origin"
             case "-webkit-box-shadow": "box-shadow"
+            case "page-break-before": "break-before"
+            case "page-break-after": "break-after"
             case let prefixed where prefixed.hasPrefix("-webkit-")
                 && support.isFlexProperty(String(prefixed.dropFirst("-webkit-".count))):
                 String(prefixed.dropFirst("-webkit-".count))
@@ -1250,6 +1252,10 @@ public struct EBookCSS {
             guard custom || (allowed?.contains(property) ?? (properties.contains(property) || support.additionalProperties.contains(property))) else { continue }
             var value = entry.value
             let important = entry.important
+            if (property == "break-before" || property == "break-after"),
+               name.lowercased().hasPrefix("page-break-"), value.lowercased() == "always" {
+                value = "page"
+            }
             let usesVariables = CSSSyntax.mayUseVariables(value)
             if property == "d", !usesVariables {
                 guard let pathData = svgPathDeclaration(support, value) else { continue }

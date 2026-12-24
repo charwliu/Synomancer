@@ -469,6 +469,7 @@ public struct EBookTypography {
     let tableAxes: [[Int]: EBookTableAxes]
     /// @brief 由内联元素通过 CSS `display: block` 引入的显式块级换行 UTF-16 偏移列表（升序）。
     let authoredBlockBreaks: [Int]
+    let authoredPageBreaks: [[Int]: (before: Bool, after: Bool)]
     /// @brief 流式横排章节中带有 CSS/HTML `clear` 清除浮动属性的元素路径到取值的映射。
     let floatClearances: [[Int]: String]
     /// @brief 文档默认文本属性字典，供空文本或替代文本回退使用。
@@ -582,6 +583,8 @@ public struct EBookTypography {
         var tableAxes: [[Int]: EBookTableAxes] = [:]
         var tableContent = Set<[Int]>()
         var blockBreaks: Set<Int> = []
+        var pageBreaks: [[Int]: (before: Bool, after: Bool)] = [:]
+        var hidden: Set<[Int]> = []
         var clearances: [[Int]: String] = [:]
         var paragraphPaths = Set<[Int]>()
         let source = chapter.text.string as NSString
@@ -605,6 +608,17 @@ public struct EBookTypography {
                     ? combinationScopes[parent] ?? element.path : element.path
             }
             let display = declarations["display"]?.lowercased()
+            if display == "none" || hidden.contains(parent) { hidden.insert(element.path) }
+            if !chapter.fixedMarkup, !hidden.contains(element.path), element.namespace != EBookMarkup.svgNamespace,
+               display == "block" || (display != "inline" && element.isBlock) {
+                func forcesPage(_ property: String) -> Bool {
+                    guard let value = declarations[property]?.lowercased() else { return false }
+                    return ["page", "always", "left", "right", "recto", "verso"].contains(value)
+                }
+                let before = forcesPage("break-before")
+                let after = forcesPage("break-after")
+                if before || after { pageBreaks[element.path] = (before, after) }
+            }
             if display == "block" || Self.paragraphNames.contains(element.name) { paragraphPaths.insert(element.path) }
             if !chapter.fixedMarkup, documentMode == .horizontal, display != "none",
                declarations["float"].map({ $0 == "none" }) ?? true,
@@ -632,6 +646,7 @@ public struct EBookTypography {
         let mode = documentStyle.mode
         writingMode = mode
         authoredBlockBreaks = blockBreaks.sorted()
+        authoredPageBreaks = pageBreaks
         floatClearances = clearances
         var blocks: [HorizontalBlock] = []
         if !chapter.fixedMarkup, writingMode != .horizontal {
@@ -1329,6 +1344,16 @@ public struct EBookTypography {
             if let value = values[edge], let padding = spacingLength(value, em: style.size, rem: baseSize),
                padding.isFinite, padding > 0 {
                 style.listInset = min(inherited.listInset + padding, baseSize * 6)
+            }
+        }
+        // A hanging paragraph offsets its first line from the leading margin.
+        // Keep the margin and negative indent in the same Core Text paragraph coordinates.
+        if !fixed, style.mode == .horizontal, style.firstLineIndent < 0,
+           Self.paragraphNames.contains(element.name) || values["display"]?.lowercased() == "block" {
+            let edge = style.direction == .rightToLeft ? "margin-right" : "margin-left"
+            if let value = values[edge], let margin = spacingLength(value, em: style.size, rem: baseSize),
+               margin > 0 {
+                style.listInset += margin
             }
         }
         if fixed {

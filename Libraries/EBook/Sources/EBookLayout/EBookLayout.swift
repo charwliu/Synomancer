@@ -1011,7 +1011,6 @@ public final class EBookLayout {
             imageDimensions[reference] = (try? Self.imageSize(reference, in: package)).map(ImageDimensions.measured) ?? .unavailable
         }
         self.imageDimensions = imageDimensions
-        self.openingLeaf = openingLeaf
         self.continuesChapters = continuesChapters
         imageCache = (package as? any ChapterFlowPublication)?.decodedImages ?? previous?.imageCache ?? EBookDecodedImages()
         let documentViewport = configuration.fixedDocumentViewport ?? size
@@ -1034,6 +1033,8 @@ public final class EBookLayout {
         text = try EBookLayoutText(chapter: chapter, typography: typography, css: css, mode: writingMode,
                                        maxAttachmentSize: fixedSize ?? bounds.first?.size ?? size, spanningSize: spanningSize,
                                        viewport: size, package: package, imageDimensions: imageDimensions)
+        let openingLeaf = text.startsOnNewPage && configuration.appearance.flow == .paginated ? nil : openingLeaf
+        self.openingLeaf = openingLeaf
         if chapter.fixedMarkup {
             var imageSizes: [String: CGSize] = [:]
             let layoutText = text
@@ -1073,49 +1074,56 @@ public final class EBookLayout {
                 return layoutText.pageBreak(forSource: table?.element.range.lowerBound ?? anchor.offset)
             }
             let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
+            let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
             if let openingLeaf, prefix.isEmpty, writingMode == .horizontal, text.horizontalBlocks.isEmpty,
                let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size,
-                                               before: min(firstTable ?? end, pageStart ?? end)) {
+                                               before: min(firstTable ?? end, pageStart ?? end, authoredBreaks.first ?? end)) {
                 prefix.append(page)
             }
             let start = prefix.last?.layoutRange.upperBound ?? 0
             let continuation = prefix.last?.continuedCaption
-            if tables.isEmpty, !text.horizontalBlocks.isEmpty {
-                pages = prefix + (try Self.paginateMixedWritingModes(text, bounds: bounds, mode: writingMode,
-                                                                     viewport: size, range: start..<end))
-            } else {
-                func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
-                    if tables.isEmpty {
-                        return try Self.paginate(layoutText, bounds: bounds, mode: typography.writingMode, viewport: size,
-                                                 range: range, continuedCaption: continuedCaption)
-                    }
-                    return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
-                                             mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
-                                             inlineTables: paged || typography.writingMode != .horizontal,
-                                             continuedCaption: continuedCaption)
+            let mixed = tables.isEmpty && !text.horizontalBlocks.isEmpty
+            func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
+                if mixed {
+                    return try Self.paginateMixedWritingModes(layoutText, bounds: bounds, mode: typography.writingMode,
+                                                              viewport: size, range: range)
                 }
-                var breakAt = end
-                if let pageStart, pageStart > max(start, continuation ?? start), pageStart < end {
-                    breakAt = pageStart
+                if tables.isEmpty {
+                    return try Self.paginate(layoutText, bounds: bounds, mode: typography.writingMode, viewport: size,
+                                             range: range, continuedCaption: continuedCaption)
                 }
-                let before = try paginateRange(start..<breakAt, continuedCaption: continuation)
-                let after = breakAt < end ? try paginateRange(breakAt..<end, continuedCaption: nil) : []
-                var rendered = prefix + before + after
-                if paged, typography.writingMode == .horizontal, let index = rendered.indices.last {
-                    if openingLeaf == nil || index > 0 {
-                        Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
-                                                         configuration: configuration, bounds: bounds)
-                        rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
-                                                                         configuration: configuration, bounds: bounds)
-                        if continuesChapters, rendered[index].continuation == nil {
-                            rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
-                                                                                   in: package, configuration: configuration,
-                                                                                   bounds: bounds)
-                        }
-                    }
-                }
-                pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
+                return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
+                                         mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
+                                         inlineTables: paged || typography.writingMode != .horizontal,
+                                         continuedCaption: continuedCaption)
             }
+            var breaks = Set(authoredBreaks.filter { $0 > max(start, continuation ?? start) })
+            if !mixed, let pageStart, pageStart > max(start, continuation ?? start), pageStart < end {
+                breaks.insert(pageStart)
+            }
+            var fragments: [Page] = []
+            var lower = start
+            for upper in breaks.sorted() + [end] {
+                if lower < upper || (start == end && prefix.isEmpty) {
+                    fragments += try paginateRange(lower..<upper, continuedCaption: lower == start ? continuation : nil)
+                }
+                lower = upper
+            }
+            var rendered = prefix + fragments
+            if paged, !mixed, !layoutText.endsWithPageBreak, typography.writingMode == .horizontal, let index = rendered.indices.last {
+                if openingLeaf == nil || index > 0 {
+                    Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
+                                                     configuration: configuration, bounds: bounds)
+                    rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
+                                                                     configuration: configuration, bounds: bounds)
+                    if continuesChapters, rendered[index].continuation == nil {
+                        rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
+                                                                               in: package, configuration: configuration,
+                                                                               bounds: bounds)
+                    }
+                }
+            }
+            pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
             // Only dedicated table fragments can override the normal page boundary search.
             // Index the final pages so a reused prefix and a repaginated suffix stay in sync.
             let laidOutPages = pages
@@ -4005,6 +4013,12 @@ public final class EBookLayout {
               configuration.canJoinPreviousPage(section),
               let following = try? flowBook.chapter(at: section), let element = following.standaloneIllustration,
               let reference = element.image, let original = try? imageSize(reference, in: flowBook) else { return }
+        let css = EBookCSS(chapter: following, publication: flowBook, viewport: configuration.viewport)
+        if following.elements.contains(where: { candidate in
+            candidate.path == element.path || element.path.starts(with: candidate.path)
+                ? ["page", "always", "left", "right", "recto", "verso"].contains(css.declarations(for: candidate)["break-before"]?.lowercased() ?? "")
+                : false
+        }) { return }
         let column = bounds[0]
         let scale = min(1, column.width / original.width, column.height / original.height)
         let size = CGSize(width: original.width * scale, height: original.height * scale)
@@ -5406,6 +5420,7 @@ private struct EBookLayoutText {
     private enum Insertion {
         /// @brief 强制块级换行符（`\n`）。
         case lineBreak
+        case pageBoundary
         /// @brief 防止注音基准字被拆行的词连接符（`U+2060`）。
         case rubyJoiner
         /// @brief 预留注音垂直空间的零宽占位符。
@@ -5493,6 +5508,9 @@ private struct EBookLayoutText {
     private let formulaMarks: [EBookLayout.EmbeddedFormula]
     /// @brief 按顺序记录的源-排版索引映射编辑表。
     private let offsets: [OffsetEdit]
+    let authoredPageBoundaries: [Int]
+    let startsOnNewPage: Bool
+    let endsWithPageBreak: Bool
 
     /// @brief 指示本章是否存在需要在 `CTFrame`/`CTLine` 之外额外叠加绘制的内联元素。
     var hasInlineDrawings: Bool {
@@ -5593,8 +5611,17 @@ private struct EBookLayoutText {
                 offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: offset))
             }
         }
+        var pendingPageBreaks: [EBookChapter.Element] = []
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
+            while let preceding = pendingPageBreaks.last, !element.path.starts(with: preceding.path) {
+                edits.append(Edit(sourceOffset: preceding.range.upperBound, value: .pageBoundary))
+                pendingPageBreaks.removeLast()
+            }
+            if let rule = typography.authoredPageBreaks[element.path] {
+                if rule.before { edits.append(Edit(sourceOffset: element.range.lowerBound, value: .pageBoundary)) }
+                if rule.after { pendingPageBreaks.append(element) }
+            }
             if let clear = typography.floatClearances[element.path] {
                 let offset = element.range.lowerBound
                 let index = min(offset, attributed.length - 1)
@@ -5696,6 +5723,9 @@ private struct EBookLayoutText {
                                     limit: attachmentLimit(in: horizontal), package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
+        for element in pendingPageBreaks.reversed() {
+            edits.append(Edit(sourceOffset: element.range.upperBound, value: .pageBoundary))
+        }
         edits += typography.combinedText.map { Edit(sourceOffset: $0.source.lowerBound, value: .combined($0)) }
         let ordered = edits.enumerated().sorted { ($0.element.sourceOffset, $0.offset) < ($1.element.sourceOffset, $1.offset) }.map(\.element)
         let output = NSMutableAttributedString()
@@ -5708,6 +5738,7 @@ private struct EBookLayoutText {
         var combinedMarks: [CombinedMark] = []
         var formulaMarks: [EBookLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
+        var pageBoundaries: [Int] = []
         let blockEnds = Set(authoredBlocks.map(\.element.range.upperBound))
         var trailingImages: [Int: Int] = [:]
         var offset = 0
@@ -5717,6 +5748,10 @@ private struct EBookLayoutText {
             let localMode = edit.mode ?? typography.localTextMode(at: edit.sourceOffset)
                 ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
             switch edit.value {
+            case .pageBoundary:
+                pageBoundaries.append(start)
+                offset = edit.sourceOffset
+                continue
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
                 let index = min(max(0, edit.sourceOffset - 1), attributed.length - 1)
@@ -5772,6 +5807,23 @@ private struct EBookLayoutText {
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
+        // Slide through whitespace once. Adjacent markers then share one offset.
+        let ink = CharacterSet.whitespacesAndNewlines.inverted
+        let laidOutString = output.mutableString
+        var boundaries: [Int] = []
+        var nextContent = 0
+        for boundary in pageBoundaries {
+            if boundary > 0, boundary < nextContent { continue }
+            let remaining = NSRange(boundary..<output.length)
+            let next = laidOutString.rangeOfCharacter(from: ink, options: [], range: remaining).location
+            nextContent = next == NSNotFound ? output.length : next
+            if boundaries.last != nextContent { boundaries.append(nextContent) }
+        }
+        let firstContent = laidOutString.rangeOfCharacter(from: ink).location
+        let leadingBreak = firstContent != NSNotFound && boundaries.first == firstContent
+        startsOnNewPage = leadingBreak
+        endsWithPageBreak = boundaries.last == output.length
+        authoredPageBoundaries = leadingBreak ? Array(boundaries.dropFirst()) : boundaries
         if mode != .horizontal || chapter.fixedMarkup || typography.tableAxes.values.contains(where: \.vertical) {
             let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
             let underline = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
