@@ -198,7 +198,7 @@ final class GradientResolver {
         default: spread = .pad
         }
         let usesUserSpace = attributes.removeValue(forKey: "gradientUnits") == "userSpaceOnUse"
-        let transform = try gradientTransform(attributes.removeValue(forKey: "gradientTransform"))
+        let transform = try svgPaintServerTransform(attributes.removeValue(forKey: "gradientTransform"))
         let result = GradientDefinition(linear: linear, coordinates: attributes, usesUserSpace: usesUserSpace,
                                         spread: spread, transform: transform, stops: stops, interpolation: space)
         definitions[id] = result
@@ -208,16 +208,6 @@ final class GradientResolver {
     private func isGradient(_ id: Int) -> Bool {
         let name = document.nodes[id].name
         return name == "linearGradient" || name == "radialGradient"
-    }
-
-    private func gradientTransform(_ token: String?) throws -> Affine2D? {
-        guard let token else { return .identity }
-        let transform: Affine2D
-        do { transform = try svgTransform(token) }
-        catch SVGError.invalidGeometry { return .identity }
-        do { _ = try Geometry64.inverse(transform) }
-        catch GraphicsValueError.singular { return nil }
-        return transform
     }
 
     /**

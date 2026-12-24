@@ -47,7 +47,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [条件处理](Sources/SVG/SVGCore/Conditions.swift) 在构建场景时读取一次系统首选语言，并传给嵌入的 SVG 子文档。`systemLanguage` 接受逗号分隔的标签，复用 CSS 的 BCP 47 校验与别名规范化，并以首选语言作为完整子标签前缀。静态引擎拒绝任何显式 `requiredExtensions`，旧式 `requiredFeatures` 只接受 BasicStructure、Structure、ConditionalProcessing 和 Shape，空列表或含任一未支持的特性均不通过。`switch` 按文档顺序选择首个符合条件的可绘制子元素，保留组样式、变换、命中及无障碍语义。选中的元素若被 display 或 visibility 隐藏，后续分支仍跳过。检查过的候选计入访问预算。图形、文本片段及定义内的可绘制子节点同样检查条件，`defs`、`clipPath` 和渐变定义自身不参与筛选。裁剪路径中的 `switch` 不产生几何。公开场景入口沿用原签名，固定语言的入口仅供测试。[SVG 2 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing) · [SVG 1.1 特性标识](https://www.w3.org/TR/SVG11/feature.html)
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
 - [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。每次从实际引用的渐变出发，就近选取公共属性、同类坐标和首组直接色标。模板目标缺失、类型错误或即将重复访问同一定义时停止继承，保留已取得的属性和色标。外部模板继续受资源限制。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项，非法偏移以零参与单调限制。单位或扩展模式非法时使用 objectBoundingBox 或 pad。语法无效的变换采用单位矩阵，合法但不可逆的变换和负半径使画刷不绘制。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。变换与扩展模式随定义缓存，坐标按每次使用时的对象框或用户视口求值，色彩空间支持 sRGB 和 linearRGB。
-- [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。SVG 和 CSS 均产出 `GraphicsCore.Gradient`。透明度调整只更新色标，marker 重定位只更新 toUser，系统与向量后端读取相同定义。局部画刷缺失时可使用显式备用色或 none。图案循环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
+- [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。SVG 和 CSS 均产出 `GraphicsCore.Gradient`。透明度调整只更新色标，marker 重定位只更新 toUser，系统与向量后端读取相同定义。局部画刷缺失时采用显式备用色，未指定备用色时省略该绘制通道。越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
 - 解析和场景展开分别独立计数，默认各限制 50 万个路径元素。大型图纸可同时显式指定输入字节和路径元素配额，路径元素上限为 400 万。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。缺少对应服务的图片和文字显式失败。仅有基础图形时 definitions 与文字选区为空。
 
 ### 大型路径文档
@@ -69,7 +69,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 场景构建生成后端无关的命令流。以下引用限同一静态文档的片段。宿主控制外部 SVG 读取，Metal 输出见下文 Metal 录制。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
 
-- [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
+- [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取最近的属性和可绘制内容。循环、缺失或类型错误的本地模板引用终止继承，保留已经取得的属性和内容。单元内部再次引用活动定义时，该次应用选择画刷回退，单元中的其余内容继续绘制。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。无效单位使用初始值，x 和 y 失效时取零。缺失或非正宽高、无效 viewBox、不可逆的变换及退化的包围盒都使图案进入画刷回退。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系，内容原点随单元的 x 和 y 移动。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。[SVG 2 图案](https://www.w3.org/TR/SVG2/pservers.html#PatternElement) · [SVG 2 画刷回退](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint)
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
 - 裁剪引用的本地片段缺失或类型错误时，该次引用无效。循环裁剪仅省略指向当前展开链的引用，仍合成链上已展开的合法轮廓。`image` 和 `switch` 子节点不贡献轮廓。没有有效几何的合法 `clipPath` 产生空裁剪，作用于绘制与命中。外部裁剪引用仍受资源边界限制。[CSS Masking 裁剪路径](https://www.w3.org/TR/css-masking-1/#clipping-paths)
 - [滤镜](Sources/SVG/SVGRendering/Filters.swift)统一解析 in、in2 和 feMergeNode 的输入。省略、未知或前向结果名均使用隐式输入，首步为 SourceGraphic，之后为当前原语前一步的结果。重名采用最近的前置定义。每个 URL 建立独立名称表。feBlend 依照原始顺序选择两个输入，支持 normal、multiply、screen、darken、lighten、color-burn 和 hue。
@@ -300,7 +300,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 572 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 585 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -459,6 +459,14 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 #### MVG 第五十五阶段 tref 文字引用
 
 `text/tref/` 的 11 例和 `painting/display/none-on-tref.svg` 恢复场景构建，系统与 Metal 均匹配固定参考图并纳入严格回归。专项测试检查子节点前后的字符顺序、引用位置的样式和空格、源文本的命中与选区、失效引用对后续坐标的影响、文档间 ID 隔离及重复引用的预算消耗。外部文件用例通过已有资源表提供 `resources/simple-text.svg`，其余来源沿用文档资源边界。
+
+#### MVG 第五十六阶段图案引用与参数容错
+
+[专项测试](Tests/SVGTests/EffectTests.swift)覆盖互相引用的模板、本地缺失或类型错误的模板、通过别名引用活动单元、退化包围盒描边、显式画刷回退、命中和离屏分配前的预算校验。填充、描边和滤镜的 FillPaint / StrokePaint 共用图案绑定。跳过无效画刷后，原有的透明度与绘制顺序继续生效。
+
+恢复构建的 11 例包括 8 个图案样本、2 个零包围盒描边样本和 1 个指向不可用局部画刷的描边样本。其中 7 例匹配双后端参考图。另有 6 个原有图案坐标差异修复，一并加入严格回归。
+
+固定参考图中的三个循环图案在 Metal 后端匹配。系统后端仍有平铺采样差异。对 `self-recursive.svg` 的 500×500 图取样，绿色横线在系统图中的间距为 62 像素，参考图的间距交替为 62 和 63 像素，到了第七条线中心已偏移 3.5 像素。`invalid-patternTransform.svg` 的变换不可逆，两后端均省略图案并保留描边。该用例在固定测试集标记为未定义行为，固定 PNG 使用黑色填充，resvg 0.51.0 则仍绘制图案。这两类结果保留在全量调查中。
 
 ## 实施进展
 

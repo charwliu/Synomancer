@@ -59,7 +59,7 @@ struct EffectSpace {
         }
     }
 
-    func filterLength(_ token: String?, basis: Double) throws -> Double? {
+    func optionalLength(_ token: String?, basis: Double) throws -> Double? {
         guard let token, token != "auto" else { return nil }
         do { return try svgLength(token, basis: basis, viewport: user) }
         catch SVGError.invalidGeometry { return nil }
@@ -67,30 +67,28 @@ struct EffectSpace {
     }
 
     /**
-     * @brief 按指定单位属性解析效果区域或图案平铺单元格矩形。
+     * @brief 按指定单位属性解析滤镜或蒙版的效果区域。
      *
      * @param a 元素属性字典。
-     * @param key 单位属性名称（如 `filterUnits`、`maskUnits`、`patternUnits`）。
-     * @param tile 为 `true` 时按平铺单元格默认偏移 `0` 且在 `userSpaceOnUse` 下求值；否则默认按 `-10%` 偏移与 `120%` 尺寸求值。
+     * @param key 单位属性名称（`filterUnits` 或 `maskUnits`）。
      * @return 映射到用户空间后的外接区域矩形。
      * @throws 当单位不受支持或长度解析失败时抛出错误。
      */
-    func rect(_ a: [String: String], _ key: String, tile: Bool = false) throws -> Rect2D {
+    func rect(_ a: [String: String], _ key: String) throws -> Rect2D {
         let isFilter = key == "filterUnits"
         let name = isFilter && a[key] != "userSpaceOnUse" ? "objectBoundingBox" : a[key]
-        let (size, map) = try units(tile ? "userSpaceOnUse" : (name ?? "objectBoundingBox"))
+        let (size, map) = try units(name ?? "objectBoundingBox")
         func value(_ k: String, _ base: Double, _ fraction: Double) throws -> Double {
-            let fallback = tile ? 0 : base * fraction
-            return isFilter ? try filterLength(a[k], basis: base) ?? fallback
+            let fallback = base * fraction
+            return isFilter ? try optionalLength(a[k], basis: base) ?? fallback
                 : try svgLength(a[k], basis: base, viewport: user, fallback: fallback)
         }
         let origin = try Point2D(value("x", size.width, -0.1), value("y", size.height, -0.1))
         let width = try value("width", size.width, 1.2)
         let height = try value("height", size.height, 1.2)
-        if (isFilter || key == "maskUnits") && (width <= 0 || height <= 0) {
+        if width <= 0 || height <= 0 {
             return .init(origin: .zero, size: .init(width: 0, height: 0))
         }
-        guard width > 0, height > 0 else { throw SVGError.invalidGeometry }
         return try map.enclosing(.init(origin: origin, size: .init(width: width, height: height)))
     }
 }

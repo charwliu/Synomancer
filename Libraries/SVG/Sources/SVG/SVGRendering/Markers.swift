@@ -42,7 +42,7 @@ extension SceneBuilder {
      * @throws 当任务取消、标记属性非法或展开标记子树失败时抛出错误。
      */
     func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [Int?], width: Double,
-                     context: Paint?, patterns: [String: Int], user: Size2D, world: Affine2D) throws {
+                     context: Paint?, patterns: [String: PatternPaint], user: Size2D, world: Affine2D) throws {
         var vertices: [Vertex] = []
         func flush() throws {
             guard !vertices.isEmpty else { return }
@@ -107,7 +107,7 @@ extension SceneBuilder {
      * @throws 当方向、长度或视口映射解析失败，或超出预算时抛出错误。
      */
     private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double,
-                        context: Paint?, patterns: [String: Int], user: Size2D, world: Affine2D) throws {
+                        context: Paint?, patterns: [String: PatternPaint], user: Size2D, world: Affine2D) throws {
         try gradients.charge()
         guard !ancestors.contains(id) else { return }
         let node = document.nodes[id], a = node.attributes
@@ -158,7 +158,7 @@ struct MarkerContext {
     /// @brief 宿主图形已解析的画笔（包含填充与描边）。
     let paint: Paint?
     /// @brief 宿主图形上使用的图案属性映射（键为 `"fill"` 或 `"stroke"`）。
-    let patterns: [String: Int]
+    let patterns: [String: PatternPaint]
     /// @brief 从标记局部坐标到宿主图形用户空间的放置变换矩阵。
     let placement: Affine2D
 
@@ -171,7 +171,7 @@ struct MarkerContext {
      * @throws 当宿主对应通道为图案（暂不支持）或变换求逆失败时抛出错误。
      */
     func brush(fill: Bool, world: Affine2D) throws -> Brush? {
-        guard patterns[fill ? "fill" : "stroke"] == nil else { throw SVGError.unsupported("context pattern") }
+        if case .tile? = patterns[fill ? "fill" : "stroke"] { throw SVGError.unsupported("context pattern") }
         let source = fill ? paint?.fill : paint?.stroke
         guard case let .gradient(g) = source else { return source }
         let inverse = try Geometry64.inverse(Geometry64.compose(placement, world))

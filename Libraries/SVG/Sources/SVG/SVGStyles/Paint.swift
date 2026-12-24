@@ -76,11 +76,8 @@ extension CSSComputedStyle {
                         resolver: GradientResolver) throws -> Brush? {
         if token.lowercased() == "none" { return nil }
         if let address = CSSSyntax.address(token[...], quoted: false) {
-            let fallback = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
             do { return try resolver.resolve(address.url, bounds: bounds, user: user) }
-            catch SVGError.missingResource where !fallback.isEmpty {
-                return try fallback.lowercased() == "none" ? nil : .color(paintColor(fallback))
-            }
+            catch SVGError.missingResource { return try paintFallback(address.rest) }
         }
         if token.lowercased().contains("gradient(") {
             let css = CSSComputedStyle(values: ["background-image": (token, "")])
@@ -95,12 +92,20 @@ extension CSSComputedStyle {
         return try .color(paintColor(token))
     }
 
+    private func paintFallback(_ raw: Substring) throws -> Brush? {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try token.isEmpty || token.lowercased() == "none" ? nil : .color(paintColor(token))
+    }
+
     func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
-                    pattern: Bool = false, context: MarkerContext?, world: Affine2D) throws -> Brush? {
+                    pattern: PatternPaint? = nil, context: MarkerContext?, world: Affine2D) throws -> Brush? {
         let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
-        if pattern { return .color(try paintColor("white")) }
         let source: Brush?
-        if token == "context-fill" || token == "context-stroke" {
+        if case .tile? = pattern { return .color(try paintColor("white")) }
+        if case .unpainted? = pattern { return nil }
+        if case .fallback? = pattern, let address = CSSSyntax.address(token[...], quoted: false) {
+            source = try paintFallback(address.rest)
+        } else if token == "context-fill" || token == "context-stroke" {
             source = try context?.brush(fill: token == "context-fill", world: world)
         } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
         guard let brush = source else { return nil }
@@ -130,11 +135,11 @@ extension CSSComputedStyle {
      * @throws SVGError 当颜色、渐变、描边参数、虚线数量限制或填充规则无效时抛出。
      */
     func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
-                  patterns: [String: Int], context: MarkerContext?, world: Affine2D) throws -> Paint? {
+                  patterns: [String: PatternPaint], context: MarkerContext?, world: Affine2D) throws -> Paint? {
         let fill = try paintBrush("fill", user: user, bounds: bounds, resolver: resolver,
-                                  pattern: patterns["fill"] != nil, context: context, world: world)
+                                  pattern: patterns["fill"], context: context, world: world)
         var stroke = try paintBrush("stroke", user: user, bounds: bounds, resolver: resolver,
-                                    pattern: patterns["stroke"] != nil, context: context, world: world)
+                                    pattern: patterns["stroke"], context: context, world: world)
         var style: StrokeStyle?
         if stroke != nil {
             func distance(_ token: String?) throws -> Double {

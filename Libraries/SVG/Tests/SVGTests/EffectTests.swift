@@ -169,6 +169,80 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(c.channels.w, 1)
     }
 
+    func testPatternTemplateCycleAndInvalidTargetsKeepLocalDefinition() throws {
+        let drawing = try scene("""
+        <pattern id="a" href="#b" patternUnits="userSpaceOnUse" width="8"/>
+        <pattern id="b" href="#a" width="12" height="5"><rect width="5" height="5"/></pattern>
+        <pattern id="missing" href="#absent" width=".1" height=".2"><circle r="2"/></pattern>
+        <pattern id="wrong" href="#shape" width=".2" height=".3"><circle r="1"/></pattern>
+        <rect id="shape" width="10" height="20" fill="url(#a)"/>
+        <rect x="20" width="10" height="20" fill="url(#b)"/>
+        <rect x="40" width="10" height="20" fill="url(#missing)"/>
+        <rect x="60" width="10" height="20" fill="url(#wrong)"/>
+        """)
+        let tiles = drawing.commands.compactMap { command -> Size2D? in
+            guard case .pattern(_, _, _, let tile, _) = command else { return nil }
+            return tile.size
+        }
+        XCTAssertEqual(tiles, [.init(width: 8, height: 5), .init(width: 12, height: 5),
+                               .init(width: 0.1, height: 0.2), .init(width: 0.2, height: 0.3)])
+    }
+
+    func testRecursivePatternContentUsesFallbackInEachTile() throws {
+        let drawing = try scene("""
+        <pattern id="base" patternUnits="userSpaceOnUse" width="10" height="8">
+          <rect width="10" height="8" fill="url(#alias) red" stroke="green"/>
+          <rect width="4" height="4" fill="url(#missing)"/>
+        </pattern>
+        <pattern id="alias" href="#base"/>
+        <rect width="40" height="20" fill="url(#base)"/>
+        <rect x="50" width="40" height="20" fill="url(#alias)"/>
+        """)
+        let keys = drawing.commands.compactMap { command -> SVGInstance? in
+            guard case .pattern(_, _, let key, _, _) = command else { return nil }
+            return key
+        }
+        XCTAssertEqual(keys.count, 2)
+        for key in keys {
+            let operations = try XCTUnwrap(drawing.definitions[key])
+            let paints = operations.compactMap { command -> Paint? in
+                guard case .path(_, let paint, _) = command else { return nil }
+                return paint
+            }
+            XCTAssertEqual(paints.count, 1)
+            guard case .color(let fill) = paints.first?.fill, case .color(let stroke) = paints.first?.stroke else {
+                return XCTFail("The tile should keep its fallback fill and stroke")
+            }
+            XCTAssertEqual(fill.channels, .init(1, 0, 0, 1))
+            XCTAssertEqual(stroke.channels, .init(0, 128.0 / 255, 0, 1))
+        }
+    }
+
+    func testInvalidPatternUsesFallbackBeforeAllocatingSurfaces() throws {
+        let drawing = try scene("""
+        <pattern id="missing" patternUnits="userSpaceOnUse" width="10"><rect width="8" height="8"/></pattern>
+        <pattern id="singular" patternTransform="scale(0)" width="1" height="1"><circle r="8"/></pattern>
+        <pattern id="bbox" width="1" height="1"><circle r="8"/></pattern>
+        <pattern id="external" href="never.svg#pattern"/>
+        <rect width="10" height="10" fill="url(#missing)"/>
+        <rect id="fallback" x="20" width="10" height="10" fill="url(#singular) red" fill-opacity=".5"
+              stroke="url(#external)" stroke-width="0"/>
+        <path d="M40 0V10" fill="none" stroke="url(#bbox) blue" stroke-width="3"/>
+        """, bytes: 1)
+        let paints = drawing.commands.compactMap { command -> Paint? in
+            guard case .path(_, let paint, _) = command else { return nil }
+            return paint
+        }
+        XCTAssertTrue(drawing.definitions.isEmpty)
+        XCTAssertEqual(paints.count, 2)
+        guard case .color(let fill) = paints.first?.fill, case .color(let stroke) = paints.last?.stroke else { return XCTFail() }
+        XCTAssertEqual(fill.channels, .init(1, 0, 0, 0.5))
+        XCTAssertEqual(stroke.channels, .init(0, 0, 1, 1))
+        XCTAssertEqual(paints.last?.style?.width, 3)
+        XCTAssertNil(drawing.hitTest(.init(x: 5, y: 5)))
+        XCTAssertEqual(drawing.hitTest(.init(x: 25, y: 5))?.instance.node, "fallback")
+    }
+
     func testGroupBoundsAndNestedClipHit() throws {
         let result = try scene("""
         <clipPath id="inner"><rect width=".4" height="1"/></clipPath>
@@ -320,10 +394,9 @@ final class EffectTests: XCTestCase {
     }
 
     func testInvalidReferencesAndBudgets() throws {
-        let pattern = "<pattern id='p' width='1' height='1'><rect width='2' height='2' fill='url(#p)'/></pattern>" +
-            "<rect width='4' height='4' fill='url(#p)'/>"
-        XCTAssertThrowsError(try scene(pattern)) {
-            guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
+        let externalPattern = "<pattern id='p' href='other.svg#p'/><rect width='4' height='4' fill='url(#p)'/>"
+        XCTAssertThrowsError(try scene(externalPattern)) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertThrowsError(try scene("<filter id='f'><feImage href='missing.png'/></filter><rect width='1' height='1' filter='url(#f)'/>"))
         let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"

@@ -79,6 +79,16 @@ func svgTransform(_ raw: String?) throws -> Affine2D {
     return result
 }
 
+func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
+    guard let raw else { return .identity }
+    let transform: Affine2D
+    do { transform = try svgTransform(raw) }
+    catch SVGError.invalidGeometry { return .identity }
+    do { _ = try Geometry64.inverse(transform) }
+    catch GraphicsValueError.singular { return nil }
+    return transform
+}
+
 /**
  * @brief 为 `Affine2D` 提供单位矩阵、平移/缩放构造以及二维点映射便捷扩展。
  */

@@ -256,7 +256,7 @@ extension SceneBuilder {
     private func primitiveArea(_ a: [String: String], _ space: EffectSpace,
                                _ size: Size2D, _ map: Affine2D, fallback: Rect2D) throws -> Rect2D {
         func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
-            guard let length = try space.filterLength(a[key], basis: basis) else { return fallback }
+            guard let length = try space.optionalLength(a[key], basis: basis) else { return fallback }
             let result = length * scale + offset
             guard result.isFinite else { throw SVGError.limitExceeded }
             return result

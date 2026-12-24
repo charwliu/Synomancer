@@ -134,7 +134,10 @@ final class GradientTests: XCTestCase {
         XCTAssertThrowsError(try scene("<linearGradient id='a' href='remote.svg#b'/>" + path)) {
             guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
         }
-        XCTAssertThrowsError(try scene("<pattern id='a'/>" + path))
+        guard case .color(let fallback) = paints(try scene("<pattern id='a'/>" + path)).first?.fill else {
+            return XCTFail("Empty pattern should use the fallback color")
+        }
+        XCTAssertEqual(fallback.channels, SIMD4(1, 0, 0, 1))
     }
 
     func testGradientTemplateRecoveryPreservesEachEntry() throws {
