@@ -20,6 +20,7 @@ private struct TextInk {
     let layout: SVGTextLayout
     let path: [PathElement2D]
     let measure: PathMeasure
+    let objectBounds: Rect2D
     let warp: TextWarp?
 }
 
@@ -101,7 +102,7 @@ extension SceneBuilder {
      * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
      * @param inheritedLanguage 从当前渲染实例的祖先继承的语言声明（如有）。
-     * @return 所有参与排版的文本轮廓合并后的用户空间包围盒。
+     * @return 所有参与排版的字形单元合并后的用户空间对象包围盒。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
@@ -126,7 +127,7 @@ extension SceneBuilder {
         var line: TextGuide?
         var pathID: Int?
         var bounds: Rect2D?
-        var hiddenBounds: Rect2D?
+        var visibleInkBounds: Rect2D?
         // A change of style does not end an anchored chunk. Shape each styled
         // fragment once, and share its advance with the positioning pass.
         var prepared: [Int: TextBlob] = [:]
@@ -159,7 +160,7 @@ extension SceneBuilder {
         var objectBounds: [Int: Rect2D] = [:]
         var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
-        if !content.lengths.isEmpty || shaper != nil && content.parts.contains(where: { $0.pathLetterSpacing != 0 }) {
+        if !content.lengths.isEmpty || shaper != nil && content.parts.contains(where: { $0.letterSpacing != 0 }) {
             guard let shaper else { throw SVGError.unsupported("textLength shaper") }
             for (index, part) in content.parts.enumerated() {
                 try Task.checkCancellation()
@@ -254,33 +255,34 @@ extension SceneBuilder {
             else if let last = layout.geometry.mapping.carets.last(where: { $0.point.bounds.lowerBound == part.range.upperBound }) {
                 cursor = last.position
             }
-            if !patternOwners.isEmpty {
-                var owners: [Int] = []
+            guard !layout.text.runs.isEmpty else { continue }
+            let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
+            if let cells {
+                bounds = try bounds.map { try $0.union(cells) } ?? cells
+            }
+            if !patternOwners.isEmpty, let cells {
                 var node: Int? = part.node
                 while let current = node {
-                    if patternOwners.contains(current) { owners.append(current) }
+                    if patternOwners.contains(current) {
+                        objectBounds[current] = try objectBounds[current].map { try $0.union(cells) } ?? cells
+                    }
                     node = current == id ? nil : document.nodes[current].parent
                 }
-                if !owners.isEmpty, let cells = try glyphCellBounds(layout, range: input) {
-                    for owner in owners {
-                        objectBounds[owner] = try objectBounds[owner].map { try $0.union(cells) } ?? cells
-                    }
-                }
             }
-            guard !layout.text.runs.isEmpty else { continue }
+            if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
             if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let ink = try outlines(layout.text, vectorOnly: warp != nil)
             let path = try warp?.path(ink, remaining: &segments) ?? ink
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
-            if !visible {
-                hiddenBounds = try hiddenBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
-                continue
+            if cells == nil {
+                bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
             }
-            bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
-            if output.useGeometry != nil { continue }
-            let drawing = TextInk(part: part, layout: layout, path: path, measure: measure, warp: warp)
+            if !visible || output.useGeometry != nil { continue }
+            visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
+            let drawing = TextInk(part: part, layout: layout, path: path, measure: measure,
+                                  objectBounds: cells ?? measure.bounds, warp: warp)
             if patternOwners.isEmpty {
                 try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
                                 objectBounds: [:])
@@ -294,12 +296,11 @@ extension SceneBuilder {
             try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
                             objectBounds: objectBounds)
         }
-        if let bounds, output.useGeometry == nil {
+        if let visibleInkBounds {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
-                                       role: "text", bounds: try world.enclosing(bounds)))
+                                       role: "text", bounds: try world.enclosing(visibleInkBounds)))
         }
-        guard let hiddenBounds else { return bounds }
-        return try bounds.map { try $0.union(hiddenBounds) } ?? hiddenBounds
+        return bounds
     }
 
     private func glyphCellBounds(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws -> Rect2D? {
@@ -378,7 +379,7 @@ extension SceneBuilder {
                                          text: ink.layout.geometry))
         }
         if let index = groupIndex {
-            try finishGroup(index, style: part.style, bounds: space.bounds, user: user, world: world,
+            try finishGroup(index, style: part.style, bounds: ink.objectBounds, user: user, world: world,
                             start: start, commandStart: commandStart, referenceViewport: viewport)
         }
     }

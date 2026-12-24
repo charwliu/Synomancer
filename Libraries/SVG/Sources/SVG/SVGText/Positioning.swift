@@ -192,6 +192,7 @@ extension SVGTextRequest {
         var edges: [Int: [TextCaret]] = [:]
         for c in original.carets { edges[c.point.bounds.lowerBound, default: []].append(c) }
         var runs: [GlyphRun] = [], clusters: [GlyphCluster] = [], cells: [Cell] = []
+        var cellMin, cellMax: Point2D?
         var carets: [TextCaret] = []
         var widths: [Double] = []
         var total = 0.0
@@ -369,6 +370,10 @@ extension SVGTextRequest {
             }
             carets += stops
             cells.append(Cell(source: span, contour: contour, curved: warp != nil, carets: stops))
+            for point in contour {
+                cellMin = cellMin.map { Point2D(min($0.x, point.x), min($0.y, point.y)) } ?? point
+                cellMax = cellMax.map { Point2D(max($0.x, point.x), max($0.y, point.y)) } ?? point
+            }
         }
         let mapping = try TextMapping(runs: runs, coverage: input, clusters: clusters, carets: carets)
         let blob = try TextBlob(mapping: mapping, fonts: shaped.fonts)
@@ -376,6 +381,9 @@ extension SVGTextRequest {
         layout.next = cursor
         layout.uprightBaselines = baselines
         layout.decorationSpacing = decorationSpacing
+        if let cellMin, let cellMax {
+            layout.cellBounds = Rect2D(origin: cellMin, size: .init(width: cellMax.x - cellMin.x, height: cellMax.y - cellMin.y))
+        }
         return layout
     }
 }

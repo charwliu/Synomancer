@@ -24,7 +24,7 @@ struct TextPart {
     let baselineTable: TextBaselineTable?
     /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
-    let pathLetterSpacing: Double
+    let letterSpacing: Double
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
     let link: String?
     var sideways = false
@@ -231,12 +231,12 @@ final class TextContent {
             metrics = lengths
             return try lengths.context(for: units, basis: basis, viewport: user)
         }
-        var pathLetterSpacing = 0.0
-        if pathID != nil, let raw = style["letter-spacing"]?.tokens {
+        var letterSpacing = 0.0
+        if let raw = style["letter-spacing"]?.tokens {
             if let spacing = Double(raw), spacing.isFinite {
-                pathLetterSpacing = spacing
+                letterSpacing = spacing
             } else if !raw.contains("%"), let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
-                do { pathLetterSpacing = try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
+                do { letterSpacing = try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
                 catch CSSError.invalidEnvironment { }
             }
         }
@@ -300,7 +300,7 @@ final class TextContent {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
                                       font: font, baselineShift: baselineShift, baselineTable: baselineTable,
-                                      pathID: pathID, pathLetterSpacing: pathLetterSpacing, link: target))
+                                      pathID: pathID, letterSpacing: letterSpacing, link: target))
             }
         }
         if let referenceText {

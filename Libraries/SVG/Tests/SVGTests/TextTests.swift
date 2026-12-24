@@ -88,6 +88,30 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(glyphMasks.count, 3)
     }
 
+    func testObjectBoxFilterUsesPositionedGlyphCells() throws {
+        let flood = """
+        <filter id="box" x="0" y="0" width="1" height="1"><feFlood flood-color="green"/></filter>
+        """
+        let cases = [
+            (#"<text x="20" y="50" font-size="20" filter="url(#box)">A<tspan x="90" y="70" visibility="hidden">B</tspan></text>"#,
+             Rect2D(origin: .init(x: 20, y: 34), size: .init(width: 80, height: 40))),
+            (#"<text x="20" y="50" font-size="20">A<tspan x="60" y="80" filter="url(#box)">B</tspan></text>"#,
+             Rect2D(origin: .init(x: 60, y: 64), size: .init(width: 10, height: 20))),
+            (#"<g filter="url(#box)"><text x="20" y="50" font-size="20" transform="translate(15 6)">A</text></g>"#,
+             Rect2D(origin: .init(x: 35, y: 40), size: .init(width: 10, height: 20))),
+            (#"<text x="20" y="50" font-size="20" letter-spacing="30" filter="url(#box)">AB<tspan>C</tspan></text>"#,
+             Rect2D(origin: .init(x: 20, y: 34), size: .init(width: 90, height: 20))),
+        ]
+        for (body, expected) in cases {
+            let drawing = try scene(flood + body, provider: NativeVerticalText())
+            let groups = drawing.commands.compactMap { command -> SVGGroup? in
+                if case .beginGroup(let group) = command { return group }
+                return nil
+            }
+            XCTAssertEqual(groups.map(\.region), [expected], body)
+        }
+    }
+
     func testTextPatternUnderlineInheritsTheDeclaringElementsPaint() throws {
         let drawing = try scene("""
           <pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">

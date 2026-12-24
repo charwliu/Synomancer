@@ -1,3 +1,4 @@
+import Foundation
 import GraphicsCore
 
 struct TextLengthScope {
@@ -32,12 +33,32 @@ private struct InlineCluster {
     let width: Double
     let offset: Double
     let chunk: Int
+    let cursive: Bool
     var adjustment = TextLengthAdjustment()
     var resolved = false
 }
 
 extension TextContent {
+    private static let joiningLetters = try! NSRegularExpression(pattern: #"[\p{jt=D}\p{jt=R}\p{jt=L}]"#)
+
+    private func cursiveScalars(in source: TextIndexMap) throws -> IndexSet {
+        let full = NSRange(value.startIndex..<value.endIndex, in: value)
+        var joining = IndexSet()
+        for match in Self.joiningLetters.matches(in: value, range: full) {
+            let span = try source.range(match.range.location..<(match.range.location + match.range.length), in: .utf16)
+            joining.insert(integersIn: try source.convert(span, to: .unicodeScalar).bounds)
+        }
+        return joining
+    }
+
     func lengthAdjustments(shaped: [Int: TextBlob]) throws -> [ArraySlice<TextLengthAdjustment>] {
+        let joining: IndexSet
+        if let source = shaped[0]?.mapping?.coverage.source,
+           parts.contains(where: { $0.pathID == nil && $0.letterSpacing != 0 }) {
+            joining = try cursiveScalars(in: source)
+        } else {
+            joining = IndexSet()
+        }
         var clusters: [InlineCluster] = []
         var boundaries: [Int: Int] = [:]
         var partRanges: [Range<Int>] = []
@@ -51,11 +72,18 @@ extension TextContent {
                 chunk += 1
             }
             try builder.gradients.charge(mapping.clusters.count)
+            var cursiveRuns = Set<Int>()
+            if part.pathID == nil, !joining.isEmpty {
+                for cluster in mapping.clusters where joining.intersects(integersIn: cluster.source.bounds) {
+                    cursiveRuns.insert(cluster.runIndex)
+                }
+            }
             for cluster in mapping.clusters {
                 let position = positions[cluster.source.bounds.lowerBound]
                 let offset = (part.font.orientation == .horizontal ? position.dx : position.dy) ?? 0
                 clusters.append(InlineCluster(width: cluster.inlineWidth(in: mapping), offset: offset, chunk: chunk,
-                                              adjustment: TextLengthAdjustment(spacing: part.pathLetterSpacing)))
+                                              cursive: cursiveRuns.contains(cluster.runIndex),
+                                              adjustment: TextLengthAdjustment(spacing: part.letterSpacing)))
             }
             boundaries[part.range.lowerBound] = start
             partRanges.append(start..<clusters.count)
@@ -63,9 +91,11 @@ extension TextContent {
         boundaries[positions.count] = clusters.count
 
         // Each adjacent cluster contributes half its tracking to the gap.
+        // Without a cursive elongation pass, keep joined shaped runs intact.
         for i in clusters.indices {
             let next = i + 1
-            if next == clusters.endIndex || clusters[i].chunk != clusters[next].chunk {
+            if next == clusters.endIndex || clusters[i].chunk != clusters[next].chunk ||
+                clusters[i].cursive || clusters[next].cursive {
                 clusters[i].adjustment.spacing = 0
             } else {
                 let gap = clusters[i].adjustment.spacing / 2 + clusters[next].adjustment.spacing / 2
