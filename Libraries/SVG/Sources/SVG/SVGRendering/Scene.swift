@@ -567,6 +567,7 @@ final class SceneBuilder {
      */
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?, definition: Affine2D? = nil) throws {
+        if id == 0, document.hasEmptyRootViewport { return }
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
         if ancestors.contains(id) {

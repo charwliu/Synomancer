@@ -466,6 +466,84 @@ final class SVGTests: XCTestCase {
         XCTAssertThrowsError(try doc.scene())
     }
 
+    func testLiteralEntitiesRetainNamespacesAndAttributeQuoting() throws {
+        let doc = try document("""
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "unused.dtd" [
+          <!ENTITY ink "green">
+          <!ENTITY label 'one "two"'>
+          <!ENTITY drawing "<rect id='tile' width='10' height='10'/><use l:href='#tile' x='20'/>">
+        ]>
+        <svg width="40" height="20" xmlns:l="http://www.w3.org/1999/xlink">
+          <g fill="&ink;" aria-label="&label;">&drawing;</g>
+          <rect x="30" width="8" height="8" aria-label="&label;"/>
+        </svg>
+        """)
+        let scene = try doc.scene()
+        XCTAssertTrue(doc.references.isEmpty)
+        XCTAssertEqual(paths(scene).count, 3)
+        XCTAssertEqual(scene.hitTest(.init(x: 25, y: 5))?.instance.node, "tile")
+        XCTAssertEqual(scene.accessibility.last?.label, "one \"two\"")
+        guard case .color(let value) = paths(scene).first?.paint.fill else { return XCTFail("Expected entity fill") }
+        XCTAssertEqual(value.channels, SIMD4(0, 128.0 / 255.0, 0, 1))
+    }
+
+    func testXMLDeclarationLimitsAndExternalResolutionPolicy() throws {
+        let forbiddenDeclarations = [
+            "<!DOCTYPE svg SYSTEM 'unused.dtd'><svg/>",
+            "<!DOCTYPE svg [<!ENTITY lookup SYSTEM 'unused.svg'>]><svg/>",
+            "<!DOCTYPE svg [<!ENTITY % lookup 'unused'>]><svg/>",
+            "<!DOCTYPE svg [<!ENTITY a 'text'><!ENTITY b '&a;'>]><svg/>",
+            "<!DOCTYPE svg [<!ENTITY a '&#x26;other;'>]><svg/>",
+            "<!DOCTYPE svg [<!ATTLIST svg width CDATA '10'>]><svg/>",
+            "<!DOCTYPE svg [<!ENTITY a '<script/>'>]><svg>&a;</svg>",
+        ]
+        for xml in forbiddenDeclarations {
+            XCTAssertThrowsError(try document(xml), xml)
+        }
+        let repeated = String(repeating: "&label;", count: 10)
+        let xml = "<!DOCTYPE svg [<!ENTITY label 'abcdefghijabcdefghijabcdefghij'>]><svg><title>\(repeated)</title></svg>"
+        let data = Data(xml.utf8)
+        XCTAssertThrowsError(try SVGDocument(data: data, source: "a.svg", limits: SVGLimits(inputBytes: data.count + 5))) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try document(xml, visits: 5)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testWindows1251NormalizesTextAndCDATA() throws {
+        var bytes = Data("<?xml version='1.0' encoding='Windows-1251'?><svg><rect width='1' height='1'><title><![CDATA[".utf8)
+        let greeting: [UInt8] = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]
+        bytes.append(contentsOf: greeting + [32] + greeting)
+        bytes.append(contentsOf: "]]></title></rect></svg>".utf8)
+        let doc = try SVGDocument(data: bytes, source: "a.svg", limits: SVGLimits())
+        XCTAssertEqual(try doc.scene().accessibility.first?.label, "Привет Привет")
+        XCTAssertThrowsError(try SVGDocument(
+            data: Data("<?xml version='1.0' encoding='unrecognized'?><svg/>".utf8),
+            source: "a.svg", limits: SVGLimits()))
+        XCTAssertThrowsError(try document("<?xml version='1.0'encoding='Windows-1251'?><svg/>"))
+        XCTAssertThrowsError(try SVGDocument(data: Data([0xEF, 0xBB, 0xBF]) + bytes,
+                                            source: "a.svg", limits: SVGLimits()))
+        XCTAssertNoThrow(try document("<?xml version='1.0' encoding='UTF-8' standalone='yes'?><svg/>"))
+        XCTAssertThrowsError(try SVGDocument(
+            data: bytes, source: "a.svg", limits: SVGLimits(inputBytes: bytes.count)))
+    }
+
+    func testExplicitNonpositiveRootSizeBuildsTransparentScene() throws {
+        for size in ["width='-50' height='100'", "width='100' height='0'"] {
+            let doc = try document("<svg \(size) viewBox='0 0 40 60'><rect width='20' height='20'/></svg>")
+            XCTAssertNil(doc.intrinsicSize)
+            let scene = try doc.scene(viewport: .init(width: 40, height: 60))
+            XCTAssertEqual(scene.bounds.size, .init(width: 40, height: 60))
+            XCTAssertTrue(scene.commands.isEmpty)
+            XCTAssertNil(scene.hitTest(.init(x: 10, y: 10)))
+        }
+        let host = try document(##"<svg><use href="b.svg#root"/></svg>"##)
+        let emptySVG = "<svg id='root' width='0' height='20'><rect width='10' height='10'/></svg>"
+        let resources = ["images/b.svg": SVGResource(bytes: Data(emptySVG.utf8), revision: "fixture")]
+        XCTAssertTrue(paths(try host.scene(resources: resources)).isEmpty)
+    }
+
     func testBudgetsAndInvalidGeometry() throws {
         XCTAssertThrowsError(try document("<svg><g/></svg>", depth: 1))
         XCTAssertThrowsError(try document("<svg><g/></svg>", visits: 1))

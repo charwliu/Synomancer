@@ -154,21 +154,18 @@ final class XMLReader: NSObject, XMLParserDelegate {
     init(_ limits: SVGLimits) { self.limits = limits; segments = limits.pathElements }
 
     /**
-     * @brief 解析 UTF-8 SVG 数据并构建内部节点树与 `id` 索引。
+     * @brief 规范化 SVG 文字编码并构建内部节点树与 `id` 索引。
      *
      * @param data 待解析的原始 XML 字节数据。
      * @throws SVGError.limitExceeded 当输入字节数、元素深度、节点数、属性数或路径段总数超出限制时抛出。
-     * @throws SVGError.invalidDocument 当数据非有效 UTF-8、包含空字节或 `<!DOCTYPE`/`<!ENTITY`、XML 语法错误或根元素不是 `svg` 时抛出。
+     * @throws SVGError.invalidDocument 当编码、实体声明、XML 语法或根元素不受支持时抛出。
      * @throws SVGError.forbiddenResource 当遇到脚本、动画、`foreignObject`、`on*` 事件属性或处理指令时抛出。
      * @throws SVGError.unsupported 当元素属于不受支持的命名空间时抛出。
      * @throws CancellationError 当当前并发任务被取消时抛出。
      */
     func read(_ data: Data) throws {
         try Task.checkCancellation()
-        guard data.count <= limits.inputBytes else { throw SVGError.limitExceeded }
-        guard String(data: data, encoding: .utf8) != nil, !data.contains(0),
-              data.range(of: Data("<!DOCTYPE".utf8)) == nil, data.range(of: Data("<!ENTITY".utf8)) == nil else { throw SVGError.invalidDocument }
-        let parser = XMLParser(data: data)
+        let parser = XMLParser(data: try SVGXMLInput.prepare(data, limits: limits))
         parser.shouldProcessNamespaces = true
         parser.shouldReportNamespacePrefixes = true
         parser.shouldResolveExternalEntities = false
@@ -323,5 +320,10 @@ final class XMLReader: NSObject, XMLParserDelegate {
      */
     func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
         stop(parser, SVGError.forbiddenResource)
+    }
+
+    func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? {
+        stop(parser, SVGError.forbiddenResource)
+        return nil
     }
 }

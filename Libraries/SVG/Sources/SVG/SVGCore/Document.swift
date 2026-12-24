@@ -42,13 +42,15 @@ public struct SVGDocument: Sendable {
     private let links: [SVGReference]
     /// @brief 从根元素 `width`、`height` 与 `viewBox` 推导出的固有尺寸缓存。
     private let intrinsic: Size2D?
+    /// A nonpositive explicit root size produces a transparent scene.
+    let hasEmptyRootViewport: Bool
     /// @brief 文档中引用的外部相对资源列表，供宿主提前预取。
     public var references: [SVGReference] { links }
-    /// @brief 文档的固有尺寸；当根元素未提供绝对宽高且无 `viewBox` 时为 `nil`。
+    /// @brief 文档可用于布局的正固有尺寸，缺失或根视口为空时为 `nil`。
     public var intrinsicSize: Size2D? { intrinsic }
 
     /**
-     * @brief 从 UTF-8 编码的 SVG XML 字节数据解析并初始化 SVG 文档。
+     * @brief 从受支持编码的 SVG XML 字节数据解析并初始化 SVG 文档。
      *
      * @param data SVG 文档原始字节数据。
      * @param source 文档来源路径或标识，用作外部引用的基准路径。
@@ -135,7 +137,8 @@ public struct SVGDocument: Sendable {
             return try svgLength(value, basis: basis, viewport: base)
         }
         let w = try absolute(a["width"], base.width), h = try absolute(a["height"], base.height)
-        if w == nil, h == nil, box == nil {
+        hasEmptyRootViewport = w.map { $0 <= 0 } == true || h.map { $0 <= 0 } == true
+        if hasEmptyRootViewport || (w == nil && h == nil && box == nil) {
             intrinsic = nil
         } else {
             let width = w ?? (box == nil ? base.width : (h ?? base.height) * (base.width / base.height))
