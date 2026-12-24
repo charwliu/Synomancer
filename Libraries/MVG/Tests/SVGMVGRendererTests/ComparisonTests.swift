@@ -1,7 +1,9 @@
 import Foundation
+import CoreText
 import Metal
 import ImageIO
 import GraphicsCore
+import GraphicsCoreHB
 import SVG
 import SVGSystemRenderer
 import SVGMVGRenderer
@@ -13,6 +15,112 @@ final class ComparisonTests: XCTestCase {
     private func scene(_ xml: String) throws -> SVGScene {
         let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
         return try doc.scene(text: SVGCoreTextProvider())
+    }
+
+    private func variableFont() throws -> URL {
+        try XCTUnwrap(Bundle.module.url(forResource: "TriangleVariable", withExtension: "ttf",
+                                        subdirectory: "Fixtures"))
+    }
+
+    func testHarfBuzzVariableFontInstances() throws {
+        let fonts = try HarfBuzzFonts(files: [variableFont()])
+        let family = "GC Test Triangle"
+        let source = TextIndexMap("A")
+        let range = try source.range(0..<1, in: .utf8)
+        func shape(weight: Double = 400, width: Double = 1, style: FontStyle = .normal,
+                   face: String? = nil, axes: [String: Double] = [:]) throws -> TextBlob {
+            try fonts.shape(range, request: FontRequest(
+                descriptor: .init(families: [family], face: face, weight: weight, width: width, variations: axes),
+                size: 20, style: style, language: nil, script: nil,
+                features: FontFeatures([:]), orientation: .horizontal))
+        }
+        func advance(_ blob: TextBlob) throws -> Double {
+            try XCTUnwrap(blob.runs.first?.glyphs.first).advance.x
+        }
+        func outline(_ blob: TextBlob) throws -> [PathElement2D] {
+            let run = try XCTUnwrap(blob.runs.first)
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            return try XCTUnwrap(blob.fonts.outline(glyph.id, in: run.font))
+        }
+        let regular = try shape()
+        let heavy = try shape(weight: 800)
+        let midpoint = try shape(weight: 800, axes: ["wght": 600])
+        let named = try shape(face: "TriangleGraphicsCore-Heavy")
+        let subfamily = try shape(face: "Heavy")
+        let clamped = try shape(axes: ["wght": 10_000])
+        let defaultAxis = try shape(weight: 800, axes: ["wght": 400])
+        let regularRun = try XCTUnwrap(regular.runs.first)
+        let heavyRun = try XCTUnwrap(heavy.runs.first)
+        XCTAssertEqual(regularRun.font.scope, heavyRun.font.scope)
+        XCTAssertNotEqual(regularRun.font, heavyRun.font)
+        XCTAssertEqual(try advance(heavy), 16, accuracy: 0.001)
+        XCTAssertEqual(try advance(regular), 8, accuracy: 0.001)
+        XCTAssertEqual(try advance(midpoint), 12, accuracy: 0.001)
+        XCTAssertEqual(try advance(named), 16, accuracy: 0.001)
+        XCTAssertEqual(try advance(subfamily), 16, accuracy: 0.001)
+        XCTAssertEqual(try advance(clamped), 16, accuracy: 0.001)
+        XCTAssertEqual(defaultAxis.runs.first?.font, regularRun.font)
+        XCTAssertNotEqual(try outline(regular), try outline(heavy))
+        XCTAssertEqual(try regular.fonts.face(regularRun.font).metrics.ascent, 0.8, accuracy: 0.001)
+        XCTAssertEqual(try heavy.fonts.face(heavyRun.font).metrics.ascent, 0.9, accuracy: 0.001)
+
+        let narrow = try shape(width: 0.75)
+        let slantedNarrow = try shape(width: 0.75, style: .oblique(degrees: 20))
+        let multidimensional = try shape(face: "Narrow Slanted")
+        XCTAssertEqual(try advance(narrow), 6, accuracy: 0.001)
+        XCTAssertEqual(try advance(multidimensional), 6, accuracy: 0.001)
+        XCTAssertEqual(try outline(multidimensional), try outline(slantedNarrow))
+        XCTAssertNotEqual(try outline(multidimensional), try outline(narrow))
+        XCTAssertNotEqual(try outline(shape(style: .italic)), try outline(regular))
+        let override = try shape(face: "TriangleGraphicsCore-NarrowSlanted", axes: ["wdth": 125])
+        XCTAssertEqual(try advance(override), 10, accuracy: 0.001)
+        XCTAssertEqual(try outline(override), try outline(shape(width: 1.25, style: .oblique(degrees: 20))))
+        XCTAssertEqual(try advance(shape(width: 1.25, axes: ["wdth": 50, "TEST": 20])), 6, accuracy: 0.001)
+    }
+
+    func testHarfBuzzVariableAxesPreserveStaticFallback() throws {
+        let staticFont = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
+        let file = try XCTUnwrap(CTFontCopyAttribute(staticFont, kCTFontURLAttribute) as? URL)
+        let fonts = try HarfBuzzFonts(files: [variableFont(), file])
+        let source = TextIndexMap("AΩ")
+        let range = try source.range(0..<source.text.utf8.count, in: .utf8)
+        func shape(axes: [String: Double]) throws -> TextBlob {
+            try fonts.shape(range, request: FontRequest(
+                descriptor: .init(families: ["GC Test Triangle", "Helvetica"], variations: axes),
+                size: 20, style: .normal, language: nil, script: nil,
+                features: FontFeatures([:]), orientation: .horizontal))
+        }
+        let normal = try shape(axes: [:])
+        let varied = try shape(axes: ["wght": 800, "wdth": 75])
+        XCTAssertEqual(normal.runs.count, 2)
+        XCTAssertEqual(varied.runs.count, 2)
+        XCTAssertNotEqual(normal.runs.first?.font, varied.runs.first?.font)
+        XCTAssertEqual(normal.runs.last?.font, varied.runs.last?.font)
+        XCTAssertEqual(normal.runs.last?.glyphs.first?.advance, varied.runs.last?.glyphs.first?.advance)
+    }
+
+    func testHarfBuzzVariationSVGSystemAndMetal() async throws {
+        let data = Data("""
+            <svg width="144" height="60" font-size="40">
+              <g font-family="GC Test Triangle">
+                <text x="2" y="44" font-stretch="narrower" font-variation-settings="invalid">A</text>
+                <text x="30" y="44" font-variation-settings="'wght' 800">A</text>
+                <text x="106" y="44" font-stretch="75%">A</text>
+              </g>
+              <text x="68" y="44" font-family="Missing, TriangleGraphicsCore-Heavy">A</text>
+            </svg>
+            """.utf8)
+        let document = try SVGDocument(data: data, source: "axis-variation.svg", limits: SVGLimits())
+        let provider = try SVGHarfBuzzProvider(fontFiles: [variableFont()])
+        let scene = try document.scene(text: provider)
+        let bytes = try await compare(scene, label: "harfbuzz-variable-font", tolerance: 1)
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { bytes[4 * (144 * y + x) + 3] }
+        XCTAssertGreaterThan(alpha(9, 41), 200)
+        XCTAssertEqual(alpha(24, 41), 0)
+        XCTAssertGreaterThan(alpha(53, 41), 200)
+        XCTAssertGreaterThan(alpha(91, 41), 200)
+        XCTAssertGreaterThan(alpha(113, 41), 200)
+        XCTAssertEqual(alpha(120, 41), 0)
     }
 
     private func system(_ scene: SVGScene, _ w: Int, _ h: Int) throws -> [UInt8] {

@@ -28,6 +28,14 @@ public struct HarfBuzzFonts: FontResources {
         faces = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
     }
 
+    private init(base: Self, variants: [OpenTypeFace]) {
+        scope = base.scope
+        ordered = base.ordered
+        var faces = base.faces
+        for variant in variants { faces[variant.id] = variant }
+        self.faces = faces
+    }
+
     public var fonts: Set<FontID> { Set(faces.keys) }
 
     private func lookup(_ id: FontID) throws -> OpenTypeFace {
@@ -130,6 +138,12 @@ private final class Outline {
 }
 
 private final class OpenTypeFace: @unchecked Sendable {
+    struct NamedStyle {
+        let index: UInt32
+        let postScript: String?
+        let subfamily: String?
+    }
+
     let font: OpaquePointer
     let id: FontID
     let units: Int
@@ -137,6 +151,8 @@ private final class OpenTypeFace: @unchecked Sendable {
     let weight: Double
     let width: Double
     let italic: Bool
+    let axes: [hb_ot_var_axis_info_t]
+    let namedStyles: [NamedStyle]
     var scale: Double { Double(units) }
 
     init(blob: OpaquePointer, index: UInt32, id: FontID) throws {
@@ -147,22 +163,102 @@ private final class OpenTypeFace: @unchecked Sendable {
         self.id = id
         font = hb_font_create(face)!
         hb_ot_font_set_funcs(font)
-        let english = hb_language_from_string("en", -1)
         names = [HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY,
-                 HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].compactMap { name in
-            let length = hb_ot_name_get_utf8(face, name.rawValue, english, nil, nil)
-            guard length > 0, length < 4096 else { return nil }
-            var capacity = length + 1
-            var bytes = [UInt8](repeating: 0, count: Int(capacity))
-            bytes.withUnsafeMutableBytes {
-                _ = hb_ot_name_get_utf8(face, name.rawValue, english, &capacity, $0.baseAddress?.assumingMemoryBound(to: CChar.self))
-            }
-            return String(decoding: bytes.prefix(Int(capacity)), as: UTF8.self).lowercased()
+                 HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].compactMap {
+            Self.name(in: face, id: $0.rawValue)
+        }
+        var axisCount = hb_ot_var_get_axis_count(face)
+        var axes = [hb_ot_var_axis_info_t](repeating: hb_ot_var_axis_info_t(), count: Int(axisCount))
+        if axisCount > 0 { _ = hb_ot_var_get_axis_infos(face, 0, &axisCount, &axes) }
+        self.axes = Array(axes.prefix(Int(axisCount)))
+        namedStyles = (0..<hb_ot_var_get_named_instance_count(face)).map { index in
+            NamedStyle(index: index,
+                postScript: Self.name(in: face, id: hb_ot_var_named_instance_get_postscript_name_id(face, index)),
+                subfamily: Self.name(in: face, id: hb_ot_var_named_instance_get_subfamily_name_id(face, index)))
         }
         weight = Double(hb_style_get_value(font, HB_STYLE_TAG_WEIGHT))
         width = Double(hb_style_get_value(font, HB_STYLE_TAG_WIDTH)) / 100
         italic = hb_style_get_value(font, HB_STYLE_TAG_ITALIC) > 0
         hb_font_make_immutable(font)
+    }
+
+    private init(base: OpenTypeFace, font: OpaquePointer) {
+        id = FontID(scope: base.id.scope, instance: SIMD2(
+            UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
+        self.font = font
+        units = base.units
+        names = base.names
+        weight = base.weight
+        width = base.width
+        italic = base.italic
+        axes = base.axes
+        namedStyles = base.namedStyles
+    }
+
+    private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t) -> String? {
+        guard id != HB_OT_NAME_ID_INVALID.rawValue else { return nil }
+        let english = hb_language_from_string("en", -1)
+        let length = hb_ot_name_get_utf8(face, id, english, nil, nil)
+        guard length > 0, length < 4096 else { return nil }
+        var capacity = length + 1
+        var bytes = [UInt8](repeating: 0, count: Int(capacity))
+        bytes.withUnsafeMutableBytes {
+            _ = hb_ot_name_get_utf8(face, id, english, &capacity, $0.baseAddress?.assumingMemoryBound(to: CChar.self))
+        }
+        return String(decoding: bytes.prefix(Int(capacity)), as: UTF8.self).lowercased()
+    }
+
+    func closest(_ value: Double, axis tag: hb_tag_t, default defaultValue: Double) -> Double {
+        guard let axis = axes.first(where: { $0.tag == tag }) else { return defaultValue }
+        return min(max(value, Double(axis.min_value)), Double(axis.max_value))
+    }
+
+    func instance(for request: FontRequest, named index: UInt32?) throws -> OpenTypeFace {
+        guard !axes.isEmpty else { return self }
+        var preferred: [hb_tag_t: Double] = [:]
+        let face = hb_font_get_face(font)
+        if let index {
+            var count = UInt32(axes.count)
+            var values = [Float](repeating: 0, count: axes.count)
+            _ = hb_ot_var_named_instance_get_design_coords(face, index, &count, &values)
+            for axis in axes where axis.axis_index < count {
+                preferred[axis.tag] = Double(values[Int(axis.axis_index)])
+            }
+        } else {
+            preferred[HB_STYLE_TAG_WEIGHT.rawValue] = request.descriptor.weight
+            preferred[HB_STYLE_TAG_WIDTH.rawValue] = 100 * request.descriptor.width
+            let italicTag = HB_STYLE_TAG_ITALIC.rawValue
+            let slantTag = HB_STYLE_TAG_SLANT_ANGLE.rawValue
+            let hasItalic = axes.contains { $0.tag == italicTag }
+            let hasSlant = axes.contains { $0.tag == slantTag }
+            switch request.style {
+            case .normal:
+                preferred[italicTag] = 0
+                preferred[slantTag] = 0
+            case .italic:
+                preferred[italicTag] = 1
+                preferred[slantTag] = hasItalic ? 0 : -14
+            case .oblique(let degrees):
+                preferred[italicTag] = hasSlant ? 0 : 1
+                preferred[slantTag] = -degrees
+            }
+        }
+        for (tag, value) in request.descriptor.variations {
+            preferred[hb_tag_from_string(tag, -1)] = value
+        }
+        let coords = axes.compactMap { axis -> hb_variation_t? in
+            guard let value = preferred[axis.tag] else { return nil }
+            let clamped = Float(min(max(value, Double(axis.min_value)), Double(axis.max_value)))
+            guard clamped != axis.default_value else { return nil }
+            return hb_variation_t(tag: axis.tag, value: clamped)
+        }
+        guard !coords.isEmpty else { return self }
+        // The default subfont functions delegate to their parent and would use its axis coordinates.
+        guard let instance = hb_font_create(face) else { throw FontError.limitExceeded }
+        hb_ot_font_set_funcs(instance)
+        hb_font_set_variations(instance, coords, UInt32(coords.count))
+        hb_font_make_immutable(instance)
+        return OpenTypeFace(base: self, font: instance)
     }
 
     deinit { hb_font_destroy(font) }
@@ -219,7 +315,6 @@ private enum CJKFallback {
 extension HarfBuzzFonts {
     /// Shapes a text range with the supplied faces, selecting fallback at grapheme boundaries.
     public func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
-        guard request.descriptor.variations.isEmpty else { throw FontError.unsupported }
         let source = input.source
         let bounds = try source.convert(input, to: .utf8).bounds
         let text = String(decoding: Array(source.text.utf8).dropFirst(bounds.lowerBound).prefix(bounds.count), as: UTF8.self)
@@ -231,16 +326,54 @@ extension HarfBuzzFonts {
         func ranked(_ faces: [OpenTypeFace]) -> [OpenTypeFace] {
             faces.sorted {
                 func distance(_ face: OpenTypeFace) -> Double {
-                    abs(face.weight - request.descriptor.weight)
-                        + 100 * abs(face.width - request.descriptor.width)
-                        + (face.italic == italic ? 0 : 1000)
+                    let weight = request.descriptor.weight
+                    let width = 100 * request.descriptor.width
+                    let angle: Double
+                    switch request.style {
+                    case .normal: angle = 0
+                    case .italic: angle = -14
+                    case .oblique(let degrees): angle = -degrees
+                    }
+                    let matchesStyle = face.italic == italic
+                        || face.closest(italic ? 1 : 0, axis: HB_STYLE_TAG_ITALIC.rawValue, default: -1) == (italic ? 1 : 0)
+                        || face.closest(angle, axis: HB_STYLE_TAG_SLANT_ANGLE.rawValue, default: .infinity) == angle
+                    return abs(face.closest(weight, axis: HB_STYLE_TAG_WEIGHT.rawValue, default: face.weight) - weight)
+                        + abs(face.closest(width, axis: HB_STYLE_TAG_WIDTH.rawValue, default: face.width * 100) - width)
+                        + (matchesStyle ? 0 : 1000)
                 }
                 return distance($0) < distance($1)
             }
         }
-        let requested = ([request.descriptor.face].compactMap { $0 } + request.descriptor.families)
-            .flatMap { family in ranked(ordered.filter { $0.names.contains(family.lowercased()) }) }
+        var named: [FontID: UInt32] = [:]
+        var requested: [OpenTypeFace] = []
+        var seen: Set<FontID> = []
         let fallback = ranked(ordered)
+        let families = request.descriptor.families.map { $0.lowercased() }
+        func append(_ face: OpenTypeFace, named index: UInt32?) {
+            guard seen.insert(face.id).inserted else { return }
+            requested.append(face)
+            named[face.id] = index
+        }
+        func appendExactMatches(for name: String) {
+            for face in fallback {
+                if let style = face.namedStyles.first(where: { $0.postScript == name }) {
+                    append(face, named: style.index)
+                } else if face.names.contains(name) {
+                    append(face, named: nil)
+                }
+            }
+        }
+        if let name = request.descriptor.face?.lowercased() {
+            appendExactMatches(for: name)
+            for family in families {
+                for face in fallback where face.names.contains(family) {
+                    if let style = face.namedStyles.first(where: { $0.subfamily == name }) {
+                        append(face, named: style.index)
+                    }
+                }
+            }
+        }
+        for family in families { appendExactMatches(for: family) }
         guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
         let localized = CJKFallback.preferredFamilies(for: request.language)
             .flatMap { family in fallback.filter { $0.names.contains(family) } }
@@ -264,8 +397,16 @@ extension HarfBuzzFonts {
         guard utf8.count <= Int(Int32.max) else { throw FontError.limitExceeded }
         var runs: [GlyphRun] = []
         var clusters: [GlyphCluster] = []
-        for (face, segment) in segments {
+        var instances: [FontID: OpenTypeFace] = [:]
+        for (baseFace, segment) in segments {
             try Task.checkCancellation()
+            let face: OpenTypeFace
+            if let instance = instances[baseFace.id] {
+                face = instance
+            } else {
+                face = try baseFace.instance(for: request, named: named[baseFace.id])
+                instances[baseFace.id] = face
+            }
             guard let buffer = hb_buffer_create() else {
                 throw FontError.limitExceeded
             }
@@ -314,6 +455,8 @@ extension HarfBuzzFonts {
             runs.append(try GlyphRun(font: face.id, fontSize: request.size, glyphs: glyphs,
                 orientation: request.orientation, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)))
         }
-        return try TextBlob(mapping: TextMapping(runs: runs, coverage: input, clusters: clusters, carets: []), fonts: self)
+        let variants = instances.values.filter { faces[$0.id] == nil }
+        let resources = variants.isEmpty ? self : Self(base: self, variants: variants)
+        return try TextBlob(mapping: TextMapping(runs: runs, coverage: input, clusters: clusters, carets: []), fonts: resources)
     }
 }

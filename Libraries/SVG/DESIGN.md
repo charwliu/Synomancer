@@ -537,7 +537,15 @@ HarfBuzz 负责 OpenType 塑形和字形提取。ImageIO 解码内嵌 PNG，字�
 `FontResources` 交给系统和 MVG 渲染器。现有 `SVGCoreTextProvider` 继续用于对照。
 
 HarfBuzz 后端的回退范围为传入的字体文件。当前按字素选择回退字体，并按连续字体段塑形。
-完整的混合方向分段、可变字体实例和无 PNG 的彩色绘制格式仍需补充。
+完整的混合方向分段和无 PNG 的彩色绘制格式仍需补充。
+对于可变字体，HarfBuzz 将字体请求中的字重、字宽和字形风格映射到可用的
+OpenType 轴。SVG 的 `font-weight`、`font-stretch` 和 `font-style` 可通过 CSS 或
+呈现属性声明。`font-variation-settings` 可以覆盖轴坐标，超出字体
+范围的值会限制到轴端点。不支持该轴的回退字体继续使用自身字面。
+SVG 的 `font-family` 候选项可以使用命名实例的 PostScript 名称，按候选顺序查找。
+塑形、度量和绘制使用保存在 `TextBlob` 中的同一个字体实例。
+[可变字体专项](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+检查轴坐标、命名实例、度量和轮廓，并对照系统与 Metal 的整页及局部绘制。
 旧式竖排的侧转文字使用 OpenType x-height，和默认 Core Text 路径共享 SVG 基线定位逻辑。
 `SVGHarfBuzzProvider` 随 SwiftPM 提供，暂未纳入冻结接口。独立编译且仅引入 Core Text 的阅读器测试继续使用 `SVGCoreTextProvider`。
 
@@ -562,3 +570,8 @@ python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=j
 ```
 
 在 iPad 模拟器验证时为同一条命令加上 `--ipad <Simulator-UDID>`。
+
+接入可变字体后，macOS 与 iPad 模拟器上的 HarfBuzz 和 Core Text 均通过
+系统与 Metal 渲染器的 594 个严格用例。1,679 个全量用例的逐例判定保持一致，
+系统和 Metal 分别匹配 1,467 和 1,468 张参考图。两端也通过 3 个
+`font-stretch` 用例及上面的日文回退用例。

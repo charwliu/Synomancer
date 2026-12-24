@@ -12,6 +12,12 @@
 
 GraphicsCoreHB 是额外的可选塑形产品，使用包内 CHarfBuzz 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
 
+GraphicsCoreHB 根据 `FontRequest` 将字重、字宽、斜体和倾斜角映射到字面支持的
+`wght`、`wdth`、`ital`、`slnt`。`FontDescriptor.face` 可以指定命名实例的
+PostScript 名称，或按请求的字体族顺序查找实例的子族名称。命名实例提供初始坐标，
+显式轴值可覆盖这些坐标。按各轴范围截断坐标，缺失的轴不影响回退字体。已定位的字形、
+度量、轮廓和位图通过同一份不可变字体租约供系统绘制与 Metal 重放。
+
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |

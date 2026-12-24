@@ -31,6 +31,14 @@ extension CSSSyntax {
     static let widths = ["ultra-condensed": 0.5, "extra-condensed": 0.625, "condensed": 0.75,
         "semi-condensed": 0.875, "normal": 1, "semi-expanded": 1.125, "expanded": 1.25,
         "extra-expanded": 1.5, "ultra-expanded": 2]
+
+    static func fontWidth(_ value: String) -> Double? {
+        if let width = widths[value.lowercased()] { return width }
+        guard value.hasSuffix("%"), let percentage = Double(value.dropLast()),
+              percentage.isFinite, percentage > 0 else { return nil }
+        let width = percentage / 100
+        return width > 0 ? width : nil
+    }
     /// @brief `font-size` 绝对字号关键字到像素大小的映射表。
     static let sizes: [String: Double] = ["xx-small": 9, "x-small": 10, "small": 13, "medium": 16,
         "large": 18, "x-large": 24, "xx-large": 32, "xxx-large": 48]
@@ -147,10 +155,9 @@ extension CSSComputedStyle {
             default: weight = Double(value) ?? .nan
             }
         }
-        if let value = local("font-stretch")?.lowercased() {
-            if let ratio = CSSSyntax.widths[value] { width = ratio }
-            else if value.hasSuffix("%"), let percent = Double(value.dropLast()) { width = percent / 100 }
-            else { throw CSSError.unsupported(value) }
+        if let value = local("font-stretch") {
+            guard let ratio = CSSSyntax.fontWidth(value) else { throw CSSError.unsupported(value) }
+            width = ratio
         }
         if let value = local("font-style")?.lowercased() {
             switch value {

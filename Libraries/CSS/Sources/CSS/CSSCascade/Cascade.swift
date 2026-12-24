@@ -401,6 +401,11 @@ private enum Properties {
         case "mask-type":
             let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return keyword != "alpha" && keyword != "luminance" && !CSSSyntax.wide(keyword)
+        case "font-stretch", "font-variation-settings":
+            let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if CSSSyntax.wide(tokens) { return false }
+            return name == "font-stretch" ? CSSSyntax.fontWidth(tokens) == nil
+                : (try? CSSSyntax.variations(tokens)) == nil
         default:
             return false
         }
