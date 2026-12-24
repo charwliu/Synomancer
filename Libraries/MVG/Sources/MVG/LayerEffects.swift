@@ -50,16 +50,18 @@ package struct LayerLighting: Sendable {
     let surfaceScale, constant: Double
     let exponent: Double?
     let kernel: Size2D?
+    let usesUserSpaceNormalByDefault: Bool
     let area: Rect2D?
 
     package init(light: Light, color: ColorValue, surfaceScale: Double, constant: Double, exponent: Double?,
-                 kernel: Size2D?, area: Rect2D?) {
+                 kernel: Size2D?, usesUserSpaceNormalByDefault: Bool, area: Rect2D?) {
         self.light = light
         self.color = color
         self.surfaceScale = surfaceScale
         self.constant = constant
         self.exponent = exponent
         self.kernel = kernel
+        self.usesUserSpaceNormalByDefault = usesUserSpaceNormalByDefault
         self.area = area
     }
 }

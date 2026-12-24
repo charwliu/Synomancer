@@ -13,8 +13,10 @@ func renderLighting(_ input: CGContext, _ output: CGContext, rect: CGRect,
     let scale = SIMD2(Double(width) / rect.width, Double(height) / rect.height)
     let unitsPerPixel = SIMD2(1.0, 1.0) / scale
     let origin = SIMD2(Double(rect.minX), Double(rect.minY))
-    let units = info.kernel.map { SIMD2($0.width, $0.height) } ?? SIMD2(1.0, 1.0)
-    let spacing = info.kernel == nil ? SIMD2(1.0, 1.0) : units / unitsPerPixel
+    let onePixel = SIMD2(1.0, 1.0)
+    let units = info.kernel.map { SIMD2($0.width, $0.height) }
+        ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : onePixel)
+    let spacing = info.kernel == nil ? onePixel : units / unitsPerPixel
     guard (spacing.x + spacing.y + origin.x + origin.y + unitsPerPixel.x + unitsPerPixel.y).isFinite,
           units.x > 0, units.y > 0 else { throw SVGError.invalidGeometry }
     let spaceName = linear ? CGColorSpace.extendedLinearSRGB : CGColorSpace.extendedSRGB

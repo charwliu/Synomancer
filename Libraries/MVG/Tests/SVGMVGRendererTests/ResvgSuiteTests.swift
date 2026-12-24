@@ -212,6 +212,12 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/text/em-and-ex-coordinates.svg":
             // The pinned Noto Sans Regular face has sxHeight 536 and 1,000 units/em.
             replacement = (#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)
+        case "filters/feSpecularLighting/with-fePointLight.svg":
+            // One offscreen pixel at 500 × 500 over the 200 × 200 viewBox.
+            replacement = ("<feSpecularLighting ", #"<feSpecularLighting kernelUnitLength="0.4" "#)
+        case "filters/feSpecularLighting/lighting-color=hsla.svg":
+            replacement = (#"lighting-color="hsla(120, 100%, 25%, 0.5)""#,
+                           #"kernelUnitLength="0.4" lighting-color="hsl(120, 100%, 25%)""#)
         default:
             throw SVGError.unsupported("No pixel equivalence fixture for \(name)")
         }

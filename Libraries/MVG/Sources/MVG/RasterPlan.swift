@@ -343,10 +343,10 @@ extension RasterPlan {
             case .lighting(let info, let linear):
                 let unitsPerPixel = SIMD2(1.0, 1.0) / layer.scale
                 let origin = layer.origin
-                // The default differentiates in the intermediate pixel grid.
-                // An explicit kernel instead sets a distance in user units.
-                let units = info.kernel.map { SIMD2($0.width, $0.height) } ?? SIMD2(1.0, 1.0)
-                let spacing = info.kernel == nil ? SIMD2(1.0, 1.0) : units / unitsPerPixel
+                let onePixel = SIMD2(1.0, 1.0)
+                let units = info.kernel.map { SIMD2($0.width, $0.height) }
+                    ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : onePixel)
+                let spacing = info.kernel == nil ? onePixel : units / unitsPerPixel
                 let converted = try InputConversion(from: info.color.space, to: linear ? .linearSRGB : .sRGB)
                     .apply(SIMD4<Float>(info.color.channels))
                 let box = info.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))

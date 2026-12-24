@@ -283,6 +283,13 @@ public enum SVGMaskMode: Sendable {
     public let exponent: Double?
     public let kernel: Size2D?
     public let area: Rect2D?
+
+    // Point specular shading combines the normal with a vector from a user-space
+    // position. Express the default one-pixel Sobel step in those same units.
+    public var usesUserSpaceNormalByDefault: Bool {
+        if case .point = light { return exponent != nil }
+        return false
+    }
 }
 
 @_spi(MVG) public struct SVGConvolution: Sendable {

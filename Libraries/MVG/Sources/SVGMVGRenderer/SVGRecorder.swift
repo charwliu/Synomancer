@@ -173,7 +173,8 @@ private final class Builder {
                 }
                 return .lighting(.init(light: light, color: info.color, surfaceScale: info.surfaceScale,
                     constant: info.constant, exponent: info.exponent,
-                    kernel: info.kernel, area: info.area), linear: !options.sRGBSteps.contains(index))
+                    kernel: info.kernel, usesUserSpaceNormalByDefault: info.usesUserSpaceNormalByDefault,
+                    area: info.area), linear: !options.sRGBSteps.contains(index))
             }
             if let functions = options.transfers[index] {
                 let channels = functions.map { function -> LayerChannelFunction in

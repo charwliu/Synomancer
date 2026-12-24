@@ -698,6 +698,32 @@ macOS 和 iPad 模拟器分别用 HarfBuzz、Core Text 完成 1,679 例全量对
 另三个 `feTile` 用例误差下降，原判定保持一致。系统和 Metal 分别匹配 1,530 和 1,531 例，
 其余用例的像素指标一致，解析和场景构建失败均为 0。
 
+#### MVG 第六十七阶段点光源镜面反射采样
+
+`feSpecularLighting` 使用点光源时，两个后端仍对离屏图像的相邻像素采样，
+并按每轴实际比例将一个像素换算为用户空间距离。高度图法线因此与点光源的位置向量
+使用相同单位。显式 `kernelUnitLength` 优先。漫反射、远光源及聚光灯继续沿用
+既有采样规则。新增非等比放大及缩小用例，逐像素核对隐式默认值与等价的显式步长。
+[Filter Effects 1 的表面法线定义](https://www.w3.org/TR/filter-effects-1/#feDiffuseLightingElement)
+
+固定 resvg 测试集有两个点光源镜面反射样例。两例均保留 500 × 500 原始 PNG 的 RGBA
+判定，另检查亮区、斜面和裁剪外 Alpha，并与显式 `kernelUnitLength="0.4"` 的重放逐像素
+比较。`lighting-color=hsla.svg` 同时用相同 RGB 的不透明 HSL 验证光源颜色的 Alpha
+不影响镜面反射。该 PNG 的斜面覆盖来自早期采样，新的 RGBA 超差仍在报告中可见。
+两例另用原 SVG 在 resvg 0.51.0 重新生成参考图，按同一 RGBA 阈值对照。
+
+| resvg 0.51.0 重绘 | 系统平均 RGBA 通道差 | Metal 平均 RGBA 通道差 |
+| --- | ---: | ---: |
+| `with-fePointLight.svg` | 4.173 → 0.762 | 4.171 → 0.430 |
+| `lighting-color=hsla.svg` | 0.503 | 0.303 |
+
+两端的四组独立重绘比较均匹配。点光源斜面样点 `(150,150)` 的重绘 Alpha 为 47，
+修复后系统和 Metal 分别为 52 和 47。原始参考图和全图阈值继续用于固定版本调查。
+
+两端的 HarfBuzz 与 Core Text 配置均通过 678 例严格回归，并完成 1,679 例全量调查。
+两个点光源样例以外的 1,677 例原始像素指标一致。HSLA 用例与固定旧图的平均通道差
+为 3.310 和 3.317，严格回归同时检查新版重绘采样与显式步长等价性。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

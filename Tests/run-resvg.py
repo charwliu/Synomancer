@@ -17,6 +17,8 @@ REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
 COLOR_DODGE = "painting/mix-blend-mode/color-dodge.svg"
 EMOJIS = "text/text/emojis.svg"
 JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
+POINT_SPECULAR = "filters/feSpecularLighting/with-fePointLight.svg"
+HSLA_SPECULAR = "filters/feSpecularLighting/lighting-color=hsla.svg"
 BACKENDS = ("system", "metal")
 TEXT_EQUIVALENCE_CASES = {
     "text/font-size/negative-size.svg",
@@ -24,6 +26,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
 }
+LIGHTING_EQUIVALENCE_CASES = {POINT_SPECULAR, HSLA_SPECULAR}
 SMOKE = [
     "filters/enable-background/accumulate-with-new.svg",
     "filters/enable-background/accumulate.svg",
@@ -229,7 +232,7 @@ SMOKE = [
     "filters/fePointLight/custom-attributes.svg",
     "filters/fePointLight/default-attributes.svg",
     "filters/fePointLight/primitiveUnits=objectBoundingBox.svg",
-    "filters/feSpecularLighting/lighting-color=hsla.svg",
+    HSLA_SPECULAR,
     "filters/feSpecularLighting/specularExponent=0.svg",
     "filters/feSpecularLighting/specularExponent=256.svg",
     "filters/feSpecularLighting/with-feDistantLight.svg",
@@ -735,12 +738,13 @@ def font_profile(fonts):
     return "custom"
 
 
-# These fixed PNGs alter transparency relative to both the SVG and a fresh
-# resvg 0.51.0 render. Keep their raw verdict and check actual alpha separately.
+# Check actual alpha against a fresh resvg 0.51.0 render independently of
+# the raw verdict for the historical PNG.
 # Each probe is (x, y, minimum alpha, maximum alpha) in the 500 × 500 image.
-FILTER_MATTE_ALPHA = {
+FILTER_ALPHA_PROBES = {
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
-    "filters/feSpecularLighting/with-fePointLight.svg": [(250, 250, 255, 255), (220, 210, 188, 202)],
+    POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
+    HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
     "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg": [(250, 250, 79, 83), (400, 400, 0, 0)],
     "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
     "filters/filter/complex-order-and-xlink-href.svg": [(250, 250, 255, 255), (20, 20, 0, 0)],
@@ -757,13 +761,13 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     "structure/use/xlink-to-an-external-file.svg",
-} | FILTER_MATTE_ALPHA.keys()
+} | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
         return "difference"
-    if case in WHITE_MATTE_CASES:
+    if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:
         return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
@@ -776,7 +780,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
     known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK} | WHITE_MATTE_CASES
-    equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
+    equivalents = LIGHTING_EQUIVALENCE_CASES | (TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set())
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
@@ -790,7 +794,7 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
             matte_mismatch = name in WHITE_MATTE_CASES and (
                 row.get("meanOnWhite", float("inf")) >= 3 or row.get("outliersOnWhite", float("inf")) >= 0.055
             )
-            probes = FILTER_MATTE_ALPHA.get(name, [])
+            probes = FILTER_ALPHA_PROBES.get(name, [])
             alpha = row.get("filterAlphaSamples", [])
             alpha_mismatch = len(alpha) != len(probes) or any(
                 not minimum <= value <= maximum for (_, _, minimum, maximum), value in zip(probes, alpha)
@@ -827,8 +831,8 @@ def main():
         fonts.append(font)
     names = fixtures(args.fetch)
     profile = font_profile(fonts)
-    equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
-    selected = names if args.survey else SMOKE + sorted(equivalents | FILTER_MATTE_ALPHA.keys())
+    equivalents = LIGHTING_EQUIVALENCE_CASES | (TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set())
+    selected = names if args.survey else SMOKE + sorted((equivalents | FILTER_ALPHA_PROBES.keys()) - set(SMOKE))
     if args.prefix is not None:
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
@@ -849,8 +853,8 @@ def main():
                                          whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
                                          filterAlphaProbes={
                                              name: [dict(x=x, y=y, minimum=minimum, maximum=maximum)
-                                                    for x, y, minimum, maximum in FILTER_MATTE_ALPHA[name]]
-                                             for name in selected if name in FILTER_MATTE_ALPHA
+                                                    for x, y, minimum, maximum in FILTER_ALPHA_PROBES[name]]
+                                             for name in selected if name in FILTER_ALPHA_PROBES
                                          },
                                          expectedStatuses=expectations)))
     if args.ipad:
