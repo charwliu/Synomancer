@@ -422,7 +422,7 @@ extension SceneBuilder {
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
      * 当前支持 `feImage`、`feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
-     * `feBlend`、`feMerge`、`feMorphology`、`feComponentTransfer` 与 `feComposite`，限制原语数量不超过 64 个，按当前段已有结果校验 `in`/`result`。
+     * `feBlend`、`feMerge`、`feMorphology`、`feComponentTransfer`、`feConvolveMatrix` 与 `feComposite`，限制原语数量不超过 64 个，按当前段已有结果校验 `in`/`result`。
      *
      * @param filter 解析后的滤镜模板属性及原语索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -490,12 +490,12 @@ extension SceneBuilder {
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
-            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur"].contains(node.name) else {
+            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix"].contains(node.name) else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
             var encoded = false
-            if isLighting || ["feColorMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if isLighting || ["feColorMatrix", "feConvolveMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -573,6 +573,18 @@ extension SceneBuilder {
                 let extra = steps.count - start - 1
                 guard remaining >= extra else { throw SVGError.limitExceeded }
                 remaining -= extra
+            case "feConvolveMatrix":
+                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                if let info = try convolution(a, map: map, area: area) {
+                    options.convolutions[start] = info
+                    steps.append(.colorMatrix(identityRGBA))
+                } else if let area {
+                    options.convolutions[start] = .init(order: .init(1, 1), target: .zero, weights: [1],
+                        bias: 0, edge: .duplicate, preserveAlpha: false, unitLength: nil, area: area)
+                    steps.append(.colorMatrix(identityRGBA))
+                } else {
+                    steps.append(.offset(.zero))
+                }
             case "feComponentTransfer":
                 options.transfers[start] = try componentTransfer(child)
                 steps.append(.colorMatrix(identityRGBA))

@@ -19,14 +19,14 @@ private func hueBlend(_ source: SIMD3<Double>, _ backdrop: SIMD3<Double>) -> SIM
     return l + delta
 }
 
-private func decodeChannel(_ value: UInt8, _ alpha: UInt8, linear: Bool) -> Double {
+func decodeChannel(_ value: UInt8, _ alpha: UInt8, linear: Bool) -> Double {
     guard alpha > 0 else { return 0 }
     let v = Double(value) / Double(alpha)
     guard linear else { return v }
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
 }
 
-private func encodeChannel(_ value: Double, _ alpha: Double, linear: Bool) -> UInt8 {
+func encodeChannel(_ value: Double, _ alpha: Double, linear: Bool) -> UInt8 {
     let v = min(1, max(0, value))
     let encoded = linear ? (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055) : v
     return UInt8((encoded * alpha * 255).rounded())
@@ -269,7 +269,10 @@ extension Planner {
                                     out, mode: mode, linear: linear)
                 }
             case .colorMatrix(let matrix):
-                if let light = group.filterOptions.lighting[index] {
+                if let convolution = group.filterOptions.convolutions[index] {
+                    try self.convolve(layer, out, rect: rect, info: convolution,
+                                      linear: !group.filterOptions.sRGBSteps.contains(index))
+                } else if let light = group.filterOptions.lighting[index] {
                     try renderLighting(layer, out, rect: rect, info: light,
                                        linear: !group.filterOptions.sRGBSteps.contains(index))
                 } else if let functions = group.filterOptions.transfers[index] {

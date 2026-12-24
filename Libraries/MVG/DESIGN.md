@@ -1255,3 +1255,11 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例全量对照。�
 [系统绘制](../SVG/Sources/SVGSystemRenderer/Lighting.swift)和 [Metal 内核](Sources/MVG/Kernels/layer_effect.metal)从 Alpha 高度图计算法线，分别输出漫反射和 Blinn–Phong 镜面反射。在保存结果前应用子区域裁剪。Metal 使用一次计算提交和一张受预算约束的目标表面。分块重放沿用完整滤镜范围，避免分块边界截断光照输入。
 
 在 macOS 和 iPad Pro 13 英寸（M5）模拟器上，50 个照明样例均通过场景构建，47 个在系统和 Metal 路径匹配，严格集扩至 373 例。全量 1,679 例中系统匹配 1,241 例、Metal 匹配 1,243 例。3 个镜面样例仍有预乘 RGBA 差异，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第三十八阶段 · SVG 矩阵卷积
+
+[解析器](../SVG/Sources/SVG/SVGRendering/Convolution.swift)按 SVG 核顺序、目标点及默认除数生成归一化权重，明确区分无效核的输入传递和超限核的拒绝。重复、循环和透明三种边界延伸使用相同的输入图像范围，显式核间距通过双线性采样支持非整数设备像素距离。Metal 独立计算整数像素坐标和小数偏移，避免远距离循环采样丢失像素位置。
+
+[系统路径](../SVG/Sources/SVGSystemRenderer/Convolution.swift)逐像素转换输入并复用工作缓冲。[Metal 路径](Sources/MVG/Kernels/layer_effect.metal)需要变换插值空间时复用已有的颜色转换步骤，随后以计算着色器执行卷积。两条路径都在输出加入 bias、按 preserveAlpha 处理通道、转换回工作色彩空间并裁剪到原语子区域。分块渲染保留完整滤镜输入。核大小、实际采样总量及中间表面分别计入资源限制。
+
+在 macOS 和 iPad Pro 13 英寸（M5）模拟器的全量 1,679 例对照中，25 个卷积用例均进入绘制。10 个双后端匹配并纳入严格集，严格集增至 383 例。滤镜场景失败由 113 降至 88，系统和 Metal 分别匹配 1,251 和 1,253 例。剩余卷积图像差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。

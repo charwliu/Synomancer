@@ -64,7 +64,35 @@ package struct LayerLighting: Sendable {
     }
 }
 
+package struct LayerConvolution: Sendable {
+    // Values are shared with layer_effect.metal, pass 16.
+    package enum Edge: UInt32, Sendable {
+        case duplicate = 0, wrap = 1, none = 2
+    }
+
+    let order, target: SIMD2<Int>
+    let weights: [Double]
+    let bias: Double
+    let edge: Edge
+    let preserveAlpha: Bool
+    let unitLength: Size2D?
+    let area: Rect2D?
+
+    package init(order: SIMD2<Int>, target: SIMD2<Int>, weights: [Double], bias: Double, edge: Edge,
+                 preserveAlpha: Bool, unitLength: Size2D?, area: Rect2D?) {
+        self.order = order
+        self.target = target
+        self.weights = weights
+        self.bias = bias
+        self.edge = edge
+        self.preserveAlpha = preserveAlpha
+        self.unitLength = unitLength
+        self.area = area
+    }
+}
+
 package enum LayerFilter: Sendable {
+    case convolve(LayerConvolution, linear: Bool)
     case lighting(LayerLighting, linear: Bool)
     case componentTransfer([LayerChannelFunction], linear: Bool)
     case composite(LayerComposite, linear: Bool)

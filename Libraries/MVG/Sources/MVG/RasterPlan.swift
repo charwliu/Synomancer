@@ -284,6 +284,31 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .convolve(let info, let linear):
+                let distance = info.unitLength.map { SIMD2($0.width, $0.height) * layer.scale } ?? .init(1, 1)
+                guard distance.x > 0, distance.y > 0, distance.max() <= 1_048_576,
+                      info.order.x > 0, info.order.y > 0, info.order.x <= 256, info.order.y <= 256,
+                      info.weights.count == info.order.x * info.order.y, info.weights.count <= 256,
+                      (0..<info.order.x).contains(info.target.x), (0..<info.order.y).contains(info.target.y)
+                else { throw MVGError.capacityExceeded }
+                let integral = SIMD2(floor(distance.x), floor(distance.y))
+                let fraction = distance - integral
+                let fractional = fraction.x != 0 || fraction.y != 0
+                let samples = info.weights.count * (fractional ? 4 : 1)
+                guard rect.width * rect.height <= 256_000_000 / samples else { throw MVGError.capacityExceeded }
+                let direction = transfer(linear)
+                if direction != 0 {
+                    // Share the existing transfer pass instead of converting each tap.
+                    try step(&self, [11, direction], intermediate: true)
+                }
+                let box = info.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
+                let values: [Float] = [
+                    16, -direction, Float(info.order.x), Float(info.order.y), Float(info.target.x), Float(info.target.y),
+                    info.preserveAlpha ? 1 : 0, Float(info.edge.rawValue), Float(info.bias),
+                    Float(integral.x), Float(integral.y), box.x, box.y, box.z, box.w,
+                    Float(fraction.x), Float(fraction.y)
+                ]
+                try step(&self, values + info.weights.map(Float.init))
             case .lighting(let info, let linear):
                 let unitsPerPixel = SIMD2(1.0, 1.0) / layer.scale
                 let origin = layer.origin

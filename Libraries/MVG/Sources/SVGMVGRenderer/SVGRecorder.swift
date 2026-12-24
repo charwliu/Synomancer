@@ -145,6 +145,16 @@ private final class Builder {
             if let source = options.references[index] { return .reference(source) }
             return .offset(p.x, p.y)
         case .colorMatrix(let values):
+            if let info = options.convolutions[index] {
+                let edge: LayerConvolution.Edge = switch info.edge {
+                case .duplicate: .duplicate
+                case .wrap: .wrap
+                case .none: .none
+                }
+                return .convolve(.init(order: info.order, target: info.target, weights: info.weights, bias: info.bias,
+                    edge: edge, preserveAlpha: info.preserveAlpha, unitLength: info.unitLength, area: info.area),
+                    linear: !options.sRGBSteps.contains(index))
+            }
             if let info = options.lighting[index] {
                 let light: LayerLighting.Light = switch info.light {
                 case .distant(let direction): .distant(direction)

@@ -1,6 +1,6 @@
 import Foundation
 import GraphicsCore
-import SVG
+@_spi(MVG) import SVG
 import XCTest
 
 @MainActor
@@ -30,6 +30,26 @@ final class EffectTests: XCTestCase {
 
     private func groups(_ scene: SVGScene) -> [SVGGroup] {
         scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
+    }
+
+    func testConvolutionDefaultDivisorAndKernelLimits() throws {
+        let drawing = try scene("""
+        <filter id="f">
+          <feConvolveMatrix order="3 1" kernelMatrix=".1 .2 -.3" divisor="0" result="edge"/>
+          <feConvolveMatrix order="2 1" kernelMatrix="2 3" in="edge"/>
+        </filter>
+        <rect width="70" height="40" filter="url(#f)"/>
+        """)
+        let filter = try XCTUnwrap(groups(drawing).first)
+        let kernels = filter.filterOptions.convolutions
+        XCTAssertEqual(kernels[0]?.weights, [-0.3, 0.2, 0.1])
+        XCTAssertEqual(kernels[1]?.weights, [0.6, 0.4])
+        XCTAssertThrowsError(try scene("""
+        <filter id="f"><feConvolveMatrix order="17 17" kernelMatrix="1"/></filter>
+        <rect width="70" height="40" filter="url(#f)"/>
+        """)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
     }
 
     func testFilterTemplateChainsAndInvalidReferences() throws {

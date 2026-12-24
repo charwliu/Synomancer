@@ -116,6 +116,73 @@ inline float4 lighting(texture2d<float, access::sample> src, uint2 xy, float hei
         * (coverage.x * coverage.y) : float4(0);
 }
 
+inline float4 convolution_texel(texture2d<float, access::sample> src, int2 at, int2 extent,
+                                uint edge, bool preserve) {
+    if (any(at < 0) || any(at >= extent)) {
+        if (edge == 2) return float4(0);
+        if (edge == 1) {
+            // Use a true modulo for taps beyond more than one image period.
+            at %= extent;
+            at = select(at, at + extent, at < 0);
+        } else {
+            at = clamp(at, int2(0), extent - 1);
+        }
+    }
+    float4 pixel = src.read(uint2(at));
+    if (preserve && pixel.a > 0) pixel.rgb /= pixel.a;
+    return pixel;
+}
+
+inline float4 convolution_sample(texture2d<float, access::sample> src, int2 i, float2 f, int2 extent,
+                                 uint edge, bool preserve) {
+    float4 a = convolution_texel(src, i, extent, edge, preserve);
+    if (all(f == 0)) return a;
+    float4 b = convolution_texel(src, i + int2(1, 0), extent, edge, preserve);
+    float4 c = convolution_texel(src, i + int2(0, 1), extent, edge, preserve);
+    float4 d = convolution_texel(src, i + int2(1, 1), extent, edge, preserve);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+inline float4 convolve(texture2d<float, access::sample> src, uint2 xy, float centerAlpha, constant float *p) {
+    float2 lo = max(float2(xy), float2(p[11], p[12]));
+    float2 hi = min(float2(xy) + 1, float2(p[13], p[14]));
+    float2 coverage = saturate(hi - lo);
+    bool preserve = p[6] != 0;
+    if (any(coverage == 0) || (preserve && centerAlpha == 0)) return float4(0);
+
+    int2 extent = int2(src.get_width(), src.get_height());
+    int2 order = int2(p[2], p[3]);
+    int2 target = int2(p[4], p[5]);
+    uint edge = uint(p[7]);
+    int2 step = int2(p[9], p[10]);
+    float2 fraction = float2(p[15], p[16]);
+    bool fractional = any(fraction != 0);
+    float4 sum = float4(0);
+    for (int y = 0; y < order.y; ++y) {
+        for (int x = 0; x < order.x; ++x) {
+            float weight = p[17 + y * order.x + x];
+            if (weight == 0) continue;
+            // Keep the pixel index exact even if distant taps exceed the
+            // range where Float can distinguish adjacent pixels.
+            int2 delta = int2(x, y) - target;
+            int2 tap = int2(xy) + delta * step;
+            float4 texel;
+            if (fractional) {
+                float2 offset = float2(delta) * fraction;
+                texel = convolution_sample(src, tap + int2(floor(offset)), fract(offset), extent, edge, preserve);
+            } else {
+                texel = convolution_texel(src, tap, extent, edge, preserve);
+            }
+            sum += texel * weight;
+        }
+    }
+    float alpha = preserve ? centerAlpha : saturate(sum.a + p[8]);
+    if (alpha == 0) return float4(0);
+    float3 rgb = sum.rgb + p[8] * alpha;
+    float3 straight = saturate(preserve ? rgb : rgb / alpha);
+    return float4(saturate(filter_transfer(straight, p[1])) * alpha, alpha) * (coverage.x * coverage.y);
+}
+
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::read> other [[texture(1)]],
                          texture2d<float, access::write> dst [[texture(2)]],
@@ -167,6 +234,9 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
+        case 16:
+            a = convolve(src, xy, a.a, p);
+            break;
         case 15:
             a = lighting(src, xy, a.a, p);
             break;

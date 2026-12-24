@@ -260,6 +260,66 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testConvolutionKernelOrientationEdgesAndAlpha() async throws {
+        let sparseKernel = ([".5"] + Array(repeating: "0", count: 127) + [".5"]).joined(separator: " ")
+        let operations = [
+            #"order="3 1" kernelMatrix="1 0 0" edgeMode="duplicate""#,
+            #"order="3 1" kernelMatrix="1 0 0" edgeMode="wrap""#,
+            #"order="2 1" targetX="0" kernelMatrix="1 0" edgeMode="none""#,
+            #"order="2 1" targetX="0" kernelMatrix="1 0" preserveAlpha="true""#,
+            #"order="2 1" targetX="0" kernelMatrix="1 0" kernelUnitLength=".5 1""#,
+            #"order="1" kernelMatrix="0" bias=".5" x="1" width="1""#,
+            #"order="3" kernelMatrix="1" result="unchanged""#,
+            #"order="129 1" targetX="128" kernelMatrix="\#(sparseKernel)" kernelUnitLength="1048576 1" edgeMode="wrap""#,
+        ]
+        let rows = operations.enumerated().map { row, attributes in
+            """
+            <filter id="f\(row)" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                    x="0" y="\(row)" width="3" height="1">
+              <feConvolveMatrix \(attributes)/>
+            </filter>
+            <g filter="url(#f\(row))">
+              <rect y="\(row)" width="1" height="1" fill="red" fill-opacity="\(row == 3 ? ".5" : "1")"/>
+              <rect x="1" y="\(row)" width="1" height="1" fill="\(row == 3 || row == 4 ? "blue" : "lime")"/>
+              <rect x="2" y="\(row)" width="1" height="1" fill="blue"/>
+            </g>
+            """
+        }.joined()
+        let xml = "<svg width='8' height='8'>\(rows)</svg>"
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "convolution.svg", limits: SVGLimits())
+        let scene = try doc.scene()
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,
+            bytesPerRow: 32, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 8)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        ctx.flush()
+        let renderable = try SVGMVGDocument(scene: scene)
+        let metal = try await renderSVG(renderable)
+        let tile = try await renderSVG(renderable, tile: .init(x: 1, y: 0, width: 2, height: 8))
+        let samples: [(x: Int, y: Int, rgba: [Int])] = [
+            (0, 0, [0, 255, 0, 255]), (2, 0, [0, 0, 255, 255]), (2, 1, [255, 0, 0, 255]),
+            (2, 2, [0, 0, 0, 0]), (0, 3, [0, 0, 128, 128]), (0, 4, [128, 0, 128, 255]),
+            (0, 5, [0, 0, 0, 0]), (1, 5, [64, 64, 64, 128]), (0, 6, [255, 0, 0, 255]),
+            (1, 7, [0, 128, 128, 255])
+        ]
+        try withExtendedLifetime(ctx) {
+            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            for (x, y, expected) in samples {
+                let offset = (y * 8 + x) * 4
+                for i in 0..<4 {
+                    XCTAssertEqual(Int(system[offset + i]), expected[i], accuracy: 1, "System at \(x), \(y)")
+                    XCTAssertEqual(Int(metal[offset + i]), expected[i], accuracy: 1, "Metal at \(x), \(y)")
+                }
+            }
+        }
+        for row in 0..<8 {
+            XCTAssertEqual(Array(tile[(row * 8)..<(row * 8 + 8)]),
+                           Array(metal[(row * 32 + 4)..<(row * 32 + 12)]))
+        }
+    }
+
     func testGradientBorderAndSlice() async throws {
         let doc = try document("""
         <defs><linearGradient id="base"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
