@@ -963,15 +963,23 @@ extension ReaderMarkdownDocument {
     }
 
     func editingProse(in display: NSRange, replacement: String, addingHTMLBreakAtLineEdge: Bool = false) -> ProseEdit? {
+        guard let selection = Range(display, in: text) else { return nil }
+        let selected = text[selection]
+        if replacement.isEmpty, selected.count == 1, selected.first?.isNewline == true {
+            let completeBreak = Self.completingCRLF(display, in: text as NSString)
+            guard let range = deletedLineBreak(at: completeBreak) else { return nil }
+            return ProseEdit(original: source, markdown: source.replacingCharacters(in: range, with: ""),
+                             caret: NSRange(range, in: source).location)
+        }
         guard let sourceRange = sourceSelection(for: display), let range = Range(sourceRange, in: source) else { return nil }
-        let rendered = text as NSString
         if display.length > 0 {
             let original = String(source[range])
-            let selected = rendered.substring(with: display)
             if !original.utf8.elementsEqual(selected.utf8) {
                 // An implicit line break may represent a blank line or CRLF in the Markdown.
                 // Other gaps can contain syntax or media and cannot safely be replaced here.
-                let fold: (String) -> String = { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+                func fold(_ value: some StringProtocol) -> String {
+                    value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                }
                 guard fold(original).utf8.elementsEqual(fold(selected).utf8),
                       original.contains(where: \.isNewline) || selected.contains(where: \.isNewline) else { return nil }
             }
@@ -988,6 +996,66 @@ extension ReaderMarkdownDocument {
         }
         let updated = source.replacingCharacters(in: range, with: insertion)
         return ProseEdit(original: source, markdown: updated, caret: sourceRange.location + insertion.utf16.count)
+    }
+
+    private func deletedLineBreak(at display: NSRange) -> Range<String.Index>? {
+        let start = display.location
+        let end = NSMaxRange(display)
+        var previous: Int?
+        var following: Int?
+        for block in blocks where block.isProse && block.displayRange.lowerBound <= end && block.displayRange.upperBound >= start {
+            for run in block.runs where run.formula == nil && run.noteImage == nil {
+                guard let span = run.sourceRange else { continue }
+                if run.range == start..<end || (run.range.isEmpty && run.range.lowerBound == start) {
+                    if let range = Range(NSRange(span), in: source), MarkdownParser.isHTMLLineBreak(source[range]) {
+                        // A standalone tag owns its source line. An inline tag owns only the tag.
+                        if run.range.isEmpty {
+                            return Range((source as NSString).lineRange(for: NSRange(span)), in: source)
+                        }
+                        // Return at a source line edge inserts a newline followed by the tag.
+                        if range.lowerBound > source.startIndex, range.upperBound == source.endIndex ||
+                            !source[range.upperBound].isNewline {
+                            let preceding = source.index(before: range.lowerBound)
+                            if source[preceding].isNewline { return preceding..<range.upperBound }
+                        }
+                        return range
+                    }
+                }
+                if run.range.upperBound == start { previous = span.upperBound }
+                if run.range.lowerBound == end, following == nil { following = span.lowerBound }
+            }
+        }
+
+        let gap = sourceSelection(for: display) ?? {
+            guard let previous, let following, previous < following else { return nil }
+            return NSRange(previous..<following)
+        }()
+        guard let gap, gap.length > 0,
+              let range = Range(Self.completingCRLF(gap, in: source as NSString), in: source) else { return nil }
+        let original = source[range]
+        guard let first = original.firstIndex(where: \.isNewline),
+              let last = original.lastIndex(where: \.isNewline) else { return nil }
+        // The active source can expose the literal tag inserted by Return on this line.
+        if revealedSource != nil, original.count == 1, source[range.upperBound...].hasPrefix("<br>") {
+            let tagEnd = source.index(range.upperBound, offsetBy: "<br>".count)
+            if tagEnd == source.endIndex || !source[tagEnd].isNewline { return range.lowerBound..<tagEnd }
+        }
+        let afterLast = source.index(after: last)
+        // Hidden closing/opening delimiters can flank a projected newline. Keep them in the source.
+        guard source[first..<afterLast].allSatisfy(\.isWhitespace) else { return nil }
+        let escapes = source[..<first].reversed().prefix(while: { $0 == "\\" }).count
+        if !escapes.isMultiple(of: 2) { return source.index(before: first)..<afterLast }
+        if original.allSatisfy(\.isWhitespace) { return range }
+        return first..<afterLast
+    }
+
+    private static func completingCRLF(_ range: NSRange, in text: NSString) -> NSRange {
+        // A native edit or a parsed source span can end inside a CRLF pair.
+        var start = range.location
+        var end = NSMaxRange(range)
+        if start > 0, text.character(at: start) == 10, text.character(at: start - 1) == 13 { start -= 1 }
+        if end < text.length, text.character(at: end - 1) == 13, text.character(at: end) == 10 { end += 1 }
+        return NSRange(start..<end)
     }
 
     private func insertionOffset(at location: Int, preferFollowing: Bool? = nil) -> Int? {

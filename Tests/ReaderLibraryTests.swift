@@ -13975,6 +13975,30 @@ struct ReaderLibraryTests {
                 precondition(browse.source.utf8.elementsEqual(raw.utf8))
             }
             let gap = terminator + terminator
+            for (before, separator, after, remaining) in [
+                ("甲🙂", terminator, "乙", ""),
+                ("**甲🙂**", gap, "乙", ""),
+                ("甲🙂", gap, "**乙**", ""),
+                ("甲🙂", "  " + terminator, "乙", "  "),
+                ("甲🙂", "\\" + terminator, "乙", ""),
+                ("甲🙂", "<br/>", "乙", ""),
+                ("甲🙂", terminator + "<br>", "乙", ""),
+                ("甲🙂", gap + "<br>" + terminator, "乙", gap)
+            ] {
+                let raw = before + separator + after
+                let parsed = ReaderMarkdownDocument(raw)
+                let active = parsed.revealingProse(at: (before + separator).utf16.count)
+                let expectedPrefix = before + remaining
+                let projections = !separator.contains("<") || separator == terminator + "<br>" ? [parsed, active] : [parsed]
+                for projection in projections {
+                    let display = projection.text as NSString
+                    let lineStart = display.lineRange(for: display.range(of: "乙")).location
+                    let previous = display.rangeOfComposedCharacterSequence(at: lineStart - 1)
+                    let edit = projection.editingProse(in: previous, replacement: "")
+                    precondition(edit?.markdown == expectedPrefix + after && edit?.caret == expectedPrefix.utf16.count,
+                                 "Deleting in \(raw.debugDescription) produced \(edit?.markdown.debugDescription ?? "nil")")
+                }
+            }
             let explicit = ["甲", "<br>", "<BR />", "乙"].joined(separator: gap)
             let browse = ReaderMarkdownDocument(explicit)
             precondition(browse.text == "甲\n\n\n乙")
