@@ -45,8 +45,14 @@ extension SceneBuilder {
             let vector = target - position
             let length = hypot(hypot(vector.x, vector.y), vector.z)
             let direction = length > 0 ? vector / length : .zero
-            let focus = try number(a, "specularExponent", default: 1)
-            let exponent = focus < 0 ? 1 : focus
+            let exponent: Double
+            do {
+                let focus = try number(a, "specularExponent", default: 1)
+                exponent = focus < 0 ? 1 : focus
+            } catch SVGError.invalidGeometry {
+                // An invalid focus uses the light's default, just like an omitted one.
+                exponent = 1
+            }
             let angle = abs(try number(a, "limitingConeAngle", default: 90))
             let cone = angle >= 90 ? 0 : cos(angle * .pi / 180)
             light = .spot(position: position, direction: direction, exponent: exponent, cone: cone)

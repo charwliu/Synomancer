@@ -219,6 +219,12 @@ final class ResvgSuiteTests: XCTestCase {
         case "filters/feSpotLight/primitiveUnits=objectBoundingBox.svg":
             replacements = [userUnits, (#"x="0.5" y="0.8" z="0.3" pointsAtX="0.6" pointsAtY="0.3" pointsAtZ="0.1""#,
                                         #"x="100" y="148" z="48" pointsAtX="116" pointsAtY="68" pointsAtZ="16""#)]
+        case "filters/feSpotLight/specularExponent=-10.svg":
+            replacements = [(#"specularExponent="-10""#, #"specularExponent="1""#)]
+        case "filters/feSpecularLighting/specularExponent=0.svg":
+            replacements = [(#"specularExponent="0""#, #"specularExponent="1" width="0""#)]
+        case "filters/feSpecularLighting/specularExponent=256.svg":
+            replacements = [(#"specularExponent="256""#, #"specularExponent="1" width="0""#)]
         case "filters/feSpecularLighting/with-fePointLight.svg",
              "filters/feSpecularLighting/with-feSpotLight.svg",
              "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg",

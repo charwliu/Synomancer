@@ -399,6 +399,18 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertGreaterThan(implicitMetal[peak], 0)
     }
 
+    func testInvalidSpotFocusUsesDefaultWithoutDiscardingLighting() async throws {
+        let spot = #"<feSpotLight x="22" y="24" z="20" pointsAtX="25" pointsAtY="24""#
+        for primitive in ["feDiffuseLighting", "feSpecularLighting"] {
+            for focus in ["-10", "bad", "NaN"] {
+                try await assertEquivalentLighting(
+                    width: 96, height: 96,
+                    implicit: #"<\#(primitive)>\#(spot) specularExponent="\#(focus)"/></\#(primitive)>"#,
+                    explicit: #"<\#(primitive)>\#(spot) specularExponent="1"/></\#(primitive)>"#)
+            }
+        }
+    }
+
     func testPositionalSpecularDefaultKernelUsesBothDeviceAxes() async throws {
         let lights = [
             #"<fePointLight x="24" y="24" z="20"/>"#,

@@ -813,6 +813,39 @@ macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 各完成 1,679 例全量对�
 两个包围盒光照用例在各配置中都通过显式坐标逐像素等价检查。全量对照仍记录
 系统 150 例、Metal 149 例既有像素差异。
 
+#### MVG 第七十一阶段剩余光照差异与无效聚光焦度
+
+以固定套件中含 `feDiffuseLighting` 或 `feSpecularLighting` 的 50 例为范围，
+用 resvg 0.51.0 按固定 PNG 的尺寸重新生成参考图。系统和 Metal 对新版重绘各匹配
+30 例。固定套件仅有下表四例光照用例超出原始 RGBA 阈值，四例均与新版重绘匹配，
+并通过显式步长等价比较、斜面及裁剪外的 Alpha 采样。保留固定套件的原始 PNG、
+容差和差异记录。
+
+| 用例 | 系统对固定图 → 新版重绘 | Metal 对固定图 → 新版重绘 |
+| --- | ---: | ---: |
+| `lighting-color=hsla.svg` | 3.310 → 0.503 | 3.317 → 0.303 |
+| `with-fePointLight.svg` | 19.310 → 0.762 | 19.298 → 0.430 |
+| `with-feSpotLight-and-specular-and-exponent.svg` | 9.293 → 0.436 | 9.292 → 0.251 |
+| `with-feSpotLight-and-specularConstant=5.svg` | 82.585 → 0.410 | 82.588 → 0.384 |
+
+表中数值为平均 RGBA 通道绝对误差。直接重绘超差的其余 20 例包括 16 例默认法线尺度、
+2 例包围盒灯位和 2 例指数边界。越界镜面指数和聚光焦度是独立参数。对照副本将
+`feSpecularLighting` 的 0、256 改为有效反射指数并置空原语子区域，两个后端均逐像素
+等价，透明行为符合固定套件的历史兼容策略。指数 0 的新版直接重绘在中心给出
+Alpha 255，固定图和空区域重绘在同一点均为 0。对 `feSpotLight` 的 −10 改用
+显式默认焦度 1，独立重绘与固定图的平均误差从 84.306 降至 1.019，双后端也都和
+显式焦度 1 逐像素一致。这三例纳入固定套件的严格等价检查。
+[SVG 1.1 镜面反射指数范围](https://www.w3.org/TR/SVG11/filters.html#feSpecularLighting)
+
+修复前，`feSpotLight` 的焦度含非法文本或非有限值时，共享场景构建会抛出
+`invalidGeometry`。现在仅在读取光源焦度时恢复到默认值 1，与已有负焦度行为一致。
+双后端回归覆盖漫反射和镜面反射，并确认焦度恢复后仍有可见的光照。
+[Filter Effects 1 聚光灯焦度定义](https://www.w3.org/TR/filter-effects-1/#feSpotLightElement)
+
+macOS 与 iPad 模拟器的 HarfBuzz、Core Text 各通过 678 例严格回归，并完成
+1,679 例全量对照。所有固定图的逐例像素指标与第七十阶段一致。全量对照仍有
+150 个不同用例存在像素差异，其中 149 个为两后端共有，另 1 个仅影响系统后端。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
