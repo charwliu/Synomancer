@@ -153,7 +153,7 @@ final class WideColorTests: XCTestCase {
         try layer.draw(path: Rect2D(x: 0, y: 0, width: 16, height: 32).mvgPath, paint: .init(fill: c))
         let identity = (0..<20).map { $0 % 6 == 0 ? 1.0 : 0.0 }
         let r = try MVGRecorder(bounds: bounds, resources: testResources())
-        try r.composite(layer.finish(), filters: [.matrix(identity), .offset(0.5, 0)],
+        try r.composite(layer.finish(), filters: [.matrix(identity, linear: true), .offset(0.5, 0)],
                         clip: nil, mask: nil, mode: .alpha, opacity: 1)
         let renderer = try MVGRenderer()
         let scene = try await renderer.compile(r.finish())

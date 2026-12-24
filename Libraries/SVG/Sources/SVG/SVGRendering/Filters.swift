@@ -7,6 +7,39 @@ import Foundation
 import GraphicsCore
 
 extension SceneBuilder {
+    // Compile all variants to a row-major matrix on straight RGBA.
+    private func colorMatrix(_ attributes: [String: String]) throws -> [Double] {
+        let type = attributes["type"] ?? "matrix"
+        let identity: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
+        if type == "luminanceToAlpha" {
+            return [0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0.2125,0.7154,0.0721,0,0]
+        }
+        guard ["matrix", "saturate", "hueRotate"].contains(type) else {
+            throw SVGError.unsupported("color matrix")
+        }
+        let values = try svgNumbers(attributes["values"] ?? "", limit: type == "matrix" ? 20 : 1)
+        guard let value = values.first else { return identity }
+        if type == "matrix" {
+            guard values.count == 20 else { throw SVGError.invalidGeometry }
+            return values
+        }
+        // Both transforms interpolate from the same luminance matrix.
+        let weights = [0.213, 0.715, 0.072]
+        let skew = [-0.213, -0.715, 0.928, 0.143, 0.140, -0.283, -0.787, 0.715, 0.072]
+        let angle = value.truncatingRemainder(dividingBy: 360) * .pi / 180
+        let scale = type == "saturate" ? value : cos(angle)
+        let rotation = type == "saturate" ? 0 : sin(angle)
+        guard type != "saturate" || (0...1).contains(value) else { throw SVGError.invalidGeometry }
+        var result = identity
+        for row in 0..<3 {
+            for column in 0..<3 {
+                let i = row * 5 + column
+                result[i] = weights[column] * (1 - scale) + identity[i] * scale + skew[row * 3 + column] * rotation
+            }
+        }
+        return result
+    }
+
     /// A flood defaults independently to the filter rectangle on each axis.
     /// Explicit values use primitiveUnits, then intersect the filter region.
     private func floodArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
@@ -38,7 +71,7 @@ extension SceneBuilder {
     /**
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
-     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`（`matrix` 类型）、`feFlood` 与
+     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood` 与
      * `feBlend`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
@@ -84,6 +117,14 @@ extension SceneBuilder {
             guard node.name == "feFlood" || ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
                 throw SVGError.unsupported("primitive subregion")
             }
+            if node.name == "feColorMatrix" || node.name == "feBlend" {
+                let style = try gradients.style(child)
+                switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
+                case "srgb": options.sRGBSteps.insert(steps.count)
+                case "linearrgb", "auto": break
+                default: throw SVGError.unsupported("color-interpolation-filters")
+                }
+            }
             switch node.name {
             case "feFlood":
                 let style = try gradients.style(child)
@@ -115,22 +156,13 @@ extension SceneBuilder {
                 guard x.isFinite, y.isFinite else { throw SVGError.invalidGeometry }
                 steps.append(.offset(.init(x, y)))
             case "feColorMatrix":
-                guard (a["type"] ?? "matrix") == "matrix" else { throw SVGError.unsupported("color matrix") }
-                let values = try svgNumbers(a["values"] ?? "1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0", limit: 20)
-                guard values.count == 20 else { throw SVGError.invalidGeometry }
-                steps.append(.colorMatrix(values))
+                steps.append(.colorMatrix(try colorMatrix(a)))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
                 let name = reversed ? "SourceGraphic" : a["in2"]
                 let input = name.map { results[$0] } ?? steps.indices.last
                 guard let input, ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
                 else { throw SVGError.unsupported("blend") }
-                let style = try gradients.style(child)
-                switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
-                case "srgb": options.sRGBBlendSteps.insert(steps.count)
-                case "linearrgb", "auto": break
-                default: throw SVGError.unsupported("color-interpolation-filters")
-                }
                 steps.append(.blend(input: input, mode: mode))
             default: throw SVGError.unsupported(node.name)
             }

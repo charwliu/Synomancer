@@ -142,10 +142,10 @@ private final class Builder {
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 return .flood(area, .init(Float(values[4]), Float(values[9]), Float(values[14]), Float(values[19])))
             }
-            return .matrix(values)
+            return .matrix(values, linear: !options.sRGBSteps.contains(index))
         case .blend(let input, let mode):
             guard let blend = SVGGroupBlend(rawValue: mode) else { throw MVGError.unsupportedFeature }
-            return .blend(input, blend.rasterMode, linear: !options.sRGBBlendSteps.contains(index))
+            return .blend(input, blend.rasterMode, linear: !options.sRGBSteps.contains(index))
         }
     }
 

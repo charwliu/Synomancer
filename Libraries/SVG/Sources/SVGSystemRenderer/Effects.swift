@@ -19,6 +19,19 @@ private func hueBlend(_ source: SIMD3<Double>, _ backdrop: SIMD3<Double>) -> SIM
     return l + delta
 }
 
+private func decodeChannel(_ value: UInt8, _ alpha: UInt8, linear: Bool) -> Double {
+    guard alpha > 0 else { return 0 }
+    let v = Double(value) / Double(alpha)
+    guard linear else { return v }
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+}
+
+private func encodeChannel(_ value: Double, _ alpha: Double, linear: Bool) -> UInt8 {
+    let v = min(1, max(0, value))
+    let encoded = linear ? (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055) : v
+    return UInt8((encoded * alpha * 255).rounded())
+}
+
 // Unlike CSS group compositing, feBlend defaults to linear RGB. Convert
 // straight channels before combining both inputs, retaining premultiplied storage.
 private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
@@ -31,9 +44,7 @@ private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGCo
           let dst = backdrop.data?.assumingMemoryBound(to: UInt8.self),
           let output = out.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
     func decode(_ value: UInt8, _ alpha: UInt8) -> Double {
-        let v = Double(value) / Double(max(1, alpha))
-        guard linear else { return v }
-        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        decodeChannel(value, alpha, linear: linear)
     }
     for y in 0..<out.height {
         try Task.checkCancellation()
@@ -66,9 +77,7 @@ private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGCo
             }
             let rgb = u * (a * (1 - b)) + v * (b * (1 - a)) + mixed * (a * b)
             for c in 0..<3 {
-                var value = rgb[c] / alpha
-                if linear { value = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1 / 2.4) - 0.055 }
-                q[c] = UInt8((min(1, max(0, value)) * alpha * 255).rounded())
+                q[c] = encodeChannel(rgb[c] / alpha, alpha, linear: linear)
             }
         }
     }
@@ -156,13 +165,13 @@ extension Planner {
                 try copy(layer, rect.offsetBy(dx: p.x, dy: p.y), out)
             case .blend(let i, let mode):
                 guard results.indices.contains(i) else { throw SVGError.invalidDocument }
-                try filterBlend(layer, results[i], out, mode: mode, linear: !group.filterOptions.sRGBBlendSteps.contains(index))
+                try filterBlend(layer, results[i], out, mode: mode, linear: !group.filterOptions.sRGBSteps.contains(index))
             case .colorMatrix(let matrix):
                 if let area = group.filterOptions.floodAreas[index] {
                     out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])
                     out.fill(try GraphicsCG.rect(area))
                 } else {
-                    try matrixTransform(layer, out, matrix)
+                    try matrixTransform(layer, out, matrix, linear: !group.filterOptions.sRGBSteps.contains(index))
                 }
             case .blur(let x, let y):
                 let temp = try surface(rect, device)
@@ -257,17 +266,19 @@ private func apply(_ mask: CGContext, to layer: CGContext, luminance: Bool, line
  * @param matrix 长度为 20 的行主序 4×5 颜色矩阵系数数组。
  * @throws 当像素访问失败或任务被取消时抛出相应错误。
  */
-private func matrixTransform(_ layer: CGContext, _ out: CGContext, _ matrix: [Double]) throws {
+private func matrixTransform(_ layer: CGContext, _ out: CGContext, _ matrix: [Double], linear: Bool) throws {
     try pixels(layer, out) { p, q in
         let a = Double(p[3])
-        let v = SIMD4(Double(p[0]), Double(p[1]), Double(p[2]), 0) / max(1, a)
+        let v = SIMD3(decodeChannel(p[0], p[3], linear: linear),
+                      decodeChannel(p[1], p[3], linear: linear),
+                      decodeChannel(p[2], p[3], linear: linear))
         func channel(_ i: Int) -> Double {
             let rgb = matrix[i] * v.x + matrix[i+1] * v.y + matrix[i+2] * v.z
             return min(1, max(0, rgb + matrix[i+3] * (a / 255) + matrix[i+4]))
         }
-        let alpha = channel(15) * 255
-        q[3] = UInt8(alpha.rounded())
-        for c in 0..<3 { q[c] = UInt8((channel(c * 5) * alpha).rounded()) }
+        let alpha = channel(15)
+        q[3] = UInt8((alpha * 255).rounded())
+        for c in 0..<3 { q[c] = encodeChannel(channel(c * 5), alpha, linear: linear) }
     }
 }
 

@@ -42,13 +42,13 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
         }
         case 2:
         case 7: {
-            float4 straight = a.a > 0 ? float4(a.rgb / a.a, a.a) : float4(0);
+            float4 straight = a.a > 0 ? float4(filter_transfer(a.rgb / a.a, p[1]), a.a) : float4(0);
             for (uint i = 0; i < 4; ++i) {
-                constant float *row = p + 1 + 5*i;
+                constant float *row = p + 2 + 5*i;
                 float v = dot(straight, float4(row[0], row[1], row[2], row[3])) + row[4];
                 a[i] = (i == 3 || p[0] == 2) ? saturate(v) : v;
             }
-            a.rgb *= a.a;
+            a.rgb = filter_transfer(a.rgb, -p[1]) * a.a;
             break;
         }
         case 10: {

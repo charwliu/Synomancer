@@ -698,3 +698,36 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testMatrixInterpolationAndLinearOutput() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        // Scaling straight white by 0.25 and adding 0.25 before applying alpha gives 94 in linear mode,
+        // 64 in encoded mode. A premultiplied matrix would give a different result.
+        for (attributes, byte, wide) in [("", 94, 0.25), ("color-interpolation-filters='sRGB'", 64, 0.10702)] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" \(attributes)>
+                <feColorMatrix values=".25 0 0 0 .25  0 .25 0 0 .25  0 0 .25 0 .25  0 0 0 1 0"/>
+              </filter>
+              <rect x="16" y="16" width="64" height="32" fill="white" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "matrix-\(byte)", tolerance: 1)
+            let i = 4 * (32 * 96 + 48)
+            XCTAssertEqual(Int(pixels[i]), byte, accuracy: 1)
+            XCTAssertEqual(Int(pixels[i + 3]), 128, accuracy: 1)
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let tile = try await renderer.render(page, request: request)
+            XCTAssertEqual(tile.texture.pixelFormat, .rgba16Float)
+            var sample = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &sample) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(sample.x), wide, accuracy: 0.001)
+            XCTAssertEqual(Double(sample.w), 0.5, accuracy: 0.001)
+        }
+    }
+}

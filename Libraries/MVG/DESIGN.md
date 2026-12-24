@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。继续核对其他滤镜原语的插值空间、文字滤镜边界、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。已统一颜色矩阵和混合的插值空间。继续核对高斯模糊的插值空间、文字滤镜边界、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1135,3 +1135,13 @@ macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配�
 [光栅计划](Sources/MVG/RasterPlan.swift)按离屏表面的实际原点和比例换算填色范围。[效果内核](Sources/MVG/Kernels/layer_effect.metal)按像素与矩形的交叠面积计算覆盖率。RGBA8 表面存储 sRGB，浮点表面存储线性 RGB。空间不一致时对直通道执行传递函数，复用 [blend_mix](Sources/MVG/Kernels/blend.h) 计算重叠颜色，再合成两侧未重叠的贡献。透明像素避免除零。滤镜混合独立于 CSS 组混合。
 
 [双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证灰色 screen 的默认线性结果与显式 sRGB 结果、逐步覆盖继承值、半透明输入和局部重放。macOS 与 iPad 模拟器的 screen 平均通道差分别在系统后端从 4.000988 降至 0.160988、在 Metal 从 4.003036 降至 0.163036。两端严格集扩至 128 例，feBlend 目录 10 例全部匹配。1,679 例全量调查中系统匹配 1,014 例，Metal 匹配 1,016 例，均新增 8 例且无已匹配项退化。尚未覆盖全部 SVG 混合模式和任意滤镜分支。
+
+### 第二十四阶段 · SVG 颜色矩阵与滤镜插值
+
+[SVG 场景](../SVG/Sources/SVG/SVGRendering/Filters.swift)将 matrix、saturate、hueRotate、luminanceToAlpha 展开为同一种矩阵，沿用现有公开命令。每个原语的 color-interpolation-filters 与 feBlend 共享继承和覆盖规则。局部填色仍通过步骤索引识别，直接生成颜色，避免将填色常量误作线性矩阵系数。
+
+[光栅计划](Sources/MVG/RasterPlan.swift)按工作表面和原语空间选择转换方向。[Metal 内核](Sources/MVG/Kernels/layer_effect.metal)先解预乘并转换 RGB，再用同一输入计算四行。Alpha 不执行传递函数。输出 RGB 在预乘前转换回工作空间。浮点表面保留扩展 RGB，仅限制 Alpha。RGBA8 表面限制四个通道。每个矩阵只需一次计算，不增加中间表面。
+
+[对照测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对半透明白色执行带偏置的矩阵。默认 linearRGB 和显式 sRGB 的预乘通道分别为 94 和 64，线性浮点输出分别约为 0.25 和 0.107。整页和局部重放均与系统后端一致。另有[极值测试](Tests/MVGTests/WideColorTests.swift)验证单位矩阵与半像素偏移保留负值和超过 1 的值。
+
+macOS 与 iPad 模拟器的严格集从 128 例增至 139 例，阈值不变。全量 1,679 例中系统匹配 1,023 例，Metal 匹配 1,025 例，各新增 9 例，无原有匹配回退。未写 type 的矩阵样例平均通道差在系统后端由 31.757438 降至 0.108013，在 Metal 由 31.779636 降至 0.084036。五个无效或越界样例保留在全量调查中，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。

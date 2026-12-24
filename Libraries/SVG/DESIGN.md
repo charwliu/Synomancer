@@ -65,17 +65,18 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
-- [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feFlood、feColorMatrix 的 matrix 类型，以及 feBlend 的 normal、multiply、screen、darken、lighten、color-burn、hue。每个 filter 最多 64 个原语。普通步骤依次消费 SourceGraphic 和上一步结果，feFlood 独立生成颜色。feBlend 的 in2 可引用 SourceGraphic 或已命名结果，编译后以从零开始的结果下标引用。前向引用、任意分支、SourceAlpha、非透明边缘延伸及不支持的操作显式失败。
+- [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feFlood、feColorMatrix 的 matrix、saturate、hueRotate、luminanceToAlpha 四种类型，以及 feBlend 的 normal、multiply、screen、darken、lighten、color-burn、hue。每个 filter 最多 64 个原语。普通步骤依次消费 SourceGraphic 和上一步结果，feFlood 独立生成颜色。feBlend 的 in2 可引用 SourceGraphic 或已命名结果，编译后以从零开始的结果下标引用。前向引用、任意分支、SourceAlpha、非透明边缘延伸及不支持的操作显式失败。
 - feFlood 通过 CSS 层叠解析 flood-color 和 flood-opacity，默认黑色和 1，显式 inherit 与 currentColor 由定义树解析。首步填色且不再需要原图时，直接用矩形替换组内绘制命令，保留原图命中和无障碍信息。未指定的子区域分量沿用滤镜区域，显式分量按 primitiveUnits 解析后与滤镜区域相交。纯偏移链逐步裁切并折叠为矩形。退化的滤镜区域不生成像素。
 - 保留 SourceGraphic 或已有中间结果时，sRGB 填色用常量 4×5 矩阵记录颜色，随步骤保存填色子区域。后端在透明表面内只填充相交区域，零位移步骤引用原表面。此路径尚不支持非 sRGB 填色。其他原语的显式子区域与复杂链中逐步传播子区域仍待实现。
-- feBlend 从定义树继承 color-interpolation-filters，默认和 auto 使用 linearRGB，允许逐步指定 sRGB。解预乘后转换输入通道，在指定空间混合并按源覆盖公式合成，再变换回工作空间并预乘。Alpha 始终保持线性。该设置目前只用于 feBlend。缺省 in2 指向上一步，首步指向 SourceGraphic。若 in 指向原图、in2 指向上一步，仅 multiply、screen、darken、lighten 可以交换输入，其他模式拒绝该重排。填色范围与混合空间按编译后的步骤索引传给两个后端，计入保留原图的零位移步骤。
+- feColorMatrix 统一编译为作用于非预乘 RGBA 的行主序 4×5 矩阵。matrix 省略或留空时使用单位矩阵，显式数列须有 20 项。saturate 系数范围为 0 到 1，默认 1。hueRotate 以度为单位，按 360 度取余后计算，默认 0。luminanceToAlpha 将 RGB 清零，以 0.2125、0.7154、0.0721 加权原始直通道生成 Alpha。未知类型、错误长度、越界系数显式失败。
+- feColorMatrix 和 feBlend 从定义树继承 color-interpolation-filters，默认和 auto 使用 linearRGB，允许逐步指定 sRGB。解预乘后转换输入通道，在指定空间应用矩阵或按源覆盖公式混合，再变换回工作空间并预乘。Alpha 始终保持线性。feBlend 缺省 in2 指向上一步，首步指向 SourceGraphic。若 in 指向原图、in2 指向上一步，仅 multiply、screen、darken、lighten 可以交换输入，其他模式拒绝该重排。填色范围与混合空间按编译后的步骤索引传给两个后端，计入保留原图的零位移步骤。
 - [标记](Sources/SVG/SVGRendering/Markers.swift) 在 path、line、polyline 和 polygon 上按 paint-order 插入子命令。支持 strokeWidth、userSpaceOnUse、参考点、独立 viewBox、默认视口裁剪、固定角度、auto 和 auto-start-reverse。曲线使用端点切线，圆弧内部转换节点不添加标记，闭合点保留首尾两枚。context-fill 和 context-stroke 支持纯色及沿原图形坐标绑定的渐变，图案上下文尚未支持。装饰内容不单独生成链接命中或无障碍节点。
 - [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和循环。实际设备倍率和像素格式由后端另行检查。
 
 ### 场景执行规则
 
 - 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
-- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。普通滤镜首输入为 SourceGraphic，后续默认前一结果，blend 可引用原图或此前结果，模式限 normal、multiply、screen。颜色矩阵为行优先 4×5。无效引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
+- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。普通滤镜首输入为 SourceGraphic，后续默认前一结果，blend 可引用原图或此前结果，支持上述七种滤镜混合模式。颜色矩阵为行优先 4×5。无效引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
 - 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。样式 mix-blend-mode 和 isolation 只从 CSS 声明读取，忽略同名 XML 属性。
 - [组混合](Sources/SVG/SVGCore/Types.swift)支持 normal、multiply、screen、overlay、darken、lighten、color-dodge、color-burn、hard-light、soft-light、difference、exclusion、hue、saturation、color、luminosity。普通组允许子项访问背景，isolation 为 isolate 时从透明背景开始。组效果和组透明度完成后才将整组与背景混合。该路径独立于滤镜 feBlend。
 - 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
@@ -260,7 +261,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 128 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 139 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -275,17 +276,17 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第二十三阶段调查与缺口
+#### MVG 第二十四阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 128 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 139 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 1014 | 1016 | 1014 | 0 | 2 |
-| iPad 模拟器 | 1014 | 1016 | 1014 | 0 | 2 |
+| macOS | 1023 | 1025 | 1023 | 0 | 2 |
+| iPad 模拟器 | 1023 | 1025 | 1023 | 0 | 2 |
 
-1. 两端各有 58 例在解析阶段停止，480 例在场景构建阶段停止。filters 的 397 例中，83 例匹配、6 例超差、7 例解析停止、300 例场景停止、1 例因超大模糊半径被预算拒绝。feBlend 的 10 例全部纳入严格集，feFlood 的 8 例、flood-color 的 7 例和 flood-opacity 的 2 例仍全部匹配。两例文本 filter-bbox 仍需核对文字边界。
-2. 两端各后端相对第二十二阶段新增 8 例匹配，其中 7 例原先在场景阶段停止，screen 原先像素超差。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
+1. 两端各有 58 例在解析阶段停止，474 例在场景构建阶段停止。filters 的 397 例中，92 例匹配、3 例超差、7 例解析停止、294 例场景停止、1 例因超大模糊半径被预算拒绝。feBlend 的 10 例全部纳入严格集，feFlood 的 8 例、flood-color 的 7 例和 flood-opacity 的 2 例仍全部匹配。两例文本 filter-bbox 仍需核对文字边界。
+2. 两端各后端相对第二十三阶段新增 9 例匹配，其中 6 例原先在场景阶段停止，3 例原先像素超差。feColorMatrix 的 16 例中 11 例进入严格集，另 5 例因未知类型、矩阵过长或过短、两项标有 UB 的越界饱和度而拒绝构建。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
 3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
 4. painting/stroke-linecap 的 9 项和路径文字的 17 项、writing-mode 的 21 项纳入严格集。writing-mode 共 23 项，余下的 tb-with-rotate 和 tb-with-rotate-and-underline 参考图均标为 UB，仍按原始 RGBA 计为超差。text/textPath 目录 44 项在两端各后端均有 38 项匹配，全部进入绘制，6 项像素超差。
    - writing-mode=tb 已匹配。complex 的参考图仅含 UB 标记，实际图已渲染，仍计为超差。method=stretch 的参考 PNG 与 simple-case 完全相同，另用曲线上的大写 H 验证双侧墨迹扩展、选区、命中和局部重放。

@@ -263,3 +263,32 @@ extension EffectTests {
         guard case .blend(0, "screen") = steps.last else { return XCTFail("lost source index") }
     }
 }
+
+extension EffectTests {
+    func testColorMatrixVariantsAndLimits() throws {
+        func matrix(_ attributes: String) throws -> [Double] {
+            let result = try scene("""
+            <filter id="f"><feColorMatrix \(attributes)/></filter>
+            <rect width="20" height="20" filter="url(#f)"/>
+            """)
+            guard case .colorMatrix(let values) = groups(result).first?.filters.first else {
+                throw SVGError.invalidDocument
+            }
+            return values
+        }
+        let identity = (0..<20).map { $0 % 6 == 0 ? 1.0 : 0.0 }
+        for attrs in ["", "values=''", "type='saturate'", "type='hueRotate'", "type='hueRotate' values='-720'"] {
+            XCTAssertEqual(try matrix(attrs), identity)
+        }
+        let gray = try matrix("type='saturate' values='0'")
+        for i in [0, 5, 10] { XCTAssertEqual(Array(gray[i..<i+5]), [0.213, 0.715, 0.072, 0, 0]) }
+        let hue = try matrix("type='hueRotate' values='-270'")
+        XCTAssertEqual(hue[2], 1, accuracy: 1e-12)
+        XCTAssertEqual(hue[10], -0.574, accuracy: 1e-12)
+        XCTAssertEqual(try matrix("type='luminanceToAlpha'").suffix(5), [0.2125, 0.7154, 0.0721, 0, 0])
+        for attrs in ["type='unknown'", "type='saturate' values='-1'", "type='saturate' values='2'",
+                      "type='hueRotate' values='30 40'", "values='\(String(repeating: "1 ", count: 21))'"] {
+            XCTAssertThrowsError(try matrix(attrs))
+        }
+    }
+}

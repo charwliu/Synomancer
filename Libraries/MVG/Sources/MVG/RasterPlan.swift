@@ -262,6 +262,8 @@ extension RasterPlan {
                 EffectPass(input: output, other: other ?? output, target: id, values: values))
             output = id
         }
+        // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
+        func transfer(_ linear: Bool) -> Float { linear == wide ? 0 : (linear ? 1 : -1) }
         for filter in layer.filters {
             switch filter {
             case .offset(0, 0):
@@ -269,9 +271,9 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
-            case .matrix(let values):
+            case .matrix(let values, let linear):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
-                try step(&self, [wide ? 7 : 2] + values.map(Float.init))
+                try step(&self, [wide ? 7 : 2, transfer(linear)] + values.map(Float.init))
             case .flood(let area, let color):
                 let minX = (area.origin.x - layer.origin.x) * layer.scale.x
                 let minY = (area.origin.y - layer.origin.y) * layer.scale.y
@@ -281,9 +283,7 @@ extension RasterPlan {
                 try step(&self, [10, Float(minX), Float(minY), Float(maxX), Float(maxY), c.x, c.y, c.z, c.w])
             case .blend(let i, let blend, let linear):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
-                // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
-                let transfer: Float = linear == wide ? 0 : (linear ? 1 : -1)
-                try step(&self, [3, Float(blend.rawValue), transfer], other: results[i])
+                try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: results[i])
             case .gaussian(let x, let y):
                 for (axis, sigma) in [x * layer.scale.x, y * layer.scale.y].enumerated() where sigma != 0 {
                     guard sigma > 0, sigma <= 256 else { throw MVGError.capacityExceeded }

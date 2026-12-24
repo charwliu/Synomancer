@@ -291,3 +291,20 @@ extension SystemTests {
         }
     }
 }
+
+extension SystemTests {
+    func testMatrixAlphaAndInterpolationOverride() throws {
+        let source = try document("""
+        <filter id="f" color-interpolation-filters="sRGB">
+          <feColorMatrix type="luminanceToAlpha" style="color-interpolation-filters:linearRGB"/>
+        </filter>
+        <rect width="64" height="32" fill="#808080" fill-opacity=".5" filter="url(#f)"/>
+        """)
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(source.scene(), in: ctx)
+        let value = pixel(ctx, 32, 16)
+        XCTAssertEqual(Array(value.prefix(3)), [0, 0, 0])
+        // The alpha row reads straight linear RGB, independently of input alpha.
+        XCTAssertEqual(Int(value[3]), 55, accuracy: 2)
+    }
+}
