@@ -324,6 +324,44 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(layouts(curved).compactMap { $0.geometry.mapping.carets.first?.position.y }, [67, 65, 67])
     }
 
+    func testHorizontalAlignmentBaselinesUseTheSelectedFontMetrics() throws {
+        for (keyword, expectedY) in [("after-edge", 96.0), ("text-after-edge", 96), ("text-bottom", 96),
+                                     ("ideographic", 96), ("text-top", 116), ("middle", 106),
+                                     ("central", 106), ("mathematical", 108), ("alphabetic", 100)] {
+            let result = try scene("""
+            <g dominant-baseline="middle"><text x="20" y="100" font-size="20"
+              style="alignment-baseline: \(keyword)">A</text></g>
+            """, provider: NativeVerticalText())
+            let layout = try XCTUnwrap(layouts(result).first)
+            let caret = try XCTUnwrap(layout.geometry.mapping.carets.first?.position)
+            XCTAssertEqual(caret.x, 20, accuracy: 0.001)
+            XCTAssertEqual(caret.y, expectedY, accuracy: 0.001, keyword)
+            XCTAssertNotNil(result.hitTest(.init(x: 22, y: expectedY - 1))?.text)
+        }
+        let path = try scene("""
+        <text font-size="20"><textPath path="M20 100H160" alignment-baseline="after-edge"
+          baseline-shift="3">A</textPath></text>
+        """, provider: NativeVerticalText())
+        let caret = try XCTUnwrap(layouts(path).first?.geometry.mapping.carets.first?.position)
+        XCTAssertEqual(caret.x, 20, accuracy: 0.001)
+        XCTAssertEqual(caret.y, 93, accuracy: 0.001)
+    }
+
+    func testLegacyDominantBaselineRescalesAndUsesTheEnclosingScript() throws {
+        let parts = layouts(try scene("""
+        <text x="20" y="100" font-size="20" dominant-baseline="text-top">A<tspan
+          font-size="40" dominant-baseline="reset-size">B<tspan font-size="50"
+          dominant-baseline="no-change">C</tspan></tspan>D</text>
+        <text x="20" y="150" font-size="25" dominant-baseline="use-script">A<tspan>कखग</tspan></text>
+        <text x="20" y="200" font-size="25" dominant-baseline="use-script">水火</text>
+        """, provider: NativeVerticalText()))
+        let expected = [116.0, 132, 132, 116, 166, 166, 195]
+        XCTAssertEqual(parts.count, expected.count)
+        for (part, y) in zip(parts, expected) {
+            XCTAssertEqual(try XCTUnwrap(part.geometry.mapping.carets.first?.position.y), y, accuracy: 0.001)
+        }
+    }
+
     func testVerticalTextLengthUsesNativeAdvancesAcrossUprightAndSidewaysRuns() throws {
         let parts = layouts(try scene("""
         <text x="120" y="100" writing-mode="vertical-rl" text-anchor="middle" textLength="140"

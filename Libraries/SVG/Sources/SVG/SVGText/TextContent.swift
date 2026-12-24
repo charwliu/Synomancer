@@ -21,6 +21,7 @@ struct TextPart {
     let font: FontRequest
     /// Accumulated displacement from the text chunk's unshifted baseline.
     let baselineShift: Double
+    let baselineTable: TextBaselineTable?
     /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
@@ -130,6 +131,7 @@ final class TextContent {
     private(set) var lengths: [TextLengthScope] = []
     private var paintOwners: [Int: (fill: Int, stroke: Int)] = [:]
     private(set) var styles: [Int: CSSComputedStyle] = [:]
+    private var scriptBaselines: [Int: TextBaseline] = [:]
     private var decorationOwners: [Int: [Int?]] = [:]
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
@@ -156,6 +158,12 @@ final class TextContent {
 
     func decorationSources(at node: Int) -> [Int?] { decorationOwners[node] ?? [] }
 
+    func resolvedBaseline(_ table: TextBaselineTable?) -> TextBaselineTable? {
+        guard var table, case .script(let owner) = table.baseline else { return table }
+        table.baseline = scriptBaselines[owner] ?? .alphabetic
+        return table
+    }
+
     /**
      * @brief 递归收集指定文本元素及其 `<tspan>`/`<tref>`/`<textPath>`/`<a>` 子节点的文本内容与定位属性。
      *
@@ -168,7 +176,8 @@ final class TextContent {
      * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, parentSize: Double, path: Int?,
-                 link: String?, preserve: Bool, baselineShift inheritedShift: Double = 0) throws {
+                 link: String?, preserve: Bool, baselineShift inheritedShift: Double = 0,
+                 dominantBaseline inheritedBaseline: TextBaselineTable? = nil) throws {
         try builder.gradients.charge()
         guard lists.count < 64 else { throw SVGError.limitExceeded }
         let node = tree.nodes[id]
@@ -233,6 +242,24 @@ final class TextContent {
             }
         }
         guard baselineShift.isFinite else { throw SVGError.invalidGeometry }
+        var dominantBaseline = inheritedBaseline
+        var scriptStart: Int?
+        if font.orientation == .horizontal {
+            let keyword = style["dominant-baseline"]?.tokens.lowercased()
+            let local = lists.isEmpty || !style.inheritsProperty("dominant-baseline")
+            if local, keyword == "use-script" {
+                dominantBaseline = TextBaselineTable(baseline: .script(id), size: resolved.size)
+                scriptStart = value.utf8.count
+            } else if local, let baseline = TextBaseline(keyword: keyword) {
+                dominantBaseline = TextBaselineTable(baseline: baseline, size: resolved.size)
+            } else if keyword != "no-change" || !local {
+                if local && keyword == "reset-size" || baselineShift != inheritedShift {
+                    dominantBaseline?.size = resolved.size
+                }
+            }
+        }
+        let alignment = TextBaseline(keyword: style["alignment-baseline"]?.tokens.lowercased())
+        let baselineTable = alignment.map { TextBaselineTable(baseline: $0, size: resolved.size) } ?? dominantBaseline
         lists.append(try PositionList(node, user: user, start: start, em: resolved.size, fontContext: fontContext))
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
@@ -262,7 +289,8 @@ final class TextContent {
             if positions.count > lower {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
-                                      font: font, baselineShift: baselineShift, pathID: pathID, link: target))
+                                      font: font, baselineShift: baselineShift, baselineTable: baselineTable,
+                                      pathID: pathID, link: target))
             }
         }
         if let referenceText {
@@ -290,7 +318,8 @@ final class TextContent {
                 if name == "textPath" && pathID != nil { continue }
                 let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
-                            path: pathID, link: target, preserve: keep, baselineShift: baselineShift)
+                            path: pathID, link: target, preserve: keep, baselineShift: baselineShift,
+                            dominantBaseline: dominantBaseline)
             }
         }
         // Only the outer text element knows whether this was trailing space.
@@ -307,6 +336,11 @@ final class TextContent {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
+        }
+        if let scriptStart, scriptStart < value.utf8.count {
+            try builder.gradients.charge(positions.count - start)
+            let suffix = value.utf8.index(value.utf8.startIndex, offsetBy: scriptStart)..<value.utf8.endIndex
+            scriptBaselines[id] = TextBaseline.predominantScript(in: String(decoding: value.utf8[suffix], as: UTF8.self))
         }
     }
 

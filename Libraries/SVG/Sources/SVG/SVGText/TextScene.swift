@@ -231,6 +231,7 @@ extension SceneBuilder {
             if line?.closed == true { request.closedPathAnchor = anchorShift[index]?.anchor ?? anchor }
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             request.baselineShift = part.baselineShift
+            request.baselineTable = content.resolvedBaseline(part.baselineTable)
             let layout: SVGTextLayout
             let warp = line?.warp
             if let warp {

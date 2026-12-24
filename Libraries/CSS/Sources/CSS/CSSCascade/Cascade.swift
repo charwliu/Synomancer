@@ -329,7 +329,7 @@ private enum Properties {
         "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "visibility",
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
-        "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor",
+        "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor", "dominant-baseline",
         "marker-start", "marker-mid", "marker-end", "paint-order", "lighting-color", "color-interpolation", "color-interpolation-filters", "clip-rule"
     ]
     /// @brief 常用 CSS 属性的规范初始值字典。

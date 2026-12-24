@@ -228,6 +228,8 @@ extension SVGTextRequest {
                 let extent = metrics.ascent - metrics.descent
                 let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
                 shift = (height ?? extent) * run.fontSize / 2
+            } else if !vertical, let baselineTable {
+                shift = baselineTable.baseline.displacement(metrics) * baselineTable.size
             }
             let cross = (vertical ? -x : y) + shift - normalShift
             let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil

@@ -130,6 +130,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 向当前塑形器请求竖排字形。各片段共享原文索引，锚定和 `textLength` 使用相同的行内推进量。当前处理单行定位，列间换行与双向段落重排未在此实现。
 - 旧式 tb 和 tb-rl 的侧转文字按实际字体 x 高度的一半定位，缺少正值时沿用升部与降部的中点。现代 vertical-rl 和 vertical-lr 保持该中点基线。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。簇中心决定切向，直立字形从原生竖排坐标变换到行内坐标后只应用一次切向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。
 - 文本子元素的数值与长度型 `baseline-shift` 沿祖先链叠加。百分比以声明所在片段的字号为基准，`baseline` 的本级偏移为零。水平文字向上、竖排沿书写模式的块轴反向、路径文字沿法线应用偏移。字形、光标和交互区域一起移动，下一片段仍从原基线推进。
+- 水平 `dominant-baseline` 为文字及其子片段提供默认基线，显式 `alignment-baseline` 可以覆盖。根据实际塑形字面合成基线度量，再与 `baseline-shift` 一起应用于横排高度或路径法线。旧式 `no-change` 和 `reset-size` 分别沿用或重设基线度量的字号。`use-script` 在声明覆盖的文字范围内选择主导文字系统。[CSS Inline 基线对齐](https://www.w3.org/TR/css-inline-3/#baseline-alignment)
 - [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
 - 单个闭合子路径可跨接缝排版。按路径周长折回 `startOffset` 与采样弧长，按文字块的锚点裁定一圈内可见的字形簇。`align` 先用切线和法线确定已偏移的字形原点，再叠加字符旋转。`stretch` 让轮廓、插入符和选区沿同一环形弧长变形。[SVG 2 路径文字定位](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm)
 - 水平路径沿用 text、tspan 和 tref 的 x、dx、dy、rotate，忽略绝对 y 和 textPath 自身的字符位置列表。嵌套 textPath 子树不消耗字符位置。
@@ -1207,6 +1208,33 @@ macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 完成 705 例严格回归�
 系统匹配 1,551 例，Metal 匹配 1,552 例，逐例原始像素指标与第七十八阶段一致。
 提供本地 `tiger.svg` 时，两端 SVG 包各通过 161 项测试，包括该样本的几何和系统像素测试。
 另用同一份样本完成 MVG 的系统与 Metal 整页、局部重放对照。
+
+#### MVG 第八十阶段基线对齐与旧式主基线
+
+`alignment-baseline` 的 `after-edge`、`baseline`、`ideographic`、`text-after-edge`，以及
+`dominant-baseline` 的 `reset-size`、`use-script`，六张固定 PNG 字节相同，均为 UB 占位图。
+保留固定 PNG 和原始判定，用明确的字形基线坐标验收系统与 Metal 的逐像素输出。
+
+| 固定用例 | 合成基线与独立对照 |
+| --- | --- |
+| `after-edge`、`text-after-edge`、`ideographic` | Noto Sans Regular 的降部为每 em 293 单位。36 字号的字形原点由 `y=100` 上移到 `y=89.452`。 |
+| `baseline` | 未另设主基线时使用字母基线，原点 `y=100`。 |
+| `reset-size` | 根文本沿用默认字母基线，原点 `y=100`。另用嵌套 20、40、50 字号验证重设和冻结字号。 |
+| `use-script` | 天城文使用悬挂基线。Noto Sans Devanagari 的升部为每 em 896 单位，按升部的 80% 合成，原点 `y=125.8048`。另测跨样式片段和中日韩文字。 |
+
+基线定位沿用共享场景中的字形、插入符、命中与选区计算。当前从实际字面的升部、降部与
+x 高度合成基线，文本路径共用横排度量。竖排字面度量和 OpenType `BASE` 表解析仍待接入。
+resvg 0.51.0 可重绘六个测试文档，其 `reset-size` 与 `use-script` 回退到默认基线。本阶段
+按 SVG 1.1 的旧式含义处理这两个关键词，并验证它们在嵌套和脚本场景中的效果。
+[SVG 1.1 旧式主基线](https://www.w3.org/TR/SVG11/text.html#DominantBaselineProperty) ·
+[resvg 0.51.0 基线实现](https://github.com/linebender/resvg/blob/v0.51.0/crates/usvg/src/text/layout.rs#L1599)
+
+对照表中的坐标来自字体单位。Core Text 在指定字号会舍入字面度量，对照图使用系统返回的
+升部和降部重新计算显式坐标，仍要求逐像素相等。
+
+macOS 和 iPad 模拟器各以 HarfBuzz、Core Text 通过 711 例严格回归和 1,679 例全量对照。
+两种后端的 29 个既有匹配用例平均像素误差下降，匹配判定无回退。原始 PNG 对照仍为系统
+匹配 1,551 例、Metal 匹配 1,552 例。提供本地 `tiger.svg` 时，两端 SVG 包各通过 163 项测试。
 
 ## 实施进展
 

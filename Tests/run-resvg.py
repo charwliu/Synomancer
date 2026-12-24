@@ -29,6 +29,12 @@ ZERO_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=0.svg"
 HIGH_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=256.svg"
 BACKENDS = ("system", "metal")
 TEXT_EQUIVALENCE_CASES = {
+    "text/alignment-baseline/after-edge.svg",
+    "text/alignment-baseline/baseline.svg",
+    "text/alignment-baseline/ideographic.svg",
+    "text/alignment-baseline/text-after-edge.svg",
+    "text/dominant-baseline/reset-size.svg",
+    "text/dominant-baseline/use-script.svg",
     "text/font-size/negative-size.svg",
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",

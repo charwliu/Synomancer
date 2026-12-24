@@ -199,10 +199,33 @@ final class ResvgSuiteTests: XCTestCase {
         return result
     }
 
-    private func equivalentSVG(_ data: Data, name: String) throws -> Data {
+    private func equivalentSVG(_ data: Data, name: String, usingCoreText: Bool) throws -> Data {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "text/alignment-baseline/after-edge.svg",
+             "text/alignment-baseline/ideographic.svg",
+             "text/alignment-baseline/text-after-edge.svg":
+            // Noto Sans Regular descends 293 units per 1,000 em. The
+            // alphabetic origin is 100 - 36 × 293 / 1,000 = 89.452.
+            let keyword = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, 36, nil) : nil
+            // Core Text quantizes its scaled metrics. Use the native
+            // descent in the explicit coordinate to keep pixel equality exact.
+            let y = font.map { 100 - Double(CTFontGetDescent($0)) } ?? 89.452
+            replacements = [("alignment-baseline=\"\(keyword)\"", ""),
+                            (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
+        case "text/alignment-baseline/baseline.svg":
+            replacements = [(#"alignment-baseline="baseline""#, "")]
+        case "text/dominant-baseline/reset-size.svg":
+            replacements = [(#"dominant-baseline="reset-size""#, "")]
+        case "text/dominant-baseline/use-script.svg":
+            // The Devanagari face ascends 896 units per 1,000 em. The
+            // synthesized hanging baseline displaces the origin by 25.8048.
+            let font = usingCoreText ? CTFontCreateWithName("NotoSansDevanagari-Regular" as CFString, 36, nil) : nil
+            let y = font.map { 100 + Double(CTFontGetAscent($0)) * 0.8 } ?? 125.8048
+            replacements = [(#"dominant-baseline="use-script""#, ""),
+                            (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/font-size/negative-size.svg":
             replacements = [(#"font-size="-50""#, #"font-size="16""#)]
         case "text/text/complex-grapheme-split-by-tspan.svg":
@@ -278,7 +301,7 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
-                       checkEquivalence: Bool, filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
+                       checkEquivalence: Bool, usingCoreText: Bool, filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
@@ -302,7 +325,8 @@ final class ResvgSuiteTests: XCTestCase {
 
         let equivalent: SVGScene?
         if checkEquivalence {
-            let document = try SVGDocument(data: equivalentSVG(data, name: name), source: "tests/" + name, limits: SVGLimits())
+            let document = try SVGDocument(data: equivalentSVG(data, name: name, usingCoreText: usingCoreText),
+                                           source: "tests/" + name, limits: SVGLimits())
             let candidate = try document.scene(resources: resources, text: text, preferredLanguages: ["en"])
             XCTAssertEqual(candidate.bounds, scene.bounds, name)
             equivalent = candidate
@@ -376,7 +400,8 @@ final class ResvgSuiteTests: XCTestCase {
             let checkEquivalence = selection.equivalentCases?.contains(name) == true
             let alphaProbes = selection.filterAlphaProbes?[name] ?? []
             let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
-                                       checkEquivalence: checkEquivalence, filterAlphaProbes: alphaProbes)
+                                       checkEquivalence: checkEquivalence, usingCoreText: selection.textBackend != "harfbuzz",
+                                       filterAlphaProbes: alphaProbes)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
                 FileHandle.standardOutput.write(Data(("RESVG_RESULT " + json + "\n").utf8))
