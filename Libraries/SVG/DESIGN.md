@@ -155,6 +155,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 - 内嵌及宿主按相对键提供的 SVG/SVGZ 作为独立子文档解析。gzip 仅接收一个完整成员，使用系统 zlib 按块解压，压缩字节和展开字节共同计费。子文档使用独立样式、ID、视口和资源命名空间，不允许再次引用 image、feImage 或外部资源。重放合并矢量命令、局部定义和字体租约，共享访问、路径、像素及离屏预算。交互只暴露外层图片。闭合边小于当前累计弧长的可表示增量时保留填充边，避免向采样表写入重复距离。
 - feImage 支持以图片替换滤镜输入，保留源对象的语义及命中。按 primitiveUnits 和 preserveAspectRatio 在完整子区域内定位图片，随后按滤镜区域裁剪。首步且无需保留原图时直接替换绘制输入。其他位置将图片记录为独立的滤镜输入，后续可以按结果名引用。同文档片段重用定义展开，保留节点的样式和变换，并按原语坐标系放置。空引用、缺失片段及指向当前展开祖先的引用产生透明输入。其他资源或配额错误仍按原有规则处理。位图上的 image-rendering="optimizeSpeed" 属性令系统和 Metal 使用最近邻采样，矢量图片保留路径。
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
+- [系统图案平铺](Sources/SVGSystemRenderer/Patterns.swift) 复用一次光栅化的图案单元。平铺步长经目标画布的实际 CTM 映射后如果为设备整像素，使用 Quartz 原生平铺。分数像素步长按裁剪区域求可见行列，每个单元直接由原点和整数行列计算位置，保留旋转、缩放及负索引处的相位。每次绘制最多增加 100,000 次位图放置，计入同次调用的离屏合成。所需放置量超出剩余配额或行列超出可表示范围时，使用原生平铺。[Quartz 平铺接口](https://developer.apple.com/documentation/coregraphics/cgcontext/draw(_:in:bytiling:))
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
 - [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。形态学与高斯模糊复用两个 Float 工作平面和一个 Alpha 平面，按每像素 12 字节计入临时预算。形态学另计按最长边分配的 Int 单调队列。高斯模糊在单轴标准差不超过 256 设备像素且满足采样预算时使用 Accelerate 直接卷积。宽核用一条可复用的 Float 前缀和缓冲区与最多 48 项盒核加权求和，缓冲区计入原预算。两种路径均保留每轴 2.56 亿的工作量上限。组与定义递归最多 128 层。超限或不支持时直接报错。
 
@@ -300,7 +301,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 585 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 589 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -466,7 +467,13 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 恢复构建的 11 例包括 8 个图案样本、2 个零包围盒描边样本和 1 个指向不可用局部画刷的描边样本。其中 7 例匹配双后端参考图。另有 6 个原有图案坐标差异修复，一并加入严格回归。
 
-固定参考图中的三个循环图案在 Metal 后端匹配。系统后端仍有平铺采样差异。对 `self-recursive.svg` 的 500×500 图取样，绿色横线在系统图中的间距为 62 像素，参考图的间距交替为 62 和 63 像素，到了第七条线中心已偏移 3.5 像素。`invalid-patternTransform.svg` 的变换不可逆，两后端均省略图案并保留描边。该用例在固定测试集标记为未定义行为，固定 PNG 使用黑色填充，resvg 0.51.0 则仍绘制图案。这两类结果保留在全量调查中。
+第五十六阶段中，三个循环图案已在 Metal 后端匹配固定参考图。对 `self-recursive.svg` 的 500×500 系统图取样，绿色横线间距为 62 像素，参考图的间距交替为 62 和 63 像素，到了第七条线中心已偏移 3.5 像素。分数像素平铺已在下一阶段修复。`invalid-patternTransform.svg` 的变换不可逆，两后端均省略图案并保留描边。该用例在固定测试集标记为未定义行为，固定 PNG 使用黑色填充，resvg 0.51.0 则仍绘制图案。该差异保留在全量调查中。
+
+#### MVG 第五十七阶段图案分数像素平铺
+
+系统后端基于实际图案周期逐单元放置位图，避免 Quartz 原生平铺的取整误差随重复次数累积。[系统像素测试](Tests/SVGTests/SystemTests.swift)在 1× 和 1.5× 画布上检验非整数单元尺寸与原点，覆盖相位原点两侧的着色区、留空区和裁剪。
+
+`recursive-on-child.svg`、`self-recursive-on-child.svg`、`self-recursive.svg` 和 `out-of-order-referencing.svg` 在两种后端均匹配固定参考图，加入严格回归。`self-recursive.svg` 的系统图平均每通道绝对误差由 3.602 降至 0.580，沿用原有像素判定阈值。
 
 ## 实施进展
 

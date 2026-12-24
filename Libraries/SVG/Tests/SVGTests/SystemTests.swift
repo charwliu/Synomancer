@@ -164,6 +164,31 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(c, 50, 4)[2], 255)
     }
 
+    func testFractionalPatternKeepsItsPhaseAcrossTheClip() throws {
+        let scene = try document("""
+            <pattern id="p" x="34.2" y="17.2" width="6.4" height="4.4" patternUnits="userSpaceOnUse">
+              <rect x="1" y="1" width="3" height="2.75" fill="red"/>
+            </pattern>
+            <rect x="1" y="1" width="62" height="30" fill="url(#p)"/>
+            """).scene()
+        for scale in [1.0, 1.5] {
+            let c = try canvas(Int(64 * scale), Int(32 * scale))
+            c.scaleBy(x: scale, y: scale)
+            try SVGSystemRenderer.draw(scene, in: c)
+            for row in -3...2 {
+                let y = Int((17.2 + 4.4 * Double(row) + 2.4) * scale)
+                for column in -5...3 {
+                    let cellX = 34.2 + 6.4 * Double(column)
+                    let paint = pixel(c, Int((cellX + 2.5) * scale), y)
+                    let gap = pixel(c, Int((cellX + 5.3) * scale), y)
+                    XCTAssertGreaterThan(paint[0], 190, "Cell \(column), \(row), scale \(scale)")
+                    XCTAssertLessThan(gap[3], 40, "Gap \(column), \(row), scale \(scale)")
+                }
+            }
+            XCTAssertEqual(pixel(c, 0, 0)[3], 0)
+        }
+    }
+
     func testBlurAndTransformedGlyphs() throws {
         let scene = try document("""
             <filter id="b" x="-50%" width="200%"><feGaussianBlur stdDeviation="2 0"/></filter>

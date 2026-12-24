@@ -50,6 +50,8 @@ final class Planner {
     var remaining: Int
     /// @brief 剩余允许展开的渐变色标总数预算，用于防止扩散渐变耗尽内存。
     var remainingStops = 500_000
+    // Bound the additional Core Graphics calls for subpixel pattern placement.
+    var remainingPatternBlits = 100_000
     /// @brief 按 `ImageID` 缓存已光栅化的 `CGImage` 实例，避免同一图像重复构造。
     private var images: [ImageID: CGImage] = [:]
 
@@ -167,7 +169,7 @@ final class Planner {
                     ctx.addPath(path)
                     ctx.clip(using: rule == .evenOdd ? .evenOdd : .winding)
                     ctx.concatenate(mapping)
-                    blit(image, in: rect, to: ctx, tiled: true)
+                    self.tilePattern(image, cell: rect, in: ctx)
                 }
             }
             operations.append { ctx in
