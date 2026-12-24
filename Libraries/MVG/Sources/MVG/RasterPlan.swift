@@ -264,6 +264,9 @@ extension RasterPlan {
         }
         for filter in layer.filters {
             switch filter {
+            case .offset(0, 0):
+                // Named source snapshot. The existing surface stays immutable.
+                break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
             case .matrix(let values):

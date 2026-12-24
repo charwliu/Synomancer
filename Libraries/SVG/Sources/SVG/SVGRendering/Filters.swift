@@ -7,36 +7,96 @@ import Foundation
 import GraphicsCore
 
 extension SceneBuilder {
+    /// A flood defaults independently to the filter rectangle on each axis.
+    /// Explicit values use primitiveUnits, then intersect the filter region.
+    private func floodArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
+                           _ size: Size2D, _ map: Affine2D) throws -> Rect2D {
+        if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) { return region }
+        func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
+            guard let token = a[key] else { return fallback }
+            let result = try svgLength(token, basis: basis, viewport: space.user) * scale + offset
+            guard result.isFinite else { throw SVGError.invalidGeometry }
+            return result
+        }
+        let x = try value("x", size.width, map.a, map.tx, region.origin.x)
+        let y = try value("y", size.height, map.d, map.ty, region.origin.y)
+        let w = try value("width", size.width, map.a, 0, region.size.width)
+        let h = try value("height", size.height, map.d, 0, region.size.height)
+        guard w >= 0, h >= 0, (x + w).isFinite, (y + h).isFinite else { throw SVGError.invalidGeometry }
+        return intersection(Rect2D(origin: .init(x, y), size: .init(width: w, height: h)), region)
+    }
+
+    private func intersection(_ rect: Rect2D, _ region: Rect2D) -> Rect2D {
+        let x = rect.origin.x, y = rect.origin.y, w = rect.size.width, h = rect.size.height
+        let left = max(x, region.origin.x), top = max(y, region.origin.y)
+        let right = min(x + w, region.origin.x + region.size.width)
+        let bottom = min(y + h, region.origin.y + region.size.height)
+        guard right > left, bottom > top else { return .init(origin: region.origin, size: .init(width: 0, height: 0)) }
+        return .init(origin: .init(left, top), size: .init(width: right - left, height: bottom - top))
+    }
+
     /**
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
-     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`（`matrix` 类型）与
+     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`（`matrix` 类型）、`feFlood` 与
      * `feBlend`（`normal`/`multiply`/`screen` 模式），并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
-     * @return 按执行顺序排列的滤镜步骤列表。
+     * @param region 滤镜在用户空间的裁剪区域。
+     * @return 可替代源图的填色命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ id: Int, _ space: EffectSpace) throws -> [SVGFilter] {
+    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D) throws
+        -> (source: SVGCommand?, steps: [SVGFilter]) {
         let filter = document.nodes[id]
         guard filter.href == nil else { throw SVGError.unsupported("filter href") }
         let (size, map) = try space.units(filter.attributes["primitiveUnits"])
         var results: [String: Int] = [:]
         var steps: [SVGFilter] = []
+        var flood: (area: Rect2D, color: ColorValue)?
+        // Retain the original surface only when a blend needs it.
+        let keepSource = try filter.children.contains { child in
+            try gradients.charge()
+            let node = document.nodes[child]
+            return node.name == "feBlend" && node.attributes["in2"] == "SourceGraphic"
+        }
+        if keepSource {
+            steps.append(.offset(.zero))
+            results["SourceGraphic"] = 0
+        }
         for child in filter.children {
             try gradients.charge()
             let node = document.nodes[child], a = node.attributes
             if ["title", "desc", "metadata"].contains(node.name) { continue }
-            guard steps.count < 64 else { throw SVGError.limitExceeded }
-            if let input = a["in"] {
+            guard steps.count < (keepSource ? 65 : 64) else { throw SVGError.limitExceeded }
+            if node.name != "feFlood", let input = a["in"] {
                 let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
                 guard valid else { throw SVGError.unsupported("filter input") }
             }
-            guard ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
+            guard node.name == "feFlood" || ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
                 throw SVGError.unsupported("primitive subregion")
             }
             switch node.name {
+            case "feFlood":
+                let style = try gradients.style(child)
+                let color = try style.paintColor(style["flood-color"]?.tokens ?? "black")
+                    .scaledAlpha(style.opacity("flood-opacity"))
+                let area = try floodArea(a, region, space, size, map)
+                if steps.isEmpty {
+                    flood = (area, color)
+                    // Keep the result index available to a subsequent feBlend.
+                    steps.append(.offset(.zero))
+                } else {
+                    // A constant matrix overwrites every pixel including transparent
+                    // source pixels, while preserving earlier named results.
+                    guard area == region, color.space == .sRGB else {
+                        throw SVGError.unsupported("flood subregion or color space")
+                    }
+                    var matrix = [Double](repeating: 0, count: 20)
+                    for i in 0..<4 { matrix[5 * i + 4] = color.channels[i] }
+                    steps.append(.colorMatrix(matrix))
+                }
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let v = try svgNumbers(a["stdDeviation"] ?? "0", limit: 2)
@@ -67,6 +127,19 @@ extension SceneBuilder {
                 results[name] = steps.count - 1
             }
         }
-        return steps
+        guard let flood else { return (nil, steps) }
+        var rect = flood.area
+        // A chain of offsets inherits its input subregion. Intersect after
+        // each translation so a later offset cannot resurrect clipped pixels.
+        if steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
+            for case .offset(let delta) in steps.dropFirst() {
+                let origin = rect.origin + delta
+                guard origin.x.isFinite, origin.y.isFinite else { throw SVGError.invalidGeometry }
+                rect = intersection(.init(origin: origin, size: rect.size), flood.area)
+            }
+            steps.removeAll()
+        }
+        let source = SVGCommand.path(rect.outline, paint: try Paint(fill: .color(flood.color)), nonScalingStroke: false)
+        return (source, steps)
     }
 }

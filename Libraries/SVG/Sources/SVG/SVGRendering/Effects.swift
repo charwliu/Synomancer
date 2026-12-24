@@ -173,7 +173,21 @@ extension SceneBuilder {
         var region = try Geometry64.inverse(world).enclosing(output.target)
         if !output.clipping, let id = try reference(style["filter"]?.tokens, "filter") {
             region = try space.rect(document.nodes[id].attributes, "filterUnits")
-            filters = try primitives(id, space)
+            let plan = try primitives(id, space, region: region)
+            // A degenerate object bounding box cannot produce filter pixels.
+            // Keep the balanced placeholder group, without a zero-sized surface.
+            if region.size.width == 0 || region.size.height == 0 {
+                output.commands.removeSubrange((index + 1)...)
+                return
+            }
+            filters = plan.steps
+            if let flood = plan.source {
+                // An input-independent first primitive replaces only the visual
+                // source. Preserve the original hit regions and accessibility.
+                guard segments >= 5 else { throw SVGError.limitExceeded }
+                segments -= 5
+                output.commands.replaceSubrange((index + 1)..., with: [flood])
+            }
         }
         if filters.isEmpty { try reserve(output.target) }
         else { try reserve(region, in: world, copies: 1 + filters.count) }

@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 补充滤镜原语对照、嵌套蒙版及跨批次的背景依赖测试。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、子区域与原图混合。继续核对 screen 插值空间、文字滤镜边界、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1121,3 +1121,9 @@ macOS 和 iPad 模拟器各调查 1,679 项，两个后端均只有 method=stret
 [SVG 定位](../SVG/Sources/SVG/SVGText/Positioning.swift)保留 text 元素的书写模式，在侧转字形上区分旧式 tb、tb-rl 与现代竖排的基线。直立字形使用原有竖排度量。相对位移、跨片段的游标和旋转后的选区共用同一定位结果。[CSS 层叠](../CSS/Sources/CSS/CSSCascade/Cascade.swift)在 SVG 中忽略非法字面量，保留低优先级有效声明。变量展开后无效时继承父级模式。
 
 macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配，原有匹配无回退。严格集由 87 项扩至 93 项。tb.svg 在系统和 Metal 上的平均通道差从约 3.35 和 3.36 降至 0.080187 和 0.090139。两个标为 UB 的组合旋转样本保留超差记录。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)另查旋转矩阵、命中与选区，[绘制测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)核对带下划线的旋转字形、第二段横向位移和局部重放。
+
+### 第二十二阶段 · SVG 滤镜填色与原图复用
+
+[SVG 滤镜编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)沿用已有路径、颜色矩阵和位移命令。首步独立填色可编译成裁切后的矩形，纯位移链逐步求交，避免每一步生成中间纹理。若 feBlend 的 in2 需要 SourceGraphic，保留原表面，整区 sRGB 填色改用常量矩阵。系统和 [Metal](Sources/MVG/RasterPlan.swift) 对零位移保留结果索引，复用不可变输入，不分配复制表面。多步骤链中的局部填色和非 sRGB 矩阵填色仍有限制，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+
+[双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)在透明区和红色原图上叠加半透明蓝色，检查预乘通道、整页以及局部重放。macOS 和 iPad 模拟器的整页与局部平均通道差均为零。严格集从 93 项增至 120 项，阈值不变。全量 1,679 项的系统与 Metal 匹配数在两端分别为 1,006、1,008，已有匹配无回退。渲染改动新增 27 项匹配。[参考图解码修正](Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)另外消除了模拟器上 27 项既有的索引 PNG 重复预乘误差。

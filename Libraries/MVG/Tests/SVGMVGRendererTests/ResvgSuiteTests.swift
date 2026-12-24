@@ -35,6 +35,70 @@ final class ResvgSuiteTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
     }
 
+    // Synthetic 1x1 indexed PNG. PLTE = (0,128,0), tRNS = 128.
+    private static let paletteProbe = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAMAAAAoyzS7AAAAA1BMVEUAgACc+aWRAAAAAXRSTlOArV5bRgAAAApJREFUeJxjYAAAAAIAAUivpHEAAAAASUVORK5CYII=")!
+
+    private static func decode(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    // Some ImageIO versions report straight RGBA for premultiplied indexed
+    // PNGs. Use the file's PLTE/tRNS bytes as evidence, never renderer output.
+    private func mislabeledPalette(_ data: Data, _ image: CGImage, _ provider: CGDataProvider) -> Bool {
+        guard data.count > 25, data[25] == 3, let raw = provider.data else { return false }
+        var palette: [UInt8] = [], alpha: [UInt8] = []
+        var i = 8
+        while i + 12 <= data.count {
+            let size = data[i..<i+4].reduce(0) { $0 * 256 + Int($1) }
+            guard size <= data.count - i - 12 else { return false }
+            let type = String(decoding: data[i+4..<i+8], as: UTF8.self)
+            if type == "IDAT" { break }
+            if type == "PLTE" { palette = Array(data[i+8..<i+8+size]) }
+            if type == "tRNS" { alpha = Array(data[i+8..<i+8+size]) }
+            i += size + 12
+        }
+        guard alpha.contains(where: { $0 > 0 && $0 < 255 }), palette.count >= 3 * alpha.count,
+              CFDataGetLength(raw) >= image.bytesPerRow * image.height,
+              let bytes = CFDataGetBytePtr(raw) else { return false }
+        defer { withExtendedLifetime(raw) {} }
+        var straight = Set<SIMD4<UInt8>>(), multiplied = Set<SIMD4<UInt8>>()
+        for (index, a) in alpha.enumerated() where a > 0 && a < 255 {
+            let j = index * 3
+            func scale(_ v: UInt8) -> UInt8 { UInt8((Int(v) * Int(a) + 127) / 255) }
+            straight.insert(.init(palette[j], palette[j+1], palette[j+2], a))
+            multiplied.insert(.init(scale(palette[j]), scale(palette[j+1]), scale(palette[j+2]), a))
+        }
+        for y in 0..<image.height {
+            let row = bytes + y * image.bytesPerRow
+            for x in stride(from: 0, to: image.width * 4, by: 4) where row[x+3] > 0 && row[x+3] < 255 {
+                let pixel = SIMD4(row[x], row[x+1], row[x+2], row[x+3])
+                if straight.contains(pixel) != multiplied.contains(pixel) { return multiplied.contains(pixel) }
+            }
+        }
+        return false
+    }
+
+    private func referenceImage(_ data: Data) throws -> CGImage {
+        let image = try XCTUnwrap(Self.decode(data))
+        guard image.bitmapInfo.rawValue == CGImageAlphaInfo.last.rawValue,
+              image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+              let provider = image.dataProvider, let space = image.colorSpace,
+              mislabeledPalette(data, image, provider) else { return image }
+        return try XCTUnwrap(CGImage(width: image.width, height: image.height, bitsPerComponent: 8,
+            bitsPerPixel: 32, bytesPerRow: image.bytesPerRow, space: space,
+            bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: image.renderingIntent))
+    }
+
+    func testIndexedReferenceAlpha() throws {
+        let ctx = try bitmap(1, 1)
+        ctx.draw(try referenceImage(Self.paletteProbe), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        ctx.flush()
+        XCTAssertEqual(Array(UnsafeRawBufferPointer(start: ctx.data, count: 4)), [0, 64, 0, 128])
+    }
+
     private func compare(_ bytes: [UInt8], reference: CGContext, name: String, backend: String) -> Result {
         let expected = reference.data!.assumingMemoryBound(to: UInt8.self)
         var sum = 0, outliers = 0
@@ -76,8 +140,7 @@ final class ResvgSuiteTests: XCTestCase {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
-        let source = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
-        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let image = try referenceImage(Data(contentsOf: png))
         let w = image.width, h = image.height
         let reference = try bitmap(w, h)
         reference.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))

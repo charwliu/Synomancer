@@ -217,3 +217,30 @@ extension EffectTests {
         _ = try scene(opacity, bytes: 12_800)
     }
 }
+
+extension EffectTests {
+    func testFloodValidationAndSourceIndices() throws {
+        func make(_ primitives: String) throws -> SVGScene {
+            try scene("""
+            <filter id="f">\(primitives)</filter>
+            <rect width="40" height="20" filter="url(#f)"/>
+            """)
+        }
+        let result = try make("""
+        <feFlood flood-color="blue" flood-opacity=".25" result="c"/>
+        <feBlend in2="SourceGraphic"/><feBlend in2="c"/>
+        """)
+        let steps = try XCTUnwrap(groups(result).first).filters
+        guard steps.count == 4, case .offset(let p) = steps[0], p.x == 0, p.y == 0,
+              case .colorMatrix(let matrix) = steps[1],
+              case .blend(0, "normal") = steps[2], case .blend(1, "normal") = steps[3]
+        else { return XCTFail("source and named results must stay distinct") }
+        XCTAssertEqual(matrix[14], 1)
+        XCTAssertEqual(matrix[19], 0.25)
+        for invalid in ["<feFlood width='-1'/>", "<feFlood flood-opacity='bad'/>",
+                        "<feFlood/><feBlend in2='missing'/>", "<feFlood result='SourceGraphic'/>",
+                        String(repeating: "<feFlood/>", count: 65)] {
+            XCTAssertThrowsError(try make(invalid))
+        }
+    }
+}

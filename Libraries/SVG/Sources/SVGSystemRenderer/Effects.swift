@@ -79,6 +79,11 @@ extension Planner {
         var results: [CGContext] = []
         for step in group.filters {
             try Task.checkCancellation()
+            if case .offset(let p) = step, p.x == 0, p.y == 0 {
+                // Keep the original input for in2 without another bitmap copy.
+                results.append(layer)
+                continue
+            }
             let out = try surface(rect, device)
             switch step {
             case .offset(let p):

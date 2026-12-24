@@ -245,3 +245,29 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(c, 160, 290), [204,204,204,255])
     }
 }
+
+extension SystemTests {
+    func testFloodSubregionOffsetAndHitGeometry() throws {
+        let source = try document("""
+        <style>feFlood { flood-color: currentColor; flood-opacity: 50% }</style>
+        <filter id="f" color="red" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+          <feFlood x="8" width="32" result="base"/>
+          <feOffset in="base" dx="8"/><feOffset dx="-4"/>
+        </filter>
+        <rect id="box" x="42" y="4" width="16" height="20" fill="blue" filter="url(#f)"/>
+        """)
+        let scene = try source.scene()
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        // [8,40) -> [16,40) -> [12,36). Lost pixels cannot reappear.
+        for x in [11, 36, 48] { XCTAssertEqual(pixel(ctx, x, 10)[3], 0) }
+        for x in [12, 35] {
+            let value = pixel(ctx, x, 10)
+            XCTAssertEqual(Int(value[3]), 128, accuracy: 1)
+            XCTAssertEqual(value[0], value[3])
+            XCTAssertEqual(value[2], 0)
+        }
+        XCTAssertNil(scene.hitTest(.init(x: 20, y: 10)))
+        XCTAssertEqual(scene.hitTest(.init(x: 48, y: 10))?.instance.node, "box")
+    }
+}

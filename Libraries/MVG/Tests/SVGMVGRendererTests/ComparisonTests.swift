@@ -645,3 +645,23 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testFloodSourceBlendAndTileReplay() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feFlood flood-color="#00f" flood-opacity=".5"/>
+            <feBlend in2="SourceGraphic"/>
+          </filter>
+          <rect x="32" y="16" width="32" height="32" fill="red" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "flood-source", tolerance: 0.8)
+        for (x, expected) in [(16, [0, 0, 128, 128]), (48, [128, 0, 128, 255])] {
+            for i in 0..<4 {
+                XCTAssertEqual(Int(pixels[(32 * 96 + x) * 4 + i]), expected[i], accuracy: 1)
+            }
+        }
+    }
+}
