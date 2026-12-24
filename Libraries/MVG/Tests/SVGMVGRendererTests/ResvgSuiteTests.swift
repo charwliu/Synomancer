@@ -18,6 +18,7 @@ final class ResvgSuiteTests: XCTestCase {
         let root: String
         let cases: [String]
         let survey: Bool
+        let textBackend: String?
     }
 
     private struct Result: Encodable {
@@ -177,7 +178,7 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
-                       renderer: MVGRenderer) async throws -> [Result] {
+                       renderer: MVGRenderer, text: any SVGTextProvider) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
@@ -193,7 +194,7 @@ final class ResvgSuiteTests: XCTestCase {
             let doc = try SVGDocument(data: data, source: "tests/" + name, limits: SVGLimits())
             stage = "scene"
             // The pinned language references use resvg's generic English preference.
-            scene = try doc.scene(resources: resources, text: SVGCoreTextProvider(), preferredLanguages: ["en"])
+            scene = try doc.scene(resources: resources, text: text, preferredLanguages: ["en"])
         } catch {
             try Task.checkCancellation()
             return ["system", "metal"].map { Result(name: name, backend: $0, status: stage, detail: String(describing: error)) }
@@ -249,15 +250,25 @@ final class ResvgSuiteTests: XCTestCase {
         }
         var registered = [URL]()
         defer { for font in registered { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) } }
-        for font in try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
-            where font.pathExtension == "ttf" {
-            if CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) { registered.append(font) }
-            else { print("RESVG_FONT_UNAVAILABLE " + font.lastPathComponent) }
+        let files = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "ttf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let text: any SVGTextProvider
+        if selection.textBackend == "harfbuzz" {
+            text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [
+                "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono",
+                "system-ui": "Noto Sans"
+            ])
+        } else {
+            for font in files {
+                if CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) { registered.append(font) }
+                else { print("RESVG_FONT_UNAVAILABLE " + font.lastPathComponent) }
+            }
+            text = SVGCoreTextProvider()
         }
         let renderer = try MVGRenderer()
         for name in selection.cases {
             try Task.checkCancellation()
-            let rows = try await check(name, root: root, resources: resources, renderer: renderer)
+            let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
                 FileHandle.standardOutput.write(Data(("RESVG_RESULT " + json + "\n").utf8))

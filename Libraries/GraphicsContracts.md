@@ -20,7 +20,7 @@
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
-| GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT | 无 |
+| GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB | 无 |
 | CSS | CSS | GraphicsCore |
 | SVG | SVG、SVGSystemRenderer | CSS、GraphicsCore |
 | SwiftMath | SwiftMath | 无 |

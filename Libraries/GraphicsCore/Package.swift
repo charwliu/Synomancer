@@ -7,9 +7,13 @@ let package = Package(
     products: [
         .library(name: "GraphicsCore", targets: ["GraphicsCore"]),
         .library(name: "GraphicsCoreCG", targets: ["GraphicsCoreCG"]),
-        .library(name: "GraphicsCoreCT", targets: ["GraphicsCoreCT"])
+        .library(name: "GraphicsCoreCT", targets: ["GraphicsCoreCT"]),
+        .library(name: "GraphicsCoreHB", targets: ["GraphicsCoreHB"])
     ],
     targets: [
+        .target(name: "CHarfBuzz", exclude: ["COPYING", "README.md"],
+                sources: ["upstream/harfbuzz.cc"]),
+        .target(name: "GraphicsCoreHB", dependencies: ["GraphicsCore", "CHarfBuzz"]),
         .target(name: "GraphicsCore"),
         .target(name: "GraphicsCoreCG", dependencies: ["GraphicsCore"]),
         .target(name: "GraphicsCoreCT", dependencies: ["GraphicsCore", "GraphicsCoreCG"]),
@@ -17,5 +21,6 @@ let package = Package(
                     resources: [.copy("Fixtures")]),
         .testTarget(name: "GraphicsCoreCGTests", dependencies: ["GraphicsCore", "GraphicsCoreCG"]),
         .testTarget(name: "GraphicsCoreTests", dependencies: ["GraphicsCore"])
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

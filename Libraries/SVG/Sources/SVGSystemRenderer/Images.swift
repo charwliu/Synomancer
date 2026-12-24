@@ -32,47 +32,59 @@ extension SVGCoreTextProvider: SVGImageDecoder {
     /// @brief 标识当前解码器关联的字体注册表作用域，用于区分图像缓存归属。
     package var imageScope: SIMD2<UInt64> { registry.scope }
 
-    /**
-     * @brief 使用 ImageIO 将 PNG、单帧 GIF 或 JPEG 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
-     *
-     * @param bytes 原始图像编码数据。
-     * @param type 可选的预期统一类型标识符（UTI）；非 `nil` 时须与文件头检测结果一致。
-     * @param id 解码后生成的图像资源标识。
-     * @param maxPixels 允许解码的最大总像素数上限。
-     * @return 已应用 EXIF 方向变换并转换为正向预乘 RGBA8 布局的 `ImageResource`。
-     * @throws 当任务被取消时抛出 `CancellationError`；格式不受支持时抛出 `SVGError.unsupported`；图像无效或元数据不匹配时抛出 `SVGError.invalidDocument`；像素尺寸超限时抛出 `SVGError.limitExceeded`。
-     */
     package func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
-        try Task.checkCancellation()
-        let uti: String
-        if bytes.starts(with: [137,80,78,71,13,10,26,10]) { uti = "public.png" }
-        else if bytes.starts(with: [255,216,255]) { uti = "public.jpeg" }
-        else if bytes.starts(with: "GIF87a".utf8) || bytes.starts(with: "GIF89a".utf8) { uti = "com.compuserve.gif" }
-        else { throw SVGError.unsupported("image format") }
-        guard type == nil || type == uti,
-              let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetType(source) as String? == uti, CGImageSourceGetCount(source) == 1,
-              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let w = info[kCGImagePropertyPixelWidth] as? Int,
-              let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
-        else { throw SVGError.invalidDocument }
-        guard max(w, h) <= 16384, w <= maxPixels / h else { throw SVGError.limitExceeded }
-
-        // Always decode the primary image at its full resolution, applying EXIF exactly once.
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(w, h), kCGImageSourceCreateThumbnailWithTransform: true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              (image.width == w && image.height == h) || (image.width == h && image.height == w)
-        else { throw SVGError.invalidDocument }
-        let buffer = try bitmap(image.width, image.height)
-        buffer.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        try Task.checkCancellation()
-        guard let data = buffer.data else { throw SVGError.invalidDocument }
-        return try ImageResource(id: id, width: image.width, height: image.height, rowBytes: buffer.bytesPerRow,
-            format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
-            bytes: Array(UnsafeRawBufferPointer(start: data, count: w * h * 4)))
+        try decodeSVGImage(bytes, type: type, id: id, maxPixels: maxPixels)
     }
+}
+
+#if canImport(GraphicsCoreHB)
+extension SVGHarfBuzzProvider: SVGImageDecoder {
+    package func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
+        try decodeSVGImage(bytes, type: type, id: id, maxPixels: maxPixels)
+    }
+}
+#endif
+
+/**
+ * @brief 使用 ImageIO 将 PNG、单帧 GIF 或 JPEG 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
+ *
+ * @param bytes 原始图像编码数据。
+ * @param type 可选的预期统一类型标识符（UTI）；非 `nil` 时须与文件头检测结果一致。
+ * @param id 解码后生成的图像资源标识。
+ * @param maxPixels 允许解码的最大总像素数上限。
+ * @return 已应用 EXIF 方向变换并转换为正向预乘 RGBA8 布局的 `ImageResource`。
+ * @throws 当任务被取消时抛出 `CancellationError`；格式不受支持时抛出 `SVGError.unsupported`；图像无效或元数据不匹配时抛出 `SVGError.invalidDocument`；像素尺寸超限时抛出 `SVGError.limitExceeded`。
+ */
+private func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
+    try Task.checkCancellation()
+    let uti: String
+    if bytes.starts(with: [137,80,78,71,13,10,26,10]) { uti = "public.png" }
+    else if bytes.starts(with: [255,216,255]) { uti = "public.jpeg" }
+    else if bytes.starts(with: "GIF87a".utf8) || bytes.starts(with: "GIF89a".utf8) { uti = "com.compuserve.gif" }
+    else { throw SVGError.unsupported("image format") }
+    guard type == nil || type == uti,
+          let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          CGImageSourceGetType(source) as String? == uti, CGImageSourceGetCount(source) == 1,
+          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let w = info[kCGImagePropertyPixelWidth] as? Int,
+          let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
+    else { throw SVGError.invalidDocument }
+    guard max(w, h) <= 16384, w <= maxPixels / h else { throw SVGError.limitExceeded }
+
+    // Always decode the primary image at its full resolution, applying EXIF exactly once.
+    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(w, h), kCGImageSourceCreateThumbnailWithTransform: true]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+          (image.width == w && image.height == h) || (image.width == h && image.height == w)
+    else { throw SVGError.invalidDocument }
+    let buffer = try bitmap(image.width, image.height)
+    buffer.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    try Task.checkCancellation()
+    guard let data = buffer.data else { throw SVGError.invalidDocument }
+    return try ImageResource(id: id, width: image.width, height: image.height, rowBytes: buffer.bytesPerRow,
+        format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
+        bytes: Array(UnsafeRawBufferPointer(start: data, count: w * h * 4)))
 }
 
 /**

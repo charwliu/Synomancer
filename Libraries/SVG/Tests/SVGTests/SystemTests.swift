@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreText
 import ImageIO
 import GraphicsCore
 import SVG
@@ -80,6 +81,26 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(ctx, 30, 4)[3], 0)
         XCTAssertEqual(pixel(ctx, 34, 4), [255,0,0,255])
         XCTAssertEqual(pixel(ctx, 34, 13), [0,0,255,255])
+    }
+
+    func testHarfBuzzSharesFontAndImageScope() throws {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
+        let file = try XCTUnwrap(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
+        let text = try SVGHarfBuzzProvider(fontFiles: [file])
+        let encoded = try image().base64EncodedString()
+        let doc = try document("""
+            <image href="data:image/png;base64,\(encoded)" width="16" height="8"/>
+            <text x="30" y="24">A</text>
+            """)
+        let scene = try doc.scene(text: text)
+        let id = try XCTUnwrap(ids(scene).first)
+        let faces = try XCTUnwrap(scene.resources.fonts?.fonts)
+        XCTAssertFalse(faces.isEmpty)
+        XCTAssertEqual(id.scope, scene.resources.scope)
+        XCTAssertTrue(faces.allSatisfy { $0.scope == id.scope })
+        let ctx = try canvas()
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        XCTAssertEqual(pixel(ctx, 8, 2), [255, 0, 0, 255])
     }
 
     func testBookResourceRevisionAndJPEGOrientation() throws {

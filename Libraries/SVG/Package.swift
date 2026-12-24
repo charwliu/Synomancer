@@ -13,7 +13,8 @@ let package = Package(
         .target(name: "SVG", dependencies: ["GraphicsCore", "CSS"]),
         .target(name: "SVGSystemRenderer", dependencies: [
             "SVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
-            .product(name: "GraphicsCoreCT", package: "GraphicsCore")
+            .product(name: "GraphicsCoreCT", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),
         .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGSystemRenderer", "GraphicsCore", "CSS"], resources: [.copy("Fixtures")])
     ]

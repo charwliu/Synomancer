@@ -10,6 +10,8 @@
 
 目标为一个包提供三个独立产品及同名 Target。GraphicsCore 使用 Swift 标准库和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
+GraphicsCoreHB 是额外的可选塑形产品，使用包内 CHarfBuzz 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
+
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |

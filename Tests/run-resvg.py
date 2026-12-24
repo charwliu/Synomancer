@@ -654,6 +654,7 @@ def main():
     parser.add_argument("--ipad", metavar="UDID", help="run on this iPad simulator instead of macOS")
     parser.add_argument("--survey", action="store_true", help="report all differences without enforcing pixel matches")
     parser.add_argument("--prefix", help="select by case path prefix relative to tests/ (default: smoke, or all in survey)")
+    parser.add_argument("--text-backend", choices=["coretext", "harfbuzz"], default="coretext")
     args = parser.parse_args()
     names = fixtures(args.fetch)
     selected = names if args.survey else SMOKE
@@ -665,7 +666,7 @@ def main():
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
     manifest = folder / "manifest.json"
-    manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey)))
+    manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey, textBackend=args.text_backend)))
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
                "-destination", f"platform=iOS Simulator,id={args.ipad}",
@@ -690,7 +691,7 @@ def main():
     actual = Counter((row["name"], row["backend"]) for row in rows)
     expected = Counter((name, backend) for name in selected for backend in backends)
     counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in backends}
-    report = dict(revision=REV, platform=platform, simulator=args.ipad, survey=args.survey, counts=counts,
+    report = dict(revision=REV, platform=platform, simulator=args.ipad, survey=args.survey, textBackend=args.text_backend, counts=counts,
                   byCategorySystemMetal=summarize(rows), unavailableFonts=fonts,
                   complete=actual == expected, exitCode=run.returncode, results=rows)
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")

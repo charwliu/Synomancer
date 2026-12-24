@@ -21,7 +21,7 @@
 | Target / 产品 | 直接依赖 | 负责 |
 | --- | --- | --- |
 | SVG | GraphicsCore、[CSS](../CSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGSystemRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、CoreGraphics、CoreText、ImageIO、Accelerate | 同步系统绘制和平台资源解析 |
+| SVGSystemRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB、CoreGraphics、CoreText、ImageIO、Accelerate | 同步系统绘制和平台资源解析 |
 
 SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGText（文字收集、定位和轮廓）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[MVG](../MVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
 
@@ -528,3 +528,19 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
 
 MVG 单页适配和 EBook 书内场景接入已完成。书内可重放的范围见[出版物接入](#出版物接入)，独立 SVG 的像素对照不覆盖整本书的分页和交互。
+
+### HarfBuzz 字体后端
+
+SVG 调用方可以把 `SVGHarfBuzzProvider(fontFiles:genericFamilies:)` 传给
+`SVGDocument.scene(text:)`。字体从调用方提供的文件加载，无需系统字体注册。
+HarfBuzz 负责 OpenType 塑形和字形提取。ImageIO 解码内嵌 PNG，字体资源通过
+`FontResources` 交给系统和 MVG 渲染器。现有 `SVGCoreTextProvider` 继续用于对照。
+
+HarfBuzz 后端的回退范围为传入的字体文件。当前按字素选择回退字体，并按连续字体段塑形。
+完整的混合方向分段、可变字体实例和无 PNG 的彩色绘制格式仍需补充。
+旧式竖排的侧转文字使用 OpenType x-height，和默认 Core Text 路径共享 SVG 基线定位逻辑。
+`SVGHarfBuzzProvider` 随 SwiftPM 提供，暂未纳入冻结接口。独立编译且仅引入 Core Text 的阅读器测试继续使用 `SVGCoreTextProvider`。
+
+同一套 resvg 参考图可以使用 `Tests/run-resvg.py --survey --text-backend harfbuzz`
+或 `--text-backend coretext` 运行。加 `--prefix text/` 可只看文本样例。
+加 `--ipad <Simulator-UDID>` 可在 iPad 模拟器运行。
