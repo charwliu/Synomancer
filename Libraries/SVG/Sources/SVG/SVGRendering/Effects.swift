@@ -163,29 +163,32 @@ extension SceneBuilder {
         return index
     }
 
-    private func filterInputBounds(_ index: Int, bounds: Rect2D?, viewport: Rect2D) throws -> Rect2D {
+    private func filterPathInkBounds(_ index: Int, bounds: Rect2D?) throws -> Rect2D? {
         // A Bézier curve lies inside the convex hull of its control
         // points. Include them so a flattened bound cannot trim the ink.
-        if output.commands.count == index + 2,
-           case .path(let path, let paint, _) = output.commands[index + 1],
-           paint.stroke == nil, path.count <= 64, var ink = bounds {
-            for element in path {
-                switch element {
-                case .quad(let a, _):
-                    ink = try ink.union(Rect2D(origin: a, size: .init(width: 0, height: 0)))
-                case .cubic(let a, let b, _):
-                    for point in [a, b] {
-                        ink = try ink.union(Rect2D(origin: point, size: .init(width: 0, height: 0)))
-                    }
-                default: break
+        guard output.commands.count == index + 2,
+              case .path(let path, let paint, _) = output.commands[index + 1],
+              paint.stroke == nil, path.count <= 64, var ink = bounds else { return nil }
+        for element in path {
+            switch element {
+            case .quad(let a, _):
+                ink = try ink.union(Rect2D(origin: a, size: .init(width: 0, height: 0)))
+            case .cubic(let a, let b, _):
+                for point in [a, b] {
+                    ink = try ink.union(Rect2D(origin: point, size: .init(width: 0, height: 0)))
                 }
+            default: break
             }
-            if ink.size.width > 0, ink.size.height > 0,
-               ink.origin.x >= viewport.origin.x, ink.origin.y >= viewport.origin.y,
-               ink.origin.x + ink.size.width <= viewport.origin.x + viewport.size.width,
-               ink.origin.y + ink.size.height <= viewport.origin.y + viewport.size.height {
-                return ink
-            }
+        }
+        return ink.size.width > 0 && ink.size.height > 0 ? ink : nil
+    }
+
+    private func filterInputBounds(_ index: Int, bounds: Rect2D?, viewport: Rect2D) throws -> Rect2D {
+        if let ink = try filterPathInkBounds(index, bounds: bounds),
+           ink.origin.x >= viewport.origin.x, ink.origin.y >= viewport.origin.y,
+           ink.origin.x + ink.size.width <= viewport.origin.x + viewport.size.width,
+           ink.origin.y + ink.size.height <= viewport.origin.y + viewport.size.height {
+            return ink
         }
         return viewport
     }
@@ -201,6 +204,7 @@ extension SceneBuilder {
             try Task.checkCancellation()
             let filterOptions: SVGFilterOptions
             let filters: [SVGFilter]
+            var sourceBlur: Point2D?
             switch stage {
             case .functions(let steps, let padX, let padY, let options):
                 guard steps.count <= remaining else { throw SVGError.limitExceeded }
@@ -235,6 +239,11 @@ extension SceneBuilder {
                 }
                 filters = plan.steps
                 filterOptions = plan.options
+                if groups.isEmpty, definition.children.count == 1,
+                   document.nodes[definition.children[0]].name == "feGaussianBlur",
+                   case .blur(let x, let y) = filters.first {
+                    sourceBlur = Point2D(x, y)
+                }
                 if let source = plan.source {
                     // A source-independent stage replaces only the visual
                     // input. Preserve hit regions and accessibility.
@@ -245,7 +254,28 @@ extension SceneBuilder {
                 }
             }
             // Re-selecting an immutable result does not allocate another surface.
-            try reserve(region, in: world, copies: 1 + filters.count - filterOptions.references.count)
+            let copies = 1 + filters.count - filterOptions.references.count
+            do {
+                try reserve(region, in: world, copies: copies)
+            } catch SVGError.limitExceeded {
+                let device = try Geometry64.compose(output.toScene, world)
+                guard let sigma = sourceBlur, device.b == 0, device.c == 0, device.a != 0, device.d != 0,
+                      let ink = try filterPathInkBounds(index, bounds: space.bounds) else {
+                    throw SVGError.limitExceeded
+                }
+                // The finite Gaussian kernel reaches ceil(3 * sigma) pixels.
+                // Leave room for that rounding and the source's edge coverage.
+                let pad = Point2D(3 * sigma.x + 2 / min(1, abs(device.a)),
+                                  3 * sigma.y + 2 / min(1, abs(device.d)))
+                guard pad.x.isFinite, pad.y.isFinite else { throw SVGError.limitExceeded }
+                let support = Rect2D(origin: ink.origin - pad,
+                                     size: .init(width: ink.size.width + 2 * pad.x,
+                                                 height: ink.size.height + 2 * pad.y))
+                let compact = intersection(support, region)
+                guard compact.size.width > 0, compact.size.height > 0 else { throw SVGError.limitExceeded }
+                try reserve(compact, in: world, copies: copies)
+                region = compact
+            }
             groups.append(.init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
                                 filterOptions: filterOptions, filters: filters, region: region))
         }

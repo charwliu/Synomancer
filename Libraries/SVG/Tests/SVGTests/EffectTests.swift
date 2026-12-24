@@ -124,11 +124,11 @@ final class EffectTests: XCTestCase {
               case let .offset(second)? = filters.last?.filters.first else { return XCTFail("Expected offset primitives") }
         XCTAssertEqual(first, .init(x: 6, y: 0))
         XCTAssertEqual(second, .init(x: 0, y: 3))
-        for definitions in [
-            "<filter id='a' href='#b'/><filter id='b' href='#a'/>",
-            "<filter id='a' href='other.svg#b'/>"
-        ] {
-            XCTAssertThrowsError(try scene(definitions + "<rect width='10' height='10' filter='url(#a)'/>"))
+        XCTAssertThrowsError(try scene("""
+        <filter id="a" href="other.svg#b"/>
+        <rect width="10" height="10" filter="url(#a)"/>
+        """)) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
         }
     }
 
@@ -257,6 +257,61 @@ final class EffectTests: XCTestCase {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
         _ = try scene(xml, bytes: 57_600)
+    }
+
+    func testFilterTemplateCyclesKeepLocalDefinitionsAndAcyclicPrefix() throws {
+        let drawing = try scene("""
+        <filter id="self" href="#self"><feGaussianBlur stdDeviation="3"/></filter>
+        <filter id="a" href="#b" x="0%"><feGaussianBlur stdDeviation="5"/></filter>
+        <filter id="b" href="#a" width="25%"><feGaussianBlur stdDeviation="8"/></filter>
+        <filter id="prefix" href="#a" y="0%"/>
+        <rect width="20" height="20" filter="url(#self)"/>
+        <rect x="40" width="20" height="20" filter="url(#prefix)"/>
+        <rect x="80" width="20" height="20" filter="url(#b)"/>
+        """)
+        let filters = groups(drawing)
+        XCTAssertEqual(filters.count, 3)
+        for (group, expected) in zip(filters, [3.0, 5, 8]) {
+            guard group.filters.count == 1, case .blur(let x, let y) = group.filters[0]
+            else { return XCTFail("expected one local blur") }
+            XCTAssertEqual(x, expected)
+            XCTAssertEqual(y, expected)
+        }
+        let viaPrefix = try XCTUnwrap(filters.dropFirst().first)
+        XCTAssertEqual(viaPrefix.region.origin, .init(x: 40, y: 0))
+        XCTAssertEqual(viaPrefix.region.size.width, 24, accuracy: 1e-9)
+        let throughB = try XCTUnwrap(filters.last)
+        XCTAssertEqual(throughB.region.origin, .init(x: 78, y: -2))
+        XCTAssertEqual(throughB.region.size.width, 5)
+        let empty = try scene("""
+        <filter id="a" href="#b"/><filter id="b" href="#a"/>
+        <rect width="10" height="10" filter="url(#a)"/>
+        """)
+        XCTAssertTrue(try XCTUnwrap(groups(empty).first).filters.isEmpty)
+    }
+
+    func testOversizedBlurUsesBoundedInkAndKeepsSurfaceBudget() throws {
+        let blur = """
+        <filter id="f" filterUnits="userSpaceOnUse" x="-10000" y="-10000" width="100000" height="100000">
+          <feGaussianBlur stdDeviation="2" x="0" y="0" width="100000" height="100000"/>
+        </filter>
+        <rect x="20" y="20" width="40" height="20" filter="url(#f)"/>
+        """
+        // Source, blur, and primitive subregion clipping each reserve a 56×36 surface.
+        let budget = 56 * 36 * 4 * 3
+        let group = try XCTUnwrap(groups(scene(blur, bytes: budget)).first)
+        XCTAssertEqual(group.region, .init(origin: .init(x: 12, y: 12), size: .init(width: 56, height: 36)))
+        let primitiveClip = try XCTUnwrap(group.filterOptions.composites[1]?.area)
+        XCTAssertEqual(primitiveClip.origin, .init(x: 0, y: 0))
+        for (source, limit) in [
+            (blur, budget - 1),
+            (blur.replacingOccurrences(of: "filter=\"url(#f)\"", with: "stroke=\"red\" filter=\"url(#f)\""), budget),
+            (blur.replacingOccurrences(of: "</filter>", with: "<feOffset dx='1'/></filter>"), budget),
+        ] {
+            XCTAssertThrowsError(try scene(source, bytes: limit)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+            }
+        }
     }
 }
 

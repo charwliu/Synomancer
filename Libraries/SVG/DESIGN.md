@@ -92,18 +92,19 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - 两个后端使用 Alpha 高度图的 Sobel 法线，按可用邻居修正边缘与角落的权重。点光和聚光按像素位置与表面高度计算入射方向，聚光锥边界按像素覆盖估计平滑过渡。漫反射在子区域内不透明，镜面反射使用 Blinn–Phong 半角向量，Alpha 为裁剪后最大颜色分量。照明颜色按 color-interpolation-filters 转换。乘以光强前保留扩展色域分量，随后限制输出颜色并裁剪子区域。
 - CSS 滤镜函数按声明顺序使用 sRGB，最多 64 项，空操作也计数。blur() 接受空参数或非负 SVG 长度，包括 px 和 mm，拒绝百分比和多值。brightness、contrast、grayscale、invert、opacity、saturate 和 sepia 接受非负数值或百分比，省略时为 1。grayscale、invert、opacity 和 sepia 限制到 1。hue-rotate 接受 deg、grad、rad、turn 和无单位零，省略时为零。颜色调整逐步处理非预乘通道，每步截断后重新预乘。同一声明可穿插多个本地 URL 引用。
 - 滤镜区域的非法单位使用初始单位，无法解析的长度沿用默认值。整个滤镜区域宽或高非正时，该阶段输出透明，跳过原语和表面分配。原语子区域按 primitiveUnits 换算，空区域保存有名称的透明步骤，后续原语仍可引用。有效子区域与滤镜区域相交后裁剪输出。
-- [滤镜列表](Sources/SVG/SVGRendering/Filters.swift)按配对括号扫描，保留引号内的片段和嵌套函数。每个 url(#id) 单独成组，相邻 CSS 函数合并为一组。相同 URL 出现多次就执行多次。每个引用沿用原对象包围盒计算 filterUnits 和 primitiveUnits，重新建立 result 名称表，将上一组的完整输出作为 SourceGraphic。对完整列表先解析并预编译函数。非法函数、缺失或类型不符的本地目标使整条声明失效，原图继续绘制。外部引用、模板循环和预算超限仍显式失败。各引用的原语和 CSS 展开步骤共享 64 步预算，填色与偏移合并前即计数。各组分别预扣离屏表面，后端继续检查递归深度和设备预算。
+- [滤镜列表](Sources/SVG/SVGRendering/Filters.swift)按配对括号扫描，保留引号内的片段和嵌套函数。每个 url(#id) 单独成组，相邻 CSS 函数合并为一组。相同 URL 出现多次就执行多次。每个引用沿用原对象包围盒计算 filterUnits 和 primitiveUnits，重新建立 result 名称表，将上一组的完整输出作为 SourceGraphic。对完整列表先解析并预编译函数。非法函数、缺失或类型不符的本地目标使整条声明失效，原图继续绘制。滤镜模板链进入循环时，保留进入循环的节点及此前的非循环链，停止沿该节点的 href 继承。外部引用和预算超限仍显式失败。各引用的原语和 CSS 展开步骤共享 64 步预算，填色与偏移合并前即计数。各组分别预扣离屏表面，后端继续检查递归深度和设备预算。
 - [合成组](Sources/SVG/SVGRendering/Effects.swift)从内向外执行，各自裁切到本组区域。URL 后的 CSS 函数以上一组输出范围为基础扩展，保留已移出原始几何范围的像素。独立填色可替换前面的绘制命令，保留原图命中区域。元素透明度、混合模式、裁剪和蒙版只绑定最外组。
 - drop-shadow() 接受两个有符号偏移长度和一个可选的非负模糊标准差，颜色可放在长度前或后，默认 currentColor。支持 sRGB 颜色及其透明度、无单位数值、绝对长度和按元素字号求值的 em。拒绝百分比、扩张半径、逗号分隔的长度和负标准差。每次投影保存该函数的输入，依序模糊、偏移、从 Alpha 着色，再把保存的输入作为前景覆盖阴影。后续函数读取合成结果。首项用零偏移引用原图，后续投影直接复用前一步的索引。展开后的步骤也受 64 步上限约束。
 - CSS 滤镜以反投影的局部视口为基础范围。组内仅有一条无描边且至多 64 个元素的路径时，将包围盒与二次及三次贝塞尔控制点取并集。若结果非空且完全落在局部视口内，采用该范围。其余情况保留局部视口。两轴分别向两侧扩展所有模糊标准差之和的三倍，再累加各投影在该轴的偏移绝对值，保留可能影响视口的外部输入。按原图及每个步骤各一份表面预扣场景预算，实际 Metal 分配另受设备预算约束。
+- [SVG 模糊区域](Sources/SVG/SVGRendering/Effects.swift)预检超限时，仅对直接处理单条无描边路径、轴向对齐且只有一个高斯模糊原语的引用尝试缩减离屏表面。按路径外接范围加上两轴三倍标准差与像素取整余量，再与声明的滤镜区域取交集。原语的裁剪区域按原声明解析，实际表面以原有预算重新预检。后端仍检查设备像素和卷积工作量。
 - feGaussianBlur、feMorphology、feColorMatrix、feComponentTransfer、feMerge、feBlend 和 feComposite 从定义树继承 color-interpolation-filters，默认和 auto 使用 linearRGB，允许逐步指定 sRGB。解预乘后转换输入通道，在指定空间执行预乘卷积、应用矩阵或按源覆盖公式混合，再变换回工作空间并预乘。Alpha 始终保持线性。feBlend 独立绑定前景与背景，缺省 in2 沿用隐式输入。填色范围与混合空间按编译后的步骤索引传给两个后端，计入保留原图的零位移步骤。
 - [标记](Sources/SVG/SVGRendering/Markers.swift) 在 path、line、polyline 和 polygon 上按 paint-order 插入子命令。支持 strokeWidth、userSpaceOnUse、参考点、独立 viewBox、默认视口裁剪、固定角度、auto 和 auto-start-reverse。曲线使用端点切线，圆弧内部转换节点不添加标记，闭合点保留首尾两枚。context-fill 和 context-stroke 支持纯色及沿原图形坐标绑定的渐变，图案上下文尚未支持。装饰内容不单独生成链接命中或无障碍节点。
-- [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和循环。实际设备倍率和像素格式由后端另行检查。
+- [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和递归绘制循环。实际设备倍率和像素格式由后端另行检查。
 
 ### 场景执行规则
 
 - 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
-- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜保留按编译步骤索引的输入表面，blend 支持上述七种滤镜混合模式。颜色矩阵为行优先 4×5。非法资源引用、循环和超出区域预算须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
+- push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜保留按编译步骤索引的输入表面，blend 支持上述七种滤镜混合模式。颜色矩阵为行优先 4×5。重放遇到非法资源引用、递归绘制循环和预算超限须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
 - 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。样式 mix-blend-mode 和 isolation 只从 CSS 声明读取，忽略同名 XML 属性。
 - [组混合](Sources/SVG/SVGCore/Types.swift)支持 normal、multiply、screen、overlay、darken、lighten、color-dodge、color-burn、hard-light、soft-light、difference、exclusion、hue、saturation、color、luminosity。普通组允许子项访问背景，isolation 为 isolate 时从透明背景开始。组效果和组透明度完成后才将整组与背景混合。该路径独立于滤镜 feBlend。
 - 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
@@ -291,7 +292,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 450 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 453 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -343,6 +344,19 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | `type=saturate-with-negative-coefficient.svg` | 69.060 | 69.125 |
 | `invalid-FuncIRI.svg` | 81.601 | 81.603 |
 | `one-invalid-url-in-list.svg` | 39.521 | 39.523 |
+
+#### MVG 第四十四阶段滤镜场景恢复
+
+- `huge-region.svg` 声明的 100,000 × 100,000 区域会超出离屏预算。由路径墨迹和有限高斯核确定实际表面，保留原语子区域的裁剪位置，再按原预算检查。对照用例比较缩减表面与正常尺寸表面的整张输出，并验证 Metal 局部重放。回归另检查字节预算的边界和不适合缩减的场景。
+- `recursive-xlink-href.svg` 和 `self-recursive-xlink-href.svg` 都保留直接引用的滤镜原语。循环边按无效引用处理，滤镜模板的场景恢复保留入口本身和非循环前缀，并继续拒绝外部资源。测试用不同的属性和模糊半径验证循环成员之间不会相互继承。[SVG 2 引用规则](https://www.w3.org/TR/SVG2/linking.html#definitions)
+
+两端的平均 RGBA 通道差相同，三个样本超过 32 的像素占比均为零。
+
+| 用例 | 系统 | Metal |
+| --- | ---: | ---: |
+| `huge-region.svg` | 0.425 | 0.429 |
+| `recursive-xlink-href.svg` | 0.399 | 0.404 |
+| `self-recursive-xlink-href.svg` | 0.399 | 0.404 |
 
 ## 实施进展
 

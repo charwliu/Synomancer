@@ -270,7 +270,7 @@ extension SceneBuilder {
         return .init(origin: .init(x, y), size: .init(width: w, height: h))
     }
 
-    private func intersection(_ rect: Rect2D, _ region: Rect2D) -> Rect2D {
+    func intersection(_ rect: Rect2D, _ region: Rect2D) -> Rect2D {
         let x = rect.origin.x, y = rect.origin.y, w = rect.size.width, h = rect.size.height
         let left = max(x, region.origin.x), top = max(y, region.origin.y)
         let right = min(x + w, region.origin.x + region.size.width)
@@ -392,15 +392,31 @@ extension SceneBuilder {
     // Resolve template attributes independently from the primitive list. Local
     // primitives replace the inherited list as a unit.
     func filterDefinition(_ id: Int) throws -> (attributes: [String: String], children: [Int]) {
-        let keys = ["x", "y", "width", "height", "filterUnits", "primitiveUnits"]
-        var attributes: [String: String] = [:]
-        var children: [Int] = []
-        var seen = Set<Int>()
+        var lineage: [Int] = []
+        var indices: [Int: Int] = [:]
         var current = id
         while true {
             try gradients.charge()
-            guard seen.insert(current).inserted else { throw SVGError.cyclicReference }
-            let node = document.nodes[current]
+            if let start = indices[current] {
+                // The entry's outgoing link is part of the cycle. Keep the
+                // entry's own definition and the noncyclic prefix.
+                lineage.removeSubrange((start + 1)..<lineage.count)
+                break
+            }
+            indices[current] = lineage.count
+            lineage.append(current)
+            guard let href = document.nodes[current].href else { break }
+            guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
+            guard let target = document.ids[String(href.dropFirst())],
+                  document.nodes[target].name == "filter" else { break }
+            current = target
+        }
+
+        let keys = ["x", "y", "width", "height", "filterUnits", "primitiveUnits"]
+        var attributes: [String: String] = [:]
+        var children: [Int] = []
+        for member in lineage {
+            let node = document.nodes[member]
             for key in keys where attributes[key] == nil {
                 attributes[key] = node.attributes[key]
             }
@@ -412,11 +428,6 @@ extension SceneBuilder {
                     }
                 }
             }
-            guard let href = node.href else { break }
-            guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
-            guard let target = document.ids[String(href.dropFirst())],
-                  document.nodes[target].name == "filter" else { break }
-            current = target
         }
         return (attributes, children)
     }

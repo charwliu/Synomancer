@@ -384,6 +384,50 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testOversizedSVGBlurMatchesFiniteSurfaceAndLocalReplay() async throws {
+        func scene(origin: Int, extent: Int) throws -> SVGScene {
+            let xml = """
+            <svg width="100" height="80">
+              <filter id="blur" filterUnits="userSpaceOnUse" x="\(origin)" y="\(origin)"
+                      width="\(extent)" height="\(extent)">
+                <feGaussianBlur stdDeviation="2" x="20" y="12" width="60" height="60"/>
+              </filter>
+              <rect x="16" y="18" width="36" height="30" fill="seagreen" filter="url(#blur)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "blur.svg", limits: SVGLimits()).scene()
+        }
+        func systemPixels(_ scene: SVGScene) throws -> [UInt8] {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8,
+                bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: 0, y: 80)
+            context.scaleBy(x: 1, y: -1)
+            try SVGSystemRenderer.draw(scene, in: context)
+            context.flush()
+            return try withExtendedLifetime(context) {
+                Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 100 * 80 * 4))
+            }
+        }
+        let oversized = try scene(origin: -10000, extent: 100000)
+        let finite = try scene(origin: 0, extent: 100)
+        let system = try systemPixels(oversized)
+        XCTAssertEqual(system, try systemPixels(finite))
+        let document = try SVGMVGDocument(scene: oversized)
+        let metal = try await renderSVG(document)
+        let finiteMetal = try await renderSVG(SVGMVGDocument(scene: finite))
+        XCTAssertEqual(metal, finiteMetal)
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[(26 * 100 + 19) * 4 + 3], 0)
+            XCTAssertGreaterThan(pixels[(26 * 100 + 20) * 4 + 3], 200)
+            XCTAssertGreaterThan(pixels[(30 * 100 + 54) * 4 + 3], 0)
+        }
+        let tile = PixelRect(x: 15, y: 25, width: 45, height: 20)
+        let partial = try await renderSVG(document, tile: tile)
+        let cropped = (25..<45).flatMap { y in Array(metal[(y * 100 + 15) * 4..<(y * 100 + 60) * 4]) }
+        XCTAssertEqual(partial, cropped)
+    }
+
     func testFilterNamedInputsPaintAndBackdrop() async throws {
         let svg = """
         <svg width="100" height="80">
