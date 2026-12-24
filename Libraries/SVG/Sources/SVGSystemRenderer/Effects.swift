@@ -32,6 +32,38 @@ private func encodeChannel(_ value: Double, _ alpha: Double, linear: Bool) -> UI
     return UInt8((encoded * alpha * 255).rounded())
 }
 
+private func componentTransfer(_ layer: CGContext, _ out: CGContext,
+                               _ functions: [SVGChannelFunction], linear: Bool) throws {
+    guard functions.count == 4 else { throw SVGError.invalidDocument }
+    func apply(_ channel: Int, _ x: Double) -> Double {
+        let v = min(1, max(0, x))
+        let result: Double
+        switch functions[channel] {
+        case .identity: return v
+        case .linear(let m, let b): result = m * v + b
+        case .gamma(let a, let e, let b):
+            result = a == 0 ? b : a * (e == 0 ? 1 : pow(v, e)) + b
+        case .table(let values, let discrete):
+            let last = values.count - 1
+            if discrete { result = values[min(last, Int(v * Double(values.count)))] }
+            else {
+                let pos = v * Double(last)
+                let i = Int(pos)
+                result = values[i] + (values[min(i + 1, last)] - values[i]) * (pos - Double(i))
+            }
+        }
+        return min(1, max(0, result))
+    }
+    try pixels(layer, out) { p, q in
+        let alpha = apply(3, Double(p[3]) / 255)
+        q[3] = UInt8((alpha * 255).rounded())
+        for i in 0..<3 {
+            let value = apply(i, decodeChannel(p[i], p[3], linear: linear))
+            q[i] = encodeChannel(value, alpha, linear: linear)
+        }
+    }
+}
+
 private func compositePixel(_ s: UnsafePointer<UInt8>, _ d: UnsafePointer<UInt8>,
                             _ out: UnsafeMutablePointer<UInt8>, _ info: SVGComposite, linear: Bool, coverage: Double) {
     func input(_ p: UnsafePointer<UInt8>, alphaOnly: Bool) -> SIMD4<Double> {
@@ -234,7 +266,9 @@ extension Planner {
                                     out, mode: mode, linear: linear)
                 }
             case .colorMatrix(let matrix):
-                if let area = group.filterOptions.floodAreas[index] {
+                if let functions = group.filterOptions.transfers[index] {
+                    try componentTransfer(layer, out, functions, linear: !group.filterOptions.sRGBSteps.contains(index))
+                } else if let area = group.filterOptions.floodAreas[index] {
                     out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])
                     out.fill(try GraphicsCG.rect(area))
                 } else {

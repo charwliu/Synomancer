@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、填色子区域、原图混合、原生投影和 feComposite 的六种操作。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、长路径和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、填色子区域、原图混合、原生投影、feComposite 的六种操作和 feComponentTransfer 的逐通道变换。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、长路径和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1195,3 +1195,13 @@ SVG 录制器通过内部步骤元数据区分 feComposite 与 feBlend，保持�
 [layer_effect](Sources/MVG/Kernels/layer_effect.metal) 的操作码 12 接收合成方式、传递函数方向、两个透明度输入标志、四个系数和像素裁剪范围。先解预乘并转换到原语指定的 linearRGB 或 sRGB，再以预乘值计算 over、in、out、atop、xor。arithmetic 逐通道计算 `k1·A·B + k2·A + k3·B + k4`，包括透明度。系数缺省为零，允许负数。结果截到 [0, 1]，RGB 不超过结果透明度。常数项可在两个输入都透明时产生颜色，必须覆盖整个有效子区域。转换回工作空间后按子区域与像素的相交面积缩放预乘值，再交给后续步骤。
 
 [像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift) 用半透明红蓝输入核对六种操作、非相邻命名结果和预乘截断，交换 SourceAlpha 与原图检查浮点局部重放，并在常数填色后偏移检查裁剪顺序。macOS 与 iPad Pro 13 英寸（M5）模拟器的系统和 Metal 后端各通过 210 例严格对照。全量 1,679 例中分别匹配 1,078 和 1,080 例，新增的 18 例均为 feComposite，原有匹配无回退。其余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第三十一阶段 · SVG 逐通道变换
+
+[滤镜编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 将 feComponentTransfer 的四个函数保存在对应步骤的内部元数据中。沿用颜色矩阵的单输入步骤位置，[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift) 在矩阵处理前识别该步骤并生成专用图层指令。公开接口保持不变。
+
+系统和 Metal 均以原始透明度解预乘，在原语指定的 linearRGB 或 sRGB 中对直通 RGB 和线性 Alpha 分别计算 identity、table、discrete、linear 或 gamma。输入透明时以零作为直通颜色，仍执行全部通道，允许常量产生可见像素。输出通道限制到 [0, 1]，颜色转换回表面工作空间后乘以新透明度。后续步骤可按名称读取结果。
+
+[绘制计划](Sources/MVG/RasterPlan.swift) 将四通道打包到一次计算。操作码 13 和转换方向占两个浮点数，四个描述符各占四个浮点数，表数据用起始位置和长度定位。四通道合计最多 1,000 个表值，含头部最多 4,072 字节，低于单次 setBytes 的 4 KiB 上限。每个原语只新增一张预算内的输出表面。解析和绘制计划分别检查表容量。
+
+[像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift) 覆盖混合函数、重复声明、半透明输入、透明区域常量输出、命名结果、满容量表的右端点及浮点局部重放。macOS 和 iPad Pro 13 英寸（M5）模拟器两后端均通过 232 例严格回归。全量 1,679 例中系统匹配 1,100 例，Metal 匹配 1,102 例。新增匹配均来自 feComponentTransfer 的 22 例，既有匹配无回退。剩余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。

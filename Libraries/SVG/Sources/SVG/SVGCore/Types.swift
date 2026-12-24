@@ -247,6 +247,13 @@ public enum SVGMaskMode: Sendable {
     case luminance
 }
 
+@_spi(MVG) public enum SVGChannelFunction: Sendable {
+    case identity
+    case table([Double], discrete: Bool)
+    case linear(Double, Double)
+    case gamma(Double, Double, Double)
+}
+
 @_spi(MVG) public enum SVGCompositeOperator: String, Sendable {
     case over, `in`, out, atop, xor, arithmetic
 }
@@ -265,6 +272,7 @@ public enum SVGMaskMode: Sendable {
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
     public internal(set) var foregroundInputs: Set<Int> = []
+    public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]
     public internal(set) var composites: [Int: SVGComposite] = [:]
     public internal(set) var cssFunctions = false
     public internal(set) var sRGBSteps: Set<Int> = []

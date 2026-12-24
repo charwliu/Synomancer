@@ -241,6 +241,45 @@ extension SceneBuilder {
         return .init(origin: .init(left, top), size: .init(width: right - left, height: bottom - top))
     }
 
+    private func componentTransfer(_ id: Int) throws -> [SVGChannelFunction] {
+        let channels = ["feFuncR", "feFuncG", "feFuncB", "feFuncA"]
+        var functions = [SVGChannelFunction](repeating: .identity, count: 4)
+        var seen = Set<Int>()
+        var remaining = 1000 // Combined table entries, including all four channels.
+        for child in document.nodes[id].children.reversed() {
+            try gradients.charge()
+            let node = document.nodes[child], a = node.attributes
+            guard let i = channels.firstIndex(of: node.name), seen.insert(i).inserted else { continue }
+            func number(_ key: String, _ fallback: Double) throws -> Double {
+                guard let token = a[key] else { return fallback }
+                do {
+                    let values = try svgNumbers(token, limit: 2)
+                    guard values.count == 1, Float(values[0]).isFinite else { return fallback }
+                    return values[0]
+                } catch is SVGError { return fallback }
+            }
+            switch a["type"] {
+            case "linear":
+                functions[i] = try .linear(number("slope", 1), number("intercept", 0))
+            case "gamma":
+                functions[i] = try .gamma(number("amplitude", 1), number("exponent", 1), number("offset", 0))
+            case "table", "discrete":
+                let values: [Double]
+                do {
+                    values = try svgNumbers(a["tableValues"] ?? "", limit: remaining)
+                } catch SVGError.invalidGeometry { continue }
+                guard !values.isEmpty else { continue }
+                guard values.allSatisfy({ abs($0) <= Double(Float.greatestFiniteMagnitude) / 2 }) else {
+                    throw SVGError.invalidGeometry
+                }
+                remaining -= values.count
+                functions[i] = .table(values, discrete: a["type"] == "discrete")
+            default: break
+            }
+        }
+        return functions
+    }
+
     private func composite(_ a: [String: String], area: Rect2D?, results: [String: Int], previous: Int) throws
         -> (SVGComposite, Int) {
         func operand(_ name: String?) throws -> Int {
@@ -297,7 +336,7 @@ extension SceneBuilder {
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
      * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
-     * `feBlend` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     * `feBlend`、`feComponentTransfer` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -350,7 +389,7 @@ extension SceneBuilder {
             }
             let start = steps.count
             var encoded = false
-            if ["feColorMatrix", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if ["feColorMatrix", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -391,6 +430,9 @@ extension SceneBuilder {
                 let extra = steps.count - start - 1
                 guard remaining >= extra else { throw SVGError.limitExceeded }
                 remaining -= extra
+            case "feComponentTransfer":
+                options.transfers[start] = try componentTransfer(child)
+                steps.append(.colorMatrix(identityRGBA))
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feComposite":

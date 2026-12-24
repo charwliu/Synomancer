@@ -29,7 +29,15 @@ package struct LayerComposite: Sendable {
     }
 }
 
+package enum LayerChannelFunction: Sendable {
+    case identity
+    case table([Float], discrete: Bool)
+    case linear(Float, Float)
+    case gamma(Float, Float, Float)
+}
+
 package enum LayerFilter: Sendable {
+    case componentTransfer([LayerChannelFunction], linear: Bool)
     case composite(LayerComposite, linear: Bool)
     case gaussian(Double, Double, linear: Bool)
     case offset(Double, Double)

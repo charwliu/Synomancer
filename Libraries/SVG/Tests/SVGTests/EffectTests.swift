@@ -508,3 +508,25 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testComponentTransferLimits() throws {
+        func make(_ functions: String) throws -> SVGScene {
+            try scene("""
+            <filter id="f"><feComponentTransfer>\(functions)</feComponentTransfer></filter>
+            <rect width="10" height="10" filter="url(#f)"/>
+            """)
+        }
+        let table = String(repeating: "0 ", count: 500)
+        let pair = """
+        <feFuncR type="table" tableValues="\(table)"/>
+        <feFuncB type="discrete" tableValues="\(table)"/>
+        """
+        _ = try make(pair)
+        XCTAssertThrowsError(try make(pair + "<feFuncA type='table' tableValues='1'/>")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected combined table limit") }
+        }
+        // A later declaration replaces the entire function for that channel.
+        _ = try make(pair + "<feFuncR type='identity'/><feFuncA type='table' tableValues='1'/>")
+    }
+}

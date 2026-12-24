@@ -1011,3 +1011,59 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testComponentTransferStraightChannels() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" color-interpolation-filters="sRGB">
+            <feComponentTransfer result="adjusted">
+              <feFuncR type="identity"/>
+              <feFuncR type="table" tableValues="1,0"/>
+              <feFuncG type="gamma" exponent="2"/>
+              <feFuncB type="discrete" tableValues="0 .75"/>
+              <feFuncA type="linear" slope=".5"/>
+            </feComponentTransfer>
+            <feOffset in="adjusted" dx="1"/>
+          </filter>
+          <rect width="96" height="64" fill="#4080ff" fill-opacity=".5" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "transfer-straight", tolerance: 1)
+        for (i, value) in [48, 16, 48, 64].enumerated() {
+            XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + i]), value, accuracy: 2)
+        }
+    }
+
+    func testComponentTransferTransparentAndFloating() async throws {
+        let values = String(repeating: "0 ", count: 999) + "1"
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feComponentTransfer>
+              <feFuncR type="table" tableValues="\(values)"/>
+              <feFuncB type="gamma" exponent="0" amplitude=".5"/>
+              <feFuncA type="linear" slope="0" intercept=".5"/>
+            </feComponentTransfer>
+          </filter>
+          <rect x="32" y="16" width="32" height="32" fill="red" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "transfer-constant", tolerance: 1)
+        for (i, value) in [0, 0, 94, 128].enumerated() {
+            XCTAssertEqual(Int(pixels[4 * (8 * 96 + 8) + i]), value, accuracy: 1)
+        }
+        let renderer = try MVGRenderer()
+        let page = try await renderer.compile(SVGRecorder.record(s))
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        let tile = try await renderer.render(page, request: request)
+        var wide = SIMD4<Float16>.zero
+        withUnsafeMutableBytes(of: &wide) {
+            tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+        }
+        XCTAssertEqual(Double(wide.x), 0.5, accuracy: 0.002)
+        XCTAssertEqual(Double(wide.z), 0.25, accuracy: 0.002)
+        XCTAssertEqual(Double(wide.w), 0.5, accuracy: 0.002)
+    }
+}

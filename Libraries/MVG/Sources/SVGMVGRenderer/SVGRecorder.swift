@@ -138,6 +138,17 @@ private final class Builder {
         case .blur(let x, let y): return .gaussian(x, y, linear: !options.sRGBSteps.contains(index))
         case .offset(let p): return .offset(p.x, p.y)
         case .colorMatrix(let values):
+            if let functions = options.transfers[index] {
+                let channels = functions.map { function -> LayerChannelFunction in
+                    switch function {
+                    case .identity: return .identity
+                    case .table(let values, let discrete): return .table(values.map(Float.init), discrete: discrete)
+                    case .linear(let m, let b): return .linear(Float(m), Float(b))
+                    case .gamma(let a, let e, let b): return .gamma(Float(a), Float(e), Float(b))
+                    }
+                }
+                return .componentTransfer(channels, linear: !options.sRGBSteps.contains(index))
+            }
             if let area = options.floodAreas[index] {
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 return .flood(area, .init(Float(values[4]), Float(values[9]), Float(values[14]), Float(values[19])))

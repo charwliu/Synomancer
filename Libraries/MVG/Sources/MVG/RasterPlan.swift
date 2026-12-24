@@ -281,6 +281,36 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .componentTransfer(let channels, let linear):
+                guard channels.count == 4 else { throw MVGError.invalidResource }
+                // Four fixed descriptors followed by table data. Keep setBytes below 4 KiB.
+                var params = [Float](repeating: 0, count: 18)
+                params[0] = 13
+                params[1] = transfer(linear)
+                for (index, function) in channels.enumerated() {
+                    let base = 2 + index * 4
+                    switch function {
+                    case .identity: break
+                    case .linear(let m, let b):
+                        params[base] = 1
+                        params[base + 1] = m
+                        params[base + 2] = b
+                    case .gamma(let a, let e, let b):
+                        params[base] = 2
+                        params[base + 1] = a
+                        params[base + 2] = e
+                        params[base + 3] = b
+                    case .table(let values, let discrete):
+                        guard !values.isEmpty, values.count <= 1018 - params.count else {
+                            throw MVGError.capacityExceeded
+                        }
+                        params[base] = discrete ? 4 : 3
+                        params[base + 1] = Float(params.count)
+                        params[base + 2] = Float(values.count)
+                        params.append(contentsOf: values)
+                    }
+                }
+                try step(&self, params)
             case .matrix(let values, let linear, let clamp):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init))

@@ -17,6 +17,28 @@ inline float3 filter_transfer(float3 c, float direction) {
     return copysign(result, c);
 }
 
+inline float channel_transfer(float v, constant float *fn, constant float *params) {
+    v = saturate(v);
+    switch (uint(fn[0])) {
+        case 1: return saturate(fn[1] * v + fn[2]);
+        case 2: {
+            if (fn[1] == 0) return saturate(fn[3]);
+            if (v == 0 && fn[2] < 0) return fn[1] > 0 ? 1.0f : 0.0f;
+            return saturate(fn[1] * (fn[2] == 0 ? 1.0f : pow(v, fn[2])) + fn[3]);
+        }
+        case 3:
+        case 4: {
+            constant float *values = params + uint(fn[1]);
+            uint count = uint(fn[2]);
+            if (fn[0] == 4) return saturate(values[min(uint(v * count), count - 1)]);
+            float pos = v * (count - 1);
+            uint i = uint(pos);
+            return saturate(mix(values[i], values[min(i + 1, count - 1)], fract(pos)));
+        }
+        default: return v;
+    }
+}
+
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::read> other [[texture(1)]],
                          texture2d<float, access::write> dst [[texture(2)]],
@@ -66,6 +88,14 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             float alpha = a.a + b.a * (1 - a.a);
             float3 rgb = s * a.a * (1 - b.a) + d * b.a * (1 - a.a) + mixed * a.a * b.a;
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
+            break;
+        }
+        case 13: {
+            float4 straight = a.a > 0 ? float4(filter_transfer(a.rgb / a.a, p[1]), a.a) : float4(0);
+            for (uint i = 0; i < 4; ++i) {
+                a[i] = channel_transfer(straight[i], p + 2 + 4 * i, p);
+            }
+            a.rgb = filter_transfer(a.rgb, -p[1]) * a.a;
             break;
         }
         case 12: {
