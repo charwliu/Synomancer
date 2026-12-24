@@ -341,6 +341,16 @@ final class LayoutTests: XCTestCase {
         let titleBounds = titleRects.reduce(CGRect.null) { $0.union($1) }
         let titleBox = try XCTUnwrap(layout.flowBoxFragments(onPage: titlePage).first)
         XCTAssertEqual(titleBounds.midX, titleBox.rect.midX, accuracy: 1)
+        // The original decorative image has an empty alt, so inspect its actual hit target.
+        let magnifier = (head...titlePage).lazy.flatMap { page in
+            layout.pages[page].columns.flatMap { column in
+                column.lines.compactMap { line in
+                    guard page < titlePage || line.bounds.maxY <= titleBounds.minY + 1 else { return nil as EBookLayout.ImagePreview? }
+                    return layout.imagePreview(at: CGPoint(x: titleBox.rect.midX, y: line.bounds.midY), onPage: page)
+                }
+            }
+        }.first { $0.reference.path.hasSuffix("/00005.jpeg") }
+        XCTAssertNotNil(magnifier, "The magnifying glass should share the title's centerline.")
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
         var mediaBox = CGRect(origin: .zero, size: size)
@@ -365,6 +375,35 @@ final class LayoutTests: XCTestCase {
         for line in text {
             XCTAssertGreaterThanOrEqual(line.minX + 0.5, paragraphBox.rect.minX + 8)
             XCTAssertLessThanOrEqual(line.maxX - 0.5, paragraphBox.rect.maxX - 8)
+        }
+    }
+
+    func testEffortlessEnglishRotationLocatesAnchorInNaturalPages() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
+        }
+        let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
+                                  paths: ["text/part0002.html"])
+        let chapter = try book.chapter(at: 0)
+        let source = chapter.text.string as NSString
+        let passage = source.range(of: "Over the next several chapters")
+        XCTAssertNotEqual(passage.location, NSNotFound)
+        guard passage.location != NSNotFound else { return }
+        let word = source.range(of: "English", range: NSRange(NSMaxRange(passage)..<source.length))
+        XCTAssertNotEqual(word.location, NSNotFound)
+        guard word.location != NSNotFound else { return }
+        // The previous rotation path treated this position after "En" as a page break.
+        let anchor = word.location + 2
+        let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        for viewport in [CGSize(width: 1376, height: 1032), CGSize(width: 1032, height: 1376)] {
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(columns: .double), singleColumnInPortrait: true),
+                imageDimensions: dimensions)
+            let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: anchor))
+            let range = try XCTUnwrap(layout.logicalRange(onPage: page))
+            XCTAssertTrue(range.contains(word.location))
+            XCTAssertTrue(range.contains(NSMaxRange(word) - 1))
+            XCTAssertTrue(layout.hasReadingAnchor(at: anchor, onPage: page))
         }
     }
 

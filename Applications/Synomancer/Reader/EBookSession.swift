@@ -168,7 +168,6 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var fitsHalfBuiltInScreen = false
     #endif
     private var openingSection: Int?
-    private var rotationPageStart: EBookLayout.Configuration.PageStart?
     private var appearance = ReaderWebAppearance()
     private var fixedMagnification: CGFloat = 1
     private var zoomFocus: CGPoint?
@@ -524,10 +523,6 @@ final class EBookSession: ReaderReflowSession {
         #if os(macOS)
         fitsHalfBuiltInScreen = readingWindowFitsHalfBuiltInScreen
         #endif
-        if layout?.configuration.singleColumnInPortrait == true, !fixed, appearance.flow == .paginated,
-           (viewport.width < viewport.height) != (rounded.width < rounded.height) {
-            rotationPageStart = address.map { .init(section: $0.section, offset: $0.offset) }
-        }
         retainVisibleFixedPanFocus()
         viewport = rounded
         zoomFocus = nil
@@ -603,7 +598,6 @@ final class EBookSession: ReaderReflowSession {
         layout = nil
         address = nil
         openingSection = nil
-        rotationPageStart = nil
         pendingJumpOrigin = nil
         ready = false
         exactOpeningPosition = false
@@ -665,7 +659,7 @@ final class EBookSession: ReaderReflowSession {
         }
         #endif
         return .init(viewport: viewport, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
-                     singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart,
+                     singleColumnInPortrait: singleColumnInPortrait,
                      leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
     }
 

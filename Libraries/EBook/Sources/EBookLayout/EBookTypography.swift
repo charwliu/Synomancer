@@ -477,6 +477,7 @@ public struct EBookTypography {
     struct ImageParagraph {
         let path: [Int]
         let style: CTParagraphStyle
+        let isImageOnly: Bool
     }
     let imageParagraphs: [[Int]: ImageParagraph]
     let listMarkers: [[Int]: String]
@@ -787,9 +788,9 @@ public struct EBookTypography {
             modeByPath[element.path] = runMode
             if !chapter.fixedMarkup, element.image != nil || element.name == "img",
                let path = Self.paragraphPath(for: element, paragraphs: paragraphPaths),
-               path != element.path, let block = chapter.element(at: path), block.range.isEmpty,
-               let paragraph = styles[path] {
-                imageParagraphs[element.path] = ImageParagraph(path: path, style: coreTextParagraph(for: paragraph))
+               path != element.path, let block = chapter.element(at: path), let paragraph = styles[path] {
+                imageParagraphs[element.path] = ImageParagraph(path: path, style: coreTextParagraph(for: paragraph),
+                                                              isImageOnly: block.range.isEmpty)
             }
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
             if definitionRange != nil || (!element.range.isEmpty && (style != parent || runMode != parentMode)) {

@@ -5744,7 +5744,7 @@ private struct EBookLayoutText {
             // Before the first source character of a new block, the image can share that
             // character's paragraph, but it must never extend the preceding paragraph.
             let imageParagraph = typography.imageParagraphs[element.path]
-            let position = followsParagraph && !block && imageParagraph == nil ? sourceOffset + 1 : sourceOffset
+            let position = followsParagraph && !block && imageParagraph?.isImageOnly != true ? sourceOffset + 1 : sourceOffset
             let insertion: Insertion
             if let reference = element.image, original.width > 0, original.height > 0 {
                 if mode == .horizontal, element.name == "img",
@@ -5787,7 +5787,7 @@ private struct EBookLayoutText {
                                                            speech: speech, usesDisplayedLabel: speech?.label == value), mode: localMode))
                 continue
             }
-            if let imageParagraph {
+            if let imageParagraph, imageParagraph.isImageOnly {
                 if pendingImageParagraph?.path != imageParagraph.path {
                     finishImageParagraph()
                     edits.append(Edit(sourceOffset: position, value: .imageParagraphBoundary(endsParagraph: false)))
