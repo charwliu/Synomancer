@@ -139,6 +139,32 @@ private struct PositionedGeometry: TextGeometry {
 }
 
 extension SVGTextRequest {
+    private func pathDirection(_ path: PathMeasure, at center: Double, width: Double, tangent: Point2D) throws -> Point2D {
+        let closed = closedPathAnchor != nil
+        guard usesPathChord, width > 0, !closed || width < path.length else { return tangent }
+
+        func endpoint(_ distance: Double) throws -> Point2D {
+            if closed { return try path.sample(distance: path.wrappedDistance(distance)).point }
+            // Open guides continue along their endpoint tangents for glyphs
+            // whose centers are inside but whose advance overhangs an end.
+            let clamped = min(max(distance, 0), path.length)
+            let sample = try path.sample(distance: clamped)
+            guard distance != clamped else { return sample.point }
+            let overhang = distance - clamped
+            return sample.point + Point2D(overhang * sample.tangent.x, overhang * sample.tangent.y)
+        }
+
+        let delta = try endpoint(center + width / 2) - endpoint(center - width / 2)
+        let length = hypot(delta.x, delta.y)
+        guard length.isFinite, length > width * 1e-12 else { return tangent }
+        let direction = Point2D(delta.x / length, delta.y / length)
+        if abs(tangent.x * direction.y - tangent.y * direction.x) < 1e-12,
+           tangent.x * direction.x + tangent.y * direction.y > 0 {
+            return tangent
+        }
+        return direction
+    }
+
     /**
      * @brief 将原始塑形得到的 `TextBlob` 按 SVG `x`/`y`/`dx`/`dy`/`rotate`、文本锚点及可选路径定位为 `SVGTextLayout`。
      *
@@ -269,7 +295,7 @@ extension SVGTextRequest {
                     origin = Point2D(startOffset + start, cross)
                 } else {
                     let sample = try path.sample(distance: sampleDistance)
-                    let t = sample.tangent
+                    let t = try pathDirection(path, at: sampleDistance, width: width, tangent: sample.tangent)
                     // The shifted alignment point stays fixed as the glyph's
                     // supplemental rotation is added to the path angle.
                     origin = sample.point + Point2D(-width / 2 * t.x - cross * t.y, -width / 2 * t.y + cross * t.x)

@@ -42,6 +42,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
     "text/textPath/complex.svg",
+    "text/textPath/with-baseline-shift-and-rotate.svg",
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
 }

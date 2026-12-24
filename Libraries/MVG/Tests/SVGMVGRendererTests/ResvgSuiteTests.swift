@@ -17,6 +17,7 @@ final class ResvgSuiteTests: XCTestCase {
         "text/writing-mode/tb-with-rotate.svg", "text/writing-mode/tb-with-rotate-and-underline.svg",
     ]
     private static let circularText = "text/textPath/complex.svg"
+    private static let shiftedRotatedText = "text/textPath/with-baseline-shift-and-rotate.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -435,6 +436,86 @@ final class ResvgSuiteTests: XCTestCase {
         return Data(source.utf8)
     }
 
+    private func shiftedRotatedTextReference(_ data: Data, resources: [String: SVGResource],
+                                             text: any SVGTextProvider, actual: SVGScene) throws -> Data {
+        let name = Self.shiftedRotatedText
+        var source = try XCTUnwrap(String(data: data, encoding: .utf8), name)
+        let start = try XCTUnwrap(source.range(of: #"<text id="text1" font-family="Noto Sans" font-size="24" rotate="30">"#)?.lowerBound, name)
+        let end = try XCTUnwrap(source.range(of: "</text>", range: start..<source.endIndex)?.upperBound, name)
+        XCTAssertTrue(source.contains(#"d="M 40 130 L 100 40 L 160 130 Z""#), name)
+        XCTAssertTrue(source[start..<end].contains(#"baseline-shift="10""#), name)
+        let phrase = "abcdefghijklmnopqrstuvwxyz"
+        XCTAssertTrue(source[start..<end].contains(phrase), name)
+        let linear = """
+        <svg viewBox="0 0 200 200"><text font-family="Noto Sans" font-size="24">\(phrase)</text></svg>
+        """
+        let straight = try SVGDocument(data: Data(linear.utf8), source: "tests/" + name, limits: SVGLimits())
+            .scene(resources: resources, text: text, preferredLanguages: ["en"])
+        func layout(_ scene: SVGScene) throws -> SVGTextLayout {
+            try XCTUnwrap(scene.commands.compactMap { command -> SVGTextLayout? in
+                if case .glyphs(let part, _) = command { return part }
+                return nil
+            }.first, name)
+        }
+        let part = try layout(straight)
+        let actualRuns = try layout(actual).text.runs
+        let side = hypot(60.0, 90.0)
+        let lap = 2 * side + 120
+
+        func triangle(_ distance: Double) -> Point2D {
+            let s = distance < lap ? distance : distance - lap
+            if s < side {
+                return Point2D(x: 40 + 60 * s / side, y: 130 - 90 * s / side)
+            }
+            if s < 2 * side {
+                let t = (s - side) / side
+                return Point2D(x: 100 + 60 * t, y: 40 + 90 * t)
+            }
+            return Point2D(x: 160 - (s - 2 * side), y: 130)
+        }
+
+        var distance = 0.0, visible = 0, corners = 0
+        var paths = ""
+        for run in part.text.runs {
+            let first = try XCTUnwrap(run.glyphs.first, name)
+            let width = run.glyphs.reduce(0.0) { $0 + $1.advance.x }
+            let next = distance + width
+            let middle = distance + width / 2
+            guard middle <= lap else { break }
+            if [side, 2 * side, lap].contains(where: { distance < $0 && $0 < next }) { corners += 1 }
+            let leading = triangle(distance), trailing = triangle(next), center = triangle(middle)
+            let dx = trailing.x - leading.x, dy = trailing.y - leading.y
+            let length = hypot(dx, dy)
+            XCTAssertGreaterThan(length, 0, name)
+            let tx = dx / length, ty = dy / length
+            // Offset ten units above the baseline before rotating around the
+            // shifted origin. A supplemental 30° rotation has sin=1/2.
+            let x = center.x - tx * width / 2 + 10 * ty
+            let y = center.y - ty * width / 2 - 10 * tx
+            let cosine = sqrt(3.0) / 2
+            let a = cosine * tx - ty / 2, b = cosine * ty + tx / 2
+            XCTAssertLessThan(visible, actualRuns.count, name)
+            let actualRun = try XCTUnwrap(actualRuns.dropFirst(visible).first, name)
+            let actualOrigin = map(actualRun.runToUser, try XCTUnwrap(actualRun.glyphs.first, name).position)
+            XCTAssertEqual(actualOrigin.x, x, accuracy: 1e-7, name)
+            XCTAssertEqual(actualOrigin.y, y, accuracy: 1e-7, name)
+            XCTAssertEqual(actualRun.runToUser.a, a, accuracy: 1e-7, name)
+            XCTAssertEqual(actualRun.runToUser.b, b, accuracy: 1e-7, name)
+            let pivot = map(run.runToUser, first.position)
+            let ink = try outlineSVG(run, fonts: part.text.fonts, name: name) { p in
+                let dx = p.x - pivot.x, dy = p.y - pivot.y
+                return Point2D(x: x + a * dx - b * dy, y: y + b * dx + a * dy)
+            }
+            paths += "<path d=\"\(ink)\"/>"
+            visible += 1
+            distance = next
+        }
+        XCTAssertGreaterThanOrEqual(corners, 2, name)
+        XCTAssertEqual(visible, actualRuns.count, name)
+        source.replaceSubrange(start..<end, with: paths)
+        return Data(source.utf8)
+    }
+
     private func systemPixels(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
         let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
         let ctx = try bitmap(width, height)
@@ -467,7 +548,8 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
-        guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText,
+        guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
+                || result.name == Self.shiftedRotatedText,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -489,6 +571,10 @@ final class ResvgSuiteTests: XCTestCase {
             // Compare analytical tangents to the measured Bézier path, whose
             // chord sampling shifts glyph edges by part of a user-space unit.
             result.equivalentPixels = mean <= 0.18 && fraction <= 0.007
+        } else if result.name == Self.shiftedRotatedText {
+            // Explicit outlines and positioned glyphs can place an
+            // antialiased boundary sample on opposite sides of a rounding tie.
+            result.equivalentPixels = mean <= 0.001 && fraction <= 0.00001
         } else if result.backend == "metal" {
             result.equivalentPixels = mean <= 0.002 && fraction <= 0.00005
         }
@@ -525,6 +611,8 @@ final class ResvgSuiteTests: XCTestCase {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
             } else if name == Self.circularText {
                 control = try circularTextReference(data, resources: resources, text: text, actual: scene)
+            } else if name == Self.shiftedRotatedText {
+                control = try shiftedRotatedTextReference(data, resources: resources, text: text, actual: scene)
             } else {
                 control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText)
             }

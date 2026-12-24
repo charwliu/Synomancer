@@ -850,7 +850,11 @@ extension TextTests {
         let fragments = layouts(drawing)
         let origins = try fragments.map { try XCTUnwrap($0.geometry.mapping.carets.first?.position) }
         XCTAssertEqual(origins.count, 3)
-        let expectedOrigins = [Point2D(x: 40, y: 132), Point2D(x: 55, y: 120), Point2D(x: 82, y: 120)]
+        // The first cluster spans (40, 132) to (48, 120). The center is
+        // (40, 122); the remaining clusters stay on the horizontal edge.
+        let chord = hypot(8.0, 12.0)
+        let expectedOrigins = [Point2D(x: 40 - 80 / chord, y: 122 + 120 / chord),
+                               Point2D(x: 55, y: 120), Point2D(x: 82, y: 120)]
         for (actual, expected) in zip(origins, expectedOrigins) {
             XCTAssertEqual(actual.x, expected.x, accuracy: 1e-8)
             XCTAssertEqual(actual.y, expected.y, accuracy: 1e-8)
@@ -864,7 +868,12 @@ extension TextTests {
         """, provider: NativeVerticalText())
         let fragments = layouts(result)
         XCTAssertEqual(fragments.count, 2)
-        let expected = [(34.0, 132.0, -60.0), (38.0, 116.0, -20.0)]
+        // B spans (40, 122) to (48, 120) across the closing seam.
+        // Its center stays on the horizontal segment at (43, 120).
+        let chord = hypot(8.0, 2.0)
+        let tx = 8.0 / chord, ty = -2.0 / chord
+        let expected = [(34.0, 132.0, -60.0),
+                        (43 - 5 * tx + 4 * ty, 120 - 5 * ty - 4 * tx, atan2(ty, tx) * 180 / .pi - 20)]
         for (part, (x, y, angle)) in zip(fragments, expected) {
             let origin = try XCTUnwrap(part.geometry.mapping.carets.first?.position)
             let matrix = try XCTUnwrap(part.text.runs.first?.runToUser)
@@ -874,6 +883,22 @@ extension TextTests {
             let point = Point2D(x: x + matrix.a * 2, y: y + matrix.b * 2)
             XCTAssertNotNil(result.hitTest(point)?.text)
         }
+    }
+
+    func testOpenPathExtendsEndpointTangentForGlyphOverhang() throws {
+        let result = try scene("""
+        <text><textPath path="M40 120H46V140" startOffset="-3">A</textPath></text>
+        """, provider: NativeVerticalText())
+        let part = try XCTUnwrap(layouts(result).first)
+        let origin = try XCTUnwrap(part.geometry.mapping.carets.first?.position)
+        let matrix = try XCTUnwrap(part.text.runs.first?.runToUser)
+        // (37, 120) is reached by extending the first edge; the other end
+        // of the cluster is (46, 121), and its center remains at (42, 120).
+        let chord = hypot(9.0, 1.0)
+        XCTAssertEqual(origin.x, 42 - 45 / chord, accuracy: 1e-8)
+        XCTAssertEqual(origin.y, 120 - 5 / chord, accuracy: 1e-8)
+        XCTAssertEqual(matrix.a, 9 / chord, accuracy: 1e-8)
+        XCTAssertEqual(matrix.b, 1 / chord, accuracy: 1e-8)
     }
 
     func testClosedPathUsesOneCircuitAcrossCenteredStyleFragments() throws {

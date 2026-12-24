@@ -190,6 +190,7 @@ public struct SVGTextRequest: Sendable {
     var baselineShift: Double = 0
     var baselineTable: TextBaselineTable? = nil
     var closedPathAnchor: SVGTextAnchor? = nil
+    var usesPathChord = false
     var lengthAdjustments: ArraySlice<TextLengthAdjustment>? = nil
 }
 

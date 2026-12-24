@@ -11,6 +11,7 @@ private struct TextGuide {
     let measure: PathMeasure
     let offset: Double
     let closed: Bool
+    let singleContour: Bool
     let warp: TextWarp?
 }
 
@@ -69,12 +70,12 @@ extension SceneBuilder {
         // Measure in local coordinates, with a viewport-space error bound.
         let scale = 0.5 * (hypot(world.a + world.d, world.b - world.c)
                          + hypot(world.a - world.d, world.b + world.c))
-        let closed = path.last == .close && !path.dropFirst().dropLast().contains {
-            switch $0 {
-            case .move, .close: return true
-            default: return false
-            }
+        let afterStart = path.dropFirst()
+        let singleContour = !afterStart.dropLast().contains(.close) && !afterStart.contains {
+            if case .move = $0 { return true }
+            return false
         }
+        let closed = singleContour && path.last == .close
         let guide = side == "right" ? try reversedGuide(path, transform: transform) : path.map { $0.mapped(transform) }
         let stretch = method == "stretch"
         if stretch, guide.dropFirst().contains(where: { if case .move = $0 { return true }; return false }) {
@@ -85,6 +86,7 @@ extension SceneBuilder {
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
         let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: user)
         return TextGuide(measure: measure, offset: closed ? measure.wrappedDistance(offset) : offset, closed: closed,
+                         singleContour: singleContour,
                          warp: stretch ? TextWarp(guide: measure, scale: max(1, scale), closed: closed) : nil)
     }
 
@@ -230,6 +232,7 @@ extension SceneBuilder {
                                          path: line?.measure, startOffset: line?.offset ?? 0)
             request.legacyVerticalBaseline = legacyVertical
             if line?.closed == true { request.closedPathAnchor = anchorShift[index]?.anchor ?? anchor }
+            request.usesPathChord = line?.singleContour == true
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             request.baselineShift = part.baselineShift
             request.baselineTable = content.resolvedBaseline(part.baselineTable)
