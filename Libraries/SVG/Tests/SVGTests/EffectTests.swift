@@ -32,6 +32,24 @@ final class EffectTests: XCTestCase {
         scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
     }
 
+    func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
+        func tile(_ attributes: String) throws -> SVGTile {
+            let drawing = try scene("""
+            <filter id="f" filterUnits="userSpaceOnUse" x="10" y="10" width="30" height="20">
+              <feFlood x="8" y="12" width="6" height="6"/>
+              <feOffset dx="1"/>
+              <feTile \(attributes)/>
+            </filter>
+            <rect width="30" height="20" filter="url(#f)"/>
+            """)
+            return try XCTUnwrap(groups(drawing).first?.filterOptions.tiles.values.first)
+        }
+        let partial = try tile("x='14' height='9'")
+        XCTAssertEqual(partial.input, .init(origin: .init(x: 8, y: 12), size: .init(width: 6, height: 6)))
+        XCTAssertEqual(partial.output, .init(origin: .init(x: 14, y: 10), size: .init(width: 26, height: 9)))
+        XCTAssertEqual(try tile("width='-1'").output.size.width, 0)
+    }
+
     func testTurbulenceStitchParametersAndLimits() throws {
         func drawing(seed: String, frequency: String, bytes: Int = 67_108_864) throws -> SVGScene {
             try scene("""

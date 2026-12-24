@@ -145,6 +145,7 @@ private final class Builder {
             if let source = options.references[index] { return .reference(source) }
             return .offset(p.x, p.y)
         case .colorMatrix(let values):
+            if let tile = options.tiles[index] { return .tile(input: tile.input, output: tile.output) }
             if let info = options.turbulence[index] {
                 return .turbulence(.init(table: info.table, gradientX: info.gradientX, gradientY: info.gradientY,
                     frequency: info.frequency, origin: info.origin, stitchOrigin: info.stitchOrigin,

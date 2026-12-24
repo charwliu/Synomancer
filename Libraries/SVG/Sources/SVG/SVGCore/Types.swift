@@ -296,6 +296,10 @@ public enum SVGMaskMode: Sendable {
     public let area: Rect2D?
 }
 
+@_spi(MVG) public struct SVGTile: Sendable {
+    public let input, output: Rect2D
+}
+
 @_spi(MVG) public struct SVGTurbulence: Sendable {
     public let table: [UInt32]
     public let gradientX, gradientY: [SIMD4<Float>]
@@ -315,6 +319,7 @@ public enum SVGMaskMode: Sendable {
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var turbulence: [Int: SVGTurbulence] = [:]
+    public internal(set) var tiles: [Int: SVGTile] = [:]
     public internal(set) var convolutions: [Int: SVGConvolution] = [:]
     public internal(set) var lighting: [Int: SVGLighting] = [:]
     public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]

@@ -320,6 +320,74 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testTileNamedInputKeepsPeriodAndClipsBothRegions() async throws {
+        let drawing = try SVGDocument(data: Data("""
+        <svg width="48" height="32">
+          <filter id="tile" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+            <feFlood x="12" y="6" width="8" height="8" flood-color="lime"/>
+            <feOffset dx="2" dy="2" result="shifted"/>
+            <feFlood flood-color="blue"/>
+            <feTile in="shifted" x="3" y="3" width="34" height="19"/>
+          </filter>
+          <rect width="48" height="32" filter="url(#tile)"/>
+        </svg>
+        """.utf8), source: "tile.svg", limits: SVGLimits()).scene()
+        let doc = try SVGMVGDocument(scene: drawing)
+        let metal = try await renderSVG(doc)
+        let rect = PixelRect(x: 9, y: 5, width: 18, height: 14)
+        let partial = try await renderSVG(doc, tile: rect)
+        let expectedPartial = (5..<19).flatMap { y in
+            Array(metal[(y * 48 + 9) * 4 ..< (y * 48 + 27) * 4])
+        }
+        XCTAssertEqual(partial, expectedPartial)
+
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 192, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 32)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(drawing, in: ctx)
+        ctx.flush()
+        try withExtendedLifetime(ctx) {
+            let pixels = try XCTUnwrap(ctx.data)
+            XCTAssertEqual(Array(UnsafeRawBufferPointer(start: pixels, count: metal.count)), metal)
+        }
+        for y in 0..<32 {
+            for x in 0..<48 {
+                let i = (y * 48 + x) * 4
+                let inside = (3..<37).contains(x) && (3..<22).contains(y)
+                let green = inside && (x + 4) % 8 >= 2 && (y + 2) % 8 >= 2
+                XCTAssertEqual(Array(metal[i..<i + 4]), green ? [0, 255, 0, 255] : [0, 0, 0, 0], "\(x), \(y)")
+            }
+        }
+
+        let fractional = try SVGDocument(data: Data("""
+        <svg width="48" height="32">
+          <filter id="tile" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+            <feFlood x="12.5" y="6.5" width="8" height="8" flood-color="lime"/>
+            <feTile x="3" y="3" width="34" height="19"/>
+          </filter>
+          <rect width="48" height="32" filter="url(#tile)"/>
+        </svg>
+        """.utf8), source: "fractional.svg", limits: SVGLimits()).scene()
+        let filled = try await renderSVG(SVGMVGDocument(scene: fractional))
+        ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
+        try SVGSystemRenderer.draw(fractional, in: ctx)
+        ctx.flush()
+        try withExtendedLifetime(ctx) {
+            let raw = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            for y in 3..<22 {
+                for x in 3..<37 {
+                    let alpha = (y * 48 + x) * 4 + 3
+                    XCTAssertEqual(Int(filled[alpha]), 255, accuracy: 1)
+                    // A quarter-covered 8-bit Core Graphics corner quantizes
+                    // before its alpha is scaled back by the tile pass.
+                    XCTAssertEqual(Int(raw[alpha]), 255, accuracy: 4)
+                }
+            }
+        }
+    }
+
     func testTurbulenceSeedStitchAndSubregion() async throws {
         func scene(seed: String, octaves: String = "3") throws -> SVGScene {
             let xml = """

@@ -285,6 +285,12 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .tile(let input, let output):
+                let source = (SIMD2(input.origin.x, input.origin.y) - layer.origin) * layer.scale
+                let period = SIMD2(input.size.width, input.size.height) * layer.scale
+                let box = pixelBounds(output)
+                try step(&self, [17, Float(source.x), Float(source.y), Float(period.x), Float(period.y),
+                                 box.x, box.y, box.z, box.w])
             case .turbulence(let info, let linear):
                 guard info.table.count == 256, info.gradientX.count == 256, info.gradientY.count == 256,
                       (0...9).contains(info.octaves),

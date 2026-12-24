@@ -216,18 +216,25 @@ extension SceneBuilder {
     /// Each missing coordinate defaults to the corresponding filter rectangle value.
     /// Explicit values use primitiveUnits. Image placement needs the unclipped rectangle.
     private func primitiveArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
-                           _ size: Size2D, _ map: Affine2D, clipToFilter: Bool = true) throws -> Rect2D {
-        if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) { return region }
+                           _ size: Size2D, _ map: Affine2D, defaults: Rect2D? = nil,
+                           clipToFilter: Bool = true) throws -> Rect2D {
+        let fallback = defaults ?? region
+        if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) {
+            return clipToFilter && fallback != region ? intersection(fallback, region) : fallback
+        }
         func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
             guard let token = a[key] else { return fallback }
             let result = try svgLength(token, basis: basis, viewport: space.user) * scale + offset
             guard result.isFinite else { throw SVGError.invalidGeometry }
             return result
         }
-        let x = try value("x", size.width, map.a, map.tx, region.origin.x)
-        let y = try value("y", size.height, map.d, map.ty, region.origin.y)
-        let w = try value("width", size.width, map.a, 0, region.size.width)
-        let h = try value("height", size.height, map.d, 0, region.size.height)
+        let x = try value("x", size.width, map.a, map.tx, fallback.origin.x)
+        let y = try value("y", size.height, map.d, map.ty, fallback.origin.y)
+        let w = try value("width", size.width, map.a, 0, fallback.size.width)
+        let h = try value("height", size.height, map.d, 0, fallback.size.height)
+        if defaults != nil, w <= 0 || h <= 0 {
+            return .init(origin: .init(x, y), size: .init(width: 0, height: 0))
+        }
         guard w >= 0, h >= 0, (x + w).isFinite, (y + h).isFinite else { throw SVGError.invalidGeometry }
         let area = Rect2D(origin: .init(x, y), size: .init(width: w, height: h))
         return clipToFilter ? intersection(area, region) : area
@@ -440,6 +447,13 @@ extension SceneBuilder {
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
         var flood: (area: Rect2D, color: ColorValue)?
+        // Scope subregion propagation to chains that need a repeat period.
+        let trackAreas = filter.children.contains { document.nodes[$0].name == "feTile" }
+        var areas: [Int: Rect2D] = [:]
+        func inputArea(_ name: String?, _ previous: Int) -> Rect2D {
+            guard let name else { return areas[previous] ?? region }
+            return results[name].flatMap { areas[$0] } ?? region
+        }
         // Retain a source alias for operations that can read the original input.
         let keepSource = try filter.children.enumerated().contains { offset, child in
             try gradients.charge()
@@ -463,6 +477,29 @@ extension SceneBuilder {
             // an alias, not another SVG primitive.
             guard remaining > 0 else { throw SVGError.limitExceeded }
             remaining -= 1
+            let previous = steps.count - 1
+            let input = inputArea(a["in"], previous)
+            var declaredArea = region
+            if trackAreas {
+                let defaults: Rect2D
+                switch node.name {
+                case "feTile", "feImage", "feFlood", "feTurbulence":
+                    defaults = region
+                case "feBlend", "feComposite":
+                    defaults = try input.union(inputArea(a["in2"], previous))
+                case "feMerge":
+                    let inputs = try document.nodes[child].children.compactMap { id -> Rect2D? in
+                        try gradients.charge()
+                        let mergeNode = document.nodes[id]
+                        guard mergeNode.name == "feMergeNode" else { return nil }
+                        return inputArea(mergeNode.attributes["in"], previous)
+                    }
+                    defaults = try inputs.dropFirst().reduce(inputs.first ?? region) { try $0.union($1) }
+                default:
+                    defaults = input
+                }
+                declaredArea = try primitiveArea(a, region, space, size, map, defaults: defaults, clipToFilter: false)
+            }
             // Symmetric blend functions permit swapping operands when the named
             // backdrop is the latest result. Keep the linear execution order.
             let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
@@ -490,9 +527,12 @@ extension SceneBuilder {
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
-            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix", "feTurbulence"].contains(node.name) else {
+            guard !hasArea || trackAreas || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix", "feTurbulence"].contains(node.name) else {
                 throw SVGError.unsupported("primitive subregion")
             }
+            let visible = declaredArea == region ? region : intersection(declaredArea, region)
+            func area() throws -> Rect2D { trackAreas ? visible : try primitiveArea(a, region, space, size, map) }
+            let needsClip = trackAreas && (hasArea || visible != region)
             let start = steps.count
             var encoded = false
             if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
@@ -506,7 +546,7 @@ extension SceneBuilder {
             switch node.name {
             case "feImage":
                 guard steps.isEmpty else { throw SVGError.unsupported("feImage branch") }
-                let area = try primitiveArea(a, region, space, size, map, clipToFilter: false)
+                let area = trackAreas ? declaredArea : try primitiveArea(a, region, space, size, map, clipToFilter: false)
                 let visible = intersection(area, region)
                 if visible.size.width > 0, visible.size.height > 0 {
                     let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: area.origin.x, ty: area.origin.y)
@@ -517,7 +557,7 @@ extension SceneBuilder {
                 }
                 steps.append(.offset(.zero))
             case "feDiffuseLighting", "feSpecularLighting":
-                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                let area = (hasArea || needsClip) ? try area() : nil
                 if let lighting = try lighting(child, map: map, area: area) {
                     options.lighting[start] = lighting
                     steps.append(.colorMatrix(identityRGBA))
@@ -526,7 +566,7 @@ extension SceneBuilder {
                 }
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
-                let area = try primitiveArea(a, region, space, size, map)
+                let area = try area()
                 if steps.isEmpty {
                     flood = (area, color)
                     // Keep the result index available to a subsequent feBlend.
@@ -553,10 +593,10 @@ extension SceneBuilder {
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
                 steps.append(.blur(x: sigma.x, y: sigma.y))
-                if hasArea, let result = steps.indices.last {
+                if hasArea || needsClip, let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
-                    let area = try primitiveArea(a, region, space, size, map)
+                    let area = try area()
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                         backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                     steps.append(.blend(input: result, mode: "arithmetic"))
@@ -573,17 +613,23 @@ extension SceneBuilder {
                 let extra = steps.count - start - 1
                 guard remaining >= extra else { throw SVGError.limitExceeded }
                 remaining -= extra
+            case "feTile":
+                if input != region || visible != region {
+                    options.tiles[start] = SVGTile(input: input, output: visible)
+                    steps.append(.colorMatrix(identityRGBA))
+                } else {
+                    steps.append(.offset(.zero))
+                }
             case "feTurbulence":
-                let area = try primitiveArea(a, region, space, size, map, clipToFilter: false)
-                let visible = intersection(area, region)
-                if let info = try turbulence(a, map: map, tile: area, visible: visible) {
+                let area = trackAreas ? declaredArea : try primitiveArea(a, region, space, size, map, clipToFilter: false)
+                if let info = try turbulence(a, map: map, tile: area, visible: intersection(area, region)) {
                     options.turbulence[start] = info
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
                     steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
                 }
             case "feConvolveMatrix":
-                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                let area = (hasArea || needsClip) ? try area() : nil
                 if let info = try convolution(a, map: map, area: area) {
                     options.convolutions[start] = info
                     steps.append(.colorMatrix(identityRGBA))
@@ -600,12 +646,12 @@ extension SceneBuilder {
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feMerge":
-                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                let area = (hasArea || needsClip) ? try area() : nil
                 try appendMerge(child, area: area, results: results, remaining: &remaining,
                                 steps: &steps, options: &options)
             case "feComposite":
                 guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
-                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                let area = (hasArea || needsClip) ? try area() : nil
                 let (info, backdrop) = try composite(a, area: area, results: results, previous: previous)
                 options.composites[start] = info
                 steps.append(.blend(input: backdrop, mode: info.operation.rawValue))
@@ -619,6 +665,17 @@ extension SceneBuilder {
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
+            if needsClip,
+               ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
+               let result = steps.indices.last {
+                guard remaining > 0 else { throw SVGError.limitExceeded }
+                remaining -= 1
+                options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
+                    backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                options.sRGBSteps.insert(steps.count)
+                steps.append(.blend(input: result, mode: "arithmetic"))
+            }
+            if trackAreas { areas[steps.count - 1] = declaredArea }
             if let name = a["result"] {
                 guard !name.isEmpty, !["SourceGraphic", "SourceAlpha"].contains(name) else {
                     throw SVGError.unsupported("filter result")

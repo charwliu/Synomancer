@@ -237,6 +237,28 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
         case 16:
             a = convolve(src, xy, a.a, p);
             break;
+        case 17: {
+            float2 lo = max(float2(xy), float2(p[5], p[6]));
+            float2 hi = min(float2(xy) + 1, float2(p[7], p[8]));
+            float2 coverage = saturate(hi - lo);
+            float2 origin = float2(p[1], p[2]), period = float2(p[3], p[4]);
+            a = float4(0);
+            if (all(coverage > 0) && all(period > 0)) {
+                float2 offset = fmod((lo + hi) * 0.5f - origin, period);
+                float2 at = origin + select(offset, offset + period, offset < 0);
+                if (all(at >= 0) && all(at < float2(src.get_width(), src.get_height()))) {
+                    float2 cell = floor(at);
+                    float2 sourceCoverage = saturate(min(cell + 1, origin + period) - max(cell, origin));
+                    float4 value = src.read(uint2(cell));
+                    // Integrate only the new footprint so old clip coverage
+                    // does not become a seam at every repeat boundary.
+                    if (value.a > 0) {
+                        a = value * (coverage.x * coverage.y / max(value.a, sourceCoverage.x * sourceCoverage.y));
+                    }
+                }
+            }
+            break;
+        }
         case 15:
             a = lighting(src, xy, a.a, p);
             break;

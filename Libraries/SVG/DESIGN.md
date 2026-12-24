@@ -84,6 +84,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - edgeMode 支持 duplicate、wrap 和 none。循环边缘可跨越多次输入周期。缺省 kernelUnitLength 使用一个离屏像素，显式距离按 primitiveUnits 映射并以双线性插值读取输入。卷积在 color-interpolation-filters 指定的空间执行。preserveAlpha 为 false 时卷积预乘 RGBA，为 true 时卷积非预乘 RGB 并保留原像素的 Alpha。两个后端在保存结果前裁剪子区域，并按实际像素数和采样数检查工作量。
 - [湍流滤镜](Sources/SVG/SVGRendering/Turbulence.swift)使用 SVG 1.1 的种子序列和四通道梯度表生成 turbulence 或 fractalNoise。seed 向零取整后按算法归一化，同一场景内按种子复用梯度表。baseFrequency 的单值用于两轴，按 primitiveUnits 映射采样坐标。stitchTiles 为 stitch 时将每轴频率调整到原语平铺范围内的整数周期，各倍频层保持同一平铺边界。周期取自裁剪前的原语平铺范围。边缘像素在可见部分的中心采样，按覆盖面积调整透明度。
 - feTurbulence 独立生成像素，支持命名结果和逐步指定的 color-interpolation-filters。负频率或负倍频层数输出透明。零层数的 fractalNoise 输出各通道为 0.5 的直通值，再按工作空间转换并预乘。每个种子的梯度表按 9 KiB 计入场景预算，倍频层数最多 9，采样坐标受格点精度限制，两个后端都按离屏像素数和层数检查 6,400 万像素层的工作量上限。
+- [feTile](https://www.w3.org/TR/filter-effects-1/#feTileElement)按所选输入原语声明的子区域确定平铺原点和周期。含 feTile 的滤镜链保留命名结果的子区域，普通步骤继承所引用输入的区域，多输入步骤取并集。feOffset 平移内容后仍裁剪到自身的子区域。feTile 的输出默认覆盖整个滤镜区域，显式子区域按 primitiveUnits 换算后与滤镜区域求交。输入或输出为空时得到全透明结果。
+- 系统和 Metal 后端按设备像素中心回绕并读取同一中间表面，保留源图预乘颜色和透明内容。目标边缘用像素的有效面积计算覆盖率。重复采样时按源子区域的像素覆盖率恢复格内样本，避免在分数像素周期的接缝处反复叠加边缘透明度。单个滤镜步骤只分配一张受预算约束的输出表面，额外裁剪与命名结果继续使用现有的滤镜步骤预算。
 - [照明滤镜](Sources/SVG/SVGRendering/Lighting.swift) 支持 feDiffuseLighting 和 feSpecularLighting。按文档顺序取首个 feDistantLight、fePointLight 或 feSpotLight，缺省光源输出透明。lighting-color 由 CSS 层叠解析，默认白色，光源取颜色分量。点光与聚光坐标按 primitiveUnits 转换，Z 使用包围盒的归一化对角线换算。显式 kernelUnitLength 按滤镜单位映射，缺省使用离屏图像相邻像素。
 - 两个后端使用 Alpha 高度图的 Sobel 法线，按可用邻居修正边缘与角落的权重。点光和聚光按像素位置与表面高度计算入射方向，聚光锥边界按像素覆盖估计平滑过渡。漫反射在子区域内不透明，镜面反射使用 Blinn–Phong 半角向量，Alpha 为裁剪后最大颜色分量。照明颜色按 color-interpolation-filters 转换。乘以光强前保留扩展色域分量，随后限制输出颜色并裁剪子区域。
 - CSS 滤镜函数按声明顺序使用 sRGB，最多 64 项，空操作也计数。blur() 接受空参数或非负 SVG 长度，包括 px 和 mm，拒绝百分比和多值。brightness、contrast、grayscale、invert、opacity、saturate 和 sepia 接受非负数值或百分比，省略时为 1。grayscale、invert、opacity 和 sepia 限制到 1。hue-rotate 接受 deg、grad、rad、turn 和无单位零，省略时为零。颜色调整逐步处理非预乘通道，每步截断后重新预乘。任一步无效则拒绝整条链。同一声明可穿插多个本地 URL 引用。
@@ -286,7 +288,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 400 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 403 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -301,16 +303,17 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第三十九阶段调查与缺口
+#### MVG 第四十阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 400 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 403 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 1268 | 1270 | 1268 | 0 | 2 |
-| iPad 模拟器 | 1268 | 1270 | 1268 | 0 | 2 |
+| macOS | 1271 | 1273 | 1271 | 0 | 2 |
+| iPad 模拟器 | 1271 | 1273 | 1271 | 0 | 2 |
 
-1. 两端各有 7 例在解析阶段停止，242 例在场景构建阶段停止。filters 的 397 例中，294 例匹配、33 例超差、69 例场景停止，另有 1 例超大模糊半径触发预算限制。剩余滤镜场景失败涉及滤镜输入、feTile 等未覆盖的行为。
+1. 两端各有 7 例在解析阶段停止，235 例在场景构建阶段停止。filters 的 397 例中，297 例匹配、37 例超差、62 例场景停止，另有 1 例超大模糊半径触发预算限制。剩余滤镜场景失败主要是滤镜输入不支持和非法参数。
+   - feTile 的 7 例均进入绘制，3 例双后端匹配并进入严格集。3 个 with-subregion 用例的参考图在半像素偏移处使用整像素硬边，当前保留覆盖率，原始平均通道差约为 3.06–3.27。complex-transform 的参考图标为 UB。保留原参考图及比较阈值。独立像素用例检查命名结果、负向回绕、输入与输出裁剪、分数像素接缝及 Metal 局部重放。
 2. feTurbulence 的 19 例全部通过场景构建，17 例双后端匹配进入严格集。primitiveUnits=objectBoundingBox 的参考图与用户坐标下的 baseFrequency=0.05-0.05 相同，当前按包围盒换算，两后端平均通道差约为 8.21。stitchTiles=stitch 参考图标为 UB，两后端平均通道差约为 15.63。独立用例核验拼接边界、种子重现、子区域及两后端像素一致性。参考图及比较阈值保持原样。
    - feConvolveMatrix 的 25 个用例均进入绘制。10 个双后端匹配，15 个仍超差。9 个无效核尺寸、矩阵长度或目标点样例采用输入传递，参考图中的滤镜内容为空。divisor=0 使用默认除数，参考图中的滤镜内容为空。4 个参考图标为 UB，涵盖 3 个极端或非零 bias 用例和 1 个跨周期循环边缘用例。edgeMode=none 的系统与 Metal 平均 RGBA 差约为 3.023 和 3.016，白底差约为 0.060 和 0.063。解析阶段剩余 7 例为 4 例 DTD 或实体声明、1 例 Windows-1251 编码及 2 例无效根尺寸。
    - two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 缺失本地引用，场景构建报错。重复偏移、分段裁切、颜色及透明度另有像素断言。

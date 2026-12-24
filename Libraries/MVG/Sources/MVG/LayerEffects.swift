@@ -117,6 +117,7 @@ package struct LayerTurbulence: Sendable {
 }
 
 package enum LayerFilter: Sendable {
+    case tile(input: Rect2D, output: Rect2D)
     case turbulence(LayerTurbulence, linear: Bool)
     case convolve(LayerConvolution, linear: Bool)
     case lighting(LayerLighting, linear: Bool)
