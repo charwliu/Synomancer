@@ -1002,6 +1002,35 @@ macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 各完成 1,679 例全量对�
 
 </details>
 
+#### MVG 第七十三阶段隐藏内容的包围盒与裁剪
+
+`visibility="hidden"` 和 `visibility="collapse"` 的几何仍属于渲染树。
+形状访客在计算路径外接框后才检查可见性，所以父组裁剪和 `<use>` 的对象框包含
+隐藏图元及其变换。文字的隐藏片段也保留排版和轮廓外接框，可见文字标签继续使用
+可见片段的范围。本地图像具备显式布局尺寸时直接提供目标矩形。需要固有尺寸时
+按既有资源限制解析，缺少可用固有尺寸时省略该图元的包围盒。
+
+隐藏内容在输出给后端前即跳过绘制和命中，裁剪定义也只发射可见子图元的轮廓。
+隐藏叶节点跳过自身滤镜，避免填色等无需源像素的原语让它重新可见。
+`display="none"` 的子树在几何遍历前退出。隐藏容器仍遍历子节点，保留显式设置为
+`visibility="visible"` 的后代。
+[SVG 2 渲染树与可见性](https://www.w3.org/TR/SVG2/render.html#VisibilityControl) ·
+[CSS Masking 裁剪轮廓](https://www.w3.org/TR/css-masking-1/#ClipPathElement)
+
+固定 resvg 套件的两例形状包围盒与一例文字包围盒纳入严格回归。场景测试覆盖
+变换后的隐藏 `<use>`、隐藏的裁剪子图元、隐藏滤镜、`display="none"` 和命中。
+像素测试以零不透明度的文字为对照，另采样隐藏图片的裁剪结果，确认系统与 Metal
+均保留有效几何。
+
+macOS 与 iPad 模拟器的 HarfBuzz、Core Text 各完成 688 例严格回归及
+1,679 例全量对照。两例形状从双后端超差变为匹配，剩余差异由 143 例降至 141 例。
+隐藏文字用例仍匹配且误差下降，其他用例的像素指标逐例一致。
+
+| 用例 | 系统平均 RGBA 通道误差 | Metal 平均 RGBA 通道误差 |
+| --- | ---: | ---: |
+| `bbox-impact-1.svg` 与 `bbox-impact-2.svg` | 10.723 → 0.005 | 10.776 → 0.019 |
+| `bbox-impact-3.svg` | 0.321 → 0.070 | 0.331 → 0.080 |
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

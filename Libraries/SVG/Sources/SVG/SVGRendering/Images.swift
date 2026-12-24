@@ -168,12 +168,17 @@ extension SceneBuilder {
      * @param world 当前元素到输出空间的累计仿射变换。
      * @param instance 当前元素对应的场景实例标识。
      * @param link 若元素位于 `<a>` 内则为其链接地址，否则为 `nil`。
+     * @param visible 是否输出图像绘制命令。隐藏图像仍可提供布局矩形。
      * @return 图像的目标布局矩形；若宽或高为 0 而跳过绘制则返回 `nil`。
      * @throws 当缺少 `href`、尺寸非法或图像解码/预算检查失败时抛出错误。
      */
-    func image(_ id: Int, _ shapes: Shapes, world: Affine2D, instance: SVGInstance, link: String?) throws -> Rect2D? {
+    func image(_ id: Int, _ shapes: Shapes, world: Affine2D, instance: SVGInstance, link: String?,
+               visible: Bool) throws -> Rect2D? {
         let node = shapes.node
-        guard let href = node.href else { throw SVGError.missingResource("href") }
+        guard let href = node.href else {
+            if !visible { return nil }
+            throw SVGError.missingResource("href")
+        }
         if remoteImage(href) { return nil }
         func dimension(_ key: String) throws -> Double? {
             guard let token = shapes.style[key]?.tokens ?? node.attributes[key], token != "auto" else { return nil }
@@ -183,22 +188,28 @@ extension SceneBuilder {
         }
         let w = try dimension("width"), h = try dimension("height")
         guard w != 0, h != 0 else { return nil }
+        func targetRect(width: Double, height: Double) throws -> Rect2D {
+            try Rect2D(origin: Point2D(shapes.x("x"), shapes.y("y")),
+                       size: Size2D(width: width, height: height).checked())
+        }
+        if !visible, let w, let h { return try targetRect(width: w, height: h) }
         let image: ImageContent
         do { image = try nodeImages[id] ?? resource(href, node: node) }
-        catch SVGError.missingResource where !activeExternalDocuments.isEmpty { return nil }
+        catch SVGError.missingResource where !visible || !activeExternalDocuments.isEmpty { return nil }
+        catch SVGError.unsupported where !visible { return nil }
+        catch SVGError.invalidDocument where !visible { return nil }
         if case .vector(let child) = image, activeExternalDocuments.contains(child.source) { return nil }
         nodeImages[id] = image
         let size = image.size
         let ratio = size.width / size.height
         let width = w ?? h.map { $0 * ratio } ?? size.width
         let height = h ?? (width / ratio)
-        let target = try Rect2D(origin: Point2D(shapes.x("x"), shapes.y("y")),
-                                size: Size2D(width: width, height: height).checked())
-        if output.useGeometry != nil { return target }
-        let (commands, visible) = try imageCommands(image, target: target, node: node, world: world)
+        let target = try targetRect(width: width, height: height)
+        if !visible || output.useGeometry != nil { return target }
+        let (commands, inkBounds) = try imageCommands(image, target: target, node: node, world: world)
         output.commands += commands
         if shapes.style["pointer-events"]?.tokens != "none" {
-            let measure = try PathMeasure(visible.outline, tolerance: 0.05)
+            let measure = try PathMeasure(inkBounds.outline, tolerance: 0.05)
             output.regions.append(try Region(inverse: Geometry64.inverse(world), measure: measure, rule: .nonZero,
                                              hit: SVGHit(instance: instance, link: link, text: nil)))
         }

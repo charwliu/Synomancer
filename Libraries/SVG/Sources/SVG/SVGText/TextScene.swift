@@ -91,7 +91,7 @@ extension SceneBuilder {
      * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
      * @param inheritedLanguage 从当前渲染实例的祖先继承的语言声明（如有）。
-     * @return 所有可见文本片段合并后的用户空间包围盒；若无可见文本则返回 `nil`。
+     * @return 所有参与排版的文本轮廓合并后的用户空间包围盒。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, user: Size2D, world: Affine2D,
@@ -115,6 +115,7 @@ extension SceneBuilder {
         var line: TextGuide?
         var pathID: Int?
         var bounds: Rect2D?
+        var hiddenBounds: Rect2D?
         // A change of style does not end an anchored chunk. Shape each styled
         // fragment once, and share its advance with the positioning pass.
         var prepared: [Int: TextBlob] = [:]
@@ -257,12 +258,17 @@ extension SceneBuilder {
                     }
                 }
             }
-            guard !layout.text.runs.isEmpty, (part.style["visibility"]?.tokens ?? "visible") == "visible" else { continue }
-            if warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
+            guard !layout.text.runs.isEmpty else { continue }
+            let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
+            if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let ink = try outlines(layout.text, vectorOnly: warp != nil)
             let path = try warp?.path(ink, remaining: &segments) ?? ink
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
+            if !visible {
+                hiddenBounds = try hiddenBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
+                continue
+            }
             bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
             if output.useGeometry != nil { continue }
             let drawing = TextInk(part: part, layout: layout, path: path, measure: measure, warp: warp)
@@ -283,7 +289,8 @@ extension SceneBuilder {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(bounds)))
         }
-        return bounds
+        guard let hiddenBounds else { return bounds }
+        return try bounds.map { try $0.union(hiddenBounds) } ?? hiddenBounds
     }
 
     private func glyphCellBounds(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws -> Rect2D? {

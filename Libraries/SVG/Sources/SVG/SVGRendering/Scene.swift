@@ -137,9 +137,8 @@ public struct SVGScene: Sendable {
  * @brief 将已解析的 `SVGDocument` 与 CSS 级联结果遍历展开为 `SVGScene` 的有状态构建器。
  */
 final class SceneBuilder {
-    static let renderableElements: Set<String> = [
-        "a", "circle", "ellipse", "g", "image", "line", "path", "polygon", "polyline", "rect", "svg", "switch", "text", "use"
-    ]
+    private static let shapeElements: Set<String> = ["circle", "ellipse", "line", "path", "polygon", "polyline", "rect"]
+    static let renderableElements = shapeElements.union(["a", "g", "image", "svg", "switch", "text", "use"])
 
     /// @brief 待构建的源 SVG 文档。
     let document: SVGDocument
@@ -283,7 +282,7 @@ final class SceneBuilder {
         let outputID: ObjectIdentifier
         let commandStart, contentsStart: Int
         /// @brief 预留的合成组 `.beginGroup` 命令索引；无需合成组时为 `nil`。
-        let groupIndex: Int?
+        var groupIndex: Int?
         /// @brief 嵌套视口溢出裁剪矩形；无需视口裁剪时为 `nil`。
         let viewportClip: Rect2D?
         /// @brief 进入本节点时已记录的命中区域起始索引。
@@ -691,7 +690,7 @@ final class SceneBuilder {
         guard let inverse = try? Geometry64.inverse(world) else { return }
         let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
         let sizedShape: [PathElement2D]?
-        if visible, node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
+        if node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
             let path = try shapePath(shapes, id: id, usingSceneAncestry: true)
             guard !path.isEmpty else { return }
             sizedShape = path
@@ -704,7 +703,10 @@ final class SceneBuilder {
             try reserve(rect, in: world)
             output.commands.append(try viewportGroup(rect))
         }
-        let group = try geometry == nil ? reserveGroup(style) : nil
+        // Hidden leaf geometry still sizes its ancestors. It does not set up
+        // filters or other effects that could paint without source pixels.
+        let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
+        let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style) : nil
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
         var children: ArraySlice<Int> = []
@@ -723,9 +725,7 @@ final class SceneBuilder {
                 }
             }
         case "image":
-            if visible {
-                bounds = try image(id, shapes, world: world, instance: instance, link: link)
-            }
+            bounds = try image(id, shapes, world: world, instance: instance, link: link, visible: visible)
         case "text":
             let inheritedLanguage = inheritedTextLanguage(for: id)
             // Inline filter groups need the already painted text prefix as well
@@ -739,6 +739,11 @@ final class SceneBuilder {
             let textBounds = try drawText(id, root: root, style: style, user: user, world: world,
                                           instance: instance, link: link, inheritedLanguage: inheritedLanguage)
             stack[index].bounds = textBounds
+            // A hidden text root can still have visible inline descendants.
+            if !visible, let group, output.commands.count == contentsStart {
+                output.commands.remove(at: group)
+                stack[index].groupIndex = nil
+            }
             return
         case "use":
             if let useTarget {
@@ -750,40 +755,37 @@ final class SceneBuilder {
                                          chain: chain + [node.key], link: link)
             }
         default:
-            if visible {
-                let path = try sizedShape ?? shapePath(shapes, id: id, usingSceneAncestry: true)
-                guard path.count <= segments else { throw SVGError.limitExceeded }
-                segments -= path.count
-                if !path.isEmpty {
-                    let measure: PathMeasure
-                    if let existing = measures[id] { measure = existing }
-                    else {
-                        measure = try PathMeasure(path, tolerance: 0.1)
-                        if node.geometry != nil { measures[id] = measure }
-                    }
-                    bounds = measure.bounds
-                    if geometry != nil { break }
-                    let paint = try draw(path, style: style, user: user, measure: measure,
-                                          world: world, node: node, id: id, shared: shared)
-                    if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
-                        if ["rect", "circle", "ellipse"].contains(node.name) {
-                            let box = measure.bounds, width = stroke.width
-                            strokeBounds = Rect2D(origin: box.origin - Point2D(width / 2, width / 2),
-                                                 size: Size2D(width: box.size.width + width, height: box.size.height + width))
-                        } else {
-                            strokeBounds = try measure.strokeBounds(stroke)
-                        }
-                    }
-                    if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
-                        output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
-                                                    hit: .init(instance: instance, link: link, text: nil)))
-                    }
-                    let title = node.children.first { document.nodes[$0].name == "title" }
-                    if let label = node.attributes["aria-label"] ?? title.map({ document.nodes[$0].text }) {
-                        let bounds = try world.enclosing(measure.bounds)
-                        output.labels.append(.init(instance: instance, label: label, role: node.attributes["role"] ?? "img", bounds: bounds))
-                    }
+            let path = try sizedShape ?? shapePath(shapes, id: id, usingSceneAncestry: true)
+            guard path.count <= segments else { throw SVGError.limitExceeded }
+            segments -= path.count
+            guard !path.isEmpty else { break }
+            let measure: PathMeasure
+            if let existing = measures[id] { measure = existing }
+            else {
+                measure = try PathMeasure(path, tolerance: 0.1)
+                if node.geometry != nil { measures[id] = measure }
+            }
+            bounds = measure.bounds
+            guard visible, geometry == nil else { break }
+            let paint = try draw(path, style: style, user: user, measure: measure,
+                                 world: world, node: node, id: id, shared: shared)
+            if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
+                if ["rect", "circle", "ellipse"].contains(node.name) {
+                    let box = measure.bounds, width = stroke.width
+                    strokeBounds = Rect2D(origin: box.origin - Point2D(width / 2, width / 2),
+                                         size: Size2D(width: box.size.width + width, height: box.size.height + width))
+                } else {
+                    strokeBounds = try measure.strokeBounds(stroke)
                 }
+            }
+            if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
+                output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
+                                            hit: .init(instance: instance, link: link, text: nil)))
+            }
+            let title = node.children.first { document.nodes[$0].name == "title" }
+            if let label = node.attributes["aria-label"] ?? title.map({ document.nodes[$0].text }) {
+                let bounds = try world.enclosing(measure.bounds)
+                output.labels.append(.init(instance: instance, label: label, role: node.attributes["role"] ?? "img", bounds: bounds))
             }
         }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,

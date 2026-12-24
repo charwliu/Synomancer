@@ -999,6 +999,43 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(inferred.bounds.size, Size2D(width: 96, height: 48))
     }
 
+    func testHiddenTextAndImageContributeToClipBoundsWithoutPainting() async throws {
+        func scene(visibility: String) throws -> SVGScene {
+            let xml = """
+            <svg width="96" height="48">
+              <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+              <g clip-path="url(#half)">
+                <rect width="40" height="20" fill="green"/>
+                <text x="60" y="16" font-family="Helvetica" font-size="16"
+                      \(visibility)>H</text>
+              </g>
+              <g clip-path="url(#half)" transform="translate(0 24)">
+                <rect width="40" height="20" fill="green"/>
+                <image x="60" width="16" height="20" href="unavailable.png" visibility="collapse"/>
+              </g>
+            </svg>
+            """
+            let document = try SVGDocument(data: Data(xml.utf8), source: "hidden-bounds.svg", limits: SVGLimits())
+            return try document.scene(text: SVGCoreTextProvider())
+        }
+        let hidden = try scene(visibility: #"visibility="hidden""#)
+        let reference = try scene(visibility: #"opacity="0""#)
+        let system = try renderSystemSVG(hidden, width: 96, height: 48)
+        let systemReference = try renderSystemSVG(reference, width: 96, height: 48)
+        let metal = try await renderSVG(SVGMVGDocument(scene: hidden))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
+        XCTAssertTrue(system == systemReference)
+        XCTAssertTrue(metal == metalReference)
+        XCTAssertTrue(hidden.accessibility.isEmpty)
+        XCTAssertNil(hidden.hitTest(.init(x: 64, y: 10)))
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[(10 * 96 + 28) * 4 + 3], 255)
+            XCTAssertEqual(pixels[(34 * 96 + 30) * 4 + 3], 255)
+            XCTAssertEqual(pixels[(10 * 96 + 64) * 4 + 3], 0)
+            XCTAssertEqual(pixels[(34 * 96 + 64) * 4 + 3], 0)
+        }
+    }
+
     func testHiddenClipGeometryDoesNotRevealContent() async throws {
         let doc = try document("""
         <style>.hidden { display: none }</style>

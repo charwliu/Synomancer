@@ -417,6 +417,33 @@ final class EffectTests: XCTestCase {
         XCTAssertNotNil(result.hitTest(.init(x: 105, y: 5)))
     }
 
+    func testHiddenGeometryAffectsObjectBoundsWithoutContributingClipInkOrHits() throws {
+        for visibility in ["hidden", "collapse"] {
+            let result = try scene("""
+            <defs>
+              <filter id="flood" filterUnits="userSpaceOnUse" width="200" height="100">
+                <feFlood flood-color="red"/>
+              </filter>
+              <rect id="wide" width="20" height="20" filter="url(#flood)" aria-label="Hidden shape"/>
+              <clipPath id="crop" clipPathUnits="objectBoundingBox">
+                <rect x=".4" width=".2" height="1"/>
+                <rect width="1" height="1" visibility="\(visibility)"/>
+              </clipPath>
+            </defs>
+            <g transform="translate(10 0)" clip-path="url(#crop)" visibility="\(visibility)">
+              <rect id="visible" width="50" height="20" visibility="visible"/>
+              <use href="#wide" x="80"/>
+              <rect x="140" width="20" height="20" display="none"/>
+            </g>
+            """)
+            XCTAssertEqual(result.hitTest(.init(x: 55, y: 10))?.instance.node, "visible", visibility)
+            XCTAssertNil(result.hitTest(.init(x: 35, y: 10)), visibility)
+            XCTAssertNil(result.hitTest(.init(x: 95, y: 10)), visibility)
+            XCTAssertTrue(result.accessibility.isEmpty, visibility)
+            XCTAssertEqual(groups(result).count, 1, visibility)
+        }
+    }
+
     func testClipRecoveryPreservesValidSilhouettesAndHitRegions() throws {
         let result = try scene(##"""
         <clipPath id="a" clip-path="url(#b)"><rect width="40" height="20"/></clipPath>
