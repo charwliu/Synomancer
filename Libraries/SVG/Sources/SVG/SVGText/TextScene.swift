@@ -178,7 +178,7 @@ extension SceneBuilder {
                             }
                         } else {
                             for run in blob.runs {
-                                advance += run.glyphs.reduce(0.0) { $0 + $1.advance.x }
+                                advance += run.glyphs.reduce(0.0) { $0 + run.inlineAdvance(of: $1) }
                             }
                         }
                         advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
@@ -220,15 +220,7 @@ extension SceneBuilder {
                                          path: line?.measure, startOffset: line?.offset ?? 0)
             request.legacyVerticalBaseline = legacyVertical
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
-            if line != nil, let raw = part.style["baseline-shift"]?.tokens {
-                if let value = Double(raw), value.isFinite {
-                    request.pathBaselineShift = value
-                } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
-                    let em = part.font.size
-                    request.pathBaselineShift = try length.resolve(in: CSSLengthContext(
-                        basis: em, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user))
-                }
-            }
+            request.baselineShift = part.baselineShift
             let layout: SVGTextLayout
             let warp = line?.warp
             if let warp {

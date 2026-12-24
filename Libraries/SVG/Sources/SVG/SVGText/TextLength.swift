@@ -15,7 +15,16 @@ struct TextLengthAdjustment: Sendable {
 
 extension GlyphCluster {
     func inlineWidth(in mapping: TextMapping) -> Double {
-        mapping.runs[runIndex].glyphs[glyphRange].reduce(0.0) { $0 + $1.advance.x }
+        let run = mapping.runs[runIndex]
+        return run.glyphs[glyphRange].reduce(0.0) { $0 + run.inlineAdvance(of: $1) }
+    }
+}
+
+extension GlyphRun {
+    func inlineAdvance(of glyph: PositionedGlyph) -> Double {
+        // Core Text stores inline advances on x even for upright runs.
+        // HarfBuzz supplies upright advances in the native downwards y axis.
+        orientation != .horizontal && glyph.advance.x == 0 ? glyph.advance.y : glyph.advance.x
     }
 }
 

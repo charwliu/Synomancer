@@ -156,6 +156,9 @@ extension SVGTextRequest {
         guard let original = shaped.mapping, original.coverage == input else { throw SVGError.invalidGeometry }
         let vertical = font.orientation != .horizontal
         var pen = 0.0
+        var nativeVerticalPens = vertical ? original.runs.map { run -> Double? in
+            run.orientation != .horizontal && run.glyphs.contains { $0.advance.y != 0 && $0.advance.x == 0 } ? 0 : nil
+        } : []
         var baselines: [Affine2D] = []
         var decorationSpacing: [Double] = []
         var placement: [Int: SVGTextPlacement] = [:]
@@ -198,6 +201,7 @@ extension SVGTextRequest {
         // first logical character is at the right edge of a bidi run.
         let initial = positions.first
         var cursor = Point2D(initial?.x ?? 0, initial?.y ?? baseline)
+        let normalShift = path == nil && font.orientation == .verticalLeftToRight ? -baselineShift : baselineShift
         for (i, c) in original.clusters.enumerated() {
             if i.isMultiple(of: 128) { try Task.checkCancellation() }
             let run = original.runs[c.runIndex]
@@ -225,8 +229,10 @@ extension SVGTextRequest {
                 let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
                 shift = (height ?? extent) * run.fontSize / 2
             }
-            let cross = (vertical ? -x : y) + shift
-            let base = pen
+            let cross = (vertical ? -x : y) + shift - normalShift
+            let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil
+            let base = nativePen ?? pen
+            if nativePen != nil { nativeVerticalPens[c.runIndex] = base + naturalWidth }
             pen += naturalWidth
             guard adjust.scale > 0 else { continue }
             var angle = p?.radians ?? 0
@@ -235,7 +241,7 @@ extension SVGTextRequest {
             if let path {
                 let d = startOffset + start + width / 2
                 guard d >= 0, d <= path.length else { continue }
-                let normal = cross - pathBaselineShift
+                let normal = cross
                 if warp != nil {
                     origin = Point2D(startOffset + start, normal)
                 } else {
@@ -255,7 +261,7 @@ extension SVGTextRequest {
                 ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: 0)
                 : Affine2D(translationX: -first.position.x, y: 0)
             var placement = offset
-            if upright && first.position.x == 0 {
+            if upright && nativePen == nil && first.position.x == 0 {
                 // Faces lacking a horizontal vertical-origin inset.
                 placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: run.fontSize / 2)
             }

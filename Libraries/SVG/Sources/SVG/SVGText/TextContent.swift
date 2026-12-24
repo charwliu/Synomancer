@@ -19,6 +19,8 @@ struct TextPart {
     let style: CSSComputedStyle
     /// @brief 该片段求值后的字体请求。
     let font: FontRequest
+    /// Accumulated displacement from the text chunk's unshifted baseline.
+    let baselineShift: Double
     /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
@@ -166,7 +168,7 @@ final class TextContent {
      * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, parentSize: Double, path: Int?,
-                 link: String?, preserve: Bool) throws {
+                 link: String?, preserve: Bool, baselineShift inheritedShift: Double = 0) throws {
         try builder.gradients.charge()
         guard lists.count < 64 else { throw SVGError.limitExceeded }
         let node = tree.nodes[id]
@@ -214,11 +216,24 @@ final class TextContent {
         let target = node.name == "a" ? node.href ?? link : link
         let start = positions.count
         var metrics: ShapeFontLengths?
-        lists.append(try PositionList(node, user: user, start: start, em: resolved.size) { units, basis in
+        func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
             let lengths = metrics ?? ShapeFontLengths(textFont: font, shaper: builder.text as? any SVGTextShaper)
             metrics = lengths
             return try lengths.context(for: units, basis: basis, viewport: user)
-        })
+        }
+        // SVG baseline shifts apply to text content children. An omitted
+        // shift or `baseline` contributes zero to the enclosing offset.
+        var baselineShift = inheritedShift
+        if !lists.isEmpty, let raw = style["baseline-shift"]?.tokens {
+            if let number = Double(raw), number.isFinite {
+                baselineShift += number
+            } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
+                do { baselineShift += try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
+                catch CSSError.invalidEnvironment { }
+            }
+        }
+        guard baselineShift.isFinite else { throw SVGError.invalidGeometry }
+        lists.append(try PositionList(node, user: user, start: start, em: resolved.size, fontContext: fontContext))
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
             guard positions.count < min(100_000, builder.document.limits.visits) else { throw SVGError.limitExceeded }
@@ -247,7 +262,7 @@ final class TextContent {
             if positions.count > lower {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
-                                      font: font, pathID: pathID, link: target))
+                                      font: font, baselineShift: baselineShift, pathID: pathID, link: target))
             }
         }
         if let referenceText {
@@ -275,7 +290,7 @@ final class TextContent {
                 if name == "textPath" && pathID != nil { continue }
                 let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
-                            path: pathID, link: target, preserve: keep)
+                            path: pathID, link: target, preserve: keep, baselineShift: baselineShift)
             }
         }
         // Only the outer text element knows whether this was trailing space.

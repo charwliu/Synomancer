@@ -562,6 +562,8 @@ SMOKE = [
     "text/tref/xml-space.svg",
     "painting/display/none-on-tref.svg",
     "text/textPath/simple-case.svg",
+    "text/baseline-shift/nested-with-baseline-1.svg",
+    "text/baseline-shift/nested-with-baseline-2.svg",
     "text/textPath/method=stretch.svg",
     "text/textPath/writing-mode=tb.svg",
     "text/tspan/outside-the-text.svg",

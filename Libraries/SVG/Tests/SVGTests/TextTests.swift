@@ -297,6 +297,55 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(xs.max()) - XCTUnwrap(xs.min()), 40, accuracy: 0.01)
     }
 
+    func testNestedBaselineShiftsKeepTheInlineCursorAndMoveCarets() throws {
+        for (mode, axis) in [("horizontal-tb", Point2D(x: 0, y: -1)), ("vertical-rl", Point2D(x: 1, y: 0)),
+                             ("vertical-lr", Point2D(x: -1, y: 0))] {
+            let body = """
+            <text x="90" y="60" writing-mode="\(mode)" font-size="20">A<tspan baseline-shift="20%">B<tspan
+            baseline-shift="baseline"><tspan font-size="30" baseline-shift="10%">C</tspan></tspan>D</tspan>E</text>
+            """
+            let shifted = layouts(try scene(body))
+            let unshifted = layouts(try scene(body.replacingOccurrences(of: "20%", with: "0")
+                .replacingOccurrences(of: "10%", with: "0")))
+            XCTAssertEqual(shifted.count, 5)
+            XCTAssertEqual(unshifted.count, shifted.count)
+            for ((actual, control), distance) in zip(zip(shifted, unshifted), [0.0, 4, 7, 4, 0]) {
+                let moved = try XCTUnwrap(actual.geometry.mapping.carets.first?.position)
+                let origin = try XCTUnwrap(control.geometry.mapping.carets.first?.position)
+                XCTAssertEqual(moved.x, origin.x + axis.x * distance, accuracy: 0.001)
+                XCTAssertEqual(moved.y, origin.y + axis.y * distance, accuracy: 0.001)
+            }
+        }
+
+        let curved = try scene("""
+        <defs><path id="guide" d="M20 70H380"/></defs>
+        <text><textPath href="#guide" baseline-shift="3">A<tspan baseline-shift="2">B</tspan>C</textPath></text>
+        """)
+        XCTAssertEqual(layouts(curved).compactMap { $0.geometry.mapping.carets.first?.position.y }, [67, 65, 67])
+    }
+
+    func testVerticalTextLengthUsesNativeAdvancesAcrossUprightAndSidewaysRuns() throws {
+        let parts = layouts(try scene("""
+        <text x="120" y="100" writing-mode="vertical-rl" text-anchor="middle" textLength="140"
+              lengthAdjust="spacingAndGlyphs">水A木乙</text>
+        """, provider: NativeVerticalText()))
+        XCTAssertEqual(parts.count, 3)
+        for ((part, start), end) in zip(zip(parts, [30.0, 70, 90]), [70.0, 90, 170]) {
+            let positions = part.geometry.mapping.carets.map(\.position.y)
+            XCTAssertEqual(try XCTUnwrap(positions.min()), start, accuracy: 0.001)
+            XCTAssertEqual(try XCTUnwrap(positions.max()), end, accuracy: 0.001)
+        }
+        let last = try XCTUnwrap(parts.last)
+        XCTAssertEqual(last.text.runs.count, 2)
+        for (index, run) in last.text.runs.enumerated() {
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            let origin = try Geometry64.compose(run.runToUser,
+                .init(a: 1, b: 0, c: 0, d: 1, tx: glyph.position.x, ty: glyph.position.y))
+            XCTAssertEqual(origin.tx, 116, accuracy: 0.001)
+            XCTAssertEqual(origin.ty, 102 + Double(index) * 40, accuracy: 0.001)
+        }
+    }
+
     func testTextLengthScalesVerticalAndPathAdvances() throws {
         let vertical = try scene("""
         <text x="50" y="20" writing-mode="tb" textLength="50%" lengthAdjust="spacingAndGlyphs">ABC</text>
@@ -431,6 +480,45 @@ final class TextTests: XCTestCase {
         }
         let other = try XCTUnwrap(layouts(scene("<text>X</text>")).first)
         XCTAssertThrowsError(try scene("<text>X</text>", provider: WrongDomain(layout: other)))
+    }
+}
+
+/// Models a shaper with HarfBuzz-style TTB positions and no explicit carets.
+private struct NativeVerticalText: SVGTextProvider, SVGTextShaper, FontResources {
+    let id = FontID(scope: .init(1, 1), instance: .init(1, 2))
+    var fonts: Set<FontID> { [id] }
+
+    func face(_ id: FontID) throws -> FontFace {
+        try FontFace(id: id, metrics: .init(unitsPerEm: 1000, ascent: 0.8, descent: 0.2, leading: 0,
+                                            capHeight: 0.7, xHeight: 0.6))
+    }
+
+    func outline(_ glyph: GraphicsCore.GlyphID, in font: FontID) throws -> [PathElement2D]? {
+        [.move(.init(x: 0, y: 0)), .line(.init(x: 5, y: 0)), .line(.init(x: 5, y: -6)), .close]
+    }
+
+    func bitmap(_ glyph: GraphicsCore.GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
+        throw FontError.invalidResource
+    }
+
+    func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+        try request.positioned(shape(request.input, font: request.font))
+    }
+
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+        let vertical = font.orientation != .horizontal
+        let advance = vertical ? Point2D(x: 0, y: 20) : Point2D(x: 10, y: 0)
+        let glyphs = (0..<input.bounds.count).map { index in
+            let position = vertical ? Point2D(x: -4, y: Double(index) * 20 + 6) : Point2D(x: Double(index) * 10, y: 0)
+            return PositionedGlyph(id: .init(1), position: position, advance: advance)
+        }
+        let run = try GlyphRun(font: id, fontSize: font.size, glyphs: glyphs, orientation: font.orientation,
+                               runToUser: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+        let clusters = try input.bounds.enumerated().map { index, scalar in
+            GlyphCluster(source: try input.source.range(scalar..<(scalar + 1), in: input.unit),
+                         runIndex: 0, glyphRange: index..<(index + 1))
+        }
+        return try TextBlob(mapping: TextMapping(runs: [run], coverage: input, clusters: clusters, carets: []), fonts: self)
     }
 }
 
