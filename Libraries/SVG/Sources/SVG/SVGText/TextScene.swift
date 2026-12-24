@@ -247,7 +247,6 @@ extension SceneBuilder {
             if let index = groupIndex {
                 try finishGroup(index, style: part.style, bounds: measure.bounds, user: user, world: world,
                                 start: start, commandStart: commandStart)
-                output.commands.append(.endGroup)
             }
         }
         if let bounds {

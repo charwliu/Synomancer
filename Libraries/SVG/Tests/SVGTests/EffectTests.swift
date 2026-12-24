@@ -33,7 +33,7 @@ final class EffectTests: XCTestCase {
     }
 
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
-        func tile(_ attributes: String) throws -> SVGTile {
+        func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""
             <filter id="f" filterUnits="userSpaceOnUse" x="10" y="10" width="30" height="20">
               <feFlood x="8" y="12" width="6" height="6"/>
@@ -43,13 +43,21 @@ final class EffectTests: XCTestCase {
             </filter>
             <rect width="30" height="20" filter="url(#f)"/>
             """)
-            return try XCTUnwrap(groups(drawing).first?.filterOptions.tiles.values.first)
+            return try XCTUnwrap(groups(drawing).first)
+        }
+        func tile(_ attributes: String) throws -> SVGTile {
+            try XCTUnwrap(group(attributes).filterOptions.tiles.values.first)
         }
         let partial = try tile("x='14' height='9'")
         XCTAssertEqual(partial.input, .init(origin: .init(x: 8, y: 12), size: .init(width: 6, height: 6)))
         XCTAssertEqual(partial.output, .init(origin: .init(x: 14, y: 10), size: .init(width: 26, height: 9)))
         XCTAssertEqual(try tile("in='later'").input, partial.input)
-        XCTAssertEqual(try tile("width='-1'").output.size.width, 0)
+        let empty = try group("width='-1'")
+        XCTAssertTrue(empty.filterOptions.tiles.isEmpty)
+        XCTAssertTrue(empty.filters.contains {
+            if case .colorMatrix(let values) = $0 { return values.allSatisfy { $0 == 0 } }
+            return false
+        })
     }
 
     func testTurbulenceStitchParametersAndLimits() throws {
@@ -243,9 +251,7 @@ final class EffectTests: XCTestCase {
                 guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
             }
         }
-        for primitive in ["<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage href='missing.png'/>"] {
-            XCTAssertThrowsError(try scene("<filter id='f'>\(primitive)</filter><rect width='1' height='1' filter='url(#f)'/>"))
-        }
+        XCTAssertThrowsError(try scene("<filter id='f'><feImage href='missing.png'/></filter><rect width='1' height='1' filter='url(#f)'/>"))
         let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"
         XCTAssertThrowsError(try scene(xml, bytes: 57_599)) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
@@ -328,7 +334,7 @@ extension EffectTests {
         else { return XCTFail("source and named results must stay distinct") }
         XCTAssertEqual(matrix[14], 1)
         XCTAssertEqual(matrix[19], 0.25)
-        for invalid in ["<feFlood width='-1'/>", "<feFlood flood-opacity='bad'/>",
+        for invalid in ["<feFlood flood-opacity='bad'/>",
                         "<feFlood result='SourceGraphic'/>", "<feFlood result='FillPaint'/>",
                         String(repeating: "<feFlood/>", count: 65)] {
             XCTAssertThrowsError(try make(invalid))
@@ -378,9 +384,15 @@ extension EffectTests {
         XCTAssertEqual(hue[2], 1, accuracy: 1e-12)
         XCTAssertEqual(hue[10], -0.574, accuracy: 1e-12)
         XCTAssertEqual(try matrix("type='luminanceToAlpha'").suffix(5), [0.2125, 0.7154, 0.0721, 0, 0])
+        let values = identity.enumerated().map { $0.offset == 4 ? "0.25" : String($0.element) }.joined(separator: " ")
+        XCTAssertEqual(try matrix("type='unknown' values='\(values)'"), try matrix("values='\(values)'"))
         for attrs in ["type='unknown'", "type='saturate' values='-1'", "type='saturate' values='2'",
-                      "type='hueRotate' values='30 40'", "values='\(String(repeating: "1 ", count: 21))'"] {
-            XCTAssertThrowsError(try matrix(attrs))
+                      "type='hueRotate' values='30 40'", "values='1 2'", "values='\(values) 2'"] {
+            XCTAssertEqual(try matrix(attrs), identity)
+        }
+        let excessive = String(repeating: "1e100 ", count: 20)
+        XCTAssertThrowsError(try matrix("values='\(excessive)'")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected matrix coefficient limit") }
         }
     }
 }
@@ -396,13 +408,17 @@ extension EffectTests {
         XCTAssertEqual(x, 96 / 25.4, accuracy: 1e-8)
         XCTAssertEqual(x, y)
         for value in ["blur(-1)", "blur(10%)", "blur(2 3)", "blur(auto)", "blur(2px) unknown(1px)"] {
-            XCTAssertThrowsError(try make(value))
+            XCTAssertTrue(try groups(make(value)).isEmpty)
         }
         for value in ["-1", "1 -2", "1 2 3"] {
-            XCTAssertThrowsError(try scene("""
-            <filter id="f"><feGaussianBlur stdDeviation="\(value)"/></filter>
+            let drawing = try scene("""
+            <filter id="f"><feGaussianBlur stdDeviation="\(value)" result="r"/><feOffset in="r" dx="2"/></filter>
             <rect width="40" height="20" filter="url(#f)"/>
-            """))
+            """)
+            let filters = try XCTUnwrap(groups(drawing).first?.filters)
+            guard filters.count == 2, case .blur(0, 0) = filters[0], case .offset(let offset) = filters[1]
+            else { return XCTFail("invalid blur must keep its named input") }
+            XCTAssertEqual(offset, .init(x: 2, y: 0))
         }
     }
 }
@@ -431,11 +447,16 @@ extension EffectTests {
         XCTAssertEqual(groups(stroke).first?.region.size.width, 206)
     }
 
-    func testCSSFilterChainRejectsInvalidSteps() throws {
+    func testInvalidCSSFilterListPreservesUnfilteredObject() throws {
         for token in ["contrast(2) unknown() opacity()", "brightness(-1)", "opacity(1px)", "hue-rotate(1)",
-                      "saturate(1 2)", "sepia(20%) trailing", "invert(1),blur()", "grayscale(30%",
-                      String(repeating: "blur() ", count: 65)] {
-            XCTAssertThrowsError(try scene("<rect width='40' height='20' filter='\(token)'/>"), token)
+                      "saturate(1 2)", "sepia(20%) trailing", "invert(1),blur()", "grayscale(30%"] {
+            let drawing = try scene("<rect width='40' height='20' filter='\(token)'/>")
+            XCTAssertTrue(groups(drawing).isEmpty, token)
+            XCTAssertNotNil(drawing.hitTest(.init(x: 10, y: 10)), token)
+        }
+        let excessive = String(repeating: "blur() ", count: 65)
+        XCTAssertThrowsError(try scene("<rect width='40' height='20' filter='\(excessive)'/>")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected filter list limit") }
         }
     }
 }
@@ -468,7 +489,7 @@ extension EffectTests {
 
     func testInvalidDropShadowAndExpandedLimit() throws {
         for value in ["", "3", "2 4 -1", "2 4 6 8", "blue 1px 2px red", "1 red 2", "10% 2", "2, 3", "auto 1"] {
-            XCTAssertThrowsError(try scene("<rect width='10' height='10' filter='drop-shadow(\(value))'/>"), value)
+            XCTAssertTrue(try groups(scene("<rect width='10' height='10' filter='drop-shadow(\(value))'/>")).isEmpty, value)
         }
         let chain = String(repeating: "drop-shadow(1 1 1) ", count: 16)
         XCTAssertThrowsError(try scene("<rect width='10' height='10' filter='\(chain)'/>")) {
@@ -516,12 +537,15 @@ extension EffectTests {
         let separate = try XCTUnwrap(groups(make("url(#f) url(#bad)")).first)
         XCTAssertEqual(separate.filters.count, 1)
         XCTAssertTrue(separate.filterOptions.references.isEmpty)
-        for filter in ["url(#f),url(#f)", "url(#f) blur(1px",
-                       "url(#f) junk opacity(.5)", "opacity(.5) url(https://example.org/f.svg#f)"] {
-            XCTAssertThrowsError(try make(filter), filter)
+        for filter in ["url(#f),url(#f)", "url(#f) blur(1px", "url(#f) junk opacity(.5)",
+                       "grayscale(.5) url(#missing) opacity(.5)"] {
+            XCTAssertTrue(try groups(make(filter)).isEmpty, filter)
         }
-        XCTAssertThrowsError(try make("grayscale(.5) url(#missing) opacity(.5)")) {
-            guard case SVGError.missingResource("#missing") = $0 else { return XCTFail("missing reference") }
+        for filter in ["opacity(.5) url(https://example.org/f.svg#f)",
+                       "url(#missing) blur(-1) url(https://example.org/f.svg#f)"] {
+            XCTAssertThrowsError(try make(filter)) {
+                guard case SVGError.forbiddenResource = $0 else { return XCTFail("external filter reference") }
+            }
         }
     }
 }
@@ -562,7 +586,9 @@ extension EffectTests {
         guard mixed.count == 4, case .offset(let p) = mixed[1] else { return XCTFail("offset fallback") }
         XCTAssertEqual(p, Point2D(x: 2, y: -4))
         for invalid in ["-1", "1 -2", "1 2 3"] {
-            XCTAssertThrowsError(try make("<feDropShadow stdDeviation='\(invalid)'/>"))
+            let steps = try make("<feDropShadow stdDeviation='\(invalid)'/>")
+            XCTAssertEqual(steps.count, 4)
+            XCTAssertFalse(steps.contains { if case .blur = $0 { return true }; return false })
         }
     }
 

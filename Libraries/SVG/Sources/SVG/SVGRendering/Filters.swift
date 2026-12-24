@@ -8,6 +8,8 @@ import GraphicsCore
 @_spi(Parsing) @_spi(Values) import CSS
 
 private let identityRGBA: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
+private let transparentRGBA = [Double](repeating: 0, count: 20)
+private let subregionKeys = ["x", "y", "width", "height"]
 private let builtInInputs: Set<String> = ["SourceGraphic", "SourceAlpha", "BackgroundImage", "BackgroundAlpha",
                                          "FillPaint", "StrokePaint"]
 private typealias FilterOperand = (index: Int, alpha: Bool)
@@ -15,25 +17,40 @@ private typealias FilterOperand = (index: Int, alpha: Bool)
 extension SceneBuilder {
     // Compile all variants to a row-major matrix on straight RGBA.
     private func colorMatrix(_ attributes: [String: String]) throws -> [Double] {
-        let type = attributes["type"] ?? "matrix"
+        let rawType = attributes["type"] ?? "matrix"
+        let type = ["saturate", "hueRotate", "luminanceToAlpha"].contains(rawType) ? rawType : "matrix"
         if type == "luminanceToAlpha" {
             return [0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0.2125,0.7154,0.0721,0,0]
         }
-        guard ["matrix", "saturate", "hueRotate"].contains(type) else {
-            throw SVGError.unsupported("color matrix")
-        }
-        let values = try svgNumbers(attributes["values"] ?? "", limit: type == "matrix" ? 20 : 1)
+        let count = type == "matrix" ? 20 : 1
+        let values = try filterNumbers(attributes["values"], count: count)
         guard let value = values.first else { return identityRGBA }
         if type == "matrix" {
-            guard values.count == 20 else { throw SVGError.invalidGeometry }
+            guard values.count == count else { return identityRGBA }
+            guard values.allSatisfy({ abs($0) <= Double(Float.greatestFiniteMagnitude) / 8 }) else {
+                throw SVGError.limitExceeded
+            }
             return values
         }
         if type == "saturate" {
-            guard (0...1).contains(value) else { throw SVGError.invalidGeometry }
+            guard (0...1).contains(value) else { return identityRGBA }
             return colorRotation(scale: value, rotation: 0)
         }
         let angle = value.truncatingRemainder(dividingBy: 360) * .pi / 180
         return colorRotation(scale: cos(angle), rotation: sin(angle))
+    }
+
+    private func filterNumbers(_ raw: String?, count: Int) throws -> [Double] {
+        // This limit describes the attribute's fixed arity, not the scene's
+        // resource budget. A single extra number is enough to reject the list.
+        do {
+            let values = try svgNumbers(raw ?? "", limit: count + 1)
+            return values.count <= count ? values : []
+        } catch SVGError.invalidGeometry {
+            return []
+        } catch SVGError.limitExceeded {
+            return []
+        }
     }
 
     private func colorRotation(scale: Double, rotation: Double) -> [Double] {
@@ -52,47 +69,63 @@ extension SceneBuilder {
 
     enum FilterStage {
         case reference(Int)
-        case functions([(name: String, argument: String)])
+        case functions(steps: [SVGFilter], padX: Double, padY: Double, options: SVGFilterOptions)
     }
 
     // Parse a balanced list before changing the command stream. URLs may
     // contain quoted parentheses and CSS arguments may contain nested calls.
-    func filterStages(_ token: String?) throws -> [FilterStage] {
-        guard let token, token != "none" else { return [] }
+    func filterStages(_ token: String?, user: Size2D, style: CSSComputedStyle) throws -> [FilterStage] {
+        guard let token, token.lowercased() != "none" else { return [] }
         var rest = token[...].drop(while: CSSSyntax.isCSSWhitespace)
         var stages = [FilterStage]()
         var functions: [(String, String)] = []
         var count = 0
+        var invalid = false
+        func flushFunctions() throws {
+            guard !functions.isEmpty else { return }
+            defer { functions.removeAll(keepingCapacity: true) }
+            var options = SVGFilterOptions()
+            do {
+                let chain = try cssFilters(functions, user: user, style: style, options: &options)
+                options.cssFunctions = true
+                options.sRGBSteps = Set(chain.steps.indices)
+                stages.append(.functions(steps: chain.steps, padX: chain.padX, padY: chain.padY, options: options))
+            } catch SVGError.invalidGeometry {
+                invalid = true
+            } catch CSSError.invalidEnvironment {
+                invalid = true
+            }
+        }
         while !rest.isEmpty {
             guard count < 64 else { throw SVGError.limitExceeded }
             count += 1
             try gradients.charge()
-            guard let open = rest.firstIndex(of: "(") else { throw SVGError.invalidGeometry }
+            guard let open = rest.firstIndex(of: "(") else { return [] }
             let name = rest[..<open].lowercased()
             let body = rest[rest.index(after: open)...]
-            guard let close = CSSSyntax.endOfFunction(body) else { throw SVGError.invalidGeometry }
+            guard let close = CSSSyntax.endOfFunction(body) else { return [] }
             if name == "url" {
-                if !functions.isEmpty {
-                    stages.append(.functions(functions))
-                    functions = []
+                try flushFunctions()
+                do {
+                    if let id = try reference(String(rest[...close]), "filter") { stages.append(.reference(id)) }
+                    else { invalid = true }
+                } catch SVGError.missingResource {
+                    invalid = true
+                } catch SVGError.unsupported {
+                    invalid = true
                 }
-                guard let id = try reference(String(rest[...close]), "filter") else {
-                    throw SVGError.invalidGeometry
-                }
-                stages.append(.reference(id))
             } else {
                 functions.append((name, body[..<close].trimmingCharacters(in: .whitespacesAndNewlines)))
             }
             rest = body[body.index(after: close)...].drop(while: CSSSyntax.isCSSWhitespace)
         }
-        guard count > 0 else { throw SVGError.invalidGeometry }
-        if !functions.isEmpty { stages.append(.functions(functions)) }
-        return stages
+        try flushFunctions()
+        return invalid ? [] : stages
     }
 
     // CSS functions operate in sRGB and clamp between steps. Keep each
     // matrix separate even when two adjacent transforms are affine.
-    func cssFilters(_ functions: [(name: String, argument: String)], user: Size2D, style: CSSComputedStyle,
+    private func cssFilters(_ functions: [(name: String, argument: String)], user: Size2D, style: CSSComputedStyle,
                     options: inout SVGFilterOptions) throws -> (steps: [SVGFilter], padX: Double, padY: Double) {
         var steps = [SVGFilter]()
         var padX = 0.0, padY = 0.0
@@ -211,36 +244,27 @@ extension SceneBuilder {
                     matrix[i] += (target[row][column] - matrix[i]) * fraction
                 }
             }
-        default: throw SVGError.unsupported(name)
+        default: throw SVGError.invalidGeometry
         }
         return matrix
     }
 
-    /// Each missing coordinate defaults to the corresponding filter rectangle value.
-    /// Explicit values use primitiveUnits. Image placement needs the unclipped rectangle.
-    private func primitiveArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
-                           _ size: Size2D, _ map: Affine2D, defaults: Rect2D? = nil,
-                           clipToFilter: Bool = true) throws -> Rect2D {
-        let fallback = defaults ?? region
-        if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) {
-            return clipToFilter && fallback != region ? intersection(fallback, region) : fallback
-        }
+    /// Image placement and tile periods use the declared rectangle before clipping.
+    private func primitiveArea(_ a: [String: String], _ space: EffectSpace,
+                               _ size: Size2D, _ map: Affine2D, fallback: Rect2D) throws -> Rect2D {
         func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
-            guard let token = a[key] else { return fallback }
-            let result = try svgLength(token, basis: basis, viewport: space.user) * scale + offset
-            guard result.isFinite else { throw SVGError.invalidGeometry }
+            guard let length = try space.filterLength(a[key], basis: basis) else { return fallback }
+            let result = length * scale + offset
+            guard result.isFinite else { throw SVGError.limitExceeded }
             return result
         }
         let x = try value("x", size.width, map.a, map.tx, fallback.origin.x)
         let y = try value("y", size.height, map.d, map.ty, fallback.origin.y)
         let w = try value("width", size.width, map.a, 0, fallback.size.width)
         let h = try value("height", size.height, map.d, 0, fallback.size.height)
-        if defaults != nil, w <= 0 || h <= 0 {
-            return .init(origin: .init(x, y), size: .init(width: 0, height: 0))
-        }
-        guard w >= 0, h >= 0, (x + w).isFinite, (y + h).isFinite else { throw SVGError.invalidGeometry }
-        let area = Rect2D(origin: .init(x, y), size: .init(width: w, height: h))
-        return clipToFilter ? intersection(area, region) : area
+        if w <= 0 || h <= 0 { return .init(origin: .init(x, y), size: .init(width: 0, height: 0)) }
+        guard (x + w).isFinite, (y + h).isFinite else { throw SVGError.limitExceeded }
+        return .init(origin: .init(x, y), size: .init(width: w, height: h))
     }
 
     private func intersection(_ rect: Rect2D, _ region: Rect2D) -> Rect2D {
@@ -350,11 +374,10 @@ extension SceneBuilder {
     }
 
     private func deviation(_ raw: String?, map: Affine2D, fallback: Double) throws -> Point2D {
-        let values = try svgNumbers(raw ?? "", limit: 2)
-        let x = values.first ?? fallback, y = values.last ?? x
-        guard x >= 0, y >= 0, (x * map.a).isFinite, (y * map.d).isFinite else {
-            throw SVGError.invalidGeometry
-        }
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let values = text.isEmpty ? [fallback] : try filterNumbers(text, count: 2)
+        guard let x = values.first, let y = values.last, x >= 0, y >= 0 else { return .zero }
+        guard (x * map.a).isFinite, (y * map.d).isFinite else { throw SVGError.limitExceeded }
         return Point2D(x * map.a, y * map.d)
     }
 
@@ -413,7 +436,8 @@ extension SceneBuilder {
                     region: Rect2D, world: Affine2D, remaining: inout Int,
                     customInput: (String) throws -> [SVGCommand]) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
-        let (size, map) = try space.units(filter.attributes["primitiveUnits"])
+        let (size, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
+                                          ? "objectBoundingBox" : "userSpaceOnUse")
         var results: [String: Int] = [:]
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
@@ -496,6 +520,15 @@ extension SceneBuilder {
             options.references[steps.count] = slot
             steps.append(.offset(.zero))
         }
+        func saveResult(_ name: String?, area: Rect2D) throws {
+            if trackAreas { areas[steps.count - 1] = area }
+            if let name {
+                guard !name.isEmpty, !builtInInputs.contains(name) else {
+                    throw SVGError.unsupported("filter result")
+                }
+                results[name] = steps.count - 1
+            }
+        }
         for child in filter.children {
             try gradients.charge()
             let node = document.nodes[child], a = node.attributes
@@ -506,9 +539,9 @@ extension SceneBuilder {
             remaining -= 1
             let previous = steps.count - 1
             let input = inputArea(a["in"], previous)
-            var declaredArea = region
+            let hasArea = subregionKeys.contains { a[$0] != nil }
+            var defaults = region
             if trackAreas {
-                let defaults: Rect2D
                 switch node.name {
                 case "feTile", "feImage", "feFlood", "feTurbulence":
                     defaults = region
@@ -525,20 +558,20 @@ extension SceneBuilder {
                 default:
                     defaults = input
                 }
-                declaredArea = try primitiveArea(a, region, space, size, map, defaults: defaults, clipToFilter: false)
+            }
+            let declaredArea = hasArea ? try primitiveArea(a, space, size, map, fallback: defaults) : defaults
+            let visible = declaredArea == region ? region : intersection(declaredArea, region)
+            let needsClip = hasArea || visible != region
+            if needsClip && (visible.size.width == 0 || visible.size.height == 0) {
+                steps.append(.colorMatrix(transparentRGBA))
+                try saveResult(a["result"], area: declaredArea)
+                continue
             }
             if !inputless.contains(node.name), !multipleInputs.contains(node.name) {
                 let source = try resolve(a["in"], previous: previous)
                 try select(materialize(source))
             }
-            let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
-            guard !hasArea || trackAreas || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix", "feTurbulence"].contains(node.name) else {
-                throw SVGError.unsupported("primitive subregion")
-            }
-            let visible = declaredArea == region ? region : intersection(declaredArea, region)
-            func area() throws -> Rect2D { trackAreas ? visible : try primitiveArea(a, region, space, size, map) }
-            let needsClip = trackAreas && (hasArea || visible != region)
             let start = steps.count
             var encoded = false
             if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
@@ -551,16 +584,9 @@ extension SceneBuilder {
             }
             switch node.name {
             case "feImage":
-                let area = trackAreas ? declaredArea : try primitiveArea(a, region, space, size, map, clipToFilter: false)
-                let visible = intersection(area, region)
-                let commands: [SVGCommand]
-                if visible.size.width > 0, visible.size.height > 0 {
-                    let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: area.origin.x, ty: area.origin.y)
-                    commands = try filterImage(child, target: area, visible: visible, user: size,
+                let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: declaredArea.origin.x, ty: declaredArea.origin.y)
+                let commands = try filterImage(child, target: declaredArea, visible: visible, user: size,
                                                mapping: placement, world: world)
-                } else {
-                    commands = []
-                }
                 if steps.isEmpty {
                     imageSource = commands
                     steps.append(.offset(.zero))
@@ -568,16 +594,16 @@ extension SceneBuilder {
                     _ = storeInput(commands)
                 }
             case "feDiffuseLighting", "feSpecularLighting":
-                let area = (hasArea || needsClip) ? try area() : nil
+                let area = needsClip ? visible : nil
                 if let lighting = try lighting(child, map: map, area: area) {
                     options.lighting[start] = lighting
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
-                    steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
+                    steps.append(.colorMatrix(transparentRGBA))
                 }
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
-                let area = try area()
+                let area = visible
                 if steps.isEmpty {
                     flood = (area, color)
                     // Keep the result index available to a subsequent feBlend.
@@ -592,24 +618,18 @@ extension SceneBuilder {
                     steps.append(.colorMatrix(matrix))
                 }
             case "feMorphology":
-                // An invalid radius leaves the input unchanged. Keep the slot
-                // so later primitives can still reference its result.
-                let radius: Point2D
-                do {
-                    radius = try deviation(a["radius"], map: map, fallback: 0)
-                } catch is SVGError { radius = .zero }
+                let radius = try deviation(a["radius"], map: map, fallback: 0)
                 options.morphologyDilates[start] = a["operator"] == "dilate"
                 steps.append(.blur(x: radius.x, y: radius.y))
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
                 steps.append(.blur(x: sigma.x, y: sigma.y))
-                if hasArea || needsClip, let result = steps.indices.last {
+                if needsClip, let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
-                    let area = try area()
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
-                        backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                        backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                     steps.append(.blend(input: result, mode: "arithmetic"))
                 }
             case "feOffset":
@@ -632,15 +652,14 @@ extension SceneBuilder {
                     steps.append(.offset(.zero))
                 }
             case "feTurbulence":
-                let area = trackAreas ? declaredArea : try primitiveArea(a, region, space, size, map, clipToFilter: false)
-                if let info = try turbulence(a, map: map, tile: area, visible: intersection(area, region)) {
+                if let info = try turbulence(a, map: map, tile: declaredArea, visible: visible) {
                     options.turbulence[start] = info
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
-                    steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
+                    steps.append(.colorMatrix(transparentRGBA))
                 }
             case "feConvolveMatrix":
-                let area = (hasArea || needsClip) ? try area() : nil
+                let area = needsClip ? visible : nil
                 if let info = try convolution(a, map: map, area: area) {
                     options.convolutions[start] = info
                     steps.append(.colorMatrix(identityRGBA))
@@ -657,7 +676,7 @@ extension SceneBuilder {
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feMerge":
-                let area = (hasArea || needsClip) ? try area() : nil
+                let area = needsClip ? visible : nil
                 var operands: [FilterOperand] = []
                 for id in node.children {
                     try gradients.charge()
@@ -669,7 +688,7 @@ extension SceneBuilder {
                 }
                 appendMerge(operands, area: area, steps: &steps, options: &options)
             case "feComposite":
-                let area = (hasArea || needsClip) ? try area() : nil
+                let area = needsClip ? visible : nil
                 let source = try resolve(a["in"], previous: previous)
                 let backdrop = try resolve(a["in2"], previous: previous)
                 let info = try composite(a, area: area, source: source, backdrop: backdrop)
@@ -696,13 +715,7 @@ extension SceneBuilder {
                 options.sRGBSteps.insert(steps.count)
                 steps.append(.blend(input: result, mode: "arithmetic"))
             }
-            if trackAreas { areas[steps.count - 1] = declaredArea }
-            if let name = a["result"] {
-                guard !name.isEmpty, !builtInInputs.contains(name) else {
-                    throw SVGError.unsupported("filter result")
-                }
-                results[name] = steps.count - 1
-            }
+            try saveResult(a["result"], area: declaredArea)
         }
         guard let flood else { return (imageSource, steps, options) }
         var rect = flood.area

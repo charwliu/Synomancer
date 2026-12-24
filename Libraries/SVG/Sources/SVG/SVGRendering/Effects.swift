@@ -59,6 +59,13 @@ struct EffectSpace {
         }
     }
 
+    func filterLength(_ token: String?, basis: Double) throws -> Double? {
+        guard let token, token != "auto" else { return nil }
+        do { return try svgLength(token, basis: basis, viewport: user) }
+        catch SVGError.invalidGeometry { return nil }
+        catch CSSError.invalidEnvironment { return nil }
+    }
+
     /**
      * @brief 按指定单位属性解析效果区域或图案平铺单元格矩形。
      *
@@ -69,13 +76,18 @@ struct EffectSpace {
      * @throws 当单位不受支持、长度解析失败或宽高非正时抛出错误。
      */
     func rect(_ a: [String: String], _ key: String, tile: Bool = false) throws -> Rect2D {
-        let (size, map) = try units(tile ? "userSpaceOnUse" : (a[key] ?? "objectBoundingBox"))
+        let isFilter = key == "filterUnits"
+        let name = isFilter && a[key] != "userSpaceOnUse" ? "objectBoundingBox" : a[key]
+        let (size, map) = try units(tile ? "userSpaceOnUse" : (name ?? "objectBoundingBox"))
         func value(_ k: String, _ base: Double, _ fraction: Double) throws -> Double {
-            try svgLength(a[k], basis: base, viewport: user, fallback: tile ? 0 : base * fraction)
+            let fallback = tile ? 0 : base * fraction
+            return isFilter ? try filterLength(a[k], basis: base) ?? fallback
+                : try svgLength(a[k], basis: base, viewport: user, fallback: fallback)
         }
         let origin = try Point2D(value("x", size.width, -0.1), value("y", size.height, -0.1))
         let width = try value("width", size.width, 1.2)
         let height = try value("height", size.height, 1.2)
+        if isFilter && (width <= 0 || height <= 0) { return .init(origin: .zero, size: .init(width: 0, height: 0)) }
         guard width > 0, height > 0 else { throw SVGError.invalidGeometry }
         return try map.enclosing(.init(origin: origin, size: .init(width: width, height: height)))
     }
@@ -181,38 +193,39 @@ extension SceneBuilder {
     /// Wrap the content in execution order and return the outermost stage.
     /// Its opacity, blend, clip and mask are applied once by finishGroup.
     private func filterGroup(_ index: Int, style: CSSComputedStyle, space: EffectSpace,
-                             world: Affine2D, commandStart: Int) throws -> SVGGroup? {
+                             world: Affine2D, commandStart: Int, stages: [FilterStage]) throws -> SVGGroup? {
         var region = try Geometry64.inverse(world).enclosing(output.target)
-        let filter = output.clipping ? nil : style["filter"]?.tokens
-        let stages = try filterStages(filter)
         var remaining = 64
         var groups = [SVGGroup]()
         for stage in stages {
             try Task.checkCancellation()
-            var filterOptions = SVGFilterOptions()
+            let filterOptions: SVGFilterOptions
             let filters: [SVGFilter]
             switch stage {
-            case .functions(let functions):
-                let chain = try cssFilters(functions, user: space.user, style: style, options: &filterOptions)
-                guard chain.steps.count <= remaining else { throw SVGError.limitExceeded }
-                remaining -= chain.steps.count
-                if chain.steps.isEmpty || region.size.width == 0 || region.size.height == 0 { continue }
-                filters = chain.steps
-                filterOptions.cssFunctions = true
-                filterOptions.sRGBSteps = Set(filters.indices)
+            case .functions(let steps, let padX, let padY, let options):
+                guard steps.count <= remaining else { throw SVGError.limitExceeded }
+                remaining -= steps.count
+                if steps.isEmpty || region.size.width == 0 || region.size.height == 0 { continue }
+                filters = steps
+                filterOptions = options
                 // After a URL, keep its full output, even outside the
                 // original shape. A subsequent CSS offset may move it back.
                 if groups.isEmpty {
                     region = try filterInputBounds(index, bounds: space.bounds, viewport: region)
                 }
-                let size = try Size2D(width: region.size.width + 2 * chain.padX,
-                                      height: region.size.height + 2 * chain.padY).checked()
-                region = Rect2D(origin: Point2D(region.origin.x - chain.padX, region.origin.y - chain.padY), size: size)
+                let size = try Size2D(width: region.size.width + 2 * padX,
+                                      height: region.size.height + 2 * padY).checked()
+                region = Rect2D(origin: Point2D(region.origin.x - padX, region.origin.y - padY), size: size)
             case .reference(let id):
                 // Each URL uses the same object geometry but a new input,
                 // result namespace, primitive units and clipping region.
                 let definition = try filterDefinition(id)
                 region = try space.rect(definition.attributes, "filterUnits")
+                if region.size.width == 0 || region.size.height == 0 {
+                    output.commands.removeSubrange((index + 1)...)
+                    groups.removeAll()
+                    continue
+                }
                 let plan = try primitives(definition, space, region: region, world: world, remaining: &remaining) { name in
                     if name == "BackgroundImage" {
                         return try self.filterBackdrop(before: commandStart, style: style, world: world)
@@ -222,11 +235,6 @@ extension SceneBuilder {
                 }
                 filters = plan.steps
                 filterOptions = plan.options
-                if region.size.width == 0 || region.size.height == 0 {
-                    output.commands.removeSubrange((index + 1)...)
-                    groups.removeAll()
-                    continue
-                }
                 if let source = plan.source {
                     // A source-independent stage replaces only the visual
                     // input. Preserve hit regions and accessibility.
@@ -267,12 +275,23 @@ extension SceneBuilder {
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
+        let filter = output.clipping ? nil : style["filter"]?.tokens
+        let stages = try filterStages(filter, user: user, style: style)
+        if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
+           style["isolation"]?.tokens.lowercased() != "isolate",
+           (style["clip-path"]?.tokens ?? "none") == "none", (style["mask"]?.tokens ?? "none") == "none" {
+            output.commands.remove(at: index)
+            return
+        }
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
         var linear = false
-        guard let group = try filterGroup(index, style: style, space: space, world: world, commandStart: commandStart)
-        else { return }
+        guard let group = try filterGroup(index, style: style, space: space, world: world,
+                                          commandStart: commandStart, stages: stages) else {
+            output.commands.append(.endGroup)
+            return
+        }
         if let id = try reference(style["clip-path"]?.tokens, "clipPath") {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
@@ -306,6 +325,7 @@ extension SceneBuilder {
                                                    linearLuminance: linear,
                                                    blend: placeholder.blend,
                                                    filters: group.filters, region: group.region))
+        output.commands.append(.endGroup)
     }
 
     /**

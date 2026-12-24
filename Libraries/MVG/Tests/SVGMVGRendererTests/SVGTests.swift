@@ -320,6 +320,53 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testFilterRecoveryPreservesTheCorrectPixels() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <filter id="flood"><feFlood flood-color="blue"/></filter>
+          <filter id="blur" filterUnits="userSpaceOnUse" x="0" y="16" width="40" height="16">
+            <feGaussianBlur stdDeviation="5 10 15" result="unchanged"/>
+            <feOffset in="unchanged" dx="10" x="21" y="16" width="6" height="16"/>
+          </filter>
+          <filter id="empty" filterUnits="userSpaceOnUse" x="40" y="16" width="30" height="16">
+            <feFlood width="-1" flood-color="red" result="empty"/>
+            <feBlend in="empty" in2="SourceGraphic"/>
+            <feOffset dx="8"/>
+          </filter>
+          <filter id="zero" width="0"><feFlood flood-color="red"/></filter>
+          <filter id="matrix" filterUnits="invalid">
+            <feColorMatrix type="invalid" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 1  0 0 0 1 0"/>
+          </filter>
+          <rect x="4" y="4" width="8" height="8" fill="lime" filter="url(#flood) blur(-2) opacity(.2)"/>
+          <rect x="22" y="4" width="8" height="8" fill="lime" filter="opacity(.2) url(#missing)"/>
+          <rect x="10" y="20" width="8" height="8" fill="lime" filter="url(#blur)"/>
+          <rect x="44" y="20" width="8" height="8" fill="lime" filter="url(#empty)"/>
+          <rect x="4" y="40" width="8" height="8" fill="red" filter="url(#zero)"/>
+          <rect x="22" y="40" width="8" height="8" fill="red" filter="url(#matrix)"/>
+        </svg>
+        """
+        let drawing = try SVGDocument(data: Data(xml.utf8), source: "filter-recovery.svg", limits: SVGLimits()).scene()
+        let metal = try await renderSVG(SVGMVGDocument(scene: drawing))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8,
+            bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 80)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(drawing, in: ctx)
+        ctx.flush()
+        let system = try withExtendedLifetime(ctx) {
+            Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
+        }
+        let clear: [UInt8] = [0, 0, 0, 0], green: [UInt8] = [0, 255, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
+        for (x, y, color) in [(8, 8, green), (26, 8, green), (14, 24, clear), (20, 24, clear), (24, 24, green),
+                              (27, 24, clear), (48, 24, clear), (54, 24, green), (64, 24, clear),
+                              (8, 44, clear), (26, 44, blue)] {
+            let i = (y * 100 + x) * 4
+            XCTAssertEqual(Array(system[i..<i + 4]), color, "system (\(x), \(y))")
+            XCTAssertEqual(Array(metal[i..<i + 4]), color, "Metal (\(x), \(y))")
+        }
+    }
+
     func testFilterNamedInputsPaintAndBackdrop() async throws {
         let svg = """
         <svg width="100" height="80">
@@ -576,7 +623,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
 
     func testInvalidOrUnsupportedContent() {
         for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='file:///a'/>", "<use href='#missing'/>",
-                     "<use id='a' href='#a'/>", "<g id=''/>", "<rect filter='url(#f)'/>",
+                     "<use id='a' href='#a'/>", "<g id=''/>", "<rect filter='url(https://example.org/f.svg#f)'/>",
                      "<g xmlns='urn:other' onclick='x()'/>", "<g>", "<foreignObject/>"] {
             XCTAssertThrowsError(try document(body), body)
         }

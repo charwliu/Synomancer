@@ -369,7 +369,6 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart)
-                    output.commands.append(.endGroup)
                 }
                 if let rect = frame.viewportClip {
                     output.commands.append(.endGroup)
