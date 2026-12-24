@@ -280,6 +280,59 @@ extension SceneBuilder {
         return functions
     }
 
+    private func appendMerge(_ id: Int, area: Rect2D?, results: [String: Int], remaining: inout Int,
+                             steps: inout [SVGFilter], options: inout SVGFilterOptions) throws {
+        // Resolve all omitted inputs against the primitive preceding feMerge.
+        // Intermediate over operations must not affect that default.
+        guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
+        var inputs: [(index: Int, alpha: Bool)] = []
+        for child in document.nodes[id].children {
+            try gradients.charge()
+            let node = document.nodes[child]
+            if ["title", "desc", "metadata"].contains(node.name) { continue }
+            guard node.name == "feMergeNode" else { throw SVGError.unsupported("merge child") }
+            // The caller charged the first node (or the empty merge).
+            if !inputs.isEmpty {
+                guard remaining > 0 else { throw SVGError.limitExceeded }
+                remaining -= 1
+            }
+            let name = node.attributes["in"]
+            let alpha = name == "SourceAlpha"
+            if let name {
+                guard let index = results[alpha ? "SourceGraphic" : name] else {
+                    throw SVGError.unsupported("merge input")
+                }
+                inputs.append((index, alpha))
+            } else {
+                inputs.append((previous, false))
+            }
+        }
+        guard var back = inputs.first else {
+            steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
+            return
+        }
+        if inputs.count == 1 {
+            if !back.alpha && area == nil {
+                options.references[steps.count] = back.index
+                steps.append(.offset(.zero))
+            } else {
+                // Copy a single input with the same alpha and clip rules as feComposite.
+                options.composites[steps.count] = SVGComposite(source: back.index, sourceAlpha: back.alpha,
+                    backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                steps.append(.blend(input: back.index, mode: "arithmetic"))
+            }
+            return
+        }
+        for i in 1..<inputs.count {
+            let front = inputs[i]
+            options.composites[steps.count] = SVGComposite(source: front.index, sourceAlpha: front.alpha,
+                backdropAlpha: back.alpha, area: i == inputs.count - 1 ? area : nil,
+                operation: .over, coefficients: .zero)
+            steps.append(.blend(input: back.index, mode: "over"))
+            back = (steps.count - 1, false)
+        }
+    }
+
     private func composite(_ a: [String: String], area: Rect2D?, results: [String: Int], previous: Int) throws
         -> (SVGComposite, Int) {
         func operand(_ name: String?) throws -> Int {
@@ -336,7 +389,7 @@ extension SceneBuilder {
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
      * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
-     * `feBlend`、`feMorphology`、`feComponentTransfer` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     * `feBlend`、`feMerge`、`feMorphology`、`feComponentTransfer` 与 `feComposite`，限制原语数量不超过 64 个，按当前段已有结果校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -355,10 +408,11 @@ extension SceneBuilder {
         var options = SVGFilterOptions()
         var flood: (area: Rect2D, color: ColorValue)?
         // Retain a source alias for binary operations, even when the first primitive is a flood.
-        let keepSource = try filter.children.contains { child in
+        let keepSource = try filter.children.enumerated().contains { offset, child in
             try gradients.charge()
             let node = document.nodes[child]
-            if node.name == "feComposite" { return true }
+            if offset > 0 && node.attributes["in"] == "SourceGraphic" { return true }
+            if node.name == "feComposite" || node.name == "feMerge" { return true }
             return node.name == "feBlend" && (node.attributes["in2"] == "SourceGraphic" ||
                 node.attributes["in"] == "SourceGraphic" || node.attributes["in2"] == nil)
         }
@@ -381,15 +435,21 @@ extension SceneBuilder {
                 a["in2"].flatMap { results[$0] } == steps.indices.last
             if node.name != "feFlood", node.name != "feComposite", !reversed, let input = a["in"] {
                 let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
-                guard valid else { throw SVGError.unsupported("filter input") }
+                if !valid {
+                    guard node.name != "feBlend", node.name != "feMerge", let source = results[input] else {
+                        throw SVGError.unsupported("filter input")
+                    }
+                    options.references[steps.count] = source
+                    steps.append(.offset(.zero))
+                }
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
-            guard !hasArea || node.name == "feFlood" || node.name == "feComposite" else {
+            guard !hasArea || node.name == "feFlood" || node.name == "feComposite" || node.name == "feMerge" else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
             var encoded = false
-            if ["feColorMatrix", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if ["feColorMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -444,6 +504,10 @@ extension SceneBuilder {
                 steps.append(.colorMatrix(identityRGBA))
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
+            case "feMerge":
+                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                try appendMerge(child, area: area, results: results, remaining: &remaining,
+                                steps: &steps, options: &options)
             case "feComposite":
                 guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
                 let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
@@ -471,7 +535,7 @@ extension SceneBuilder {
         var rect = flood.area
         // A chain of offsets inherits its input subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.
-        if steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
+        if options.references.isEmpty && steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
             for case .offset(let delta) in steps.dropFirst() {
                 let origin = rect.origin + delta
                 guard origin.x.isFinite, origin.y.isFinite else { throw SVGError.invalidGeometry }

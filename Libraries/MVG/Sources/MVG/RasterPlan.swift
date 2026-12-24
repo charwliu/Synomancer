@@ -276,6 +276,9 @@ extension RasterPlan {
         }
         for filter in layer.filters {
             switch filter {
+            case .reference(let source):
+                guard results.indices.contains(source) else { throw MVGError.invalidResource }
+                output = results[source]
             case .offset(0, 0):
                 // Named source snapshot. The existing surface stays immutable.
                 break

@@ -229,7 +229,8 @@ extension SceneBuilder {
                     groups.removeAll()
                 }
             }
-            try reserve(region, in: world, copies: 1 + filters.count)
+            // Re-selecting an immutable result does not allocate another surface.
+            try reserve(region, in: world, copies: 1 + filters.count - filterOptions.references.count)
             groups.append(.init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
                                 filterOptions: filterOptions, filters: filters, region: region))
         }

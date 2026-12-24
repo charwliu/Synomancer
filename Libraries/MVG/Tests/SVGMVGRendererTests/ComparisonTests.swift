@@ -1129,3 +1129,71 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testMergeOrderAndImplicitInput() async throws {
+        for (space, rgb) in [("sRGB", [32, 0, 192]), ("linearRGB", [92, 0, 209])] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f">
+                <feFlood flood-color="blue" flood-opacity=".5"/>
+                <feMerge color-interpolation-filters="\(space)" result="stack">
+                  <feMergeNode in="SourceGraphic"/>
+                  <feMergeNode/>
+                  <feMergeNode/>
+                </feMerge>
+                <feOffset in="stack" dx="2"/>
+              </filter>
+              <rect width="96" height="64" fill="red" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "merge-\(space)", tolerance: 1)
+            for (i, value) in (rgb + [224]).enumerated() {
+                XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + i]), value, accuracy: 2)
+            }
+        }
+    }
+
+    func testMergeBranchesAndClipping() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feOffset dx="16" result="first"/>
+            <feOffset in="SourceGraphic" dx="48" result="second"/>
+            <feOffset in="first" dx="16" result="third"/>
+            <feMerge x="20" y="12" width="48" height="30" result="group">
+              <feMergeNode in="third"/>
+              <feMergeNode in="first"/>
+              <feMergeNode in="second"/>
+            </feMerge>
+            <feMerge/>
+            <feMerge><feMergeNode in="group"/></feMerge>
+            <feOffset dy="8"/>
+          </filter>
+          <rect x="8" y="16" width="8" height="32" fill="red" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "merge-branches", tolerance: 1)
+        for x in [28, 44, 60] {
+            XCTAssertEqual(pixels[4 * (32 * 96 + x) + 3], 255)
+            XCTAssertEqual(pixels[4 * (52 * 96 + x) + 3], 0)
+        }
+        XCTAssertEqual(pixels[4 * (32 * 96 + 12) + 3], 0)
+    }
+
+    func testMergeAlphaAndEmpty() async throws {
+        for (nodes, alpha) in [("", 0), ("<feMergeNode in='SourceAlpha'/>", 128),
+                               ("<feMergeNode in='SourceAlpha'/><feMergeNode in='SourceAlpha'/>", 192)] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f"><feMerge>\(nodes)</feMerge></filter>
+              <rect width="96" height="64" fill="red" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "merge-alpha-\(alpha)", tolerance: 1)
+            let center = 4 * (32 * 96 + 48)
+            XCTAssertEqual(pixels[center], 0)
+            XCTAssertEqual(Int(pixels[center + 3]), alpha, accuracy: 1)
+        }
+    }
+}

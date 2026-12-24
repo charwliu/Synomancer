@@ -951,7 +951,7 @@ extension VectorPath {
 | --- | --- | --- |
 | P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
-| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、填色子区域、原图混合、原生投影、feComposite 的六种操作、feComponentTransfer 的逐通道变换和 feMorphology 的腐蚀与膨胀。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、长路径和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
+| P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 支持 normal、multiply、screen、darken、lighten、color-burn、hue。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 已覆盖填色、填色子区域、原图混合、原生投影、feComposite 的六种操作、feComponentTransfer 的逐通道变换、feMorphology 的腐蚀与膨胀和 feMerge 的有序合并。已统一颜色矩阵、混合和高斯模糊的插值空间。继续核对文字滤镜边界、长路径和描边的离屏范围、嵌套蒙版及跨批次的背景依赖。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
 
 ### 格式适配记录
@@ -1217,3 +1217,11 @@ SVG 录制器通过内部步骤元数据区分 feComposite 与 feBlend，保持�
 [像素测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 逐像素检查非等半径、单轴、零半径与超大半径的边界。相邻半透明红块和不透明蓝块膨胀时，重合区的 Alpha 为 1。sRGB 插值的红色通道约为 128，linearRGB 约为 188。测试同时检查命名结果偏移、局部重放和线性浮点输出。
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器均通过 246 例双后端严格对照。全量 1,679 例中系统匹配 1,114 例，Metal 匹配 1,116 例，原有匹配无回退。模拟器并行运行两份同路径测试包时曾出现着色器资源读取失败，以上数据取单独运行的完整报告。全量调查与边缘误差见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第三十三阶段 · SVG 分支输入与有序合并
+
+[场景编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 在同一滤镜段内解析原图和已命名的中间结果。单输入步骤切换到更早的结果时，通过内部元数据标记引用。系统绘制器重新选择已有位图上下文，[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift) 生成 reference 指令，[绘制计划](Sources/MVG/RasterPlan.swift) 校验结果索引后切换输入表面。引用不复制纹理，不启动计算，也不改变先前结果。沿用原有在途资源保护和公开接口。
+
+feMerge 的 N 个节点按从底到顶的顺序组成 N−1 次源覆盖（N ≥ 2）。首个节点作为背景，后续节点依次作为前景。每次合成复用 feComposite 的操作码 12，保留各输入的 Alpha 视图和合并原语的插值空间。所有缺省输入绑定合并前的结果。子区域仅作用于最后一次合成，防止重复应用边缘覆盖率。单节点按需直接引用或通过算术恒等式执行 Alpha 提取和裁剪。空合并使用全零颜色矩阵。每次实际合成都计入现有表面预算，节点总数受整条滤镜链的共享配额限制。
+
+[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 覆盖原图与命名分支、多次缺省输入、半透明叠加顺序、空合并、Alpha 提取、裁剪后偏移以及局部重放。macOS 与 iPad Pro 13 英寸（M5）模拟器各通过 250 例双后端严格对照。全量 1,679 例中系统匹配 1,118 例，Metal 匹配 1,120 例，两端各后端均新增 4 例，原有匹配无回退。详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。

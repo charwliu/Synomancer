@@ -242,7 +242,10 @@ extension Planner {
         for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
             if case .offset(let p) = step, p.x == 0, p.y == 0 {
-                // Keep the original input for in2 without another bitmap copy.
+                if let source = group.filterOptions.references[index] {
+                    guard results.indices.contains(source) else { throw SVGError.invalidDocument }
+                    layer = results[source]
+                }
                 results.append(layer)
                 continue
             }

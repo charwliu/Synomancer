@@ -272,6 +272,8 @@ public enum SVGMaskMode: Sendable {
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
     public internal(set) var foregroundInputs: Set<Int> = []
+    // Zero-offset slots may select an earlier immutable surface.
+    public internal(set) var references: [Int: Int] = [:]
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]

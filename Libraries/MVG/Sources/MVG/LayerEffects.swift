@@ -39,6 +39,7 @@ package enum LayerChannelFunction: Sendable {
 package enum LayerFilter: Sendable {
     case componentTransfer([LayerChannelFunction], linear: Bool)
     case composite(LayerComposite, linear: Bool)
+    case reference(Int)
     case morphology(Double, Double, dilate: Bool, linear: Bool)
     case gaussian(Double, Double, linear: Bool)
     case offset(Double, Double)

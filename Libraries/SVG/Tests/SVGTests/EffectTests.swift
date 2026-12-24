@@ -553,3 +553,27 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testMergeReferencesAndBudget() throws {
+        func make(_ nodes: String, suffix: String = "") throws -> SVGScene {
+            try scene("""
+            <filter id="f"><feMerge>\(nodes)</feMerge><feOffset result="later"/></filter>
+            <rect width="10" height="10" filter="url(#f) \(suffix)"/>
+            """)
+        }
+        XCTAssertThrowsError(try make("<feMergeNode in='later'/>"))
+        XCTAssertThrowsError(try make("<feMergeNode in='missing'/>"))
+        XCTAssertThrowsError(try make("<feFlood/>"))
+        let nodes = String(repeating: "<feMergeNode/>", count: 62)
+        _ = try make(nodes, suffix: "opacity(.5)")
+        XCTAssertThrowsError(try make(nodes, suffix: "opacity(.5) invert()")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected shared merge node budget") }
+        }
+        XCTAssertThrowsError(try scene("""
+        <filter id="a"><feOffset result="saved"/></filter>
+        <filter id="b"><feMerge><feMergeNode in="saved"/></feMerge></filter>
+        <rect width="10" height="10" filter="url(#a) url(#b)"/>
+        """))
+    }
+}

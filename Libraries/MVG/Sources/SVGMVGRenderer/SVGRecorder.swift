@@ -141,7 +141,9 @@ private final class Builder {
                 return .morphology(x, y, dilate: dilate, linear: linear)
             }
             return .gaussian(x, y, linear: linear)
-        case .offset(let p): return .offset(p.x, p.y)
+        case .offset(let p):
+            if let source = options.references[index] { return .reference(source) }
+            return .offset(p.x, p.y)
         case .colorMatrix(let values):
             if let functions = options.transfers[index] {
                 let channels = functions.map { function -> LayerChannelFunction in
