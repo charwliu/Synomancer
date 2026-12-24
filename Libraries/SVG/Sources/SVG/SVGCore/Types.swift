@@ -316,6 +316,8 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var foregroundInputs: Set<Int> = []
     // Zero-offset slots may select an earlier immutable surface.
     public internal(set) var references: [Int: Int] = [:]
+    // An input definition is rasterized in the filter's coordinate space.
+    public internal(set) var inputDefinitions: [Int: SVGInstance] = [:]
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var turbulence: [Int: SVGTurbulence] = [:]

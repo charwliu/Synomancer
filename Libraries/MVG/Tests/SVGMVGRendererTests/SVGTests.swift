@@ -320,6 +320,74 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testFilterNamedInputsPaintAndBackdrop() async throws {
+        let svg = """
+        <svg width="100" height="80">
+          <filter id="named" filterUnits="userSpaceOnUse" x="0" y="0" width="40" height="12">
+            <feFlood x="0" y="0" width="12" height="12" flood-color="red" result="tone"/>
+            <feFlood x="0" y="0" width="12" height="12" flood-color="blue" result="tone"/>
+            <feOffset in="later" dx="12" result="shifted"/>
+            <feBlend in="tone" in2="SourceAlpha" result="later"/>
+            <feMerge><feMergeNode in="shifted"/><feMergeNode in="later"/></feMerge>
+          </filter>
+          <rect x="24" width="12" height="12" fill="white" filter="url(#named)"/>
+          <filter id="back" filterUnits="userSpaceOnUse" x="0" y="0" width="90" height="15">
+            <feOffset in="BackgroundImage" dx="20"/>
+          </filter>
+          <g transform="translate(0 20)" enable-background="new 6 0 7 12">
+            <rect x="5" width="10" height="12" fill="lime"/>
+            <g transform="translate(3 0)"><g filter="url(#back)"/></g>
+            <rect x="50" width="10" height="12" fill="red"/>
+          </g>
+          <filter id="stroke" filterUnits="userSpaceOnUse" x="0" y="40" width="16" height="16">
+            <feOffset in="StrokePaint"/>
+          </filter>
+          <rect x="5" y="44" width="4" height="4" fill="none" stroke="red" stroke-width="0" filter="url(#stroke)"/>
+          <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+            <rect width="4" height="8" fill="lime"/>
+          </pattern>
+          <filter id="paint" filterUnits="userSpaceOnUse" x="20" y="40" width="32" height="16">
+            <feComposite in="FillPaint" in2="SourceAlpha" operator="in"/>
+          </filter>
+          <rect x="24" y="44" width="16" height="8" fill="url(#p)" filter="url(#paint)"/>
+          <defs><rect id="stamp" width="6" height="6" fill="white"/></defs>
+          <filter id="image" filterUnits="userSpaceOnUse" x="60" y="40" width="20" height="16">
+            <feFlood flood-color="red" result="base"/>
+            <feImage href="#stamp" x="66" y="46" width="6" height="6" result="ink"/>
+            <feMerge><feMergeNode in="base"/><feMergeNode in="ink"/></feMerge>
+          </filter>
+          <rect x="60" y="40" width="20" height="16" filter="url(#image)"/>
+        </svg>
+        """
+        let drawing = try SVGDocument(data: Data(svg.utf8), source: "inputs.svg", limits: SVGLimits()).scene()
+        let doc = try SVGMVGDocument(scene: drawing)
+        let metal = try await renderSVG(doc)
+        let partial = try await renderSVG(doc, tile: PixelRect(x: 24, y: 22, width: 50, height: 30))
+        let crop = (22..<52).flatMap { y in Array(metal[(y * 100 + 24) * 4 ..< (y * 100 + 74) * 4]) }
+        XCTAssertEqual(partial, crop)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8,
+            bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 80)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(drawing, in: ctx)
+        ctx.flush()
+        let system = try withExtendedLifetime(ctx) {
+            Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
+        }
+        let blue: [UInt8] = [0, 0, 255, 255], green: [UInt8] = [0, 255, 0, 255]
+        let clear: [UInt8] = [0, 0, 0, 0], black: [UInt8] = [0, 0, 0, 255], red: [UInt8] = [255, 0, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+        for (x, y, color) in [(4, 5, blue), (16, 5, blue), (28, 5, black), (38, 5, clear),
+                              (8, 25, green), (25, 25, clear), (28, 25, green), (56, 25, red),
+                              (72, 25, clear), (2, 42, red), (26, 46, green), (30, 46, clear),
+                              (34, 46, green), (42, 46, clear), (62, 43, red), (69, 48, white), (74, 48, red)] {
+            let index = (y * 100 + x) * 4
+            XCTAssertEqual(Array(system[index..<index + 4]), color, "system (\(x), \(y))")
+            XCTAssertEqual(Array(metal[index..<index + 4]), color, "Metal (\(x), \(y))")
+        }
+    }
+
     func testTileNamedInputKeepsPeriodAndClipsBothRegions() async throws {
         let drawing = try SVGDocument(data: Data("""
         <svg width="48" height="32">

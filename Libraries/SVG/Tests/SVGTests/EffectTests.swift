@@ -39,6 +39,7 @@ final class EffectTests: XCTestCase {
               <feFlood x="8" y="12" width="6" height="6"/>
               <feOffset dx="1"/>
               <feTile \(attributes)/>
+              <feFlood result="later"/>
             </filter>
             <rect width="30" height="20" filter="url(#f)"/>
             """)
@@ -47,6 +48,7 @@ final class EffectTests: XCTestCase {
         let partial = try tile("x='14' height='9'")
         XCTAssertEqual(partial.input, .init(origin: .init(x: 8, y: 12), size: .init(width: 6, height: 6)))
         XCTAssertEqual(partial.output, .init(origin: .init(x: 14, y: 10), size: .init(width: 26, height: 9)))
+        XCTAssertEqual(try tile("in='later'").input, partial.input)
         XCTAssertEqual(try tile("width='-1'").output.size.width, 0)
     }
 
@@ -241,8 +243,7 @@ final class EffectTests: XCTestCase {
                 guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
             }
         }
-        for primitive in ["<feBlend in2='later'/>", "<feOffset in='BackgroundAlpha'/>",
-            "<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage href='missing.png'/>"] {
+        for primitive in ["<feColorMatrix values='1 2'/>", "<feGaussianBlur stdDeviation='-1'/>", "<feImage href='missing.png'/>"] {
             XCTAssertThrowsError(try scene("<filter id='f'>\(primitive)</filter><rect width='1' height='1' filter='url(#f)'/>"))
         }
         let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"
@@ -328,7 +329,7 @@ extension EffectTests {
         XCTAssertEqual(matrix[14], 1)
         XCTAssertEqual(matrix[19], 0.25)
         for invalid in ["<feFlood width='-1'/>", "<feFlood flood-opacity='bad'/>",
-                        "<feFlood/><feBlend in2='missing'/>", "<feFlood result='SourceGraphic'/>",
+                        "<feFlood result='SourceGraphic'/>", "<feFlood result='FillPaint'/>",
                         String(repeating: "<feFlood/>", count: 65)] {
             XCTAssertThrowsError(try make(invalid))
         }
@@ -343,14 +344,15 @@ extension EffectTests {
             <rect width="20" height="20" filter="url(#f)"/>
             """)
         }
-        for attrs in ["mode='normal' in='SourceGraphic' in2='c'",
-                      "mode='hue' in='SourceGraphic' in2='c'",
-                      "mode='screen' in='SourceGraphic' in2='missing'",
-                      "in2='c' color-interpolation-filters='bogus'"] {
-            XCTAssertThrowsError(try build(attrs))
+        for mode in ["normal", "hue", "screen"] {
+            let group = try XCTUnwrap(groups(build("mode='\(mode)' in='SourceGraphic' in2='c'")).first)
+            XCTAssertEqual(group.filterOptions.references[2], 0)
+            guard case .blend(1, let actual) = group.filters.last else { return XCTFail("lost backdrop index") }
+            XCTAssertEqual(actual, mode)
         }
-        let steps = try XCTUnwrap(groups(build("mode='screen' in='SourceGraphic' in2='c'")).first).filters
-        guard case .blend(0, "screen") = steps.last else { return XCTFail("lost source index") }
+        let fallback = try XCTUnwrap(groups(build("mode='normal' in='SourceGraphic' in2='missing'")).first)
+        guard case .blend(1, "normal") = fallback.filters.last else { return XCTFail("wrong implicit result") }
+        XCTAssertThrowsError(try build("in2='c' color-interpolation-filters='bogus'"))
     }
 }
 
@@ -511,7 +513,10 @@ extension EffectTests {
         XCTAssertThrowsError(try make(String(repeating: "url(#f) ", count: 32) + "opacity(.5)")) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("missing shared step limit") }
         }
-        for filter in ["url(#f) url(#bad)", "url(#f),url(#f)", "url(#f) blur(1px",
+        let separate = try XCTUnwrap(groups(make("url(#f) url(#bad)")).first)
+        XCTAssertEqual(separate.filters.count, 1)
+        XCTAssertTrue(separate.filterOptions.references.isEmpty)
+        for filter in ["url(#f),url(#f)", "url(#f) blur(1px",
                        "url(#f) junk opacity(.5)", "opacity(.5) url(https://example.org/f.svg#f)"] {
             XCTAssertThrowsError(try make(filter), filter)
         }
@@ -586,7 +591,9 @@ extension EffectTests {
             """)
         }
         for input in ["in", "in2"] {
-            XCTAssertThrowsError(try make("<feComposite \(input)='future'/><feFlood result='future'/>"))
+            let group = try XCTUnwrap(groups(make("<feComposite \(input)='future'/><feFlood result='future'/>")).first)
+            XCTAssertEqual(group.filterOptions.composites[1]?.source, 0)
+            guard case .blend(0, "over") = group.filters[1] else { return XCTFail("wrong implicit backdrop") }
         }
         for value in ["NaN", "1e90", "bad"] {
             XCTAssertThrowsError(try make("<feComposite operator='arithmetic' k1='\(value)'/>"))
@@ -652,18 +659,21 @@ extension EffectTests {
             <rect width="10" height="10" filter="url(#f) \(suffix)"/>
             """)
         }
-        XCTAssertThrowsError(try make("<feMergeNode in='later'/>"))
-        XCTAssertThrowsError(try make("<feMergeNode in='missing'/>"))
+        for name in ["later", "missing"] {
+            let group = try XCTUnwrap(groups(make("<feMergeNode in='\(name)'/>")).first)
+            XCTAssertEqual(group.filterOptions.references, [1: 0])
+        }
         XCTAssertThrowsError(try make("<feFlood/>"))
         let nodes = String(repeating: "<feMergeNode/>", count: 62)
         _ = try make(nodes, suffix: "opacity(.5)")
         XCTAssertThrowsError(try make(nodes, suffix: "opacity(.5) invert()")) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("expected shared merge node budget") }
         }
-        XCTAssertThrowsError(try scene("""
+        let separate = try scene("""
         <filter id="a"><feOffset result="saved"/></filter>
         <filter id="b"><feMerge><feMergeNode in="saved"/></feMerge></filter>
         <rect width="10" height="10" filter="url(#a) url(#b)"/>
-        """))
+        """)
+        XCTAssertEqual(groups(separate).first?.filterOptions.references, [1: 0])
     }
 }

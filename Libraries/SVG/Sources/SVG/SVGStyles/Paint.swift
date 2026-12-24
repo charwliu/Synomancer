@@ -95,6 +95,28 @@ extension CSSComputedStyle {
         return try .color(paintColor(token))
     }
 
+    func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
+                    pattern: Bool = false, context: MarkerContext?, world: Affine2D) throws -> Brush? {
+        let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
+        if pattern { return .color(try paintColor("white")) }
+        let source: Brush?
+        if token == "context-fill" || token == "context-stroke" {
+            source = try context?.brush(fill: token == "context-fill", world: world)
+        } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
+        guard let brush = source else { return nil }
+        let alpha = try opacity(key + "-opacity")
+        switch brush {
+        case .color(let value): return try .color(value.scaledAlpha(alpha))
+        case let .gradient(g):
+            try resolver.charge(g.stops.count)
+            guard alpha != 1 else { return brush }
+            let adjusted = try g.stops.map { try ColorStop(offset: $0.offset, color: $0.color.scaledAlpha(alpha)) }
+            return .gradient(.init(geometry: g.geometry, stops: adjusted, interpolation: g.interpolation,
+                                   spread: g.spread, toUser: g.toUser))
+        default: throw SVGError.unsupported(token)
+        }
+    }
+
     /**
      * @brief 根据当前计算样式组装用于图元或文本渲染的完整 `Paint`（填充、描边、线型与填充规则）。
      *
@@ -109,31 +131,10 @@ extension CSSComputedStyle {
      */
     func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
                   patterns: [String: Int], context: MarkerContext?, world: Affine2D) throws -> Paint? {
-        func brush(_ key: String) throws -> Brush? {
-            let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
-            let source: Brush?
-            if patterns[key] != nil {
-                // The pattern command uses this paint only for stroke geometry and fill rule.
-                source = .color(try paintColor("white"))
-            } else if token == "context-fill" || token == "context-stroke" {
-                source = try context?.brush(fill: token == "context-fill", world: world)
-            } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
-            guard let brush = source else { return nil }
-            let alpha = try patterns[key] == nil ? opacity(key + "-opacity") : 1
-            switch brush {
-            case .color(let value): return try .color(value.scaledAlpha(alpha))
-            case let .gradient(g):
-                try resolver.charge(g.stops.count)
-                guard alpha != 1 else { return brush }
-                let adjusted = try g.stops.map { try ColorStop(offset: $0.offset, color: $0.color.scaledAlpha(alpha)) }
-                return .gradient(.init(geometry: g.geometry, stops: adjusted, interpolation: g.interpolation,
-                                       spread: g.spread, toUser: g.toUser))
-            default: throw SVGError.unsupported(token)
-            }
-        }
-
-        let fill = try brush("fill")
-        var stroke = try brush("stroke")
+        let fill = try paintBrush("fill", user: user, bounds: bounds, resolver: resolver,
+                                  pattern: patterns["fill"] != nil, context: context, world: world)
+        var stroke = try paintBrush("stroke", user: user, bounds: bounds, resolver: resolver,
+                                    pattern: patterns["stroke"] != nil, context: context, world: world)
         var style: StrokeStyle?
         if stroke != nil {
             func distance(_ token: String?) throws -> Double {

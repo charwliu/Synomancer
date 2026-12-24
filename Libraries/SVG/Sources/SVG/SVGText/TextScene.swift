@@ -228,6 +228,7 @@ extension SceneBuilder {
             }
             guard let paint = try part.style.svgPaint(user, bounds: measure.bounds, resolver: gradients, patterns: [:],
                                                       context: output.context, world: world) else { continue }
+            let commandStart = output.commands.count
             let groupIndex = try part.node == id ? nil : reserveGroup(part.style)
             let start = output.regions.count
             let decorations = try part.style.decorations()
@@ -244,7 +245,8 @@ extension SceneBuilder {
                                              text: layout.geometry))
             }
             if let index = groupIndex {
-                try finishGroup(index, style: part.style, bounds: measure.bounds, user: user, world: world, start: start)
+                try finishGroup(index, style: part.style, bounds: measure.bounds, user: user, world: world,
+                                start: start, commandStart: commandStart)
                 output.commands.append(.endGroup)
             }
         }

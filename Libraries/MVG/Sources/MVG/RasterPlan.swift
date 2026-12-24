@@ -275,7 +275,12 @@ extension RasterPlan {
             let maxY = minY + area.size.height * layer.scale.y
             return SIMD4(Float(minX), Float(minY), Float(maxX), Float(maxY))
         }
-        for filter in layer.filters {
+        for (index, filter) in layer.filters.enumerated() {
+            if let input = layer.filterInputs[index] {
+                output = try raster(input, &self)
+                results.append(output)
+                continue
+            }
             switch filter {
             case .reference(let source):
                 guard results.indices.contains(source) else { throw MVGError.invalidResource }

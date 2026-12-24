@@ -136,11 +136,12 @@ struct EffectLayer: Sendable {
     let content: DisplayList
     let filters: [LayerFilter]
     let clip, mask: DisplayList?
+    var inputs: [Int: DisplayList] = [:]
     let mode: MaskMode
     let opacity: Float
     let placement: Affine2D
 
-    var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } }
+    var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } + inputs.sorted { $0.key < $1.key }.map(\.value) }
 }
 
 struct LayerRaster: Sendable {
@@ -153,6 +154,7 @@ struct EffectRaster: Sendable {
     let clip, mask: LayerRaster?
     let mode: MaskMode
     let filters: [LayerFilter]
+    var filterInputs: [Int: LayerRaster] = [:]
     let width, height: Int
     let scale: SIMD2<Double>
     var origin: SIMD2<Double> = .zero
@@ -187,6 +189,7 @@ extension PageReplay {
         }
         let source = try EffectRaster(content: raster(layer.content), clip: layer.clip.map(raster),
                                       mask: layer.mask.map(raster), mode: layer.mode, filters: layer.filters,
+                                      filterInputs: layer.inputs.mapValues(raster),
                                       width: Int(w), height: Int(h), scale: .init(sx, sy), origin: .init(box.minX, box.minY))
         let mapping = try placement.compose(toPixels.inverted()).checked()
         scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))

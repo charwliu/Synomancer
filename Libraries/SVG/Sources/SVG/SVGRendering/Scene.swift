@@ -261,6 +261,8 @@ final class SceneBuilder {
         let link: String?
         /// @brief 当前节点相对于父节点的局部仿射变换。
         let local: Affine2D
+        let outputID: ObjectIdentifier
+        let commandStart, contentsStart: Int
         /// @brief 预留的合成组 `.beginGroup` 命令索引；无需合成组时为 `nil`。
         let groupIndex: Int?
         /// @brief 嵌套视口溢出裁剪矩形；无需视口裁剪时为 `nil`。
@@ -285,6 +287,49 @@ final class SceneBuilder {
     }
 
     private var stack: [Frame] = []
+
+    /// Replay only completed siblings in the nearest background scope. Open
+    /// ancestor effects are excluded, since their output includes this filter.
+    func filterBackdrop(before target: Int, style: CSSComputedStyle, world: Affine2D) throws -> [SVGCommand] {
+        func startsCanvas(_ style: CSSComputedStyle) -> Bool {
+            style["enable-background"]?.tokens.split(whereSeparator: { $0.isWhitespace }).first == "new"
+        }
+        if startsCanvas(style) { return [] }
+        let frames = Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed())
+        guard let start = frames.lastIndex(where: { startsCanvas($0.style) || $0.style["isolation"]?.tokens == "isolate" })
+        else { return [] }
+        let root = frames[start]
+        var bounds: Rect2D?
+        if startsCanvas(root.style), let token = root.style["enable-background"]?.tokens {
+            let values: [Double]
+            do { values = try svgNumbers(String(token.dropFirst(3)), limit: 4) }
+            catch is SVGError { return [] }
+            if !values.isEmpty {
+                guard values.count == 4, values[2] > 0, values[3] > 0,
+                      (values[0] + values[2]).isFinite, (values[1] + values[3]).isFinite else { return [] }
+                bounds = .init(origin: .init(values[0], values[1]), size: .init(width: values[2], height: values[3]))
+            }
+        }
+        var commands: [SVGCommand] = []
+        var close: [SVGCommand] = []
+        let instance = key("filter-backdrop")
+        for index in start..<frames.count {
+            let frame = frames[index]
+            let local = index == start ? try Geometry64.compose(Geometry64.inverse(world), frame.world) : frame.local
+            commands.append(.push(instance, local))
+            close.append(.pop)
+            for clip in [index == start ? bounds : nil, frame.viewportClip].compactMap({ $0 }) {
+                try reserve(clip, in: frame.world)
+                commands.append(try viewportGroup(clip))
+                close.append(.endGroup)
+            }
+            let end = index + 1 < frames.count ? frames[index + 1].commandStart : target
+            try gradients.charge(end - frame.contentsStart)
+            commands.append(contentsOf: output.commands[frame.contentsStart..<end])
+        }
+        commands.append(contentsOf: close.reversed())
+        return commands
+    }
 
     /**
      * @brief 从根节点遍历整个文档并生成完整的 `SVGScene`。
@@ -322,7 +367,8 @@ final class SceneBuilder {
                 let frame = stack.removeLast()
                 if let index = frame.groupIndex {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
-                                    user: frame.user, world: frame.world, start: frame.regionStart)
+                                    user: frame.user, world: frame.world, start: frame.regionStart,
+                                    commandStart: frame.commandStart)
                     output.commands.append(.endGroup)
                 }
                 if let rect = frame.viewportClip {
@@ -460,6 +506,7 @@ final class SceneBuilder {
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
         ancestors.insert(id)
+        let commandStart = output.commands.count
         output.commands.append(.push(instance, local))
         let start = output.regions.count
         if let rect = viewportClip {
@@ -467,6 +514,7 @@ final class SceneBuilder {
             output.commands.append(try viewportGroup(rect))
         }
         let group = try reserveGroup(style)
+        let contentsStart = output.commands.count
         var bounds: Rect2D?
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
@@ -478,8 +526,17 @@ final class SceneBuilder {
                 bounds = try image(id, shapes, world: world, instance: instance, link: link)
             }
         case "text":
-            bounds = try drawText(id, root: root, style: style, user: user, world: world,
-                                  instance: instance, link: link)
+            // Inline filter groups need the already painted text prefix as well
+            // as completed siblings of the outer text element.
+            let index = stack.count
+            stack.append(Frame(id: id, root: root, style: style, user: user, world: world,
+                               chain: chain, link: link, local: local, outputID: ObjectIdentifier(output),
+                               commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
+                               viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
+            let textBounds = try drawText(id, root: root, style: style, user: user, world: world,
+                                          instance: instance, link: link)
+            stack[index].bounds = textBounds
+            return
         case "use":
             guard let href = node.href, href.hasPrefix("#") else { throw SVGError.forbiddenResource }
             guard let target = document.ids[String(href.dropFirst())] else { throw SVGError.missingResource(href) }
@@ -516,7 +573,9 @@ final class SceneBuilder {
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
                            id: id, root: scope, style: style, user: childSize, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
-                           local: local, groupIndex: group, viewportClip: viewportClip, regionStart: start, bounds: bounds, children: children))
+                           local: local, outputID: ObjectIdentifier(output), commandStart: commandStart,
+                           contentsStart: contentsStart, groupIndex: group, viewportClip: viewportClip,
+                           regionStart: start, bounds: bounds, children: children))
     }
 }
 

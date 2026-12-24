@@ -8,6 +8,9 @@ import GraphicsCore
 @_spi(Parsing) @_spi(Values) import CSS
 
 private let identityRGBA: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
+private let builtInInputs: Set<String> = ["SourceGraphic", "SourceAlpha", "BackgroundImage", "BackgroundAlpha",
+                                         "FillPaint", "StrokePaint"]
+private typealias FilterOperand = (index: Int, alpha: Bool)
 
 extension SceneBuilder {
     // Compile all variants to a row-major matrix on straight RGBA.
@@ -288,33 +291,8 @@ extension SceneBuilder {
         return functions
     }
 
-    private func appendMerge(_ id: Int, area: Rect2D?, results: [String: Int], remaining: inout Int,
-                             steps: inout [SVGFilter], options: inout SVGFilterOptions) throws {
-        // Resolve all omitted inputs against the primitive preceding feMerge.
-        // Intermediate over operations must not affect that default.
-        guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
-        var inputs: [(index: Int, alpha: Bool)] = []
-        for child in document.nodes[id].children {
-            try gradients.charge()
-            let node = document.nodes[child]
-            if ["title", "desc", "metadata"].contains(node.name) { continue }
-            guard node.name == "feMergeNode" else { throw SVGError.unsupported("merge child") }
-            // The caller charged the first node (or the empty merge).
-            if !inputs.isEmpty {
-                guard remaining > 0 else { throw SVGError.limitExceeded }
-                remaining -= 1
-            }
-            let name = node.attributes["in"]
-            let alpha = name == "SourceAlpha"
-            if let name {
-                guard let index = results[alpha ? "SourceGraphic" : name] else {
-                    throw SVGError.unsupported("merge input")
-                }
-                inputs.append((index, alpha))
-            } else {
-                inputs.append((previous, false))
-            }
-        }
+    private func appendMerge(_ inputs: [FilterOperand], area: Rect2D?,
+                             steps: inout [SVGFilter], options: inout SVGFilterOptions) {
         guard var back = inputs.first else {
             steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
             return
@@ -341,14 +319,8 @@ extension SceneBuilder {
         }
     }
 
-    private func composite(_ a: [String: String], area: Rect2D?, results: [String: Int], previous: Int) throws
-        -> (SVGComposite, Int) {
-        func operand(_ name: String?) throws -> Int {
-            guard let name else { return previous }
-            let key = name == "SourceAlpha" ? "SourceGraphic" : name
-            guard let index = results[key] else { throw SVGError.unsupported("composite input") }
-            return index
-        }
+    private func composite(_ a: [String: String], area: Rect2D?, source: FilterOperand, backdrop: FilterOperand) throws
+        -> SVGComposite {
         let operation = SVGCompositeOperator(rawValue: a["operator"] ?? "") ?? .over
         var k = SIMD4<Double>.zero
         if operation == .arithmetic {
@@ -361,10 +333,8 @@ extension SceneBuilder {
                 k[i] = n
             }
         }
-        let info = try SVGComposite(source: operand(a["in"]), sourceAlpha: a["in"] == "SourceAlpha",
-                                    backdropAlpha: a["in2"] == "SourceAlpha", area: area,
-                                    operation: operation, coefficients: k)
-        return (info, try operand(a["in2"]))
+        return SVGComposite(source: source.index, sourceAlpha: source.alpha, backdropAlpha: backdrop.alpha,
+                            area: area, operation: operation, coefficients: k)
     }
 
     private func primitiveOffset(_ a: [String: String], map: Affine2D, fallback: Double) throws -> Point2D {
@@ -439,7 +409,9 @@ extension SceneBuilder {
      * @return 可替代源图的绘制命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ filter: (attributes: [String: String], children: [Int]), _ space: EffectSpace, region: Rect2D, world: Affine2D, remaining: inout Int) throws
+    func primitives(_ filter: (attributes: [String: String], children: [Int]), _ space: EffectSpace,
+                    region: Rect2D, world: Affine2D, remaining: inout Int,
+                    customInput: (String) throws -> [SVGCommand]) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
         let (size, map) = try space.units(filter.attributes["primitiveUnits"])
         var results: [String: Int] = [:]
@@ -447,27 +419,82 @@ extension SceneBuilder {
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
         var flood: (area: Rect2D, color: ColorValue)?
+        var standard: [String: Int] = [:]
+        var alphaSurfaces: [Int: Int] = [:]
+        let inputless: Set<String> = ["feFlood", "feImage", "feTurbulence"]
+        let multipleInputs: Set<String> = ["feBlend", "feComposite", "feMerge"]
         // Scope subregion propagation to chains that need a repeat period.
         let trackAreas = filter.children.contains { document.nodes[$0].name == "feTile" }
         var areas: [Int: Rect2D] = [:]
         func inputArea(_ name: String?, _ previous: Int) -> Rect2D {
             guard let name else { return areas[previous] ?? region }
-            return results[name].flatMap { areas[$0] } ?? region
+            if builtInInputs.contains(name) { return region }
+            return areas[results[name] ?? previous] ?? region
         }
         // Retain a source alias for operations that can read the original input.
-        let keepSource = try filter.children.enumerated().contains { offset, child in
+        var previousPrimitive = false
+        let keepSource = try filter.children.contains { child in
             try gradients.charge()
             let node = document.nodes[child]
-            if ["feFlood", "feImage", "feTurbulence"].contains(node.name) { return false }
+            if ["title", "desc", "metadata"].contains(node.name) { return false }
+            let first = !previousPrimitive
+            previousPrimitive = true
+            if inputless.contains(node.name) { return false }
             if node.attributes["in"] == "SourceAlpha" ||
-                (offset > 0 && node.attributes["in"] == "SourceGraphic") { return true }
-            if node.name == "feComposite" || node.name == "feMerge" { return true }
-            return node.name == "feBlend" && (node.attributes["in2"] == "SourceGraphic" ||
-                node.attributes["in"] == "SourceGraphic" || node.attributes["in2"] == nil)
+                (!first && node.attributes["in"] == "SourceGraphic") { return true }
+            if node.name == "feBlend" {
+                return first || ["SourceGraphic", "SourceAlpha"].contains(node.attributes["in2"] ?? "")
+            }
+            return node.name == "feComposite" || node.name == "feMerge"
         }
         if keepSource {
             steps.append(.offset(.zero))
-            results["SourceGraphic"] = 0
+            standard["SourceGraphic"] = 0
+        }
+        func chargePass() throws {
+            guard remaining > 0 else { throw SVGError.limitExceeded }
+            remaining -= 1
+        }
+        func storeInput(_ commands: [SVGCommand]) -> Int {
+            let slot = steps.count
+            let instance = key("filter-input")
+            table[instance] = commands
+            options.inputDefinitions[slot] = instance
+            steps.append(.offset(.zero))
+            return slot
+        }
+        func resolve(_ name: String?, previous: Int) throws -> FilterOperand {
+            guard let name else { return (previous, false) }
+            let alpha = name == "SourceAlpha" || name == "BackgroundAlpha"
+            let key = name == "SourceAlpha" ? "SourceGraphic" : name == "BackgroundAlpha" ? "BackgroundImage" : name
+            if let slot = standard[key] { return (slot, alpha) }
+            if key == "SourceGraphic" { return (-1, alpha) }
+            guard builtInInputs.contains(key) else {
+                // Forward and unresolved names use the primitive's implicit input.
+                return (results[key] ?? previous, false)
+            }
+            try chargePass()
+            let slot = storeInput(try customInput(key))
+            standard[key] = slot
+            return (slot, alpha)
+        }
+        func materialize(_ value: FilterOperand) throws -> Int {
+            guard value.alpha else { return value.index }
+            if let slot = alphaSurfaces[value.index] { return slot }
+            guard value.index >= 0 else { throw SVGError.invalidDocument }
+            try chargePass()
+            let slot = steps.count
+            options.composites[slot] = .init(source: value.index, sourceAlpha: true, backdropAlpha: false,
+                                            area: nil, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+            steps.append(.blend(input: value.index, mode: "arithmetic"))
+            alphaSurfaces[value.index] = slot
+            return slot
+        }
+        func select(_ slot: Int) throws {
+            if slot == steps.count - 1 { return }
+            guard slot >= 0 else { throw SVGError.invalidDocument }
+            options.references[steps.count] = slot
+            steps.append(.offset(.zero))
         }
         for child in filter.children {
             try gradients.charge()
@@ -500,30 +527,9 @@ extension SceneBuilder {
                 }
                 declaredArea = try primitiveArea(a, region, space, size, map, defaults: defaults, clipToFilter: false)
             }
-            // Symmetric blend functions permit swapping operands when the named
-            // backdrop is the latest result. Keep the linear execution order.
-            let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
-                ["multiply", "screen", "darken", "lighten"].contains(a["mode"] ?? "") &&
-                a["in2"].flatMap { results[$0] } == steps.indices.last
-            if !["feFlood", "feImage", "feTurbulence", "feComposite", "feMerge"].contains(node.name),
-               !reversed, let input = a["in"] {
-                if input == "SourceAlpha", results[input] == nil, let original = results["SourceGraphic"] {
-                    guard remaining > 0 else { throw SVGError.limitExceeded }
-                    remaining -= 1
-                    let alpha = SVGComposite(source: original, sourceAlpha: true, backdropAlpha: false,
-                                             area: nil, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
-                    options.composites[steps.count] = alpha
-                    steps.append(.blend(input: original, mode: "arithmetic"))
-                    results[input] = steps.count - 1
-                }
-                let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
-                if !valid {
-                    guard node.name != "feBlend", node.name != "feMerge", let source = results[input] else {
-                        throw SVGError.unsupported("filter input")
-                    }
-                    options.references[steps.count] = source
-                    steps.append(.offset(.zero))
-                }
+            if !inputless.contains(node.name), !multipleInputs.contains(node.name) {
+                let source = try resolve(a["in"], previous: previous)
+                try select(materialize(source))
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
@@ -545,17 +551,22 @@ extension SceneBuilder {
             }
             switch node.name {
             case "feImage":
-                guard steps.isEmpty else { throw SVGError.unsupported("feImage branch") }
                 let area = trackAreas ? declaredArea : try primitiveArea(a, region, space, size, map, clipToFilter: false)
                 let visible = intersection(area, region)
+                let commands: [SVGCommand]
                 if visible.size.width > 0, visible.size.height > 0 {
                     let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: area.origin.x, ty: area.origin.y)
-                    imageSource = try filterImage(child, target: area, visible: visible, user: size,
-                                                  mapping: placement, world: world)
+                    commands = try filterImage(child, target: area, visible: visible, user: size,
+                                               mapping: placement, world: world)
                 } else {
-                    imageSource = []
+                    commands = []
                 }
-                steps.append(.offset(.zero))
+                if steps.isEmpty {
+                    imageSource = commands
+                    steps.append(.offset(.zero))
+                } else {
+                    _ = storeInput(commands)
+                }
             case "feDiffuseLighting", "feSpecularLighting":
                 let area = (hasArea || needsClip) ? try area() : nil
                 if let lighting = try lighting(child, map: map, area: area) {
@@ -647,21 +658,31 @@ extension SceneBuilder {
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feMerge":
                 let area = (hasArea || needsClip) ? try area() : nil
-                try appendMerge(child, area: area, results: results, remaining: &remaining,
-                                steps: &steps, options: &options)
+                var operands: [FilterOperand] = []
+                for id in node.children {
+                    try gradients.charge()
+                    let mergeNode = document.nodes[id]
+                    if ["title", "desc", "metadata"].contains(mergeNode.name) { continue }
+                    guard mergeNode.name == "feMergeNode" else { throw SVGError.unsupported("merge child") }
+                    if !operands.isEmpty { try chargePass() }
+                    operands.append(try resolve(mergeNode.attributes["in"], previous: previous))
+                }
+                appendMerge(operands, area: area, steps: &steps, options: &options)
             case "feComposite":
-                guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
                 let area = (hasArea || needsClip) ? try area() : nil
-                let (info, backdrop) = try composite(a, area: area, results: results, previous: previous)
-                options.composites[start] = info
-                steps.append(.blend(input: backdrop, mode: info.operation.rawValue))
+                let source = try resolve(a["in"], previous: previous)
+                let backdrop = try resolve(a["in2"], previous: previous)
+                let info = try composite(a, area: area, source: source, backdrop: backdrop)
+                options.composites[steps.count] = info
+                steps.append(.blend(input: backdrop.index, mode: info.operation.rawValue))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
-                let name = reversed ? "SourceGraphic" : a["in2"]
-                let input = name.map { results[$0] } ?? steps.indices.last
-                guard let input, ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
+                guard ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
                 else { throw SVGError.unsupported("blend") }
-                steps.append(.blend(input: input, mode: mode))
+                let source = try materialize(resolve(a["in"], previous: previous))
+                let backdrop = try materialize(resolve(a["in2"], previous: previous))
+                try select(source)
+                steps.append(.blend(input: backdrop, mode: mode))
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
@@ -677,7 +698,7 @@ extension SceneBuilder {
             }
             if trackAreas { areas[steps.count - 1] = declaredArea }
             if let name = a["result"] {
-                guard !name.isEmpty, !["SourceGraphic", "SourceAlpha"].contains(name) else {
+                guard !name.isEmpty, !builtInInputs.contains(name) else {
                     throw SVGError.unsupported("filter result")
                 }
                 results[name] = steps.count - 1
@@ -687,7 +708,8 @@ extension SceneBuilder {
         var rect = flood.area
         // A chain of offsets inherits its input subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.
-        if options.references.isEmpty && steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
+        if options.references.isEmpty && options.inputDefinitions.isEmpty &&
+            steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
             for case .offset(let delta) in steps.dropFirst() {
                 let origin = rect.origin + delta
                 guard origin.x.isFinite, origin.y.isFinite else { throw SVGError.invalidGeometry }

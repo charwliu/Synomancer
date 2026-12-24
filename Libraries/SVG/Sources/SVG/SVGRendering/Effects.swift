@@ -181,7 +181,7 @@ extension SceneBuilder {
     /// Wrap the content in execution order and return the outermost stage.
     /// Its opacity, blend, clip and mask are applied once by finishGroup.
     private func filterGroup(_ index: Int, style: CSSComputedStyle, space: EffectSpace,
-                             world: Affine2D) throws -> SVGGroup? {
+                             world: Affine2D, commandStart: Int) throws -> SVGGroup? {
         var region = try Geometry64.inverse(world).enclosing(output.target)
         let filter = output.clipping ? nil : style["filter"]?.tokens
         let stages = try filterStages(filter)
@@ -213,7 +213,13 @@ extension SceneBuilder {
                 // result namespace, primitive units and clipping region.
                 let definition = try filterDefinition(id)
                 region = try space.rect(definition.attributes, "filterUnits")
-                let plan = try primitives(definition, space, region: region, world: world, remaining: &remaining)
+                let plan = try primitives(definition, space, region: region, world: world, remaining: &remaining) { name in
+                    if name == "BackgroundImage" {
+                        return try self.filterBackdrop(before: commandStart, style: style, world: world)
+                    }
+                    return try self.filterPaint(name == "FillPaint" ? "fill" : "stroke",
+                                                style: style, space: space, region: region, world: world)
+                }
                 filters = plan.steps
                 filterOptions = plan.options
                 if region.size.width == 0 || region.size.height == 0 {
@@ -259,13 +265,14 @@ extension SceneBuilder {
      * @throws 当命令占位不匹配、资源引用非法、滤镜/遮罩不受支持或预算超限时抛出错误。
      */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
-                     user: Size2D, world: Affine2D, start: Int) throws {
+                     user: Size2D, world: Affine2D, start: Int, commandStart: Int) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
         var linear = false
-        guard let group = try filterGroup(index, style: style, space: space, world: world) else { return }
+        guard let group = try filterGroup(index, style: style, space: space, world: world, commandStart: commandStart)
+        else { return }
         if let id = try reference(style["clip-path"]?.tokens, "clipPath") {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)

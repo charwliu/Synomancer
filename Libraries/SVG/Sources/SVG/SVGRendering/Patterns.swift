@@ -8,6 +8,27 @@ import GraphicsCore
 @_spi(Parsing) import CSS
 
 extension SceneBuilder {
+    func filterPaint(_ name: String, style: CSSComputedStyle, space: EffectSpace,
+                     region: Rect2D, world: Affine2D) throws -> [SVGCommand] {
+        guard segments >= 5 else { throw SVGError.limitExceeded }
+        segments -= 5
+        let path = region.outline
+        if let token = style[name]?.tokens, let url = CSSSyntax.address(token[...], quoted: false),
+           url.url.hasPrefix("#"), let id = document.ids[String(url.url.dropFirst())],
+           document.nodes[id].name == "pattern" {
+            let saved = output
+            defer { output = saved }
+            output = Output(target: region, toScene: try Geometry64.compose(saved.toScene, world))
+            let paint = try Paint(fill: .color(white()))
+            try pattern(id, path: path, paint: paint, fixed: false, opacity: style.opacity(name + "-opacity"),
+                        space: space, world: .identity, paintArea: region)
+            return output.commands
+        }
+        guard let brush = try style.paintBrush(name, user: space.user, bounds: space.bounds,
+            resolver: gradients, context: output.context, world: world) else { return [] }
+        return [.path(path, paint: try Paint(fill: brush), nonScalingStroke: false)]
+    }
+
     /**
      * @brief 按样式的 `paint-order`、图案引用与标记属性向命令流发射路径绘制命令。
      *
@@ -92,7 +113,7 @@ extension SceneBuilder {
      * @throws 当存在循环引用、深度或预算超限、非法资源/变换或单元格几何无效时抛出错误。
      */
     private func pattern(_ id: Int, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
-                         space: EffectSpace, world: Affine2D) throws {
+                         space: EffectSpace, world: Affine2D, paintArea: Rect2D? = nil) throws {
         var current = id, seen = Set<Int>(), content: Int?
         var a: [String: String] = [:]
         while true {
@@ -141,7 +162,7 @@ extension SceneBuilder {
         table[k] = try expand(content, key: k, user: size, mapping: mapping,
                               placement: placement, target: tile).commands
         var mask: SVGInstance?
-        var area = space.bounds
+        var area = paintArea ?? space.bounds
         if paint.stroke != nil {
             let stroke = key("pattern-stroke")
             table[stroke] = [.path(path, paint: paint, nonScalingStroke: fixed)]

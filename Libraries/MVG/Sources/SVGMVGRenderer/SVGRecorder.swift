@@ -99,8 +99,10 @@ private final class Builder {
                     let filters = try group.filters.enumerated().map {
                         try filter($0.element, index: $0.offset, options: group.filterOptions)
                     }
+                    let inputs = try group.filterOptions.inputDefinitions.mapValues { try layer(definition($0)) }
                     try r.composite(finishEffectInput(content), filters: filters,
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
+                                    inputs: inputs,
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
                                     opacity: Float(group.opacity))
                     if group.blend != .normal { try r.endLayer() }

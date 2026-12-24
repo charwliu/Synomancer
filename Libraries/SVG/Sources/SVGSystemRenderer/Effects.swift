@@ -241,6 +241,13 @@ extension Planner {
         var results: [CGContext] = []
         for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
+            if let input = group.filterOptions.inputDefinitions[index] {
+                layer = try surface(rect, device)
+                layer.clip(to: region)
+                try definition(input, device: device, viewport: viewport, depth: depth)(layer)
+                results.append(layer)
+                continue
+            }
             if case .offset(let p) = step, p.x == 0, p.y == 0 {
                 if let source = group.filterOptions.references[index] {
                     guard results.indices.contains(source) else { throw SVGError.invalidDocument }
