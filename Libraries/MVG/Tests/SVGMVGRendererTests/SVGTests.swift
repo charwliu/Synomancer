@@ -367,8 +367,8 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testPositionalSpecularDefaultKernelUsesBothDeviceAxes() async throws {
-        func scene(width: Int, height: Int, kernel: String, light: String) throws -> SVGScene {
+    private func assertEquivalentLighting(width: Int, height: Int, implicit: String, explicit: String) async throws {
+        func scene(primitive: String) throws -> SVGScene {
             let xml = """
             <svg width="\(width)" height="\(height)" viewBox="0 0 48 48" preserveAspectRatio="none">
               <radialGradient id="height">
@@ -377,36 +377,67 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
               </radialGradient>
               <filter id="light" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
                       x="0" y="0" width="48" height="48">
-                <feSpecularLighting in="SourceAlpha" surfaceScale="12" specularExponent="10" \(kernel)>
-                  \(light)
-                </feSpecularLighting>
+                \(primitive)
               </filter>
               <rect x="4" y="4" width="40" height="40" fill="url(#height)" filter="url(#light)"/>
             </svg>
             """
-            return try SVGDocument(data: Data(xml.utf8), source: "positioned-light.svg", limits: SVGLimits()).scene()
+            return try SVGDocument(data: Data(xml.utf8), source: "scaled-light.svg", limits: SVGLimits()).scene()
         }
 
+        let implicitScene = try scene(primitive: implicit)
+        let explicitScene = try scene(primitive: explicit)
+        let implicitSystem = try renderSystemSVG(implicitScene, width: width, height: height)
+        let explicitSystem = try renderSystemSVG(explicitScene, width: width, height: height)
+        let implicitMetal = try await renderSVG(SVGMVGDocument(scene: implicitScene))
+        let explicitMetal = try await renderSVG(SVGMVGDocument(scene: explicitScene))
+
+        XCTAssertTrue(implicitSystem == explicitSystem, "system \(width)×\(height) \(implicit)")
+        XCTAssertTrue(implicitMetal == explicitMetal, "Metal \(width)×\(height) \(implicit)")
+        let peak = ((height / 2) * width + width / 2) * 4 + 3
+        XCTAssertGreaterThan(implicitSystem[peak], 0)
+        XCTAssertGreaterThan(implicitMetal[peak], 0)
+    }
+
+    func testPositionalSpecularDefaultKernelUsesBothDeviceAxes() async throws {
         let lights = [
             #"<fePointLight x="24" y="24" z="20"/>"#,
             #"<feSpotLight x="22" y="24" z="20" pointsAtX="25" pointsAtY="24" limitingConeAngle="35"/>"#,
         ]
         for light in lights {
             for (width, height, units) in [(96, 192, "0.5 0.25"), (24, 48, "2 1")] {
-                let implicit = try scene(width: width, height: height, kernel: "", light: light)
-                let explicit = try scene(width: width, height: height, kernel: "kernelUnitLength=\"\(units)\"", light: light)
-                let implicitSystem = try renderSystemSVG(implicit, width: width, height: height)
-                let explicitSystem = try renderSystemSVG(explicit, width: width, height: height)
-                let implicitMetal = try await renderSVG(SVGMVGDocument(scene: implicit))
-                let explicitMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
-
-                XCTAssertTrue(implicitSystem == explicitSystem, "system \(width)×\(height) \(light)")
-                XCTAssertTrue(implicitMetal == explicitMetal, "Metal \(width)×\(height) \(light)")
-                let peak = ((height / 2) * width + width / 2) * 4 + 3
-                XCTAssertGreaterThan(implicitSystem[peak], 0)
-                XCTAssertGreaterThan(implicitMetal[peak], 0)
+                let start = #"<feSpecularLighting in="SourceAlpha" surfaceScale="12" specularExponent="10""#
+                try await assertEquivalentLighting(
+                    width: width, height: height,
+                    implicit: "\(start)>\(light)</feSpecularLighting>",
+                    explicit: #"\#(start) kernelUnitLength="\#(units)">\#(light)</feSpecularLighting>"#)
             }
         }
+    }
+
+    func testRasterRelativeLightingDefaultPreservesSlopeDirection() async throws {
+        let distant = #"<feDistantLight azimuth="30" elevation="45"/>"#
+        // Over a 48-unit viewBox, the 96 × 384 raster has pitch (0.5, 0.125).
+        // Its equal-area square has pitch 0.25. Multiply the explicit height by
+        // that pitch to express the same raster-relative surface in user units.
+        for (width, height, units, heightScale) in [
+            (96, 384, "0.5 0.125", 3), (384, 96, "0.125 0.5", 3), (96, 96, "0.5", 6),
+        ] {
+            for primitive in ["feDiffuseLighting", "feSpecularLighting"] {
+                try await assertEquivalentLighting(
+                    width: width, height: height,
+                    implicit: #"<\#(primitive) surfaceScale="12">\#(distant)</\#(primitive)>"#,
+                    explicit: #"<\#(primitive) surfaceScale="\#(heightScale)" kernelUnitLength="\#(units)">\#(distant)</\#(primitive)>"#)
+            }
+        }
+
+        // Unit-area pixels with pitch (2, 0.5) leave the height in user units,
+        // so position-dependent lighting also uses the same surface height.
+        let spot = #"<feSpotLight x="22" y="24" z="20" pointsAtX="25" pointsAtY="24" limitingConeAngle="35"/>"#
+        try await assertEquivalentLighting(
+            width: 24, height: 96,
+            implicit: #"<feDiffuseLighting surfaceScale="12">\#(spot)</feDiffuseLighting>"#,
+            explicit: #"<feDiffuseLighting surfaceScale="12" kernelUnitLength="2 0.5">\#(spot)</feDiffuseLighting>"#)
     }
 
     func testConvolutionKernelOrientationEdgesAndAlpha() async throws {

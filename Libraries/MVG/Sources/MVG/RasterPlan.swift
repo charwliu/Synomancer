@@ -344,8 +344,11 @@ extension RasterPlan {
                 let unitsPerPixel = SIMD2(1.0, 1.0) / layer.scale
                 let origin = layer.origin
                 let onePixel = SIMD2(1.0, 1.0)
+                // Use the pitch of an equal-area square for raster-relative slopes.
+                let aspect = (unitsPerPixel.x / unitsPerPixel.y).squareRoot()
+                let rasterUnits = SIMD2(aspect, 1 / aspect)
                 let units = info.kernel.map { SIMD2($0.width, $0.height) }
-                    ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : onePixel)
+                    ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : rasterUnits)
                 let spacing = info.kernel == nil ? onePixel : units / unitsPerPixel
                 let converted = try InputConversion(from: info.color.space, to: linear ? .linearSRGB : .sRGB)
                     .apply(SIMD4<Float>(info.color.channels))

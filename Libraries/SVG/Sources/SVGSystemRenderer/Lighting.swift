@@ -14,8 +14,12 @@ func renderLighting(_ input: CGContext, _ output: CGContext, rect: CGRect,
     let unitsPerPixel = SIMD2(1.0, 1.0) / scale
     let origin = SIMD2(Double(rect.minX), Double(rect.minY))
     let onePixel = SIMD2(1.0, 1.0)
+    // Measure the raster-relative default against a square of equal pixel area.
+    // This keeps the uniform-scale response and corrects the direction of the slope.
+    let aspect = (unitsPerPixel.x / unitsPerPixel.y).squareRoot()
+    let rasterUnits = SIMD2(aspect, 1 / aspect)
     let units = info.kernel.map { SIMD2($0.width, $0.height) }
-        ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : onePixel)
+        ?? (info.usesUserSpaceNormalByDefault ? unitsPerPixel : rasterUnits)
     let spacing = info.kernel == nil ? onePixel : units / unitsPerPixel
     guard (spacing.x + spacing.y + origin.x + origin.y + unitsPerPixel.x + unitsPerPixel.y).isFinite,
           units.x > 0, units.y > 0 else { throw SVGError.invalidGeometry }
