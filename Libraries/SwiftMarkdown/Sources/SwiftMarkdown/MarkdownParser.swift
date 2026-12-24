@@ -1,6 +1,6 @@
 import Foundation
 
-/// Foundation Markdown parsing with original source coordinates and protected formulas.
+/// Markdown parsing with original source coordinates and protected formulas.
 public enum MarkdownParser {
     public struct EmptyFence: Sendable {
         public init(range: Range<Int>, kind: PresentationIntent.Kind, quoted: Bool) {
@@ -76,6 +76,10 @@ public enum MarkdownParser {
     }
 
     private static func parse(_ source: String) -> AttributedString {
+        MarkdownProjection.parse(source) ?? foundationProjection(source)
+    }
+
+    static func foundationProjection(_ source: String) -> AttributedString {
         (try? AttributedString(markdown: source,
             options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
             ?? AttributedString(source)
@@ -99,7 +103,7 @@ public enum MarkdownParser {
         }
         guard !linesToSeparate.isEmpty else { return parsed }
 
-        // Foundation consumes following Markdown as part of a <br> HTML block.
+        // A standalone <br> HTML block can consume the following Markdown.
         // End that block in the parser input and translate positions back to the note.
         let bytes = Array(source.utf8)
         let starts = sourceLineStarts(in: bytes)

@@ -88,6 +88,10 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--markdown-preview" {
+            try await checkMarkdownPreviewReading()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--ebook-containers" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }

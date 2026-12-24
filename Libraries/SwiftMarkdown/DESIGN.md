@@ -1,6 +1,6 @@
 # SwiftMarkdown · 源码、编辑与预览
 
-**首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
+**首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6.2 或更新版本 · macOS 14 / iOS 17
 
 Reader 笔记、独立文档和聊天共用语法树。SwiftMarkdown 内部分 MarkdownCore、MarkdownParser、MarkdownEditing、MarkdownLayout，按产品提供统一入口。模块名避开 Markdown。布局依赖 [SwiftMath](../SwiftMath/DESIGN.md) 和共享图形值，内部使用共享 CT 桥。无需导入 EBookLayout。原始 HTML 只作文本，禁止脚本、自动联网与任意路径读取。首版不解释网页 CSS 或直接加载 SVG。
 
@@ -156,3 +156,5 @@ public struct MarkdownVector: MarkdownBackend {
 ## 实施进展
 
 [SwiftMarkdown](Package.swift) 承接 Reader 的 Markdown 解析、源码坐标、公式遮罩、代码块、表格、语法标记与格式操作。ReaderMarkdownDocument 继续在应用层组合笔记附件、嵌入、AI 引用、朗读及编辑状态。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+
+标准块级与行内解析使用固定版本的 [swift-markdown](https://github.com/swiftlang/swift-markdown/tree/0.9.0)。投影层把上游语法树转换成编辑器已有的展示属性，并将半开 UTF-8 范围转换为现有源码坐标格式。裸链接和任务项继续走 Foundation 兼容路径，保留旧版显示与勾选位置。公式保护、表格原地修改和保存继续以原始字符串为准。

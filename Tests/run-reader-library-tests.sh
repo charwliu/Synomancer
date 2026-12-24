@@ -23,7 +23,7 @@ PLIST
 
 sources=(
     ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
-    ReaderEbookPageFooter ReaderEbookPosition EBookAnchor EPUBArchive EBookChapter EBookCSS EPUBImport
+    ReaderEbookPageFooter ReaderEbookPosition ReaderMacWindowSlot EBookAnchor EPUBArchive EBookChapter EBookCSS EPUBImport
     EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookText ReaderReflowSession
     KF8ReflowPublication KindleFile
     ReaderCodeHighlighter ReaderModules
@@ -51,10 +51,28 @@ source Tests/build-ebook-modules.sh
 module_dir="$build_dir/EBook"
 module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
 build_ebook_modules "$module_dir" "${module_flags[@]}"
-for module in SwiftMarkdown PDF; do
-    build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
-    ebook_flags+=("$module_dir/lib$module.a")
-done
+# Resolve and compile the upstream parser through SwiftPM. The remaining reader
+# modules still use this script's standalone swiftc build.
+markdown_build="$PWD/$build_dir/UpstreamMarkdown"
+markdown_package=(--package-path Libraries/SwiftMarkdown --scratch-path "$markdown_build" -c release)
+swift build "${markdown_package[@]}" --target SwiftMarkdown
+markdown_products=$(swift build "${markdown_package[@]}" --show-bin-path)
+markdown_imports=(-I "$markdown_products" -I "$markdown_products/Modules"
+    -I "$markdown_build/checkouts/swift-markdown/Sources/CAtomic/include"
+    -I "$markdown_build/checkouts/swift-cmark/src/include"
+    -I "$markdown_build/checkouts/swift-cmark/extensions/include")
+build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}" "${markdown_imports[@]}"
+ebook_flags+=("${markdown_imports[@]}" "$module_dir/libSwiftMarkdown.a")
+if [[ -f "$markdown_products/Markdown.o" ]]; then
+    ebook_flags+=("$markdown_products/Markdown.o" "$markdown_products/CAtomic.o"
+        "$markdown_products/cmark-gfm.o" "$markdown_products/cmark-gfm-extensions.o")
+else
+    for target in Markdown CAtomic cmark_gfm cmark_gfm_extensions; do
+        for object in "$markdown_products/$target.build/"*.o; do ebook_flags+=("$object"); done
+    done
+fi
+build_reader_module "$module_dir" PDF PDF "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDF.a")
 xcrun swiftc "${ebook_flags[@]}" -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
     "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderLANTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
