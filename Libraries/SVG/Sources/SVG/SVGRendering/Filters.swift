@@ -105,25 +105,37 @@ extension SceneBuilder {
                 }
             } else if name == "drop-shadow" {
                 let shadow = try dropShadow(argument, style, user)
-                // Retain the input to this function, including all earlier filters.
-                // A zero offset aliases the original surface for a leading shadow.
-                if steps.isEmpty { steps.append(.offset(.zero)) }
-                let input = steps.count - 1
                 let sigma = shadow.sigma
                 padX += 3 * sigma + abs(shadow.offset.x)
                 padY += 3 * sigma + abs(shadow.offset.y)
-                if sigma > 0 { steps.append(.blur(x: sigma, y: sigma)) }
-                if shadow.offset != .zero { steps.append(.offset(shadow.offset)) }
-                let c = shadow.color.channels
-                steps.append(.colorMatrix([0,0,0,0,c[0], 0,0,0,0,c[1], 0,0,0,0,c[2], 0,0,0,c[3],0]))
-                options.foregroundInputs.insert(steps.count)
-                steps.append(.blend(input: input, mode: "normal"))
+                try appendShadow(offset: shadow.offset, sigma: Point2D(sigma, sigma), color: shadow.color,
+                                 steps: &steps, options: &options)
             } else {
                 steps.append(.colorMatrix(try adjustment(name, argument)))
             }
             guard steps.count <= 64 else { throw SVGError.limitExceeded }
         }
         return (steps, padX, padY)
+    }
+
+    // CSS and SVG share the same shadow operations. The caller sets the
+    // interpolation space for the blur and the final source-over operation.
+    private func appendShadow(offset: Point2D, sigma: Point2D, color: ColorValue,
+                              steps: inout [SVGFilter], options: inout SVGFilterOptions) throws {
+        guard color.space == .sRGB else { throw SVGError.unsupported("shadow color space") }
+        // A leading zero offset aliases the input surface. Subsequent shadows
+        // use the preceding result, including any earlier shadows.
+        if steps.isEmpty { steps.append(.offset(.zero)) }
+        let input = steps.count - 1
+        if sigma != .zero { steps.append(.blur(x: sigma.x, y: sigma.y)) }
+        if offset != .zero { steps.append(.offset(offset)) }
+        // The tint is specified in sRGB. Discard input RGB and multiply only
+        // its alpha, even when the surrounding operations use linearRGB.
+        options.sRGBSteps.insert(steps.count)
+        let c = color.channels
+        steps.append(.colorMatrix([0,0,0,0,c[0], 0,0,0,0,c[1], 0,0,0,0,c[2], 0,0,0,c[3],0]))
+        options.foregroundInputs.insert(steps.count)
+        steps.append(.blend(input: input, mode: "normal"))
     }
 
     private func dropShadow(_ argument: String, _ style: CSSComputedStyle, _ user: Size2D) throws
@@ -140,7 +152,6 @@ extension SceneBuilder {
         } else {
             color = try style.paintColor("currentColor")
         }
-        guard color.space == .sRGB else { throw SVGError.unsupported("shadow color space") }
         guard (2...3).contains(words.count) else { throw SVGError.invalidGeometry }
         var em = 16.0
         if let size = style["font-size"]?.tokens, words.contains(where: { $0.lowercased().contains("em") }) {
@@ -230,10 +241,36 @@ extension SceneBuilder {
         return .init(origin: .init(left, top), size: .init(width: right - left, height: bottom - top))
     }
 
+    private func primitiveOffset(_ a: [String: String], map: Affine2D, fallback: Double) throws -> Point2D {
+        // dx/dy here are numbers, not CSS lengths. Invalid units leave the
+        // corresponding axis at its primitive-specific initial value.
+        func axis(_ key: String, _ scale: Double) throws -> Double {
+            let raw = a[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let value = (Double(raw) ?? fallback) * scale
+            guard value.isFinite else { throw SVGError.invalidGeometry }
+            return value
+        }
+        return try Point2D(axis("dx", map.a), axis("dy", map.d))
+    }
+
+    private func deviation(_ raw: String?, map: Affine2D, fallback: Double) throws -> Point2D {
+        let values = try svgNumbers(raw ?? "", limit: 2)
+        let x = values.first ?? fallback, y = values.last ?? x
+        guard x >= 0, y >= 0, (x * map.a).isFinite, (y * map.d).isFinite else {
+            throw SVGError.invalidGeometry
+        }
+        return Point2D(x * map.a, y * map.d)
+    }
+
+    private func floodColor(_ style: CSSComputedStyle) throws -> ColorValue {
+        try style.paintColor(style["flood-color"]?.tokens ?? "black")
+            .scaledAlpha(style.opacity("flood-opacity"))
+    }
+
     /**
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
-     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood` 与
+     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow` 与
      * `feBlend`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
@@ -283,19 +320,19 @@ extension SceneBuilder {
             guard node.name == "feFlood" || ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
                 throw SVGError.unsupported("primitive subregion")
             }
-            if ["feColorMatrix", "feBlend", "feGaussianBlur"].contains(node.name) {
+            let start = steps.count
+            var encoded = false
+            if ["feColorMatrix", "feBlend", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
-                case "srgb": options.sRGBSteps.insert(steps.count)
+                case "srgb": encoded = true
                 case "linearrgb", "auto": break
                 default: throw SVGError.unsupported("color-interpolation-filters")
                 }
             }
             switch node.name {
             case "feFlood":
-                let style = try gradients.style(child)
-                let color = try style.paintColor(style["flood-color"]?.tokens ?? "black")
-                    .scaledAlpha(style.opacity("flood-opacity"))
+                let color = try floodColor(gradients.style(child))
                 let area = try floodArea(a, region, space, size, map)
                 if steps.isEmpty {
                     flood = (area, color)
@@ -312,17 +349,20 @@ extension SceneBuilder {
                 }
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
-                let v = try svgNumbers(a["stdDeviation"] ?? "", limit: 2)
-                let x = v.first ?? 0, y = v.last ?? x
-                guard x >= 0, y >= 0, (x * map.a).isFinite, (y * map.d).isFinite else {
-                    throw SVGError.invalidGeometry
-                }
-                steps.append(.blur(x: x * map.a, y: y * map.d))
+                let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
+                steps.append(.blur(x: sigma.x, y: sigma.y))
             case "feOffset":
-                let x = try svgLength(a["dx"], basis: size.width, viewport: space.user) * map.a
-                let y = try svgLength(a["dy"], basis: size.height, viewport: space.user) * map.d
-                guard x.isFinite, y.isFinite else { throw SVGError.invalidGeometry }
-                steps.append(.offset(.init(x, y)))
+                steps.append(.offset(try primitiveOffset(a, map: map, fallback: 0)))
+            case "feDropShadow":
+                let offset = try primitiveOffset(a, map: map, fallback: 2)
+                let sigma = try deviation(a["stdDeviation"], map: map, fallback: 2)
+                let color = try floodColor(gradients.style(child))
+                try appendShadow(offset: offset, sigma: sigma, color: color, steps: &steps, options: &options)
+                // One primitive was already charged. Count its expanded passes
+                // against the same limit as adjacent URL and CSS stages.
+                let extra = steps.count - start - 1
+                guard remaining >= extra else { throw SVGError.limitExceeded }
+                remaining -= extra
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feBlend":
@@ -334,6 +374,7 @@ extension SceneBuilder {
                 steps.append(.blend(input: input, mode: mode))
             default: throw SVGError.unsupported(node.name)
             }
+            if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
             if let name = a["result"] {
                 guard !name.isEmpty, !["SourceGraphic", "SourceAlpha"].contains(name) else {
                     throw SVGError.unsupported("filter result")

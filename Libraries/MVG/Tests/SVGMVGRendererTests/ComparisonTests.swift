@@ -891,3 +891,57 @@ extension ComparisonTests {
         XCTAssertEqual(sample(65), [255, 255, 0, 255])
     }
 }
+
+extension ComparisonTests {
+    func testSVGShadowInterpolationAndFloatingReplay() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        // Half-opaque red over its half-opaque blue shadow. At zero offset
+        // the foreground contributes 1/2 and the backdrop contributes 1/4.
+        for (attribute, expected, red, blue) in [
+            ("", [160, 0, 117, 192], 0.5, 0.25),
+            ("color-interpolation-filters='sRGB'", [128, 0, 64, 192], 0.3015, 0.0681)
+        ] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" \(attribute)>
+                <feDropShadow dx="0" dy="0" stdDeviation="0" flood-color="blue"/>
+              </filter>
+              <rect x="18" y="12" width="60" height="40" fill="red" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "svg-shadow-\(red)", tolerance: 1)
+            for (channel, value) in expected.enumerated() {
+                XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + channel]), value, accuracy: 2)
+            }
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let tile = try await renderer.render(page, request: request)
+            var wide = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &wide) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(wide.x), red, accuracy: 0.002)
+            XCTAssertEqual(Double(wide.z), blue, accuracy: 0.002)
+            XCTAssertEqual(Double(wide.w), 0.75, accuracy: 0.002)
+        }
+    }
+
+    func testSVGShadowTintAndClip() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <style>feDropShadow { flood-color: rgba(0, 128, 255, .5); flood-opacity: .5 }</style>
+          <filter id="f" filterUnits="userSpaceOnUse" x="12" y="8" width="44" height="48">
+            <feDropShadow dx="12" dy="0" stdDeviation="0" result="shadow"/>
+            <feOffset in="shadow"/>
+          </filter>
+          <rect x="24" y="16" width="24" height="32" fill="red" fill-opacity=".5" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "shadow-opacity", tolerance: 0.6)
+        for (channel, value) in [0, 16, 32, 32].enumerated() {
+            XCTAssertEqual(Int(pixels[4 * (32 * 96 + 53) + channel]), value, accuracy: 1)
+        }
+        XCTAssertEqual(pixels[4 * (32 * 96 + 58) + 3], 0)
+    }
+}

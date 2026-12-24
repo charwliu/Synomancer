@@ -65,10 +65,12 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
-- [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feFlood、feColorMatrix 的 matrix、saturate、hueRotate、luminanceToAlpha 四种类型，以及 feBlend 的 normal、multiply、screen、darken、lighten、color-burn、hue。每个 filter 最多 64 个原语。普通步骤依次消费 SourceGraphic 和上一步结果，feFlood 独立生成颜色。feBlend 的 in2 可引用 SourceGraphic 或已命名结果，编译后以从零开始的结果下标引用。前向引用、任意分支、SourceAlpha、非透明边缘延伸及不支持的操作显式失败。
+- [滤镜](Sources/SVG/SVGRendering/Filters.swift) 支持 feGaussianBlur、feOffset、feDropShadow、feFlood、feColorMatrix 的 matrix、saturate、hueRotate、luminanceToAlpha 四种类型，以及 feBlend 的 normal、multiply、screen、darken、lighten、color-burn、hue。每个 filter 最多 64 个原语。普通步骤依次消费 SourceGraphic 和上一步结果，feFlood 独立生成颜色。feBlend 的 in2 可引用 SourceGraphic 或已命名结果，编译后以从零开始的结果下标引用。前向引用、任意分支、SourceAlpha、非透明边缘延伸及不支持的操作显式失败。
 - feFlood 通过 CSS 层叠解析 flood-color 和 flood-opacity，默认黑色和 1，显式 inherit 与 currentColor 由定义树解析。首步填色且不再需要原图时，直接用矩形替换组内绘制命令，保留原图命中和无障碍信息。未指定的子区域分量沿用滤镜区域，显式分量按 primitiveUnits 解析后与滤镜区域相交。纯偏移链逐步裁切并折叠为矩形。退化的滤镜区域不生成像素。
 - 保留 SourceGraphic 或已有中间结果时，sRGB 填色用常量 4×5 矩阵记录颜色，随步骤保存填色子区域。后端在透明表面内只填充相交区域，零位移步骤引用原表面。此路径尚不支持非 sRGB 填色。其他原语的显式子区域与复杂链中逐步传播子区域仍待实现。
 - feColorMatrix 统一编译为作用于非预乘 RGBA 的行主序 4×5 矩阵。matrix 省略或留空时使用单位矩阵，显式数列须有 20 项。saturate 系数范围为 0 到 1，默认 1。hueRotate 以度为单位，按 360 度取余后计算，默认 0。luminanceToAlpha 将 RGB 清零，以 0.2125、0.7154、0.0721 加权原始直通道生成 Alpha。未知类型、错误长度、越界系数显式失败。
+- feOffset 与 feDropShadow 的 dx、dy 按数值解析，带单位或百分比时逐轴使用初始值，分别为 0 和 2。primitiveUnits 为 objectBoundingBox 时横向乘对象宽度，纵向乘对象高度。CSS 函数的长度解析独立保留。
+- feDropShadow 默认偏移 (2, 2)，stdDeviation 默认 2，可指定两个非负数分别控制两轴。flood-color 默认黑色，支持 currentColor，颜色自身的 Alpha 与 flood-opacity、输入像素的模糊后 Alpha 相乘。使用滤镜区域裁剪，沿用线性输入链的 in 和 result 约束，命名结果指向合成后的整层。模糊和最终合成遵循 color-interpolation-filters，常量着色矩阵始终以 sRGB 解释颜色。暂不支持非 sRGB 投影色和单独指定原语子区域。
 - feGaussianBlur 的 stdDeviation 接受一或两个非负数，按 primitiveUnits 换算。单值同时用于两轴，缺失、空值或零表示无模糊。跳过零值轴，两轴均为零时保留原结果索引。edgeMode 目前仅支持 none，区域外按全透明处理。解预乘并转换 RGB 后重新预乘，两个方向对颜色和 Alpha 使用相同权重，最后一次卷积结束才转换回工作空间。
 - CSS 滤镜函数按声明顺序使用 sRGB，最多 64 项，空操作也计数。blur() 接受空参数或非负 SVG 长度，包括 px 和 mm，拒绝百分比和多值。brightness、contrast、grayscale、invert、opacity、saturate 和 sepia 接受非负数值或百分比，省略时为 1。grayscale、invert、opacity 和 sepia 限制到 1。hue-rotate 接受 deg、grad、rad、turn 和无单位零，省略时为零。颜色调整逐步处理非预乘通道，每步截断后重新预乘。任一步无效则拒绝整条链。同一声明可穿插多个本地 URL 引用。
 - [滤镜列表](Sources/SVG/SVGRendering/Filters.swift)按配对括号扫描，保留引号内的片段和嵌套函数。每个 url(#id) 单独成组，相邻 CSS 函数合并为一组。相同 URL 出现多次就执行多次。每个引用沿用原对象包围盒计算 filterUnits 和 primitiveUnits，重新建立 result 名称表，将上一组的完整输出作为 SourceGraphic。缺失、非 filter 目标、外部引用和非法函数均拒绝整条链。各引用的原语和 CSS 展开步骤共享 64 步预算，填色与偏移合并前即计数。各组分别预扣离屏表面，后端继续检查递归深度和设备预算。
@@ -282,17 +284,18 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
-#### MVG 第二十八阶段调查与缺口
+#### MVG 第二十九阶段调查与缺口
 
-固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 176 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
+固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 192 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
 
 | 平台 | 系统匹配 | Metal 匹配 | 同时匹配 | 仅系统匹配 | 仅 Metal 匹配 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| macOS | 1051 | 1053 | 1051 | 0 | 2 |
-| iPad 模拟器 | 1051 | 1053 | 1051 | 0 | 2 |
+| macOS | 1060 | 1062 | 1060 | 0 | 2 |
+| iPad 模拟器 | 1060 | 1062 | 1060 | 0 | 2 |
 
-1. 两端各有 58 例在解析阶段停止，444 例在场景构建阶段停止。filters 的 397 例中，120 例匹配、5 例超差、7 例解析停止、264 例场景停止、1 例因超大模糊半径被预算拒绝。feBlend 的 10 例全部纳入严格集，feFlood 的 8 例、flood-color 的 7 例和 flood-opacity 的 2 例仍全部匹配。两例文本 filter-bbox 仍需核对文字边界。
-2. 相对第二十七阶段，两端各后端新增 1 例匹配和 2 例可绘制但超差的样例。two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 缺失本地引用，场景构建报错。重复偏移、分段裁切、颜色及透明度另有像素断言。
+1. 两端各有 58 例在解析阶段停止，436 例在场景构建阶段停止。filters 的 397 例中，129 例匹配、4 例超差、7 例解析停止、256 例场景停止、1 例因超大模糊半径被预算拒绝。feBlend 的 10 例全部纳入严格集，feFlood 的 8 例、flood-color 的 7 例和 flood-opacity 的 2 例仍全部匹配。两例文本 filter-bbox 仍需核对文字边界。
+2. 相对第二十八阶段，两端各后端新增 9 例匹配。feDropShadow 的 8 例从场景构建失败转为匹配，feOffset 的 percentage-values 从超差转为匹配。两个目录共 17 例全部进入严格集。
+   - two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 缺失本地引用，场景构建报错。重复偏移、分段裁切、颜色及透明度另有像素断言。
    - feGaussianBlur 目录的 13 例中 10 例匹配，负值和多余参数被拒绝，超大半径触发预算限制。CSS blur 的 6 例中 3 例匹配，负值、百分比和双参数被拒绝。feColorMatrix 的 16 例中 11 例进入严格集，另 5 例因未知类型、矩阵过长或过短、两项标有 UB 的越界饱和度而拒绝构建。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
 3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。
 4. painting/stroke-linecap 的 9 项和路径文字的 17 项、writing-mode 的 21 项纳入严格集。writing-mode 共 23 项，余下的 tb-with-rotate 和 tb-with-rotate-and-underline 参考图均标为 UB，仍按原始 RGBA 计为超差。text/textPath 目录 44 项在两端各后端均有 38 项匹配，全部进入绘制，6 项像素超差。

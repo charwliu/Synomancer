@@ -430,3 +430,59 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testSVGShadowDefaultsUnitsAndNamedResult() throws {
+        func make(_ body: String, units: String = "userSpaceOnUse") throws -> [SVGFilter] {
+            let doc = try scene("""
+            <filter id="f" primitiveUnits="\(units)">\(body)</filter>
+            <rect width="40" height="20" filter="url(#f)"/>
+            """)
+            return try XCTUnwrap(groups(doc).first).filters
+        }
+        let defaults = try make("<feDropShadow/>")
+        guard defaults.count == 5, case .offset(let source) = defaults[0], source == Point2D(x: 0, y: 0),
+              case .blur(2, 2) = defaults[1], case .offset(let shift) = defaults[2],
+              case .colorMatrix(let tint) = defaults[3], case .blend(0, "normal") = defaults[4]
+        else { return XCTFail("initial shadow") }
+        XCTAssertEqual(shift, Point2D(x: 2, y: 2))
+        XCTAssertEqual([tint[4], tint[9], tint[14], tint[18]], [0, 0, 0, 1])
+
+        let chain = try make("""
+        <feOffset dx="20%" dy=".25" result="a"/>
+        <feDropShadow in="a" stdDeviation=".1 .3" dx="-.25" dy=".2"
+                      color="blue" flood-color="currentColor" flood-opacity=".5" result="b"/>
+        <feOffset in="b" dx=".5"/>
+        """, units: "objectBoundingBox")
+        guard chain.count == 6, case .offset(let first) = chain[0],
+              case .blur(4, 6) = chain[1], case .offset(let delta) = chain[2],
+              case .colorMatrix(let blue) = chain[3], case .blend(0, "normal") = chain[4],
+              case .offset(let last) = chain[5] else { return XCTFail("named shadow result") }
+        XCTAssertEqual(first, Point2D(x: 0, y: 5))
+        XCTAssertEqual(delta, Point2D(x: -10, y: 4))
+        XCTAssertEqual(last, Point2D(x: 20, y: 0))
+        XCTAssertEqual(blue[14], 1)
+        XCTAssertEqual(blue[18], 0.5)
+        let mixed = try make("<feDropShadow dx='10%' dy='-4' stdDeviation='0'/>")
+        guard mixed.count == 4, case .offset(let p) = mixed[1] else { return XCTFail("offset fallback") }
+        XCTAssertEqual(p, Point2D(x: 2, y: -4))
+        for invalid in ["-1", "1 -2", "1 2 3"] {
+            XCTAssertThrowsError(try make("<feDropShadow stdDeviation='\(invalid)'/>"))
+        }
+    }
+
+    func testSVGShadowExpansionSharesFilterBudget() throws {
+        let shadows = String(repeating: "<feDropShadow/>", count: 15)
+        func make(_ suffix: String) throws -> SVGScene {
+            try scene("""
+            <filter id="f">\(shadows)</filter>
+            <rect width="10" height="10" filter="url(#f) \(suffix)"/>
+            """)
+        }
+        // One initial source alias, then four steps per shadow.
+        _ = try make("invert() opacity(.5) grayscale()")
+        XCTAssertThrowsError(try make("invert() opacity(.5) grayscale() sepia()")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected expanded step limit") }
+        }
+    }
+}
