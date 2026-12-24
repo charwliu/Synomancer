@@ -33,6 +33,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/alignment-baseline/baseline.svg",
     "text/alignment-baseline/ideographic.svg",
     "text/alignment-baseline/text-after-edge.svg",
+    "text/direction/rtl-with-vertical-writing-mode.svg",
     "text/dominant-baseline/reset-size.svg",
     "text/dominant-baseline/use-script.svg",
     "text/font-size/negative-size.svg",
@@ -40,6 +41,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
+    "text/textPath/complex.svg",
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
 }

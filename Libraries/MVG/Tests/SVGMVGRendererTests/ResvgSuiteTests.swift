@@ -16,6 +16,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let rotatedVerticalCases: Set<String> = [
         "text/writing-mode/tb-with-rotate.svg", "text/writing-mode/tb-with-rotate-and-underline.svg",
     ]
+    private static let circularText = "text/textPath/complex.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -222,6 +223,9 @@ final class ResvgSuiteTests: XCTestCase {
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/alignment-baseline/baseline.svg":
             replacements = [(#"alignment-baseline="baseline""#, "")]
+        case "text/direction/rtl-with-vertical-writing-mode.svg":
+            // A Latin run still advances downwards. Its bottom must meet y=150.
+            replacements = [(#"direction="rtl""#, #"direction="ltr" text-anchor="end""#)]
         case "text/dominant-baseline/reset-size.svg":
             replacements = [(#"dominant-baseline="reset-size""#, "")]
         case "text/dominant-baseline/use-script.svg":
@@ -282,6 +286,42 @@ final class ResvgSuiteTests: XCTestCase {
         return Data(source.utf8)
     }
 
+    private func coordinates(_ p: Point2D) -> String { "\(p.x) \(p.y)" }
+
+    private func map(_ t: Affine2D, _ p: Point2D) -> Point2D {
+        Point2D(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty)
+    }
+
+    private func outlineSVG(_ run: GlyphRun, fonts: any FontResources, name: String,
+                            placement: (Point2D) -> Point2D) throws -> String {
+        var ink = ""
+        for glyph in run.glyphs {
+            func point(_ p: Point2D) -> String {
+                let scaled = map(glyph.transform ?? .identity, Point2D(x: p.x * run.fontSize, y: p.y * run.fontSize))
+                let local = Point2D(x: scaled.x + glyph.position.x, y: scaled.y + glyph.position.y)
+                return coordinates(placement(map(run.runToUser, local)))
+            }
+            let outline = try XCTUnwrap(fonts.outline(glyph.id, in: run.font), name)
+            for element in outline {
+                switch element {
+                case .move(let p): ink += "M\(point(p))"
+                case .line(let p): ink += "L\(point(p))"
+                case .quad(let a, let b): ink += "Q\(point(a)) \(point(b))"
+                case .cubic(let a, let b, let c): ink += "C\(point(a)) \(point(b)) \(point(c))"
+                case .close: ink += "Z"
+                }
+            }
+        }
+        return ink
+    }
+
+    private func leadingEdge(_ cell: TextSelectionGeometry, name: String) throws -> Point2D {
+        let box = try XCTUnwrap(cell.contours.first, name)
+        XCTAssertEqual(box.count, 4, name)
+        let top = try XCTUnwrap(box.first, name), bottom = try XCTUnwrap(box.last, name)
+        return Point2D(x: (top.x + bottom.x) / 2, y: (top.y + bottom.y) / 2)
+    }
+
     private func rotatedVerticalReference(_ data: Data, name: String, resources: [String: SVGResource],
                                           text: any SVGTextProvider) throws -> Data {
         var source = try XCTUnwrap(String(data: data, encoding: .utf8))
@@ -301,10 +341,6 @@ final class ResvgSuiteTests: XCTestCase {
         var replacement = ""
         var orientations: Set<Bool> = []
 
-        func coordinates(_ p: Point2D) -> String { "\(p.x) \(p.y)" }
-        func map(_ t: Affine2D, _ p: Point2D) -> Point2D {
-            Point2D(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty)
-        }
         for command in layout.commands {
             guard case .glyphs(let part, _) = command else { continue }
             let runs = part.text.runs
@@ -315,37 +351,12 @@ final class ResvgSuiteTests: XCTestCase {
                 let upright = run.orientation != .horizontal
                 orientations.insert(upright)
                 let first = try XCTUnwrap(run.glyphs.first, name)
-                let pivot: Point2D
-                if upright {
-                    let box = try XCTUnwrap(cell.contours.first, name)
-                    XCTAssertEqual(box.count, 4, name)
-                    let top = try XCTUnwrap(box.first, name), bottom = try XCTUnwrap(box.last, name)
-                    pivot = Point2D(x: (top.x + bottom.x) / 2, y: (top.y + bottom.y) / 2)
-                } else {
-                    pivot = map(run.runToUser, first.position)
-                }
+                let pivot = upright ? try leadingEdge(cell, name: name) : map(run.runToUser, first.position)
                 func turn(_ p: Point2D) -> Point2D {
                     let dx = p.x - pivot.x, dy = p.y - pivot.y
                     return Point2D(x: pivot.x + (dx + dy) * diagonal, y: pivot.y + (dy - dx) * diagonal)
                 }
-                for glyph in run.glyphs {
-                    func point(_ p: Point2D) -> String {
-                        let scaled = map(glyph.transform ?? .identity,
-                                         Point2D(x: p.x * run.fontSize, y: p.y * run.fontSize))
-                        let local = Point2D(x: scaled.x + glyph.position.x, y: scaled.y + glyph.position.y)
-                        return coordinates(turn(map(run.runToUser, local)))
-                    }
-                    let outline = try XCTUnwrap(part.text.fonts.outline(glyph.id, in: run.font), name)
-                    for element in outline {
-                        switch element {
-                        case .move(let p): ink += "M\(point(p))"
-                        case .line(let p): ink += "L\(point(p))"
-                        case .quad(let a, let b): ink += "Q\(point(a)) \(point(b))"
-                        case .cubic(let a, let b, let c): ink += "C\(point(a)) \(point(b)) \(point(c))"
-                        case .close: ink += "Z"
-                        }
-                    }
-                }
+                ink += try outlineSVG(run, fonts: part.text.fonts, name: name, placement: turn)
                 if underlined {
                     let length = run.glyphs.reduce(0.0) { sum, glyph in
                         sum + (upright && glyph.advance.x == 0 ? glyph.advance.y : glyph.advance.x)
@@ -361,6 +372,66 @@ final class ResvgSuiteTests: XCTestCase {
         }
         XCTAssertEqual(orientations, [true, false], name)
         source.replaceSubrange(textStart..<textEnd, with: replacement)
+        return Data(source.utf8)
+    }
+
+    private func circularTextReference(_ data: Data, resources: [String: SVGResource],
+                                       text: any SVGTextProvider, actual: SVGScene) throws -> Data {
+        let name = Self.circularText
+        var source = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let start = try XCTUnwrap(source.range(of: #"<text id="text1""#)?.lowerBound, name)
+        let path = try XCTUnwrap(source.range(of: ##"<textPath id="textPath1" xlink:href="#pathForText1" startOffset="-10">"##), name)
+        let close = try XCTUnwrap(source.range(of: "</textPath>", range: path.upperBound..<source.endIndex), name)
+        let body = String(source[path.upperBound..<close.lowerBound])
+        XCTAssertTrue(source.contains(#"letter-spacing="5""#), name)
+        let linear = """
+        <svg viewBox="0 0 200 200"><text font-family="Mplus 1p" font-size="22" writing-mode="tb">\(body)</text></svg>
+        """
+        let straight = try SVGDocument(data: Data(linear.utf8), source: "tests/" + name, limits: SVGLimits())
+            .scene(resources: resources, text: text, preferredLanguages: ["en"])
+        let part = try XCTUnwrap(straight.commands.compactMap { command -> SVGTextLayout? in
+            if case .glyphs(let layout, _) = command { return layout }
+            return nil
+        }.first, name)
+        let glyphsOnCircle = try XCTUnwrap(actual.commands.compactMap { command -> SVGTextLayout? in
+            if case .glyphs(let layout, _) = command { return layout }
+            return nil
+        }.first, name)
+        let cells = try part.geometry.selection(part.geometry.mapping.coverage)
+        let circleCells = try glyphsOnCircle.geometry.selection(glyphsOnCircle.geometry.mapping.coverage)
+        XCTAssertEqual(part.text.runs.count, 7, name)
+        XCTAssertEqual(part.text.runs.count, cells.count, name)
+        XCTAssertEqual(cells.count, circleCells.count, name)
+        var distance = -10.0
+        var ink = "", lines = ""
+        for ((run, cell), circleCell) in zip(zip(part.text.runs, cells), circleCells) {
+            XCTAssertNotEqual(run.orientation, .horizontal, name)
+            let advance = run.glyphs.reduce(0.0) { $0 + ($1.advance.x == 0 ? $1.advance.y : $1.advance.x) }
+            let pivot = try leadingEdge(cell, name: name)
+            // The four original arcs bound a radius-60 circle. Start at its
+            // leftmost point and use the analytical tangent at the cell center.
+            let angle = .pi + (distance + advance / 2) / 60
+            let tx = -sin(angle), ty = cos(angle)
+            let origin = Point2D(x: 100 + 60 * cos(angle) - tx * advance / 2,
+                                 y: 100 + 60 * sin(angle) - ty * advance / 2)
+            let actualOrigin = try leadingEdge(circleCell, name: name)
+            XCTAssertEqual(actualOrigin.x, origin.x, accuracy: 0.45, name)
+            XCTAssertEqual(actualOrigin.y, origin.y, accuracy: 0.45, name)
+            func onCircle(_ p: Point2D) -> Point2D {
+                let inline = p.y - pivot.y, normal = pivot.x - p.x
+                return Point2D(x: origin.x + tx * inline - ty * normal, y: origin.y + ty * inline + tx * normal)
+            }
+            ink += try outlineSVG(run, fonts: part.text.fonts, name: name, placement: onCircle)
+            // A collapsed space still follows the final visible glyph inside
+            // textPath, so each of these overlines includes the next gap.
+            let offset = 0.3 * run.fontSize
+            let a = onCircle(Point2D(x: pivot.x + offset, y: pivot.y))
+            let b = onCircle(Point2D(x: pivot.x + offset, y: pivot.y + advance + 5))
+            lines += "<path d=\"M\(coordinates(a))L\(coordinates(b))\" fill=\"none\" stroke=\"black\" stroke-width=\"\(run.fontSize / 16)\"/>"
+            distance += advance + 5
+        }
+        let tail = String(source[start..<path.lowerBound])
+        source.replaceSubrange(start..<close.upperBound, with: lines + "<path d=\"\(ink)\" fill=\"black\"/>" + tail)
         return Data(source.utf8)
     }
 
@@ -396,7 +467,8 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
-        guard Self.rotatedVerticalCases.contains(result.name), actual.count == control.count else { return }
+        guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText,
+              actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
             var maxDelta = 0
@@ -413,7 +485,11 @@ final class ResvgSuiteTests: XCTestCase {
         result.equivalentOutliers = fraction
         // Metal's glyph and filled-outline edges can round differently.
         // Bound both the total difference and the number of affected pixels.
-        if result.backend == "metal" {
+        if result.name == Self.circularText {
+            // Compare analytical tangents to the measured Bézier path, whose
+            // chord sampling shifts glyph edges by part of a user-space unit.
+            result.equivalentPixels = mean <= 0.18 && fraction <= 0.007
+        } else if result.backend == "metal" {
             result.equivalentPixels = mean <= 0.002 && fraction <= 0.00005
         }
     }
@@ -444,9 +520,14 @@ final class ResvgSuiteTests: XCTestCase {
 
         let equivalent: SVGScene?
         if checkEquivalence {
-            let control = try Self.rotatedVerticalCases.contains(name)
-                ? rotatedVerticalReference(data, name: name, resources: resources, text: text)
-                : equivalentSVG(data, name: name, usingCoreText: usingCoreText)
+            let control: Data
+            if Self.rotatedVerticalCases.contains(name) {
+                control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
+            } else if name == Self.circularText {
+                control = try circularTextReference(data, resources: resources, text: text, actual: scene)
+            } else {
+                control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText)
+            }
             let document = try SVGDocument(data: control,
                                            source: "tests/" + name, limits: SVGLimits())
             let candidate = try document.scene(resources: resources, text: text, preferredLanguages: ["en"])

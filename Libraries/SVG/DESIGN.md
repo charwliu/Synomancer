@@ -1310,6 +1310,33 @@ Metal 的平均通道误差最高为 0.000767，通道误差大于 32 的像素�
 指标在两例中保持原值。`mixed-languages-with-tb-and-underline.svg` 的平均误差上升至多 0.001242，
 仍判定匹配。两端 SVG 包各通过 168 项测试。
 
+#### MVG 第八十四阶段竖排 RTL 锚点与闭合路径字距
+
+`direction` 和 `letter-spacing` 作为 SVG 表现属性参与 CSS 层叠。竖排文字块以其计算后的方向
+解析 `text-anchor`。`rtl` 的 `start` 对齐列底，`end` 对齐列顶，`middle` 仍居中。位置调整保留
+塑形器返回的视觉顺序和逻辑范围。`rtl-with-vertical-writing-mode.svg` 用同一列的 `ltr` 配合
+显式 `text-anchor="end"` 对照，另测 `tb`、`tb-rl` 和两种现代竖排中的起止锚点与跨片段推进。
+原用例上的 SVG 工作组讨论仍开放，此处采用 CSS 的行内起止边语义。
+[CSS 行内方向](https://www.w3.org/TR/css-writing-modes-3/#direction) · [SVG 工作组讨论](https://github.com/w3c/svgwg/issues/618)
+
+路径文字的字距进入与 `textLength` 共用的簇推进计算。相邻簇各贡献一半字距，样式片段之间
+继续推进，独立块的末尾不增加间距。切线仍按字形的自然宽度取中点，定位到下一簇时再累计字距。
+闭合路径沿用一圈边界和负 `startOffset` 的绕回规则。场景测试使用跨接缝的折线，核对跨样式
+片段的不同字距在拐角前后的推进。[CSS 字距](https://www.w3.org/TR/css-text-3/#letter-spacing-property)
+
+`rtl-with-vertical-writing-mode.svg` 和 `textPath/complex.svg` 的固定 PNG 与套件 UB 占位图逐字节相同。
+严格回归保留原始 PNG 判定。RTL 对照要求逐像素相等。`complex.svg` 先在直列中取得相同字面的字形，
+以半径 60 的圆解析计算弧长和切向，从 −10 开始按 5 个用户单位的字距递进，再输出显式轮廓和装饰线。
+独立核对七个路径字形簇的原点，每个方向容差 0.45 个用户单位。圆弧解析切线与渲染阶段展平曲线
+的切线存在采样差异，栅格对照的平均通道误差上限为 0.18，通道误差大于 32 的像素占比上限为 0.7%。
+[SVG 路径文字定位](https://www.w3.org/TR/SVG2/text.html#TextPathLayoutRules)
+
+macOS 和 iPad 模拟器以 Core Text、HarfBuzz 各通过 716 例严格回归和 1,679 例全量对照。
+系统匹配 1,551 例，Metal 匹配 1,552 例，已有匹配判定无回退。RTL 对照在两端双后端逐像素相同。
+圆形路径对照的平均通道误差最高为 0.119992，通道误差大于 32 的像素占比最高为 0.5256%。
+`with-big-letter-spacing.svg` 和 `with-letter-spacing.svg` 的 Metal 平均通道误差分别从
+0.626 和 1.617 降到 0.105 和 0.151。两端 SVG 包各通过 170 项测试。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

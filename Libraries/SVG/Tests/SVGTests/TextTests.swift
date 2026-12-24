@@ -824,6 +824,39 @@ extension TextTests {
 }
 
 extension TextTests {
+    func testVerticalRTLUsesTheOppositeAnchorEdgeWithoutReversingGlyphs() throws {
+        for mode in ["tb", "tb-rl", "vertical-rl", "vertical-lr"] {
+            for (anchor, firstY) in [("start", 90.0), ("middle", 105), ("end", 120)] {
+                let drawing = try scene("""
+                <g direction="rtl"><text x="120" y="120" font-size="20" writing-mode="\(mode)"
+                  text-anchor="\(anchor)">水A</text></g>
+                """, provider: NativeVerticalText())
+                let parts = layouts(drawing)
+                XCTAssertEqual(parts.map(\.geometry.mapping.coverage.bounds), [0..<1, 1..<2])
+                let origins = try parts.map { try XCTUnwrap($0.geometry.mapping.carets.first?.position.y) }
+                XCTAssertEqual(origins.count, 2)
+                for (actual, expected) in zip(origins, [firstY, firstY + 20]) {
+                    XCTAssertEqual(actual, expected, accuracy: 1e-8)
+                }
+            }
+        }
+    }
+
+    func testVerticalPathTrackingCrossesStyledSpansAndClosedSeam() throws {
+        let drawing = try scene("""
+        <g letter-spacing="5"><text writing-mode="tb" font-size="20"><textPath startOffset="-12"
+          path="M40 120H140V220H40Z">水<tspan fill="red" letter-spacing="9">木</tspan>日</textPath></text></g>
+        """, provider: NativeVerticalText())
+        let fragments = layouts(drawing)
+        let origins = try fragments.map { try XCTUnwrap($0.geometry.mapping.carets.first?.position) }
+        XCTAssertEqual(origins.count, 3)
+        let expectedOrigins = [Point2D(x: 40, y: 132), Point2D(x: 55, y: 120), Point2D(x: 82, y: 120)]
+        for (actual, expected) in zip(origins, expectedOrigins) {
+            XCTAssertEqual(actual.x, expected.x, accuracy: 1e-8)
+            XCTAssertEqual(actual.y, expected.y, accuracy: 1e-8)
+        }
+    }
+
     func testClosedPathKeepsBaselineShiftAndRotationInTheLocalFrame() throws {
         let result = try scene("""
         <text rotate="30"><textPath path="M40 120H140V220H40Z" startOffset="-12"

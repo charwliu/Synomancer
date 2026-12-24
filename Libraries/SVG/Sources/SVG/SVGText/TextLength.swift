@@ -54,12 +54,24 @@ extension TextContent {
             for cluster in mapping.clusters {
                 let position = positions[cluster.source.bounds.lowerBound]
                 let offset = (part.font.orientation == .horizontal ? position.dx : position.dy) ?? 0
-                clusters.append(InlineCluster(width: cluster.inlineWidth(in: mapping), offset: offset, chunk: chunk))
+                clusters.append(InlineCluster(width: cluster.inlineWidth(in: mapping), offset: offset, chunk: chunk,
+                                              adjustment: TextLengthAdjustment(spacing: part.pathLetterSpacing)))
             }
             boundaries[part.range.lowerBound] = start
             partRanges.append(start..<clusters.count)
         }
         boundaries[positions.count] = clusters.count
+
+        // Each adjacent cluster contributes half its tracking to the gap.
+        for i in clusters.indices {
+            let next = i + 1
+            if next == clusters.endIndex || clusters[i].chunk != clusters[next].chunk {
+                clusters[i].adjustment.spacing = 0
+            } else {
+                let gap = clusters[i].adjustment.spacing / 2 + clusters[next].adjustment.spacing / 2
+                clusters[i].adjustment.spacing = gap
+            }
+        }
 
         // The collector appends scopes as their elements close. Keep each
         // adjusted descendant's advance fixed when resolving its ancestor.
