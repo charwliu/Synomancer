@@ -9,7 +9,7 @@ import GraphicsCore
 
 enum PatternPaint {
     case tile(PatternTile)
-    case fallback
+    case fallback(ColorValue?)
     case unpainted
 }
 
@@ -20,6 +20,42 @@ struct PatternTile {
     let toUser: Affine2D
     let contentSize: Size2D
     let contentTransform: Affine2D
+
+    func relocated(_ transform: Affine2D) throws -> PatternTile {
+        try PatternTile(id: id, content: content, tile: tile,
+                        toUser: Geometry64.compose(transform, toUser),
+                        contentSize: contentSize, contentTransform: contentTransform)
+    }
+}
+
+struct PatternReference {
+    let id: Int
+    let fallback: Substring
+}
+
+// One binding per channel of a <use> element. Nested context keywords
+// forward this source so its bounds and coordinates stay anchored at the host.
+final class UsePatternBinding {
+    let reference: PatternReference
+    let style: CSSComputedStyle
+    let space: EffectSpace
+    let world: Affine2D
+    var paint: PatternPaint?
+
+    init(reference: PatternReference, style: CSSComputedStyle, space: EffectSpace, world: Affine2D) {
+        self.reference = reference
+        self.style = style
+        self.space = space
+        self.world = world
+    }
+
+    static func channel(_ token: String?) -> String? {
+        switch token {
+        case "context-fill": return "fill"
+        case "context-stroke": return "stroke"
+        default: return nil
+        }
+    }
 }
 
 extension SceneBuilder {
@@ -28,7 +64,7 @@ extension SceneBuilder {
         guard segments >= 5 else { throw SVGError.limitExceeded }
         segments -= 5
         let path = region.outline
-        let pattern = try patternPaint(style[name]?.tokens, in: space)
+        let pattern = try patternPaint(style[name]?.tokens, style: style, in: space, world: world)
         if case .tile(let tile)? = pattern {
             let saved = output
             defer { output = saved }
@@ -72,7 +108,8 @@ extension SceneBuilder {
         var patterns: [String: PatternPaint] = [:]
         for name in ["fill", "stroke"] {
             let strokeWidth = name == "stroke" ? style["stroke-width"]?.tokens : nil
-            patterns[name] = try patternPaint(style[name]?.tokens, in: space, strokeWidth: strokeWidth)
+            patterns[name] = try patternPaint(style[name]?.tokens, style: style, in: space, world: world,
+                                              strokeWidth: strokeWidth)
         }
         let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world)
@@ -118,13 +155,43 @@ extension SceneBuilder {
         return paint?.fill == nil ? nil : paint?.rule
     }
 
-    private func patternPaint(_ token: String?, in space: EffectSpace, strokeWidth: String? = nil) throws -> PatternPaint? {
+    func patternReference(_ token: String?) -> PatternReference? {
         guard let token, let url = CSSSyntax.address(token[...], quoted: false), url.url.hasPrefix("#"),
               let id = document.ids[String(url.url.dropFirst())], document.nodes[id].name == "pattern" else { return nil }
+        return PatternReference(id: id, fallback: url.rest)
+    }
+
+    func patternNeedsObjectBounds(_ ref: PatternReference) -> Bool {
+        let node = document.nodes[ref.id]
+        let attributes = node.attributes
+        if attributes["patternUnits"] != "userSpaceOnUse" { return true }
+        if attributes["viewBox"] != nil { return false }
+        if let units = attributes["patternContentUnits"] { return units == "objectBoundingBox" }
+        // A template may supply content units that the local definition omits.
+        return node.href != nil
+    }
+
+    private func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PatternPaint {
+        if let tile = try patternTile(ref.id, in: space) { return .tile(tile) }
+        return try .fallback(style.paintFallback(ref.fallback))
+    }
+
+    private func patternPaint(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
+                              strokeWidth: String? = nil) throws -> PatternPaint? {
+        let binding = UsePatternBinding.channel(token).flatMap { usePatterns[$0] }
+        let reference = binding?.reference ?? patternReference(token)
+        guard let reference else { return nil }
         if let strokeWidth, try svgLength(strokeWidth, basis: space.user.diagonal, viewport: space.user) == 0 {
             return .unpainted
         }
-        return try patternTile(id, in: space).map(PatternPaint.tile) ?? .fallback
+        guard let binding else { return try resolvePattern(reference, style: style, in: space) }
+        let paint = try binding.paint ?? resolvePattern(reference, style: binding.style, in: binding.space)
+        binding.paint = paint
+        guard case .tile(let tile) = paint else { return paint }
+        guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else {
+            return try .fallback(binding.style.paintFallback(reference.fallback))
+        }
+        return try .tile(tile.relocated(Geometry64.compose(Geometry64.inverse(world), binding.world)))
     }
 
     private func patternTile(_ id: Int, in space: EffectSpace) throws -> PatternTile? {

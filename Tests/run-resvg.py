@@ -357,6 +357,8 @@ SMOKE = [
     "paint-servers/pattern/self-recursive.svg",
     "paint-servers/pattern/simple-case.svg",
     "paint-servers/pattern/with-x-and-y.svg",
+    "painting/context/with-pattern-and-transform-in-use.svg",
+    "painting/context/with-pattern-in-use.svg",
     "painting/fill-rule/evenodd.svg",
     "painting/image-rendering/on-feImage.svg",
     "painting/image-rendering/optimizeSpeed-on-SVG.svg",

@@ -77,7 +77,7 @@ extension CSSComputedStyle {
         if token.lowercased() == "none" { return nil }
         if let address = CSSSyntax.address(token[...], quoted: false) {
             do { return try resolver.resolve(address.url, bounds: bounds, user: user) }
-            catch SVGError.missingResource { return try paintFallback(address.rest) }
+            catch SVGError.missingResource { return try paintFallback(address.rest).map(Brush.color) }
         }
         if token.lowercased().contains("gradient(") {
             let css = CSSComputedStyle(values: ["background-image": (token, "")])
@@ -92,9 +92,9 @@ extension CSSComputedStyle {
         return try .color(paintColor(token))
     }
 
-    private func paintFallback(_ raw: Substring) throws -> Brush? {
+    func paintFallback(_ raw: Substring) throws -> ColorValue? {
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return try token.isEmpty || token.lowercased() == "none" ? nil : .color(paintColor(token))
+        return try token.isEmpty || token.lowercased() == "none" ? nil : paintColor(token)
     }
 
     func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
@@ -103,8 +103,8 @@ extension CSSComputedStyle {
         let source: Brush?
         if case .tile? = pattern { return .color(try paintColor("white")) }
         if case .unpainted? = pattern { return nil }
-        if case .fallback? = pattern, let address = CSSSyntax.address(token[...], quoted: false) {
-            source = try paintFallback(address.rest)
+        if case .fallback(let color)? = pattern {
+            source = color.map(Brush.color)
         } else if token == "context-fill" || token == "context-stroke" {
             source = try context?.brush(fill: token == "context-fill", world: world)
         } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }

@@ -70,6 +70,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 场景构建生成后端无关的命令流。以下引用限同一静态文档的片段。宿主控制外部 SVG 读取，Metal 输出见下文 Metal 录制。命令与定义按场景封存，实例键只在当前场景查找。不得把定义内容再作为顶层命令绘制。
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取最近的属性和可绘制内容。循环、缺失或类型错误的本地模板引用终止继承，保留已经取得的属性和内容。单元内部再次引用活动定义时，该次应用选择画刷回退，单元中的其余内容继续绘制。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。patternTransform 的显式 transform-origin 通过表现属性与 CSS 层叠求值，在归一化对象框或当前用户视口中确定原点。无效单位使用初始值，x 和 y 失效时取零。缺失或非正宽高、无效 viewBox、不可逆的变换及退化的包围盒都使图案进入画刷回退。有 viewBox 时，先在单元映射到未变换用户空间后的尺寸上计算 preserveAspectRatio，再换回 tile 坐标，patternContentUnits 在此情形下不参与。其余内容按 patternContentUnits 映入 tile，内容原点随单元的 x 和 y 移动。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。[SVG 2 图案](https://www.w3.org/TR/SVG2/pservers.html#PatternElement) · [CSS 变换参考框](https://www.w3.org/TR/css-transforms-1/#transform-box) · [SVG 2 画刷回退](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint)
+- [use 上下文图案](Sources/SVG/SVGRendering/Scene.swift) 分别记录宿主的填充与描边图案。仅当本地图案可能依赖对象框时，先沿相同的实例展开和样式继承规则求子树几何范围。测量阶段复用绘制的包围盒合并逻辑，不生成绘制指令、命中或无障碍条目。消费画刷时在宿主空间求值并缓存。子元素通过宿主与自身之间的变换换算采样坐标，使相邻元素保持同一图案相位。嵌套 use 的显式上下文关键字继续引用原宿主，失效画刷的备用色也沿用原宿主的 currentColor。[SVG 2 上下文画刷](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint)
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
 - 裁剪引用的本地片段缺失或类型错误时，该次引用无效。循环裁剪仅省略指向当前展开链的引用，仍合成链上已展开的合法轮廓。`image` 和 `switch` 子节点不贡献轮廓。没有有效几何的合法 `clipPath` 产生空裁剪，作用于绘制与命中。外部裁剪引用仍受资源边界限制。[CSS Masking 裁剪路径](https://www.w3.org/TR/css-masking-1/#clipping-paths)
 - [滤镜](Sources/SVG/SVGRendering/Filters.swift)统一解析 in、in2 和 feMergeNode 的输入。省略、未知或前向结果名均使用隐式输入，首步为 SourceGraphic，之后为当前原语前一步的结果。重名采用最近的前置定义。每个 URL 建立独立名称表。feBlend 依照原始顺序选择两个输入，支持 normal、multiply、screen、darken、lighten、color-burn 和 hue。
@@ -301,7 +302,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 592 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 594 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -482,7 +483,13 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 剩余与图案相关的参考图差异分两类。
 
 - `overflow=visible.svg`、`invalid-patternTransform.svg` 和 `in=FillPaint-with-pattern.svg` 标记为 UB，固定集三张 PNG 的 SHA-256 完全一致，图像为黑色圆形占位。用 resvg 0.51.0 重绘时，前两例绘制图案，第三例报告不支持 FillPaint 输入。继续使用现有的单元裁剪、不可逆变换回退及独立 FillPaint 图案输入。
-- `painting/context/` 三个 `<use>` 图案用例仍有差异。实例会继承样式，但当前场景缺少 `<use>` 宿主的上下文画刷，无法按宿主对象框绑定后将图案坐标变换到子元素。另有一个标记上下文用例和三个文字相关用例因缺少对应的图案画刷支持而无法构建。上下文规范要求在宿主坐标系取样，让实例内部共享连续的图案周期。[SVG 2 上下文画刷](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint)
+- 第五十八阶段的 `painting/context/` 三个 `<use>` 图案用例因缺少宿主画刷绑定而有差异。第五十九阶段补齐了绑定与坐标映射。
+
+#### MVG 第五十九阶段 use 上下文图案
+
+`with-pattern-in-use.svg` 与 `with-pattern-and-transform-in-use.svg` 在系统与 Metal 均匹配固定参考图，纳入严格回归。共享场景还应用默认视口参考框的显式变换原点，以正确放置旋转和缩放的图形。专项测试覆盖同一宿主内不同子节点的相位连续性、独立的描边画刷、嵌套引用、退化包围盒与宿主备用色。[场景测试](Tests/SVGTests/EffectTests.swift)
+
+`with-pattern-objectBoundingBox-in-use.svg` 的系统、Metal 平均每通道绝对误差由约 19.62 降至约 5.09 和 5.08。固定参考图与 resvg 0.51.0 重新生成的 PNG 之间的平均预乘通道误差为 5.128。macOS 和 iPad 模拟器与 0.51.0 图像对照均匹配，系统、Metal 误差分别为 0.357 和 0.786。该例同时保留在固定套件的全量对照中，判定阈值保持原值。标记上下文图案和文字图案仍是独立能力。[resvg 0.51.0](https://github.com/linebender/resvg/releases/tag/v0.51.0)
 
 ## 实施进展
 

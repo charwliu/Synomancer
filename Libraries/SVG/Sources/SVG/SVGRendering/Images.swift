@@ -189,6 +189,7 @@ extension SceneBuilder {
         let height = h ?? (width / ratio)
         let target = try Rect2D(origin: Point2D(shapes.x("x"), shapes.y("y")),
                                 size: Size2D(width: width, height: height).checked())
+        if output.useGeometry != nil { return target }
         let (commands, visible) = try imageCommands(image, target: target, node: node, world: world)
         output.commands += commands
         if shapes.style["pointer-events"]?.tokens != "none" {

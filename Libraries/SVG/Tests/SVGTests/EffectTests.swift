@@ -199,6 +199,60 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(maps.map(\.ty), [-35, 0])
     }
 
+    func testUsePatternPaintSharesHostBoundsAndPhase() throws {
+        let drawing = try scene("""
+        <pattern id="fill" width=".25" height=".5" patternContentUnits="objectBoundingBox">
+          <rect width=".125" height=".25"/>
+        </pattern>
+        <pattern id="stroke" patternUnits="userSpaceOnUse" width="8" height="6">
+          <rect width="4" height="3"/>
+        </pattern>
+        <defs><g id="motif" transform="translate(2 4)">
+          <rect width="20" height="10" fill="context-fill" stroke="context-stroke" stroke-width="2"/>
+          <rect width="10" height="10" transform="translate(30 0) scale(2 1)" fill="context-fill" stroke="none"/>
+        </g></defs>
+        <use href="#motif" x="10" y="5" fill="url(#fill)" stroke="url(#stroke)"/>
+        """)
+        let maps = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        XCTAssertEqual(maps.map(\.a), [50, 1, 25])
+        XCTAssertEqual(maps.map(\.d), [10, 1, 10])
+        XCTAssertEqual(maps.map(\.tx), [0, -2, -15])
+        XCTAssertEqual(maps.map(\.ty), [0, -4, 0])
+        XCTAssertEqual(groups(drawing).filter { $0.mask != nil }.count, 1)
+        XCTAssertNotNil(drawing.hitTest(.init(x: 13, y: 10)))
+        XCTAssertNotNil(drawing.hitTest(.init(x: 43, y: 10)))
+    }
+
+    func testNestedUseForwardsPatternAndResolvesHostFallbackColor() throws {
+        let drawing = try scene("""
+        <pattern id="p" width=".5" height=".5"><rect width="1" height="1"/></pattern>
+        <defs>
+          <rect id="shape" width="12" height="8" fill="context-fill" stroke="none"/>
+          <g id="pair">
+            <use href="#shape" x="10" fill="context-stroke"/>
+            <use href="#shape" x="30" fill="context-stroke"/>
+          </g>
+          <path id="line" d="M0 0 H12" fill="none" stroke="context-fill" color="green"/>
+        </defs>
+        <use href="#pair" fill="none" stroke="url(#p)"/>
+        <use href="#line" y="40" fill="url(#p) currentColor" color="red"/>
+        """)
+        let maps = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        XCTAssertEqual(maps.map(\.a), [32, 32])
+        XCTAssertEqual(maps.map(\.tx), [0, -20])
+        let fallback = drawing.commands.compactMap { command -> ColorValue? in
+            guard case .path(_, let paint, _) = command, case .color(let color)? = paint.stroke else { return nil }
+            return color
+        }
+        XCTAssertEqual(fallback.map(\.channels), [.init(1, 0, 0, 1)])
+    }
+
     func testPatternStrokeUsesSingleAlphaMask() throws {
         let result = try scene("""
         <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="5"><circle r="2"/></pattern>

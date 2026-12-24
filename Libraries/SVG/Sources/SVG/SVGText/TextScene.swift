@@ -231,12 +231,13 @@ extension SceneBuilder {
                 cursor = last.position
             }
             guard !layout.text.runs.isEmpty, (part.style["visibility"]?.tokens ?? "visible") == "visible" else { continue }
-            if warp == nil { try fonts.retain(layout.text) }
+            if warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let ink = try outlines(layout.text, vectorOnly: warp != nil)
             let path = try warp?.path(ink, remaining: &segments) ?? ink
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
+            if output.useGeometry != nil { continue }
             let inverse = try Geometry64.inverse(world)
             let hit = SVGHit(instance: instance, link: part.link, text: nil)
             if output.clipping {
@@ -268,7 +269,7 @@ extension SceneBuilder {
                                 start: start, commandStart: commandStart)
             }
         }
-        if let bounds {
+        if let bounds, output.useGeometry == nil {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(bounds)))
         }
