@@ -610,6 +610,32 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器分别用 HarfBuzz、Core Text 完�
 严格集由 637 扩至 644 例。全量系统匹配 1,513 例，Metal 匹配 1,514 例，文档解析和
 场景构建失败均为 0。原有 1,672 例的判定和像素指标保持一致。
 
+#### MVG 第六十四阶段文字像素差异
+
+收集文字片段后先按完整字素簇对齐范围，再从合法簇边界上的绝对坐标切分定位块。
+簇内跳过的 `x`、`y` 不再在下一簇前留下分段，塑形器能继续计算跨该边界的字偶距。
+标量索引、跨元素的首标量样式和相对偏移向后累加的规则沿用现有设计。
+[SVG 2 文本定位](https://www.w3.org/TR/SVG/text.html#TextLayoutAlgorithm)
+
+第六十二阶段留下的四个用例继续比较固定 PNG，并另行比较同一后端渲染明确写出坐标或样式的
+等价 SVG。等价版本要求逐字节匹配，固定 PNG 各自的差异判定和阈值保持原值。
+
+| 固定用例 | 差异证据与等价对照 |
+| --- | --- |
+| `negative-size.svg` | 固定 PNG 与下例及 `overflow=visible.png` 的黑圆占位图字节相同。等价文档显式使用非法声明回退后的字号 16。 |
+| `complex-grapheme-split-by-tspan.svg` | 固定 PNG 是同一占位图。等价文档在两个元素中各写一个完整的组合字素，验证首标量决定整簇样式。 |
+| `compound-emojis-and-coordinates-list.svg` | 旧 PNG 的笑脸、螃蟹和彩虹旗基线为 90、130、150。用 resvg 0.51.0 显式给三个字素设置这组坐标，彩色像素的主要连通区域与旧图位置相差至多 1 像素。按 SVG 2 标量列表定位时，等价 SVG 使用 90、111、130。HarfBuzz 的原始输出另与 resvg 0.51.0 的显式标量坐标图对照，ImageMagick 归一化平均绝对误差约为 0.0011。 |
+| `em-and-ex-coordinates.svg` | 固定图使用 `0.5em` 估算。套件 Noto Sans Regular 的 `sxHeight` 为 536，`unitsPerEm` 为 1000。等价 SVG 使用测得的 x-height 将坐标直接写成 `x=32`、`y=106.3424`。[CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths) |
+
+另用含组合字符和字偶距的短文本验证，被忽略的绝对坐标不改变字形、插入符或系统与
+Metal 的画布像素。以上四个固定参考用例的等价检查随套件默认字体组合执行。
+HarfBuzz 使用套件 Noto Color Emoji，Core Text 注册该字体失败时使用系统回退。
+
+macOS 与 iPad Pro 13 英寸（M5）模拟器分别用 HarfBuzz、Core Text 完成 1,679 例全量
+调查和 648 例严格回归。四个用例的原文与等价文档在各后端分别逐字节匹配。
+固定 PNG 的原始全量判定和像素指标无变化，系统匹配 1,513 例，Metal 匹配 1,514 例，
+文档解析和场景构建失败均为 0。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

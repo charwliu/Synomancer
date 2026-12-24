@@ -233,7 +233,7 @@ final class TextContent {
             value.unicodeScalars.append(scalar)
         }
         func collectRun(_ text: String) throws {
-            var lower = positions.count
+            let lower = positions.count
             for scalar in text.unicodeScalars {
                 let whitespace = scalar == " " || scalar == "\n" || scalar == "\r" || scalar == "\t"
                 // Keep a collapsed space in its original style and position
@@ -243,13 +243,6 @@ final class TextContent {
                 try append(whitespace ? " " : scalar)
             }
             guard resolved.size > 0 else { return }
-            // Absolute positions start a new chunk, even within a single text node.
-            for stop in lower..<positions.count where stop > lower && (positions[stop].x != nil || positions[stop].y != nil) {
-                guard parts.count < 4096 else { throw SVGError.limitExceeded }
-                parts.append(TextPart(range: lower..<stop, node: id, style: style,
-                                      font: font, pathID: pathID, link: target))
-                lower = stop
-            }
             if positions.count > lower {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
@@ -307,13 +300,28 @@ final class TextContent {
             let point = try map.range(offset..<offset, in: .unicodeScalar)
             return try map.caret(at: point, affinity: .downstream).bounds.lowerBound
         }
-        parts = try parts.compactMap { part in
-            let lower = try boundary(part.range.lowerBound), upper = try boundary(part.range.upperBound)
-            guard lower < upper else { return nil }
+        var alignedParts: [TextPart] = []
+        func append(_ part: TextPart, range: Range<Int>) throws {
+            guard alignedParts.count < 4096 else { throw SVGError.limitExceeded }
             var aligned = part
-            aligned.range = lower..<upper
-            return aligned
+            aligned.range = range
+            alignedParts.append(aligned)
         }
+        for part in parts {
+            try Task.checkCancellation()
+            let lower = try boundary(part.range.lowerBound), upper = try boundary(part.range.upperBound)
+            guard lower < upper else { continue }
+            // An absolute position starts a chunk only on an addressable
+            // grapheme boundary. A skipped coordinate must not split shaping.
+            var start = lower
+            for index in (lower + 1)..<upper where positions[index].x != nil || positions[index].y != nil {
+                guard try boundary(index) == index else { continue }
+                try append(part, range: start..<index)
+                start = index
+            }
+            try append(part, range: start..<upper)
+        }
+        parts = alignedParts
         lengths = try lengths.compactMap { scope in
             let lower = try boundary(scope.range.lowerBound), upper = try boundary(scope.range.upperBound)
             guard lower < upper else { return nil }

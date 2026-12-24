@@ -18,6 +18,12 @@ COLOR_DODGE = "painting/mix-blend-mode/color-dodge.svg"
 EMOJIS = "text/text/emojis.svg"
 JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
 BACKENDS = ("system", "metal")
+TEXT_EQUIVALENCE_CASES = {
+    "text/font-size/negative-size.svg",
+    "text/text/complex-grapheme-split-by-tspan.svg",
+    "text/text/compound-emojis-and-coordinates-list.svg",
+    "text/text/em-and-ex-coordinates.svg",
+}
 SMOKE = [
     "filters/enable-background/accumulate-with-new.svg",
     "filters/enable-background/accumulate.svg",
@@ -720,6 +726,8 @@ WHITE_MATTE_CASES = {
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
+    if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
+        return "difference"
     if case in WHITE_MATTE_CASES:
         return "difference"
     if case == COLOR_DODGE and backend == "system":
@@ -733,12 +741,13 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
     known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK}
+    equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
         if name not in selected or backend not in BACKENDS:
             verdict = "unexpected"
-        elif survey and name not in known_cases and name not in SMOKE:
+        elif survey and name not in known_cases and name not in equivalents and name not in SMOKE:
             verdict = "unclassified"
         else:
             expected = expected_pixel_status(name, backend, text_backend, profile)
@@ -746,7 +755,8 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
             matte_mismatch = name in WHITE_MATTE_CASES and (
                 row.get("meanOnWhite", float("inf")) >= 3 or row.get("outliersOnWhite", float("inf")) >= 0.055
             )
-            if row["status"] != expected or matte_mismatch:
+            equivalent_mismatch = name in equivalents and row.get("equivalentPixels") is not True
+            if row["status"] != expected or matte_mismatch or equivalent_mismatch:
                 verdict = "unexpected"
             else:
                 verdict = "knownDifference" if expected == "difference" else "match"
@@ -776,7 +786,9 @@ def main():
             parser.error(f"--font requires a local TTF, OTF, TTC or OTC file: {path}")
         fonts.append(font)
     names = fixtures(args.fetch)
-    selected = names if args.survey else SMOKE
+    profile = font_profile(fonts)
+    equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
+    selected = names if args.survey else SMOKE + sorted(equivalents)
     if args.prefix is not None:
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
@@ -785,7 +797,6 @@ def main():
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
     manifest = folder / "manifest.json"
-    profile = font_profile(fonts)
     expectations = {}
     for case in selected:
         differences = {backend: expected_pixel_status(case, backend, args.text_backend, profile)
@@ -794,6 +805,7 @@ def main():
             expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
                                          textBackend=args.text_backend, fontFiles=[str(font) for font in fonts],
+                                         equivalentCases=sorted(equivalents.intersection(selected)),
                                          whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
                                          expectedStatuses=expectations)))
     if args.ipad:

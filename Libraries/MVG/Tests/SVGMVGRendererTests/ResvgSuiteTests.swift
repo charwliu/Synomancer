@@ -20,6 +20,7 @@ final class ResvgSuiteTests: XCTestCase {
         let survey: Bool
         let textBackend: String?
         let fontFiles: [String]?
+        let equivalentCases: Set<String>?
         let whiteMatteCases: Set<String>?
         let expectedStatuses: [String: [String: String]]?
     }
@@ -33,6 +34,7 @@ final class ResvgSuiteTests: XCTestCase {
         var detail: String?
         var meanOnWhite: Double?
         var outliersOnWhite: Double?
+        var equivalentPixels: Bool?
         var alphaSamples: [AlphaSample]?
     }
 
@@ -180,8 +182,62 @@ final class ResvgSuiteTests: XCTestCase {
         return result
     }
 
+    private func equivalentSVG(_ data: Data, name: String) throws -> Data {
+        let replacement: (from: String, to: String)
+        switch name {
+        case "text/font-size/negative-size.svg":
+            replacement = (#"font-size="-50""#, #"font-size="16""#)
+        case "text/text/complex-grapheme-split-by-tspan.svg":
+            replacement = (#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")
+        case "text/text/compound-emojis-and-coordinates-list.svg":
+            replacement = (#"y="90 111 130 150">😁🦀🏳️‍🌈"#,
+                           #"y="90">😁<tspan y="111">🦀</tspan><tspan y="130">🏳️‍🌈</tspan>"#)
+        case "text/text/em-and-ex-coordinates.svg":
+            // The pinned Noto Sans Regular face has sxHeight 536 and 1,000 units/em.
+            replacement = (#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)
+        default:
+            throw SVGError.unsupported("No pixel equivalence fixture for \(name)")
+        }
+        var source = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let range = try XCTUnwrap(source.range(of: replacement.from), name)
+        XCTAssertNil(source.range(of: replacement.from, range: range.upperBound..<source.endIndex), name)
+        source.replaceSubrange(range, with: replacement.to)
+        return Data(source.utf8)
+    }
+
+    private func systemPixels(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
+        let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
+        let ctx = try bitmap(width, height)
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: sx, y: -sy)
+        try SVGSystemRenderer.draw(scene, in: ctx)
+        ctx.flush()
+        return Array(UnsafeRawBufferPointer(start: ctx.data!, count: width * height * 4))
+    }
+
+    private func metalPixels(_ scene: SVGScene, width: Int, height: Int, renderer: MVGRenderer,
+                             stage: inout String) async throws -> [UInt8] {
+        let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
+        stage = "record"
+        let list = try SVGRecorder.record(scene)
+        stage = "compile"
+        let compiled = try await renderer.compile(list)
+        stage = "render"
+        let request = try RenderRequest(pageToPixels: .init(a: sx, b: 0, c: 0, d: sy, tx: 0, ty: 0),
+                                        region: .init(x: 0, y: 0, width: width, height: height))
+        let tile = try await renderer.render(compiled, request: request)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        bytes.withUnsafeMutableBytes {
+            tile.texture.getBytes($0.baseAddress!, bytesPerRow: width * 4,
+                                  from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+        for i in stride(from: 0, to: bytes.count, by: 4) { bytes.swapAt(i, i + 2) }
+        return bytes
+    }
+
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
-                       renderer: MVGRenderer, text: any SVGTextProvider) async throws -> [Result] {
+                       renderer: MVGRenderer, text: any SVGTextProvider,
+                       checkEquivalence: Bool) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
@@ -203,35 +259,36 @@ final class ResvgSuiteTests: XCTestCase {
             return ["system", "metal"].map { Result(name: name, backend: $0, status: stage, detail: String(describing: error)) }
         }
 
-        let sx = Double(w) / scene.bounds.size.width, sy = Double(h) / scene.bounds.size.height
+        let equivalent: SVGScene?
+        if checkEquivalence {
+            let document = try SVGDocument(data: equivalentSVG(data, name: name), source: "tests/" + name, limits: SVGLimits())
+            let candidate = try document.scene(resources: resources, text: text, preferredLanguages: ["en"])
+            XCTAssertEqual(candidate.bounds, scene.bounds, name)
+            equivalent = candidate
+        } else {
+            equivalent = nil
+        }
+
         var results = [Result]()
-        let ctx = try bitmap(w, h)
-        ctx.translateBy(x: 0, y: CGFloat(h))
-        ctx.scaleBy(x: sx, y: -sy)
         do {
-            try SVGSystemRenderer.draw(scene, in: ctx)
-            ctx.flush()
-            results.append(compare(Array(UnsafeRawBufferPointer(start: ctx.data!, count: w * h * 4)),
-                                   reference: reference, name: name, backend: "system"))
+            let bytes = try systemPixels(scene, width: w, height: h)
+            var result = compare(bytes, reference: reference, name: name, backend: "system")
+            if let equivalent {
+                result.equivalentPixels = try bytes == systemPixels(equivalent, width: w, height: h)
+            }
+            results.append(result)
         } catch {
             try Task.checkCancellation()
             results.append(Result(name: name, backend: "system", status: "draw", detail: String(describing: error)))
         }
-        stage = "record"
         do {
-            let list = try SVGRecorder.record(scene)
-            stage = "compile"
-            let compiled = try await renderer.compile(list)
-            stage = "render"
-            let request = try RenderRequest(pageToPixels: .init(a: sx, b: 0, c: 0, d: sy, tx: 0, ty: 0),
-                                            region: .init(x: 0, y: 0, width: w, height: h))
-            let tile = try await renderer.render(compiled, request: request)
-            var bytes = [UInt8](repeating: 0, count: w * h * 4)
-            bytes.withUnsafeMutableBytes {
-                tile.texture.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            let bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
+            var result = compare(bytes, reference: reference, name: name, backend: "metal")
+            if let equivalent {
+                let expected = try await metalPixels(equivalent, width: w, height: h, renderer: renderer, stage: &stage)
+                result.equivalentPixels = bytes == expected
             }
-            for i in stride(from: 0, to: bytes.count, by: 4) { bytes.swapAt(i, i + 2) }
-            results.append(compare(bytes, reference: reference, name: name, backend: "metal"))
+            results.append(result)
         } catch {
             try Task.checkCancellation()
             results.append(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
@@ -273,7 +330,9 @@ final class ResvgSuiteTests: XCTestCase {
         let renderer = try MVGRenderer()
         for name in selection.cases {
             try Task.checkCancellation()
-            let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text)
+            let checkEquivalence = selection.equivalentCases?.contains(name) == true
+            let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
+                                       checkEquivalence: checkEquivalence)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
                 FileHandle.standardOutput.write(Data(("RESVG_RESULT " + json + "\n").utf8))
@@ -292,6 +351,7 @@ final class ResvgSuiteTests: XCTestCase {
                         XCTAssertLessThan(try XCTUnwrap(row.meanOnWhite, json), 3, json)
                         XCTAssertLessThan(try XCTUnwrap(row.outliersOnWhite, json), 0.055, json)
                     }
+                    if checkEquivalence { XCTAssertEqual(row.equivalentPixels, true, json) }
                 }
             }
             await renderer.trim()

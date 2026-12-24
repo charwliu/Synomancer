@@ -400,6 +400,24 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(a == b)
     }
 
+    func testIgnoredGraphemeCoordinatePreservesTextPixels() async throws {
+        func drawing(_ x: String, _ y: String) throws -> SVGScene {
+            try scene("""
+            <svg width="128" height="96">
+              <text x="\(x)" y="\(y)" font-family="Times" font-size="36">ÅV</text>
+            </svg>
+            """)
+        }
+        let reference = try drawing("24", "80")
+        let positioned = try drawing("24 100", "80 24")
+        let baseline = try system(reference, 128, 96)
+        XCTAssertTrue(baseline.contains { $0 != 0 })
+        XCTAssertTrue(try baseline == system(positioned, 128, 96))
+        let expected = try await compare(reference, label: "grapheme-reference")
+        let actual = try await compare(positioned, label: "grapheme-coordinates")
+        XCTAssertTrue(expected == actual)
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

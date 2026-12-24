@@ -42,6 +42,18 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(next.y, 80, accuracy: 0.01)
     }
 
+    func testIgnoredAbsoluteCoordinateDoesNotSplitShaping() throws {
+        let natural = try scene("<text x='24' y='80' font-size='32' font-family='Times'>ÅV</text>")
+        let positioned = try scene("<text x='24 300' y='80 150' font-size='32' font-family='Times'>ÅV</text>")
+        let expected = layouts(natural)
+        let actual = layouts(positioned)
+        XCTAssertEqual(actual.map { $0.geometry.mapping.coverage.bounds }, [0..<3])
+        XCTAssertEqual(actual.flatMap { $0.geometry.mapping.carets.map(\.position) },
+                       expected.flatMap { $0.geometry.mapping.carets.map(\.position) })
+        XCTAssertEqual(actual.flatMap { $0.text.runs.flatMap(\.glyphs).map(\.id.value) },
+                       expected.flatMap { $0.text.runs.flatMap(\.glyphs).map(\.id.value) })
+    }
+
     func testFontRelativeTextCoordinatesUseFontMetrics() throws {
         let drawing = try scene("<text x='0.5em' y='3.1ex' font-size='48'>Text</text>")
         let layout = try XCTUnwrap(layouts(drawing).first)
