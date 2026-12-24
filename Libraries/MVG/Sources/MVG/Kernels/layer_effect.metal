@@ -188,8 +188,21 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::write> dst [[texture(2)]],
                          constant float *p [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
     constexpr sampler linearPixel(coord::pixel, address::clamp_to_zero, filter::linear);
+    uint operation = uint(p[0]);
+    if (operation == 18) {
+        uint axis = uint(p[1]);
+        uint length = axis == 0 ? src.get_width() : src.get_height();
+        uint2 at = axis == 0 ? uint2(0, xy.x) : uint2(xy.x, 0);
+        float4 sum = float4(0);
+        for (uint i = 0; i < length; ++i) {
+            at[axis] = i;
+            sum += src.read(at);
+            dst.write(sum, at);
+        }
+        return;
+    }
     float4 a = src.read(xy);
-    switch (uint(p[0])) {
+    switch (operation) {
         case 1:
             a = src.sample(linearPixel, float2(xy) + 0.5f - float2(p[1], p[2]));
             break;
@@ -315,6 +328,26 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                 int2 l = int2(xy) - i * direction, r = int2(xy) + i * direction;
                 if (all(l >= 0)) a += src.read(uint2(l)) * p[4+i];
                 if (all(r < extent)) a += src.read(uint2(r)) * p[4+i];
+            }
+            if (p[3] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[3]) * a.a;
+            break;
+        }
+        case 19: {
+            uint axis = uint(p[1]);
+            uint length = axis == 0 ? src.get_width() : src.get_height();
+            uint position = xy[axis];
+            uint2 at = xy;
+            a = float4(0);
+            for (uint i = 0; i < uint(p[2]); ++i) {
+                uint radius = uint(p[4 + 2 * i]);
+                at[axis] = min(position + radius, length - 1);
+                float4 upper = src.read(at);
+                float4 lower = float4(0);
+                if (position > radius) {
+                    at[axis] = position - radius - 1;
+                    lower = src.read(at);
+                }
+                a += (upper - lower) * p[5 + 2 * i];
             }
             if (p[3] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[3]) * a.a;
             break;

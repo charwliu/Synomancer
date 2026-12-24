@@ -5,6 +5,7 @@
 
 import Accelerate
 import CoreGraphics
+@_spi(Rendering) import GraphicsCore
 import GraphicsCoreCG
 @_spi(MVG) import SVG
 
@@ -411,31 +412,69 @@ extension Planner {
     // Keep unquantized alpha and two reusable float planes. Both axes operate
     // on premultiplied channels in the primitive's color space.
     private func blur(_ input: CGContext, _ output: CGContext, x: Double, y: Double, linear: Bool) throws {
-        let count = input.width * input.height
-        var axes: [(width: UInt32, height: UInt32, weights: [Float])] = []
-        for (axis, sigma) in [x, y].enumerated() where sigma != 0 {
-            guard sigma > 0, sigma <= 256 else { throw SVGError.limitExceeded }
-            let radius = Int(ceil(sigma * 3))
-            guard count <= 256_000_000 / (2 * radius + 1) else { throw SVGError.limitExceeded }
-            let weights = (-radius...radius).map { i -> Float in
-                let z = Double(i) / sigma
-                return Float((8192 * exp(-0.5 * z * z)).rounded())
-            }
-            let sum = weights.reduce(0, +)
-            let n = UInt32(weights.count)
-            axes.append((axis == 0 ? n : 1, axis == 1 ? n : 1, weights.map { $0 / sum }))
+        enum Pass {
+            case direct(axis: Int, weights: [Float])
+            case summedBoxes(axis: Int, boxes: [GaussianKernel.Box])
         }
+        let count = input.width * input.height
+        let sizes = [input.width, input.height]
+        var passes: [Pass] = []
+        var prefixLength = 0
+        for (axis, sigma) in [x, y].enumerated() where sigma != 0 {
+            guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis], pixels: count) else {
+                throw SVGError.limitExceeded
+            }
+            switch kernel {
+            case .direct(let half):
+                passes.append(.direct(axis: axis, weights: Array(half.dropFirst().reversed()) + half))
+            case .summedBoxes(let boxes):
+                prefixLength = max(prefixLength, sizes[axis])
+                passes.append(.summedBoxes(axis: axis, boxes: boxes))
+            }
+        }
+        let prefixBytes = prefixLength * MemoryLayout<Float>.stride
+        guard prefixBytes <= remaining else { throw SVGError.limitExceeded }
+        remaining -= prefixBytes
+        let prefix = prefixLength > 0 ? UnsafeMutablePointer<Float>.allocate(capacity: prefixLength) : nil
+        defer { prefix?.deallocate() }
         try filterPlanes(input, output, linear: linear) { plane, scratch in
             func buffer(_ data: UnsafeMutablePointer<Float>) -> vImage_Buffer {
                 vImage_Buffer(data: data, height: UInt(input.height), width: UInt(input.width),
                               rowBytes: input.width * MemoryLayout<Float>.stride)
             }
-            for axis in axes {
+            for pass in passes {
                 try Task.checkCancellation()
-                var from = buffer(plane), to = buffer(scratch)
-                let status = vImageConvolve_PlanarF(&from, &to, nil, 0, 0, axis.weights, axis.height, axis.width,
-                                                   0, vImage_Flags(kvImageBackgroundColorFill))
-                guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
+                switch pass {
+                case .direct(let axis, let weights):
+                    let n = UInt32(weights.count)
+                    var from = buffer(plane), to = buffer(scratch)
+                    let status = vImageConvolve_PlanarF(&from, &to, nil, 0, 0, weights,
+                        axis == 0 ? 1 : n, axis == 0 ? n : 1, 0, vImage_Flags(kvImageBackgroundColorFill))
+                    guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
+                case .summedBoxes(let axis, let boxes):
+                    guard let prefix else { throw SVGError.invalidDocument }
+                    let length = sizes[axis]
+                    let stride = axis == 0 ? 1 : input.width
+                    let lineStride = axis == 0 ? input.width : 1
+                    for line in 0..<sizes[1 - axis] {
+                        try Task.checkCancellation()
+                        let offset = line * lineStride
+                        var sum: Float = 0
+                        for i in 0..<length {
+                            sum += plane[offset + i * stride]
+                            prefix[i] = sum
+                        }
+                        for i in 0..<length {
+                            var value: Float = 0
+                            for box in boxes {
+                                let hi = min(i + box.radius, length - 1)
+                                let lo = i > box.radius ? prefix[i - box.radius - 1] : 0
+                                value += (prefix[hi] - lo) * box.weight
+                            }
+                            scratch[offset + i * stride] = value
+                        }
+                    }
+                }
                 swap(&plane, &scratch)
             }
         }

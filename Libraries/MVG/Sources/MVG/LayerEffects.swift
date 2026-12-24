@@ -205,6 +205,7 @@ struct EffectPass: Sendable {
     let input, other, target: Int
     let values: [Float]
     var turbulence: LayerTurbulence?
+    var scanAxis: Int?
 
     func encode(_ command: any MTLCommandBuffer, _ textures: [any MTLTexture],
                 _ pipelines: inout Pipelines) throws {
@@ -224,8 +225,15 @@ struct EffectPass: Sendable {
             encoder.setTexture(textures[target], index: 2)
         }
         values.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
-        encoder.dispatchThreads(.init(width: textures[target].width, height: textures[target].height, depth: 1),
-                                threadsPerThreadgroup: .init(width: 8, height: 8, depth: 1))
+        let target = textures[target]
+        if let scanAxis {
+            let lines = scanAxis == 0 ? target.height : target.width
+            encoder.dispatchThreads(.init(width: lines, height: 1, depth: 1),
+                                    threadsPerThreadgroup: .init(width: state.threadExecutionWidth, height: 1, depth: 1))
+        } else {
+            encoder.dispatchThreads(.init(width: target.width, height: target.height, depth: 1),
+                                    threadsPerThreadgroup: .init(width: 8, height: 8, depth: 1))
+        }
     }
 }
 

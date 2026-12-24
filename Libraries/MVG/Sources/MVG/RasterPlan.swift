@@ -1,3 +1,4 @@
+@_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import struct GraphicsCore.Rect2D
 import CoreGraphics
 import Metal
@@ -256,14 +257,16 @@ extension RasterPlan {
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
         func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil,
-                  intermediate: Bool = false, turbulence: LayerTurbulence? = nil) throws {
+                  intermediate: Bool = false, turbulence: LayerTurbulence? = nil, scanAxis: Int? = nil) throws {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide || intermediate,
-                                         halfPrecision: intermediate && !plan.wide))
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height,
+                                         floating: plan.wide || intermediate || scanAxis != nil,
+                                         halfPrecision: intermediate && !plan.wide && scanAxis == nil))
             plan.effects[plan.batches.count, default: []].append(
-                EffectPass(input: output, other: other ?? output, target: id, values: values, turbulence: turbulence))
+                EffectPass(input: output, other: other ?? output, target: id, values: values,
+                           turbulence: turbulence, scanAxis: scanAxis))
             output = id
         }
         // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
@@ -443,24 +446,29 @@ extension RasterPlan {
                 }
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
+                let sizes = [rect.width, rect.height]
                 let direction = transfer(linear)
                 for (axis, sigma) in axes {
-                    guard sigma > 0, sigma <= 256 else { throw MVGError.capacityExceeded }
-                    let radius = Int(ceil(3 * sigma))
-                    guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1)
-                    else { throw MVGError.capacityExceeded }
-                    let weights = (0...radius).map { i -> Float in
-                        let t = Double(i) / sigma
-                        return Float((8192 * exp(-0.5 * t * t)).rounded())
+                    guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis],
+                                                       pixels: rect.width * rect.height) else {
+                        throw MVGError.capacityExceeded
                     }
-                    let sum = weights[0] + 2 * weights.dropFirst().reduce(0, +)
                     // Convert once per pixel, never once per convolution sample.
                     if axis == axes.first?.offset, direction != 0 {
                         try step(&self, [11, direction], intermediate: true)
                     }
                     let last = axis == axes.last?.offset
-                    let params: [Float] = [4, Float(axis), Float(radius), last ? -direction : 0]
-                    try step(&self, params + weights.map { $0 / sum }, intermediate: !last)
+                    let restoreColor = last ? -direction : 0
+                    switch kernel {
+                    case .direct(let weights):
+                        let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
+                        try step(&self, params + weights, intermediate: !last)
+                    case .summedBoxes(let boxes):
+                        try step(&self, [18, Float(axis)], scanAxis: axis)
+                        let params: [Float] = [19, Float(axis), Float(boxes.count), restoreColor]
+                        try step(&self, params + boxes.flatMap { [Float($0.radius), $0.weight] },
+                                 intermediate: !last)
+                    }
                 }
             }
             results.append(output)

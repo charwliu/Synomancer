@@ -148,7 +148,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 - feImage 支持以图片替换滤镜输入，保留源对象的语义及命中。按 primitiveUnits 和 preserveAspectRatio 在完整子区域内定位图片，随后按滤镜区域裁剪。首步且无需保留原图时直接替换绘制输入。其他位置将图片记录为独立的滤镜输入，后续可以按结果名引用。同文档片段重用定义展开，保留节点的样式和变换，并按原语坐标系放置。空引用、缺失片段及指向当前展开祖先的引用产生透明输入。其他资源或配额错误仍按原有规则处理。位图上的 image-rendering="optimizeSpeed" 属性令系统和 Metal 使用最近邻采样，矢量图片保留路径。
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
-- [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。形态学与高斯模糊复用两个 Float 工作平面和一个 Alpha 平面，按每像素 12 字节计入临时预算。形态学另计按最长边分配的 Int 单调队列，逐行或逐列线性扫描。高斯模糊用 Accelerate 分轴卷积，单轴标准差最多 256 设备像素，单次卷积最多 2.56 亿像素采样。组与定义递归最多 128 层。超限或不支持时直接报错。
+- [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。形态学与高斯模糊复用两个 Float 工作平面和一个 Alpha 平面，按每像素 12 字节计入临时预算。形态学另计按最长边分配的 Int 单调队列。高斯模糊在单轴标准差不超过 256 设备像素且满足采样预算时使用 Accelerate 直接卷积。宽核用一条可复用的 Float 前缀和缓冲区与最多 48 项盒核加权求和，缓冲区计入原预算。两种路径均保留每轴 2.56 亿的工作量上限。组与定义递归最多 128 层。超限或不支持时直接报错。
 
 ## Metal 录制
 
@@ -357,6 +357,12 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | `huge-region.svg` | 0.425 | 0.429 |
 | `recursive-xlink-href.svg` | 0.399 | 0.404 |
 | `self-recursive-xlink-href.svg` | 0.399 | 0.404 |
+
+#### MVG 第四十五阶段宽高斯核
+
+`huge-stdDeviation.svg` 在 500 × 500 的参考图倍率下使用标准差 2,500 设备像素。完整高斯核按三倍标准差截断并归一化，区域外按透明黑计入。基于 400 × 400 像素实色矩形，离散高斯在中心的理论 Alpha 约为 1/255，原参考图中心为 197/255。两端的系统和 Metal 路径均进入绘制，平均 RGBA 通道差分别约为 57.535 和 57.537，仍保留为调查差异。原图及严格阈值保持原样。[Filter Effects Level 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement)
+
+[专项像素测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)用独立的离散高斯求和核验混合半径、双轴宽核、半透明输入、两种插值空间和原语子区域。Metal 局部重放与整页裁切逐字节比较。
 
 ## 实施进展
 

@@ -8,7 +8,7 @@
 
 ## 包边界
 
-目标为一个包提供三个独立产品及同名 Target。GraphicsCore 仅依赖 Swift 标准库，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+目标为一个包提供三个独立产品及同名 Target。GraphicsCore 使用 Swift 标准库和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
 | 包 | 依赖 | 入口 |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 共享枚举 `GraphicsCore.ColorSpace` 描述颜色值、图像和渐变插值使用的色彩空间。内建空间为 sRGB、线性 sRGB 和 Display P3，ICC 以配置文件字节表示。平台桥接层负责转换为 `CGColorSpace`。
 
-[包清单](Package.swift) 的 GraphicsCore 仅依赖 Swift 标准库。已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
+[包清单](Package.swift) 的 GraphicsCore 已实现双精度几何、路径测量、SRGBA、ColorValue、画刷、描边和 Paint。ImageID 与 Pattern 只传递标识、步长及变换。不同颜色空间之间的转换和渐变采样由后端执行。
 
 - [曲线测量](Sources/GraphicsCore/Geometry/PathMeasure.swift) 用导数根计算边界，长度、单位切向和填充命中按给定误差细分后的折线计算。最大深度 32，路径元素和细分节点合计上限 1,048,576。空路径边界为零矩形，不能采样。
 - [ICC 校验](Sources/GraphicsCore/Color/RGBProfile.swift) 支持 RGB 到 XYZ 的 v2/v4 矩阵与曲线子集，配置最大 4 MiB，标签最多 4096 个。要求白点、非奇异矩阵与三个色调曲线。只做结构和参数检查，实际输出前由后端验证目标转换。未支持的配置不得回退到 sRGB。
@@ -50,6 +50,7 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 ## 资源与平台转换
 
 - [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源表](Sources/GraphicsCore/Resource/ResourceTable.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
+- [共享高斯核](Sources/GraphicsCore/Image/GaussianKernel.swift) 作为 Rendering SPI 提供设备像素下的直接卷积权重和有采样上限的宽核计划。系统和 Metal 渲染器各自负责前缀和计算、表面保留及资源计费。
 - [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文本绘制对象](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
 - [文本索引](Sources/GraphicsCore/TextMapping/TextIndexMap.swift) 每段一次建立标量和字素边界表，按二分查找转换偏移。[字形映射](Sources/GraphicsCore/TextMapping/TextMapping.swift) 支持视觉顺序、跨 run 的来源和空锚点。[投影](Sources/GraphicsCore/TextMapping/TextProjection.swift) 在两份文本之间转换选区和光标。实际行命中由布局器实现 [TextGeometry](Sources/GraphicsCore/TextGeometry/TextGeometry.swift)。
 - [GraphicsCoreCG](Sources/GraphicsCoreCG/GraphicsCG.swift) 单独发布。闭合后可从子路径起点继续画线。连续 move 或连续 close 不能无损往返，转换时报告 unsupported。颜色先转扩展 sRGB 再检查通道范围。

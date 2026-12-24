@@ -42,6 +42,19 @@ private func renderSVG(_ doc: SVGMVGDocument, tile: PixelRect? = nil) async thro
     return imageBytes(result.texture)
 }
 
+private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
+    let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.translateBy(x: 0, y: CGFloat(height))
+    context.scaleBy(x: 1, y: -1)
+    try SVGSystemRenderer.draw(scene, in: context)
+    context.flush()
+    return try withExtendedLifetime(context) {
+        Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: width * height * 4))
+    }
+}
+
 final class SVGTests: XCTestCase, @unchecked Sendable {
     func testSVGDecorationLonghands() async throws {
         let data = Data("""
@@ -397,22 +410,10 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             """
             return try SVGDocument(data: Data(xml.utf8), source: "blur.svg", limits: SVGLimits()).scene()
         }
-        func systemPixels(_ scene: SVGScene) throws -> [UInt8] {
-            let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 80, bitsPerComponent: 8,
-                bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.translateBy(x: 0, y: 80)
-            context.scaleBy(x: 1, y: -1)
-            try SVGSystemRenderer.draw(scene, in: context)
-            context.flush()
-            return try withExtendedLifetime(context) {
-                Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 100 * 80 * 4))
-            }
-        }
         let oversized = try scene(origin: -10000, extent: 100000)
         let finite = try scene(origin: 0, extent: 100)
-        let system = try systemPixels(oversized)
-        XCTAssertEqual(system, try systemPixels(finite))
+        let system = try renderSystemSVG(oversized, width: 100, height: 80)
+        XCTAssertEqual(system, try renderSystemSVG(finite, width: 100, height: 80))
         let document = try SVGMVGDocument(scene: oversized)
         let metal = try await renderSVG(document)
         let finiteMetal = try await renderSVG(SVGMVGDocument(scene: finite))
@@ -426,6 +427,48 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let partial = try await renderSVG(document, tile: tile)
         let cropped = (25..<45).flatMap { y in Array(metal[(y * 100 + 15) * 4..<(y * 100 + 60) * 4]) }
         XCTAssertEqual(partial, cropped)
+    }
+
+    func testLargeSVGBlurPreservesGaussianMassAndLocalReplay() async throws {
+        func coverage(at pixel: Int, ink: Range<Int>, sigma: Double) -> Double {
+            let radius = Int(ceil(3 * sigma))
+            func weight(_ offset: Int) -> Double {
+                let distance = Double(offset) / sigma
+                return abs(offset) <= radius ? exp(-0.5 * distance * distance) : 0
+            }
+            let total = (-radius...radius).reduce(0) { $0 + weight($1) }
+            return ink.reduce(0) { $0 + weight($1 - pixel) } / total
+        }
+        let width = 320, height = 128
+        for (sigmaX, sigmaY, colorSpace) in [(300.0, 2.0, "sRGB"), (300.0, 400.0, "linearRGB")] {
+            let xml = """
+            <svg width="\(width)" height="\(height)">
+              <filter id="blur" filterUnits="userSpaceOnUse" x="0" y="0" width="320" height="128"
+                      color-interpolation-filters="\(colorSpace)">
+                <feGaussianBlur stdDeviation="\(sigmaX) \(sigmaY)" x="10" y="10" width="300" height="108"/>
+              </filter>
+              <rect x="40" y="38" width="240" height="52" fill="#2080c0" fill-opacity=".5" filter="url(#blur)"/>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "wide-blur.svg", limits: SVGLimits()).scene()
+            let system = try renderSystemSVG(scene, width: width, height: height)
+            let document = try SVGMVGDocument(scene: scene)
+            let metal = try await renderSVG(document)
+            for (x, y) in [(12, 64), (160, 38), (160, 64), (308, 84), (9, 64)] {
+                let alpha = x < 10 ? 0 : 0.5 * coverage(at: x, ink: 40..<280, sigma: sigmaX)
+                    * coverage(at: y, ink: 38..<90, sigma: sigmaY)
+                let offset = (y * width + x) * 4
+                for (channel, component) in [32.0, 128, 192, 255].enumerated() {
+                    let expected = Int((component * alpha).rounded())
+                    XCTAssertEqual(Int(system[offset + channel]), expected, accuracy: 1, "system (\(x), \(y))")
+                    XCTAssertEqual(Int(metal[offset + channel]), expected, accuracy: 1, "Metal (\(x), \(y))")
+                }
+            }
+            let tile = PixelRect(x: 99, y: 32, width: 92, height: 33)
+            let partial = try await renderSVG(document, tile: tile)
+            let crop = (32..<65).flatMap { y in Array(metal[(y * width + 99) * 4..<(y * width + 191) * 4]) }
+            XCTAssertEqual(partial, crop)
+        }
     }
 
     func testFilterNamedInputsPaintAndBackdrop() async throws {
