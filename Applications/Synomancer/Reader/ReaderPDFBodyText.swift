@@ -166,11 +166,11 @@ enum ReaderPDFBodyText {
 
     private static func continuesEditingParagraph(_ next: ReaderPDFTranslation.Line, after previous: ReaderPDFTranslation.Line,
                                                   first: ReaderPDFTranslation.Line) -> Bool {
-        if startsListItem(next.text) { return false }
+        if ReaderPDFTranslation.startsListItem(next.text) { return false }
         guard let before = previous.bounds, let current = next.bounds else { return true }
         let height = max(before.height, current.height)
         guard min(before.height, current.height) >= height * 0.83 else { return false }
-        if startsListItem(first.text) {
+        if ReaderPDFTranslation.startsListItem(first.text) {
             let advance = current.midY - before.midY
             let markerX = first.bounds?.minX ?? before.minX
             let endsSentence = previous.text.last.map { ".!?。！？；;".contains($0) } ?? false
@@ -178,17 +178,6 @@ enum ReaderPDFBodyText {
             return advance < height * 1.55 && current.minX >= markerX
         }
         return true
-    }
-
-    private static func startsListItem(_ text: String) -> Bool {
-        guard let first = text.first else { return false }
-        if "•‣◦▪▫●○∙".contains(first) { return true }
-        guard first.isNumber else { return false }
-        let suffix = text.drop(while: \.isNumber)
-        guard let marker = suffix.first else { return false }
-        let content = suffix.dropFirst()
-        if "、）".contains(marker) { return !content.isEmpty }
-        return ".)．".contains(marker) && content.first?.isWhitespace == true
     }
 
     static func selections(for ranges: [Range<Int>], on page: PDFPage) -> [PDFSelection]? {

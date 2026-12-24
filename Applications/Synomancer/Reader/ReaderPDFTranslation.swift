@@ -420,7 +420,8 @@ enum ReaderPDFTranslation {
     }
 
     private static func continuesAtBoundary(_ before: Line, _ after: Line, _ outgoing: ColumnMetrics, _ incoming: ColumnMetrics) -> Bool {
-        guard let a = before.bounds, let b = after.bounds,
+        guard !after.startsParagraph, !startsListItem(after.text),
+              let a = before.bounds, let b = after.bounds,
               let last = before.text.last(where: \.isLetter), let first = after.text.first(where: \.isLetter),
               ReaderTranslationText.isCJK(last) == ReaderTranslationText.isCJK(first) else { return false }
         let height = max(a.height, b.height)
@@ -443,7 +444,8 @@ enum ReaderPDFTranslation {
 
     private static func paragraphLines(_ lines: [Line]) -> [[Line]] {
         let advances = zip(lines, lines.dropFirst()).compactMap { before, after -> CGFloat? in
-            guard !after.startsParagraph, let a = before.bounds, let b = after.bounds else { return nil }
+            guard !after.startsParagraph, !startsListItem(after.text),
+                  let a = before.bounds, let b = after.bounds else { return nil }
             let height = max(a.height, b.height)
             let advance = b.midY - a.midY
             return abs(a.minX - b.minX) < height * 0.7 && advance > height * 0.4 && advance < height * 2.15
@@ -454,13 +456,15 @@ enum ReaderPDFTranslation {
         var previous: Line?
         for line in lines {
             guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { previous = nil; continue }
-            if let previousLine = previous, !line.startsParagraph, let row = joinedRow(previousLine, line) {
+            let startsParagraph = line.startsParagraph || startsListItem(line.text)
+            if let previousLine = previous, !startsParagraph, let row = joinedRow(previousLine, line) {
                 result[result.count - 1].append(line)
                 // Measure the next line's indent from the complete visual row.
                 previous = row
                 continue
             }
-            if let previous, !line.startsParagraph, continues(previous, line, normalAdvance: normalAdvance) {
+            if let previous, !startsParagraph,
+               continues(previous, line, normalAdvance: normalAdvance, first: result[result.count - 1][0]) {
                 result[result.count - 1].append(line)
             } else {
                 result.append([line])
@@ -481,10 +485,17 @@ enum ReaderPDFTranslation {
         return Line(text: after.text, page: after.page, bounds: a.union(b), sourceRange: after.sourceRange)
     }
 
-    private static func continues(_ before: Line, _ after: Line, normalAdvance: CGFloat) -> Bool {
+    private static func continues(_ before: Line, _ after: Line, normalAdvance: CGFloat, first: Line? = nil) -> Bool {
         guard let a = before.bounds, let b = after.bounds else { return true }
         let height = max(a.height, b.height)
         let advance = b.midY - a.midY
+        if let first, startsListItem(first.text), let leading = first.bounds {
+            let endsSentence = before.text.last.map { ".!?。！？；;".contains($0) } ?? false
+            if endsSentence, b.minX <= leading.minX + height * 0.8 { return false }
+            if b.minX > leading.minX + height * 0.8, b.minX <= max(a.minX, leading.minX) + height * 1.8,
+               advance > height * 0.35, advance <= max(height * 1.55, normalAdvance * 1.25),
+               min(a.height, b.height) >= height * 0.68 { return true }
+        }
         let aligned = b.minX <= a.minX + height * 0.8
         let overlaps = min(a.maxX, b.maxX) > max(a.minX, b.minX)
         // A short final line can end at or just before the first-line indent.
@@ -494,6 +505,18 @@ enum ReaderPDFTranslation {
             && before.text.last.map { !".!?。！？；;".contains($0) } == true
         return aligned && (overlaps || shortTail) && advance > height * 0.35 && advance <= max(height * 1.75, normalAdvance * 1.4)
             && min(a.height, b.height) >= height * 0.68
+    }
+
+    static func startsListItem(_ text: String) -> Bool {
+        let content = text.drop(while: \.isWhitespace)
+        guard let first = content.first else { return false }
+        if "•‣◦▪▫●○∙".contains(first) { return true }
+        guard first.isNumber else { return false }
+        let suffix = content.drop(while: \.isNumber)
+        guard let marker = suffix.first else { return false }
+        let rest = suffix.dropFirst()
+        if "、）".contains(marker) { return !rest.isEmpty }
+        return ".)．".contains(marker) && rest.first?.isWhitespace == true
     }
 
     private static func columns(in lines: [Line], keepsWrappedSpanningRows: Bool = false) -> [[Line]] {

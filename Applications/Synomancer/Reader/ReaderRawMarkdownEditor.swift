@@ -205,12 +205,24 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard window?.firstResponder === self, selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
-                  event.charactersIgnoringModifiers?.lowercased() == "c"
+            guard window?.firstResponder === self,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
             else { return super.performKeyEquivalent(with: event) }
-            copy(nil)
-            return true
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c" where selectedRanges.contains(where: { $0.rangeValue.length > 0 }):
+                copy(nil)
+                return true
+            case "v" where isEditable:
+                paste(nil)
+                return true
+            default:
+                return super.performKeyEquivalent(with: event)
+            }
+        }
+
+        override func paste(_ sender: Any?) {
+            guard isEditable else { return }
+            pasteAsPlainText(sender)
         }
     }
 
@@ -381,6 +393,11 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
             let copy = UIKeyCommand(input: "c", modifierFlags: .command, action: #selector(copy(_:)))
             copy.wantsPriorityOverSystemBehavior = true
             commands.append(copy)
+            if isEditable {
+                let paste = UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(paste(_:)))
+                paste.wantsPriorityOverSystemBehavior = true
+                commands.append(paste)
+            }
             return commands
         }
 
@@ -395,6 +412,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         editor.sourceCoordinator = context.coordinator
         editor.noteUndo = undo
         editor.isEditable = editable
+        editor.allowsEditingTextAttributes = false
         editor.isHidden = !visible
         editor.isAccessibilityElement = visible
         editor.accessibilityElementsHidden = !visible

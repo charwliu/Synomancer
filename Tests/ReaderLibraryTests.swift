@@ -92,6 +92,10 @@ struct ReaderLibraryTests {
             try await checkMarkdownPreviewReading()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--note-paste" {
+            checkRawMarkdownPaste()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--ebook-containers" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -264,11 +268,16 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-list-copy" {
+            try checkPDFListCopy(sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-narration" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
             try checkPDFTranslation(in: root)
+            try checkPDFListCopy()
             try checkPDFTaggedTranslation(in: root)
             try checkPDFSpeech(in: root)
             try await checkRasterPDFNarration(in: root)
@@ -2719,6 +2728,62 @@ struct ReaderLibraryTests {
         precondition(!external.contains("Book.epub") && external != ReaderWindow.frameKey(for: "file:/tmp/Other.epub"))
         #endif
         precondition(id != ReaderWindow.bookID(.init(bookID: scope.bookID, number: 1), account: account))
+    }
+
+    @MainActor
+    private static func checkPDFListCopy(sample: URL? = nil) throws {
+        let data = NSMutableData()
+        let consumer = try expect(CGDataConsumer(data: data))
+        var paper = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let pdf = try expect(CGContext(consumer: consumer, mediaBox: &paper, nil))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 14, nil)
+        pdf.beginPDFPage(nil)
+        let rows: [(String, CGFloat, CGFloat)] = [
+            ("The following entries are separate:", 40, 245),
+            ("• First entry wraps onto", 40, 227),
+            ("the next visual line;", 53, 209),
+            ("• Second entry ends the list.", 40, 191),
+            ("The closing paragraph starts", 40, 173),
+            ("on a separate line and continues.", 40, 155)
+        ]
+        for (text, x, y) in rows {
+            let style = NSAttributedString(string: text, attributes: [.font: font])
+            pdf.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(style), pdf)
+        }
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let document = try expect(PDFDocument(data: data as Data))
+        let page = try expect(document.page(at: 0))
+        let selection = try expect(page.selection(for: paper))
+        let copyView = ReaderPDFNavigationView(frame: paper)
+        copyView.document = document
+        copyView.setCurrentSelection(selection, animate: false)
+        let expected = """
+        The following entries are separate:
+        • First entry wraps onto the next visual line;
+        • Second entry ends the list.
+        The closing paragraph starts on a separate line and continues.
+        """
+        precondition(copyView.selectedReaderTextForCopy == expected, copyView.selectedReaderTextForCopy ?? "")
+
+        if let sample {
+            let book = try expect(PDFDocument(url: sample))
+            let sourcePage = try expect((0..<book.pageCount).compactMap { book.page(at: $0) }
+                .first { $0.string?.contains("每一级别独立而又可联立") == true })
+            let source = try expect(sourcePage.string) as NSString
+            let start = source.range(of: "在以 1 分钟 K 线为来源")
+            let end = source.range(of: "出现小级别买点。")
+            precondition(start.location != NSNotFound && end.location != NSNotFound && start.location < end.location)
+            let selected = try expect(sourcePage.selection(for: NSRange(start.location..<NSMaxRange(end))))
+            copyView.document = book
+            copyView.setCurrentSelection(selected, animate: false)
+            let lines = try expect(copyView.selectedReaderTextForCopy).split(separator: "\n")
+            precondition(lines.count == 5, lines.joined(separator: "\n"))
+            precondition(lines[1].hasPrefix("• 1L3") && lines[2].hasPrefix("• 1L2") && lines[3].hasPrefix("• 1L1"))
+            precondition(lines[4].hasPrefix("这些判断并不冲突") && lines[4].hasSuffix("出现小级别买点。"))
+        }
+        print("PDF copy preserved bullet and paragraph boundaries and joined wrapped continuation lines")
     }
 
     @MainActor
@@ -13670,6 +13735,7 @@ struct ReaderLibraryTests {
         checkMarkdownEmptyCodeFences()
         try checkMarkdownNoteLinks()
         checkRawMarkdownLineDeletion()
+        checkRawMarkdownPaste()
         checkStreamingMarkdownPreview()
         checkMarkdownModeTransfer()
         checkNoteSourceReturn()
@@ -14040,6 +14106,23 @@ struct ReaderLibraryTests {
         let singleBreak = ReaderMarkdownDocument("甲\r\n\r\n<br>\r\n<BR />\r\n**乙🙂**")
         precondition(singleBreak.text == "甲\n\n\n乙🙂")
         print("Raw Markdown Delete merged LF and CRLF without changing neighboring Unicode or Markdown")
+    }
+
+    @MainActor
+    private static func checkRawMarkdownPaste() {
+        let editor = ReaderRawMarkdownEditor.TextView(frame: .zero)
+        editor.isEditable = true
+        editor.isRichText = false
+        editor.string = "前文 占位 后文"
+        editor.setSelectedRange((editor.string as NSString).range(of: "占位"))
+        let payload = "**正文👩🏽‍💻**\n• 保留项目符号"
+        let pasteboard = NSPasteboard(name: .init(UUID().uuidString))
+        defer { pasteboard.releaseGlobally() }
+        precondition(pasteboard.setString(payload, forType: .string))
+        precondition(editor.readSelection(from: pasteboard, type: .string))
+        precondition(editor.string.utf8.elementsEqual("前文 \(payload) 后文".utf8))
+        precondition(editor.selectedRange() == NSRange(location: ("前文 " + payload).utf16.count, length: 0))
+        print("Raw Markdown paste replaced the selection and kept Unicode, Markdown syntax, and line breaks")
     }
 
     private static func checkStreamingMarkdownPreview() {
