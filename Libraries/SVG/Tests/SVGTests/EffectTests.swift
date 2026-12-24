@@ -238,10 +238,25 @@ final class EffectTests: XCTestCase {
     func testEmptyFilterConsumesGroupBeforeMaskValidation() throws {
         let drawing = try scene("""
         <filter id="empty" width="0"><feFlood/></filter>
-        <rect width="80" height="40" filter="url(#empty)" mask="url(#missing)"/>
+        <rect width="80" height="40" filter="url(#empty)" mask="url(other.svg#m)"/>
         """)
         XCTAssertFalse(drawing.commands.contains { if case .path = $0 { return true }; return false })
         XCTAssertNotNil(drawing.hitTest(.init(x: 20, y: 20)))
+    }
+
+    func testInvalidLocalMasksAreTransparentAndExternalMasksAreRejected() throws {
+        let drawing = try scene("""
+        <rect id="wrong-kind" display="none" width="20" height="20"/>
+        <rect width="20" height="20" mask="url(#missing)"/>
+        <rect x="30" width="20" height="20" mask="url(#wrong-kind)"/>
+        """, bytes: 0)
+        XCTAssertTrue(groups(drawing).isEmpty)
+        XCTAssertFalse(drawing.commands.contains { if case .path = $0 { return true }; return false })
+        XCTAssertNotNil(drawing.hitTest(.init(x: 10, y: 10)))
+        XCTAssertNotNil(drawing.hitTest(.init(x: 40, y: 10)))
+        XCTAssertThrowsError(try scene("<rect width='20' height='20' mask='url(other.svg#m)'/>")) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
+        }
     }
 
     func testClosedMarkersAndArcVertices() throws {
@@ -273,7 +288,6 @@ final class EffectTests: XCTestCase {
         for xml in [
             "<clipPath id='c' clip-path='url(#c)'><rect width='1' height='1'/></clipPath><g clip-path='url(#c)'/>",
             "<pattern id='p' width='1' height='1'><rect width='2' height='2' fill='url(#p)'/></pattern><rect width='4' height='4' fill='url(#p)'/>",
-            "<mask id='m'><g mask='url(#m)'/></mask><rect width='10' height='10' mask='url(#m)'/>",
             "<marker id='a'><path d='M0 0L1 1' marker-end='url(#a)'/></marker><path d='M0 0L1 1' marker-end='url(#a)'/>"
         ] {
             XCTAssertThrowsError(try scene(xml)) {

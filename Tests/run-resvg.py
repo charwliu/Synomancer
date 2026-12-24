@@ -432,6 +432,7 @@ SMOKE = [
     # Transparent gradients, mask coverage and compositing.
     "masking/mask/color-interpolation=linearRGB.svg",
     "masking/mask/mask-on-child.svg",
+    "masking/mask/mask-type=invalid.svg",
     "masking/mask/mask-type=luminance.svg",
     "masking/mask/maskUnits=objectBoundingBox-with-percent.svg",
     "masking/mask/maskUnits=userSpaceOnUse-with-percent.svg",
@@ -440,6 +441,8 @@ SMOKE = [
     "masking/mask/maskUnits=userSpaceOnUse-without-rect.svg",
     "masking/mask/on-a-horizontal-line.svg",
     "masking/mask/nested-objectBoundingBox.svg",
+    "masking/mask/recursive.svg",
+    "masking/mask/self-recursive.svg",
     "masking/mask/simple-case.svg",
     "masking/mask/transform-has-no-effect.svg",
     "masking/mask/transform-on-shape.svg",

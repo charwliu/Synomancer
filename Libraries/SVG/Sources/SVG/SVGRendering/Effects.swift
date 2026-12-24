@@ -116,13 +116,40 @@ extension SceneBuilder {
      * @throws 当引用语法非法、指向外部资源、目标缺失或目标标签名不匹配时抛出错误。
      */
     func reference(_ value: String?, _ kind: String) throws -> Int? {
+        guard let fragment = try localFragment(value) else { return nil }
+        guard let id = document.ids[String(fragment.dropFirst())] else { throw SVGError.missingResource(fragment) }
+        guard document.nodes[id].name == kind else { throw SVGError.unsupported(kind) }
+        return id
+    }
+
+    private func localFragment(_ value: String?) throws -> String? {
         guard let value, value != "none" else { return nil }
         guard let ref = CSSSyntax.address(value[...], quoted: false), ref.rest.allSatisfy(\.isWhitespace)
             else { throw SVGError.unsupported(value) }
         guard ref.url.hasPrefix("#") else { throw SVGError.forbiddenResource }
-        guard let id = document.ids[String(ref.url.dropFirst())] else { throw SVGError.missingResource(ref.url) }
-        guard document.nodes[id].name == kind else { throw SVGError.unsupported(kind) }
-        return id
+        return ref.url
+    }
+
+    private enum MaskResolution {
+        case transparent
+        case definition(id: Int, area: Rect2D)
+
+        var isTransparent: Bool {
+            switch self {
+            case .transparent: return true
+            case .definition(_, let area): return area.size.width == 0 || area.size.height == 0
+            }
+        }
+    }
+
+    private func resolveMask(_ token: String?, space: EffectSpace) throws -> MaskResolution? {
+        guard !output.clipping, let token, token.lowercased() != "none",
+              let fragment = try localFragment(token) else { return nil }
+        guard let id = document.ids[String(fragment.dropFirst())],
+              document.nodes[id].name == "mask" else { return .transparent }
+        // Ignore only the recursive application on this expansion path.
+        guard !ancestors.contains(id) else { return nil }
+        return .definition(id: id, area: try space.rect(document.nodes[id].attributes, "maskUnits"))
     }
 
     /**
@@ -309,22 +336,17 @@ extension SceneBuilder {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = output.clipping ? nil : style["filter"]?.tokens
         let stages = try filterStages(filter, user: user, style: style)
-        if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
-           style["isolation"]?.tokens.lowercased() != "isolate",
-           (style["clip-path"]?.tokens ?? "none") == "none", (style["mask"]?.tokens ?? "none") == "none" {
-            output.commands.remove(at: index)
-            return
-        }
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
-        let maskGeometry = Result { () throws -> (id: Int, area: Rect2D)? in
-            guard !output.clipping, let id = try reference(style["mask"]?.tokens, "mask") else { return nil }
-            guard !ancestors.contains(id) else { throw SVGError.cyclicReference }
-            return (id, try space.rect(document.nodes[id].attributes, "maskUnits"))
+        let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
+        if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
+           style["isolation"]?.tokens.lowercased() != "isolate",
+           (style["clip-path"]?.tokens ?? "none") == "none", case .success(nil) = maskGeometry {
+            output.commands.remove(at: index)
+            return
         }
-        let maskArea = try? maskGeometry.get()?.area
-        let emptyMask = maskArea.map { $0.size.width == 0 || $0.size.height == 0 } ?? false
+        let emptyMask = (try? maskGeometry.get()?.isTransparent) ?? false
         let group = try emptyMask ? nil : filterGroup(index, style: style, space: space, world: world,
                                                      commandStart: commandStart, stages: stages)
         if group == nil && !emptyMask {
@@ -351,18 +373,14 @@ extension SceneBuilder {
             output.commands.removeSubrange(index...)
             return
         }
-        if let (id, area) = try maskGeometry.get() {
+        if case .definition(let id, let area) = try maskGeometry.get() {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
             try reserve(area, in: world)
             let (size, map) = try space.units(node.attributes["maskContentUnits"])
             let maskStyle = try gradients.style(id)
             linear = maskStyle["color-interpolation"]?.tokens.lowercased() == "linearrgb"
-            switch maskStyle["mask-type"]?.tokens ?? "luminance" {
-            case "alpha": mode = .alpha
-            case "luminance": mode = .luminance
-            default: throw SVGError.unsupported("mask-type")
-            }
+            mode = maskStyle["mask-type"]?.tokens.lowercased() == "alpha" ? .alpha : .luminance
             let content = try expand(id, key: k, user: size, mapping: map, placement: world, target: area)
             table[k] = try cropped(content.commands, to: area)
             mask = k

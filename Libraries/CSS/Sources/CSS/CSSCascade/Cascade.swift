@@ -98,9 +98,9 @@ public struct CSSCascade: Sendable {
                     try Task.checkCancellation()
                     throw CSSError.limitExceeded
                 }
-                if profile == .svg, declaration.name == "writing-mode",
-                   !CSSSyntax.mayUseVariables(declaration.value),
-                   CSSSyntax.invalidWritingMode(declaration.value) { continue }
+                if profile == .svg,
+                   Properties.invalidSVGValue(declaration.name, declaration.value),
+                   !CSSSyntax.mayUseVariables(declaration.value) { continue }
                 let priority = Priority(origin: origin, important: declaration.important, inline: inline,
                                         specificity: specificity, order: order)
                 func offer(_ key: String, _ value: CSSSyntax.Declaration) {
@@ -394,6 +394,18 @@ private enum Properties {
         return initial[name]
     }
 
+    static func invalidSVGValue(_ name: String, _ value: String) -> Bool {
+        switch name {
+        case "writing-mode":
+            return CSSSyntax.invalidWritingMode(value)
+        case "mask-type":
+            let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return keyword != "alpha" && keyword != "luminance" && !CSSSyntax.wide(keyword)
+        default:
+            return false
+        }
+    }
+
     /**
      * @brief 基于级联胜出声明与父级计算样式，完成自定义属性解析、变量展开、关键字处理并生成最终计算样式。
      *
@@ -439,8 +451,8 @@ private enum Properties {
             }
             bytes += tokens.utf8.count
             guard bytes <= 2_097_152 else { throw CSSError.limitExceeded }
-            // A winning var() that becomes invalid inherits at computed-value time.
-            if svg, key == "writing-mode", CSSSyntax.invalidWritingMode(tokens) { continue }
+            // An invalid winning var() leaves the inherited or initial value.
+            if svg, invalidSVGValue(key, tokens) { continue }
             let keyword = tokens.lowercased()
             let inherit = keyword == "inherit" || (keyword == "unset" && inherited.contains(key))
                 || (key == "color" && keyword == "currentcolor")

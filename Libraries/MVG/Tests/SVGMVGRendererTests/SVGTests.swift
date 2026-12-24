@@ -159,6 +159,64 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(partial, cropped)
     }
 
+    func testInvalidMaskValuesAndCyclesPreserveIndependentContent() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <mask id="a" mask-type="alpha" mask="url(#b)">
+            <rect width="100" height="80" fill="black" fill-opacity=".5"/>
+          </mask>
+          <mask id="b" mask-type="alpha" mask="url(#a)">
+            <rect width="100" height="80" fill="black" fill-opacity=".5"/>
+          </mask>
+          <mask id="child" mask-type="alpha">
+            <rect x="5" y="30" width="8" height="10" fill="black" fill-opacity=".5" mask="url(#child)"/>
+            <rect x="13" y="30" width="8" height="10" fill="black"/>
+          </mask>
+          <mask id="self" mask-type="alpha" mask="url(#self)">
+            <rect width="100" height="80" fill="black" fill-opacity=".5"/>
+          </mask>
+          <mask id="child-a" mask-type="alpha">
+            <rect width="100" height="80" fill="black" fill-opacity=".5" mask="url(#child-b)"/>
+          </mask>
+          <mask id="child-b" mask-type="alpha">
+            <rect width="100" height="80" fill="black" fill-opacity=".5" mask="url(#child-a)"/>
+          </mask>
+          <mask id="default" mask-type="invalid"><rect width="100" height="80" fill="black"/></mask>
+          <mask id="cascade" mask-type="alpha" style="mask-type: invalid">
+            <rect width="100" height="80" fill="black" fill-opacity=".5"/>
+          </mask>
+          <mask id="variable" style="mask-type: alpha; --mode: invalid; mask-type: var(--mode)">
+            <rect width="100" height="80" fill="black"/>
+          </mask>
+          <rect x="5" y="8" width="16" height="12" fill="lime" mask="url(#a)"/>
+          <rect x="26" y="8" width="16" height="12" fill="lime" mask="url(#b)"/>
+          <rect x="48" y="8" width="16" height="12" fill="lime" mask="url(#missing)"/>
+          <rect x="68" y="8" width="16" height="12" fill="lime" mask="url(#frame)"/>
+          <rect x="5" y="30" width="16" height="10" fill="lime" mask="url(#child)"/>
+          <rect x="26" y="30" width="16" height="10" fill="lime" mask="url(#default)"/>
+          <rect x="48" y="30" width="16" height="10" fill="lime" mask="url(#cascade)"/>
+          <rect x="68" y="30" width="16" height="10" fill="lime" mask="url(#variable)"/>
+          <rect x="5" y="48" width="16" height="10" fill="lime" mask="url(#self)"/>
+          <rect x="26" y="48" width="16" height="10" fill="lime" mask="url(#child-a)"/>
+          <rect x="48" y="48" width="16" height="10" fill="lime" mask="url(#child-b)"/>
+          <rect id="frame" x="90" y="4" width="8" height="70" fill="lime"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "mask-recovery.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let doc = try SVGMVGDocument(scene: scene)
+        let metal = try await renderSVG(doc)
+        for (x, y, alpha) in [(10, 14, 64), (34, 14, 64), (54, 14, 0), (72, 14, 0),
+                              (9, 35, 128), (17, 35, 255), (34, 35, 0), (54, 35, 128), (72, 35, 0),
+                              (10, 53, 128), (34, 53, 64), (54, 53, 64), (94, 70, 255)] {
+            let offset = (y * 100 + x) * 4
+            for (channel, expected) in [0, alpha, 0, alpha].enumerated() {
+                XCTAssertEqual(Int(system[offset + channel]), expected, accuracy: 1, "system (\(x), \(y))")
+                XCTAssertEqual(Int(metal[offset + channel]), expected, accuracy: 1, "Metal (\(x), \(y))")
+            }
+        }
+    }
+
     func testGradientsAndTiles() async throws {
         let doc = try document("""
         <defs>
