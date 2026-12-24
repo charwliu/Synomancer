@@ -469,9 +469,8 @@ final class SceneBuilder {
         let renderable = Self.renderableElements.contains(node.name)
         // Non-rendering nodes remain in the document for styling and ID lookup.
         if definition == nil, !renderable, !(node.name == "symbol" && root == id) { return }
-        // A switch is not clip geometry. Definition containers keep their
-        // original semantics, while their renderable children test conditions.
-        if output.clipping && node.name == "switch" { return }
+        // Images and switches do not contribute silhouettes to a clipPath.
+        if output.clipping && (node.name == "image" || node.name == "switch") { return }
         if definition == nil || renderable {
             guard conditions.matches(node) else { return }
         }

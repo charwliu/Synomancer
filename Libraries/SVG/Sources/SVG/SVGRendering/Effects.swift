@@ -130,6 +130,13 @@ extension SceneBuilder {
         return ref.url
     }
 
+    private func clipPathID(_ token: String?) throws -> Int? {
+        guard let token, token.lowercased() != "none", let fragment = try localFragment(token),
+              let id = document.ids[String(fragment.dropFirst())], document.nodes[id].name == "clipPath",
+              !ancestors.contains(id) else { return nil }
+        return id
+    }
+
     private enum MaskResolution {
         case transparent
         case definition(id: Int, area: Rect2D)
@@ -340,9 +347,10 @@ extension SceneBuilder {
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
         let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
+        let clipReference = Result { try clipPathID(style["clip-path"]?.tokens) }
         if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
            style["isolation"]?.tokens.lowercased() != "isolate",
-           (style["clip-path"]?.tokens ?? "none") == "none", case .success(nil) = maskGeometry {
+           case .success(nil) = clipReference, case .success(nil) = maskGeometry {
             output.commands.remove(at: index)
             return
         }
@@ -356,7 +364,7 @@ extension SceneBuilder {
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
         var linear = false
-        if let id = try reference(style["clip-path"]?.tokens, "clipPath") {
+        if let id = try clipReference.get() {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
             let (size, map) = try space.units(node.attributes["clipPathUnits"])

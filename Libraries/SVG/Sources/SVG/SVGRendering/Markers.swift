@@ -104,21 +104,16 @@ extension SceneBuilder {
      * @param patterns 宿主路径的图案映射。
      * @param user 当前用户坐标系的参考尺寸。
      * @param world 当前路径到输出空间的累计仿射变换。
-     * @throws 当 `markerUnits`、`orient`、尺寸、视口映射非法或预算超限时抛出错误。
+     * @throws 当方向、长度或视口映射解析失败，或超出预算时抛出错误。
      */
     private func marker(_ id: Int, at v: Vertex, start: Bool, width: Double,
                         context: Paint?, patterns: [String: Int], user: Size2D, world: Affine2D) throws {
         try gradients.charge()
+        guard !ancestors.contains(id) else { return }
         let node = document.nodes[id], a = node.attributes
-        let scale: Double
-        switch a["markerUnits"] ?? "strokeWidth" {
-        case "strokeWidth": scale = width
-        case "userSpaceOnUse": scale = 1
-        default: throw SVGError.unsupported("markerUnits")
-        }
+        let scale = a["markerUnits"] == "userSpaceOnUse" ? 1 : width
         let w = try svgLength(a["markerWidth"], basis: user.width, viewport: user, fallback: 3)
         let h = try svgLength(a["markerHeight"], basis: user.height, viewport: user, fallback: 3)
-        guard w >= 0, h >= 0, scale >= 0 else { throw SVGError.invalidGeometry }
         guard w > 0, h > 0, scale > 0 else { return }
         let angle: Double
         switch a["orient"] ?? "0" {

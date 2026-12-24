@@ -71,6 +71,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - [图案](Sources/SVG/SVGRendering/Patterns.swift) 沿 href 链分别选取属性和内容。tile 位于 patternUnits 坐标系，toUser 为单位映射与 patternTransform 的复合。定义内容按 viewBox 或 patternContentUnits 映入 tile 所在坐标系。后端裁切并重复单元，场景不按重复次数复制路径。描边图案使用独立的白色描边作为 alpha 蒙版，透明度只应用一次。
 - [裁剪与蒙版](Sources/SVG/SVGRendering/Effects.swift) 在子树完成后按变换过的子对象边界确定组包围盒。clipPath 子形状按 clip-rule 并集，嵌套裁剪取交集。裁剪不受填色、描边和透明度影响。命中将查询点逆变换到裁剪坐标。mask 默认使用亮度，支持 alpha 模式，maskUnits 定义区域，maskContentUnits 定义内容变换。蒙版像素和滤镜输出不参与命中。
+- 裁剪引用的本地片段缺失或类型错误时，该次引用无效。循环裁剪仅省略指向当前展开链的引用，仍合成链上已展开的合法轮廓。`image` 和 `switch` 子节点不贡献轮廓。没有有效几何的合法 `clipPath` 产生空裁剪，作用于绘制与命中。外部裁剪引用仍受资源边界限制。[CSS Masking 裁剪路径](https://www.w3.org/TR/css-masking-1/#clipping-paths)
 - [滤镜](Sources/SVG/SVGRendering/Filters.swift)统一解析 in、in2 和 feMergeNode 的输入。省略、未知或前向结果名均使用隐式输入，首步为 SourceGraphic，之后为当前原语前一步的结果。重名采用最近的前置定义。每个 URL 建立独立名称表。feBlend 依照原始顺序选择两个输入，支持 normal、multiply、screen、darken、lighten、color-burn 和 hue。
 - SourceAlpha 和 BackgroundAlpha 保留原输入的 Alpha，RGB 为零。合成和合并可直接以 Alpha 视图读取原纹理。其他原语需要独立 Alpha 图时按源表面生成并复用。FillPaint 和 StrokePaint 使用目标元素计算后的纯色、渐变或图案填满滤镜区域，绘制坐标沿用目标元素的包围盒和局部用户空间。画刷为 none 时产生透明输入。
 - [背景输入](Sources/SVG/SVGRendering/Scene.swift)从最内层的 enable-background: new 或 isolation: isolate 开始，按绘制顺序重放已完成的兄弟节点，应用坐标变换和背景访问区域。尚未完成的祖先合成、当前目标和后续兄弟不进入快照。无可用背景或背景范围无效时提供透明黑。渲染端用滤镜区域裁剪输入，并与其他滤镜表面共享预算。
@@ -102,6 +103,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [SVG 模糊区域](Sources/SVG/SVGRendering/Effects.swift)预检超限时，仅对直接处理单条无描边路径、轴向对齐且只有一个高斯模糊原语的引用尝试缩减离屏表面。按路径外接范围加上两轴三倍标准差与像素取整余量，再与声明的滤镜区域取交集。原语的裁剪区域按原声明解析，实际表面以原有预算重新预检。后端仍检查设备像素和卷积工作量。
 - feGaussianBlur、feMorphology、feColorMatrix、feComponentTransfer、feMerge、feBlend 和 feComposite 从定义树继承 color-interpolation-filters，默认和 auto 使用 linearRGB，允许逐步指定 sRGB。解预乘后转换输入通道，在指定空间执行预乘卷积、应用矩阵或按源覆盖公式混合，再变换回工作空间并预乘。Alpha 始终保持线性。feBlend 独立绑定前景与背景，缺省 in2 沿用隐式输入。填色范围与混合空间按编译后的步骤索引传给两个后端，计入保留原图的零位移步骤。
 - [标记](Sources/SVG/SVGRendering/Markers.swift) 在 path、line、polyline 和 polygon 上按 paint-order 插入子命令。支持 strokeWidth、userSpaceOnUse、参考点、独立 viewBox、默认视口裁剪、固定角度、auto 和 auto-start-reverse。曲线使用端点切线，圆弧内部转换节点不添加标记，闭合点保留首尾两枚。context-fill 和 context-stroke 支持纯色及沿原图形坐标绑定的渐变，图案上下文尚未支持。装饰内容不单独生成链接命中或无障碍节点。
+- 标记放置计入访问预算。标记重复指向当前展开链时省略该次放置，仍绘制标记自身几何及宿主路径。标记宽高非正时省略该标记。无法识别的 `markerUnits` 使用初始值 `strokeWidth`。[SVG 2 标记](https://www.w3.org/TR/SVG2/painting.html#Markers)
 - [场景构建](Sources/SVG/SVGRendering/Scene.swift) 共享引用链、路径及访问预算，定义单独输出。特效递归额外限制为 16 层，每组最多 64 步滤镜。嵌套定义保留自己的绘制区域，按累计到场景的变换计算逻辑尺寸，预检图案单元、裁剪、蒙版和各滤镜中间结果，拒绝溢出、超限和递归绘制循环。实际设备倍率和像素格式由后端另行检查。
 
 ### 场景执行规则
@@ -296,7 +298,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 532 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 545 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -441,6 +443,10 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 `structure/use/` 的 7 个循环和 3 个无效目标用例恢复绘制。引用只在当前展开链上判环。自引用、祖先引用、缺失片段和非绘制目标在建立命令、命中范围和无障碍记录之前跳过。沿实例目标的子节点重入当前绘制流中的活跃节点时，截断该分支。跨绘制流的循环沿用各特效的判环规则。有效实例继续按自己的变换、样式和引用链展开。外部文件用例 `xlink-to-an-external-file.svg` 仍由资源边界拒绝。专项测试覆盖两种循环闭合方式、相邻图形、重复实例、`href` 优先级、未知元素中的合法目标、非 SVG 命名空间和展开配额。[SVG 2 use 引用与实例树](https://www.w3.org/TR/SVG2/struct.html#UseElement)
 
 `structure/svg/rect-inside-a-non-SVG-element.svg` 和 `text/tspan/outside-the-text.svg` 同时恢复绘制。以上 12 例均匹配参考图并纳入严格回归。另有两个 `text/tref/` 用例继续报 `unsupported("tref")`，错误位置从外层非绘制元素前进到文字引用处理。
+
+#### MVG 第五十三阶段裁剪与标记容错
+
+6 个裁剪用例和 7 个标记用例恢复绘制并匹配两个后端的参考图，均加入严格回归。专项测试验证循环裁剪保留有效轮廓交集，空裁剪会屏蔽命中，忽略裁剪中的图片时无需解码。滤镜区域为空时跳过已透明输出的裁剪。标记测试验证合法的嵌套放置、每个顶点各自展开、单位回退和非正尺寸。裁剪目录剩余 3 例构建失败均涉及 CSS `circle()` 裁剪及参考框，属于基本形状裁剪能力。
 
 ## 实施进展
 

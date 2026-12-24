@@ -186,6 +186,41 @@ final class EffectTests: XCTestCase {
         XCTAssertNotNil(result.hitTest(.init(x: 105, y: 5)))
     }
 
+    func testClipRecoveryPreservesValidSilhouettesAndHitRegions() throws {
+        let result = try scene(##"""
+        <clipPath id="a" clip-path="url(#b)"><rect width="40" height="20"/></clipPath>
+        <clipPath id="b">
+          <image href="unavailable.png" width="100" height="20"/>
+          <rect x="20" width="40" height="20" clip-path="url(#a)"/>
+        </clipPath>
+        <clipPath id="empty"><image href="unavailable.png"/></clipPath>
+        <rect id="intersection" width="80" height="20" clip-path="url(#a)"/>
+        <rect id="hidden" x="80" width="20" height="20" clip-path="url(#empty)"/>
+        <rect id="missing-ref" x="110" width="20" height="20" clip-path="url(#missing)"/>
+        <rect id="wrong-type" x="140" width="20" height="20" clip-path="url(#missing-ref)"/>
+        """##)
+        XCTAssertNil(result.hitTest(.init(x: 10, y: 10)))
+        XCTAssertEqual(result.hitTest(.init(x: 30, y: 10))?.instance.node, "intersection")
+        XCTAssertNil(result.hitTest(.init(x: 50, y: 10)))
+        XCTAssertNil(result.hitTest(.init(x: 90, y: 10)))
+        XCTAssertEqual(result.hitTest(.init(x: 120, y: 10))?.instance.node, "missing-ref")
+        XCTAssertEqual(result.hitTest(.init(x: 150, y: 10))?.instance.node, "wrong-type")
+        XCTAssertEqual(groups(result).compactMap(\.clip).count, 2)
+        XCTAssertThrowsError(try scene("<rect width='1' height='1' clip-path='url(other.svg#c)'/>")) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testEmptyFilterOutputDoesNotRequireUnsupportedClip() throws {
+        let result = try scene("""
+        <filter id="empty" width="0"><feFlood/></filter>
+        <rect width="50" height="50" filter="url(#empty)" clip-path="circle()"/>
+        <rect id="visible" x="60" width="20" height="20"/>
+        """)
+        XCTAssertEqual(result.commands.filter { if case .path = $0 { true } else { false } }.count, 1)
+        XCTAssertEqual(result.hitTest(.init(x: 65, y: 5))?.instance.node, "visible")
+    }
+
     func testMaskAndOrderedFilter() throws {
         let result = try scene("""
         <style>mask { mask-type:alpha } #target { mask:url(#m); filter:url(#fx); opacity:.75 }</style>
@@ -285,14 +320,10 @@ final class EffectTests: XCTestCase {
     }
 
     func testInvalidReferencesAndBudgets() throws {
-        for xml in [
-            "<clipPath id='c' clip-path='url(#c)'><rect width='1' height='1'/></clipPath><g clip-path='url(#c)'/>",
-            "<pattern id='p' width='1' height='1'><rect width='2' height='2' fill='url(#p)'/></pattern><rect width='4' height='4' fill='url(#p)'/>",
-            "<marker id='a'><path d='M0 0L1 1' marker-end='url(#a)'/></marker><path d='M0 0L1 1' marker-end='url(#a)'/>"
-        ] {
-            XCTAssertThrowsError(try scene(xml)) {
-                guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
-            }
+        let pattern = "<pattern id='p' width='1' height='1'><rect width='2' height='2' fill='url(#p)'/></pattern>" +
+            "<rect width='4' height='4' fill='url(#p)'/>"
+        XCTAssertThrowsError(try scene(pattern)) {
+            guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertThrowsError(try scene("<filter id='f'><feImage href='missing.png'/></filter><rect width='1' height='1' filter='url(#f)'/>"))
         let xml = "<filter id='f'><feOffset/></filter><rect width='100' height='50' filter='url(#f)'/>"
@@ -300,6 +331,24 @@ final class EffectTests: XCTestCase {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
         _ = try scene(xml, bytes: 57_600)
+    }
+
+    func testMarkerSkipsRecursivePlacementAndNonPositiveSize() throws {
+        let result = try scene("""
+        <marker id="a" markerUnits="invalid"><path d="M0 0H2" marker-end="url(#b)"/></marker>
+        <marker id="b" markerUnits="userSpaceOnUse"><path d="M0 0H2" marker-end="url(#a)"/></marker>
+        <marker id="empty" markerWidth="-3"><rect width="3" height="3"/></marker>
+        <path id="host" d="M10 10H40V30H10Z" stroke="red" stroke-width="2"
+              marker-start="url(#a)" marker-mid="url(#empty)" marker-end="url(#a)"/>
+        """)
+        let placements = result.commands.compactMap { command -> Double? in
+            if case let .push(instance, transform) = command, instance.node == "marker-placement" {
+                return transform.a
+            }
+            return nil
+        }
+        XCTAssertEqual(placements, [2, 1, 2, 1])
+        XCTAssertEqual(result.hitTest(.init(x: 20, y: 20))?.instance.node, "host")
     }
 
     func testFilterTemplateCyclesKeepLocalDefinitionsAndAcyclicPrefix() throws {

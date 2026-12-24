@@ -167,10 +167,9 @@ extension SceneBuilder {
      * @param instance 当前元素对应的场景实例标识。
      * @param link 若元素位于 `<a>` 内则为其链接地址，否则为 `nil`。
      * @return 图像的目标布局矩形；若宽或高为 0 而跳过绘制则返回 `nil`。
-     * @throws 当处于裁剪路径上下文、缺少 `href`、尺寸非法或图像解码/预算检查失败时抛出错误。
+     * @throws 当缺少 `href`、尺寸非法或图像解码/预算检查失败时抛出错误。
      */
     func image(_ id: Int, _ shapes: Shapes, world: Affine2D, instance: SVGInstance, link: String?) throws -> Rect2D? {
-        guard !output.clipping else { throw SVGError.unsupported("image clip") }
         let node = shapes.node
         guard let href = node.href else { throw SVGError.missingResource("href") }
         if remoteImage(href) { return nil }
