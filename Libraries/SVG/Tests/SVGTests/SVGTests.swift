@@ -17,6 +17,88 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testInvalidPaintDeclarationsPreserveTheCascade() throws {
+        let scene = try document(##"""
+        <svg width="100" height="20">
+          <style>
+            .keep { fill: lime; stroke: blue; opacity: 0.5; paint-order: stroke }
+            .keep { fill: #qqq; stroke: bad; opacity: 1mm; paint-order: stroke stroke }
+          </style>
+          <rect class="keep" width="10" height="10"/>
+          <g fill="red" stroke="black" stroke-width="3" stroke-dasharray="2, 1">
+            <rect x="20" width="10" height="10" fill="var(--bad, #qqq)"
+                  stroke-width="-4" stroke-dasharray="2, -1"/>
+          </g>
+          <rect x="40" width="10" height="10" fill="rgba(0, 50%, 0, 0.5)" fill-rule="bad"/>
+          <rect x="60" width="10" height="10" fill="red icc-color(profile, 0, 0.5, 1)" fill-rule=" EVENODD "/>
+        </svg>
+        """##).scene()
+        let paints = paths(scene).map(\.paint)
+        XCTAssertEqual(paints.count, 5)
+        guard paints.count == 5,
+              case .color(let stroke) = paints[0].stroke,
+              case .color(let fill) = paints[1].fill,
+              case .color(let inherited) = paints[2].fill,
+              case .color(let initial) = paints[3].fill,
+              case .color(let legacy) = paints[4].fill else { return XCTFail() }
+        XCTAssertNil(paints[0].fill)
+        XCTAssertEqual(stroke.channels, .init(0, 0, 1, 1))
+        XCTAssertEqual(fill.channels, .init(0, 1, 0, 1))
+        XCTAssertEqual(inherited.channels, .init(1, 0, 0, 1))
+        XCTAssertEqual(paints[2].style?.width, 3)
+        XCTAssertEqual(paints[2].style?.dash, [2, 1])
+        XCTAssertEqual(initial.channels, .init(0, 0, 0, 1))
+        XCTAssertEqual(paints[3].rule, .nonZero)
+        XCTAssertEqual(legacy.channels, .init(1, 0, 0, 1))
+        XCTAssertEqual(paints[4].rule, .evenOdd)
+    }
+
+    func testPaintServerWrongTargetFallsBackPerLayer() throws {
+        let scene = try document(##"""
+        <svg width="60" height="20">
+          <defs>
+            <rect id="target" width="4" height="4"/>
+            <linearGradient id="gradient"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+          </defs>
+          <rect width="10" height="10" fill="url(#target)" stroke="url(#target) red"/>
+          <rect x="20" width="10" height="10" fill="url(#missing) lime icc-color(profile, 0, 0.5, 1)"/>
+          <rect x="40" width="10" height="10" fill="url(#target)"/>
+          <rect x="50" width="10" height="10" fill="url(#gradient) lime icc-color(profile, 0, 0.5, 1)"/>
+        </svg>
+        """##).scene()
+        let paints = paths(scene).map(\.paint)
+        XCTAssertEqual(paints.count, 3)
+        guard paints.count == 3, case .color(let stroke) = paints[0].stroke,
+              case .color(let fill) = paints[1].fill, case .gradient = paints[2].fill else { return XCTFail() }
+        XCTAssertNil(paints[0].fill)
+        XCTAssertEqual(stroke.channels, .init(1, 0, 0, 1))
+        XCTAssertEqual(fill.channels, .init(0, 1, 0, 1))
+        XCTAssertThrowsError(try document("""
+        <svg width="20" height="20"><rect width="10" height="10" fill="url(external.svg) red"/></svg>
+        """).scene()) { error in
+            guard case SVGError.forbiddenResource = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testStrokeParameterRecoveryAndDashExpressions() throws {
+        let scene = try document("""
+        <svg width="50" height="30" fill="none" stroke="green">
+          <path d="M0 2L12 2L10 8" stroke-linecap="miter" stroke-miterlimit="5mm" stroke-dasharray="2, -1"/>
+          <path d="M0 12L12 12L10 18" stroke-linejoin="miter-clip" stroke-miterlimit="0.5"/>
+          <path d="M0 22L12 22L10 28" stroke-miterlimit=" 10 " stroke-dasharray="calc(1px + 1px), 1"/>
+        </svg>
+        """).scene()
+        let styles = paths(scene).compactMap { $0.paint.style }
+        guard styles.count == 3 else { return XCTFail("Expected three recovered strokes") }
+        XCTAssertEqual(styles[0].startCap, .butt)
+        XCTAssertEqual(styles[0].miterLimit, 4)
+        XCTAssertTrue(styles[0].dash.isEmpty)
+        XCTAssertEqual(styles[1].join, .miter)
+        XCTAssertEqual(styles[1].miterLimit, 1)
+        XCTAssertEqual(styles[2].miterLimit, 10)
+        XCTAssertEqual(styles[2].dash, [2, 1])
+    }
+
     func testSwitchSelectsFirstEligibleChildBeforeDisplay() throws {
         let doc = try document("""
         <svg width="120" height="50" xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:foreign">

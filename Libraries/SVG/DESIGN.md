@@ -302,7 +302,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 597 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行脚本 `SMOKE` 清单中的严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -511,6 +511,32 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 `with-pattern-in-use.svg` 与 `with-pattern-and-transform-in-use.svg` 在系统与 Metal 均匹配固定参考图，纳入严格回归。共享场景还应用默认视口参考框的显式变换原点，以正确放置旋转和缩放的图形。专项测试覆盖同一宿主内不同子节点的相位连续性、独立的描边画刷、嵌套引用、退化包围盒与宿主备用色。[场景测试](Tests/SVGTests/EffectTests.swift)
 
 `with-pattern-objectBoundingBox-in-use.svg` 的系统、Metal 平均每通道绝对误差由约 19.62 降至约 5.09 和 5.08。固定参考图与 resvg 0.51.0 重新生成的 PNG 之间的平均预乘通道误差为 5.128。macOS 和 iPad 模拟器与 0.51.0 图像对照均匹配，系统、Metal 误差分别为 0.357 和 0.786。该例同时保留在固定套件的全量对照中，判定阈值保持原值。标记上下文图案和文字图案仍是独立能力。[resvg 0.51.0](https://github.com/linebender/resvg/releases/tag/v0.51.0)
+
+#### MVG 第六十阶段填色、描边与绘制顺序容错
+
+SVG 级联在选取胜出声明前检查填色、描边、透明度和绘制顺序。非法字面值让位于其他声明，
+自定义属性展开得到非法值时保留继承值或初始值。局部画刷引用指向缺失节点或非画刷节点
+时，当前绘制层使用显式备用色，没有备用色时跳过该层。旧式 ICC 声明保留其 sRGB 备用色，
+有效的渐变仍优先。外部地址继续交由资源授权边界处理。
+
+描边语法检查覆盖线帽、连接、尖角限制、线宽与虚线列表。保留虚线数量限制、百分比求值和
+数学表达式中的空格。非法 `paint-order` 按级联回退，省略的绘制操作按默认顺序补齐。
+`arcs` 与 `miter-clip` 暂用共享的尖角连接绘制。系统与 Metal 读取同一份绘制命令。
+[SVG 2 绘制规则](https://www.w3.org/TR/SVG2/painting.html) ·
+[SVG 1.1 画刷和 ICC 备用色](https://www.w3.org/TR/SVG11/painting.html#SpecifyingPaint) ·
+[场景回归测试](Tests/SVGTests/SVGTests.swift)
+
+macOS 和 iPad 模拟器各完成 1,679 例固定参考图对照。场景构建失败由 48 降至 24，
+恢复绘制的 24 例中有 21 例匹配双后端参考图。新增 19 例严格回归，本阶段验证的
+像素严格集共 613 例。系统匹配 1,488 例，Metal 匹配 1,489 例。
+继承引用普通图形的 `structure/g/recursive-inheritance.svg` 也恢复并匹配。
+合入既有差异验收规则后，两端的默认严格集各为 616 例，1,229 个渲染结果匹配，
+3 个结果符合既有差异预期。
+
+恢复后仍有三例像素差异。`painting/fill/icc-color.svg` 使用声明的 sRGB 备用色，
+固定 PNG 留空。`painting/stroke-linejoin/arcs.svg` 使用尖角连接近似。
+`painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 留空。
+`miter-clip.svg` 的近似结果落在参考图阈值内，继续列入全量调查。
 
 ## 实施进展
 

@@ -406,8 +406,53 @@ private enum Properties {
             if CSSSyntax.wide(tokens) { return false }
             return name == "font-stretch" ? CSSSyntax.fontWidth(tokens) == nil
                 : (try? CSSSyntax.variations(tokens)) == nil
+        case "fill", "stroke", "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "paint-order",
+             "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-width",
+             "stroke-dasharray", "stroke-dashoffset":
+            return invalidSVGPaintValue(name, value)
         default:
             return false
+        }
+    }
+
+    private static func invalidSVGPaintValue(_ name: String, _ value: String) -> Bool {
+        let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if CSSSyntax.wide(tokens) { return false }
+        let keyword = tokens.lowercased()
+        func isPaintColor(_ token: String) -> Bool {
+            let color = CSSSyntax.svgColorFallback(token)
+            return color.lowercased() == "none" || CSSColorParser.isCurrent(color) || CSSColorParser.resolve(color) != nil
+        }
+        func isLength(_ token: String, nonnegative: Bool) -> Bool {
+            if let number = Double(token) { return number.isFinite && (!nonnegative || number >= 0) }
+            return CSSNumeric(token, nonnegative: nonnegative,
+                              allowsViewportUnits: true, allowsFontMetrics: false) != nil
+        }
+        switch name {
+        case "fill", "stroke":
+            if let address = CSSSyntax.address(tokens[...], quoted: false) {
+                return !address.rest.isEmpty && !isPaintColor(String(address.rest))
+            }
+            if ["context-fill", "context-stroke"].contains(keyword) || keyword.contains("gradient(") { return false }
+            return !isPaintColor(tokens)
+        case "fill-rule":
+            return keyword != "nonzero" && keyword != "evenodd"
+        case "opacity", "fill-opacity", "stroke-opacity":
+            return CSSNumeric.numberOrPercentage(tokens) == nil
+        case "paint-order":
+            return CSSSyntax.svgPaintOrder(tokens) == nil
+        case "stroke-linecap":
+            return !["butt", "round", "square"].contains(keyword)
+        case "stroke-linejoin":
+            return !["miter", "miter-clip", "round", "bevel", "arcs"].contains(keyword)
+        case "stroke-miterlimit":
+            return Double(tokens).map { !$0.isFinite || $0 < 0 } ?? true
+        case "stroke-dasharray":
+            guard let values = CSSSyntax.svgDashValues(tokens) else { return true }
+            // Leave oversized valid lists to the renderer's explicit resource limit.
+            return values.count <= 4096 && !values.allSatisfy { isLength(String($0), nonnegative: true) }
+        default:
+            return !isLength(tokens, nonnegative: name == "stroke-width")
         }
     }
 

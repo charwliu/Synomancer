@@ -113,7 +113,7 @@ extension SceneBuilder {
         }
         let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world)
-        let order = try style.paintOrder()
+        let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
         let marked = markers.contains { $0 != nil } && ["path", "polyline", "polygon", "line"].contains(node.name)
         let tiled = patterns.values.contains {

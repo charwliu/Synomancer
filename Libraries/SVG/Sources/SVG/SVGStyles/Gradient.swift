@@ -222,7 +222,12 @@ final class GradientResolver {
     func resolve(_ reference: String, bounds: Rect2D, user: Size2D) throws -> Brush? {
         guard reference.hasPrefix("#") else { throw SVGError.forbiddenResource }
         guard let id = document.ids[String(reference.dropFirst())] else { throw SVGError.missingResource(reference) }
-        guard isGradient(id) else { throw SVGError.unsupported(document.nodes[id].name) }
+        guard isGradient(id) else {
+            // Patterns are resolved by the scene builder. A caller without
+            // pattern support must distinguish them from invalid targets.
+            if document.nodes[id].name == "pattern" { throw SVGError.unsupported("pattern") }
+            throw SVGError.missingResource(reference)
+        }
         return try definition(id).bind(bounds, user: user)
     }
 }

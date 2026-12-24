@@ -53,7 +53,8 @@ extension CSSComputedStyle {
      * @throws SVGError 当颜色语法不受支持时抛出 `SVGError.unsupported`。
      */
     func paintColor(_ token: String) throws -> ColorValue {
-        switch CSSComputedStyle(values: ["fill": (token, "")]).color("fill") {
+        let fallback = CSSSyntax.svgColorFallback(token)
+        switch CSSComputedStyle(values: ["fill": (fallback, "")]).color("fill") {
         case .value(let value): return value
         case .currentColor:
             if case .value(let value) = color("color") { return value }
@@ -99,14 +100,15 @@ extension CSSComputedStyle {
 
     func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
                     pattern: PatternPaint? = nil, context: MarkerContext?, world: Affine2D) throws -> Brush? {
-        let token = self[key]?.tokens ?? (key == "fill" ? "black" : "none")
+        let token = paintToken(key) ?? (key == "fill" ? "black" : "none")
+        let keyword = token.lowercased()
         let source: Brush?
         if case .tile? = pattern { return .color(try paintColor("white")) }
         if case .unpainted? = pattern { return nil }
         if case .fallback(let color)? = pattern {
             source = color.map(Brush.color)
-        } else if token == "context-fill" || token == "context-stroke" {
-            source = try context?.brush(fill: token == "context-fill", world: world)
+        } else if keyword == "context-fill" || keyword == "context-stroke" {
+            source = try context?.brush(fill: keyword == "context-fill", world: world)
         } else { source = try server(token, user: user, bounds: bounds, resolver: resolver) }
         guard let brush = source else { return nil }
         let alpha = try opacity(key + "-opacity")
@@ -146,47 +148,30 @@ extension CSSComputedStyle {
                 try svgLength(token, basis: user.diagonal, viewport: user)
             }
             let width = try distance(self["stroke-width"]?.tokens ?? "1")
-            guard width >= 0 else { throw SVGError.invalidGeometry }
-            if width == 0 { stroke = nil }
+            if width <= 0 { stroke = nil }
             else {
                 let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
-                let joins: [String: LineJoin] = ["miter": .miter, "round": .round, "bevel": .bevel]
-                guard let cap = caps[self["stroke-linecap"]?.tokens ?? "butt"],
-                      let join = joins[self["stroke-linejoin"]?.tokens ?? "miter"],
-                      let miter = Double(self["stroke-miterlimit"]?.tokens ?? "4") else { throw SVGError.unsupported("stroke") }
+                let joins: [String: LineJoin] = ["round": .round, "bevel": .bevel]
+                let cap = paintToken("stroke-linecap").flatMap { caps[$0.lowercased()] } ?? .butt
+                // Advanced joins use the shared miter geometry until they have dedicated outlines.
+                let join = paintToken("stroke-linejoin").flatMap { joins[$0.lowercased()] } ?? .miter
+                let miter = paintToken("stroke-miterlimit").flatMap(Double.init) ?? 4
                 var dash: [Double] = []
-                if let raw = self["stroke-dasharray"]?.tokens, raw != "none" {
-                    let tokens = raw.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+                if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
                     guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
                     dash = try tokens.map { try distance(String($0)) }
-                    if dash.allSatisfy({ $0 == 0 }) { dash = [] }
+                    if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
                 }
                 style = try StrokeStyle(width: width, join: join, startCap: cap, endCap: cap,
-                    miterLimit: miter, dash: dash, phase: distance(self["stroke-dashoffset"]?.tokens))
+                    miterLimit: max(1, miter), dash: dash, phase: distance(self["stroke-dashoffset"]?.tokens))
             }
         }
         guard fill != nil || stroke != nil else { return nil }
-        let rule = self["fill-rule"]?.tokens ?? "nonzero"
-        guard rule == "evenodd" || rule == "nonzero" else { throw SVGError.unsupported(rule) }
-        return try Paint(fill: fill, rule: rule == "evenodd" ? .evenOdd : .nonZero, stroke: stroke, style: style)
+        let rule: FillRule = paintToken("fill-rule")?.lowercased() == "evenodd" ? .evenOdd : .nonZero
+        return try Paint(fill: fill, rule: rule, stroke: stroke, style: style)
     }
-}
 
-extension CSSComputedStyle {
-    /**
-     * @brief 解析 `paint-order` 属性并补全未显式列出的标准绘制阶段顺序。
-     *
-     * @return 由 `"fill"`、`"stroke"`、`"markers"` 组成的完整绘制顺序数组。
-     * @throws SVGError 当属性值包含未知项、重复项或数量不合法时抛出 `SVGError.unsupported`。
-     */
-    func paintOrder() throws -> [String] {
-        let standard = ["fill", "stroke", "markers"]
-        guard let order = self["paint-order"]?.tokens, order != "normal" else { return standard }
-        let items = order.split(whereSeparator: \.isWhitespace)
-        guard !items.isEmpty, items.count <= 3, Set(items).count == items.count,
-              items.allSatisfy({ ["fill", "stroke", "markers"].contains($0) }) else {
-            throw SVGError.unsupported("paint-order")
-        }
-        return items.map(String.init) + standard.filter { !items.contains(Substring($0)) }
+    private func paintToken(_ key: String) -> String? {
+        self[key]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

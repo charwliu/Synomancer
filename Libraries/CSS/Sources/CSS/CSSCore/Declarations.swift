@@ -137,6 +137,43 @@ import Foundation
         return (value, (wrapped ? body.dropFirst() : body).drop(while: isCSSWhitespace))
     }
 
+    public static func svgPaintOrder(_ value: String) -> [String]? {
+        let standard = ["fill", "stroke", "markers"]
+        let items = words(in: value.lowercased()[...]).map(String.init)
+        if items == ["normal"] { return standard }
+        guard !items.isEmpty, items.count <= standard.count, Set(items).count == items.count,
+              items.allSatisfy(standard.contains) else { return nil }
+        return items + standard.filter { !items.contains($0) }
+    }
+
+    public static func svgDashValues(_ value: String) -> [Substring]? {
+        if value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none" { return [] }
+        var lengths: [Substring] = []
+        for group in components(value[...], separatedBy: ",") {
+            let parts = words(in: group)
+            guard !parts.isEmpty else { return nil }
+            lengths.append(contentsOf: parts)
+        }
+        return lengths
+    }
+
+    /// Extracts the SVG 1.1 fallback color when no ICC profile is loaded.
+    public static func svgColorFallback(_ value: String) -> String {
+        guard value.range(of: "icc-color(", options: .caseInsensitive) != nil else { return value }
+        let items = words(in: value[...])
+        guard items.count == 2, items[1].prefix(10).lowercased() == "icc-color(", items[1].last == ")" else {
+            return value
+        }
+        let arguments = components(items[1].dropFirst(10).dropLast(), separatedBy: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard arguments.count >= 2, !arguments[0].isEmpty,
+              arguments[0].allSatisfy(isIdentifierCharacter),
+              arguments.dropFirst().allSatisfy({ Double($0)?.isFinite == true }) else { return value }
+        let fallback = String(items[0])
+        return CSSColorParser.isCurrent(fallback) || CSSColorParser.resolve(fallback) != nil ? fallback : value
+    }
+
     /**
      * @brief 校验简写属性词元列表的数量上限及 CSS 全局关键字组合合法性。
      *
