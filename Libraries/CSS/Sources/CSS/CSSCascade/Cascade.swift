@@ -98,6 +98,9 @@ public struct CSSCascade: Sendable {
                     try Task.checkCancellation()
                     throw CSSError.limitExceeded
                 }
+                if profile == .svg, declaration.name == "writing-mode",
+                   !CSSSyntax.mayUseVariables(declaration.value),
+                   CSSSyntax.invalidWritingMode(declaration.value) { continue }
                 let priority = Priority(origin: origin, important: declaration.important, inline: inline,
                                         specificity: specificity, order: order)
                 func offer(_ key: String, _ value: CSSSyntax.Declaration) {
@@ -136,7 +139,7 @@ public struct CSSCascade: Sendable {
             try CSSSheet.checkDepth(style)
             try apply(CSSSyntax.declarations(style[...]), source: "", origin: .author, order: Int.max, inline: true)
         }
-        let result = try Properties.compute(winners, parent: parent)
+        let result = try Properties.compute(winners, parent: parent, svg: profile == .svg)
         try Task.checkCancellation()
         return result
     }
@@ -399,7 +402,7 @@ private enum Properties {
      * @return 生成的最终 `CSSComputedStyle`。
      * @throws 当自定义属性循环/超限、展开总字节数超过 2 MiB、祖先装饰层超限或任务被取消时抛出错误。
      */
-    static func compute(_ candidates: [String: Candidate], parent: CSSComputedStyle?) throws -> CSSComputedStyle {
+    static func compute(_ candidates: [String: Candidate], parent: CSSComputedStyle?, svg: Bool) throws -> CSSComputedStyle {
         let previous = parent?.values ?? [:]
         var output = previous.filter { inherited.contains($0.key) || $0.key.hasPrefix("--") }
         let custom = candidates.filter { $0.key.hasPrefix("--") }
@@ -436,6 +439,8 @@ private enum Properties {
             }
             bytes += tokens.utf8.count
             guard bytes <= 2_097_152 else { throw CSSError.limitExceeded }
+            // A winning var() that becomes invalid inherits at computed-value time.
+            if svg, key == "writing-mode", CSSSyntax.invalidWritingMode(tokens) { continue }
             let keyword = tokens.lowercased()
             let inherit = keyword == "inherit" || (keyword == "unset" && inherited.contains(key))
                 || (key == "color" && keyword == "currentcolor")

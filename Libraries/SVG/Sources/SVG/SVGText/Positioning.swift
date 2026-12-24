@@ -198,7 +198,14 @@ extension SVGTextRequest {
             let start = (vertical ? y : x) - factor * total
             let upright = run.orientation != .horizontal
             let metrics = try shaped.fonts.face(run.font).metrics
-            let shift = vertical && !upright ? (metrics.ascent - metrics.descent) * run.fontSize / 2 : 0
+            // Legacy SVG tb centers sideways text on the x-height. Modern
+            // vertical modes use the midpoint of the typographic extents.
+            var shift = 0.0
+            if vertical && !upright {
+                let extent = metrics.ascent - metrics.descent
+                let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
+                shift = (height ?? extent) * run.fontSize / 2
+            }
             let cross = (vertical ? -x : y) + shift
             let base = pen
             pen += width

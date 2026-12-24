@@ -205,3 +205,19 @@ final class StyleTests: XCTestCase {
         XCTAssertThrowsError(try style("text-decoration-line: spelling-error").decorations())
     }
 }
+
+extension StyleTests {
+    func testSVGWritingModeFallback() throws {
+        func mode(_ declarations: String) throws -> String? {
+            let sheet = try CSSSheet("body { writing-mode: tb } p { \(declarations) }", source: "a.svg")
+            let cascade = try CSSCascade(sheets: [sheet], profile: .svg, viewport: box.size)
+            let parent = try cascade.style(for: 0, in: Elements())
+            return try cascade.style(for: 1, in: Elements(), inheriting: parent)["writing-mode"]?.tokens
+        }
+        XCTAssertEqual(try mode("writing-mode: lr; writing-mode: random !important"), "lr")
+        XCTAssertEqual(try mode("writing-mode: lr; --bad: random; writing-mode: var(--bad)"), "tb")
+        XCTAssertEqual(try mode("writing-mode: var(--mode, vertical-lr)"), "vertical-lr")
+        XCTAssertEqual(try mode("writing-mode: sideways-rl"), "sideways-rl")
+        XCTAssertEqual(try style("writing-mode: random")["writing-mode"]?.tokens, "random")
+    }
+}

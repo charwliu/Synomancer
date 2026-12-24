@@ -7,6 +7,22 @@ import Foundation
 import GraphicsCore
 
 extension CSSSyntax {
+    static func writingOrientation(_ keyword: String) -> WritingOrientation? {
+        switch keyword {
+        case "horizontal-tb", "lr", "lr-tb", "rl", "rl-tb": .horizontal
+        case "vertical-rl", "tb", "tb-rl": .verticalRightToLeft
+        case "vertical-lr": .verticalLeftToRight
+        default: nil
+        }
+    }
+
+    static func invalidWritingMode(_ value: String) -> Bool {
+        let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Preserve explicit errors for valid modes the shaper cannot lay out.
+        return writingOrientation(keyword) == nil && keyword != "sideways-rl" && keyword != "sideways-lr"
+            && !wide(keyword)
+    }
+
     /// @brief `font` 简写重置的所有字体相关长写属性及其初始值映射表。
     static let fontInitial = ["font-size": "medium", "font-family": "serif", "font-style": "normal",
         "font-weight": "normal", "font-stretch": "normal", "font-variant": "normal", "line-height": "normal",
@@ -158,13 +174,11 @@ extension CSSComputedStyle {
             guard let parsed = CSSSyntax.fontFeatures(value, property: property) else { throw CSSError.unsupported(value) }
             features.merge(parsed) { _, new in new }
         }
-        let orientation: WritingOrientation
-        switch local("writing-mode")?.lowercased() {
-        case nil: orientation = parent.orientation
-        case "horizontal-tb", "lr", "lr-tb", "rl", "rl-tb": orientation = .horizontal
-        case "vertical-rl", "tb", "tb-rl": orientation = .verticalRightToLeft
-        case "vertical-lr": orientation = .verticalLeftToRight
-        default: throw CSSError.unsupported("writing-mode")
+        var orientation = parent.orientation
+        if let mode = local("writing-mode") {
+            let keyword = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let value = CSSSyntax.writingOrientation(keyword) else { throw CSSError.unsupported("writing-mode") }
+            orientation = value
         }
         let request = try FontRequest(descriptor: descriptor, size: size, style: style,
             language: parent.language, script: parent.script, features: FontFeatures(features), orientation: orientation)

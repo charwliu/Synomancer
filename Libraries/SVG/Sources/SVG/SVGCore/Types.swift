@@ -185,6 +185,7 @@ public struct SVGTextRequest: Sendable {
     public let path: PathMeasure?
     /// @brief 沿 `<textPath>` 路径排布时的起始距离偏移量。
     public let startOffset: Double
+    var legacyVerticalBaseline = false
     var pathBaselineShift: Double = 0
 }
 

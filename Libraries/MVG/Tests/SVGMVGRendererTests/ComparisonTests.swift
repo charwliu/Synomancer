@@ -626,3 +626,22 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testLegacyVerticalSpanOffsetAndRotation() async throws {
+        let s = try scene("""
+        <svg width="320" height="240">
+          <g writing-mode="tb-rl" font-family="Helvetica" font-size="36">
+            <text x="240" y="45" rotate="-45" text-decoration="underline">H<tspan
+              dx="-120" y="45">H</tspan></text>
+          </g>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "vertical-legacy")
+        for x in [120, 240] {
+            XCTAssertTrue((40..<90).contains { y in
+                (x-20..<x+30).contains { col in pixels[(y * 320 + col) * 4 + 3] > 128 }
+            })
+        }
+    }
+}

@@ -949,7 +949,7 @@ extension VectorPath {
 
 | 优先级 | 现状与证据 | 后续验收 |
 | --- | --- | --- |
-| P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 继续核对竖排基线和组合旋转。拉伸尚未支持多子路径和纯位图字形 |
+| P1 · SVG 路径文字 | text/textPath 目录中 38 项匹配，4 项仅白底合成后在阈值内，2 项标注为未定义行为 | 拉伸尚未支持多子路径和纯位图字形。另见 text/writing-mode 下两个仍超差的竖排旋转 UB 样本 |
 | P1 · 预算与真机 | [准备阶段](Sources/MVG/PageRenderer.swift) 已对命令流做分批预算检查，临时重放场景和扩容时新旧数组共存的峰值仍待实测。当前模拟器像素结果不能说明真机带宽、物理峰值或帧率 | 在真实多窗口中测构建期物理峰值、取消延迟、回收后占用。分别在 Mac 和 iPad 真机记录实际提交、呈现和丢帧，按设备和刷新率报告 |
 | P2 · 合成能力 | [图层](Sources/MVG/Contracts.swift) 只接受隔离组。[滤镜混合](Sources/MVG/RasterPlan.swift) 仅有 normal、multiply、screen。公开 MVG 图层提供六种模式，SVG 适配器可单独录制 16 种 CSS 组混合模式 | 补充滤镜原语对照、嵌套蒙版及跨批次的背景依赖测试。未支持的模式继续显式拒绝 |
 | P2 · 输出色域 | [请求](Sources/MVG/RenderRequest.swift) 允许标准三种输出，RGB ICC 输入可转换，ICC 目标尚未接入 | 给目标配置文件定义身份、转换失败和预算语义，对照系统色彩转换验证透明边缘、超色域和外部纹理 |
@@ -1115,3 +1115,9 @@ macOS 与 iPad 模拟器各调查 1,679 项，系统和 Metal 各有 26 项从�
 [共享场景](../SVG/Sources/SVG/SVGText/TextWarp.swift)将 `method="stretch"` 的字形轮廓按路径弧长和法线逐点映射，生成可直接录制的矢量路径。普通 `align` 仍走字形录制。弯曲后的路径参与边界计算和局部重放，文字命中和选区由 SVG 保留。细分受路径元素预算和取消检查约束。
 
 macOS 和 iPad 模拟器各调查 1,679 项，两个后端均只有 method=stretch 从场景拒绝变为匹配。系统与 Metal 平均通道差分别为 0.695297 和 0.734144，严格集由 86 项增至 87 项，原始 RGBA 阈值不变。该参考图与 simple-case 相同，因此[双后端回归](Tests/SVGMVGRendererTests/ComparisonTests.swift)另用 字号为 90 的 Helvetica，在二次曲线上居中绘制 H，检查左右两侧均有刚性布局范围外的墨迹，并比较整页和局部重放。两端整页和局部的平均通道差分别为 0.000755 和 0.001875，Metal 局部与整页对应区域的平均差均为零。[交互测试](../SVG/Tests/SVGTests/TextTests.swift)覆盖弯曲选区、命中、反向引导线、跨样式装饰和预算拒绝。
+
+### 第二十一阶段 · 旧式竖排基线与书写模式回退
+
+[SVG 定位](../SVG/Sources/SVG/SVGText/Positioning.swift)保留 text 元素的书写模式，在侧转字形上区分旧式 tb、tb-rl 与现代竖排的基线。直立字形使用原有竖排度量。相对位移、跨片段的游标和旋转后的选区共用同一定位结果。[CSS 层叠](../CSS/Sources/CSS/CSSCascade/Cascade.swift)在 SVG 中忽略非法字面量，保留低优先级有效声明。变量展开后无效时继承父级模式。
+
+macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配，原有匹配无回退。严格集由 87 项扩至 93 项。tb.svg 在系统和 Metal 上的平均通道差从约 3.35 和 3.36 降至 0.080187 和 0.090139。两个标为 UB 的组合旋转样本保留超差记录。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)另查旋转矩阵、命中与选区，[绘制测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)核对带下划线的旋转字形、第二段横向位移和局部重放。

@@ -438,3 +438,40 @@ extension TextTests {
         XCTAssertThrowsError(try scene("<text><textPath path='M0 0H10M80 0H100' method='stretch'>A</textPath></text>"))
     }
 }
+
+extension TextTests {
+    func testLegacyVerticalBaselineAndDisplacedSpan() throws {
+        for mode in ["tb", "TB-RL", "vertical-rl", "vertical-lr"] {
+            let result = try scene("""
+            <g writing-mode="\(mode)"><text font-family="Helvetica" font-size="40" x="180"
+             y="30" writing-mode="invalid">H<tspan dx="-50" y="30">H</tspan></text></g>
+            """)
+            let fragments = layouts(result)
+            XCTAssertEqual(fragments.count, 2)
+            for (index, part) in fragments.enumerated() {
+                let run = try XCTUnwrap(part.text.runs.first)
+                let metrics = try part.text.fonts.face(run.font).metrics
+                let height = mode.hasPrefix("vertical") ? metrics.ascent - metrics.descent : try XCTUnwrap(metrics.xHeight)
+                let origin = try XCTUnwrap(part.geometry.mapping.carets.first).position
+                XCTAssertEqual(origin.x, 180 - Double(index) * 50 - height * 20, accuracy: 0.001)
+                XCTAssertEqual(origin.y, 30, accuracy: 0.001)
+                XCTAssertNotNil(result.hitTest(.init(x: origin.x, y: 40)))
+            }
+        }
+    }
+
+    func testLegacyRotatedSidewaysSelection() throws {
+        let result = try scene("""
+        <text x="150" y="80" font-size="36" writing-mode="tb" rotate="-45" text-decoration="underline">H</text>
+        """)
+        let part = try XCTUnwrap(layouts(result).first)
+        let run = try XCTUnwrap(part.text.runs.first)
+        XCTAssertEqual(run.runToUser.a, sqrt(0.5), accuracy: 1e-8)
+        XCTAssertEqual(run.runToUser.b, sqrt(0.5), accuracy: 1e-8)
+        let p = try XCTUnwrap(part.geometry.mapping.carets.first).position
+        let hit = try XCTUnwrap(result.hitTest(.init(x: p.x + 5, y: p.y + 5)))
+        let source = try XCTUnwrap(hit.text?.sources.first)
+        let box = try XCTUnwrap(result.selection(source, in: hit.instance).first?.contours.first)
+        XCTAssertEqual(box[1].x - box[0].x, box[1].y - box[0].y, accuracy: 1e-6)
+    }
+}
