@@ -530,3 +530,26 @@ extension EffectTests {
         _ = try make(pair + "<feFuncR type='identity'/><feFuncA type='table' tableValues='1'/>")
     }
 }
+
+extension EffectTests {
+    func testMorphologyUnitsAndInvalidRadius() throws {
+        func make(_ radius: String) throws -> [SVGFilter] {
+            let s = try scene("""
+            <filter id="f" primitiveUnits="objectBoundingBox">
+              <feMorphology radius="\(radius)" result="edge"/>
+              <feOffset in="edge" dx=".1"/>
+            </filter>
+            <rect x="20" y="10" width="80" height="20" filter="url(#f)"/>
+            """)
+            return try XCTUnwrap(groups(s).first).filters
+        }
+        let steps = try make(".1 .25")
+        guard steps.count == 2, case .blur(8, 5) = steps[0], case .offset(let delta) = steps[1] else {
+            return XCTFail("expected independently scaled radii and a named result")
+        }
+        XCTAssertEqual(delta.x, 8)
+        for bad in ["", "-1", "2 -1", "2 3 4", "2px"] {
+            guard case .blur(0, 0) = try make(bad).first else { return XCTFail("invalid radius \(bad)") }
+        }
+    }
+}

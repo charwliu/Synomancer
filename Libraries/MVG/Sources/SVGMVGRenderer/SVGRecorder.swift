@@ -135,7 +135,12 @@ private final class Builder {
 
     private func filter(_ step: SVGFilter, index: Int, options: SVGFilterOptions) throws -> LayerFilter {
         switch step {
-        case .blur(let x, let y): return .gaussian(x, y, linear: !options.sRGBSteps.contains(index))
+        case .blur(let x, let y):
+            let linear = !options.sRGBSteps.contains(index)
+            if let dilate = options.morphologyDilates[index] {
+                return .morphology(x, y, dilate: dilate, linear: linear)
+            }
+            return .gaussian(x, y, linear: linear)
         case .offset(let p): return .offset(p.x, p.y)
         case .colorMatrix(let values):
             if let functions = options.transfers[index] {

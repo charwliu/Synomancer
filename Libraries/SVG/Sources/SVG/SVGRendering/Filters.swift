@@ -336,7 +336,7 @@ extension SceneBuilder {
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
      * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
-     * `feBlend`、`feComponentTransfer` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     * `feBlend`、`feMorphology`、`feComponentTransfer` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -389,7 +389,7 @@ extension SceneBuilder {
             }
             let start = steps.count
             var encoded = false
-            if ["feColorMatrix", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if ["feColorMatrix", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -414,6 +414,15 @@ extension SceneBuilder {
                     for i in 0..<4 { matrix[5 * i + 4] = color.channels[i] }
                     steps.append(.colorMatrix(matrix))
                 }
+            case "feMorphology":
+                // An invalid radius leaves the input unchanged. Keep the slot
+                // so later primitives can still reference its result.
+                let radius: Point2D
+                do {
+                    radius = try deviation(a["radius"], map: map, fallback: 0)
+                } catch is SVGError { radius = .zero }
+                options.morphologyDilates[start] = a["operator"] == "dilate"
+                steps.append(.blur(x: radius.x, y: radius.y))
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)

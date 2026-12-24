@@ -333,6 +333,29 @@ extension RasterPlan {
                 let backdrop = savedIsFront ? output : results[i]
                 if savedIsFront { output = results[i] }
                 try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: backdrop)
+            case .morphology(let x, let y, let dilate, let linear):
+                let radii = [floor(x * layer.scale.x), floor(y * layer.scale.y)]
+                let sizes = [rect.width, rect.height]
+                guard radii.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw MVGError.invalidGeometry }
+                if !dilate && radii.indices.contains(where: { radii[$0] >= Double((sizes[$0] + 1) / 2) }) {
+                    // Every window touches transparent black. Emit a clear surface.
+                    try step(&self, [10, 0, 0, 0, 0, 0, 0, 0, 0])
+                    break
+                }
+                let axes = radii.indices.filter { radii[$0] > 0 }
+                let direction = transfer(linear)
+                for axis in axes {
+                    let radius = Int(min(radii[axis], Double(sizes[axis] - 1)))
+                    guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1) else {
+                        throw MVGError.capacityExceeded
+                    }
+                    if axis == axes.first, direction != 0 {
+                        try step(&self, [11, direction], intermediate: true)
+                    }
+                    let last = axis == axes.last
+                    try step(&self, [14, Float(axis), Float(radius), dilate ? 1 : 0, last ? -direction : 0],
+                             intermediate: !last)
+                }
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
                 let direction = transfer(linear)

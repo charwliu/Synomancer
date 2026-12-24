@@ -90,6 +90,16 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
+        case 14: {
+            int2 axis = p[1] == 0 ? int2(1, 0) : int2(0, 1);
+            for (int i = 1; i <= int(p[2]); ++i) {
+                float4 l = read_border(src, int2(xy) - i * axis);
+                float4 r = read_border(src, int2(xy) + i * axis);
+                a = p[3] != 0 ? max(a, max(l, r)) : min(a, min(l, r));
+            }
+            if (p[4] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[4]) * a.a;
+            break;
+        }
         case 13: {
             float4 straight = a.a > 0 ? float4(filter_transfer(a.rgb / a.a, p[1]), a.a) : float4(0);
             for (uint i = 0; i < 4; ++i) {

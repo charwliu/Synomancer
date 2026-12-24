@@ -275,8 +275,13 @@ extension Planner {
                     try matrixTransform(layer, out, matrix, linear: !group.filterOptions.sRGBSteps.contains(index))
                 }
             case .blur(let x, let y):
-                try blur(layer, out, x: x * abs(out.ctm.a), y: y * abs(out.ctm.d),
-                         linear: !group.filterOptions.sRGBSteps.contains(index))
+                let rx = x * abs(out.ctm.a), ry = y * abs(out.ctm.d)
+                let linear = !group.filterOptions.sRGBSteps.contains(index)
+                if let dilate = group.filterOptions.morphologyDilates[index] {
+                    try morphology(layer, out, x: rx, y: ry, dilate: dilate, linear: linear)
+                } else {
+                    try blur(layer, out, x: rx, y: ry, linear: linear)
+                }
             }
             layer = out
             results.append(out)
@@ -400,6 +405,70 @@ extension Planner {
             let n = UInt32(weights.count)
             axes.append((axis == 0 ? n : 1, axis == 1 ? n : 1, weights.map { $0 / sum }))
         }
+        try filterPlanes(input, output, linear: linear) { plane, scratch in
+            func buffer(_ data: UnsafeMutablePointer<Float>) -> vImage_Buffer {
+                vImage_Buffer(data: data, height: UInt(input.height), width: UInt(input.width),
+                              rowBytes: input.width * MemoryLayout<Float>.stride)
+            }
+            for axis in axes {
+                try Task.checkCancellation()
+                var from = buffer(plane), to = buffer(scratch)
+                let status = vImageConvolve_PlanarF(&from, &to, nil, 0, 0, axis.weights, axis.height, axis.width,
+                                                   0, vImage_Flags(kvImageBackgroundColorFill))
+                guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
+                swap(&plane, &scratch)
+            }
+        }
+    }
+
+    private func morphology(_ input: CGContext, _ output: CGContext, x: Double, y: Double,
+                            dilate: Bool, linear: Bool) throws {
+        let sizes = [input.width, input.height]
+        let radii = [floor(x), floor(y)]
+        guard radii.allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw SVGError.invalidGeometry }
+        if !dilate && radii.indices.contains(where: { radii[$0] >= Double((sizes[$0] + 1) / 2) }) {
+            output.clear(output.boundingBoxOfClipPath)
+            return
+        }
+        let capacity = max(input.width, input.height)
+        let bytes = capacity * MemoryLayout<Int>.stride
+        guard bytes <= remaining else { throw SVGError.limitExceeded }
+        remaining -= bytes
+        var queue = [Int](repeating: 0, count: capacity)
+        try filterPlanes(input, output, linear: linear) { plane, scratch in
+            for axis in radii.indices where radii[axis] > 0 {
+                let length = sizes[axis], stride = axis == 0 ? 1 : input.width
+                let radius = Int(min(radii[axis], Double(length - 1)))
+                // Monotone queue: each sample enters and leaves at most once.
+                for line in 0..<sizes[1 - axis] {
+                    try Task.checkCancellation()
+                    let base = axis == 0 ? line * input.width : line
+                    var head = 0, tail = 0, next = 0
+                    for i in 0..<length {
+                        while head < tail && queue[head] < i - radius { head += 1 }
+                        while next < length && next <= i + radius {
+                            let value = plane[base + next * stride]
+                            while head < tail {
+                                let old = plane[base + queue[tail - 1] * stride]
+                                if dilate ? old > value : old < value { break }
+                                tail -= 1
+                            }
+                            queue[tail] = next
+                            tail += 1
+                            next += 1
+                        }
+                        let outside = i < radius || i + radius >= length
+                        scratch[base + i * stride] = outside && !dilate ? 0 : plane[base + queue[head] * stride]
+                    }
+                }
+                swap(&plane, &scratch)
+            }
+        }
+    }
+
+    private func filterPlanes(_ input: CGContext, _ output: CGContext, linear: Bool,
+                              apply: (inout UnsafeMutablePointer<Float>, inout UnsafeMutablePointer<Float>) throws -> Void) throws {
+        let count = input.width * input.height
         let bytes = count * 3 * MemoryLayout<Float>.stride
         guard bytes <= remaining else { throw SVGError.limitExceeded }
         remaining -= bytes
@@ -409,10 +478,6 @@ extension Planner {
               let dst = output.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
         let alpha = UnsafeMutablePointer<Float>.allocate(capacity: 3 * count)
         defer { alpha.deallocate() }
-        func buffer(_ plane: UnsafeMutablePointer<Float>) -> vImage_Buffer {
-            vImage_Buffer(data: plane, height: UInt(input.height), width: UInt(input.width),
-                          rowBytes: input.width * MemoryLayout<Float>.stride)
-        }
         for channel in [3, 0, 1, 2] {
             var plane = alpha + count, scratch = alpha + 2 * count
             for row in 0..<input.height {
@@ -424,14 +489,7 @@ extension Planner {
                     plane[row * input.width + col] = Float(value * Double(a) / 255)
                 }
             }
-            for axis in axes {
-                try Task.checkCancellation()
-                var from = buffer(plane), to = buffer(scratch)
-                let status = vImageConvolve_PlanarF(&from, &to, nil, 0, 0, axis.weights, axis.height, axis.width,
-                                                   0, vImage_Flags(kvImageBackgroundColorFill))
-                guard status == kvImageNoError else { throw SVGError.unsupported("blur") }
-                swap(&plane, &scratch)
-            }
+            try apply(&plane, &scratch)
             for row in 0..<output.height {
                 try Task.checkCancellation()
                 let pixels = dst + row * output.bytesPerRow

@@ -1067,3 +1067,65 @@ extension ComparisonTests {
         XCTAssertEqual(Double(wide.w), 0.5, accuracy: 0.002)
     }
 }
+
+extension ComparisonTests {
+    func testMorphologyExtentAndTransparentEdges() async throws {
+        for (op, radius, left, top, width, height) in [
+            ("erode", "3 2", 35, 18, 26, 28), ("dilate", "3 2", 29, 14, 38, 36),
+            ("erode", "0 4", 32, 20, 32, 24), ("dilate", "4 0", 28, 16, 40, 32),
+            ("erode", "9999", 0, 0, 0, 0), ("dilate", "9999", 0, 0, 96, 64),
+            ("erode", "0", 32, 16, 32, 32)
+        ] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+                <feMorphology operator="\(op)" radius="\(radius)"/>
+              </filter>
+              <rect x="32" y="16" width="32" height="32" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "morph-\(op)-\(radius)", tolerance: 0.5)
+            for y in 0..<64 {
+                for x in 0..<96 {
+                    let inside = x >= left && x < left + width && y >= top && y < top + height
+                    if pixels[4 * (96 * y + x) + 3] != (inside ? 255 : 0) {
+                        return XCTFail("\(op) \(radius) at \(x), \(y)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testMorphologyPremultipliedColor() async throws {
+        for (space, red) in [("sRGB", 128), ("linearRGB", 188)] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" color-interpolation-filters="\(space)">
+                <feMorphology operator="dilate" radius="2" result="edge"/>
+                <feOffset in="edge" dx="1"/>
+              </filter>
+              <g filter="url(#f)">
+                <rect x="16" y="16" width="32" height="32" fill="red" fill-opacity=".5"/>
+                <rect x="48" y="16" width="32" height="32" fill="blue"/>
+              </g>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "morph-color-\(space)", tolerance: 1)
+            for (i, value) in [red, 0, 255, 255].enumerated() {
+                XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + i]), value, accuracy: 2)
+            }
+            let renderer = try MVGRenderer()
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                            output: .linearSRGB)
+            let tile = try await renderer.render(page, request: request)
+            var wide = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &wide) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(wide.x), space == "sRGB" ? 0.214 : 0.5, accuracy: 0.003)
+            XCTAssertEqual(Double(wide.z), 1, accuracy: 0.002)
+            XCTAssertEqual(Double(wide.w), 1, accuracy: 0.002)
+        }
+    }
+}
