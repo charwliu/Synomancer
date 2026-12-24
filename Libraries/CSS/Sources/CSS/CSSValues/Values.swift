@@ -135,6 +135,10 @@ public struct CSSComputedStyle: Sendable {
         values[property.hasPrefix("--") ? property : property.lowercased()]
     }
 
+    @_spi(Values) public func inheritsProperty(_ property: String) -> Bool {
+        inheritedKeys.contains(property)
+    }
+
     /**
      * @brief 将指定属性的计算词法解析为 `CSSColor`。
      *

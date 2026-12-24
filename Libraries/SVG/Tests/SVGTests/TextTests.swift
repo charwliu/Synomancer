@@ -16,6 +16,50 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testTextPatternObjectBoundsFollowTheDeclaringTextElement() throws {
+        let drawing = try scene("""
+          <defs><pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+            <rect width=".25" height=".25" fill="red"/>
+          </pattern></defs>
+          <text x="10" y="50" font-size="24" fill="url(#ink)">A<tspan x="55">B</tspan><tspan x="100" fill="url(#ink)">@</tspan></text>
+          """)
+        let placements = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        guard placements.count == 3 else { return XCTFail("Expected an ink mask for each text fragment") }
+        XCTAssertEqual(placements[0], placements[1])
+        XCTAssertGreaterThan(placements[0].a, 100)
+        XCTAssertEqual(placements[0].tx, 10, accuracy: 0.01)
+        XCTAssertLessThan(placements[2].a, 30)
+        XCTAssertEqual(placements[2].tx, 100, accuracy: 0.01)
+        let glyphMasks = drawing.definitions.values.flatMap { $0 }.filter {
+            if case .glyphs = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(glyphMasks.count, 3)
+    }
+
+    func testTextPatternUnderlineInheritsTheDeclaringElementsPaint() throws {
+        let drawing = try scene("""
+          <pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+            <rect width=".25" height=".25" fill="blue"/>
+          </pattern>
+          <text x="10" y="50" font-size="24" fill="url(#ink)" fill-opacity=".5" text-decoration="underline">A<tspan x="60" fill="red" fill-opacity="1">B</tspan></text>
+          """)
+        let placements = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        XCTAssertEqual(placements.count, 3)
+        XCTAssertEqual(Set(placements).count, 1)
+        let opacity = drawing.commands.compactMap { command -> Double? in
+            guard case .beginGroup(let group) = command, group.mask != nil else { return nil }
+            return group.opacity
+        }
+        XCTAssertEqual(opacity, [0.5, 0.5, 0.5])
+    }
+
     func testTextLanguageFollowsUseInstances() throws {
         struct LanguageCheck: SVGTextProvider {
             let expected: String?

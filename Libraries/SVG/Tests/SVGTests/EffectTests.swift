@@ -253,6 +253,44 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(fallback.map(\.channels), [.init(1, 0, 0, 1)])
     }
 
+    func testMarkerContextPatternsRetainHostCoordinatesForBothChannels() throws {
+        let drawing = try scene("""
+        <pattern id="fill" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+          <rect width=".25" height=".25" fill="red"/>
+        </pattern>
+        <pattern id="stroke" patternUnits="userSpaceOnUse" width="8" height="6" patternTransform="translate(3 4)">
+          <rect width="4" height="3" fill="blue"/>
+        </pattern>
+        <marker id="m" markerUnits="userSpaceOnUse" orient="90" markerWidth="16" markerHeight="16">
+          <g transform="translate(2 3)">
+            <rect width="8" height="7" fill="context-fill" stroke="context-stroke" stroke-width="2"/>
+          </g>
+        </marker>
+        <path d="M10 15H50V35Z" fill="url(#fill)" stroke="url(#stroke)" marker-start="url(#m)"/>
+        """)
+        let maps = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        guard maps.count == 4 else { return XCTFail("Both channels should produce host and marker patterns") }
+        func apply(_ t: Affine2D, to point: Point2D) -> Point2D {
+            Point2D(x: t.a * point.x + t.c * point.y + t.tx,
+                    y: t.b * point.x + t.d * point.y + t.ty)
+        }
+        func assertSamePhase(_ position: Point2D) {
+            // The marker rotates around the host's first vertex. Its group
+            // then translates by (2, 3) in the marker coordinate system.
+            for i in 0..<2 {
+                let inside = apply(maps[i+2], to: position)
+                let host = apply(maps[i], to: position)
+                XCTAssertEqual(10 - (inside.y + 3), host.x, accuracy: 1e-8)
+                XCTAssertEqual(15 + (inside.x + 2), host.y, accuracy: 1e-8)
+            }
+        }
+        assertSamePhase(.init(x: 0, y: 0))
+        assertSamePhase(.init(x: 0.25, y: 0.75))
+    }
+
     func testPatternStrokeUsesSingleAlphaMask() throws {
         let result = try scene("""
         <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="5"><circle r="2"/></pattern>

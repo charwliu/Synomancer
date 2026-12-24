@@ -47,6 +47,10 @@ extension CSSSyntax {
 }
 
 extension CSSComputedStyle {
+    @_spi(Values) public var decorationLayerSources: (inheritedCount: Int, ownUsesCurrentColor: Bool?) {
+        (ancestorDecorations.count, decorationTokens.map { CSSColorParser.isCurrent($0["text-decoration-color"]) })
+    }
+
     /// @brief 当前元素自身声明的非 `none` 文本装饰词法快照（含 `text-underline-offset`）；未启用时为 `nil`。
     var decorationTokens: [String: String]? {
         guard token("text-decoration-line").lowercased() != "none" else { return nil }

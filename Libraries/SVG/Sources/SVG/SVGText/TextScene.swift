@@ -4,12 +4,20 @@
  */
 
 import Foundation
-@_spi(Values) import CSS
+@_spi(Values) @_spi(Parsing) import CSS
 import GraphicsCore
 
 private struct TextGuide {
     let measure: PathMeasure
     let offset: Double
+    let warp: TextWarp?
+}
+
+private struct TextInk {
+    let part: TextPart
+    let layout: SVGTextLayout
+    let path: [PathElement2D]
+    let measure: PathMeasure
     let warp: TextWarp?
 }
 
@@ -125,6 +133,24 @@ extension SceneBuilder {
         var prepared: [Int: TextBlob] = [:]
         var anchorShift: [Int: Double] = [:]
         let shaper = text as? any SVGTextShaper
+        var patternOwners = Set<Int>()
+        if output.useGeometry == nil && !output.clipping {
+            for part in content.parts {
+                for channel in ["fill", "stroke"] {
+                    if let reference = patternReference(part.style[channel]?.tokens), patternNeedsObjectBounds(reference) {
+                        patternOwners.insert(content.paintOwner(channel, at: part.node))
+                    }
+                }
+                for source in content.decorationSources(at: part.node).compactMap({ $0 }) {
+                    if let reference = patternReference(content.styles[source]?["fill"]?.tokens),
+                       patternNeedsObjectBounds(reference) {
+                        patternOwners.insert(content.paintOwner("fill", at: source))
+                    }
+                }
+            }
+        }
+        var objectBounds: [Int: Rect2D] = [:]
+        var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
         if !content.lengths.isEmpty {
             guard let shaper else { throw SVGError.unsupported("textLength shaper") }
@@ -232,6 +258,19 @@ extension SceneBuilder {
             else if let last = layout.geometry.mapping.carets.last(where: { $0.point.bounds.lowerBound == part.range.upperBound }) {
                 cursor = last.position
             }
+            if !patternOwners.isEmpty {
+                var owners: [Int] = []
+                var node: Int? = part.node
+                while let current = node {
+                    if patternOwners.contains(current) { owners.append(current) }
+                    node = current == id ? nil : document.nodes[current].parent
+                }
+                if !owners.isEmpty, let cells = try glyphCellBounds(layout, range: input) {
+                    for owner in owners {
+                        objectBounds[owner] = try objectBounds[owner].map { try $0.union(cells) } ?? cells
+                    }
+                }
+            }
             guard !layout.text.runs.isEmpty, (part.style["visibility"]?.tokens ?? "visible") == "visible" else { continue }
             if warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let ink = try outlines(layout.text, vectorOnly: warp != nil)
@@ -240,42 +279,128 @@ extension SceneBuilder {
             let measure = try PathMeasure(path, tolerance: 0.05)
             bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
             if output.useGeometry != nil { continue }
-            let inverse = try Geometry64.inverse(world)
-            let hit = SVGHit(instance: instance, link: part.link, text: nil)
-            if output.clipping {
-                let paint = try Paint(fill: .color(white()))
-                output.commands.append(.path(path, paint: paint, nonScalingStroke: false))
-                output.regions.append(Region(inverse: inverse, measure: measure, rule: .nonZero, hit: hit))
-                continue
-            }
-            guard let paint = try part.style.svgPaint(user, bounds: measure.bounds, resolver: gradients, patterns: [:],
-                                                      context: output.context, world: world) else { continue }
-            let commandStart = output.commands.count
-            let groupIndex = try part.node == id ? nil : reserveGroup(part.style)
-            let start = output.regions.count
-            let decorations = try part.style.decorations()
-            let foreground = try decorations.isEmpty ? [] :
-                drawDecorations(decorations, layout: layout, style: part.style, user: user, warp: warp)
-            if warp != nil {
-                output.commands.append(.path(path, paint: paint, nonScalingStroke: false))
+            let drawing = TextInk(part: part, layout: layout, path: path, measure: measure, warp: warp)
+            if patternOwners.isEmpty {
+                try emitTextInk(drawing, content: content, root: id, user: user, world: world, instance: instance,
+                                objectBounds: [:])
             } else {
-                output.commands.append(.glyphs(layout, paint: paint))
+                pendingInk.append(drawing)
             }
-            output.commands.append(contentsOf: foreground)
-            if part.style["pointer-events"]?.tokens != "none" {
-                output.regions.append(Region(inverse: inverse, measure: measure, rule: paint.rule, hit: hit,
-                                             text: layout.geometry))
-            }
-            if let index = groupIndex {
-                try finishGroup(index, style: part.style, bounds: measure.bounds, user: user, world: world,
-                                start: start, commandStart: commandStart)
-            }
+        }
+        // Object-box paint spans scope the entire element, even if a child
+        // changes its paint or glyphs are placed in several anchored chunks.
+        for drawing in pendingInk {
+            try emitTextInk(drawing, content: content, root: id, user: user, world: world, instance: instance,
+                            objectBounds: objectBounds)
         }
         if let bounds, output.useGeometry == nil {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(bounds)))
         }
         return bounds
+    }
+
+    private func glyphCellBounds(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws -> Rect2D? {
+        var low: Point2D?, high: Point2D?
+        for selection in try layout.geometry.selection(range) {
+            for contour in selection.contours {
+                try gradients.charge(contour.count)
+                for point in contour {
+                    low = low.map { Point2D(min($0.x, point.x), min($0.y, point.y)) } ?? point
+                    high = high.map { Point2D(max($0.x, point.x), max($0.y, point.y)) } ?? point
+                }
+            }
+        }
+        guard let low, let high else { return nil }
+        return Rect2D(origin: low, size: .init(width: high.x - low.x, height: high.y - low.y))
+    }
+
+    private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, user: Size2D, world: Affine2D,
+                             instance: SVGInstance, objectBounds: [Int: Rect2D]) throws {
+        try Task.checkCancellation()
+        let part = ink.part
+        let inverse = try Geometry64.inverse(world)
+        let hit = SVGHit(instance: instance, link: part.link, text: nil)
+        if output.clipping {
+            let paint = try Paint(fill: .color(white()))
+            output.commands.append(.path(ink.path, paint: paint, nonScalingStroke: false))
+            output.regions.append(Region(inverse: inverse, measure: ink.measure, rule: .nonZero, hit: hit))
+            return
+        }
+        let space = EffectSpace(bounds: ink.measure.bounds, user: user)
+        var patterns: [String: PatternPaint] = [:]
+        for name in ["fill", "stroke"] {
+            let strokeWidth = name == "stroke" ? part.style["stroke-width"]?.tokens : nil
+            let bounds = objectBounds[content.paintOwner(name, at: part.node)] ?? space.bounds
+            patterns[name] = try patternPaint(part.style[name]?.tokens, style: part.style,
+                                              in: EffectSpace(bounds: bounds, user: user),
+                                              world: world, strokeWidth: strokeWidth)
+        }
+        guard let paint = try part.style.svgPaint(user, bounds: space.bounds, resolver: gradients, patterns: patterns,
+                                                  context: output.context, world: world) else { return }
+        let commandStart = output.commands.count
+        let groupIndex = try part.node == root ? nil : reserveGroup(part.style)
+        let start = output.regions.count
+        let decorations = try part.style.decorations()
+        var decorationPatterns: [Int: (tile: PatternTile, opacity: Double)] = [:]
+        for (index, source) in content.decorationSources(at: part.node).enumerated() {
+            guard let source, let sourceStyle = content.styles[source] else { continue }
+            let pattern: PatternPaint?
+            if source == part.node { pattern = patterns["fill"] }
+            else {
+                let bounds = objectBounds[content.paintOwner("fill", at: source)] ?? space.bounds
+                pattern = try patternPaint(sourceStyle["fill"]?.tokens, style: sourceStyle,
+                                           in: EffectSpace(bounds: bounds, user: user), world: world)
+            }
+            if case .tile(let tile)? = pattern {
+                decorationPatterns[index] = (tile, try sourceStyle.opacity("fill-opacity"))
+            }
+        }
+        let foreground = try decorations.isEmpty ? [] :
+            drawDecorations(decorations, layout: ink.layout, style: part.style, user: user, warp: ink.warp,
+                            patterns: decorationPatterns, world: world)
+        try drawTextPaint(ink.layout, path: ink.path, measure: ink.measure, paint: paint, style: part.style,
+                          patterns: patterns, space: space, world: world, warped: ink.warp != nil)
+        output.commands += foreground
+        if part.style["pointer-events"]?.tokens != "none" {
+            output.regions.append(Region(inverse: inverse, measure: ink.measure, rule: paint.rule, hit: hit,
+                                         text: ink.layout.geometry))
+        }
+        if let index = groupIndex {
+            try finishGroup(index, style: part.style, bounds: space.bounds, user: user, world: world,
+                            start: start, commandStart: commandStart)
+        }
+    }
+
+    private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], measure: PathMeasure, paint: Paint,
+                               style: CSSComputedStyle, patterns: [String: PatternPaint], space: EffectSpace,
+                               world: Affine2D, warped: Bool) throws {
+        func command(_ paint: Paint) -> SVGCommand {
+            warped ? .path(path, paint: paint, nonScalingStroke: false) : .glyphs(layout, paint: paint)
+        }
+        let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
+        let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
+        if !tiled && order.first(where: { $0 != "markers" }) != "stroke" {
+            output.commands.append(command(paint))
+            return
+        }
+        for name in order where name != "markers" {
+            let stroke = name == "stroke"
+            guard (stroke ? paint.stroke : paint.fill) != nil else { continue }
+            let single = try stroke ? Paint(fill: nil, stroke: paint.stroke, style: paint.style)
+                                    : Paint(fill: paint.fill, rule: paint.rule)
+            if case .tile(let tile)? = patterns[name] {
+                let area = try single.style.map { try measure.strokeBounds($0) } ?? measure.bounds
+                // Replay the glyph ink as alpha so color glyph bounding boxes
+                // never become solid areas painted with a pattern.
+                let commands = try patternCommands(tile, path: path, paint: single, fixed: false,
+                                                   opacity: style.opacity(name + "-opacity"), space: space, world: world,
+                                                   paintArea: area, coverage: command(single))
+                output.commands += commands
+            } else {
+                output.commands.append(command(single))
+            }
+        }
     }
 }
 

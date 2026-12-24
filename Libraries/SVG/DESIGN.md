@@ -538,6 +538,30 @@ macOS 和 iPad 模拟器各完成 1,679 例固定参考图对照。场景构建�
 `painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 留空。
 `miter-clip.svg` 的近似结果落在参考图阈值内，继续列入全量调查。
 
+#### MVG 第六十一阶段文字与 marker 的上下文图案
+
+文字填充和描边以字形墨迹作为 Alpha 蒙版，并复用路径图案的平铺与合成命令。
+对象框图案在声明它的文字节点上汇总字形单元，继承该画刷的 `tspan` 共用坐标和相位。
+旋转、路径文字和装饰线保留原有布局。装饰线默认沿用声明处的图案填色及透明度，
+显式装饰色继续使用指定颜色。图案描边沿用字形轮廓，文本命中仍使用布局几何。
+
+marker 的 `context-fill` 和 `context-stroke` 分别取宿主已经绑定的图案。标记放置和
+内部变换的逆映射把图案锚定回宿主坐标，保留宿主对象框、平铺原点与相位。
+复用图案展开的活动引用检查、离屏表面预算和共享绘制顺序。
+[SVG 2 上下文画刷](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint) ·
+[SVG 2 文字装饰](https://www.w3.org/TR/SVG2/text.html#TextDecoration) ·
+[SVG 2 字形单元包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+macOS 和 iPad Pro 13 英寸（M5）模拟器分别用 HarfBuzz 与 Core Text 对照固定套件的
+1,679 对 SVG 和参考图。文字图案填充、文字图案描边、带图案下划线的旋转文字，以及
+marker 上下文图案从场景构建失败转为双后端像素匹配。文字 `paint-order` 也从像素差异
+转为匹配，`tspan` 绘制顺序用例的平均通道误差由约 2.09 降至约 0.40。
+其余用例的判定和像素指标保持一致。严格集由 616 扩至 621 例，每组双后端对照得到
+1,239 项匹配和 3 项既有已知差异。
+
+全量对照继续报告第五十八阶段记录的三个占位参考图，以及第五十九阶段记录的
+`with-pattern-objectBoundingBox-in-use.svg` 固定参考图差异。沿用相同的判定阈值。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

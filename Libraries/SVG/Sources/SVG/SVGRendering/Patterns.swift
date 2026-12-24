@@ -50,7 +50,7 @@ final class UsePatternBinding {
     }
 
     static func channel(_ token: String?) -> String? {
-        switch token {
+        switch token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "context-fill": return "fill"
         case "context-stroke": return "stroke"
         default: return nil
@@ -70,9 +70,8 @@ extension SceneBuilder {
             defer { output = saved }
             output = Output(target: region, toScene: try Geometry64.compose(saved.toScene, world))
             let paint = try Paint(fill: .color(white()))
-            try drawPattern(tile, path: path, paint: paint, fixed: false, opacity: style.opacity(name + "-opacity"),
-                        space: space, world: .identity, paintArea: region)
-            return output.commands
+            return try patternCommands(tile, path: path, paint: paint, fixed: false, opacity: style.opacity(name + "-opacity"),
+                                       space: space, world: .identity, paintArea: region)
         }
         guard let brush = try style.paintBrush(name, user: space.user, bounds: space.bounds,
             resolver: gradients, pattern: pattern, context: output.context, world: world) else { return [] }
@@ -145,8 +144,9 @@ extension SceneBuilder {
                 let single = try stroke ? Paint(fill: nil, stroke: paint.stroke, style: paint.style)
                                         : Paint(fill: paint.fill, rule: paint.rule)
                 if case .tile(let tile)? = patterns[part] {
-                    try drawPattern(tile, path: path, paint: single, fixed: fixed,
-                                    opacity: style.opacity(part + "-opacity"), space: space, world: world)
+                    let commands = try patternCommands(tile, path: path, paint: single, fixed: fixed,
+                                                       opacity: style.opacity(part + "-opacity"), space: space, world: world)
+                    output.commands += commands
                 } else {
                     output.commands.append(.path(path, paint: single, nonScalingStroke: stroke && fixed))
                 }
@@ -176,14 +176,23 @@ extension SceneBuilder {
         return try .fallback(style.paintFallback(ref.fallback))
     }
 
-    private func patternPaint(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
-                              strokeWidth: String? = nil) throws -> PatternPaint? {
-        let binding = UsePatternBinding.channel(token).flatMap { usePatterns[$0] }
+    func patternPaint(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
+                      strokeWidth: String? = nil) throws -> PatternPaint? {
+        let channel = UsePatternBinding.channel(token)
+        let binding = channel.flatMap { usePatterns[$0] }
         let reference = binding?.reference ?? patternReference(token)
-        guard let reference else { return nil }
+        let marker = output.context
+        let markerTile = channel.flatMap { marker?.pattern($0) }
+        guard reference != nil || markerTile != nil else { return nil }
         if let strokeWidth, try svgLength(strokeWidth, basis: space.user.diagonal, viewport: space.user) == 0 {
             return .unpainted
         }
+        if reference == nil, let marker, let tile = markerTile {
+            guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else { return .unpainted }
+            let inverse = try Geometry64.inverse(Geometry64.compose(marker.placement, world))
+            return try .tile(tile.relocated(inverse))
+        }
+        guard let reference else { return nil }
         guard let binding else { return try resolvePattern(reference, style: style, in: space) }
         let paint = try binding.paint ?? resolvePattern(reference, style: binding.style, in: binding.space)
         binding.paint = paint
@@ -269,8 +278,9 @@ extension SceneBuilder {
         return (size, mapping)
     }
 
-    private func drawPattern(_ pattern: PatternTile, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
-                             space: EffectSpace, world: Affine2D, paintArea: Rect2D? = nil) throws {
+    func patternCommands(_ pattern: PatternTile, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
+                         space: EffectSpace, world: Affine2D, paintArea: Rect2D? = nil,
+                         coverage: SVGCommand? = nil) throws -> [SVGCommand] {
         let tile = pattern.tile
         let placement = try Geometry64.compose(world, pattern.toUser)
         try reserve(tile, in: placement)
@@ -279,20 +289,21 @@ extension SceneBuilder {
                               placement: placement, target: tile).commands
         var mask: SVGInstance?
         var area = paintArea ?? space.bounds
-        if paint.stroke != nil {
+        if let coverage {
+            let ink = key("pattern-coverage")
+            table[ink] = [coverage]
+            mask = ink
+        } else if paint.stroke != nil {
             let stroke = key("pattern-stroke")
             table[stroke] = [.path(path, paint: paint, nonScalingStroke: fixed)]
             mask = stroke
-            area = try Geometry64.inverse(world).enclosing(output.target)
+            if paintArea == nil { area = try Geometry64.inverse(world).enclosing(output.target) }
         }
-        let grouped = mask != nil || opacity < 1
-        if grouped {
-            try reserve(area, in: world, copies: mask == nil ? 1 : 2)
-            output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: mask,
-                                                       maskMode: .alpha, filters: [], region: area)))
-        }
-        output.commands.append(.pattern(mask == nil ? path : area.outline, rule: paint.rule,
-                                        content: k, tile: tile, toUser: pattern.toUser))
-        if grouped { output.commands.append(.endGroup) }
+        let draw = SVGCommand.pattern(mask == nil ? path : area.outline, rule: paint.rule,
+                                      content: k, tile: tile, toUser: pattern.toUser)
+        guard mask != nil || opacity < 1 else { return [draw] }
+        try reserve(area, in: world, copies: mask == nil ? 1 : 2)
+        return [.beginGroup(.init(opacity: opacity, clip: nil, mask: mask,
+                                  maskMode: .alpha, filters: [], region: area)), draw, .endGroup]
     }
 }

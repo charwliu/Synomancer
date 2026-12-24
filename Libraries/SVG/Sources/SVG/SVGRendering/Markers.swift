@@ -151,8 +151,8 @@ extension SceneBuilder {
 /**
  * @brief 标记展开期间保存的宿主绘制上下文，用于解析 `context-fill` 与 `context-stroke`。
  *
- * 标记场景使用局部坐标，因此对继承自宿主图形的渐变画笔需要逆向复合标记放置变换与内部变换，
- * 以确保渐变仍锚定在原始图形的用户空间中。
+ * 标记场景使用局部坐标。渐变和图案逆向复合放置变换与内部变换，
+ * 使画刷继续锚定在宿主图形的用户空间中。
  */
 struct MarkerContext {
     /// @brief 宿主图形已解析的画笔（包含填充与描边）。
@@ -168,7 +168,7 @@ struct MarkerContext {
      * @param fill 为 `true` 时取 `context-fill`，否则取 `context-stroke`。
      * @param world 标记内部图元相对于标记局部坐标系的累计仿射变换。
      * @return 变换至当前图元坐标空间的画笔；若宿主对应通道为空则返回 `nil`。
-     * @throws 当宿主对应通道为图案（暂不支持）或变换求逆失败时抛出错误。
+     * @throws 当变换求逆失败时抛出错误。
      */
     func brush(fill: Bool, world: Affine2D) throws -> Brush? {
         if case .tile? = patterns[fill ? "fill" : "stroke"] { throw SVGError.unsupported("context pattern") }
@@ -177,5 +177,10 @@ struct MarkerContext {
         let inverse = try Geometry64.inverse(Geometry64.compose(placement, world))
         return try .gradient(.init(geometry: g.geometry, stops: g.stops, interpolation: g.interpolation,
                                    spread: g.spread, toUser: Geometry64.compose(inverse, g.toUser)))
+    }
+
+    func pattern(_ channel: String) -> PatternTile? {
+        guard case let .tile(tile)? = patterns[channel] else { return nil }
+        return tile
     }
 }

@@ -112,6 +112,9 @@ final class TextContent {
     /// @brief 与 `value` 中每个 Unicode 标量一一对应的字符定位数组。
     var positions: [CharacterPosition] = []
     private(set) var lengths: [TextLengthScope] = []
+    private var paintOwners: [Int: (fill: Int, stroke: Int)] = [:]
+    private(set) var styles: [Int: CSSComputedStyle] = [:]
+    private var decorationOwners: [Int: [Int?]] = [:]
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
     /// @brief 标记上一个输出的字符是否为可折叠空白，用于跨子元素合并连续空白并裁剪尾随空格。
@@ -129,6 +132,13 @@ final class TextContent {
         self.tree = Tree(nodes: builder.document.nodes, root: root)
         self.user = user
     }
+
+    func paintOwner(_ channel: String, at node: Int) -> Int {
+        guard let owners = paintOwners[node] else { return node }
+        return channel == "fill" ? owners.fill : owners.stroke
+    }
+
+    func decorationSources(at node: Int) -> [Int?] { decorationOwners[node] ?? [] }
 
     /**
      * @brief 递归收集指定文本元素及其 `<tspan>`/`<tref>`/`<textPath>`/`<a>` 子节点的文本内容与定位属性。
@@ -148,6 +158,17 @@ final class TextContent {
         let node = tree.nodes[id]
         if style["display"]?.tokens == "none" { return }
         if node.name == "textPath", try builder.textPathTarget(id) == nil { return }
+        let parentPaint = node.parent.flatMap { paintOwners[$0] }
+        paintOwners[id] = (style.inheritsProperty("fill") ? parentPaint?.fill ?? id : id,
+                           style.inheritsProperty("stroke") ? parentPaint?.stroke ?? id : id)
+        styles[id] = style
+        let source = style.decorationLayerSources
+        let parentDecorations = node.parent.flatMap { decorationOwners[$0] } ?? []
+        // Layers from outside the text subtree still use the CSS color snapshot.
+        var decorations = Array<Int?>(repeating: nil, count: max(0, source.inheritedCount - parentDecorations.count))
+        decorations += parentDecorations.prefix(source.inheritedCount)
+        if let own = source.ownUsesCurrentColor { decorations.append(own ? id : nil) }
+        decorationOwners[id] = decorations
         let referenceText: String?
         if node.name == "tref" {
             guard let value = try builder.referencedText(from: id) else { return }
