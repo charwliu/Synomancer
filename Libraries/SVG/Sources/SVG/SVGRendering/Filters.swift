@@ -70,6 +70,8 @@ extension SceneBuilder {
         return result
     }
 
+    typealias FilterDefinition = (attributes: [String: String], children: [Int])
+
     enum FilterStage {
         case reference(Int)
         case functions(steps: [SVGFilter], padX: Double, padY: Double, options: SVGFilterOptions)
@@ -391,7 +393,7 @@ extension SceneBuilder {
 
     // Resolve template attributes independently from the primitive list. Local
     // primitives replace the inherited list as a unit.
-    func filterDefinition(_ id: Int) throws -> (attributes: [String: String], children: [Int]) {
+    func filterDefinition(_ id: Int) throws -> FilterDefinition {
         var lineage: [Int] = []
         var indices: [Int: Int] = [:]
         var current = id
@@ -446,7 +448,7 @@ extension SceneBuilder {
      * @return 可替代源图的绘制命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ filter: (attributes: [String: String], children: [Int]), _ space: EffectSpace,
+    func primitives(_ filter: FilterDefinition, _ space: EffectSpace,
                     region: Rect2D, world: Affine2D, remaining: inout Int,
                     customInput: (String) throws -> [SVGCommand]) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {

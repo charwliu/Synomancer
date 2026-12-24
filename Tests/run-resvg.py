@@ -22,6 +22,8 @@ HSLA_SPECULAR = "filters/feSpecularLighting/lighting-color=hsla.svg"
 SPOT_SPECULAR = "filters/feSpecularLighting/with-feSpotLight.svg"
 SPOT_SPECULAR_EXPONENT = "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg"
 SPOT_SPECULAR_CONSTANT = "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg"
+POINT_BOUNDING_BOX = "filters/fePointLight/primitiveUnits=objectBoundingBox.svg"
+SPOT_BOUNDING_BOX = "filters/feSpotLight/primitiveUnits=objectBoundingBox.svg"
 BACKENDS = ("system", "metal")
 TEXT_EQUIVALENCE_CASES = {
     "text/font-size/negative-size.svg",
@@ -31,6 +33,7 @@ TEXT_EQUIVALENCE_CASES = {
 }
 LIGHTING_EQUIVALENCE_CASES = {
     POINT_SPECULAR, HSLA_SPECULAR, SPOT_SPECULAR, SPOT_SPECULAR_EXPONENT, SPOT_SPECULAR_CONSTANT,
+    POINT_BOUNDING_BOX, SPOT_BOUNDING_BOX,
 }
 SMOKE = [
     "filters/enable-background/accumulate-with-new.svg",
@@ -236,7 +239,7 @@ SMOKE = [
     "filters/fePointLight/complex-transform.svg",
     "filters/fePointLight/custom-attributes.svg",
     "filters/fePointLight/default-attributes.svg",
-    "filters/fePointLight/primitiveUnits=objectBoundingBox.svg",
+    POINT_BOUNDING_BOX,
     HSLA_SPECULAR,
     "filters/feSpecularLighting/specularExponent=0.svg",
     "filters/feSpecularLighting/specularExponent=256.svg",
@@ -272,7 +275,7 @@ SMOKE = [
     "filters/feSpotLight/limitingConeAngle=-30.svg",
     "filters/feSpotLight/limitingConeAngle=0.svg",
     "filters/feSpotLight/limitingConeAngle=30.svg",
-    "filters/feSpotLight/primitiveUnits=objectBoundingBox.svg",
+    SPOT_BOUNDING_BOX,
     "filters/feSpotLight/specularExponent=-10.svg",
     "filters/feSpotLight/specularExponent=0.5.svg",
     "filters/feSpotLight/specularExponent=10.svg",

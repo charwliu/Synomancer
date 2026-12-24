@@ -200,34 +200,43 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func equivalentSVG(_ data: Data, name: String) throws -> Data {
-        let replacement: (from: String, to: String)
+        let replacements: [(from: String, to: String)]
+        let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
         case "text/font-size/negative-size.svg":
-            replacement = (#"font-size="-50""#, #"font-size="16""#)
+            replacements = [(#"font-size="-50""#, #"font-size="16""#)]
         case "text/text/complex-grapheme-split-by-tspan.svg":
-            replacement = (#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")
+            replacements = [(#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")]
         case "text/text/compound-emojis-and-coordinates-list.svg":
-            replacement = (#"y="90 111 130 150">😁🦀🏳️‍🌈"#,
-                           #"y="90">😁<tspan y="111">🦀</tspan><tspan y="130">🏳️‍🌈</tspan>"#)
+            replacements = [(#"y="90 111 130 150">😁🦀🏳️‍🌈"#,
+                             #"y="90">😁<tspan y="111">🦀</tspan><tspan y="130">🏳️‍🌈</tspan>"#)]
         case "text/text/em-and-ex-coordinates.svg":
             // The pinned Noto Sans Regular face has sxHeight 536 and 1,000 units/em.
-            replacement = (#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)
+            replacements = [(#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)]
+        case "filters/fePointLight/primitiveUnits=objectBoundingBox.svg":
+            // Both fixtures use the geometric box (20, 20, 160, 160).
+            replacements = [userUnits, (#"x="0.5" y="0.8" z="0.2""#, #"x="100" y="148" z="32""#)]
+        case "filters/feSpotLight/primitiveUnits=objectBoundingBox.svg":
+            replacements = [userUnits, (#"x="0.5" y="0.8" z="0.3" pointsAtX="0.6" pointsAtY="0.3" pointsAtZ="0.1""#,
+                                        #"x="100" y="148" z="48" pointsAtX="116" pointsAtY="68" pointsAtZ="16""#)]
         case "filters/feSpecularLighting/with-fePointLight.svg",
              "filters/feSpecularLighting/with-feSpotLight.svg",
              "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg",
              "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg":
             // One offscreen pixel at 500 × 500 over the 200 × 200 viewBox.
-            replacement = ("<feSpecularLighting ", #"<feSpecularLighting kernelUnitLength="0.4" "#)
+            replacements = [("<feSpecularLighting ", #"<feSpecularLighting kernelUnitLength="0.4" "#)]
         case "filters/feSpecularLighting/lighting-color=hsla.svg":
-            replacement = (#"lighting-color="hsla(120, 100%, 25%, 0.5)""#,
-                           #"kernelUnitLength="0.4" lighting-color="hsl(120, 100%, 25%)""#)
+            replacements = [(#"lighting-color="hsla(120, 100%, 25%, 0.5)""#,
+                             #"kernelUnitLength="0.4" lighting-color="hsl(120, 100%, 25%)""#)]
         default:
             throw SVGError.unsupported("No pixel equivalence fixture for \(name)")
         }
         var source = try XCTUnwrap(String(data: data, encoding: .utf8))
-        let range = try XCTUnwrap(source.range(of: replacement.from), name)
-        XCTAssertNil(source.range(of: replacement.from, range: range.upperBound..<source.endIndex), name)
-        source.replaceSubrange(range, with: replacement.to)
+        for (from, to) in replacements {
+            let range = try XCTUnwrap(source.range(of: from), name)
+            XCTAssertNil(source.range(of: from, range: range.upperBound..<source.endIndex), name)
+            source.replaceSubrange(range, with: to)
+        }
         return Data(source.utf8)
     }
 

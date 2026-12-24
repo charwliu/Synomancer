@@ -242,7 +242,8 @@ extension SceneBuilder {
     /// Wrap the content in execution order and return the outermost stage.
     /// Its opacity, blend, clip and mask are applied once by finishGroup.
     private func filterGroup(_ index: Int, style: CSSComputedStyle, space: EffectSpace,
-                             world: Affine2D, commandStart: Int, stages: [FilterStage]) throws -> SVGGroup? {
+                             world: Affine2D, commandStart: Int, stages: [FilterStage],
+                             resolvedFilters: [Int: FilterDefinition]) throws -> SVGGroup? {
         var region = try Geometry64.inverse(world).enclosing(output.target)
         var remaining = 64
         var groups = [SVGGroup]()
@@ -269,7 +270,7 @@ extension SceneBuilder {
             case .reference(let id):
                 // Each URL uses the same object geometry but a new input,
                 // result namespace, primitive units and clipping region.
-                let definition = try filterDefinition(id)
+                let definition = try resolvedFilters[id] ?? filterDefinition(id)
                 region = try space.rect(definition.attributes, "filterUnits")
                 if region.size.width == 0 || region.size.height == 0 {
                     output.commands.removeSubrange((index + 1)...)
@@ -353,21 +354,39 @@ extension SceneBuilder {
                      referenceViewport: Rect2D? = nil, strokeBounds: Rect2D? = nil) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = output.clipping ? nil : style["filter"]?.tokens
-        let stages = try filterStages(filter, user: user, style: style)
+        var stages = try filterStages(filter, user: user, style: style)
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
         let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
         let clipReference = Result { try self.clipReference(style["clip-path"]?.tokens) }
+        let emptyMask = (try? maskGeometry.get()?.isTransparent) ?? false
+        var resolvedFilters: [Int: FilterDefinition] = [:]
+        if !emptyMask, space.bounds.size.width == 0 || space.bounds.size.height == 0 {
+            // A user-space filter region can be valid when its primitive
+            // coordinate system has collapsed. Skip that stage and preserve
+            // its input, including any stroke and earlier filter results.
+            stages = try stages.filter { stage in
+                guard case .reference(let id) = stage else { return true }
+                let definition = try filterDefinition(id)
+                if definition.attributes["filterUnits"] == "userSpaceOnUse",
+                   definition.attributes["primitiveUnits"] == "objectBoundingBox" {
+                    let region = try space.rect(definition.attributes, "filterUnits")
+                    if region.size.width > 0 && region.size.height > 0 { return false }
+                }
+                resolvedFilters[id] = definition
+                return true
+            }
+        }
         if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
            style["isolation"]?.tokens.lowercased() != "isolate",
            case .success(nil) = clipReference, case .success(nil) = maskGeometry {
             output.commands.remove(at: index)
             return
         }
-        let emptyMask = (try? maskGeometry.get()?.isTransparent) ?? false
         let group = try emptyMask ? nil : filterGroup(index, style: style, space: space, world: world,
-                                                     commandStart: commandStart, stages: stages)
+                                                     commandStart: commandStart, stages: stages,
+                                                     resolvedFilters: resolvedFilters)
         if group == nil && !emptyMask {
             output.commands.append(.endGroup)
             return

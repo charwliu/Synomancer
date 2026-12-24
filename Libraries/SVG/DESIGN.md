@@ -781,6 +781,38 @@ macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 配置各完成 1,679 例全�
 的系统与 Metal 平均误差分别为 1.003 和 0.872，均在原阈值内。16 张尺度对照图
 在两端均匹配，系统和 Metal 的最大平均误差分别为 1.261 和 0.929。
 
+#### MVG 第七十阶段包围盒光照坐标与退化图形
+
+`primitiveUnits="objectBoundingBox"` 使用目标的几何包围盒。光源位置的 X、Y
+分别乘包围盒宽、高后加上原点，Z 乘 `hypot(width, height) / sqrt(2)`。
+聚光灯的目标点按同样方式转换，在用户空间中求方向并归一化。显式
+`kernelUnitLength` 的两个分量分别乘宽、高，滤镜区域继续由 `filterUnits` 决定。
+[光源位置定义](https://www.w3.org/TR/filter-effects-1/#fePointLightElement)
+
+固定套件的点光源与聚光灯用例使用 `(20, 20, 160, 160)` 包围盒。显式用户空间
+对照分别用点光源 `(100, 148, 32)`，以及位置为 `(100, 148, 48)`、目标为
+`(116, 68, 16)` 的聚光灯。双后端在同一后端内对原件与对照进行逐像素比较。
+用 resvg 0.51.0 以 500 × 500 独立重绘，原件相对固定图的 RGBA 通道平均绝对
+误差为 70.520 和 48.947，改为显式坐标后降至 1.876 和 1.146。resvg 0.51.0 的
+usvg 在转换这两个光照原语时直接传入光源坐标，包围盒换算只用于子区域等其他参数。
+系统与 Metal 均匹配显式坐标重绘，最大平均误差分别为 1.631 和 1.632。
+[resvg 0.51.0 光照解析源码](https://github.com/linebender/resvg/blob/v0.51.0/crates/usvg/src/parser/filter.rs#L680-L746)
+
+对于滤镜区域非空、使用 `filterUnits="userSpaceOnUse"` 和
+`primitiveUnits="objectBoundingBox"` 的滤镜，几何包围盒宽或高为零时跳过该段。
+单位和区域判断采用解析模板后的有效属性。继续执行的段复用已解析的模板，
+避免重复消耗文档访问配额。跳过时保留当前输入及其描边，滤镜链中的其他有效段继续执行。
+固定套件的 `filters/filter/on-a-vertical-line.svg`
+使用退化的滤镜区域，参考图在描边中心的 Alpha 为 0，本轮保留此用例的既有行为。
+回归覆盖水平和竖直描边、模板继承、空滤镜区域、CSS 透明度，以及非等比包围盒
+上的光源 Z、聚光目标 Z、原语子区域和显式采样步长。
+[SVG 2 包围盒单位和零尺寸规则](https://svgwg.org/svg2-draft/coords.html#ObjectBoundingBoxUnits)
+
+macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 各完成 1,679 例全量对照和
+678 例严格回归。系统与 Metal 的固定图像素指标逐例与第六十九阶段一致。
+两个包围盒光照用例在各配置中都通过显式坐标逐像素等价检查。全量对照仍记录
+系统 150 例、Metal 149 例既有像素差异。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

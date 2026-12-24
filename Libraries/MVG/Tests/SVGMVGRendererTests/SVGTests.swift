@@ -440,6 +440,88 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             explicit: #"<feDiffuseLighting surfaceScale="12" kernelUnitLength="2 0.5">\#(spot)</feDiffuseLighting>"#)
     }
 
+    func testBoundingBoxLightsMatchExplicitUserCoordinates() async throws {
+        // The 56 × 8 object box at (16, 12) has a normalized diagonal of 40.
+        // The stroke and the user-space filter region do not define this box.
+        let relative = #"kernelUnitLength=".125 .25" x=".125" y=".25" width=".75" height=".5""#
+        let absolute = #"kernelUnitLength="7 2" x="23" y="14" width="42" height="4""#
+        let lights = [
+            ("feDiffuseLighting",
+             #"<fePointLight x=".25" y=".75" z=".6"/>"#,
+             #"<fePointLight x="30" y="18" z="24"/>"#),
+            ("feSpecularLighting",
+             #"<feSpotLight x=".25" y=".75" z=".6" pointsAtX=".75" pointsAtY=".25" pointsAtZ="-.1"/>"#,
+             #"<feSpotLight x="30" y="18" z="24" pointsAtX="58" pointsAtY="14" pointsAtZ="-4"/>"#),
+        ]
+        func scene(_ primitive: String, _ units: String, _ region: String, _ light: String) throws -> SVGScene {
+            let xml = """
+            <svg width="88" height="32">
+              <filter id="light" filterUnits="userSpaceOnUse" primitiveUnits="\(units)"
+                      x="2" y="4" width="82" height="24">
+                <\(primitive) surfaceScale="3" \(region)>\(light)</\(primitive)>
+              </filter>
+              <rect x="16" y="12" width="56" height="8" fill="white" fill-opacity=".6"
+                    stroke="black" stroke-width="2" filter="url(#light)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "box-light.svg", limits: SVGLimits()).scene()
+        }
+        for (primitive, boxLight, userLight) in lights {
+            let box = try scene(primitive, "objectBoundingBox", relative, boxLight)
+            let user = try scene(primitive, "userSpaceOnUse", absolute, userLight)
+            let system = try renderSystemSVG(box, width: 88, height: 32)
+            let systemControl = try renderSystemSVG(user, width: 88, height: 32)
+            let metal = try await renderSVG(SVGMVGDocument(scene: box))
+            let metalControl = try await renderSVG(SVGMVGDocument(scene: user))
+            let inside = (16 * 88 + 40) * 4
+            XCTAssertGreaterThan(system[inside], 0, primitive)
+            XCTAssertGreaterThan(metal[inside], 0, primitive)
+            XCTAssertEqual(system[(12 * 88 + 40) * 4 + 3], 0, primitive)
+            XCTAssertEqual(metal[(12 * 88 + 40) * 4 + 3], 0, primitive)
+            XCTAssertTrue(system == systemControl, "System \(primitive)")
+            XCTAssertTrue(metal == metalControl, "Metal \(primitive)")
+        }
+    }
+
+    func testDegenerateBoundingBoxFilterPreservesStrokes() async throws {
+        func scene(horizontal: String, vertical: String) throws -> SVGScene {
+            let xml = """
+            <svg width="64" height="48">
+              <filter id="point" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox"
+                      x="0" y="0" width="64" height="48">
+                <feDiffuseLighting><fePointLight x=".5" y=".5" z=".2"/></feDiffuseLighting>
+              </filter>
+              <filter id="inherited" href="#point"/>
+              <filter id="empty" href="#point" width="0"/>
+              <filter id="spot" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox"
+                      x="0" y="0" width="64" height="48">
+                <feSpecularLighting><feSpotLight x="16" y="16" z="2"/></feSpecularLighting>
+              </filter>
+              <line x1="8" x2="32" y1="12" y2="12" stroke="red" stroke-width="4" filter="\(horizontal)"/>
+              <line x1="48" x2="48" y1="8" y2="40" stroke="blue" stroke-width="4" filter="\(vertical)"/>
+              <line x1="8" x2="32" y1="30" y2="30" stroke="green" stroke-width="4" filter="url(#empty)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "line-light.svg", limits: SVGLimits()).scene()
+        }
+        let box = try scene(horizontal: "url(#inherited)", vertical: "opacity(50%) url(#spot)")
+        let user = try scene(horizontal: "none", vertical: "opacity(50%)")
+        let system = try renderSystemSVG(box, width: 64, height: 48)
+        let systemControl = try renderSystemSVG(user, width: 64, height: 48)
+        let metal = try await renderSVG(SVGMVGDocument(scene: box))
+        let metalControl = try await renderSVG(SVGMVGDocument(scene: user))
+        let horizontal = (12 * 64 + 20) * 4 + 3
+        let vertical = (22 * 64 + 48) * 4 + 3
+        let empty = (30 * 64 + 20) * 4 + 3
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[horizontal], 255)
+            XCTAssertEqual(Int(pixels[vertical]), 128, accuracy: 1)
+            XCTAssertEqual(pixels[empty], 0)
+        }
+        XCTAssertTrue(system == systemControl, "System")
+        XCTAssertTrue(metal == metalControl, "Metal")
+    }
+
     func testConvolutionKernelOrientationEdgesAndAlpha() async throws {
         let sparseKernel = ([".5"] + Array(repeating: "0", count: 127) + [".5"]).joined(separator: " ")
         let operations = [
