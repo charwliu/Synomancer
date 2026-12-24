@@ -438,6 +438,7 @@ SMOKE = [
     "masking/mask/maskUnits=userSpaceOnUse-with-rect.svg",
     "masking/mask/maskUnits=userSpaceOnUse-with-width-only.svg",
     "masking/mask/maskUnits=userSpaceOnUse-without-rect.svg",
+    "masking/mask/on-a-horizontal-line.svg",
     "masking/mask/nested-objectBoundingBox.svg",
     "masking/mask/simple-case.svg",
     "masking/mask/transform-has-no-effect.svg",

@@ -105,7 +105,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 - 独立文件与内联子树均以 XML 字节输入，内联宿主传递命名空间、基址、祖先已匹配的规则与继承样式，保存节点到原文投影。定义表存放闭合的命令流。每次 use 实例化追加稳定节点键，匿名节点采用文档内路径，禁止只按 XML id 缓存。marker 展开为带实例变换的子命令，闭合点分别保留起止标记。命中返回实例链和最终文字位置，无障碍节点按原文顺序输出。
 - push 与 pop、beginGroup 与 endGroup 必须平衡。子树隔离后按顺序执行滤镜、裁剪、蒙版、组透明度和合成。滤镜保留按编译步骤索引的输入表面，blend 支持上述七种滤镜混合模式。颜色矩阵为行优先 4×5。重放遇到非法资源引用、递归绘制循环和预算超限须在写入前失败。图案按 tile 平铺定义内容，禁止无限展开。非缩放描边在最终视口求宽。
-- 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。样式 mix-blend-mode 和 isolation 只从 CSS 声明读取，忽略同名 XML 属性。
+- 蒙版定义本身忽略 transform，保留 maskContentUnits 提供的映射和子元素变换。mask-type 为 alpha 时只取透明度。亮度模式按蒙版的 color-interpolation 选择默认 sRGB 或 linearRGB，转换时避免重复预乘。透明渐变保留端点直通色。蒙版区域为空时，场景省去被蒙版覆盖的绘制命令，保留命中几何、裁剪约束和无障碍信息。maskUnits 默认为 objectBoundingBox，描边宽度不计入几何包围盒。显式 userSpaceOnUse 使用用户坐标中的蒙版区域。样式 mix-blend-mode 和 isolation 只从 CSS 声明读取，忽略同名 XML 属性。
 - [组混合](Sources/SVG/SVGCore/Types.swift)支持 normal、multiply、screen、overlay、darken、lighten、color-dodge、color-burn、hard-light、soft-light、difference、exclusion、hue、saturation、color、luminosity。普通组允许子项访问背景，isolation 为 isolate 时从透明背景开始。组效果和组透明度完成后才将整组与背景混合。该路径独立于滤镜 feBlend。
 - 资源输入为宿主预取的只读字节，解码后以共享 ImageID 和字体租约封存。定义及所有实例共用访问与离屏预算。两个后端逐组预检；无法等价实现的组抛 unsupported，不发布半页。
 
@@ -292,7 +292,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 453 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 454 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -382,6 +382,12 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | librsvg 2.63.5 | 16 | 37 | 58 |
 
 本机 librsvg 从用户单位标准差 128 到 2,500 的多组输出逐像素相同，表明该版本在这组条件下限制了实际核宽。固定参考图仍属于像素超差。只运行目标诊断时可用 `python3 Tests/run-resvg.py --survey --prefix filters/feGaussianBlur/huge-stdDeviation.svg`，iPad 模拟器加上 `--ipad` 和设备标识。
+
+#### MVG 第四十七阶段水平线蒙版
+
+`masking/mask/on-a-horizontal-line.svg` 的线条有可见描边，几何包围盒的高为零。缺省 maskUnits 将区域映射为零高矩形，旧场景仍录入了该区域的离屏裁剪组。系统后端因位图尺寸无效返回 `limitExceeded`，Metal 在录制阶段返回 `invalidGeometry`。共享场景应用空蒙版的透明结果，保留测试图周围的边框。显式使用用户坐标且区域非空时，两种方向的线条都按声明裁切。[SVG 2 对象包围盒](https://www.w3.org/TR/SVG2/coords.html#ObjectBoundingBoxUnits) · [CSS Masking 空蒙版](https://www.w3.org/TR/css-masking-1/#the-mask-image)
+
+固定 PNG 和 resvg 0.51.0 在中心像素的 Alpha 均为 0，librsvg 2.63.5 的同一像素 Alpha 为 255。场景测试覆盖零离屏预算、水平与竖直的退化对象框、裁剪命中和活动展开链上的循环拒绝。滤镜已经输出透明时，蒙版引用的错误仍按原顺序处理。双后端像素测试覆盖用户坐标蒙版、显式零宽蒙版、旁侧对象和 Metal 局部重放。目标用例的平均 RGBA 通道差分别为 0.000988 和 0.003036，超过 32 的像素占比均为零。
 
 ## 实施进展
 

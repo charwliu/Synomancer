@@ -73,7 +73,7 @@ struct EffectSpace {
      * @param key 单位属性名称（如 `filterUnits`、`maskUnits`、`patternUnits`）。
      * @param tile 为 `true` 时按平铺单元格默认偏移 `0` 且在 `userSpaceOnUse` 下求值；否则默认按 `-10%` 偏移与 `120%` 尺寸求值。
      * @return 映射到用户空间后的外接区域矩形。
-     * @throws 当单位不受支持、长度解析失败或宽高非正时抛出错误。
+     * @throws 当单位不受支持或长度解析失败时抛出错误。
      */
     func rect(_ a: [String: String], _ key: String, tile: Bool = false) throws -> Rect2D {
         let isFilter = key == "filterUnits"
@@ -87,7 +87,9 @@ struct EffectSpace {
         let origin = try Point2D(value("x", size.width, -0.1), value("y", size.height, -0.1))
         let width = try value("width", size.width, 1.2)
         let height = try value("height", size.height, 1.2)
-        if isFilter && (width <= 0 || height <= 0) { return .init(origin: .zero, size: .init(width: 0, height: 0)) }
+        if (isFilter || key == "maskUnits") && (width <= 0 || height <= 0) {
+            return .init(origin: .zero, size: .init(width: 0, height: 0))
+        }
         guard width > 0, height > 0 else { throw SVGError.invalidGeometry }
         return try map.enclosing(.init(origin: origin, size: .init(width: width, height: height)))
     }
@@ -314,14 +316,24 @@ extension SceneBuilder {
             return
         }
         let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
-        var clip, mask: SVGInstance?
-        var mode = SVGMaskMode.alpha
-        var linear = false
-        guard let group = try filterGroup(index, style: style, space: space, world: world,
-                                          commandStart: commandStart, stages: stages) else {
+        // A valid empty mask can skip the visual filter. Defer mask errors
+        // because a filter can make the group transparent on its own.
+        let maskGeometry = Result { () throws -> (id: Int, area: Rect2D)? in
+            guard !output.clipping, let id = try reference(style["mask"]?.tokens, "mask") else { return nil }
+            guard !ancestors.contains(id) else { throw SVGError.cyclicReference }
+            return (id, try space.rect(document.nodes[id].attributes, "maskUnits"))
+        }
+        let maskArea = try? maskGeometry.get()?.area
+        let emptyMask = maskArea.map { $0.size.width == 0 || $0.size.height == 0 } ?? false
+        let group = try emptyMask ? nil : filterGroup(index, style: style, space: space, world: world,
+                                                     commandStart: commandStart, stages: stages)
+        if group == nil && !emptyMask {
             output.commands.append(.endGroup)
             return
         }
+        var clip, mask: SVGInstance?
+        var mode = SVGMaskMode.alpha
+        var linear = false
         if let id = try reference(style["clip-path"]?.tokens, "clipPath") {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
@@ -333,10 +345,15 @@ extension SceneBuilder {
             try gradients.charge(output.regions.count - start)
             for i in start..<output.regions.count { output.regions[i].clips.append(constraint) }
         }
-        if !output.clipping, let id = try reference(style["mask"]?.tokens, "mask") {
+        guard let group else {
+            // An empty mask has no visual output. Keep hit regions and the
+            // clip constraints above, which are independent of mask pixels.
+            output.commands.removeSubrange(index...)
+            return
+        }
+        if let (id, area) = try maskGeometry.get() {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
-            let area = try space.rect(node.attributes, "maskUnits")
             try reserve(area, in: world)
             let (size, map) = try space.units(node.attributes["maskContentUnits"])
             let maskStyle = try gradients.style(id)

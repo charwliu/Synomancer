@@ -123,6 +123,42 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(bytes[(10 * 100 + 85) * 4 + 1], 255)
     }
 
+    func testMasksOnHorizontalAndVerticalStrokes() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <mask id="box"><rect width="100" height="80" fill="white"/></mask>
+          <mask id="empty" maskUnits="userSpaceOnUse" width="0"><rect width="100" height="80" fill="white"/></mask>
+          <mask id="user" maskUnits="userSpaceOnUse" x="25" y="46" width="55" height="24">
+            <rect x="32" y="40" width="50" height="40" fill="white"/>
+          </mask>
+          <line x2="100" y1="12" y2="12" stroke="lime" stroke-width="6" mask="url(#box)"/>
+          <line x1="18" x2="18" y1="18" y2="35" stroke="lime" stroke-width="6" mask="url(#box)"/>
+          <rect x="54" y="8" width="10" height="10" fill="lime" mask="url(#empty)"/>
+          <line x1="15" x2="95" y1="55" y2="55" stroke="lime" stroke-width="6" mask="url(#user)"/>
+          <line x1="60" x2="60" y1="42" y2="77" stroke="lime" stroke-width="6" mask="url(#user)"/>
+          <rect x="90" y="5" width="6" height="6" fill="red"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "line-masks.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let document = try SVGMVGDocument(scene: scene)
+        let metal = try await renderSVG(document)
+        let empty: [UInt8] = [0, 0, 0, 0]
+        let green: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        for (x, y, expected) in [(23, 12, empty), (18, 24, empty), (57, 12, empty), (92, 8, red),
+                                 (29, 55, empty), (35, 55, green), (78, 55, green), (81, 55, empty),
+                                 (60, 44, empty), (60, 65, green), (60, 72, empty)] {
+            let pixel = (y * 100 + x) * 4
+            XCTAssertEqual(Array(system[pixel..<pixel + 4]), expected, "system (\(x), \(y))")
+            XCTAssertEqual(Array(metal[pixel..<pixel + 4]), expected, "Metal (\(x), \(y))")
+        }
+        let tile = PixelRect(x: 28, y: 45, width: 55, height: 28)
+        let partial = try await renderSVG(document, tile: tile)
+        let cropped = (45..<73).flatMap { y in Array(metal[(y * 100 + 28) * 4..<(y * 100 + 83) * 4]) }
+        XCTAssertEqual(partial, cropped)
+    }
+
     func testGradientsAndTiles() async throws {
         let doc = try document("""
         <defs>

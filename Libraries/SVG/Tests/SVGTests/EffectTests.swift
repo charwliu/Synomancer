@@ -215,6 +215,35 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(map.tx, 10)
     }
 
+    func testEmptyMaskDropsVisualCommandsAndPreservesClipHit() throws {
+        let lines = try scene("""
+        <mask id="m"><rect width="200" height="100" fill="white"/></mask>
+        <line x1="10" x2="100" y1="20" y2="20" stroke="green" stroke-width="4" mask="url(#m)"/>
+        <line x1="10" x2="10" y1="20" y2="80" stroke="green" stroke-width="4" mask="url(#m)"/>
+        """, bytes: 0)
+        XCTAssertTrue(groups(lines).isEmpty)
+        XCTAssertTrue(lines.definitions.isEmpty)
+        XCTAssertFalse(lines.commands.contains { if case .path = $0 { return true }; return false })
+
+        let clipped = try scene("""
+        <mask id="m" maskUnits="userSpaceOnUse" height="0"><rect width="80" height="40" fill="white"/></mask>
+        <clipPath id="clip"><rect width="40" height="40"/></clipPath>
+        <rect width="80" height="40" clip-path="url(#clip)" mask="url(#m)"/>
+        """)
+        XCTAssertTrue(groups(clipped).isEmpty)
+        XCTAssertNotNil(clipped.hitTest(.init(x: 20, y: 20)))
+        XCTAssertNil(clipped.hitTest(.init(x: 60, y: 20)))
+    }
+
+    func testEmptyFilterConsumesGroupBeforeMaskValidation() throws {
+        let drawing = try scene("""
+        <filter id="empty" width="0"><feFlood/></filter>
+        <rect width="80" height="40" filter="url(#empty)" mask="url(#missing)"/>
+        """)
+        XCTAssertFalse(drawing.commands.contains { if case .path = $0 { return true }; return false })
+        XCTAssertNotNil(drawing.hitTest(.init(x: 20, y: 20)))
+    }
+
     func testClosedMarkersAndArcVertices() throws {
         let result = try scene("""
         <marker id="arrow" orient="auto-start-reverse" markerWidth="4" markerHeight="4">
