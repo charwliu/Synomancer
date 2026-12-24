@@ -320,6 +320,69 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testTurbulenceSeedStitchAndSubregion() async throws {
+        func scene(seed: String, octaves: String = "3") throws -> SVGScene {
+            let xml = """
+            <svg width="48" height="32">
+              <filter id="noise" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32"
+                      color-interpolation-filters="sRGB">
+                <feTurbulence in="ignored" type="fractalNoise" seed="\(seed)" numOctaves="\(octaves)"
+                              baseFrequency=".05 .08" stitchTiles="stitch" x="4" y="4" width="32" height="24"/>
+              </filter>
+              <rect width="48" height="32" fill="red" filter="url(#noise)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "noise.svg", limits: SVGLimits()).scene()
+        }
+        let first = try scene(seed: "20")
+        let metal = try await renderSVG(SVGMVGDocument(scene: first))
+        let same = try await renderSVG(SVGMVGDocument(scene: scene(seed: "20.75")))
+        let changed = try await renderSVG(SVGMVGDocument(scene: scene(seed: "21")))
+        let flat = try await renderSVG(SVGMVGDocument(scene: scene(seed: "21", octaves: "0")))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8,
+            bytesPerRow: 192, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.translateBy(x: 0, y: 32)
+        ctx.scaleBy(x: 1, y: -1)
+        try SVGSystemRenderer.draw(first, in: ctx)
+        ctx.flush()
+        let system = try withExtendedLifetime(ctx) {
+            let data = try XCTUnwrap(ctx.data)
+            return Array(UnsafeRawBufferPointer(start: data, count: 48 * 32 * 4))
+        }
+        XCTAssertEqual(metal, same)
+        XCTAssertNotEqual(metal, changed)
+        XCTAssertLessThanOrEqual(zip(system, metal).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
+        let middle = (16 * 48 + 20) * 4
+        for i in 0..<4 {
+            XCTAssertEqual(Int(flat[middle + i]), i < 3 ? 64 : 128, accuracy: 1)
+        }
+        XCTAssertEqual(metal[(16 * 48 + 3) * 4 + 3], 0)
+        XCTAssertEqual(metal[(16 * 48 + 36) * 4 + 3], 0)
+        let left = (16 * 48 + 4) * 4, right = (16 * 48 + 35) * 4
+        for i in 0..<4 {
+            XCTAssertEqual(Int(metal[left + i]), Int(metal[right + i]), accuracy: 24)
+        }
+
+        let narrow = try SVGDocument(data: Data("""
+        <svg width="48" height="32">
+          <filter id="n" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+            <feTurbulence type="fractalNoise" baseFrequency="1e12 0" x="0" width=".000000001"/>
+          </filter>
+          <rect width="48" height="32" filter="url(#n)"/>
+        </svg>
+        """.utf8), source: "narrow.svg", limits: SVGLimits()).scene()
+        let narrowMetal = try await renderSVG(SVGMVGDocument(scene: narrow))
+        ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
+        try SVGSystemRenderer.draw(narrow, in: ctx)
+        ctx.flush()
+        try withExtendedLifetime(ctx) {
+            let data = try XCTUnwrap(ctx.data)
+            XCTAssertTrue(UnsafeRawBufferPointer(start: data, count: 48 * 32 * 4).allSatisfy { $0 == 0 })
+        }
+        XCTAssertTrue(narrowMetal.allSatisfy { $0 == 0 })
+    }
+
     func testGradientBorderAndSlice() async throws {
         let doc = try document("""
         <defs><linearGradient id="base"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>

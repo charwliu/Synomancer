@@ -296,6 +296,16 @@ public enum SVGMaskMode: Sendable {
     public let area: Rect2D?
 }
 
+@_spi(MVG) public struct SVGTurbulence: Sendable {
+    public let table: [UInt32]
+    public let gradientX, gradientY: [SIMD4<Float>]
+    public let frequency, origin: SIMD2<Double>
+    public let stitchOrigin, period: SIMD2<Int32>
+    public let octaves: Int
+    public let fractal: Bool
+    public let area: Rect2D
+}
+
 // Indices refer to compiled steps, including any retained SourceGraphic.
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
@@ -304,6 +314,7 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var references: [Int: Int] = [:]
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
+    public internal(set) var turbulence: [Int: SVGTurbulence] = [:]
     public internal(set) var convolutions: [Int: SVGConvolution] = [:]
     public internal(set) var lighting: [Int: SVGLighting] = [:]
     public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]

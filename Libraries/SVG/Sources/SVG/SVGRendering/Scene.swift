@@ -153,6 +153,7 @@ final class SceneBuilder {
     var embeddedDocuments: [String: SVGDocument] = [:]
     /// @brief 剩余允许消费的原始编码图像输入字节预算。
     var encodedRemaining: Int
+    var turbulenceTables: [Int64: TurbulenceTable] = [:]
     /// @brief 当前文档的 CSS 级联求值器。
     let cascade: CSSCascade
     private let hasSheets: Bool

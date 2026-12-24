@@ -32,6 +32,30 @@ final class EffectTests: XCTestCase {
         scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
     }
 
+    func testTurbulenceStitchParametersAndLimits() throws {
+        func drawing(seed: String, frequency: String, bytes: Int = 67_108_864) throws -> SVGScene {
+            try scene("""
+            <filter id="f" filterUnits="userSpaceOnUse" x="2" y="4" width="20" height="10">
+              <feTurbulence seed="\(seed)" baseFrequency="\(frequency)" numOctaves="100"
+                            stitchTiles="stitch"/>
+            </filter>
+            <rect width="20" height="10" filter="url(#f)"/>
+            """, bytes: bytes)
+        }
+        let first = try XCTUnwrap(groups(drawing(seed: "-20", frequency: ".12 .21")).first?.filterOptions.turbulence[0])
+        let second = try XCTUnwrap(groups(drawing(seed: "21", frequency: ".12 .21")).first?.filterOptions.turbulence[0])
+        XCTAssertEqual(first.octaves, 9)
+        XCTAssertEqual(first.period, .init(2, 2))
+        XCTAssertEqual(first.table, second.table)
+        XCTAssertEqual(first.gradientX, second.gradientX)
+        XCTAssertEqual(first.gradientY, second.gradientY)
+        for input in [(frequency: "1e12", bytes: 67_108_864), (frequency: ".12 .21", bytes: 9_000)] {
+            XCTAssertThrowsError(try drawing(seed: "0", frequency: input.frequency, bytes: input.bytes)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+            }
+        }
+    }
+
     func testConvolutionDefaultDivisorAndKernelLimits() throws {
         let drawing = try scene("""
         <filter id="f">

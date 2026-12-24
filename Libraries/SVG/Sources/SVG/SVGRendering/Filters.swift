@@ -444,7 +444,7 @@ extension SceneBuilder {
         let keepSource = try filter.children.enumerated().contains { offset, child in
             try gradients.charge()
             let node = document.nodes[child]
-            if ["feFlood", "feImage"].contains(node.name) { return false }
+            if ["feFlood", "feImage", "feTurbulence"].contains(node.name) { return false }
             if node.attributes["in"] == "SourceAlpha" ||
                 (offset > 0 && node.attributes["in"] == "SourceGraphic") { return true }
             if node.name == "feComposite" || node.name == "feMerge" { return true }
@@ -468,7 +468,7 @@ extension SceneBuilder {
             let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
                 ["multiply", "screen", "darken", "lighten"].contains(a["mode"] ?? "") &&
                 a["in2"].flatMap { results[$0] } == steps.indices.last
-            if !["feFlood", "feImage", "feComposite", "feMerge"].contains(node.name),
+            if !["feFlood", "feImage", "feTurbulence", "feComposite", "feMerge"].contains(node.name),
                !reversed, let input = a["in"] {
                 if input == "SourceAlpha", results[input] == nil, let original = results["SourceGraphic"] {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
@@ -490,12 +490,12 @@ extension SceneBuilder {
             }
             let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
-            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix"].contains(node.name) else {
+            guard !hasArea || isLighting || ["feImage", "feFlood", "feComposite", "feMerge", "feGaussianBlur", "feConvolveMatrix", "feTurbulence"].contains(node.name) else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
             var encoded = false
-            if isLighting || ["feColorMatrix", "feConvolveMatrix", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -573,6 +573,15 @@ extension SceneBuilder {
                 let extra = steps.count - start - 1
                 guard remaining >= extra else { throw SVGError.limitExceeded }
                 remaining -= extra
+            case "feTurbulence":
+                let area = try primitiveArea(a, region, space, size, map, clipToFilter: false)
+                let visible = intersection(area, region)
+                if let info = try turbulence(a, map: map, tile: area, visible: visible) {
+                    options.turbulence[start] = info
+                    steps.append(.colorMatrix(identityRGBA))
+                } else {
+                    steps.append(.colorMatrix([Double](repeating: 0, count: 20)))
+                }
             case "feConvolveMatrix":
                 let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
                 if let info = try convolution(a, map: map, area: area) {

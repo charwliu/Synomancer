@@ -145,6 +145,12 @@ private final class Builder {
             if let source = options.references[index] { return .reference(source) }
             return .offset(p.x, p.y)
         case .colorMatrix(let values):
+            if let info = options.turbulence[index] {
+                return .turbulence(.init(table: info.table, gradientX: info.gradientX, gradientY: info.gradientY,
+                    frequency: info.frequency, origin: info.origin, stitchOrigin: info.stitchOrigin,
+                    period: info.period, octaves: info.octaves, fractal: info.fractal, area: info.area),
+                    linear: !options.sRGBSteps.contains(index))
+            }
             if let info = options.convolutions[index] {
                 let edge: LayerConvolution.Edge = switch info.edge {
                 case .duplicate: .duplicate

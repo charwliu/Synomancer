@@ -91,7 +91,33 @@ package struct LayerConvolution: Sendable {
     }
 }
 
+package struct LayerTurbulence: Sendable {
+    let table: [UInt32]
+    let gradientX, gradientY: [SIMD4<Float>]
+    let frequency, origin: SIMD2<Double>
+    let stitchOrigin, period: SIMD2<Int32>
+    let octaves: Int
+    let fractal: Bool
+    let area: Rect2D
+
+    package init(table: [UInt32], gradientX: [SIMD4<Float>], gradientY: [SIMD4<Float>],
+                 frequency: SIMD2<Double>, origin: SIMD2<Double>, stitchOrigin: SIMD2<Int32>,
+                 period: SIMD2<Int32>, octaves: Int, fractal: Bool, area: Rect2D) {
+        self.table = table
+        self.gradientX = gradientX
+        self.gradientY = gradientY
+        self.frequency = frequency
+        self.origin = origin
+        self.stitchOrigin = stitchOrigin
+        self.period = period
+        self.octaves = octaves
+        self.fractal = fractal
+        self.area = area
+    }
+}
+
 package enum LayerFilter: Sendable {
+    case turbulence(LayerTurbulence, linear: Bool)
     case convolve(LayerConvolution, linear: Bool)
     case lighting(LayerLighting, linear: Bool)
     case componentTransfer([LayerChannelFunction], linear: Bool)
@@ -174,16 +200,25 @@ extension PageReplay {
 struct EffectPass: Sendable {
     let input, other, target: Int
     let values: [Float]
+    var turbulence: LayerTurbulence?
 
     func encode(_ command: any MTLCommandBuffer, _ textures: [any MTLTexture],
                 _ pipelines: inout Pipelines) throws {
-        let state = try pipelines.state(for: "layer_effect")
+        let state = try pipelines.state(for: turbulence == nil ? "layer_effect" : "turbulence_effect")
         guard let encoder = command.makeComputeCommandEncoder() else { throw MVGError.gpuFailure }
         defer { encoder.endEncoding() }
         encoder.setComputePipelineState(state)
-        encoder.setTexture(textures[input], index: 0)
-        encoder.setTexture(textures[other], index: 1)
-        encoder.setTexture(textures[target], index: 2)
+        if let turbulence {
+            encoder.setTexture(textures[target], index: 0)
+            // Each gradient buffer fits Metal's 4 KiB inline binding limit.
+            turbulence.table.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+            turbulence.gradientX.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 2) }
+            turbulence.gradientY.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 3) }
+        } else {
+            encoder.setTexture(textures[input], index: 0)
+            encoder.setTexture(textures[other], index: 1)
+            encoder.setTexture(textures[target], index: 2)
+        }
         values.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         encoder.dispatchThreads(.init(width: textures[target].width, height: textures[target].height, depth: 1),
                                 threadsPerThreadgroup: .init(width: 8, height: 8, depth: 1))

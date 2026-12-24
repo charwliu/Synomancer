@@ -309,3 +309,67 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
     }
     dst.write(a, xy);
 }
+
+inline uint turbulence_lattice(int cell, int origin, int period) {
+    if (period > 0) {
+        int offset = (cell - origin) % period;
+        cell = origin + (offset < 0 ? offset + period : offset);
+    }
+    return uint(cell & 255);
+}
+
+inline float4 turbulence_gradient(uint a, uint b, float2 t, constant uint *table,
+                                  constant float4 *gx, constant float4 *gy) {
+    uint index = table[(a + b) & 255u];
+    return gx[index] * t.x + gy[index] * t.y;
+}
+
+inline float4 turbulence_noise(float2 point, int2 wrap, int2 period, constant uint *table,
+                               constant float4 *gx, constant float4 *gy) {
+    int2 cell = int2(floor(point));
+    float2 t = fract(point);
+    uint a = table[turbulence_lattice(cell.x, wrap.x, period.x)];
+    uint b = table[turbulence_lattice(cell.x + 1, wrap.x, period.x)];
+    uint y0 = turbulence_lattice(cell.y, wrap.y, period.y);
+    uint y1 = turbulence_lattice(cell.y + 1, wrap.y, period.y);
+    float2 w = t * t * (3 - 2 * t);
+    float4 top = mix(turbulence_gradient(a, y0, t, table, gx, gy),
+                     turbulence_gradient(b, y0, t - float2(1, 0), table, gx, gy), w.x);
+    float4 bottom = mix(turbulence_gradient(a, y1, t - float2(0, 1), table, gx, gy),
+                        turbulence_gradient(b, y1, t - 1, table, gx, gy), w.x);
+    return mix(top, bottom, w.y);
+}
+
+kernel void turbulence_effect(texture2d<float, access::write> dst [[texture(0)]],
+                              constant float *p [[buffer(0)]], constant uint *table [[buffer(1)]],
+                              constant float4 *gx [[buffer(2)]], constant float4 *gy [[buffer(3)]],
+                              uint2 xy [[thread_position_in_grid]]) {
+    float2 lower = float2(p[11], p[12]);
+    float2 upper = float2(p[13], p[14]);
+    float2 lo = max(float2(xy), lower);
+    float2 hi = min(float2(xy) + 1, upper);
+    float2 coverage = saturate(hi - lo);
+    if (any(coverage == 0)) {
+        dst.write(float4(0), xy);
+        return;
+    }
+
+    float2 fraction = saturate(((lo + hi) * 0.5f - lower) / (upper - lower));
+    float2 point = float2(p[1], p[2]) + fraction * float2(p[3], p[4]);
+    int2 wrap = int2(p[5], p[6]);
+    int2 period = int2(p[7], p[8]);
+    float amplitude = 1;
+    float4 sum = float4(0);
+    bool fractal = p[10] != 0;
+    for (int octave = 0; octave < int(p[9]); ++octave) {
+        float4 value = turbulence_noise(point, wrap, period, table, gx, gy);
+        sum += amplitude * (fractal ? value : abs(value));
+        point *= 2;
+        wrap *= 2;
+        period *= 2;
+        amplitude *= 0.5f;
+    }
+    sum = saturate(fractal ? 0.5f * sum + 0.5f : sum);
+    float alpha = sum.a * coverage.x * coverage.y;
+    dst.write(float4(saturate(filter_transfer(sum.rgb, p[0])) * alpha, alpha), xy);
+}

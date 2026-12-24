@@ -255,14 +255,15 @@ extension RasterPlan {
         var results: [Int] = []
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
-        func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil, intermediate: Bool = false) throws {
+        func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil,
+                  intermediate: Bool = false, turbulence: LayerTurbulence? = nil) throws {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
             let id = plan.surfaces.count
             plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide || intermediate,
                                          halfPrecision: intermediate && !plan.wide))
             plan.effects[plan.batches.count, default: []].append(
-                EffectPass(input: output, other: other ?? output, target: id, values: values))
+                EffectPass(input: output, other: other ?? output, target: id, values: values, turbulence: turbulence))
             output = id
         }
         // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
@@ -284,6 +285,20 @@ extension RasterPlan {
                 break
             case .offset(let x, let y):
                 try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .turbulence(let info, let linear):
+                guard info.table.count == 256, info.gradientX.count == 256, info.gradientY.count == 256,
+                      (0...9).contains(info.octaves),
+                      rect.width * rect.height <= 64_000_000 / max(1, info.octaves)
+                else { throw MVGError.capacityExceeded }
+                let start = (SIMD2(info.area.origin.x, info.area.origin.y) - info.origin) * info.frequency
+                let distance = SIMD2(info.area.size.width, info.area.size.height) * info.frequency
+                let box = pixelBounds(info.area)
+                let values: [Float] = [
+                    -transfer(linear), Float(start.x), Float(start.y), Float(distance.x), Float(distance.y),
+                    Float(info.stitchOrigin.x), Float(info.stitchOrigin.y), Float(info.period.x), Float(info.period.y),
+                    Float(info.octaves), info.fractal ? 1 : 0, box.x, box.y, box.z, box.w
+                ]
+                try step(&self, values, turbulence: info)
             case .convolve(let info, let linear):
                 let distance = info.unitLength.map { SIMD2($0.width, $0.height) * layer.scale } ?? .init(1, 1)
                 guard distance.x > 0, distance.y > 0, distance.max() <= 1_048_576,

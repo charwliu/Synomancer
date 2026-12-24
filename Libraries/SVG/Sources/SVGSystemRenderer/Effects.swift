@@ -269,7 +269,9 @@ extension Planner {
                                     out, mode: mode, linear: linear)
                 }
             case .colorMatrix(let matrix):
-                if let convolution = group.filterOptions.convolutions[index] {
+                if let noise = group.filterOptions.turbulence[index] {
+                    try renderTurbulence(out, rect: rect, info: noise, linear: !group.filterOptions.sRGBSteps.contains(index))
+                } else if let convolution = group.filterOptions.convolutions[index] {
                     try self.convolve(layer, out, rect: rect, info: convolution,
                                       linear: !group.filterOptions.sRGBSteps.contains(index))
                 } else if let light = group.filterOptions.lighting[index] {
