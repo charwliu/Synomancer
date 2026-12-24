@@ -20,6 +20,7 @@ final class ResvgSuiteTests: XCTestCase {
         let survey: Bool
         let textBackend: String?
         let fontFiles: [String]?
+        let whiteMatteCases: Set<String>?
         let expectedStatuses: [String: [String: String]]?
     }
 
@@ -287,6 +288,10 @@ final class ResvgSuiteTests: XCTestCase {
                 if !selection.survey {
                     let expected = selection.expectedStatuses?[name]?[row.backend] ?? "match"
                     XCTAssertEqual(row.status, expected, json)
+                    if selection.whiteMatteCases?.contains(name) == true {
+                        XCTAssertLessThan(try XCTUnwrap(row.meanOnWhite, json), 3, json)
+                        XCTAssertLessThan(try XCTUnwrap(row.outliersOnWhite, json), 0.055, json)
+                    }
                 }
             }
             await renderer.trim()

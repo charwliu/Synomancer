@@ -66,7 +66,7 @@ extension SceneBuilder {
                case .cubic(_, _, let right) = path[1] {
                 path = [.move(right), path[2], path[3], path[4], path[1], .close]
             }
-            transform = try svgTransform(style["transform"]?.tokens)
+            transform = try svgElementTransform(style["transform"]?.tokens)
         }
         guard path.count <= segments else { throw SVGError.limitExceeded }
         segments -= path.count
@@ -106,20 +106,13 @@ extension SceneBuilder {
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
                                    language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)
-        try content.collect(id, style: style, parent: base, path: nil, link: link, preserve: false)
+        try content.collect(id, style: style, parent: base, parentSize: base.size, path: nil, link: link, preserve: false)
         guard !content.parts.isEmpty else { return nil }
         try gradients.charge(content.positions.count)
         guard let text else { throw SVGError.unsupported("text provider") }
         let map = TextIndexMap(content.value)
-        // Never let a span/style or absolute positioning boundary split the
-        // grapheme that Core Text will shape and expose to selection.
-        for part in content.parts.dropFirst() {
-            let i = part.range.lowerBound
-            let edge = try map.range(i..<i, in: .unicodeScalar)
-            guard try map.caret(at: edge, affinity: .upstream) == edge else {
-                throw SVGError.unsupported("split text grapheme")
-            }
-        }
+        try content.alignGraphemes(map)
+        guard !content.parts.isEmpty else { return nil }
         try content.splitVerticalRuns()
         // Descendant spans cannot change the writing mode of a text chunk.
         let mode = style["writing-mode"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -220,11 +213,10 @@ extension SceneBuilder {
                 return SVGTextPlacement(point: point, x: x, y: y, dx: p.dx, dy: p.dy, radians: p.radians)
             }
             let anchor: SVGTextAnchor
-            switch part.style["text-anchor"]?.tokens ?? "start" {
-            case "start": anchor = .start
+            switch part.style["text-anchor"]?.tokens.lowercased() {
             case "middle": anchor = .middle
             case "end": anchor = .end
-            default: throw SVGError.unsupported("text-anchor")
+            default: anchor = .start
             }
             var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,

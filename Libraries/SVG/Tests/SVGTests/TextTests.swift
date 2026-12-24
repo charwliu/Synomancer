@@ -16,6 +16,42 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testInvalidTextValuesRecoverAndZeroSizeAllowsExplicitChildSize() throws {
+        let drawing = try scene("""
+        <text x="10" y="50" font-size="0"><tspan font-size="24">A</tspan></text>
+        <text x="20" y="80" font-size="0">Invisible</text>
+        <text x="30" y="110" font-size="-20" font-weight="1500" text-anchor="bad" rotate="5mm">B</text>
+        <text x="40" y="140"><text>Ignored</text>C</text>
+        """)
+        let parts = layouts(drawing)
+        XCTAssertEqual(parts.count, 3)
+        XCTAssertEqual(parts.compactMap { $0.text.runs.first?.fontSize }, [24, 16, 16])
+        XCTAssertEqual(parts.compactMap { $0.geometry.mapping.carets.first?.position.x }, [10, 30, 40])
+    }
+
+    func testPositionListsKeepCombinedGraphemesTogether() throws {
+        let drawing = try scene("""
+        <text x="2em" y="80 110" font-size="20" rotate="0 45 0">и<tspan fill="green">̆</tspan>X</text>
+        """)
+        let parts = layouts(drawing)
+        XCTAssertEqual(parts.map { $0.geometry.mapping.coverage.bounds }, [0..<2, 2..<3])
+        let first = try XCTUnwrap(parts.first?.geometry.mapping.carets.first?.position)
+        let next = try XCTUnwrap(parts.last?.geometry.mapping.carets.first?.position)
+        XCTAssertEqual(first.x, 40, accuracy: 0.01)
+        XCTAssertEqual(first.y, 80, accuracy: 0.01)
+        XCTAssertEqual(next.y, 80, accuracy: 0.01)
+    }
+
+    func testFontRelativeTextCoordinatesUseFontMetrics() throws {
+        let drawing = try scene("<text x='0.5em' y='3.1ex' font-size='48'>Text</text>")
+        let layout = try XCTUnwrap(layouts(drawing).first)
+        let run = try XCTUnwrap(layout.text.runs.first)
+        let metrics = try layout.text.fonts.face(run.font).metrics
+        let start = try XCTUnwrap(layout.geometry.mapping.carets.first).position
+        XCTAssertEqual(start.x, 24, accuracy: 0.01)
+        XCTAssertEqual(start.y, 3.1 * 48 * (metrics.xHeight ?? 0.5), accuracy: 0.01)
+    }
+
     func testTextPatternObjectBoundsFollowTheDeclaringTextElement() throws {
         let drawing = try scene("""
           <defs><pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
@@ -438,7 +474,7 @@ extension TextTests {
 }
 
 extension TextTests {
-    func testScopeAndClusterValidation() throws {
+    func testScopeValidationAndGraphemeRecovery() throws {
         struct NewRegistryEachTime: SVGTextProvider {
             func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
                 try SVGCoreTextProvider().layout(request)
@@ -447,9 +483,8 @@ extension TextTests {
         XCTAssertThrowsError(try scene("<text>A<tspan>B</tspan></text>", provider: NewRegistryEachTime())) {
             guard case FontError.wrongScope = $0 else { return XCTFail("\($0)") }
         }
-        XCTAssertThrowsError(try scene("<text>e<tspan>\u{301}</tspan></text>")) {
-            guard case SVGError.unsupported = $0 else { return XCTFail("\($0)") }
-        }
+        let parts = layouts(try scene("<text>e<tspan>\u{301}</tspan></text>"))
+        XCTAssertEqual(parts.map { $0.geometry.mapping.coverage.bounds }, [0..<2])
     }
 
     func testClipAndUseKeepDistinctTextHits() throws {

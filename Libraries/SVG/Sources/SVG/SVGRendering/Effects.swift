@@ -128,11 +128,23 @@ extension SceneBuilder {
         return ref.url
     }
 
-    private func clipPathID(_ token: String?) throws -> Int? {
+    private enum ClipReference {
+        case definition(Int)
+        case circle(box: String)
+    }
+
+    private func clipReference(_ token: String?) throws -> ClipReference? {
+        if let token {
+            let words = CSSSyntax.words(in: token[...]).map { $0.lowercased() }
+            if words.count == 1, words[0] == "circle()" { return .circle(box: "fill-box") }
+            if words.count == 2, words.contains("circle()"),
+               let box = words.first(where: { $0 != "circle()" }),
+               ["fill-box", "stroke-box", "view-box"].contains(box) { return .circle(box: box) }
+        }
         guard let token, token.lowercased() != "none", let fragment = try localFragment(token),
               let id = document.ids[String(fragment.dropFirst())], document.nodes[id].name == "clipPath",
               !ancestors.contains(id) else { return nil }
-        return id
+        return .definition(id)
     }
 
     private enum MaskResolution {
@@ -337,7 +349,8 @@ extension SceneBuilder {
      * @throws 当命令占位不匹配、资源引用非法、滤镜/遮罩不受支持或预算超限时抛出错误。
      */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
-                     user: Size2D, world: Affine2D, start: Int, commandStart: Int) throws {
+                     user: Size2D, world: Affine2D, start: Int, commandStart: Int,
+                     referenceViewport: Rect2D? = nil, strokeBounds: Rect2D? = nil) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = output.clipping ? nil : style["filter"]?.tokens
         let stages = try filterStages(filter, user: user, style: style)
@@ -345,7 +358,7 @@ extension SceneBuilder {
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
         let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
-        let clipReference = Result { try clipPathID(style["clip-path"]?.tokens) }
+        let clipReference = Result { try self.clipReference(style["clip-path"]?.tokens) }
         if stages.isEmpty, placeholder.opacity == 1, placeholder.blend == .normal,
            style["isolation"]?.tokens.lowercased() != "isolate",
            case .success(nil) = clipReference, case .success(nil) = maskGeometry {
@@ -362,14 +375,38 @@ extension SceneBuilder {
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
         var linear = false
-        if let id = try clipReference.get() {
-            let node = document.nodes[id]
-            let k = key(node.attributes["id"] ?? node.key)
-            let (size, map) = try space.units(node.attributes["clipPathUnits"])
-            let content = try expand(id, key: k, user: size, mapping: map, placement: world, clip: true)
-            table[k] = content.commands
+        if let reference = try clipReference.get() {
+            let k: SVGInstance, regions: [Region]
+            let inverse = try Geometry64.inverse(world)
+            switch reference {
+            case .definition(let id):
+                let node = document.nodes[id]
+                k = key(node.attributes["id"] ?? node.key)
+                let (size, map) = try space.units(node.attributes["clipPathUnits"])
+                let content = try expand(id, key: k, user: size, mapping: map, placement: world, clip: true)
+                table[k] = content.commands
+                regions = content.regions
+            case .circle(let box):
+                let rect: Rect2D
+                switch box {
+                case "view-box": rect = referenceViewport ?? .init(origin: .zero, size: user)
+                case "stroke-box": rect = strokeBounds ?? space.bounds
+                default: rect = space.bounds
+                }
+                let radius = min(rect.size.width, rect.size.height) / 2
+                let diameter = radius * 2
+                let x = rect.origin.x + (rect.size.width - diameter) / 2
+                let y = rect.origin.y + (rect.size.height - diameter) / 2
+                let path = try Shapes.rounded(x, y, diameter, diameter, radius, radius)
+                k = key("circle-clip")
+                let paint = try Paint(fill: .color(white()))
+                table[k] = path.isEmpty ? [] : [.path(path, paint: paint, nonScalingStroke: false)]
+                regions = try path.isEmpty ? [] : [Region(
+                    inverse: .identity, measure: PathMeasure(path, tolerance: 0.05), rule: .nonZero,
+                    hit: SVGHit(instance: k, link: nil, text: nil))]
+            }
             clip = k
-            let constraint = Clip.paths(inverse: try Geometry64.inverse(world), parts: content.regions)
+            let constraint = Clip.paths(inverse: inverse, parts: regions)
             try gradients.charge(output.regions.count - start)
             for i in start..<output.regions.count { output.regions[i].clips.append(constraint) }
         }

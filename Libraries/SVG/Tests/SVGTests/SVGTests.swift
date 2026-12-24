@@ -17,6 +17,45 @@ final class SVGTests: XCTestCase {
         }
     }
 
+    func testInvalidTransformFallsBackWithoutRemovingSiblings() throws {
+        let drawing = try document("""
+        <svg width="60" height="25">
+          <rect id="bad" width="10" height="10" transform="translate(30) nonsense"/>
+          <rect id="valid" width="10" height="10" transform="translate(20 0)"/>
+        </svg>
+        """).scene()
+        XCTAssertEqual(drawing.hitTest(.init(x: 5, y: 5))?.instance.node, "bad")
+        XCTAssertEqual(drawing.hitTest(.init(x: 25, y: 5))?.instance.node, "valid")
+        XCTAssertNil(drawing.hitTest(.init(x: 35, y: 5)))
+    }
+
+    func testSuppliedExternalUseKeepsHostPlacementAndCutsDocumentCycles() throws {
+        let root = try document(##"""
+        <svg width="80" height="30"><use href="b.svg#ink" x="20" fill="red"/></svg>
+        """##)
+        let foreign = ##"""
+        <svg><g id="ink"><use href="a.svg#loop"/><rect id="rect" width="12" height="10"/></g></svg>
+        """##
+        let supplied = ["images/b.svg": SVGResource(bytes: Data(foreign.utf8), revision: "fixture")]
+        let drawing = try root.scene(resources: supplied)
+        XCTAssertEqual(root.references.map(\.reference), ["b.svg"])
+        XCTAssertEqual(paths(drawing).count, 1)
+        XCTAssertNil(drawing.hitTest(.init(x: 5, y: 5)))
+        XCTAssertEqual(drawing.hitTest(.init(x: 24, y: 5))?.instance.node, "rect")
+        guard case .color(let fill) = paths(drawing)[0].paint.fill else { return XCTFail("Expected host paint") }
+        XCTAssertEqual(fill.channels, SIMD4(1, 0, 0, 1))
+    }
+
+    func testSelfReferencingSVGImagePaintsOneNestedFrame() throws {
+        let drawing = try document("""
+        <svg viewBox="0 0 40 40">
+          <image href="a.svg" x="10" y="10" width="20" height="20"/>
+          <rect width="40" height="40" fill="none" stroke="black"/>
+        </svg>
+        """).scene()
+        XCTAssertEqual(paths(drawing).count, 2)
+    }
+
     func testInvalidPaintDeclarationsPreserveTheCascade() throws {
         let scene = try document(##"""
         <svg width="100" height="20">
@@ -455,7 +494,8 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(bounds.size.width, 80, accuracy: 1e-8)
         XCTAssertEqual(bounds.size.height, 40, accuracy: 1e-8)
         XCTAssertEqual(scene.hitTest(.init(x: 150, y: 20))?.instance.node, "r")
-        XCTAssertThrowsError(try document("<svg transform='translate(5),,'/>").scene())
+        let malformed = try document("<svg width='20' height='20' transform='translate(5),,'><rect width='4' height='4'/></svg>")
+        XCTAssertNotNil(try malformed.scene().hitTest(.init(x: 2, y: 2)))
     }
 
     func testSourceOrderAndReferences() throws {

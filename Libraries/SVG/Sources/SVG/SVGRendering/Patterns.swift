@@ -87,21 +87,21 @@ extension SceneBuilder {
      * @param measure 路径的预计算几何度量（含包围盒）。
      * @param world 当前图形到输出空间的累计仿射变换。
      * @param node 对应的 SVG DOM 节点。
-     * @return 若存在有效填充则返回其填充规则（供命中测试使用）；否则返回 `nil`。
+     * @return 实际绘制的画刷和描边参数，供命中测试和裁剪参考框使用。
      * @throws 当画笔、图案、标记解析或表面预算检查失败时抛出错误。
      */
     func draw(_ path: [PathElement2D], style: CSSComputedStyle, user: Size2D,
-              measure: PathMeasure, world: Affine2D, node: Element, shared: PathStyle?) throws -> FillRule? {
+              measure: PathMeasure, world: Affine2D, node: Element, shared: PathStyle?) throws -> Paint? {
         if output.clipping {
             let rule: FillRule = style["clip-rule"]?.tokens == "evenodd" ? .evenOdd : .nonZero
             let paint = try Paint(fill: .color(white()), rule: rule)
             output.commands.append(.path(path, paint: paint, nonScalingStroke: false))
-            return rule
+            return paint
         }
         let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
         if let paint = shared?.simplePaint {
             output.commands.append(.path(path, paint: paint, nonScalingStroke: fixed))
-            return paint.fill == nil ? nil : paint.rule
+            return paint
         }
         let space = EffectSpace(bounds: measure.bounds, user: user)
         var patterns: [String: PatternPaint] = [:]
@@ -152,7 +152,7 @@ extension SceneBuilder {
                 }
             }
         }
-        return paint?.fill == nil ? nil : paint?.rule
+        return paint
     }
 
     func patternReference(_ token: String?) -> PatternReference? {

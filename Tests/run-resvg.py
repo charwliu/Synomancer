@@ -612,6 +612,22 @@ SMOKE = [
     "painting/fill/pattern-on-text.svg",
     "painting/stroke/pattern-on-text.svg",
     "text/text/rotate-with-multiple-values-underline-and-pattern.svg",
+    "masking/clipPath/circle-shorthand.svg",
+    "masking/clipPath/circle-shorthand-with-stroke-box.svg",
+    "masking/clipPath/circle-shorthand-with-view-box.svg",
+    "paint-servers/radialGradient/invalid-xlink-href.svg",
+    "shapes/path/invalid-transform.svg",
+    "structure/image/recursive-1.svg",
+    "structure/image/recursive-2.svg",
+    "structure/use/xlink-to-an-external-file.svg",
+    "text/font-size/zero-size-on-parent-1.svg",
+    "text/font-size/zero-size.svg",
+    "text/font-weight/invalid-number-1.svg",
+    "text/text-anchor/invalid-value-on-text.svg",
+    "text/text/complex-graphemes-and-coordinates-list.svg",
+    "text/text/nested.svg",
+    "text/text/rotate-with-an-invalid-angle.svg",
+    "text/text/rotate-with-multiple-values-and-complex-text.svg",
     "painting/stroke-dasharray/negative-sum.svg",
     "painting/stroke-dasharray/negative-values.svg",
     "painting/stroke-dasharray/zero-sum.svg",
@@ -689,7 +705,16 @@ def font_profile(fonts):
     return "custom"
 
 
+WHITE_MATTE_CASES = {
+    "masking/clipPath/circle-shorthand-with-stroke-box.svg",
+    "masking/clipPath/circle-shorthand-with-view-box.svg",
+    "structure/use/xlink-to-an-external-file.svg",
+}
+
+
 def expected_pixel_status(case, backend, text_backend, profile):
+    if case in WHITE_MATTE_CASES:
+        return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
     if case == EMOJIS and text_backend == "coretext" and profile in {"suite-default", "apple-cjk"}:
@@ -711,7 +736,10 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
         else:
             expected = expected_pixel_status(name, backend, text_backend, profile)
             row["expectedStatus"] = expected
-            if row["status"] != expected:
+            matte_mismatch = name in WHITE_MATTE_CASES and (
+                row.get("meanOnWhite", float("inf")) >= 3 or row.get("outliersOnWhite", float("inf")) >= 0.055
+            )
+            if row["status"] != expected or matte_mismatch:
                 verdict = "unexpected"
             else:
                 verdict = "knownDifference" if expected == "difference" else "match"
@@ -759,6 +787,7 @@ def main():
             expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
                                          textBackend=args.text_backend, fontFiles=[str(font) for font in fonts],
+                                         whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
                                          expectedStatuses=expectations)))
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",

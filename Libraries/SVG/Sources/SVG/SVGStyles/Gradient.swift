@@ -181,7 +181,12 @@ final class GradientResolver {
                 }
             }
             guard let href = node.href else { break }
-            guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
+            if !href.hasPrefix("#") {
+                // A bare invalid local ID supplies no template. External
+                // fragment references still require an unsupported document.
+                if !href.contains(where: { "/:#?.".contains($0) }) { break }
+                throw SVGError.forbiddenResource
+            }
             guard let target = document.ids[String(href.dropFirst())], isGradient(target) else { break }
             current = target
         }

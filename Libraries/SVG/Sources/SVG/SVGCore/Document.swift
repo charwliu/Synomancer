@@ -99,9 +99,11 @@ public struct SVGDocument: Sendable {
         for node in reader.nodes {
             try Task.checkCancellation()
             if node.name != "a", let href = node.href {
-                if node.name == "tref" {
+                if node.name == "tref" || node.name == "use" {
                     if let file = SVGTextReference(href)?.file, SVGTextReference.isSVGFile(file) {
                         try collect(file)
+                    } else if node.name == "use" {
+                        try collect(href)
                     }
                 } else if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
                     guard embeddedType(href) != nil else { throw SVGError.forbiddenResource }

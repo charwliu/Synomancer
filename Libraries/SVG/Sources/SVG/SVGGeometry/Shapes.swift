@@ -112,7 +112,7 @@ struct Shapes {
             guard let w = try length("width", user.width), w > 0,
                   let h = try length("height", user.height), h > 0 else { return [] }
             let (rx, ry) = try radii()
-            return try rounded(length("x", user.width) ?? 0, length("y", user.height) ?? 0, w, h, rx, ry)
+            return try Self.rounded(length("x", user.width) ?? 0, length("y", user.height) ?? 0, w, h, rx, ry)
         case "circle", "ellipse":
             let rx, ry: Double
             if node.name == "circle" {
@@ -122,7 +122,7 @@ struct Shapes {
                 (rx, ry) = try radii()
                 guard rx > 0, ry > 0 else { return [] }
             }
-            return try rounded((length("cx", user.width) ?? 0) - rx, (length("cy", user.height) ?? 0) - ry,
+            return try Self.rounded((length("cx", user.width) ?? 0) - rx, (length("cy", user.height) ?? 0) - ry,
                                rx * 2, ry * 2, rx, ry)
         case "line":
             return try [.move(Point2D(x("x1"), y("y1"))), .line(Point2D(x("x2"), y("y2")))]
@@ -142,7 +142,7 @@ struct Shapes {
      * @return 闭合的 `PathElement2D` 数组；宽或高为 0 时返回空数组。
      * @throws SVGError.invalidGeometry 当宽高或半径为负，或边界坐标非有限值时抛出。
      */
-    private func rounded(_ x: Double, _ y: Double, _ w: Double, _ h: Double,
+    static func rounded(_ x: Double, _ y: Double, _ w: Double, _ h: Double,
                          _ rx: Double, _ ry: Double) throws -> [PathElement2D] {
         let right = x + w, bottom = y + h
         guard min(w, h, rx, ry) >= 0, right.isFinite, bottom.isFinite else { throw SVGError.invalidGeometry }

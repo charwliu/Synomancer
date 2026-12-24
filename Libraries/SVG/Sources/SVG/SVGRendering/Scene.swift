@@ -157,6 +157,7 @@ final class SceneBuilder {
     var nearestImages = Set<ImageID>()
     var embeddedDocuments: [String: SVGDocument] = [:]
     var textReferenceDocuments: [String: SVGDocument] = [:]
+    var activeExternalDocuments: Set<String> = []
     /// @brief 剩余允许消费的外部及内嵌资源字节预算。
     var encodedRemaining: Int
     var turbulenceTables: [Int64: TurbulenceTable] = [:]
@@ -214,6 +215,7 @@ final class SceneBuilder {
         /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
         var useGeometry: UseGeometry?
+        var bounds: Rect2D?
     }
 
     // Measure the rendered geometry of a shadow tree in host coordinates,
@@ -269,6 +271,7 @@ final class SceneBuilder {
         let style: CSSComputedStyle
         /// @brief 子节点使用的用户坐标系参考尺寸。
         let user: Size2D
+        let referenceViewport: Rect2D
         /// @brief 当前节点到输出空间的累计世界变换矩阵。
         let world: Affine2D
         /// @brief 当前实例的 `<use>` 展开链。
@@ -287,6 +290,7 @@ final class SceneBuilder {
         let regionStart: Int
         /// @brief 本节点及其子节点累加汇总的局部包围盒。
         var bounds: Rect2D?
+        var strokeBounds: Rect2D? = nil
         /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
     }
@@ -389,7 +393,8 @@ final class SceneBuilder {
                 if let index = frame.groupIndex {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
-                                    commandStart: frame.commandStart)
+                                    commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
+                                    strokeBounds: frame.strokeBounds)
                 }
                 if let rect = frame.viewportClip {
                     output.commands.append(.endGroup)
@@ -401,8 +406,10 @@ final class SceneBuilder {
                     let rect = try frame.local.enclosing(bounds)
                     let i = stack.count - 1
                     stack[i].bounds = try stack[i].bounds.map { try $0.union(rect) } ?? rect
-                } else if let geometry = output.useGeometry, let bounds = frame.bounds {
-                    geometry.bounds = try frame.local.enclosing(bounds)
+                } else if let bounds = frame.bounds {
+                    let rect = try frame.local.enclosing(bounds)
+                    output.useGeometry?.bounds = rect
+                    output.bounds = rect
                 }
                 ancestors.remove(frame.id)
                 if output.useGeometry == nil { output.commands.append(.pop) }
@@ -445,14 +452,69 @@ final class SceneBuilder {
     /// @brief 当前嵌套定义展开（`expand`）的递归深度计数。
     private var expansionDepth = 0
 
-    private func localUseTarget(_ href: String?, from id: Int) throws -> Int? {
+    private func localUseTarget(_ href: String?, from id: Int) -> Int? {
         guard let href = href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { return nil }
-        guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
+        guard href.hasPrefix("#") else { return nil }
         guard let target = document.ids[String(href.dropFirst())], target != id, !ancestors.contains(target) else {
             return nil
         }
         let name = document.nodes[target].name
         return Self.renderableElements.contains(name) || name == "symbol" ? target : nil
+    }
+
+    private func externalUse(_ href: String, style: CSSComputedStyle, user: Size2D,
+                             world: Affine2D, chain: [String], link: String?) throws -> Rect2D? {
+        guard let reference = SVGTextReference(href), let file = reference.file,
+              SVGTextReference.isSVGFile(file) else { throw SVGError.forbiddenResource }
+        let key = try document.resourceKey(base: document.source, reference: file)
+        guard key != document.source, !activeExternalDocuments.contains(key) else { return nil }
+        guard let source = try suppliedSVGDocument(key) else { throw SVGError.forbiddenResource }
+        guard let target = source.ids[reference.fragment] else { return nil }
+        let name = source.nodes[target].name
+        guard Self.renderableElements.contains(name) || name == "symbol" else { return nil }
+        let child = try externalBuilder(source, viewport: user, inherited: style)
+        child.activeExternalDocuments.insert(document.source)
+        child.output = Output(target: output.target, toScene: output.toScene)
+        child.output.clipping = output.clipping
+        if output.useGeometry != nil { child.output.useGeometry = UseGeometry() }
+        try child.visit(target, root: target, parent: style, user: user, transform: world,
+                        chain: chain, link: link)
+        try child.drain(until: 0)
+        try adoptExternal(child)
+        output.commands += child.output.commands
+        output.regions += child.output.regions
+        output.labels += child.output.labels
+        return child.output.bounds
+    }
+
+    func externalBuilder(_ source: SVGDocument, viewport: Size2D,
+                         inherited: CSSComputedStyle? = nil) throws -> SceneBuilder {
+        guard activeExternalDocuments.count < min(document.limits.depth, 16) else { throw SVGError.limitExceeded }
+        let child = try source.builder(viewport, inherited: inherited, resources: supplied, text: text, conditions: conditions)
+        child.activeExternalDocuments = activeExternalDocuments.union([source.source])
+        child.encodedRemaining = encodedRemaining
+        child.remainingPixels = remainingPixels
+        child.segments = segments
+        child.surfaceBytes = surfaceBytes
+        child.fonts = fonts
+        child.serial = serial
+        try child.gradients.charge(source.limits.visits - gradients.remaining)
+        return child
+    }
+
+    func adoptExternal(_ child: SceneBuilder) throws {
+        try gradients.charge(gradients.remaining - child.gradients.remaining)
+        encodedRemaining = child.encodedRemaining
+        remainingPixels = child.remainingPixels
+        segments = child.segments
+        surfaceBytes = child.surfaceBytes
+        fonts = child.fonts
+        serial = child.serial
+        images.merge(child.images) { current, _ in current }
+        nearestImages.formUnion(child.nearestImages)
+        for (key, value) in child.table {
+            guard table.updateValue(value, forKey: key) == nil else { throw SVGError.invalidDocument }
+        }
     }
 
     private func bindUsePatterns(_ target: Int, in index: Int) throws {
@@ -549,9 +611,12 @@ final class SceneBuilder {
         }
         if style["display"]?.tokens == "none" { return }
         let useTarget: Int?
+        var externalHref: String?
         if node.name == "use" {
-            guard let target = try localUseTarget(node.href, from: id) else { return }
-            useTarget = target
+            let href = node.href?.trimmingCharacters(in: .whitespacesAndNewlines)
+            externalHref = href.flatMap { !$0.isEmpty && !$0.hasPrefix("#") ? $0 : nil }
+            useTarget = localUseTarget(href, from: id)
+            guard useTarget != nil || externalHref != nil else { return }
         } else {
             useTarget = nil
         }
@@ -560,12 +625,15 @@ final class SceneBuilder {
         let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
         let shapes = Shapes(user: user, style: style, node: node)
         let geometry = output.useGeometry
-        var local = try node.name == "mask" ? Affine2D.identity : svgTransform(style["transform"]?.tokens)
+        var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         if let definition { local = try Geometry64.compose(definition, local) }
         else if (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
             local = try svgApplyTransformOrigin(local, style["transform-origin"]?.tokens, reference: user, viewport: user)
         }
         var childSize = user
+        var referenceViewport = stack.last.flatMap {
+            $0.outputID == ObjectIdentifier(output) ? $0.referenceViewport : nil
+        } ?? Rect2D(origin: .zero, size: user)
         var viewportClip: Rect2D?
         if node.name == "use" || (node.name == "svg" && id != 0) {
             local = try Geometry64.compose(local, .init(translationX: shapes.x("x"), y: shapes.y("y")))
@@ -589,7 +657,11 @@ final class SceneBuilder {
                 mapping = try svgMapping(box, size, node.attributes["preserveAspectRatio"])
                 local = try Geometry64.compose(local, mapping)
                 childSize = box.size
-            } else { childSize = size }
+                referenceViewport = box
+            } else {
+                childSize = size
+                referenceViewport = .init(origin: .zero, size: size)
+            }
             if id != 0, !style.showsOverflow {
                 viewportClip = try Geometry64.inverse(mapping).enclosing(.init(origin: .zero, size: size))
             }
@@ -613,7 +685,7 @@ final class SceneBuilder {
         }
         let group = try geometry == nil ? reserveGroup(style) : nil
         let contentsStart = output.commands.count
-        var bounds: Rect2D?
+        var bounds, strokeBounds: Rect2D?
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
         switch node.name {
@@ -638,7 +710,8 @@ final class SceneBuilder {
             // Inline filter groups need the already painted text prefix as well
             // as completed siblings of the outer text element.
             let index = stack.count
-            stack.append(Frame(usePatterns: usePatterns, id: id, root: root, style: style, user: user, world: world,
+            stack.append(Frame(usePatterns: usePatterns, id: id, root: root, style: style, user: user,
+                               referenceViewport: referenceViewport, world: world,
                                chain: chain, link: link, local: local, outputID: ObjectIdentifier(output),
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
@@ -651,6 +724,9 @@ final class SceneBuilder {
                 scope = useTarget
                 instances.append(node.key)
                 children = [useTarget]
+            } else if let externalHref {
+                bounds = try externalUse(externalHref, style: style, user: user, world: world,
+                                         chain: chain + [node.key], link: link)
             }
         default:
             if visible {
@@ -666,10 +742,19 @@ final class SceneBuilder {
                     }
                     bounds = measure.bounds
                     if geometry != nil { break }
-                    let filled = try draw(path, style: style, user: user, measure: measure,
+                    let paint = try draw(path, style: style, user: user, measure: measure,
                                           world: world, node: node, shared: shared)
-                    if let rule = filled, output.clipping || style["pointer-events"]?.tokens != "none" {
-                        output.regions.append(.init(inverse: inverse, measure: measure, rule: rule,
+                    if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
+                        if ["rect", "circle", "ellipse"].contains(node.name) {
+                            let box = measure.bounds, width = stroke.width
+                            strokeBounds = Rect2D(origin: box.origin - Point2D(width / 2, width / 2),
+                                                 size: Size2D(width: box.size.width + width, height: box.size.height + width))
+                        } else {
+                            strokeBounds = try measure.strokeBounds(stroke)
+                        }
+                    }
+                    if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
+                        output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
                                                     hit: .init(instance: instance, link: link, text: nil)))
                     }
                     let title = node.children.first { document.nodes[$0].name == "title" }
@@ -682,11 +767,12 @@ final class SceneBuilder {
         }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
                            usePatterns: usePatterns,
-                           id: id, root: scope, style: style, user: childSize, world: world,
+                           id: id, root: scope, style: style, user: childSize,
+                           referenceViewport: referenceViewport, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
                            local: local, outputID: ObjectIdentifier(output), commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
-                           regionStart: start, bounds: bounds, children: children))
+                           regionStart: start, bounds: bounds, strokeBounds: strokeBounds, children: children))
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePatterns(useTarget, in: stack.count - 1)
         }

@@ -112,6 +112,7 @@ extension SceneBuilder {
             payload = encoded
         } else {
             key = try document.resourceKey(base: document.source, reference: href)
+            if key == document.source { return .vector(document) }
             payload = nil
         }
         let cacheKey = nearest ? "nearest:" + key : key
@@ -136,8 +137,9 @@ extension SceneBuilder {
         if type == "public.svg-image" || autoXML || suppliedSVG {
             let xml = gzip ? try inflateSVG(bytes, limit: encodedRemaining) : bytes
             if gzip { encodedRemaining -= xml.count }
-            let child = try SVGDocument(data: xml, source: "embedded/\(embeddedDocuments.count)", limits: document.limits)
-            guard child.references.isEmpty, !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) })
+            let child = try SVGDocument(data: xml, source: suppliedSVG ? key : "embedded/\(embeddedDocuments.count)",
+                                        limits: document.limits)
+            guard suppliedSVG || (child.references.isEmpty && !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) }))
             else { throw SVGError.forbiddenResource }
             try gradients.charge(child.nodes.count)
             embeddedDocuments[key] = child
@@ -181,7 +183,10 @@ extension SceneBuilder {
         }
         let w = try dimension("width"), h = try dimension("height")
         guard w != 0, h != 0 else { return nil }
-        let image = try nodeImages[id] ?? resource(href, node: node)
+        let image: ImageContent
+        do { image = try nodeImages[id] ?? resource(href, node: node) }
+        catch SVGError.missingResource where !activeExternalDocuments.isEmpty { return nil }
+        if case .vector(let child) = image, activeExternalDocuments.contains(child.source) { return nil }
         nodeImages[id] = image
         let size = image.size
         let ratio = size.width / size.height
@@ -241,24 +246,11 @@ extension SceneBuilder {
             // The child has its own CSS, IDs and viewport. Share remaining work
             // quotas and font leases, but never expose its links or hit regions.
             let local = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: frame.origin.x, ty: frame.origin.y)
-            let child = try doc.builder(size, text: text, conditions: conditions)
-            child.fonts = fonts
-            child.serial = serial
-            child.remainingPixels = remainingPixels
-            child.segments = segments
-            child.surfaceBytes = surfaceBytes
-            try child.gradients.charge(doc.limits.visits - gradients.remaining)
+            guard !activeExternalDocuments.contains(doc.source) else { return ([], visible) }
+            let child = try externalBuilder(doc, viewport: size)
             child.output = Output(target: child.viewport, toScene: try Geometry64.compose(output.toScene, Geometry64.compose(world, local)))
             let scene = try child.build()
-            try gradients.charge(gradients.remaining - child.gradients.remaining)
-            fonts = child.fonts
-            serial = child.serial
-            remainingPixels = child.remainingPixels
-            segments = child.segments
-            surfaceBytes = child.surfaceBytes
-            for (key, value) in scene.definitions {
-                guard table.updateValue(value, forKey: key) == nil else { throw SVGError.invalidDocument }
-            }
+            try adoptExternal(child)
             commands = [.push(key("image"), local)] + scene.commands + [.pop]
         }
         try reserve(visible, in: world)

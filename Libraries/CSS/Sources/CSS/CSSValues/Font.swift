@@ -134,18 +134,11 @@ extension CSSComputedStyle {
     }
 
     private func resolvedFont(parent: FontRequest, context: CSSLengthContext, svg: Bool,
-                              inheritedLineHeight: Double?) throws -> CSSFont {
+                              inheritedLineHeight: Double?, svgTextSize: Double? = nil) throws -> CSSFont {
         func local(_ key: String) -> String? { inheritedKeys.contains(key) ? nil : self[key]?.tokens }
         let base = parent.descriptor
-        var size = parent.size, weight = base.weight, width = base.width, style = parent.style
-        if let value = local("font-size")?.lowercased() {
-            if let absolute = CSSSyntax.sizes[value] { size = absolute }
-            else if value == "larger" { size *= 1.2 }
-            else if value == "smaller" { size /= 1.2 }
-            else if svg, let absolute = Double(value) { size = absolute }
-            else if let length = CSSLength(value) { size = try length.resolve(in: context.relative(to: size, em: size)) }
-            else { throw CSSError.unsupported(value) }
-        }
+        let size = try svgTextSize ?? resolvedFontSize(parent.size, context: context, svg: svg)
+        var weight = base.weight, width = base.width, style = parent.style
         if let value = local("font-weight")?.lowercased() {
             switch value {
             case "normal": weight = 400
@@ -213,5 +206,28 @@ extension CSSComputedStyle {
             if let height, !height.isFinite || height < 0 { throw CSSError.unsupported(value) }
         }
         return CSSFont(request: request, lineHeight: height)
+    }
+
+    @_spi(Values) public func svgTextFont(parent: FontRequest, inheritedSize: Double,
+                                        context: CSSLengthContext) throws -> (request: FontRequest, size: Double) {
+        let size = try resolvedFontSize(inheritedSize, context: context, svg: true)
+        // A zero CSS size can have visible descendants with their own size.
+        // Preserve its other font properties in a request that is never shaped.
+        let font = try resolvedFont(parent: parent, context: context, svg: true, inheritedLineHeight: nil,
+                                    svgTextSize: size == 0 ? parent.size : size)
+        return (font.request, size)
+    }
+
+    private func resolvedFontSize(_ inherited: Double, context: CSSLengthContext, svg: Bool) throws -> Double {
+        guard !inheritedKeys.contains("font-size"), let value = self["font-size"]?.tokens.lowercased()
+        else { return inherited }
+        if let absolute = CSSSyntax.sizes[value] { return absolute }
+        if value == "larger" { return inherited * 1.2 }
+        if value == "smaller" { return inherited / 1.2 }
+        if svg, let absolute = Double(value) { return absolute }
+        if let length = CSSLength(value) {
+            return try length.resolve(in: context.relative(to: inherited, em: inherited))
+        }
+        throw CSSError.unsupported(value)
     }
 }

@@ -14,7 +14,8 @@ extension SceneBuilder {
         guard let href = document.nodes[id].href, let reference = SVGTextReference(href) else { return nil }
         let source: SVGDocument
         if let file = reference.file {
-            guard let other = try textReferenceDocument(file) else { return nil }
+            let key = try document.resourceKey(base: document.source, reference: file)
+            guard let other = try suppliedSVGDocument(key) else { return nil }
             source = other
         } else {
             guard document.ids[reference.fragment] != id else { return nil }
@@ -48,8 +49,7 @@ extension SceneBuilder {
         return result.isEmpty ? nil : result
     }
 
-    private func textReferenceDocument(_ file: String) throws -> SVGDocument? {
-        let key = try document.resourceKey(base: document.source, reference: file)
+    func suppliedSVGDocument(_ key: String) throws -> SVGDocument? {
         if let cached = textReferenceDocuments[key] { return cached }
         guard SVGTextReference.isSVGFile(key), let resource = supplied[key] else { return nil }
         guard resource.bytes.count <= encodedRemaining, resource.revision.utf8.count <= 4096 else {

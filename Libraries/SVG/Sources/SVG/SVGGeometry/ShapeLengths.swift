@@ -9,10 +9,14 @@ final class ShapeFontLengths {
     }
 
     private final class Measurements {
-        let font: CSSFont
+        let request: FontRequest
+        let explicitLineHeight: Double?
         var samples: [String: Sample] = [:]
 
-        init(_ font: CSSFont) { self.font = font }
+        init(_ request: FontRequest, lineHeight: Double?) {
+            self.request = request
+            explicitLineHeight = lineHeight
+        }
 
         func sample(_ scalar: String, using shaper: (any SVGTextShaper)?) throws -> Sample {
             if let result = samples[scalar] { return result }
@@ -20,7 +24,7 @@ final class ShapeFontLengths {
             if let shaper {
                 let text = TextIndexMap(scalar)
                 do {
-                    let blob = try shaper.shape(text.range(0..<1, in: .unicodeScalar), font: font.request)
+                    let blob = try shaper.shape(text.range(0..<1, in: .unicodeScalar), font: request)
                     if let run = blob.runs.first, let glyph = run.glyphs.first, glyph.id.value != 0 {
                         result.advance = abs(glyph.advance.x)
                         result.metrics = try blob.fonts.face(run.font).metrics
@@ -34,8 +38,8 @@ final class ShapeFontLengths {
         }
 
         func lineHeight(using shaper: (any SVGTextShaper)?) throws -> Double {
-            if let height = font.lineHeight { return height }
-            let size = font.request.size
+            if let height = explicitLineHeight { return height }
+            let size = request.size
             guard let metrics = try sample("0", using: shaper).metrics else { return 1.2 * size }
             return max(0, metrics.ascent + metrics.descent + metrics.leading) * size
         }
@@ -44,6 +48,13 @@ final class ShapeFontLengths {
     private let root: Measurements
     private let current: Measurements
     private let shaper: (any SVGTextShaper)?
+
+    init(textFont: FontRequest, shaper: (any SVGTextShaper)?) {
+        let metrics = Measurements(textFont, lineHeight: nil)
+        root = metrics
+        current = metrics
+        self.shaper = shaper
+    }
 
     init(styles: [CSSComputedStyle], viewport: Size2D, shaper: (any SVGTextShaper)?) throws {
         let initial = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
@@ -61,20 +72,21 @@ final class ShapeFontLengths {
             catch CSSError.invalidEnvironment { }
             if root == nil { root = font }
         }
-        self.root = Measurements(root ?? font)
-        current = Measurements(font)
+        let rootFont = root ?? font
+        self.root = Measurements(rootFont.request, lineHeight: rootFont.lineHeight)
+        current = Measurements(font.request, lineHeight: font.lineHeight)
         self.shaper = shaper
     }
 
     func context(for units: Set<String>, basis: Double, viewport: Size2D) throws -> CSSLengthContext {
-        let size = current.font.request.size
+        let size = current.request.size
         let zero = units.isDisjoint(with: ["ex", "ch", "cap"]) ? Sample() : try current.sample("0", using: shaper)
         let cap = zero.metrics.map { ($0.capHeight ?? $0.ascent) * size }
         let ic = units.contains("ic") ? try current.sample("水", using: shaper).advance : nil
         let lh = units.contains("lh") ? try current.lineHeight(using: shaper) : nil
         let rlh = units.contains("rlh") ? try root.lineHeight(using: shaper) : nil
-        let chFallback = current.font.request.orientation == .horizontal ? size / 2 : size
-        return try CSSLengthContext(basis: basis, em: size, rem: root.font.request.size,
+        let chFallback = current.request.orientation == .horizontal ? size / 2 : size
+        return try CSSLengthContext(basis: basis, em: size, rem: root.request.size,
             ex: zero.metrics?.xHeight.map { $0 * size } ?? size / 2, ch: zero.advance ?? chFallback,
             viewport: viewport, cap: cap, ic: ic, lh: lh, rlh: rlh)
     }

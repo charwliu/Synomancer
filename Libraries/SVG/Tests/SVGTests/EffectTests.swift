@@ -32,6 +32,27 @@ final class EffectTests: XCTestCase {
         scene.commands.compactMap { if case .beginGroup(let g) = $0 { return g }; return nil }
     }
 
+    func testCircleClipUsesReferenceBoxAndConstrainsTransformedHits() throws {
+        let result = try scene("""
+        <rect id="fill" transform="translate(10 5)" width="50" height="40" clip-path="circle()"/>
+        <rect id="stroke" x="70" y="5" width="40" height="40" stroke-width="10" stroke="red"
+              clip-path="stroke-box circle()"/>
+        <svg x="125" y="10" width="60" height="60" viewBox="20 30 60 60">
+          <rect id="viewport" x="20" y="30" width="60" height="60" clip-path="circle() view-box"/>
+        </svg>
+        """)
+        let bounds = try groups(result).compactMap { group -> Rect2D? in
+            guard let clip = group.clip, case .path(let path, _, _)? = result.definitions[clip]?.first,
+                  clip.node.hasPrefix("circle-clip") else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        XCTAssertEqual(bounds.map(\.size.width), [40, 50, 60])
+        XCTAssertEqual(bounds.map(\.origin), [Point2D(x: 5, y: 0), Point2D(x: 65, y: 0), Point2D(x: 20, y: 30)])
+        XCTAssertNil(result.hitTest(.init(x: 12, y: 8)))
+        XCTAssertEqual(result.hitTest(.init(x: 35, y: 25))?.instance.node, "fill")
+        XCTAssertEqual(result.hitTest(.init(x: 155, y: 40))?.instance.node, "viewport")
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

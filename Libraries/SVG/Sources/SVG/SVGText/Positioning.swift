@@ -144,7 +144,7 @@ extension SVGTextRequest {
      *
      * @param shaped 由文本塑形器生成的原始文本绘制对象，其覆盖范围必须与请求 `input` 一致。
      * @return 包含最终定位文本绘制对象、交互几何与下一笔游标位置的 `SVGTextLayout`。
-     * @throws SVGError 当文本方向不受支持、字素簇内部出现非法逐字符定位、路径采样失败或几何无效时抛出。
+     * @throws SVGError 当文本方向不受支持、路径采样失败或几何无效时抛出。
      * @note 塑形结果提供视觉字形顺序与逻辑文本范围；本方法保持源索引域不变，并将最终变换一次性应用于字形与插入符。
      */
     package func positioned(_ shaped: TextBlob) throws -> SVGTextLayout {
@@ -173,12 +173,26 @@ extension SVGTextRequest {
         guard lengthAdjustments.map({ $0.count == original.clusters.count }) ?? true else {
             throw SVGError.invalidGeometry
         }
+        var carried: [Int: Point2D] = [:]
         for (index, cluster) in original.clusters.enumerated() {
             let width = cluster.inlineWidth(in: original)
             widths.append(width)
             total += adjustment(at: index).advance(width)
+            let end = cluster.source.bounds.upperBound
+            guard end < input.bounds.upperBound else { continue }
+            for offset in cluster.source.bounds.dropFirst() {
+                guard let position = placement[offset], position.dx != nil || position.dy != nil else { continue }
+                carried[end, default: .zero] = carried[end, default: .zero] + Point2D(position.dx ?? 0, position.dy ?? 0)
+            }
         }
-        total += positions.dropFirst().reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
+        func delta(at offset: Int) -> Point2D {
+            let position = placement[offset]
+            return Point2D(position?.dx ?? 0, position?.dy ?? 0) + (carried[offset] ?? .zero)
+        }
+        for cluster in original.clusters where cluster.source.bounds.lowerBound != input.bounds.lowerBound {
+            let offset = delta(at: cluster.source.bounds.lowerBound)
+            total += vertical ? offset.y : offset.x
+        }
         let factor: Double = anchor == .middle ? 0.5 : anchor == .end ? 1 : 0
         // The chunk origin belongs to the entire visual line, even when its
         // first logical character is at the right edge of a bidi run.
@@ -191,19 +205,14 @@ extension SVGTextRequest {
             guard let first = glyphs.first else { throw SVGError.invalidGeometry }
             let lo = c.source.bounds.lowerBound, hi = c.source.bounds.upperBound
             let p = placement[lo]
-            for j in c.source.bounds.dropFirst() {
-                if let other = placement[j], other.x != nil || other.y != nil || other.dx != nil ||
-                    other.dy != nil || other.radians != p?.radians {
-                    throw SVGError.unsupported("position inside glyph cluster")
-                }
-            }
             let adjust = adjustment(at: i)
             let naturalWidth = widths[i]
             let width = naturalWidth * adjust.scale
             let advance = width + adjust.spacing
             let absolute = lo == input.bounds.lowerBound ? nil : p
-            let x = (absolute?.x ?? cursor.x) + (p?.dx ?? 0)
-            let y = (absolute?.y ?? cursor.y) + (p?.dy ?? 0)
+            let relative = delta(at: lo)
+            let x = (absolute?.x ?? cursor.x) + relative.x
+            let y = (absolute?.y ?? cursor.y) + relative.y
             cursor = vertical ? Point2D(x, y + advance) : Point2D(x + advance, y)
             let start = (vertical ? y : x) - factor * total
             let upright = run.orientation != .horizontal

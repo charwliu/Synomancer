@@ -406,6 +406,20 @@ private enum Properties {
             if CSSSyntax.wide(tokens) { return false }
             return name == "font-stretch" ? CSSSyntax.fontWidth(tokens) == nil
                 : (try? CSSSyntax.variations(tokens)) == nil
+        case "font-size", "font-weight", "text-anchor":
+            let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if CSSSyntax.wide(token) { return false }
+            switch name {
+            case "font-size":
+                if let number = Double(token) { return !number.isFinite || number < 0 }
+                return CSSSyntax.sizes[token] == nil && token != "larger" && token != "smaller"
+                    && CSSNumeric(token, nonnegative: true) == nil
+            case "font-weight":
+                if let number = Double(token) { return !(1...1000).contains(number) }
+                return !["normal", "bold", "lighter", "bolder"].contains(token)
+            default:
+                return !["start", "middle", "end"].contains(token)
+            }
         case "fill", "stroke", "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "paint-order",
              "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-width",
              "stroke-dasharray", "stroke-dashoffset":

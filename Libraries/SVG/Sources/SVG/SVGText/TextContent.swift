@@ -55,11 +55,24 @@ private struct PositionList {
      * @param start 该节点在全局文本序列中的起始标量偏移。
      * @throws SVGError 当属性列表长度超限或数值/长度语法非法时抛出。
      */
-    init(_ node: Element, user: Size2D, start: Int) throws {
+    init(_ node: Element, user: Size2D, start: Int, em: Double,
+         fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws {
         func lengths(_ key: String, _ basis: Double) throws -> [Double] {
             let tokens = (node.attributes[key] ?? "").split { $0.isWhitespace || $0 == "," }
             guard tokens.count <= 100_000 else { throw SVGError.limitExceeded }
-            return try tokens.map { try svgLength(String($0), basis: basis, viewport: user) }
+            var result: [Double] = []
+            for token in tokens {
+                if let number = Double(token), number.isFinite {
+                    result.append(number)
+                    continue
+                }
+                guard let length = CSSNumeric(String(token), allowsViewportUnits: true) else { return [] }
+                let context = try length.fontUnits.isEmpty || em == 0
+                    ? CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
+                    : fontContext(length.fontUnits, basis)
+                result.append(try length.resolve(in: context))
+            }
+            return result
         }
         self.start = start
         // textPath positions its content via startOffset. Character lists
@@ -76,7 +89,8 @@ private struct PositionList {
         y = try lengths("y", user.height)
         dx = try lengths("dx", user.width)
         dy = try lengths("dy", user.height)
-        rotation = try svgNumbers(node.attributes["rotate"] ?? "", limit: 100_000)
+        do { rotation = try svgNumbers(node.attributes["rotate"] ?? "", limit: 100_000) }
+        catch SVGError.invalidGeometry { rotation = [] }
     }
 
     /**
@@ -151,7 +165,7 @@ final class TextContent {
      * @param preserve 继承自祖先的 `xml:space="preserve"` 保留空白标志。
      * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
-    func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, path: Int?,
+    func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, parentSize: Double, path: Int?,
                  link: String?, preserve: Bool) throws {
         try builder.gradients.charge()
         guard lists.count < 64 else { throw SVGError.limitExceeded }
@@ -177,8 +191,8 @@ final class TextContent {
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
-        let context = try CSSLengthContext(basis: parent.size, em: parent.size, rem: 16,
-                                           ex: parent.size / 2, ch: parent.size / 2, viewport: user)
+        let context = try CSSLengthContext(basis: parentSize, em: parentSize, rem: 16,
+                                           ex: parentSize / 2, ch: parentSize / 2, viewport: user)
         var values: [String: (String, String)] = [:]
         for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch",
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {
@@ -192,13 +206,18 @@ final class TextContent {
         let local = lists.isEmpty || Double(style["font-size"]?.tokens ?? "") != nil
             ? CSSComputedStyle(values: values) : style
         let inherited = try node.languageAttribute.map { try parent.localized($0) } ?? parent
-        let resolved = try local.font(parent: inherited, context: context).request
+        let resolved = try local.svgTextFont(parent: inherited, inheritedSize: parentSize, context: context)
         // SVG writing-mode belongs to the text element, not individual spans.
-        let font = try lists.isEmpty ? resolved : resolved.oriented(parent.orientation)
+        let font = try lists.isEmpty ? resolved.request : resolved.request.oriented(parent.orientation)
         let pathID = node.name == "textPath" ? id : path
         let target = node.name == "a" ? node.href ?? link : link
         let start = positions.count
-        lists.append(try PositionList(node, user: user, start: start))
+        var metrics: ShapeFontLengths?
+        lists.append(try PositionList(node, user: user, start: start, em: resolved.size) { units, basis in
+            let lengths = metrics ?? ShapeFontLengths(textFont: font, shaper: builder.text as? any SVGTextShaper)
+            metrics = lengths
+            return try lengths.context(for: units, basis: basis, viewport: user)
+        })
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
             guard positions.count < min(100_000, builder.document.limits.visits) else { throw SVGError.limitExceeded }
@@ -223,6 +242,7 @@ final class TextContent {
                 collapsibleSpace = whitespace && !pre
                 try append(whitespace ? " " : scalar)
             }
+            guard resolved.size > 0 else { return }
             // Absolute positions start a new chunk, even within a single text node.
             for stop in lower..<positions.count where stop > lower && (positions[stop].x != nil || positions[stop].y != nil) {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
@@ -250,7 +270,7 @@ final class TextContent {
                 let child = node.children[i]
                 let element = tree.nodes[child]
                 let name = element.name
-                if ["title", "desc", "metadata"].contains(name) { continue }
+                if ["title", "desc", "metadata", "text"].contains(name) { continue }
                 if !builder.conditions.matches(element) {
                     try builder.gradients.charge()
                     continue
@@ -260,20 +280,57 @@ final class TextContent {
                 // character positions from the valid outer text.
                 if name == "textPath" && pathID != nil { continue }
                 let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
-                try collect(child, style: css, parent: font, path: pathID, link: target, preserve: keep)
+                try collect(child, style: css, parent: font, parentSize: resolved.size,
+                            path: pathID, link: target, preserve: keep)
             }
         }
         // Only the outer text element knows whether this was trailing space.
-        if lists.count == 1, collapsibleSpace, var last = parts.popLast() {
+        if lists.count == 1, collapsibleSpace {
+            let previousEnd = positions.count
             value.unicodeScalars.removeLast()
             positions.removeLast()
-            last.range = last.range.lowerBound..<positions.count
-            if !last.range.isEmpty { parts.append(last) }
+            if parts.last?.range.upperBound == previousEnd, var last = parts.popLast() {
+                last.range = last.range.lowerBound..<positions.count
+                if !last.range.isEmpty { parts.append(last) }
+            }
         }
-        if start < positions.count, let length = try textLength(node.attributes["textLength"], font: font) {
+        if resolved.size > 0, start < positions.count, let length = try textLength(node.attributes["textLength"], font: font) {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
+        }
+    }
+
+    /// Keep a grapheme with its first scalar's style and absolute placement.
+    func alignGraphemes(_ map: TextIndexMap) throws {
+        func boundary(_ offset: Int) throws -> Int {
+            let point = try map.range(offset..<offset, in: .unicodeScalar)
+            return try map.caret(at: point, affinity: .downstream).bounds.lowerBound
+        }
+        parts = try parts.compactMap { part in
+            let lower = try boundary(part.range.lowerBound), upper = try boundary(part.range.upperBound)
+            guard lower < upper else { return nil }
+            var aligned = part
+            aligned.range = lower..<upper
+            return aligned
+        }
+        lengths = try lengths.compactMap { scope in
+            let lower = try boundary(scope.range.lowerBound), upper = try boundary(scope.range.upperBound)
+            guard lower < upper else { return nil }
+            return TextLengthScope(range: lower..<upper, length: scope.length, scalesGlyphs: scope.scalesGlyphs)
+        }
+        guard positions.contains(where: { $0.dx != nil || $0.dy != nil }) else { return }
+        let full = try map.range(0..<positions.count, in: .unicodeScalar)
+        for grapheme in try map.graphemes(overlapping: full) where grapheme.bounds.count > 1 {
+            let next = grapheme.bounds.upperBound
+            for index in grapheme.bounds.dropFirst() {
+                if next < positions.count {
+                    if let dx = positions[index].dx { positions[next].dx = (positions[next].dx ?? 0) + dx }
+                    if let dy = positions[index].dy { positions[next].dy = (positions[next].dy ?? 0) + dy }
+                }
+                positions[index].dx = nil
+                positions[index].dy = nil
+            }
         }
     }
 

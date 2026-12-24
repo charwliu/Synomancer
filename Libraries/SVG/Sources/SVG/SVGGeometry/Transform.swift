@@ -80,11 +80,13 @@ func svgTransform(_ raw: String?) throws -> Affine2D {
     return result
 }
 
-func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
-    guard let raw else { return .identity }
-    let transform: Affine2D
-    do { transform = try svgTransform(raw) }
+func svgElementTransform(_ raw: String?) throws -> Affine2D {
+    do { return try svgTransform(raw) }
     catch SVGError.invalidGeometry { return .identity }
+}
+
+func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
+    let transform = try svgElementTransform(raw)
     do { _ = try Geometry64.inverse(transform) }
     catch GraphicsValueError.singular { return nil }
     return transform
