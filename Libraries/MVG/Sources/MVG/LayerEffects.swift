@@ -10,7 +10,8 @@ package enum LayerFilter: Sendable {
     case gaussian(Double, Double)
     case offset(Double, Double)
     case matrix([Double])
-    case blend(Int, Blend)
+    case flood(Rect2D, SIMD4<Float>)
+    case blend(Int, Blend, linear: Bool)
 }
 
 struct EffectLayer: Sendable {
@@ -36,6 +37,7 @@ struct EffectRaster: Sendable {
     let filters: [LayerFilter]
     let width, height: Int
     let scale: SIMD2<Double>
+    var origin: SIMD2<Double> = .zero
 }
 
 extension PageReplay {
@@ -67,7 +69,7 @@ extension PageReplay {
         }
         let source = try EffectRaster(content: raster(layer.content), clip: layer.clip.map(raster),
                                       mask: layer.mask.map(raster), mode: layer.mode, filters: layer.filters,
-                                      width: Int(w), height: Int(h), scale: .init(sx, sy))
+                                      width: Int(w), height: Int(h), scale: .init(sx, sy), origin: .init(box.minX, box.minY))
         let mapping = try placement.compose(toPixels.inverted()).checked()
         scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
         scene.fill(.rect(0, 0, Float(w), Float(h)), with: .image(textures.count, opacity: layer.opacity),

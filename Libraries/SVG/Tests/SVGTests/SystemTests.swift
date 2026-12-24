@@ -271,3 +271,23 @@ extension SystemTests {
         XCTAssertEqual(scene.hitTest(.init(x: 48, y: 10))?.instance.node, "box")
     }
 }
+
+extension SystemTests {
+    func testBlendSubregionAndOperandOrder() throws {
+        for inputs in ["in='flood' in2='SourceGraphic'", "in='SourceGraphic' in2='flood'"] {
+            let source = try document("""
+            <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+              <feFlood flood-color="blue" x="24" y="8" width="16" height="16" result="flood"/>
+              <feBlend mode="multiply" \(inputs)/>
+            </filter>
+            <rect x="8" y="4" width="48" height="24" fill="red" filter="url(#f)"/>
+            """)
+            let ctx = try canvas()
+            try SVGSystemRenderer.draw(source.scene(), in: ctx)
+            XCTAssertEqual(pixel(ctx, 2, 16), [0, 0, 0, 0])
+            XCTAssertEqual(pixel(ctx, 23, 16), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(ctx, 24, 16), [0, 0, 0, 255])
+            XCTAssertEqual(pixel(ctx, 40, 16), [255, 0, 0, 255])
+        }
+    }
+}

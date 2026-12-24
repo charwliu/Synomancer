@@ -244,3 +244,22 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testBlendRetainsLinearInputOrder() throws {
+        func build(_ attrs: String) throws -> SVGScene {
+            try scene("""
+            <filter id="f"><feFlood result="c"/><feBlend \(attrs)/></filter>
+            <rect width="20" height="20" filter="url(#f)"/>
+            """)
+        }
+        for attrs in ["mode='normal' in='SourceGraphic' in2='c'",
+                      "mode='hue' in='SourceGraphic' in2='c'",
+                      "mode='screen' in='SourceGraphic' in2='missing'",
+                      "in2='c' color-interpolation-filters='bogus'"] {
+            XCTAssertThrowsError(try build(attrs))
+        }
+        let steps = try XCTUnwrap(groups(build("mode='screen' in='SourceGraphic' in2='c'")).first).filters
+        guard case .blend(0, "screen") = steps.last else { return XCTFail("lost source index") }
+    }
+}

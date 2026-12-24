@@ -170,6 +170,7 @@ extension SceneBuilder {
         var mode = SVGMaskMode.alpha
         var linear = false
         var filters: [SVGFilter] = []
+        var filterOptions = SVGFilterOptions()
         var region = try Geometry64.inverse(world).enclosing(output.target)
         if !output.clipping, let id = try reference(style["filter"]?.tokens, "filter") {
             region = try space.rect(document.nodes[id].attributes, "filterUnits")
@@ -181,6 +182,7 @@ extension SceneBuilder {
                 return
             }
             filters = plan.steps
+            filterOptions = plan.options
             if let flood = plan.source {
                 // An input-independent first primitive replaces only the visual
                 // source. Preserve the original hit regions and accessibility.
@@ -220,7 +222,8 @@ extension SceneBuilder {
             mask = k
         }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
-                                                   maskMode: mode, linearLuminance: linear,
+                                                   maskMode: mode, filterOptions: filterOptions,
+                                                   linearLuminance: linear,
                                                    blend: placeholder.blend,
                                                    filters: filters, region: region))
     }

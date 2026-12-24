@@ -330,7 +330,7 @@ private enum Properties {
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
         "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor",
-        "marker-start", "marker-mid", "marker-end", "paint-order", "color-interpolation", "clip-rule"
+        "marker-start", "marker-mid", "marker-end", "paint-order", "color-interpolation", "color-interpolation-filters", "clip-rule"
     ]
     /// @brief 常用 CSS 属性的规范初始值字典。
     static let initial: [String: String] = [

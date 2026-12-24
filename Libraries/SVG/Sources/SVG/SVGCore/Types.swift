@@ -247,6 +247,12 @@ public enum SVGMaskMode: Sendable {
     case luminance
 }
 
+// Indices refer to compiled steps, including any retained SourceGraphic.
+@_spi(MVG) public struct SVGFilterOptions: Sendable {
+    public internal(set) var sRGBBlendSteps: Set<Int> = []
+    public internal(set) var floodAreas: [Int: Rect2D] = [:]
+}
+
 // CSS compositing is distinct from the filter graph's feBlend primitive.
 @_spi(MVG) public enum SVGGroupBlend: String, Sendable {
     case normal, multiply, screen, overlay, darken, lighten
@@ -265,6 +271,7 @@ public struct SVGGroup: Sendable {
     public let clip, mask: SVGInstance?
     /// @brief 遮罩生效时的通道计算模式。
     public let maskMode: SVGMaskMode
+    @_spi(MVG) public internal(set) var filterOptions = SVGFilterOptions()
     @_spi(MVG) public internal(set) var linearLuminance = false
     @_spi(MVG) public internal(set) var blend: SVGGroupBlend = .normal
     /// @brief 依次应用于图层组输出的滤镜原语列表。

@@ -1,11 +1,20 @@
-#include <metal_stdlib>
+#include "blend.h"
 using namespace metal;
 
 // Inputs and outputs are premultiplied working-space RGB, with transparent pixels outside
-// the filter region. Only color matrices operate on unassociated channels.
+// the filter region. Transfer functions operate on unassociated channels.
 inline float4 read_border(texture2d<float, access::sample> source, int2 p) {
     if (any(p < 0) || any(p >= int2(source.get_width(), source.get_height()))) return float4(0);
     return source.read(uint2(p));
+}
+
+inline float3 filter_transfer(float3 c, float direction) {
+    if (direction == 0) return c;
+    float3 v = abs(c);
+    float3 result = direction > 0
+        ? select(pow((v + 0.055f) / 1.055f, float3(2.4f)), v / 12.92f, v <= 0.04045f)
+        : select(1.055f * pow(v, float3(1.0f / 2.4f)) - 0.055f, 12.92f * v, v <= 0.0031308f);
+    return copysign(result, c);
 }
 
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
@@ -42,12 +51,21 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a.rgb *= a.a;
             break;
         }
+        case 10: {
+            float2 lo = max(float2(xy), float2(p[1], p[2]));
+            float2 hi = min(float2(xy) + 1, float2(p[3], p[4]));
+            float2 coverage = saturate(hi - lo);
+            a = float4(p[5], p[6], p[7], 1) * (p[8] * coverage.x * coverage.y);
+            break;
+        }
         case 3: {
             float4 b = other.read(xy);
-            float3 rgb = a.rgb + b.rgb * (1 - a.a);
-            if (p[1] == 1) rgb = a.rgb * (1 - b.a) + b.rgb * (1 - a.a) + a.rgb * b.rgb;
-            if (p[1] == 2) rgb = a.rgb + b.rgb - a.rgb * b.rgb;
-            a = float4(rgb, a.a + b.a * (1 - a.a));
+            float3 s = a.a > 0 ? filter_transfer(a.rgb / a.a, p[2]) : float3(0);
+            float3 d = b.a > 0 ? filter_transfer(b.rgb / b.a, p[2]) : float3(0);
+            float3 mixed = blend_mix(d, s, uint(p[1]));
+            float alpha = a.a + b.a * (1 - a.a);
+            float3 rgb = s * a.a * (1 - b.a) + d * b.a * (1 - a.a) + mixed * a.a * b.a;
+            a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
         case 4: {

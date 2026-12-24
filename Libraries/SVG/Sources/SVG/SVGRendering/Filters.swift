@@ -39,7 +39,7 @@ extension SceneBuilder {
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
      * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`（`matrix` 类型）、`feFlood` 与
-     * `feBlend`（`normal`/`multiply`/`screen` 模式），并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     * `feBlend`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -48,18 +48,20 @@ extension SceneBuilder {
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
     func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D) throws
-        -> (source: SVGCommand?, steps: [SVGFilter]) {
+        -> (source: SVGCommand?, steps: [SVGFilter], options: SVGFilterOptions) {
         let filter = document.nodes[id]
         guard filter.href == nil else { throw SVGError.unsupported("filter href") }
         let (size, map) = try space.units(filter.attributes["primitiveUnits"])
         var results: [String: Int] = [:]
         var steps: [SVGFilter] = []
+        var options = SVGFilterOptions()
         var flood: (area: Rect2D, color: ColorValue)?
         // Retain the original surface only when a blend needs it.
         let keepSource = try filter.children.contains { child in
             try gradients.charge()
             let node = document.nodes[child]
-            return node.name == "feBlend" && node.attributes["in2"] == "SourceGraphic"
+            return node.name == "feBlend" && (node.attributes["in2"] == "SourceGraphic" ||
+                node.attributes["in"] == "SourceGraphic" || node.attributes["in2"] == nil)
         }
         if keepSource {
             steps.append(.offset(.zero))
@@ -70,7 +72,12 @@ extension SceneBuilder {
             let node = document.nodes[child], a = node.attributes
             if ["title", "desc", "metadata"].contains(node.name) { continue }
             guard steps.count < (keepSource ? 65 : 64) else { throw SVGError.limitExceeded }
-            if node.name != "feFlood", let input = a["in"] {
+            // Symmetric blend functions permit swapping operands when the named
+            // backdrop is the latest result. Keep the linear execution order.
+            let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
+                ["multiply", "screen", "darken", "lighten"].contains(a["mode"] ?? "") &&
+                a["in2"].flatMap { results[$0] } == steps.indices.last
+            if node.name != "feFlood", !reversed, let input = a["in"] {
                 let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
                 guard valid else { throw SVGError.unsupported("filter input") }
             }
@@ -90,9 +97,8 @@ extension SceneBuilder {
                 } else {
                     // A constant matrix overwrites every pixel including transparent
                     // source pixels, while preserving earlier named results.
-                    guard area == region, color.space == .sRGB else {
-                        throw SVGError.unsupported("flood subregion or color space")
-                    }
+                    guard color.space == .sRGB else { throw SVGError.unsupported("flood color space") }
+                    options.floodAreas[steps.count] = area
                     var matrix = [Double](repeating: 0, count: 20)
                     for i in 0..<4 { matrix[5 * i + 4] = color.channels[i] }
                     steps.append(.colorMatrix(matrix))
@@ -115,8 +121,16 @@ extension SceneBuilder {
                 steps.append(.colorMatrix(values))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
-                guard let name = a["in2"], let input = results[name],
-                      ["normal", "multiply", "screen"].contains(mode) else { throw SVGError.unsupported("blend") }
+                let name = reversed ? "SourceGraphic" : a["in2"]
+                let input = name.map { results[$0] } ?? steps.indices.last
+                guard let input, ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
+                else { throw SVGError.unsupported("blend") }
+                let style = try gradients.style(child)
+                switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
+                case "srgb": options.sRGBBlendSteps.insert(steps.count)
+                case "linearrgb", "auto": break
+                default: throw SVGError.unsupported("color-interpolation-filters")
+                }
                 steps.append(.blend(input: input, mode: mode))
             default: throw SVGError.unsupported(node.name)
             }
@@ -127,7 +141,7 @@ extension SceneBuilder {
                 results[name] = steps.count - 1
             }
         }
-        guard let flood else { return (nil, steps) }
+        guard let flood else { return (nil, steps, options) }
         var rect = flood.area
         // A chain of offsets inherits its input subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.
@@ -140,6 +154,6 @@ extension SceneBuilder {
             steps.removeAll()
         }
         let source = SVGCommand.path(rect.outline, paint: try Paint(fill: .color(flood.color)), nonScalingStroke: false)
-        return (source, steps)
+        return (source, steps, options)
     }
 }

@@ -96,7 +96,10 @@ private final class Builder {
                     if group.blend != .normal {
                         try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: group.blend.rasterMode)
                     }
-                    try r.composite(finishEffectInput(content), filters: group.filters.map(filter),
+                    let filters = try group.filters.enumerated().map {
+                        try filter($0.element, index: $0.offset, options: group.filterOptions)
+                    }
+                    try r.composite(finishEffectInput(content), filters: filters,
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
                                     opacity: Float(group.opacity))
@@ -130,18 +133,19 @@ private final class Builder {
         return stream
     }
 
-    private func filter(_ step: SVGFilter) throws -> LayerFilter {
+    private func filter(_ step: SVGFilter, index: Int, options: SVGFilterOptions) throws -> LayerFilter {
         switch step {
         case .blur(let x, let y): return .gaussian(x, y)
         case .offset(let p): return .offset(p.x, p.y)
-        case .colorMatrix(let values): return .matrix(values)
-        case .blend(let input, let mode):
-            switch mode {
-            case "normal": return .blend(input, .normal)
-            case "multiply": return .blend(input, .multiply)
-            case "screen": return .blend(input, .screen)
-            default: throw MVGError.unsupportedFeature
+        case .colorMatrix(let values):
+            if let area = options.floodAreas[index] {
+                guard values.count == 20 else { throw MVGError.invalidGeometry }
+                return .flood(area, .init(Float(values[4]), Float(values[9]), Float(values[14]), Float(values[19])))
             }
+            return .matrix(values)
+        case .blend(let input, let mode):
+            guard let blend = SVGGroupBlend(rawValue: mode) else { throw MVGError.unsupportedFeature }
+            return .blend(input, blend.rasterMode, linear: !options.sRGBBlendSteps.contains(index))
         }
     }
 

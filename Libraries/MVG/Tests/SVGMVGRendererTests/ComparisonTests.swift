@@ -658,10 +658,43 @@ extension ComparisonTests {
         </svg>
         """)
         let pixels = try await compare(s, label: "flood-source", tolerance: 0.8)
-        for (x, expected) in [(16, [0, 0, 128, 128]), (48, [128, 0, 128, 255])] {
+        for (x, expected) in [(16, [0, 0, 128, 128]), (48, [187, 0, 188, 255])] {
             for i in 0..<4 {
                 XCTAssertEqual(Int(pixels[(32 * 96 + x) * 4 + i]), expected[i], accuracy: 1)
             }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testFilterInterpolationAndPartialAlpha() async throws {
+        for (attribute, expected) in [("", 167), ("color-interpolation-filters='sRGB'", 192),
+                                      ("style='color-interpolation-filters:linearRGB'", 167)] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" \(attribute)>
+                <feFlood flood-color="#808080"/>
+                <feBlend mode="screen" in2="SourceGraphic"/>
+              </filter>
+              <rect x="16" y="16" width="64" height="32" fill="#808080" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "screen-\(expected)", tolerance: 0.8)
+            XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48)]), expected, accuracy: 1)
+        }
+        let translucent = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" color-interpolation-filters="sRGB">
+            <feFlood flood-color="blue" flood-opacity=".5"/>
+            <feBlend in2="SourceGraphic" style="color-interpolation-filters:linearRGB"/>
+          </filter>
+          <rect x="16" y="16" width="64" height="32" fill="red" fill-opacity=".5" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(translucent, label: "linear-alpha", tolerance: 0.8)
+        // Straight linear RGB (1/3, 0, 2/3), encoded then premultiplied by 0.75.
+        for (i, value) in [117, 0, 160, 192].enumerated() {
+            XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + i]), value, accuracy: 2)
         }
     }
 }

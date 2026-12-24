@@ -8,6 +8,72 @@ import CoreGraphics
 import GraphicsCoreCG
 @_spi(MVG) import SVG
 
+private func hueBlend(_ source: SIMD3<Double>, _ backdrop: SIMD3<Double>) -> SIMD3<Double> {
+    func lum(_ c: SIMD3<Double>) -> Double { 0.3 * c.x + 0.59 * c.y + 0.11 * c.z }
+    let span = source.max() - source.min()
+    let scale = span > 0 ? (backdrop.max() - backdrop.min()) / span : 0
+    let l = lum(backdrop)
+    let delta = (source - lum(source)) * scale
+    if delta.min() < -l { return l + delta * (l / -delta.min()) }
+    if delta.max() > 1 - l { return l + delta * ((1 - l) / delta.max()) }
+    return l + delta
+}
+
+// Unlike CSS group compositing, feBlend defaults to linear RGB. Convert
+// straight channels before combining both inputs, retaining premultiplied storage.
+private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
+                         mode: String, linear: Bool) throws {
+    guard let blend = SVGGroupBlend(rawValue: mode) else { throw SVGError.unsupported("blend") }
+    source.flush()
+    backdrop.flush()
+    out.flush()
+    guard let src = source.data?.assumingMemoryBound(to: UInt8.self),
+          let dst = backdrop.data?.assumingMemoryBound(to: UInt8.self),
+          let output = out.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
+    func decode(_ value: UInt8, _ alpha: UInt8) -> Double {
+        let v = Double(value) / Double(max(1, alpha))
+        guard linear else { return v }
+        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    for y in 0..<out.height {
+        try Task.checkCancellation()
+        for x in stride(from: 0, to: out.width * 4, by: 4) {
+            let s = src + y * source.bytesPerRow + x
+            let d = dst + y * backdrop.bytesPerRow + x
+            let q = output + y * out.bytesPerRow + x
+            if s[3] == 0 || d[3] == 0 {
+                q.update(from: s[3] == 0 ? d : s, count: 4)
+                continue
+            }
+            let a = Double(s[3]) / 255, b = Double(d[3]) / 255
+            let alpha = a + b * (1 - a)
+            q[3] = UInt8((255 * alpha).rounded())
+            let u = SIMD3(decode(s[0], s[3]), decode(s[1], s[3]), decode(s[2], s[3]))
+            let v = SIMD3(decode(d[0], d[3]), decode(d[1], d[3]), decode(d[2], d[3]))
+            var mixed = u
+            switch blend {
+            case .normal: break
+            case .multiply: mixed = u * v
+            case .screen: mixed = u + v - u * v
+            case .darken: mixed.replace(with: v, where: v .< u)
+            case .lighten: mixed.replace(with: v, where: v .> u)
+            case .colorBurn:
+                for c in 0..<3 {
+                    mixed[c] = v[c] >= 1 ? 1 : u[c] == 0 ? 0 : max(0, 1 - (1 - v[c]) / u[c])
+                }
+            case .hue: mixed = hueBlend(u, v)
+            default: throw SVGError.unsupported("blend")
+            }
+            let rgb = u * (a * (1 - b)) + v * (b * (1 - a)) + mixed * (a * b)
+            for c in 0..<3 {
+                var value = rgb[c] / alpha
+                if linear { value = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1 / 2.4) - 0.055 }
+                q[c] = UInt8((min(1, max(0, value)) * alpha * 255).rounded())
+            }
+        }
+    }
+}
+
 private extension SVGGroupBlend {
     var systemMode: CGBlendMode {
         switch self {
@@ -77,7 +143,7 @@ extension Planner {
         layer.clip(to: region)
         children(layer)
         var results: [CGContext] = []
-        for step in group.filters {
+        for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
             if case .offset(let p) = step, p.x == 0, p.y == 0 {
                 // Keep the original input for in2 without another bitmap copy.
@@ -90,11 +156,14 @@ extension Planner {
                 try copy(layer, rect.offsetBy(dx: p.x, dy: p.y), out)
             case .blend(let i, let mode):
                 guard results.indices.contains(i) else { throw SVGError.invalidDocument }
-                try copy(results[i], rect, out)
-                out.setBlendMode(mode == "multiply" ? .multiply : mode == "screen" ? .screen : .normal)
-                try copy(layer, rect, out)
+                try filterBlend(layer, results[i], out, mode: mode, linear: !group.filterOptions.sRGBBlendSteps.contains(index))
             case .colorMatrix(let matrix):
-                try matrixTransform(layer, out, matrix)
+                if let area = group.filterOptions.floodAreas[index] {
+                    out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])
+                    out.fill(try GraphicsCG.rect(area))
+                } else {
+                    try matrixTransform(layer, out, matrix)
+                }
             case .blur(let x, let y):
                 let temp = try surface(rect, device)
                 try blur(layer, temp, sigma: x * out.ctm.a, horizontal: true)

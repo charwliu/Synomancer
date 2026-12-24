@@ -14,8 +14,16 @@ SUITE = BUILD / "resvg-test-suite"
 URL = "https://github.com/linebender/resvg-test-suite.git"
 REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
 SMOKE = [
+    "filters/feBlend/empty.svg",
+    "filters/feBlend/mode=color-burn.svg",
+    "filters/feBlend/mode=darken.svg",
+    "filters/feBlend/mode=hue.svg",
+    "filters/feBlend/mode=lighten.svg",
     "filters/feBlend/mode=multiply.svg",
     "filters/feBlend/mode=normal.svg",
+    "filters/feBlend/mode=screen.svg",
+    "filters/feBlend/with-subregion-on-input-1.svg",
+    "filters/feBlend/with-subregion-on-input-2.svg",
     "filters/feFlood/complex-transform.svg",
     "filters/feFlood/default-values.svg",
     "filters/feFlood/partial-subregion.svg",
