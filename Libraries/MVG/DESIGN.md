@@ -1170,4 +1170,12 @@ macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,
 
 [离屏范围](../SVG/Sources/SVG/SVGRendering/Effects.swift)对短填充路径纳入贝塞尔控制点。参考图 drop-shadow-function-filter-region 的圆直径为 120，标准差为 30，局部范围从 380×380 缩至 300×300。按 2.5 倍绘制时，每轴卷积的采样数从 950²×451 降至 750²×451，落在原有的 256,000,000 次上限内。描边与多命令组仍使用保守范围。
 
-[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证原图覆盖阴影、第二次投影包含第一次投影、半透明颜色、整页与局部重放和线性浮点输出。macOS 与 iPad 模拟器各通过 175 例双后端严格回归。全量 1,679 例中系统匹配 1,050 例，Metal 匹配 1,052 例，各新增 9 例，无原有匹配回退。多 URL 和 URL 与函数混排仍待实现，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证原图覆盖阴影、第二次投影包含第一次投影、半透明颜色、整页与局部重放和线性浮点输出。macOS 与 iPad 模拟器各通过 175 例双后端严格回归。全量 1,679 例中系统匹配 1,050 例，Metal 匹配 1,052 例，各新增 9 例，无原有匹配回退。该阶段多 URL 和 URL 与函数混排仍待实现，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+
+### 第二十八阶段 · 多 URL 与 CSS 混合滤镜
+
+[SVG 场景编译](../SVG/Sources/SVG/SVGRendering/Effects.swift)把每个本地滤镜引用与连续 CSS 函数段分别编译为隔离组，按声明顺序由内向外执行。复用 [SVGRecorder](Sources/SVGMVGRenderer/SVGRecorder.swift) 的嵌套图层和 Metal 离屏绘制路径。每组独立维护区域、步骤索引和颜色空间，上一组的裁剪结果作为下一组的源图。元素整体透明度等合成属性只应用一次。跨组的原语数和离屏成本在场景构建时累计，录制与重放仍执行各自的深度、内存检查。无需新增 Metal 核或公开接口。
+
+[像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift)在反色与半透明之间两次引用同一偏移，确认图元累计移动 16 像素，叠加元素透明度后预乘 RGBA8 为 (0, 64, 64, 64)。反向偏移不能恢复前段已裁掉的像素。另测独立填色替换、线性模糊后执行 sRGB 灰度、整页与局部重放。
+
+macOS 和 iPad 模拟器严格集各 176 例，系统与 Metal 全部通过。全量 1,679 例分别匹配 1,051 和 1,053 例，各新增 1 例，无既有匹配回退。重复 URL 的 UB 参考图和灰度差异仍计作超差，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。

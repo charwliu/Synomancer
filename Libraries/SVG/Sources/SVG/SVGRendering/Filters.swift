@@ -47,13 +47,18 @@ extension SceneBuilder {
         return result
     }
 
-    // CSS functions operate in sRGB and clamp between steps. Keep each
-    // matrix separate even when two adjacent transforms are affine.
-    func cssFilters(_ token: String, user: Size2D, style: CSSComputedStyle,
-                    options: inout SVGFilterOptions) throws -> (steps: [SVGFilter], padX: Double, padY: Double) {
-        var rest = token[...]
-        var steps = [SVGFilter]()
-        var padX = 0.0, padY = 0.0
+    enum FilterStage {
+        case reference(Int)
+        case functions([(name: String, argument: String)])
+    }
+
+    // Parse a balanced list before changing the command stream. URLs may
+    // contain quoted parentheses and CSS arguments may contain nested calls.
+    func filterStages(_ token: String?) throws -> [FilterStage] {
+        guard let token, token != "none" else { return [] }
+        var rest = token[...].drop(while: CSSSyntax.isCSSWhitespace)
+        var stages = [FilterStage]()
+        var functions: [(String, String)] = []
         var count = 0
         while !rest.isEmpty {
             guard count < 64 else { throw SVGError.limitExceeded }
@@ -63,8 +68,32 @@ extension SceneBuilder {
             let name = rest[..<open].lowercased()
             let body = rest[rest.index(after: open)...]
             guard let close = CSSSyntax.endOfFunction(body) else { throw SVGError.invalidGeometry }
-            let argument = body[..<close].trimmingCharacters(in: .whitespacesAndNewlines)
-            rest = body[body.index(after: close)...].drop(while: \.isWhitespace)
+            if name == "url" {
+                if !functions.isEmpty {
+                    stages.append(.functions(functions))
+                    functions = []
+                }
+                guard let id = try reference(String(rest[...close]), "filter") else {
+                    throw SVGError.invalidGeometry
+                }
+                stages.append(.reference(id))
+            } else {
+                functions.append((name, body[..<close].trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
+            rest = body[body.index(after: close)...].drop(while: CSSSyntax.isCSSWhitespace)
+        }
+        guard count > 0 else { throw SVGError.invalidGeometry }
+        if !functions.isEmpty { stages.append(.functions(functions)) }
+        return stages
+    }
+
+    // CSS functions operate in sRGB and clamp between steps. Keep each
+    // matrix separate even when two adjacent transforms are affine.
+    func cssFilters(_ functions: [(name: String, argument: String)], user: Size2D, style: CSSComputedStyle,
+                    options: inout SVGFilterOptions) throws -> (steps: [SVGFilter], padX: Double, padY: Double) {
+        var steps = [SVGFilter]()
+        var padX = 0.0, padY = 0.0
+        for (name, argument) in functions {
             if name == "blur" {
                 guard !argument.contains("%"), argument.lowercased() != "auto" else { throw SVGError.invalidGeometry }
                 let sigma = argument.isEmpty ? 0 : try svgLength(argument, basis: 0, viewport: user)
@@ -94,7 +123,6 @@ extension SceneBuilder {
             }
             guard steps.count <= 64 else { throw SVGError.limitExceeded }
         }
-        guard count > 0 else { throw SVGError.invalidGeometry }
         return (steps, padX, padY)
     }
 
@@ -211,10 +239,11 @@ extension SceneBuilder {
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
      * @param region 滤镜在用户空间的裁剪区域。
+     * @param remaining 整条滤镜链剩余的原语预算。
      * @return 可替代源图的填色命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
-    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D) throws
+    func primitives(_ id: Int, _ space: EffectSpace, region: Rect2D, remaining: inout Int) throws
         -> (source: SVGCommand?, steps: [SVGFilter], options: SVGFilterOptions) {
         let filter = document.nodes[id]
         guard filter.href == nil else { throw SVGError.unsupported("filter href") }
@@ -238,7 +267,10 @@ extension SceneBuilder {
             try gradients.charge()
             let node = document.nodes[child], a = node.attributes
             if ["title", "desc", "metadata"].contains(node.name) { continue }
-            guard steps.count < (keepSource ? 65 : 64) else { throw SVGError.limitExceeded }
+            // Charge before folding floods or offsets. A retained input is
+            // an alias, not another SVG primitive.
+            guard remaining > 0 else { throw SVGError.limitExceeded }
+            remaining -= 1
             // Symmetric blend functions permit swapping operands when the named
             // backdrop is the latest result. Keep the linear execution order.
             let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&

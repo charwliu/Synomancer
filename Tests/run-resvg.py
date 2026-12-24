@@ -80,6 +80,7 @@ SMOKE = [
     "filters/filter-functions/hue-rotate-function-999deg.svg",
     "filters/filter-functions/hue-rotate-function-default-value.svg",
     "filters/filter-functions/hue-rotate-function-zero.svg",
+    "filters/filter-functions/two-urls.svg",
     "filters/filter/on-a-vertical-line.svg",
     "filters/filter/on-an-empty-group-1.svg",
     "filters/filter/on-an-empty-group-2.svg",

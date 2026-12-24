@@ -384,3 +384,49 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testMixedFilterGroupsAndReferences() throws {
+        let result = try scene("""
+        <filter id="first" x="0" y="0" width="1" height="1"><feOffset dx="2" result="x"/></filter>
+        <filter id="second" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="40">
+          <feOffset in="SourceGraphic" result="x"/><feBlend in2="x"/>
+        </filter>
+        <clipPath id="c"><rect width="50" height="20"/></clipPath>
+        <rect x="10" width="60" height="20" opacity=".5" clip-path="url(#c)"
+              style="filter: brightness(calc(1 / 2)) url('#first') blur(2px) opacity(.8) url(#second)"/>
+        """)
+        let chain = groups(result)
+        XCTAssertEqual(chain.map(\.opacity), [0.5, 1, 1, 1])
+        XCTAssertEqual(chain.map(\.region.size.width), [80, 72, 60, 60])
+        XCTAssertEqual(chain.map(\.filters.count), [2, 2, 1, 1])
+        XCTAssertNotNil(chain.first?.clip)
+        XCTAssertTrue(chain.dropFirst().allSatisfy { $0.clip == nil })
+        XCTAssertNotNil(result.hitTest(.init(x: 20, y: 10)))
+        XCTAssertNil(result.hitTest(.init(x: 60, y: 10)))
+    }
+
+    func testFilterListLimitsAndScope() throws {
+        func make(_ value: String, bytes: Int = 67_108_864) throws -> SVGScene {
+            try scene("""
+            <filter id="f"><feOffset result="local"/><feOffset in="local"/></filter>
+            <filter id="bad"><feOffset in="local"/></filter>
+            <rect width="10" height="10" filter="\(value)"/>
+            """, bytes: bytes)
+        }
+        let pair = "url(#f) url(#f)"
+        let cost = 2 * 12 * 12 * 4 * 3
+        _ = try make(pair, bytes: cost)
+        XCTAssertThrowsError(try make(pair, bytes: cost - 1))
+        XCTAssertThrowsError(try make(String(repeating: "url(#f) ", count: 32) + "opacity(.5)")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("missing shared step limit") }
+        }
+        for filter in ["url(#f) url(#bad)", "url(#f),url(#f)", "url(#f) blur(1px",
+                       "url(#f) junk opacity(.5)", "opacity(.5) url(https://example.org/f.svg#f)"] {
+            XCTAssertThrowsError(try make(filter), filter)
+        }
+        XCTAssertThrowsError(try make("grayscale(.5) url(#missing) opacity(.5)")) {
+            guard case SVGError.missingResource("#missing") = $0 else { return XCTFail("missing reference") }
+        }
+    }
+}

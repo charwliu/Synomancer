@@ -151,6 +151,100 @@ extension SceneBuilder {
         return index
     }
 
+    private func filterInputBounds(_ index: Int, bounds: Rect2D?, viewport: Rect2D) throws -> Rect2D {
+        // A Bézier curve lies inside the convex hull of its control
+        // points. Include them so a flattened bound cannot trim the ink.
+        if output.commands.count == index + 2,
+           case .path(let path, let paint, _) = output.commands[index + 1],
+           paint.stroke == nil, path.count <= 64, var ink = bounds {
+            for element in path {
+                switch element {
+                case .quad(let a, _):
+                    ink = try ink.union(Rect2D(origin: a, size: .init(width: 0, height: 0)))
+                case .cubic(let a, let b, _):
+                    for point in [a, b] {
+                        ink = try ink.union(Rect2D(origin: point, size: .init(width: 0, height: 0)))
+                    }
+                default: break
+                }
+            }
+            if ink.size.width > 0, ink.size.height > 0,
+               ink.origin.x >= viewport.origin.x, ink.origin.y >= viewport.origin.y,
+               ink.origin.x + ink.size.width <= viewport.origin.x + viewport.size.width,
+               ink.origin.y + ink.size.height <= viewport.origin.y + viewport.size.height {
+                return ink
+            }
+        }
+        return viewport
+    }
+
+    /// Wrap the content in execution order and return the outermost stage.
+    /// Its opacity, blend, clip and mask are applied once by finishGroup.
+    private func filterGroup(_ index: Int, style: CSSComputedStyle, space: EffectSpace,
+                             world: Affine2D) throws -> SVGGroup? {
+        var region = try Geometry64.inverse(world).enclosing(output.target)
+        let filter = output.clipping ? nil : style["filter"]?.tokens
+        let stages = try filterStages(filter)
+        var remaining = 64
+        var groups = [SVGGroup]()
+        for stage in stages {
+            try Task.checkCancellation()
+            var filterOptions = SVGFilterOptions()
+            let filters: [SVGFilter]
+            switch stage {
+            case .functions(let functions):
+                let chain = try cssFilters(functions, user: space.user, style: style, options: &filterOptions)
+                guard chain.steps.count <= remaining else { throw SVGError.limitExceeded }
+                remaining -= chain.steps.count
+                if chain.steps.isEmpty || region.size.width == 0 || region.size.height == 0 { continue }
+                filters = chain.steps
+                filterOptions.cssFunctions = true
+                filterOptions.sRGBSteps = Set(filters.indices)
+                // After a URL, keep its full output, even outside the
+                // original shape. A subsequent CSS offset may move it back.
+                if groups.isEmpty {
+                    region = try filterInputBounds(index, bounds: space.bounds, viewport: region)
+                }
+                let size = try Size2D(width: region.size.width + 2 * chain.padX,
+                                      height: region.size.height + 2 * chain.padY).checked()
+                region = Rect2D(origin: Point2D(region.origin.x - chain.padX, region.origin.y - chain.padY), size: size)
+            case .reference(let id):
+                // Each URL uses the same object geometry but a new input,
+                // result namespace, primitive units and clipping region.
+                region = try space.rect(document.nodes[id].attributes, "filterUnits")
+                let plan = try primitives(id, space, region: region, remaining: &remaining)
+                filters = plan.steps
+                filterOptions = plan.options
+                if region.size.width == 0 || region.size.height == 0 {
+                    output.commands.removeSubrange((index + 1)...)
+                    groups.removeAll()
+                    continue
+                }
+                if let flood = plan.source {
+                    // A source-independent stage replaces only the visual
+                    // input. Preserve hit regions and accessibility.
+                    guard segments >= 5 else { throw SVGError.limitExceeded }
+                    segments -= 5
+                    output.commands.replaceSubrange((index + 1)..., with: [flood])
+                    groups.removeAll()
+                }
+            }
+            try reserve(region, in: world, copies: 1 + filters.count)
+            groups.append(.init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
+                                filterOptions: filterOptions, filters: filters, region: region))
+        }
+        guard let outer = groups.popLast() else {
+            guard region.size.width > 0, region.size.height > 0 else { return nil }
+            try reserve(output.target)
+            return .init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha, filters: [], region: region)
+        }
+        if !groups.isEmpty {
+            output.commands.insert(contentsOf: groups.reversed().map(SVGCommand.beginGroup), at: index + 1)
+            output.commands.append(contentsOf: repeatElement(.endGroup, count: groups.count))
+        }
+        return outer
+    }
+
     /**
      * @brief 在子节点全部遍历完成并确定最终包围盒后，回填合成组的滤镜、裁剪路径与遮罩定义。
      *
@@ -169,62 +263,7 @@ extension SceneBuilder {
         var clip, mask: SVGInstance?
         var mode = SVGMaskMode.alpha
         var linear = false
-        var filters: [SVGFilter] = []
-        var filterOptions = SVGFilterOptions()
-        var region = try Geometry64.inverse(world).enclosing(output.target)
-        let filter = output.clipping ? nil : style["filter"]?.tokens
-        if let filter, filter != "none", !filter.lowercased().hasPrefix("url(") {
-            let chain = try cssFilters(filter, user: user, style: style, options: &filterOptions)
-            filters = chain.steps
-            filterOptions.cssFunctions = true
-            filterOptions.sRGBSteps = Set(filters.indices)
-            // A Bézier curve lies inside the convex hull of its control
-            // points. Include them so a flattened bound cannot trim the ink.
-            if output.commands.count == index + 2,
-               case .path(let path, let paint, _) = output.commands[index + 1],
-               paint.stroke == nil, path.count <= 64, var ink = bounds {
-                for element in path {
-                    switch element {
-                    case .quad(let a, _):
-                        ink = try ink.union(Rect2D(origin: a, size: .init(width: 0, height: 0)))
-                    case .cubic(let a, let b, _):
-                        for point in [a, b] {
-                            ink = try ink.union(Rect2D(origin: point, size: .init(width: 0, height: 0)))
-                        }
-                    default: break
-                    }
-                }
-                if ink.size.width > 0, ink.size.height > 0,
-                   ink.origin.x >= region.origin.x, ink.origin.y >= region.origin.y,
-                   ink.origin.x + ink.size.width <= region.origin.x + region.size.width,
-                   ink.origin.y + ink.size.height <= region.origin.y + region.size.height {
-                    region = ink
-                }
-            }
-            let size = try Size2D(width: region.size.width + 2 * chain.padX,
-                                  height: region.size.height + 2 * chain.padY).checked()
-            region = Rect2D(origin: Point2D(region.origin.x - chain.padX, region.origin.y - chain.padY), size: size)
-        } else if let id = try reference(filter, "filter") {
-            region = try space.rect(document.nodes[id].attributes, "filterUnits")
-            let plan = try primitives(id, space, region: region)
-            // A degenerate object bounding box cannot produce filter pixels.
-            // Keep the balanced placeholder group, without a zero-sized surface.
-            if region.size.width == 0 || region.size.height == 0 {
-                output.commands.removeSubrange((index + 1)...)
-                return
-            }
-            filters = plan.steps
-            filterOptions = plan.options
-            if let flood = plan.source {
-                // An input-independent first primitive replaces only the visual
-                // source. Preserve the original hit regions and accessibility.
-                guard segments >= 5 else { throw SVGError.limitExceeded }
-                segments -= 5
-                output.commands.replaceSubrange((index + 1)..., with: [flood])
-            }
-        }
-        if filters.isEmpty { try reserve(output.target) }
-        else { try reserve(region, in: world, copies: 1 + filters.count) }
+        guard let group = try filterGroup(index, style: style, space: space, world: world) else { return }
         if let id = try reference(style["clip-path"]?.tokens, "clipPath") {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
@@ -254,10 +293,10 @@ extension SceneBuilder {
             mask = k
         }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
-                                                   maskMode: mode, filterOptions: filterOptions,
+                                                   maskMode: mode, filterOptions: group.filterOptions,
                                                    linearLuminance: linear,
                                                    blend: placeholder.blend,
-                                                   filters: filters, region: region))
+                                                   filters: group.filters, region: group.region))
     }
 
     /**

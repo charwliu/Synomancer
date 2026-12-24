@@ -833,3 +833,61 @@ extension ComparisonTests {
         XCTAssertEqual(Double(wide.w), 0.5, accuracy: 0.002)
     }
 }
+
+extension ComparisonTests {
+    func testRepeatedAndMixedFilterReferences() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feOffset in="SourceGraphic" dx="8"/>
+          </filter>
+          <rect x="16" y="16" width="12" height="32" fill="red" opacity=".5"
+                filter="invert() url(#shift) url(#shift) opacity(.5)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "repeat-reference", tolerance: 0.5)
+        func sample(_ x: Int) -> [UInt8] {
+            let i = 4 * (32 * 96 + x)
+            return Array(pixels[i..<i+4])
+        }
+        XCTAssertEqual(sample(20), [0, 0, 0, 0])
+        XCTAssertEqual(sample(28), [0, 0, 0, 0])
+        XCTAssertEqual(sample(40), [0, 64, 64, 64])
+
+        let blur = try scene("""
+        <svg width="96" height="64">
+          <filter id="b"><feGaussianBlur stdDeviation="2"/></filter>
+          <rect x="12" y="12" width="72" height="40" fill="seagreen" filter="url(#b) grayscale()"/>
+        </svg>
+        """)
+        // CSS grayscale operates on encoded sRGB, even after a linear SVG blur.
+        let output = try await compare(blur, label: "url-grayscale", tolerance: 1)
+        let i = 4 * (32 * 96 + 48)
+        for c in 0..<3 { XCTAssertEqual(Int(output[i + c]), 116, accuracy: 1) }
+        XCTAssertEqual(output[i + 3], 255)
+    }
+
+    func testFilterStageClippingAndSourceReplacement() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="crop" filterUnits="userSpaceOnUse" x="0" y="0" width="40" height="64">
+            <feOffset dx="8"/>
+          </filter>
+          <filter id="back" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feOffset dx="-8"/>
+          </filter>
+          <filter id="solid" x="0" y="0" width="1" height="1"><feFlood flood-color="blue"/></filter>
+          <rect x="24" y="16" width="32" height="32" fill="red" filter="url(#crop) url(#back)"/>
+          <rect x="60" y="16" width="12" height="32" fill="red" filter="opacity(0) url(#solid) invert()"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "per-url-region", tolerance: 0.5)
+        func sample(_ x: Int) -> [UInt8] {
+            let i = 4 * (32 * 96 + x)
+            return Array(pixels[i..<i+4])
+        }
+        XCTAssertEqual(sample(28), [255, 0, 0, 255])
+        XCTAssertEqual(sample(36), [0, 0, 0, 0])
+        XCTAssertEqual(sample(65), [255, 255, 0, 255])
+    }
+}
