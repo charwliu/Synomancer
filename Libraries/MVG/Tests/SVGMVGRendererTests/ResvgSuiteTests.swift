@@ -12,6 +12,8 @@ import XCTest
 /// External fixtures only. Tests/run-resvg.py pins, validates and selects the inputs.
 @MainActor
 final class ResvgSuiteTests: XCTestCase {
+    private static let hugeGaussianBlur = "filters/feGaussianBlur/huge-stdDeviation.svg"
+
     private struct Selection: Decodable {
         let root: String
         let cases: [String]
@@ -27,6 +29,12 @@ final class ResvgSuiteTests: XCTestCase {
         var detail: String?
         var meanOnWhite: Double?
         var outliersOnWhite: Double?
+        var alphaSamples: [AlphaSample]?
+    }
+
+    private struct AlphaSample: Encodable {
+        let x, y: Int
+        let reference, rendered, gaussian: Int
     }
 
     private func bitmap(_ w: Int, _ h: Int) throws -> CGContext {
@@ -99,6 +107,36 @@ final class ResvgSuiteTests: XCTestCase {
         XCTAssertEqual(Array(UnsafeRawBufferPointer(start: ctx.data, count: 4)), [0, 64, 0, 128])
     }
 
+    private func hugeGaussianBlurSamples(_ bytes: [UInt8], reference: CGContext) -> [AlphaSample] {
+        let width = reference.width, height = reference.height
+        guard width == 500, height == 500 else {
+            XCTFail("Unexpected huge blur reference dimensions: \(width) × \(height)")
+            return []
+        }
+        let expected = reference.data!.assumingMemoryBound(to: UInt8.self)
+        // The pinned fixture projects its 200-unit viewBox onto 500 pixels.
+        // Its solid rectangle covers 50..<450, and the default filter region
+        // clips to 10..<490. The frame lies outside every probe below.
+        let sigma = 2500.0
+        let radius = Int(3 * sigma)
+        let weights = (0...radius).map { offset in
+            let distance = Double(offset) / sigma
+            return exp(-0.5 * distance * distance)
+        }
+        let total = weights[0] + 2 * weights.dropFirst().reduce(0, +)
+        func mass(at pixel: Int) -> Double {
+            (50..<450).reduce(0) { $0 + weights[abs($1 - pixel)] } / total
+        }
+        return [(8, 8), (10, 10), (50, 50), (125, 125), (10, 250),
+                (125, 250), (250, 250), (489, 489), (491, 491)].map { x, y in
+            let offset = (y * width + x) * 4 + 3
+            let inside = (10..<490).contains(x) && (10..<490).contains(y)
+            let alpha = inside ? 255 * mass(at: x) * mass(at: y) : 0
+            return AlphaSample(x: x, y: y, reference: Int(expected[offset]),
+                               rendered: Int(bytes[offset]), gaussian: Int(alpha.rounded()))
+        }
+    }
+
     private func compare(_ bytes: [UInt8], reference: CGContext, name: String, backend: String) -> Result {
         let expected = reference.data!.assumingMemoryBound(to: UInt8.self)
         var sum = 0, outliers = 0
@@ -131,6 +169,9 @@ final class ResvgSuiteTests: XCTestCase {
             }
             result.meanOnWhite = Double(whiteSum) / Double(bytes.count)
             result.outliersOnWhite = Double(whiteOutliers * 4) / Double(bytes.count)
+        }
+        if name == Self.hugeGaussianBlur {
+            result.alphaSamples = hugeGaussianBlurSamples(bytes, reference: reference)
         }
         return result
     }
@@ -219,6 +260,14 @@ final class ResvgSuiteTests: XCTestCase {
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
                 FileHandle.standardOutput.write(Data(("RESVG_RESULT " + json + "\n").utf8))
+                if name == Self.hugeGaussianBlur {
+                    // Keep the pinned PNG comparison independent of this
+                    // numerical check against the declared standard deviation.
+                    let samples = try XCTUnwrap(row.alphaSamples, json)
+                    for sample in samples {
+                        XCTAssertEqual(sample.rendered, sample.gaussian, "\(row.backend) alpha at (\(sample.x), \(sample.y))")
+                    }
+                }
                 if !selection.survey { XCTAssertEqual(row.status, "match", json) }
             }
             await renderer.trim()

@@ -304,6 +304,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 - 素材保存在 `.build/resvg-test-suite`，不加入应用或包资源。保留上游 MIT 许可和各字体随附许可。已存在的副本须匹配固定提交，测试、资源和字体目录不得有本地改动。只把上游 resources 目录交给只读资源表，保留相对基址和生产解析限制。字体仅尝试在测试进程注册，结束时撤销本次注册。
 - [对照测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)用默认文档视口构建一次场景，映射到参考 PNG 尺寸。系统和 Metal 分别对照 sRGB 预乘 RGBA8，逐通道平均绝对差小于 3，且任一通道差超过 32 的像素占比小于 5.5% 才计为匹配。超差样本另报 `meanOnWhite` 和 `outliersOnWhite`，将两图的预乘颜色加上 255 减去各自的 alpha，合成后 alpha 均为 255。此诊断不改变原始判定。该阈值用于筛查，细线、文字和命中仍需专门断言。
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到任一差异或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
+- 调查包含 `filters/feGaussianBlur/huge-stdDeviation.svg` 时，两个后端的结果另报 `alphaSamples`。该用例用独立离散高斯计算验证 Alpha 和滤镜区域外的透明度。PNG 比较仍按原阈值单独给出判定。
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
 - 参考图阈值不等同于规范符合率。外部资源拒绝、无效文档、功能未支持和超过配额需分开复核。不得为提高匹配数放宽解析策略。
 
@@ -363,6 +364,24 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 `huge-stdDeviation.svg` 在 500 × 500 的参考图倍率下使用标准差 2,500 设备像素。完整高斯核按三倍标准差截断并归一化，区域外按透明黑计入。基于 400 × 400 像素实色矩形，离散高斯在中心的理论 Alpha 约为 1/255，原参考图中心为 197/255。两端的系统和 Metal 路径均进入绘制，平均 RGBA 通道差分别约为 57.535 和 57.537，仍保留为调查差异。原图及严格阈值保持原样。[Filter Effects Level 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement)
 
 [专项像素测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)用独立的离散高斯求和核验混合半径、双轴宽核、半透明输入、两种插值空间和原语子区域。Metal 局部重放与整页裁切逐字节比较。
+
+#### MVG 第四十六阶段参考图溯源
+
+固定版的 `huge-stdDeviation.png` 与 2020 年提交中的 `png/e-feGaussianBlur-002.png` 逐字节相同。2018 年收录时的图像中心 Alpha 为 195/255，2020 年更新为 197/255。对应的 SVG 一直使用 `stdDeviation="1000"`。历史仓库保留了 PNG 和手工对照结果，生成工具的具体版本没有记录。[2018 年收录](https://github.com/linebender/resvg-test-suite/commit/33e5e1ad00a6f9122f835d7a96b85e92e09b6ee3) · [2020 年参考图更新](https://github.com/linebender/resvg-test-suite/commit/bb32071cef8b43e75b4f7006d808366ad03f291d)
+
+将 2020 年 PNG 的中心扫描线与 400 像素方形的透明边界模型拟合，连续高斯的有效标准差约为 129 设备像素。按三次居中盒模糊计算，当盒宽为 254 像素时，480 个扫描线样点的 Alpha 均方根差约为 0.37 个 8 位级别。旧图的差异符合显著缩窄的卷积核。拟合无法确定当时使用的渲染器或其精确上限。
+
+同一 SVG 重绘为 500 × 500 时，各输出的 8 位 Alpha 如下。两端系统和 Metal 使用包含透明边界的高斯权重，原 PNG 和判断阈值继续用于全量调查。[resvg v0.51.0](https://github.com/linebender/resvg/releases/tag/v0.51.0)
+
+| 输出 | (10, 10) | (125, 125) | (250, 250) |
+| --- | ---: | ---: | ---: |
+| 固定参考 PNG | 38 | 130 | 197 |
+| 声明标准差 2,500 的离散高斯 | 1 | 1 | 1 |
+| macOS 和 iPad 模拟器的系统与 Metal 后端 | 1 | 1 | 1 |
+| resvg 0.51.0 | 1 | 1 | 1 |
+| librsvg 2.63.5 | 16 | 37 | 58 |
+
+本机 librsvg 从用户单位标准差 128 到 2,500 的多组输出逐像素相同，表明该版本在这组条件下限制了实际核宽。固定参考图仍属于像素超差。只运行目标诊断时可用 `python3 Tests/run-resvg.py --survey --prefix filters/feGaussianBlur/huge-stdDeviation.svg`，iPad 模拟器加上 `--ipad` 和设备标识。
 
 ## 实施进展
 
