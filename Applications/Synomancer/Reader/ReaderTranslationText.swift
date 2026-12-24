@@ -1,20 +1,25 @@
 import Foundation
+import SwiftText
 
 enum ReaderTranslationText {
-    static func text(_ source: String, paragraphs: [Range<Int>]) -> String {
-        let source = source as NSString
-        return paragraphs.compactMap { range -> String? in
-            let selected = source.substring(with: NSRange(range))
-            var paragraph = ""
-            for line in selected.split(whereSeparator: \.isNewline) {
-                let next = line.trimmingCharacters(in: .whitespaces)
-                guard !next.isEmpty else { continue }
-                if paragraph.isEmpty { paragraph = next }
-                else { append(next, to: &paragraph) }
-            }
-            paragraph = paragraph.replacingOccurrences(of: "\u{00AD}", with: "")
-            return paragraph.isEmpty ? nil : paragraph
-        }.joined(separator: "\n")
+    static func text(_ source: String, paragraphs: [Range<Int>], in selection: Range<Int>? = nil) -> String {
+        guard let segmenter = try? TextSegmenter(TextUnit(source, visibleUTF16: paragraphs)) else { return "" }
+        return text(segmenter, in: selection ?? segmenter.bounds)
+    }
+
+    static func text(_ segmenter: TextSegmenter, in selection: Range<Int>) -> String {
+        (try? segmenter.text(in: selection) { normalize($0.text) }) ?? ""
+    }
+
+    static func normalize(_ text: String) -> String {
+        var paragraph = ""
+        for line in text.split(whereSeparator: \.isNewline) {
+            let next = line.trimmingCharacters(in: .whitespaces)
+            guard !next.isEmpty else { continue }
+            if paragraph.isEmpty { paragraph = next }
+            else { append(next, to: &paragraph) }
+        }
+        return paragraph.replacingOccurrences(of: "\u{00AD}", with: "")
     }
 
     static func append(_ next: String, to paragraph: inout String) {

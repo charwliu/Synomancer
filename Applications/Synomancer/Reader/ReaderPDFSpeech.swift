@@ -35,12 +35,12 @@ final class ReaderPDFSpeech {
     private struct PageText {
         let index: Int
         let paragraphs: [Passage]
-        let speech: PDFSpeechText
+        let speech: PDFTextSegmenter
 
         init(index: Int, paragraphs: [Passage], hasOCR: Bool) throws {
             self.index = index
             self.paragraphs = paragraphs
-            speech = try PDFSpeechText(passages: paragraphs.map(\.text), hasOCR: hasOCR)
+            speech = try PDFTextSegmenter(passages: paragraphs.map(\.text), hasOCR: hasOCR)
         }
     }
 
@@ -110,9 +110,7 @@ final class ReaderPDFSpeech {
             guard let fragment = selection.fragments.first(where: {
                 $0.page > position.section || ($0.page == position.section && position.offset == 0)
             }) else { return nil }
-            let text = selection.fragments.count == 1 ? selection.text
-                : fragment.excerpts.reduce(into: "") { ReaderTranslationText.append($1, to: &$0) }
-            let speech = try PDFSpeechText(passages: [text], hasOCR: true)
+            let speech = try PDFTextSegmenter(passages: [selection.text(on: fragment)], hasOCR: true)
             guard let part = try speech.passage(at: 0) else { return nil }
             return Segment(text: part.text, language: part.language, start: .init(section: fragment.page, offset: 0),
                            end: .init(section: fragment.page, offset: 1), pageRegions: fragment.regions)
@@ -160,7 +158,7 @@ final class ReaderPDFSpeech {
     private static func sentences(_ passages: [Passage], page: PDFPage?, ocr: [ReaderPDFRecognizedLine]) -> [Passage] {
         passages.flatMap { passage -> [Passage] in
             let text = passage.text as NSString
-            let ranges = SpeechText.sentenceRanges(in: text, range: NSRange(0..<text.length))
+            let ranges = TextSegmenter.sentenceRanges(in: text, range: NSRange(0..<text.length))
             guard ranges.count > 1, let page else { return [passage] }
 
             // Passage text may join lines, remove spaces or use OCR instead of

@@ -1,5 +1,6 @@
 import Foundation
 import PDFKit
+import SwiftTextPDF
 
 enum ReaderPDFTranslation {
     // PDFKit uses the same menu-item identifier for Look Up and Translate on macOS.
@@ -33,9 +34,15 @@ enum ReaderPDFTranslation {
 
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
-        if let tagged = PDFTaggedSelection.text(for: selection, joining: ReaderTranslationText.append) { return tagged }
-        if let text = ReaderPDFSelectionCopies.textWithoutOverlaps(in: selection) { return text }
-        return passages(for: selection).map(\.text).joined(separator: "\n")
+        if let tagged = PDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
+            return segmentedText(tagged.passages.map(\.text))
+        }
+        if let text = ReaderPDFSelectionCopies.textWithoutOverlaps(in: selection) { return segmentedText([text]) }
+        return segmentedText(passages(for: selection).map(\.text))
+    }
+
+    static func segmentedText(_ passages: [String], hasOCR: Bool = false) -> String {
+        (try? PDFTextSegmenter(passages: passages, hasOCR: hasOCR).text()) ?? ""
     }
 
     static func passages(for selection: PDFSelection) -> [Passage] {
@@ -324,7 +331,8 @@ enum ReaderPDFTranslation {
     }
 
     static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
-        passages(from: lines, pageLines: pageLines).map(\.text).joined(separator: "\n")
+        segmentedText(passages(from: lines, pageLines: pageLines).map(\.text),
+                      hasOCR: lines.contains { $0.recognition != nil })
     }
 
     static func passages(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> [Passage] {

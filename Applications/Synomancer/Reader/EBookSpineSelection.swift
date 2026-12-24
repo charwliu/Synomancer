@@ -1,6 +1,7 @@
 import EBookLayout
 import CryptoKit
 import Foundation
+import SwiftText
 
 struct EBookSpineSelection {
     typealias Edge = LayoutSelectionEdge
@@ -37,8 +38,14 @@ struct EBookSpineSelection {
         let start: Point
         let fragments: [Fragment]
         var text: String { fragments.map(\.text).joined(separator: "\n\n") }
-        var translationText: String {
-            fragments.map { ReaderTranslationText.text($0.text, paragraphs: $0.paragraphs) }
+        var translationText: String { extractedText { ReaderTranslationText.normalize($0.text) } }
+
+        func extractedText(render: ((TextSegmenter.Fragment) -> String)? = nil) -> String {
+            fragments.compactMap {
+                guard let unit = try? TextUnit($0.text, visibleUTF16: $0.paragraphs),
+                      let segmenter = try? TextSegmenter(unit) else { return nil }
+                return try? segmenter.text(in: segmenter.bounds, render: render)
+            }
                 .filter { !$0.isEmpty }.joined(separator: "\n")
         }
 
@@ -175,8 +182,10 @@ struct EBookSpineSelection {
             let value = (chapter.text.string as NSString).substring(with: NSRange(range))
             size += value.utf8.count
             guard size <= EPUBArchive.resourceLimit else { throw EPUBError.resourceLimit }
-            let paragraphs = chapter.text.paragraphs(in: range).map {
-                ($0.lowerBound - range.lowerBound)..<($0.upperBound - range.lowerBound)
+            let paragraphs = chapter.narrationParagraphs().compactMap { paragraph -> Range<Int>? in
+                guard paragraph.overlaps(range) else { return nil }
+                let clipped = paragraph.clamped(to: range)
+                return (clipped.lowerBound - range.lowerBound)..<(clipped.upperBound - range.lowerBound)
             }
             fragments.append(.init(section: index, range: range, text: value,
                                    language: chapter.elements.first { $0.name == "body" }?.language ?? publication.language,

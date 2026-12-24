@@ -75,6 +75,7 @@ struct EBookPageView: View {
     #endif
     #if os(macOS)
     var onArrowKey: ((Bool) -> Void)?
+    var onCopySelection: (() -> Void)?
     var spaceTurnsRight: Bool?
     var onPagePainted: (() -> Void)?
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
@@ -598,6 +599,15 @@ private struct EBookPlatformPage: NSViewRepresentable {
             selecting = false
             anchor = nil
             origin = nil
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "c", let copy = page?.onCopySelection
+            else { return super.performKeyEquivalent(with: event) }
+            copy()
+            return true
         }
 
         override func keyDown(with event: NSEvent) {

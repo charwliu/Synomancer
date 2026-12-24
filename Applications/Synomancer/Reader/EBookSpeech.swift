@@ -10,11 +10,11 @@ final class EBookSpeech {
 
     private struct Chapter {
         let value: EBookChapter
-        let speech: SpeechText
+        let speech: TextSegmenter
 
         init(_ value: EBookChapter, language: String?) throws {
             self.value = value
-            speech = try SpeechText(TextUnit.ebook(value, language: language))
+            speech = try TextSegmenter(TextUnit.ebook(value, language: language))
         }
     }
 
@@ -70,7 +70,9 @@ final class EBookSpeech {
                 throw EPUBError.invalidPackage
             }
             if let fragment = try chapter.speech.next(in: lower..<upper, bySentence: bySentence,
-                                                     pageEnd: { pageEnd(chapter.value, $0) }) {
+                                                     pageEnd: { pageEnd(chapter.value, $0) }, render: {
+                $0.text.replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
+            }) {
                 return Segment(text: fragment.text, language: fragment.language,
                                start: .init(section: section, offset: fragment.range.lowerBound),
                                end: .init(section: section, offset: fragment.range.upperBound))

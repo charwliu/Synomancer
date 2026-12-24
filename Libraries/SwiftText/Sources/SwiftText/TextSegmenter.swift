@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pulls readable fragments while retaining the host's UTF-16 display positions.
-public struct SpeechText: Sendable {
+public struct TextSegmenter: Sendable {
     public struct Fragment: Sendable {
         public let text: String
         public let range: Range<Int>
@@ -14,15 +14,17 @@ public struct SpeechText: Sendable {
     }
 
     private let text: String
-    private let paragraphs: [Range<Int>]
+    private let paragraphs: [(range: Range<Int>, separator: String)]
     private let languages: [LanguageRun]
+    /// The UTF-16 extent of the logical text, including gaps between readable spans.
+    public var bounds: Range<Int> { 0..<text.utf16.count }
 
     public init(_ unit: TextUnit) throws {
         text = unit.text
         let source = unit.text
-        paragraphs = unit.spans.map {
-            let range = NSRange($0.range, in: source)
-            return range.location..<NSMaxRange(range)
+        paragraphs = unit.spans.map { span in
+            let range = NSRange(span.range, in: source)
+            return (range.location..<NSMaxRange(range), span.separator)
         }
         let tags = try unit.speechLanguages()
         var runs: [LanguageRun] = [.init(start: 0, language: unit.language)]
@@ -39,23 +41,52 @@ public struct SpeechText: Sendable {
         languages = runs
     }
 
-    /// The caller can further bound a fragment to a physical page, or supply
-    /// spoken text for a logical range that includes rendered attachments.
-    public func next(in limits: Range<Int>, bySentence: Bool = false,
-                     pageEnd: (Int) -> Int? = { _ in nil },
-                     spokenText: ((Range<Int>) -> String)? = nil) throws -> Fragment? {
-        let source = text as NSString
-        guard limits.lowerBound >= 0, limits.upperBound <= source.length else {
+    /// Convert a logical UTF-16 range to UTF-8 byte offsets in the same source.
+    public func utf8Range(for range: Range<Int>) throws -> Range<Int> {
+        try validate(range)
+        let utf8 = text.utf8
+        let start = String.Index(utf16Offset: range.lowerBound, in: text)
+        let end = String.Index(utf16Offset: range.upperBound, in: text)
+        guard let lower = start.samePosition(in: utf8), let upper = end.samePosition(in: utf8) else {
             throw TextExtractionError.invalidRange
         }
+        return utf8.distance(from: utf8.startIndex, to: lower)..<utf8.distance(from: utf8.startIndex, to: upper)
+    }
+
+    /// Join selected paragraphs in reading order without splitting language runs.
+    public func text(in limits: Range<Int>, render: ((Fragment) -> String)? = nil) throws -> String {
+        try validate(limits)
+        let source = text as NSString
+        var result = ""
+        for paragraph in paragraphs where paragraph.range.overlaps(limits) {
+            try Task.checkCancellation()
+            let range = paragraph.range.clamped(to: limits)
+            guard !range.isEmpty else { continue }
+            let fragment = Fragment(text: source.substring(with: NSRange(range)), range: range,
+                                    language: languages[languageIndex(at: range.lowerBound)].language)
+            let value = render?(fragment) ?? fragment.text
+            guard !value.isEmpty else { continue }
+            if !result.isEmpty { result += paragraph.separator }
+            result += value
+        }
+        return result
+    }
+
+    /// Pull the next nonblank segment, optionally bounded by a sentence or physical page.
+    public func next(in limits: Range<Int>, bySentence: Bool = false,
+                     pageEnd: (Int) -> Int? = { _ in nil },
+                     render: ((Fragment) -> String)? = nil) throws -> Fragment? {
+        try validate(limits)
+        let source = text as NSString
         guard !limits.isEmpty else { return nil }
-        let first = Self.firstIndex(in: paragraphs) { $0.upperBound > limits.lowerBound }
-        var languageIndex = Self.firstIndex(in: languages) { $0.start > limits.lowerBound } - 1
+        let first = Self.firstIndex(in: paragraphs) { $0.range.upperBound > limits.lowerBound }
+        var languageIndex = languageIndex(at: limits.lowerBound)
         for paragraph in paragraphs[first...] {
             try Task.checkCancellation()
-            guard paragraph.lowerBound < limits.upperBound else { break }
-            var lower = max(paragraph.lowerBound, limits.lowerBound)
-            let limit = min(paragraph.upperBound, limits.upperBound)
+            guard paragraph.range.lowerBound < limits.upperBound else { break }
+            let clipped = paragraph.range.clamped(to: limits)
+            var lower = clipped.lowerBound
+            let limit = clipped.upperBound
             while lower < limit {
                 while languageIndex + 1 < languages.count, languages[languageIndex + 1].start <= lower {
                     languageIndex += 1
@@ -70,15 +101,26 @@ public struct SpeechText: Sendable {
                     upper = NSMaxRange(sentence)
                 }
                 let range = lower..<upper
-                let spoken = spokenText?(range) ?? source.substring(with: NSRange(range))
-                    .replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
-                if !spoken.allSatisfy(\.isWhitespace) {
-                    return Fragment(text: spoken, range: range, language: languages[languageIndex].language)
+                let fragment = Fragment(text: source.substring(with: NSRange(range)), range: range,
+                                        language: languages[languageIndex].language)
+                let value = render?(fragment) ?? fragment.text
+                if !value.allSatisfy(\.isWhitespace) {
+                    return Fragment(text: value, range: range, language: fragment.language)
                 }
                 lower = upper
             }
         }
         return nil
+    }
+
+    private func validate(_ limits: Range<Int>) throws {
+        guard limits.lowerBound >= bounds.lowerBound, limits.upperBound <= bounds.upperBound else {
+            throw TextExtractionError.invalidRange
+        }
+    }
+
+    private func languageIndex(at offset: Int) -> Int {
+        Self.firstIndex(in: languages) { $0.start > offset } - 1
     }
 
     public static func sentenceRanges(in source: NSString, range: NSRange, firstOnly: Bool = false) -> [NSRange] {

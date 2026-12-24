@@ -176,6 +176,13 @@ struct ReaderPDFOCRSelection: Sendable {
     let text: String
     let fragments: [Fragment]
 
+    var extractedText: String { ReaderPDFTranslation.segmentedText([text], hasOCR: true) }
+
+    func text(on fragment: Fragment) -> String {
+        if fragments.count == 1 { return text }
+        return fragment.excerpts.reduce(into: "") { ReaderTranslationText.append($1, to: &$0) }
+    }
+
     func contains(_ point: CGPoint, on page: Int) -> Bool {
         fragments.contains { $0.page == page && $0.regions.contains { $0.contains(point) } }
     }

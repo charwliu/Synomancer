@@ -37,7 +37,7 @@ extension DocumentText {
                                     language: chunk.language))
             }
         }
-        for chunk in try await chunks(in: index, for: .llm(maxUTF8Bytes: maxChunkBytes)) {
+        for chunk in try await chunks(in: index, maxUTF8Bytes: maxChunkBytes) {
             try split(chunk)
         }
         var result: [TextWindow] = []

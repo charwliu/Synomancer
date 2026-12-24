@@ -1,9 +1,10 @@
+import Foundation
 import SwiftText
 
 /// Adapts the reader's ordered passages without reloading its live PDF or
 /// discarding the OCR and selection geometry associated with each passage.
-public struct PDFSpeechText: Sendable {
-    private let speech: SpeechText
+public struct PDFTextSegmenter: Sendable {
+    private let segmenter: TextSegmenter
     private let ranges: [Range<Int>]
 
     public init(passages: [String], hasOCR: Bool) throws {
@@ -21,12 +22,18 @@ public struct PDFSpeechText: Sendable {
             offset = end
         }
         self.ranges = ranges
-        speech = try SpeechText(TextUnit(text, origin: hasOCR ? .mixedPDF : .pdfPage,
-                                         visibleUTF16: ranges, policy: "pdf-reader/1"))
+        segmenter = try TextSegmenter(TextUnit(text, origin: hasOCR ? .mixedPDF : .pdfPage,
+                                             visibleUTF16: ranges, policy: "pdf-reader/1"))
     }
 
-    public func passage(at index: Int) throws -> SpeechText.Fragment? {
+    public func text() throws -> String {
+        try segmenter.text(in: segmenter.bounds)
+    }
+
+    public func passage(at index: Int) throws -> TextSegmenter.Fragment? {
         guard ranges.indices.contains(index) else { return nil }
-        return try speech.next(in: ranges[index])
+        return try segmenter.next(in: ranges[index], render: {
+            $0.text.replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
+        })
     }
 }

@@ -384,38 +384,34 @@ struct ReaderMarkdownDocument {
     }
 
     func translation(in range: NSRange) -> String {
-        guard let selection = validRange(range) else { return "" }
-        return blocks.compactMap { block -> String? in
-            guard block.range.overlaps(selection) else { return nil }
-            let part = block.range.clamped(to: selection)
-            let value: String
+        guard let selection = validRange(range), let extractor = try? textSegmenter() else { return "" }
+        return (try? extractor.text(in: selection) { fragment in
+            guard let block = blocks.first(where: { $0.range.contains(fragment.range.lowerBound) }) else { return "" }
+            let value = readableText(in: fragment.range, blocks: CollectionOfOne(block))
             if case .codeBlock = block.kind {
-                value = readableText(in: part, blocks: CollectionOfOne(block))
-                    .replacingOccurrences(of: "\r\n", with: "\n")
+                return value.replacingOccurrences(of: "\r\n", with: "\n")
                     .replacingOccurrences(of: "\r", with: "\n")
                     .trimmingCharacters(in: .newlines)
-            } else {
-                let prose = readableText(in: part, blocks: CollectionOfOne(block))
-                value = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
             }
-            return value.isEmpty ? nil : value
-        }.joined(separator: "\n")
+            return ReaderTranslationText.normalize(value)
+        }) ?? ""
+    }
+
+    private func textSegmenter() throws -> TextSegmenter {
+        let readable = blocks.filter { $0.kind != .thematicBreak }.map(\.range)
+        return try TextSegmenter(TextUnit.markdown(text, readableUTF16: readable))
     }
 
     func narration(from start: Int, to end: Int? = nil) -> SpeechReadingStream {
-        var extractor: SpeechText?
+        var extractor: TextSegmenter?
         return SpeechReadingStream(start: .init(section: 0, offset: start)) { position in
             let length = text.utf16.count
             let limit = min(end ?? length, length)
             guard position.offset >= 0, position.offset < limit else { return nil }
-            if extractor == nil {
-                let readable = blocks.filter { $0.kind != .thematicBreak }.map(\.range)
-                extractor = try SpeechText(TextUnit.markdown(text, readableUTF16: readable))
-            }
-            let fragment = try extractor?.next(in: position.offset..<limit, spokenText: { range in
-                guard let block = blocks.first(where: { $0.range.contains(range.lowerBound) }) else { return "" }
-                let prose = readableText(in: range, blocks: CollectionOfOne(block))
-                return ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
+            if extractor == nil { extractor = try textSegmenter() }
+            let fragment = try extractor?.next(in: position.offset..<limit, render: { fragment in
+                guard let block = blocks.first(where: { $0.range.contains(fragment.range.lowerBound) }) else { return "" }
+                return ReaderTranslationText.normalize(readableText(in: fragment.range, blocks: CollectionOfOne(block)))
             })
             guard let fragment else { return nil }
             return .init(text: fragment.text, language: fragment.language,

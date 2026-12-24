@@ -203,6 +203,15 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
             }
             super.keyDown(with: event)
         }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self, selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "c"
+            else { return super.performKeyEquivalent(with: event) }
+            copy(nil)
+            return true
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -362,11 +371,17 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         override var undoManager: UndoManager? { noteUndo == nil ? super.undoManager : nil }
 
         override var keyCommands: [UIKeyCommand]? {
-            guard noteUndo != nil else { return super.keyCommands }
-            return (super.keyCommands ?? []) + [
-                UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(undoNote)),
-                UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(redoNote))
-            ]
+            var commands = super.keyCommands ?? []
+            if noteUndo != nil {
+                commands += [
+                    UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(undoNote)),
+                    UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(redoNote))
+                ]
+            }
+            let copy = UIKeyCommand(input: "c", modifierFlags: .command, action: #selector(copy(_:)))
+            copy.wantsPriorityOverSystemBehavior = true
+            commands.append(copy)
+            return commands
         }
 
         @objc private func undoNote() { noteUndo?.undo() }

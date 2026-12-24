@@ -49,7 +49,7 @@ private func samplePDF() throws -> Data {
     let custom = try await doc.fullText(pageBreak: "---")
     #expect(custom == pages.joined(separator: "---"))
     for index in pages.indices {
-        let chunks = try await doc.chunks(in: index, for: .llm(maxUTF8Bytes: 4))
+        let chunks = try await doc.chunks(in: index, maxUTF8Bytes: 4)
         #expect(chunks.map { $0.separatorBefore + $0.text }.joined() == pages[index])
         for chunk in chunks {
             let resolved = try await doc.resolve(chunk.anchor)
@@ -86,9 +86,13 @@ private func samplePDF() throws -> Data {
         #expect(index == 1)
         return "扫描页。下一句！"
     }
-    let speech = try await doc.chunks(in: 1, for: .speech(maxCharacters: 64))
+    let unit = try await doc.unit(at: 1)
+    let speech = try speechFragments(in: unit, bySentence: true)
     #expect(speech.map(\.text) == ["扫描页。", "下一句！"])
-    #expect(speech.allSatisfy { $0.anchor.origin == .ocr && $0.separatorBefore.isEmpty })
+    #expect(speech.map(\.range) == [0..<4, 4..<8])
+    let chunks = try await doc.chunks(in: 1, maxUTF8Bytes: 64)
+    #expect(chunks.map(\.anchor.origin) == [.ocr])
+    #expect(chunks.map(\.text) == ["扫描页。下一句！"])
     let first = try await doc.unit(at: 0)
     #expect(first.content.contains("One"))
 }
@@ -97,7 +101,7 @@ private func samplePDF() throws -> Data {
     let doc = try DocumentText(identity: "note", revision: "1", count: 1) { _ in
         try TextUnit("x🙂e\u{301}y", visibleUTF16: [1..<5])
     }
-    let chunks = try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 4))
+    let chunks = try await doc.chunks(in: 0, maxUTF8Bytes: 4)
     #expect(chunks.map(\.text) == ["🙂", "e\u{301}"])
     let first = try #require(chunks.first)
     #expect(try first.source(forUTF16: NSRange(location: 1, length: 1)).utf8 == 1..<5)
@@ -108,11 +112,11 @@ private func samplePDF() throws -> Data {
     await #expect(throws: TextExtractionError.invalidDocument) { try await changed.resolve(first.anchor) }
     #expect(throws: TextExtractionError.invalidRange) { try TextUnit("🙂", visibleUTF16: [0..<1]) }
     await #expect(throws: TextExtractionError.oversizedGrapheme) {
-        try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 3))
+        try await doc.chunks(in: 0, maxUTF8Bytes: 3)
     }
     await #expect(throws: TextExtractionError.invalidUnit) { try await doc.unit(at: 1) }
     await #expect(throws: TextExtractionError.invalidLimit) {
-        try await doc.chunks(in: 0, for: .speech(maxCharacters: 0))
+        try await doc.chunks(in: 0, maxUTF8Bytes: 0)
     }
 }
 
@@ -124,8 +128,12 @@ private func samplePDF() throws -> Data {
         try builder.read(Markup.read(Data(xml.utf8)), publicationLanguage: "zh")
         return builder.finish(spineIndex: index, packageSteps: [], imagePage: nil)
     }
-    let chunks = try await doc.chunks(in: 1, for: .speech(maxCharacters: 80))
-    #expect(chunks.map(\.text) == ["第一段。", "第二段！"])
+    let unit = try await doc.unit(at: 1)
+    let speech = try speechFragments(in: unit)
+    #expect(speech.map(\.text) == ["第一段。", "第二段！"])
+    #expect(speech.map(\.language) == ["zh", "zh"])
+    let chunks = try await doc.chunks(in: 1, maxUTF8Bytes: 80)
+    #expect(chunks.map(\.text) == speech.map(\.text))
     #expect(chunks.allSatisfy { $0.language == "zh" && $0.anchor.unit == 1 && $0.anchor.origin == .chapter })
 }
 
@@ -155,7 +163,7 @@ private enum TextOnly: ChapterStyleSupport {
         return [PDFRecognizedLine(text: "Duplicate", bounds: CGRect(x: 40, y: 439, width: 22, height: 11)),
                 extra, extra]
     })
-    let chunks = try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 128))
+    let chunks = try await doc.chunks(in: 0, maxUTF8Bytes: 128)
     #expect(chunks.map(\.text) == ["One", "Two", "Three", "Figure"])
     let last = try #require(chunks.last)
     #expect(last.anchor.origin == .mixedPDF)
@@ -169,9 +177,12 @@ private enum TextOnly: ChapterStyleSupport {
         try builder.read(Markup.read(Data(xml.utf8)), publicationLanguage: "zh")
         return builder.finish(spineIndex: index, packageSteps: [], imagePage: nil)
     }
-    let speech = try await doc.chunks(in: 0, for: .speech(maxCharacters: 100))
+    let unit = try await doc.unit(at: 0)
+    let speech = try speechFragments(in: unit)
     let english = try #require(speech.first { $0.language == "en" })
-    let rich = try await doc.attributedText(for: english.anchor)
+    let chunks = try await doc.chunks(in: 0, maxUTF8Bytes: 100)
+    let chunk = try #require(chunks.first)
+    let rich = try await doc.attributedText(for: chunk.source(forUTF16: NSRange(english.range)))
     #expect(String(rich.characters) == "Hello")
     #expect(rich.inlinePresentationIntent == [.stronglyEmphasized, .emphasized])
 }
@@ -180,7 +191,7 @@ private enum TextOnly: ChapterStyleSupport {
     let doc = try DocumentText.pdf(data: samplePDF(), identity: "traits", revision: "1")
     let unit = try await doc.unit(at: 2)
     #expect(try String(unit.attributedContent.characters) == "Left1\nLeft2\nRight1\nRight2")
-    let chunks = try await doc.chunks(in: 0, for: .llm(maxUTF8Bytes: 64))
+    let chunks = try await doc.chunks(in: 0, maxUTF8Bytes: 64)
     let first = try #require(chunks.first)
     let bold = try await doc.attributedText(for: first.anchor)
     #expect(String(bold.characters) == "One")

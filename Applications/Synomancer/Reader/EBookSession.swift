@@ -3315,7 +3315,9 @@ final class EBookSession: ReaderReflowSession {
     func aiSelectedText() -> String? {
         guard hasCompletedSelection, let selectedLocation, selectedLocation.publicationRevision == revision,
               let selector = selectedLocation.selector else { return nil }
-        return text(forSelection: selector)
+        if let selectedSpine { return selectedSpine.extractedText() }
+        guard let chapter, let range = chapter.logicalRange(for: selector) else { return nil }
+        return chapter.extractedText(in: range)
     }
 
     private func text(forSelection selector: String) -> String? {
@@ -3493,7 +3495,7 @@ final class EBookSession: ReaderReflowSession {
         guard hasCompletedSelection else { return "" }
         if let selectedSpine { return selectedSpine.translationText }
         guard let chapter, let selection else { return "" }
-        return chapter.text.translationText(in: selection)
+        return chapter.translationText(in: selection)
     }
 
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes {

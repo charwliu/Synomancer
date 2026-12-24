@@ -10,7 +10,7 @@ private func sample(_ text: String, policy: String = "plain/1") throws -> Docume
 
 @Test func staleOffsetsAndExplicitRecovery() async throws {
     let old = try sample("Left Right")
-    let chunks = try await old.chunks(in: 0, for: .llm(maxUTF8Bytes: 4))
+    let chunks = try await old.chunks(in: 0, maxUTF8Bytes: 4)
     let anchor = try #require(chunks.first).anchor
     let restored = try JSONDecoder().decode(TextAnchor.self, from: JSONEncoder().encode(anchor))
     #expect(try await old.resolve(restored) == "Left")
@@ -30,7 +30,7 @@ private func sample(_ text: String, policy: String = "plain/1") throws -> Docume
 @Test func hiddenAndDuplicateText() async throws {
     let text = "abc0123456789ABCDEFwordabcdefghijklmnopXYZ"
     let old = try sample(text)
-    let full = try await old.chunks(in: 0, for: .speech(maxCharacters: 128))
+    let full = try await old.chunks(in: 0, maxUTF8Bytes: 128)
     let anchor = try #require(full.first).source(forUTF16: NSRange(location: 19, length: 4))
     let duplicates = try sample("word " + text)
     #expect(try await duplicates.relocate(anchor).utf8 == 24..<28)
@@ -50,10 +50,13 @@ private func sample(_ text: String, policy: String = "plain/1") throws -> Docume
     }
     let unit = try await document.unit(at: 0)
     #expect(try String(unit.attributedContent.characters) == unit.content)
-    let speech = try await document.chunks(in: 0, for: .speech(maxCharacters: 128))
+    let speech = try speechFragments(in: unit)
     #expect(speech.map(\.language) == ["zh", "en", "zh"])
     let english = try #require(speech.first(where: { $0.language == "en" }))
-    let rich = try await document.attributedText(for: english.anchor)
+    let chunks = try await document.chunks(in: 0, maxUTF8Bytes: 128)
+    let chunk = try #require(chunks.first)
+    let anchor = try chunk.source(forUTF16: NSRange(english.range))
+    let rich = try await document.attributedText(for: anchor)
     #expect(String(rich.characters) == "Hello")
     #expect(rich.inlinePresentationIntent == [.stronglyEmphasized, .emphasized])
     #expect(rich.link?.host == "example.org")

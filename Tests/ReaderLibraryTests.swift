@@ -268,6 +268,8 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
+            try checkPDFTranslation(in: root)
+            try checkPDFTaggedTranslation(in: root)
             try checkPDFSpeech(in: root)
             try await checkRasterPDFNarration(in: root)
             let fixture = figureNarrationFixture()
@@ -292,6 +294,8 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
+            try checkNativeEPUBTranslation(in: root)
+            try await checkNativeEPUBSpineSelection(in: root)
             try await checkNativeEPUBSpeech(in: root)
             try await checkNativeEPUBSpeechLanguages(in: root)
             try await checkNarrationPageFollowing(in: root)
@@ -2854,6 +2858,8 @@ struct ReaderLibraryTests {
         pdf.closePDF()
 
         guard let document = PDFDocument(url: url) else { preconditionFailure("Could not reopen PDF translation fixture") }
+        let copyView = ReaderPDFNavigationView(frame: bounds)
+        copyView.document = document
         let expected = [
             "The reader collects each physical line in a paragraph.\n"
                 + "A separate paragraph starts here and continues on the next line.",
@@ -2873,8 +2879,18 @@ struct ReaderLibraryTests {
             precondition(raw.contains("\n"))
             let prepared = ReaderPDFTranslation.text(for: selection)
             precondition(prepared == expectedText, "PDF translation page \(index): \(prepared)")
+            copyView.setCurrentSelection(selection, animate: false)
+            precondition(copyView.selectedReaderTextForCopy == expectedText)
             precondition(selection.string == raw)
         }
+        let firstPage = try expect(document.page(at: 0))
+        let firstPageText = try expect(firstPage.string) as NSString
+        let copyStart = firstPageText.range(of: "collects each")
+        let copyEnd = firstPageText.range(of: "physical line")
+        precondition(copyStart.location != NSNotFound && copyEnd.location != NSNotFound)
+        let clipped = try expect(firstPage.selection(for: NSRange(copyStart.location..<NSMaxRange(copyEnd))))
+        copyView.setCurrentSelection(clipped, animate: false)
+        precondition(copyView.selectedReaderTextForCopy == "collects each physical line")
 
         let visibleFingerprint = String(repeating: "f", count: 64)
         let visiblePageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount)
@@ -3065,6 +3081,18 @@ struct ReaderLibraryTests {
         let lines = try ReaderPDFRecognition.recognize(source: url, target: .init(pageID: "scan", index: 0, region: nil),
                                                        languages: ["en-US"])
         let recognized = lines.first { $0.text.localizedCaseInsensitiveContains("Harbor pilots") }!
+        let selected = ReaderPDFOCRSelection(
+            from: .init(page: 0, line: recognized.id, offset: 7),
+            to: .init(page: 0, line: recognized.id, offset: recognized.text.utf16.count),
+            pages: [0: .init(rotation: 0, bounds: bounds, lines: lines, complete: true)]
+        )!
+        let selectedSpeech = ReaderPDFSpeech.stream(for: selected)
+        let selectedSegment = try await selectedSpeech.load(selectedSpeech.position)!
+        precondition(selected.extractedText == selectedSegment.text)
+        precondition(selectedSegment.pageRegions == selected.fragments.first?.regions)
+        let chatPassage = ReaderAIPDFCitation.captureOCR(selected, in: document, fingerprint: String(repeating: "a", count: 64),
+                                                         pageIDs: [ReaderPDFAnchor.originalID(at: 0)])
+        precondition(chatPassage?.text == selected.extractedText)
         let reader = ReaderPDFSpeech(document: document, recognition: [0: lines], selection: nil,
                                      origin: .recognized(page: 0, line: recognized.id, offset: 7), bySentence: true)!
         var stream = reader.stream()
@@ -3079,7 +3107,7 @@ struct ReaderLibraryTests {
         precondition(stream.position == segment.end)
         let after = try await stream.load(stream.position)
         precondition(after == nil)
-        print("Vision OCR on an image-only PDF reached SwiftText narration with a restart anchor and highlight geometry")
+        print("Vision OCR on an image-only PDF shared the selection across translation, Chat and narration")
     }
 
     @MainActor

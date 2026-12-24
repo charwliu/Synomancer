@@ -1808,15 +1808,35 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
         }
     }
 
-    override func copy(_ sender: Any?) {
-        guard let text = selectedReaderWord ?? currentSelection.flatMap(ReaderPDFSelectionCopies.textWithoutOverlaps(in:))
-        else { super.copy(sender); return }
+    var canCopySelectedReaderText: Bool {
+        guard let document, !document.isLocked, document.allowsCopying else { return false }
+        return selectedOCRText?.text.isEmpty == false || selectedReaderWord?.isEmpty == false
+            || currentSelection?.string?.isEmpty == false
+    }
+
+    var selectedReaderTextForCopy: String? {
+        guard canCopySelectedReaderText,
+              let text = selectedOCRText?.text ?? selectedReaderWord
+                ?? currentSelection.map(ReaderPDFTranslation.text(for:)),
+              !text.isEmpty else { return nil }
+        return text
+    }
+
+    @discardableResult
+    func copySelectedReaderText() -> Bool {
+        guard let text = selectedReaderTextForCopy else { return false }
         #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         #else
         UIPasteboard.general.string = text
         #endif
+        return true
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let document, !document.isLocked, document.allowsCopying else { return }
+        if !copySelectedReaderText() { super.copy(sender) }
     }
 
     func showOCRHighlights(_ pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {

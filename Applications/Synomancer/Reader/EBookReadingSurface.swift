@@ -313,18 +313,7 @@ struct EBookReadingSurface: View {
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && !usesUIKitPageKeys,
                                       spaceTurnsRight: spaceTurnsRight, turn: session.turnWithArrow))
         #if os(iOS)
-        .background {
-            // Keep one responder for the viewport when page and continuation views are replaced.
-            if usesUIKitPageKeys, acceptsArrows, scenePhase == .active,
-               expandedFormula == nil, expandedMedia == nil, !showingTranslation,
-               padHighlightShare == nil, padDictionary == nil, padDictionaryFallback == nil {
-                EBookPageKeyboard(presentation: session.presentation,
-                                       spaceTurnsRight: session.progress?.rightToLeft != true,
-                                       turn: session.turnFromKeyboard)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .background { pageKeyboard }
         #endif
         .sheet(item: $expandedFormula) { $0 }
         #if os(iOS)
@@ -396,6 +385,23 @@ struct EBookReadingSurface: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var pageKeyboard: some View {
+        // Keep one responder for the viewport when page and continuation views are replaced.
+        if (usesUIKitPageKeys || session.hasCompletedSelection), acceptsArrows, scenePhase == .active,
+           expandedFormula == nil, expandedMedia == nil, !showingTranslation,
+           padHighlightShare == nil, padDictionary == nil, padDictionaryFallback == nil {
+            let turn: ((Bool) -> Void)? = usesUIKitPageKeys ? { session.turnFromKeyboard($0) } : nil
+            let copy: (() -> Void)? = session.hasCompletedSelection ? { copySelection() } : nil
+            EBookPageKeyboard(presentation: session.presentation, spaceTurnsRight: session.progress?.rightToLeft != true,
+                             turn: turn, copy: copy)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+    #endif
 
     private func page(_ layout: EBookLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
         pageContent(layout, index: index, crop: crop, joinsSpread: joinsSpread)
@@ -480,6 +486,7 @@ struct EBookReadingSurface: View {
         #if os(macOS)
         if acceptsArrows {
             page.onArrowKey = session.turnWithArrow
+            if session.hasCompletedSelection { page.onCopySelection = copySelection }
             page.spaceTurnsRight = spaceTurnsRight
             page.onShowContextActions = presentContextActions
             page.onSelectLookupWord = { session.selectLookupWord($0, on: layout, index: index) }

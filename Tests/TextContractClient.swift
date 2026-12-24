@@ -23,8 +23,12 @@ func projected(_ source: any TextSource, at index: Int) async throws {
 func formatSamples(_ pdf: PDFSnapshot, _ book: BookSession, _ page: MarkdownPage) async throws {
     let source = try PDFTextSource(snapshot: pdf) { _ in [] }
     try await projected(source, at: 0)
-    let chunks = try await source.document.chunks(in: 0, for: .speech(maxCharacters: 200))
+    let chunks = try await source.document.chunks(in: 0, maxUTF8Bytes: 1024)
     if let first = chunks.first { _ = try await source.selection(for: first.anchor) }
     try await projected(PublicationTextSource(book: book), at: 0)
     try await projected(MarkdownTextSource(page: page, identity: "note", revision: "1"), at: 0)
+}
+
+func narration(_ unit: TextUnit, in range: Range<Int>) throws -> TextSegmenter.Fragment? {
+    try TextSegmenter(unit).next(in: range, bySentence: true)
 }

@@ -123,7 +123,9 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
                                                    requiringExactAnchor: requiringExactAnchor || legacy),
               !range.isEmpty else { return nil }
         let text = chapter.text.string as NSString
-        guard matches(text.substring(with: NSRange(range))),
+        let matchesSource = matches(text.substring(with: NSRange(range)))
+            || (!legacy && chapter.extractedText(in: range).map(matches) == true)
+        guard matchesSource,
               !legacy || EBookAnchor.hasTextContext(location, around: range, in: text) else { return nil }
         return range
     }
@@ -185,8 +187,8 @@ struct ReaderAICurrentText {
             }
         }
         let range = chapter.expandingFormulas(in: lower..<upper).clamped(to: section)
-        let text = source.substring(with: NSRange(range))
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { return nil }
+        guard let text = chapter.extractedText(in: range),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { return nil }
         let target = EBookAnchor.location(in: chapter, range: range, revision: revision, spineID: spineID,
                                                 sectionCount: sectionCount).map { location in
             ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)

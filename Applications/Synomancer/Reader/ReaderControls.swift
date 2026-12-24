@@ -469,6 +469,8 @@ class ReaderPageKeySurface: UIView {
     private var turn: ((Bool) -> Void)?
     private var moveVertically: ((Bool) -> Void)?
     private var spaceTurnsRight: Bool?
+    private var copySelection: (() -> Void)?
+    private var canCopySelection: (() -> Bool)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -488,29 +490,38 @@ class ReaderPageKeySurface: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    override var canBecomeFirstResponder: Bool { turn != nil }
+    override var canBecomeFirstResponder: Bool { turn != nil || copySelection != nil }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard turn != nil, !hasEditingField(self) else { return super.keyCommands }
-        var inputs = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
+        guard !hasEditingField(self) else { return super.keyCommands }
+        var inputs = turn == nil ? [] : [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
         if moveVertically != nil { inputs += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow] }
-        if spaceTurnsRight != nil { inputs.append(" ") }
-        return inputs.map { input in
+        if turn != nil, spaceTurnsRight != nil { inputs.append(" ") }
+        var commands = inputs.map { input in
             let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(turnPage(_:)))
             command.wantsPriorityOverSystemBehavior = true
             command.allowsAutomaticMirroring = false
             return command
         }
+        if copySelection != nil {
+            let command = UIKeyCommand(input: "c", modifierFlags: .command, action: #selector(copyReaderSelection))
+            command.wantsPriorityOverSystemBehavior = true
+            commands.append(command)
+        }
+        return (super.keyCommands ?? []) + commands
     }
 
     func configure(_ action: ((Bool) -> Void)?, spaceTurnsRight: Bool? = nil,
-                   moveVertically: ((Bool) -> Void)? = nil, refocus: Bool = false) {
-        let shouldFocus = turn == nil && action != nil
+                   moveVertically: ((Bool) -> Void)? = nil, refocus: Bool = false,
+                   canCopy: (() -> Bool)? = nil, copy: (() -> Void)? = nil) {
+        let wasFocusable = canBecomeFirstResponder
         turn = action
         self.moveVertically = moveVertically
         self.spaceTurnsRight = spaceTurnsRight
-        if action == nil, isFirstResponder { resignFirstResponder() }
-        if shouldFocus || (action != nil && refocus) { focusAfterLayout() }
+        canCopySelection = canCopy
+        copySelection = copy
+        if !canBecomeFirstResponder, isFirstResponder { resignFirstResponder() }
+        if canBecomeFirstResponder, !wasFocusable || refocus { focusAfterLayout() }
     }
 
     override func didMoveToWindow() {
@@ -544,12 +555,18 @@ class ReaderPageKeySurface: UIView {
             turn?(command.input == UIKeyCommand.inputRightArrow)
         }
     }
+
+    @objc private func copyReaderSelection() {
+        guard canCopySelection?() == true else { return }
+        copySelection?()
+    }
 }
 
 struct EBookPageKeyboard: UIViewRepresentable {
     let presentation: UUID
     let spaceTurnsRight: Bool
-    let turn: (Bool) -> Void
+    let turn: ((Bool) -> Void)?
+    let copy: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -561,7 +578,8 @@ struct EBookPageKeyboard: UIViewRepresentable {
         let changedPage = context.coordinator.presentation != presentation
         context.coordinator.presentation = presentation
         view.arrow = turn
-        view.configure(turn, spaceTurnsRight: spaceTurnsRight, refocus: changedPage)
+        view.configure(turn, spaceTurnsRight: spaceTurnsRight, refocus: changedPage,
+                       canCopy: { copy != nil }, copy: copy)
     }
 
     static func dismantleUIView(_ view: Surface, coordinator: Coordinator) {

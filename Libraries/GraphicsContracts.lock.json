@@ -254,7 +254,7 @@
       ],
       "internal": [],
       "package": "SwiftText",
-      "sha256": "6de4e9ef33b4811b15e6a504b022c5f850762ebb21b229e2ec90adc903b625b5"
+      "sha256": "1e751e695840e85497d74c60a6a165d73280de6e002fbc1c353b2c166c8fc8fc"
     },
     "SwiftTextEBook": {
       "imports": [
@@ -298,13 +298,16 @@
     }
   },
   "swiftTextFiles": {
-    "Package.swift": "1c06bd4987c1f782b17a558f03ed4b0edd1ec8169d85163559de29d4b27dfe2e",
-    "Sources/SwiftText/DocumentText.swift": "9c8c7c19eaeea71bec3f4413a097f826f2ca17e45efe550b31887d35a492c8c9",
+    "Package.swift": "cec5180d7846b325314c309752442ea344fe8ff49be785e5fb688db114c198ca",
+    "Sources/SwiftText/DocumentText.swift": "0c014264d6232c146c264cc758f0b202944187d42c9dd08824db069c2e5d201d",
     "Sources/SwiftText/Formatting.swift": "acecec45f00b6dc783652abece57d7b392210235df97c56ff05936957fff49d0",
     "Sources/SwiftText/Identity.swift": "35bc1a8596f68e642a096ee2d1a3a2eab3b91e2a60589c97164832dc83c3c243",
-    "Sources/SwiftText/Windows.swift": "30febe12ab446363847bf9974fd98faa08f56a06256063b6d087baa286b52af3",
-    "Sources/SwiftTextEBook/EBook.swift": "6ccdee1cbe1a07038ad781b2a5195bb57e63cdc40151d77d9d07d85a10241496",
+    "Sources/SwiftText/TextSegmenter.swift": "544b8472194078c47c7c19186be3af7bb50d7c9b062b59822e6fdb1f0306b868",
+    "Sources/SwiftText/Windows.swift": "a7c9f29f5b663ba31999ac6aced161cf54dce3d5bed1a7cb2bcb2b907688027f",
+    "Sources/SwiftTextEBook/EBook.swift": "2fb73dca2b2ba6aa9296d24bb4f1e52a2fb45958d4e29c164934c21b58858914",
+    "Sources/SwiftTextMarkdown/Markdown.swift": "8e7fbeb8d544bd0d48794df7eff679850555e80790d6a77769a4e2ce77bcfe29",
     "Sources/SwiftTextPDF/PDF.swift": "cbaf44fe5b8fe80755489e1eb35f177010a1346563cb426eb054a288590fe51e",
+    "Sources/SwiftTextPDF/PDFTextSegmenter.swift": "25f74aee647d361159c92a45c8588ad1012ecb1fcd8d0bfa9584cfb613dcf589",
     "Sources/SwiftTextPDF/PageLines.swift": "594a6c79aec4c7c89dcf8ed3b7d48a4a0c6634616f2103e2e782c24714beb7f0",
     "Sources/SwiftTextPDF/Styles.swift": "34035be0212b734465951b3eaabbd7ecdb4c4a7f3a01bdbb3584cb9fec0871e5"
   },

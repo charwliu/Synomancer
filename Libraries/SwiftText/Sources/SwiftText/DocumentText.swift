@@ -5,11 +5,6 @@ public enum TextExtractionError: Error, Equatable {
     case invalidDocument, invalidUnit, invalidRange, invalidLimit, oversizedGrapheme, protectedDocument
 }
 
-public enum TextPurpose: Sendable {
-    case llm(maxUTF8Bytes: Int)
-    case speech(maxCharacters: Int)
-}
-
 public enum TextOrigin: String, Sendable, Codable {
     case chapter, pdfPage, ocr, plain, markdown, mixedPDF
 }
@@ -32,7 +27,7 @@ public struct TextChunk: Sendable {
     public let separatorBefore: String
     public let language: String?
 
-    /// Translate an utterance-local speech callback, expanding partial graphemes.
+    /// Map a chunk-local UTF-16 range to its source, expanding partial graphemes.
     public func source(forUTF16 range: NSRange) throws -> TextAnchor {
         let count = text.utf16.count
         guard range.location >= 0, range.location <= count, range.length > 0,
@@ -143,42 +138,25 @@ public struct DocumentText: Sendable {
         return result
     }
 
-    /// Explicit pull per unit. An empty result signals no readable text, not end of document.
-    public func chunks(in index: Int, for purpose: TextPurpose) async throws -> [TextChunk] {
-        let limit: Int
-        let speech: Bool
-        switch purpose {
-        case .llm(let bytes): (limit, speech) = (bytes, false)
-        case .speech(let characters): (limit, speech) = (characters, true)
-        }
+    /// Break the visible text of one unit into whole graphemes within a UTF-8 byte budget.
+    /// Layout separators are returned separately and do not count toward the budget.
+    public func chunks(in index: Int, maxUTF8Bytes limit: Int) async throws -> [TextChunk] {
         guard limit > 0 else { throw TextExtractionError.invalidLimit }
         let unit = try await unit(at: index)
         let text = unit.text
-        let languages = speech ? try unit.speechLanguages() : [:]
-        let boundaries = languages.keys.sorted()
         var result: [TextChunk] = []
         for (span, separator) in unit.spans {
-            var prefix = speech || result.isEmpty ? "" : separator
-            var language = unit.language
-            if !boundaries.isEmpty {
-                var low = 0, high = boundaries.count
-                while low < high {
-                    let mid = low + (high - low) / 2
-                    if boundaries[mid] <= span.lowerBound { low = mid + 1 } else { high = mid }
-                }
-                if low > 0, let tag = languages[boundaries[low - 1]] { language = tag.isEmpty ? nil : tag }
-            }
+            var prefix = result.isEmpty ? "" : separator
             var start = span.lowerBound
             var cursor = start
             var used = 0
             var checked = 0
             func append(until end: String.Index) {
-                let slice = text[start..<end]
-                if !slice.isEmpty && (!speech || !slice.allSatisfy(\.isWhitespace)) {
+                if start < end {
                     let anchor = unit.anchor(document: identity, revision: revision, unit: index,
                                              span: span, range: start..<end)
                     result.append(TextChunk(text: anchor.quote, anchor: anchor,
-                                            separatorBefore: prefix, language: language))
+                                            separatorBefore: prefix, language: unit.language))
                     prefix = ""
                 }
                 start = end
@@ -187,21 +165,12 @@ public struct DocumentText: Sendable {
             while cursor < span.upperBound {
                 if checked % 256 == 0 { try Task.checkCancellation() }
                 checked += 1
-                if let tag = languages[cursor] {
-                    append(until: cursor)
-                    language = tag.isEmpty ? nil : tag
-                }
-                let character = text[cursor]
                 let next = text.index(after: cursor)
-                let cost = speech ? 1 : text[cursor..<next].utf8.count
+                let cost = text[cursor..<next].utf8.count
                 guard cost <= limit else { throw TextExtractionError.oversizedGrapheme }
                 if cost > limit - used { append(until: cursor) }
                 used += cost
                 cursor = next
-                if speech && (character.isNewline || "。！？!?；;".contains(character) ||
-                              (character == "." && (cursor == span.upperBound || text[cursor].isWhitespace))) {
-                    append(until: cursor)
-                }
             }
             append(until: cursor)
         }

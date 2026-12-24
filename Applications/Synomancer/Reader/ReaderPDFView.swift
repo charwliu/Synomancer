@@ -4411,10 +4411,13 @@ struct ReaderPDFView: View {
     private func translateSelection() {
         guard isTabActive, canExtractText else { return }
         if let active = pdfView.selectedOCRText {
+            let text = active.extractedText
+            guard !text.isEmpty else { return }
             translationAnchor = pdfView.visibleOCRSelectionBounds.flatMap { selectionAnchor(for: $0) } ?? .top
-            selectedTranslationText = active.text
+            selectedTranslationText = text
         } else if let selection = pdfView.currentSelection {
-            let text = pdfView.selectedReaderWord ?? ReaderPDFTranslation.text(for: selection)
+            let text = pdfView.selectedReaderWord.map { ReaderPDFTranslation.segmentedText([$0]) }
+                ?? ReaderPDFTranslation.text(for: selection)
             guard !text.isEmpty else { return }
             translationAnchor = selectionAnchor(for: selection)
             selectedTranslationText = text
@@ -4654,7 +4657,8 @@ struct ReaderPDFView: View {
         guard isTabActive, let document, !locked else { throw ReaderChatContextError.noReadableText }
         guard canExtractText else { throw ReaderChatContextError.restrictedPDF }
         guard !document.isEncrypted else { throw ReaderChatContextError.encryptedPDF }
-        let selection = pdfView.selectedOCRText?.text ?? pdfView.selectedReaderWord
+        let selection = pdfView.selectedOCRText?.extractedText
+            ?? pdfView.selectedReaderWord.map { ReaderPDFTranslation.segmentedText([$0]) }
             ?? pdfView.currentSelection.map(ReaderPDFTranslation.text(for:))
         let source = ReaderAISource(title: book.title, author: book.author, format: "PDF")
         guard let context = ReaderChatContext(source: source, currentText: aiCurrentText(), selection: selection) else {
@@ -13807,7 +13811,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
             if modifiers == .command, !event.isARepeat {
                 switch key?.lowercased() {
-                case "c": return editObject?(.copy) == true
+                case "c": return editObject?(.copy) == true || view.copySelectedReaderText()
                 case "x": return editObject?(.cut) == true
                 case "v": return editObject?(.paste) == true
                 default: return false
@@ -14479,7 +14483,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         } else { nil }
         controller.surface.configure(horizontalKey,
                                      spaceTurnsRight: UIDevice.current.userInterfaceIdiom == .pad ? true : nil,
-                                     moveVertically: verticalKey)
+                                     moveVertically: verticalKey,
+                                     canCopy: { [weak view] in view?.canCopySelectedReaderText == true },
+                                     copy: selectsReaderWords ? { [weak view] in _ = view?.copySelectedReaderText() } : nil)
     }
 
     static func dismantleUIViewController(_ controller: ReaderPDFMenuController, coordinator: Coordinator) {

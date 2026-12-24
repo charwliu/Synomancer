@@ -1071,6 +1071,15 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             NSPasteboard.general.setString(text, forType: .string)
         }
 
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self, selectedRange().length > 0,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "c"
+            else { return super.performKeyEquivalent(with: event) }
+            copy(nil)
+            return true
+        }
+
         override func menu(for event: NSEvent) -> NSMenu? {
             guard perform != nil else { return super.menu(for: event) }
             let position = convert(event.locationInWindow, from: nil)
@@ -1347,8 +1356,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         override var keyCommands: [UIKeyCommand]? {
-            guard coordinator?.settings?.sourceSelection != nil else { return super.keyCommands }
             var commands = super.keyCommands ?? []
+            let copy = UIKeyCommand(input: "c", modifierFlags: .command, action: #selector(copy(_:)))
+            copy.wantsPriorityOverSystemBehavior = true
+            commands.append(copy)
+            guard coordinator?.settings?.sourceSelection != nil else { return commands }
             for motion in BrowseMotion.allCases {
                 for input in [motion.rawValue, motion.arrowKey] {
                     let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(moveBrowseCaret(_:)))

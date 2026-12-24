@@ -137,7 +137,7 @@ enum ReaderAIPDFCitation {
             regions.append(contentsOf: passage.regions)
             characters = nextCount
         }
-        let text = texts.joined(separator: "\n")
+        let text = ReaderPDFTranslation.segmentedText(texts, hasOCR: true)
         guard !text.isEmpty else { return nil }
         let label = String(appLocalized: "OCR · Page \(index + 1)")
         let target = ReaderAICitationTarget(label: label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[index],
@@ -147,7 +147,8 @@ enum ReaderAIPDFCitation {
 
     static func captureOCR(_ selection: ReaderPDFOCRSelection, in document: PDFDocument, fingerprint: String,
                            pageIDs: [String]) -> ReaderAITextPassage? {
-        guard !selection.text.isEmpty, let first = selection.fragments.first, let last = selection.fragments.last,
+        let text = selection.extractedText
+        guard !text.isEmpty, let first = selection.fragments.first, let last = selection.fragments.last,
               pageIDs.indices.contains(first.page),
               (1...ReaderAICitationTarget.maximumPDFPages).contains(selection.fragments.count) else { return nil }
         var continuation: [ReaderAIPDFOCRPageRegions] = []
@@ -159,10 +160,10 @@ enum ReaderAIPDFCitation {
             : String(appLocalized: "OCR · Pages \(first.page + 1)–\(last.page + 1)")
         let target = ReaderAICitationTarget(label: label,
             anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[first.page], regions: first.regions),
-            text: selection.text, ocrContinuation: continuation.isEmpty ? nil : continuation
+            text: text, ocrContinuation: continuation.isEmpty ? nil : continuation
         )
         guard resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) != nil else { return nil }
-        return ReaderAITextPassage(text: selection.text, citation: target)
+        return ReaderAITextPassage(text: text, citation: target)
     }
 
     struct ResolvedOCRPage {
