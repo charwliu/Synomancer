@@ -337,12 +337,21 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
           <filter id="matrix" filterUnits="invalid">
             <feColorMatrix type="invalid" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 1  0 0 0 1 0"/>
           </filter>
+          <filter id="negative" color-interpolation-filters="sRGB">
+            <feColorMatrix type="saturate" values="-0.5"/>
+          </filter>
+          <filter id="large" color-interpolation-filters="sRGB">
+            <feColorMatrix type="saturate" values="99999"/>
+          </filter>
           <rect x="4" y="4" width="8" height="8" fill="lime" filter="url(#flood) blur(-2) opacity(.2)"/>
-          <rect x="22" y="4" width="8" height="8" fill="lime" filter="opacity(.2) url(#missing)"/>
+          <rect x="22" y="4" width="8" height="8" fill="lime" filter="grayscale(.5) url(#missing) opacity(.5)"/>
+          <rect x="40" y="4" width="8" height="8" fill="red" filter="url(#missing)"/>
           <rect x="10" y="20" width="8" height="8" fill="lime" filter="url(#blur)"/>
           <rect x="44" y="20" width="8" height="8" fill="lime" filter="url(#empty)"/>
           <rect x="4" y="40" width="8" height="8" fill="red" filter="url(#zero)"/>
           <rect x="22" y="40" width="8" height="8" fill="red" filter="url(#matrix)"/>
+          <rect x="4" y="60" width="8" height="8" fill="#804020" filter="url(#negative)"/>
+          <rect x="22" y="60" width="8" height="8" fill="#804020" filter="url(#large)"/>
         </svg>
         """
         let drawing = try SVGDocument(data: Data(xml.utf8), source: "filter-recovery.svg", limits: SVGLimits()).scene()
@@ -358,12 +367,20 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
         }
         let clear: [UInt8] = [0, 0, 0, 0], green: [UInt8] = [0, 255, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
-        for (x, y, color) in [(8, 8, green), (26, 8, green), (14, 24, clear), (20, 24, clear), (24, 24, green),
+        let red: [UInt8] = [255, 0, 0, 255]
+        for (x, y, color) in [(8, 8, green), (26, 8, green), (44, 8, red), (14, 24, clear), (20, 24, clear), (24, 24, green),
                               (27, 24, clear), (48, 24, clear), (54, 24, green), (64, 24, clear),
-                              (8, 44, clear), (26, 44, blue)] {
+                              (8, 44, clear), (26, 44, blue), (26, 64, red)] {
             let i = (y * 100 + x) * 4
             XCTAssertEqual(Array(system[i..<i + 4]), color, "system (\(x), \(y))")
             XCTAssertEqual(Array(metal[i..<i + 4]), color, "Metal (\(x), \(y))")
+        }
+        // The sRGB luminance of (128, 64, 32) is 75.328. Scaling each channel's
+        // distance from that gray by -0.5 yields (49, 81, 97) after rounding.
+        let negativePixel = (64 * 100 + 8) * 4
+        for (channel, expected) in [49, 81, 97, 255].enumerated() {
+            XCTAssertEqual(Int(system[negativePixel + channel]), expected, accuracy: 1, "system channel \(channel)")
+            XCTAssertEqual(Int(metal[negativePixel + channel]), expected, accuracy: 1, "Metal channel \(channel)")
         }
     }
 

@@ -380,19 +380,27 @@ extension EffectTests {
         }
         let gray = try matrix("type='saturate' values='0'")
         for i in [0, 5, 10] { XCTAssertEqual(Array(gray[i..<i+5]), [0.213, 0.715, 0.072, 0, 0]) }
+        let inverted = try matrix("type='saturate' values='-0.5'")
+        XCTAssertEqual(inverted[0], -0.1805, accuracy: 1e-12)
+        XCTAssertEqual(inverted[1], 1.0725, accuracy: 1e-12)
+        let saturated = try matrix("type='saturate' values='99999'")
+        XCTAssertEqual(saturated[0], 78699.426, accuracy: 1e-8)
+        XCTAssertEqual(saturated[1], -71498.57, accuracy: 1e-8)
         let hue = try matrix("type='hueRotate' values='-270'")
         XCTAssertEqual(hue[2], 1, accuracy: 1e-12)
         XCTAssertEqual(hue[10], -0.574, accuracy: 1e-12)
         XCTAssertEqual(try matrix("type='luminanceToAlpha'").suffix(5), [0.2125, 0.7154, 0.0721, 0, 0])
         let values = identity.enumerated().map { $0.offset == 4 ? "0.25" : String($0.element) }.joined(separator: " ")
         XCTAssertEqual(try matrix("type='unknown' values='\(values)'"), try matrix("values='\(values)'"))
-        for attrs in ["type='unknown'", "type='saturate' values='-1'", "type='saturate' values='2'",
+        for attrs in ["type='unknown'", "type='saturate' values='2 3'",
                       "type='hueRotate' values='30 40'", "values='1 2'", "values='\(values) 2'"] {
             XCTAssertEqual(try matrix(attrs), identity)
         }
         let excessive = String(repeating: "1e100 ", count: 20)
-        XCTAssertThrowsError(try matrix("values='\(excessive)'")) {
-            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected matrix coefficient limit") }
+        for attrs in ["values='\(excessive)'", "type='saturate' values='1e100'", "type='saturate' values='-1e100'"] {
+            XCTAssertThrowsError(try matrix(attrs)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail("expected matrix coefficient limit") }
+            }
         }
     }
 }
@@ -449,7 +457,7 @@ extension EffectTests {
 
     func testInvalidCSSFilterListPreservesUnfilteredObject() throws {
         for token in ["contrast(2) unknown() opacity()", "brightness(-1)", "opacity(1px)", "hue-rotate(1)",
-                      "saturate(1 2)", "sepia(20%) trailing", "invert(1),blur()", "grayscale(30%"] {
+                      "saturate(1 2)", "saturate(-.5)", "sepia(20%) trailing", "invert(1),blur()", "grayscale(30%"] {
             let drawing = try scene("<rect width='40' height='20' filter='\(token)'/>")
             XCTAssertTrue(groups(drawing).isEmpty, token)
             XCTAssertNotNil(drawing.hitTest(.init(x: 10, y: 10)), token)

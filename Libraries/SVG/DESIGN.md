@@ -330,6 +330,20 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
    - with-baseline-shift-and-rotate 标为 UB，白底合成后仍超差，单独保留记录。
 5. 像素对照不验证交互。已在两端复现 fill 为 none、stroke-width 为 4、pointer-events 为 stroke 的水平线中心无法命中。应补描边轮廓、虚线空隙、端帽、非缩放描边和裁剪交集的命中断言。
 
+#### MVG 第四十三阶段滤镜差异复核
+
+- 两个 `feColorMatrix type="saturate"` 用例使用 `-0.5` 与 `99999`。共享场景依照 [Filter Effects Level 1 的 feColorMatrix 定义](https://www.w3.org/TR/filter-effects-1/#feColorMatrixElement) 将有限实数编译成矩阵，沿用矩阵系数上限和滤镜插值空间。CSS `saturate()` 仍按自身的非负参数语法处理。两例的 SVG 标题均标为 UB，参考 PNG 字节相同。保留上游图像与比较阈值，另用独立期望像素验证负系数产生的颜色以及大系数后的通道裁剪。
+- `invalid-FuncIRI.svg` 的参考图隐藏对象，`one-invalid-url-in-list.svg` 的参考图保留其他滤镜函数。根据 [Filter Effects Level 1 的 filter 属性定义](https://www.w3.org/TR/filter-effects-1/#FilterProperty)，缺失或类型错误的引用使整条滤镜链失效。两个后端沿用同一场景回退，用独立像素断言验证原色、透明度，以及缺失引用两侧的滤镜函数均未执行。
+
+两个平台测得相同的平均 RGBA 通道差。四例仍计入全量调查的参考图超差。
+
+| 用例 | 系统 | Metal |
+| --- | ---: | ---: |
+| `type=saturate-with-a-large-coefficient.svg` | 92.717 | 92.769 |
+| `type=saturate-with-negative-coefficient.svg` | 69.060 | 69.125 |
+| `invalid-FuncIRI.svg` | 81.601 | 81.603 |
+| `one-invalid-url-in-list.svg` | 39.521 | 39.523 |
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

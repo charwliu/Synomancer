@@ -9,6 +9,7 @@ import GraphicsCore
 
 private let identityRGBA: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0]
 private let transparentRGBA = [Double](repeating: 0, count: 20)
+private let colorMatrixCoefficientLimit = Double(Float.greatestFiniteMagnitude) / 8
 private let subregionKeys = ["x", "y", "width", "height"]
 private let builtInInputs: Set<String> = ["SourceGraphic", "SourceAlpha", "BackgroundImage", "BackgroundAlpha",
                                          "FillPaint", "StrokePaint"]
@@ -27,13 +28,15 @@ extension SceneBuilder {
         guard let value = values.first else { return identityRGBA }
         if type == "matrix" {
             guard values.count == count else { return identityRGBA }
-            guard values.allSatisfy({ abs($0) <= Double(Float.greatestFiniteMagnitude) / 8 }) else {
+            guard values.allSatisfy({ abs($0) <= colorMatrixCoefficientLimit }) else {
                 throw SVGError.limitExceeded
             }
             return values
         }
         if type == "saturate" {
-            guard (0...1).contains(value) else { return identityRGBA }
+            // feColorMatrix accepts real coefficients in Filter Effects Level 1.
+            // CSS saturate() has its own nonnegative argument grammar.
+            guard abs(value) <= colorMatrixCoefficientLimit else { throw SVGError.limitExceeded }
             return colorRotation(scale: value, rotation: 0)
         }
         let angle = value.truncatingRemainder(dividingBy: 360) * .pi / 180
