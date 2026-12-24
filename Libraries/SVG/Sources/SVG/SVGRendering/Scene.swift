@@ -137,8 +137,13 @@ public struct SVGScene: Sendable {
  * @brief 将已解析的 `SVGDocument` 与 CSS 级联结果遍历展开为 `SVGScene` 的有状态构建器。
  */
 final class SceneBuilder {
+    static let renderableElements: Set<String> = [
+        "a", "circle", "ellipse", "g", "image", "line", "path", "polygon", "polyline", "rect", "svg", "switch", "text", "use"
+    ]
+
     /// @brief 待构建的源 SVG 文档。
     let document: SVGDocument
+    let conditions: SVGConditions
     /// @brief 可选的文本排版与图像解码提供器。
     let text: (any SVGTextProvider)?
     /// @brief 场景构建期间收集的字体资源集合。
@@ -225,8 +230,10 @@ final class SceneBuilder {
      * @param resources 外部预先供给的附属二进制资源映射。
      */
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
-         text: (any SVGTextProvider)?, resources: [String: SVGResource], hasSheets: Bool) {
+         text: (any SVGTextProvider)?, resources: [String: SVGResource], hasSheets: Bool,
+         conditions: SVGConditions) {
         self.hasSheets = hasSheets
+        self.conditions = conditions
         segments = document.limits.pathElements
         supplied = resources
         encodedRemaining = document.limits.inputBytes
@@ -444,6 +451,12 @@ final class SceneBuilder {
         if definition == nil, ["defs", "title", "desc", "metadata", "style", "linearGradient", "radialGradient",
             "pattern", "marker", "clipPath", "mask", "filter"].contains(node.name) { return }
         if node.name == "symbol" && root != id { return }
+        // A switch is not clip geometry. Definition containers keep their
+        // original semantics, while their renderable children test conditions.
+        if output.clipping && node.name == "switch" { return }
+        if definition == nil || Self.renderableElements.contains(node.name) {
+            guard conditions.matches(node) else { return }
+        }
         let tree = Tree(nodes: document.nodes, root: root)
         let style: CSSComputedStyle
         var shared: PathStyle?
@@ -520,6 +533,16 @@ final class SceneBuilder {
         switch node.name {
         case "svg", "symbol", "g", "a", "marker", "pattern", "mask", "clipPath":
             children = node.children[...]
+        case "switch":
+            // Select before evaluating display or visibility on the child.
+            for child in node.children {
+                try gradients.charge()
+                let candidate = document.nodes[child]
+                if Self.renderableElements.contains(candidate.name), conditions.matches(candidate) {
+                    children = [child]
+                    break
+                }
+            }
         case "image":
             if (style["visibility"]?.tokens ?? "visible") == "visible" {
                 bounds = try image(id, shapes, world: world, instance: instance, link: link)

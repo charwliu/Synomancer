@@ -214,8 +214,13 @@ final class TextContent {
             cursor = end
             guard i < node.children.count else { break }
             let child = node.children[i]
-            let name = tree.nodes[child].name
+            let element = tree.nodes[child]
+            let name = element.name
             if ["title", "desc", "metadata"].contains(name) { continue }
+            if !builder.conditions.matches(element) {
+                try builder.gradients.charge()
+                continue
+            }
             guard ["tspan", "textPath", "a"].contains(name) else { throw SVGError.unsupported(name) }
             // A nested textPath cannot start a second path or consume
             // character positions from the valid outer text.

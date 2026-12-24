@@ -138,23 +138,33 @@ public struct SVGDocument: Sendable {
     public func scene(viewport: Size2D? = nil, sheets: [CSSSheet] = [],
         inherited: CSSComputedStyle? = nil, resources: [String: SVGResource] = [:],
         text: (any SVGTextProvider)? = nil) throws -> SVGScene {
+        try scene(viewport: viewport, sheets: sheets, inherited: inherited, resources: resources, text: text,
+                  preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// Allows a reproducible language environment for reference image comparisons.
+    @_spi(Testing) public func scene(viewport: Size2D? = nil, sheets: [CSSSheet] = [],
+        inherited: CSSComputedStyle? = nil, resources: [String: SVGResource] = [:],
+        text: (any SVGTextProvider)? = nil, preferredLanguages: [String]) throws -> SVGScene {
         try Task.checkCancellation()
         let size = try (viewport ?? intrinsic ?? Size2D(width: 300, height: 150)).checked()
         do {
-            return try builder(size, sheets: sheets, inherited: inherited, resources: resources, text: text).build()
+            return try builder(size, sheets: sheets, inherited: inherited, resources: resources, text: text,
+                               conditions: SVGConditions(languages: preferredLanguages)).build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
         catch is GraphicsValueError { throw SVGError.invalidGeometry }
     }
 
     func builder(_ size: Size2D, sheets: [CSSSheet] = [], inherited: CSSComputedStyle? = nil,
-                 resources: [String: SVGResource] = [:], text: (any SVGTextProvider)?) throws -> SceneBuilder {
+                 resources: [String: SVGResource] = [:], text: (any SVGTextProvider)?,
+                 conditions: SVGConditions) throws -> SceneBuilder {
         guard sheets.count <= 256 - styles.count else { throw SVGError.limitExceeded }
         let media = CSSSyntax.Media(viewport: size)
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
         let resolved = try resolvedSheets(sheets + active, resources: resources)
         let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
         return SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited,
-                            text: text, resources: resources, hasSheets: !resolved.isEmpty)
+                            text: text, resources: resources, hasSheets: !resolved.isEmpty, conditions: conditions)
     }
 }

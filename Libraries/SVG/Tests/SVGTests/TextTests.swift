@@ -1,6 +1,6 @@
 import Foundation
 import GraphicsCore
-import SVG
+@_spi(Testing) import SVG
 import SVGSystemRenderer
 import XCTest
 
@@ -14,6 +14,19 @@ final class TextTests: XCTestCase {
 
     private func layouts(_ scene: SVGScene) -> [SVGTextLayout] {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
+    }
+
+    func testConditionalSpanDoesNotConsumeCharacterPositions() throws {
+        let xml = """
+        <svg width="150" height="60"><text y="30" x="10 60" font-size="20">A<tspan
+          systemLanguage="ru-RU" fill="red">X</tspan><tref requiredExtensions="urn:unsupported"/>B</text></svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "text.svg", limits: SVGLimits())
+        let english = try doc.scene(text: SVGCoreTextProvider(), preferredLanguages: ["en"])
+        let russian = try doc.scene(text: SVGCoreTextProvider(), preferredLanguages: ["ru"])
+        XCTAssertEqual(layouts(english).first?.geometry.mapping.coverage.source.text, "AB")
+        XCTAssertEqual(layouts(russian).first?.geometry.mapping.coverage.source.text, "AXB")
+        XCTAssertEqual(english.hitTest(.init(x: 65, y: 24))?.text?.sources.first?.bounds, 1..<2)
     }
 
     func testDecorationOrderOpacityAndExpansionLimit() throws {

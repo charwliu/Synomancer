@@ -213,8 +213,7 @@ extension SceneBuilder {
             guard let targetID = document.ids[String(href.dropFirst())],
                   !ancestors.contains(targetID) else { return [] }
             let referenced = document.nodes[targetID]
-            guard ["svg", "g", "a", "use", "path", "rect", "circle", "ellipse", "line",
-                   "polygon", "polyline", "text", "image"].contains(referenced.name) else { return [] }
+            guard Self.renderableElements.contains(referenced.name) else { return [] }
             let content = try expand(targetID, key: key(referenced.key), user: user, mapping: mapping,
                                      placement: world, target: visible)
             try reserve(visible, in: world)
@@ -242,7 +241,7 @@ extension SceneBuilder {
             // The child has its own CSS, IDs and viewport. Share remaining work
             // quotas and font leases, but never expose its links or hit regions.
             let local = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: frame.origin.x, ty: frame.origin.y)
-            let child = try doc.builder(size, text: text)
+            let child = try doc.builder(size, text: text, conditions: conditions)
             child.fonts = fonts
             child.serial = serial
             child.remainingPixels = remainingPixels

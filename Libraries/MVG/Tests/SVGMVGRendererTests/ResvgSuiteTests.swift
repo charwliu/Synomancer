@@ -4,7 +4,7 @@ import GraphicsCore
 import ImageIO
 import Metal
 import MVG
-import SVG
+@_spi(Testing) import SVG
 import SVGSystemRenderer
 import SVGMVGRenderer
 import XCTest
@@ -192,7 +192,8 @@ final class ResvgSuiteTests: XCTestCase {
         do {
             let doc = try SVGDocument(data: data, source: "tests/" + name, limits: SVGLimits())
             stage = "scene"
-            scene = try doc.scene(resources: resources, text: SVGCoreTextProvider())
+            // The pinned language references use resvg's generic English preference.
+            scene = try doc.scene(resources: resources, text: SVGCoreTextProvider(), preferredLanguages: ["en"])
         } catch {
             try Task.checkCancellation()
             return ["system", "metal"].map { Result(name: name, backend: $0, status: stage, detail: String(describing: error)) }

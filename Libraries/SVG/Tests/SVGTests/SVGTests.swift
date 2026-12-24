@@ -1,7 +1,7 @@
 import CSS
 import Foundation
 import GraphicsCore
-@_spi(MVG) import SVG
+@_spi(MVG) @_spi(Testing) import SVG
 import XCTest
 
 @MainActor
@@ -15,6 +15,63 @@ final class SVGTests: XCTestCase {
             guard case let .path(elements, paint, _) = $0 else { return nil }
             return (elements, paint)
         }
+    }
+
+    func testSwitchSelectsFirstEligibleChildBeforeDisplay() throws {
+        let doc = try document("""
+        <svg width="120" height="50" xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:foreign">
+          <style>#hidden { display: none }</style>
+          <switch transform="translate(10 0)" fill="lime">
+            <title>Group label</title>
+            <f:rect width="100" height="50"/>
+            <random><rect width="100" height="50"/></random>
+            <image href="missing.png" requiredExtensions="urn:unsupported" width="10" height="10"/>
+            <rect width="10" height="10" requiredFeatures="http://www.w3.org/TR/SVG11/feature#Animation"/>
+            <rect width="10" height="10" requiredFeatures="http://www.w3.org/TR/SVG11/feature#Shape http://www.w3.org/TR/SVG11/feature#CoreAttribute"/>
+            <rect width="10" height="10" systemLanguage="en-*"/>
+            <rect id="preferred" width="10" height="10" aria-label="Preferred" systemLanguage="is, EN-gb, he"
+                  requiredFeatures="http://www.w3.org/TR/SVG11/feature#Structure http://www.w3.org/TR/SVG11/feature#Shape"/>
+            <rect id="fallback" x="20" width="10" height="10" aria-label="Fallback"/>
+          </switch>
+          <switch>
+            <rect id="hidden" x="50" width="10" height="10"/>
+            <rect x="60" width="10" height="10"/>
+          </switch>
+          <switch>
+            <rect x="70" width="10" height="10" visibility="hidden"/>
+            <rect x="80" width="10" height="10"/>
+          </switch>
+          <g requiredExtensions=""><rect x="90" width="10" height="10"/></g>
+          <rect x="100" width="10" height="10" systemLanguage=""/>
+        </svg>
+        """)
+        let matching = [["en"], ["EN_gb"], ["en-US", "is"], ["iw"]]
+        for languages in matching + [["en-US"], ["eng"], []] {
+            let scene = try doc.scene(preferredLanguages: languages)
+            let preferred = matching.contains(languages)
+            XCTAssertEqual(scene.hitTest(.init(x: 15, y: 5))?.instance.node, preferred ? "preferred" : nil)
+            XCTAssertEqual(scene.hitTest(.init(x: 35, y: 5))?.instance.node, preferred ? nil : "fallback")
+            XCTAssertEqual(scene.accessibility.map(\.label), [preferred ? "Preferred" : "Fallback"])
+            let drawings = paths(scene)
+            XCTAssertEqual(drawings.count, 1)
+            guard case .color(let color) = drawings.first?.paint.fill else { return XCTFail() }
+            XCTAssertEqual(color.channels, .init(0, 1, 0, 1))
+        }
+    }
+
+    func testSwitchDoesNotContributeClipGeometry() throws {
+        let doc = try document(##"""
+        <svg width="40" height="20">
+          <clipPath id="clip" systemLanguage="ru">
+            <switch><rect width="10" height="10"/></switch>
+            <rect x="20" width="10" height="10"/>
+          </clipPath>
+          <rect width="40" height="20" clip-path="url(#clip)"/>
+        </svg>
+        """##)
+        let scene = try doc.scene(preferredLanguages: ["en"])
+        XCTAssertNil(scene.hitTest(.init(x: 5, y: 5)))
+        XCTAssertNotNil(scene.hitTest(.init(x: 25, y: 5)))
     }
 
     func testNestedViewportClipAndVisibleOverflow() throws {
