@@ -13581,7 +13581,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkNoteNarrationViewport()
         try await checkMarkdownMath()
-        checkMarkdownBlockEditing()
+        checkMarkdownBlockSourceRanges()
         checkMarkdownMermaidProjection()
         checkMarkdownEmptyCodeFences()
         try checkMarkdownNoteLinks()
@@ -13590,10 +13590,10 @@ struct ReaderLibraryTests {
         checkMarkdownModeTransfer()
         checkNoteSourceReturn()
         checkNotePassageLayoutDelivery()
-        checkMarkdownTableEditing()
+        checkReadOnlyMarkdownTables()
         checkMarkdownSourceSyntax()
         await checkMarkdownFencedCodeSyntax()
-        checkMarkdownTasks()
+        checkReadOnlyMarkdownTasks()
         checkMarkdownFormatting()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
@@ -13909,23 +13909,29 @@ struct ReaderLibraryTests {
         let source = (leading + [swift] + following).joined(separator: "\r\n\r\n")
 
         let preview = ReaderMarkdownDocument(source, renderedMermaid: [])
-        let edits = preview.blocks.compactMap { preview.editableBlock(at: $0.range.lowerBound) }
-        precondition(edits.map(\.kind) == Array(repeating: .code, count: 7))
-        precondition(edits.compactMap { $0.text(in: source) }
-                     == [swift, untyped, whitespace, quoted, listed, nestedExample, unfinished])
+        let display = preview.text as NSString
+        // The outer fence of the nested example is hidden, while its literal inner fence remains selectable.
+        let fences = [swift, untyped, whitespace, quoted, listed, swift, unfinished]
+        var offset = 0
+        for fence in fences {
+            let range = display.range(of: fence, range: NSRange(offset..<display.length))
+            precondition(range.location != NSNotFound, fence)
+            let raw = preview.sourceSelectionForModeSwitch(range)!
+            precondition((source as NSString).substring(with: raw).utf8.elementsEqual(fence.utf8))
+            offset = NSMaxRange(range)
+        }
         precondition(preview.text.hasPrefix("开头 🙂\n" + swift) && preview.text.hasSuffix("末尾 文本。\n" + unfinished))
         precondition(preview.source.utf8.elementsEqual(source.utf8))
 
         let filled = "```swift\r\n    let value = \"杭州🙂\"\r\n```"
-        let changed = edits[0].replacing(in: source, expecting: source, with: filled)!
-        precondition(changed.utf8.elementsEqual((leading + [filled] + following).joined(separator: "\r\n\r\n").utf8))
+        let changed = (leading + [filled] + following).joined(separator: "\r\n\r\n")
         let filledPreview = ReaderMarkdownDocument(changed, renderedMermaid: [])
         let code = filledPreview.blocks.compactMap(\.code).first!
         precondition(code.language == "swift" && code.text == "    let value = \"杭州🙂\"\r\n")
         precondition(!filledPreview.text.contains(filled))
         let readOnly = ReaderMarkdownDocument(swift)
         precondition(readOnly.text.isEmpty)
-        print("Empty ordinary code fences stayed visible, editable, and byte-exact until filled")
+        print("Empty code fences remained visible with byte-exact source positions")
     }
 
     @MainActor
@@ -13985,7 +13991,7 @@ struct ReaderLibraryTests {
         print("Streaming story prefixes retained Markdown source, list, table, formula and fenced code")
     }
 
-    private static func checkMarkdownTableEditing() {
+    private static func checkReadOnlyMarkdownTables() {
         let original = [
             "开始", "", "| **名称** | 数字 | 字面值 |", "| :--- | ---: | :---: |",
             #"| 甲\|乙 | | 三 | ignored |"#, "| 少一格 |", "| | | |", "", "尾声"
@@ -14005,37 +14011,22 @@ struct ReaderLibraryTests {
         precondition(document.text == "开始\n\u{FFFC}\n尾声")
         precondition(document.copyWithFormulas(in: NSRange(location: 3, length: 1))?.contains("甲|乙\t\t三") == true)
 
-        let changed = table.changed(.cell(row: 1, column: 1, value: "9|10"), in: original)!
-        let expected = original.replacingOccurrences(of: #"| 甲\|乙 | | 三"#, with: #"| 甲\|乙 |9\|10 | 三"#)
-        precondition(changed.utf8.elementsEqual(expected.utf8))
-        let (_, edited) = model(changed)
-        let missing = edited.changed(.cell(row: 2, column: 2, value: "补齐"), in: changed)!
-        let (_, widened) = model(missing)
-        precondition(widened.rows.count == 4 && widened.cellSource(row: 2, column: 1, in: missing).isEmpty)
-        precondition(widened.cellSource(row: 2, column: 2, in: missing) == "补齐")
-        let added = widened.changed(.insertColumn(after: 1), in: missing)!
-        let (_, four) = model(added)
-        precondition(four.columns == 4 && four.cellSource(row: 1, column: 3, in: added) == "三")
-        precondition(added.contains("ignored") && added.hasSuffix("\r\n\r\n尾声"))
-        let removed = four.changed(.removeColumn(2), in: added)!
-        let (_, three) = model(removed)
-        precondition(three.columns == 3 && three.cellSource(row: 1, column: 2, in: removed) == "三")
-        let rowAdded = three.changed(.insertRow(after: 0), in: removed)!
-        let (_, withNewRow) = model(rowAdded)
-        precondition(withNewRow.rows.count == 5)
-        precondition(withNewRow.cellSource(row: 1, column: 0, in: rowAdded).isEmpty)
-        let undoNewRow = withNewRow.changed(.removeRow(1), in: rowAdded)!
-        precondition(undoNewRow.utf8.elementsEqual(removed.utf8))
+        precondition(table.cellSource(row: 1, column: 1, in: original).isEmpty)
+        precondition(table.cellSource(row: 2, column: 2, in: original).isEmpty)
+        precondition(document.source.utf8.elementsEqual(original.utf8))
+        let selected = document.sourceSelectionForModeSwitch(NSRange(location: 3, length: 1))
+        precondition(selected == table.sourceRange)
+
         let empty = "before\n\n| | |\n| --- | --- |\n| | |\n\nafter"
         let (emptyDocument, emptyTable) = model(empty)
         precondition(emptyDocument.text == "before\n\u{FFFC}\nafter")
         precondition(emptyTable.rows.count == 2)
         precondition(ReaderMarkdownDocument("```\n| | |\n| --- | --- |\n```", inlineTables: true)
             .blocks.compactMap(\.table).isEmpty)
-        print("Markdown table editing preserved source offsets, escaped pipes, ragged rows, and adjacent CRLF prose")
+        print("Read-only Markdown tables retained source ranges, escaped pipes, ragged rows, and adjacent CRLF prose")
     }
 
-    private static func checkMarkdownBlockEditing() {
+    private static func checkMarkdownBlockSourceRanges() {
         let source = [
             "前文 🙂 \\(a+b\\)。", "", "$$", "\\frac{1}{2}", "$$", "",
             "~~~swift", "    let value = 1", "    print(value)", "~~~", "",
@@ -14044,26 +14035,15 @@ struct ReaderLibraryTests {
         let document = ReaderMarkdownDocument(source)
         let formulas = document.blocks.flatMap(\.runs).filter { $0.formula != nil }
         precondition(formulas.count == 2)
-        let inline = document.editableBlock(at: formulas[0].range.lowerBound)!
-        precondition(inline.kind == .formula && inline.text(in: source) == "\\(a+b\\)")
-        let display = document.editableBlock(at: formulas[1].range.lowerBound)!
-        precondition(display.kind == .formula && display.text(in: source) == "$$\r\n\\frac{1}{2}\r\n$$")
-        let codeBlocks = document.blocks.filter {
-            if case .codeBlock = $0.kind { return true }
-            return false
-        }
-        precondition(codeBlocks.count == 2)
-        let code = document.editableBlock(at: codeBlocks[0].range.lowerBound)!
-        let codeText = "~~~swift\r\n    let value = 1\r\n    print(value)\r\n~~~"
-        precondition(code.kind == .code && code.text(in: source) == codeText)
-        let diagram = document.editableBlock(at: codeBlocks[1].range.lowerBound)!
-        let diagramText = "```mermaid\r\nflowchart LR\r\n  A --> B\r\n```"
-        precondition(diagram.kind == .diagram && diagram.text(in: source) == diagramText)
-        precondition(inline.replacing(in: source + "changed", expecting: source, with: "$x$") == nil)
-        let updated = code.replacing(in: source, expecting: source, with: codeText.replacingOccurrences(of: "1", with: "2"))
-        let expected = source.replacingOccurrences(of: "let value = 1", with: "let value = 2")
-        precondition(updated?.utf8.elementsEqual(expected.utf8) == true)
-        print("Markdown block edits preserved CRLF, delimiters, adjacent Unicode and code indentation")
+        let raw = source as NSString
+        let ranges = formulas.compactMap(\.sourceRange).map { raw.substring(with: NSRange($0)) }
+        precondition(ranges == ["\\(a+b\\)", "$$\r\n\\frac{1}{2}\r\n$$"])
+        let codes = document.blocks.compactMap(\.code)
+        precondition(codes.count == 2)
+        precondition(codes[0].language == "swift" && codes[0].text == "    let value = 1\r\n    print(value)\r\n")
+        precondition(codes[0].lines.map { raw.substring(with: NSRange($0.source)) }.joined() == codes[0].text)
+        precondition(codes[1].language == "mermaid" && codes[1].text == "flowchart LR\r\n  A --> B\r\n")
+        print("Markdown blocks retained formula ranges, code indentation and CRLF source lines")
     }
 
     private static func checkMarkdownMermaidProjection() {
@@ -14074,7 +14054,7 @@ struct ReaderLibraryTests {
         let waiting = ReaderMarkdownDocument(source, renderedMermaid: [])
         let requests = waiting.blocks.compactMap(\.mermaid)
         precondition(requests.count == 2)
-        precondition(requests.map { $0.edit.text(in: source) } == [flow, invalid])
+        precondition(requests.map { (source as NSString).substring(with: NSRange($0.sourceRange)) } == [flow, invalid])
         precondition(waiting.text.contains("A[港口] -->|送达| B") && waiting.text.contains("A->>B: Hello"))
 
         let document = ReaderMarkdownDocument(source, renderedMermaid: [requests[0].source])
@@ -14082,14 +14062,9 @@ struct ReaderLibraryTests {
         let range = NSRange(rendered.range)
         precondition(document.source.utf8.elementsEqual(source.utf8))
         precondition(document.text.contains("前文 🙂\n\u{FFFC}") && document.text.contains("A[\r\n"))
-        precondition(document.editableBlock(at: range.location)?.text(in: source) == flow)
-        precondition(document.visibleRange(overlapping: requests[0].edit.sourceRange) == range)
+        precondition(document.visibleRange(overlapping: NSRange(requests[0].sourceRange)) == range)
         precondition(document.copyWithFormulas(in: range)?.contains("A[港口] -->|送达| B") == true)
         precondition(document.translation(in: range).contains("港口"))
-        let repaired = requests[1].edit.replacing(in: source, expecting: source,
-                                                   with: invalid.replacingOccurrences(of: "A[", with: "A --> B"))
-        let expected = source.replacingOccurrences(of: invalid, with: invalid.replacingOccurrences(of: "A[", with: "A --> B"))
-        precondition(repaired?.utf8.elementsEqual(expected.utf8) == true)
         print("Markdown Mermaid projection preserved fence anchors, fallback source, and adjacent CRLF prose")
 
         let empty = "~~~Mermaid\r\n~~~~"
@@ -14102,45 +14077,38 @@ struct ReaderLibraryTests {
         let draft = ["前文 🙂", empty, whiteSpace, "> " + quoted, "- " + listed, literal, html, "后文。", opening]
             .joined(separator: "\r\n\r\n")
         let draftPreview = ReaderMarkdownDocument(draft, renderedMermaid: [])
-        let editable = draftPreview.blocks.compactMap { draftPreview.editableBlock(at: $0.range.lowerBound) }
-            .filter { $0.kind == .diagram }
-        precondition(editable.compactMap { $0.text(in: draft) } == [empty, whiteSpace, quoted, listed, opening])
+        let display = draftPreview.text as NSString
+        var offset = 0
+        for fence in [empty, whiteSpace, quoted, listed, opening] {
+            let range = display.range(of: fence, range: NSRange(offset..<display.length))
+            precondition(range.location != NSNotFound, fence)
+            let raw = draftPreview.sourceSelectionForModeSwitch(range)!
+            precondition((draft as NSString).substring(with: raw).utf8.elementsEqual(fence.utf8))
+            offset = NSMaxRange(range)
+        }
         precondition(draftPreview.blocks.compactMap(\.mermaid).isEmpty)
         precondition(draftPreview.text.hasSuffix("后文。\n" + opening))
-        let changed = editable.last?.replacing(in: draft, expecting: draft, with: flow)
-        precondition(changed?.utf8.elementsEqual((String(draft.dropLast(opening.count)) + flow).utf8) == true)
-        precondition(changed.map { ReaderMarkdownDocument($0, renderedMermaid: []).blocks.compactMap(\.mermaid).count } == 1)
-        print("Empty Mermaid fences stayed visible and editable across CRLF, quotes, lists, and end-of-note drafts")
+        let completed = String(draft.dropLast(opening.count)) + flow
+        precondition(ReaderMarkdownDocument(completed, renderedMermaid: []).blocks.compactMap(\.mermaid).count == 1)
+        print("Empty Mermaid fences remained visible with source positions across CRLF, quotes and lists")
     }
 
-    private static func checkMarkdownTasks() {
+    private static func checkReadOnlyMarkdownTasks() {
         let source = "先看 $E=mc^2$。\r\n\r\n- [ ] 重复 👀\r\n  - [X] **重复 👀**\r\n"
             + "  - [x] $x^2$\r\n\r\n> 1. [ ] 引用\r\n> 2. [ ]\r\n\r\n"
             + "- 普通\r\n  [x] 接着写\r\n- \\[x] 转义\r\n- [x]紧接文字\r\n\r\n"
             + "```\r\n- [x] 代码\r\n```"
         let document = ReaderMarkdownDocument(source)
-        let tasks = document.blocks.compactMap(\.task)
-        precondition(tasks.map(\.isChecked) == [false, true, true, false, false],
-                     "Unexpected task states: \(tasks.map(\.isChecked)), rendered: \(document.text)")
+        precondition(document.text.filter { $0 == "☑" || $0 == "☐" } == "☐☑☑☐☐", document.text)
         let visible = document.text as NSString
-        for task in tasks {
-            let box = visible.substring(with: NSRange(location: task.displayOffset, length: 1))
-            precondition(box == (task.isChecked ? "☑" : "☐"))
-        }
         precondition(document.text.contains("☐  重复 👀") && document.text.contains("☑  重复 👀"))
         precondition(document.text.contains("[x] 接着写") && document.text.contains("[x] 转义"))
         precondition(document.text.contains("[x]紧接文字") && document.text.contains("- [x] 代码"))
-        let toggled = tasks[1].toggled(in: source)!
-        let expected = source.replacingOccurrences(of: "[X] **重复 👀**", with: "[ ] **重复 👀**")
-        precondition(toggled.utf8.elementsEqual(expected.utf8))
-        precondition(zip(toggled.utf8, source.utf8).filter { $0 != $1 }.count == 1)
-        precondition(tasks[1].toggled(in: toggled) == nil)
-        let reparsed = ReaderMarkdownDocument(toggled)
-        precondition(reparsed.blocks.compactMap(\.task).map(\.isChecked) == [false, false, true, false, false])
         let selected = visible.range(of: "重复 👀", options: .backwards)
         let original = document.sourceRanges(in: selected)
         precondition(original?.map { (source as NSString).substring(with: NSRange($0)) }.joined() == "重复 👀")
-        print("Markdown tasks toggle one UTF-8 byte and preserve repeated, nested and ordered items, formulas and CRLF")
+        precondition(document.source.utf8.elementsEqual(source.utf8))
+        print("Read-only Markdown tasks retained checked states in nested and ordered lists without changing source")
     }
 
     private static func checkMarkdownFormatting() {
@@ -14678,8 +14646,8 @@ struct ReaderLibraryTests {
         precondition(listFormulas.compactMap { $0.formula?.display } == [false, false, false, true])
         precondition(listPreview.text.split(separator: "\n").prefix(5).allSatisfy { $0.hasPrefix("•  ") && $0.hasSuffix("。") })
         precondition(listPreview.text.contains("代码 $$x$$ 和转义 $$y$$。"))
-        let firstFormula = listPreview.editableBlock(at: listFormulas[0].range.lowerBound)
-        precondition(firstFormula?.text(in: sample) == #"$$\frac{1}{6}$$"#)
+        let firstFormula = listFormulas[0].sourceRange!
+        precondition((sample as NSString).substring(with: NSRange(firstFormula)) == #"$$\frac{1}{6}$$"#)
         let syntaxFormulas = MarkdownSyntax.spans(in: sample).filter { $0.kind == .formula }
         precondition(syntaxFormulas.map { (sample as NSString).substring(with: $0.range) }
                      == [#"$$\frac{1}{6}$$"#, #"$$\frac{1}{12}$$"#, #"$$\frac{1}{7}$$"#, displayOnOneLine])

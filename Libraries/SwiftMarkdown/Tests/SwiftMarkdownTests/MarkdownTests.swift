@@ -51,8 +51,10 @@ final class MarkdownTests: XCTestCase {
         let next = MarkdownParser.parseNote(source)
         let tables = MarkdownTable.recognized(in: source, parsed: next)
         let table = try XCTUnwrap(tables.first)
-        let changed = try XCTUnwrap(table.changed(.cell(row: 1, column: 0, value: "新 👩🏽‍💻"), in: source))
-        XCTAssertEqual(changed, source.replacingOccurrences(of: "| 👩🏽‍💻 |", with: "| 新 👩🏽‍💻 |"))
+        XCTAssertEqual(table.alignments, [.left, .center])
+        XCTAssertEqual(table.cellSource(row: 1, column: 0, in: source), "👩🏽‍💻")
+        XCTAssertEqual(String(MarkdownTable.displayCell(table.cellSource(row: 1, column: 1, in: source)).characters), "a|b")
+        XCTAssertEqual((source as NSString).substring(with: table.sourceRange), String(source.dropLast()))
 
         let mixed = #"""
         中文 👩🏽‍💻 $x$ and `$literal$`.

@@ -3,26 +3,12 @@ import Foundation
 /// The original GFM table syntax, with offsets in the note's UTF-16 source.
 public struct MarkdownTable: Equatable, Identifiable, Sendable {
     public enum Alignment: String, CaseIterable, Sendable { case left, center, right }
-    public enum Mutation: Sendable {
-        case cell(row: Int, column: Int, value: String)
-        case insertRow(after: Int)
-        case removeRow(Int)
-        case insertColumn(after: Int)
-        case removeColumn(Int)
-        case alignColumn(Int, Alignment)
-    }
-
     public struct Row: Equatable, Sendable {
-        public let line: NSRange
-        public let fullLine: NSRange
-        public let leading: String
-        public let trailing: String
-        public let fields: [NSRange]
+        let line: NSRange
         public let contents: [NSRange]
 
-        public init(text: NSString, line: NSRange, fullLine: NSRange) {
+        init(text: NSString, line: NSRange) {
             self.line = line
-            self.fullLine = fullLine
             var pipes: [Int] = []
             var escaped = false
             for offset in line.location..<NSMaxRange(line) {
@@ -35,48 +21,32 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
             var end = NSMaxRange(line)
             if pipes.first == trimmed.location { start = pipes.removeFirst() + 1 }
             if pipes.last == NSMaxRange(trimmed) - 1 { end = pipes.removeLast() }
-            leading = text.substring(with: NSRange(line.location..<start))
-            trailing = text.substring(with: NSRange(end..<NSMaxRange(line)))
             var last = start
-            var fields: [NSRange] = []
+            var cells: [NSRange] = []
             for pipe in pipes + [end] {
-                fields.append(NSRange(last..<pipe))
+                cells.append(MarkdownTable.trim(text, range: NSRange(last..<pipe)))
                 last = pipe + 1
             }
-            self.fields = fields
-            contents = fields.map { MarkdownTable.trim(text, range: $0) }
-        }
-
-        public func values(in source: NSString) -> [String] {
-            fields.map { source.substring(with: $0) }
-        }
-
-        public func assembling(_ fields: [String]) -> String {
-            let leftBorder = fields.count == 1 || fields.first?.trimmingCharacters(in: .whitespaces).isEmpty == true
-            let rightBorder = fields.count == 1 || fields.last?.trimmingCharacters(in: .whitespaces).isEmpty == true
-            let left = leading.isEmpty && leftBorder ? "| " : leading
-            let right = trailing.isEmpty && rightBorder ? " |" : trailing
-            return left + fields.joined(separator: "|") + right
+            contents = cells
         }
     }
 
     public var id: Int { sourceRange.location }
     public let sourceRange: NSRange
     public let rows: [Row]
-    public let separator: Row
     public let alignments: [Alignment]
     public var columns: Int { alignments.count }
 
     public static func recognized(in source: String, parsed: AttributedString) -> [Self] {
         guard source.contains("|") else { return [] }
         let text = source as NSString
-        var lines: [(content: NSRange, full: NSRange)] = []
+        var lines: [NSRange] = []
         var start = 0
         while start < text.length {
             var end = 0
             var contentsEnd = 0
             text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start, length: 0))
-            lines.append((NSRange(start..<contentsEnd), NSRange(start..<end)))
+            lines.append(NSRange(start..<contentsEnd))
             start = end
         }
         var tables = locations(in: parsed)
@@ -84,12 +54,12 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
         var emptyHeaders: [Int: Int] = [:]
         for line in lines.indices.dropLast() where !foundHeaders.contains(line) {
             let candidate = lines[line]
-            guard text.substring(with: candidate.content).contains("|") else { continue }
-            let header = Row(text: text, line: candidate.content, fullLine: candidate.full)
+            guard text.substring(with: candidate).contains("|") else { continue }
+            let header = Row(text: text, line: candidate)
             guard header.contents.allSatisfy({ $0.length == 0 }), let insertion = header.contents.first?.location else { continue }
             let next = lines[line + 1]
-            let divider = Row(text: text, line: next.content, fullLine: next.full)
-            if matchesDivider(divider, columns: header.fields.count, in: text) != nil { emptyHeaders[line] = insertion }
+            let divider = Row(text: text, line: next)
+            if matchesDivider(divider, columns: header.contents.count, in: text) != nil { emptyHeaders[line] = insertion }
         }
         if !emptyHeaders.isEmpty {
             // GFM creates no attributed runs for a completely empty table.
@@ -108,10 +78,10 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
         return tables.values.sorted { $0.header < $1.header }.compactMap { location in
             guard lines.indices.contains(location.header), lines.indices.contains(location.header + 1),
                   lines.indices.contains(location.last) else { return nil }
-            func row(_ line: Int) -> Row { Row(text: text, line: lines[line].content, fullLine: lines[line].full) }
+            func row(_ line: Int) -> Row { Row(text: text, line: lines[line]) }
             let head = row(location.header)
             let separator = row(location.header + 1)
-            guard let alignments = matchesDivider(separator, columns: head.fields.count, in: text) else { return nil }
+            guard let alignments = matchesDivider(separator, columns: head.contents.count, in: text) else { return nil }
             var rows = [head]
             var index = location.header + 2
             while index < lines.count {
@@ -125,7 +95,7 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
                 index += 1
             }
             let end = NSMaxRange(rows.count > 1 ? rows[rows.count - 1].line : separator.line)
-            return Self(sourceRange: NSRange(head.line.location..<end), rows: rows, separator: separator, alignments: alignments)
+            return Self(sourceRange: NSRange(head.line.location..<end), rows: rows, alignments: alignments)
         }
     }
 
@@ -170,75 +140,6 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
         return (source as NSString).substring(with: rows[row].contents[column])
     }
 
-    public func changed(_ mutation: Mutation, in source: String) -> String? {
-        let text = source as NSString
-        let changes: [(NSRange, String)]
-        switch mutation {
-        case let .cell(row, column, value):
-            guard rows.indices.contains(row), (0..<columns).contains(column) else { return nil }
-            let row = rows[row]
-            let value = Self.escapedCell(value)
-            if row.contents.indices.contains(column) {
-                changes = [(row.contents[column], value)]
-            } else {
-                var fields = row.values(in: text)
-                fields += Array(repeating: " ", count: column - fields.count)
-                fields.append(" " + value + " ")
-                changes = [(row.line, row.assembling(fields))]
-            }
-        case let .insertRow(after):
-            guard rows.indices.contains(after) else { return nil }
-            let anchor = after == 0 ? separator : rows[after]
-            let end = NSMaxRange(anchor.line)
-            let ending = text.substring(with: NSRange(end..<NSMaxRange(anchor.fullLine)))
-            let newline = ending.isEmpty
-                ? text.substring(with: NSRange(NSMaxRange(separator.line)..<NSMaxRange(separator.fullLine))) : ending
-            let line = "|" + String(repeating: " |", count: columns)
-            let at = NSMaxRange(anchor.fullLine)
-            if ending.isEmpty {
-                changes = [(NSRange(location: at, length: 0), (newline.isEmpty ? "\n" : newline) + line)]
-            } else {
-                changes = [(NSRange(location: at, length: 0), line + ending)]
-            }
-        case let .removeRow(row):
-            guard row > 0, rows.indices.contains(row) else { return nil }
-            changes = [(rows[row].fullLine, "")]
-        case let .insertColumn(after):
-            guard (0..<columns).contains(after) else { return nil }
-            changes = ([separator] + rows).map { row in
-                var fields = row.values(in: text)
-                let index = after + 1
-                if index > fields.count { fields += Array(repeating: " ", count: index - fields.count) }
-                fields.insert(row.line == separator.line ? " --- " : " ", at: index)
-                return (row.line, row.assembling(fields))
-            }
-        case let .removeColumn(column):
-            guard columns > 1, (0..<columns).contains(column) else { return nil }
-            changes = ([separator] + rows).compactMap { row in
-                var fields = row.values(in: text)
-                guard fields.indices.contains(column) else { return nil }
-                fields.remove(at: column)
-                return (row.line, row.assembling(fields.isEmpty ? [" "] : fields))
-            }
-        case let .alignColumn(column, alignment):
-            guard alignments.indices.contains(column) else { return nil }
-            let range = separator.contents[column]
-            let bars = text.substring(with: range).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-            let value = switch alignment {
-            case .left: ":" + bars
-            case .center: ":" + bars + ":"
-            case .right: bars + ":"
-            }
-            changes = [(range, value)]
-        }
-        let updated = NSMutableString(string: source)
-        for (range, value) in changes.sorted(by: { $0.0.location > $1.0.location }) {
-            updated.replaceCharacters(in: range, with: value)
-        }
-        let markdown = updated as String
-        return markdown.utf8.elementsEqual(source.utf8) ? nil : markdown
-    }
-
     private static func trim(_ source: NSString, range: NSRange) -> NSRange {
         var left = range.location
         var right = NSMaxRange(range)
@@ -250,19 +151,6 @@ public struct MarkdownTable: Equatable, Identifiable, Sendable {
         while right > left, whitespace(right - 1) { right -= 1 }
         if left == right, range.length > 0 { return NSRange(location: range.location + range.length / 2, length: 0) }
         return NSRange(left..<right)
-    }
-
-    private static func escapedCell(_ value: String) -> String {
-        var text = ""
-        var escaped = false
-        for character in value {
-            if character == "|", !escaped { text.append("\\") }
-            text.append(character.isNewline ? " " : character)
-            escaped = character == "\\" && !escaped
-        }
-        // A trailing backslash would otherwise escape the following cell delimiter.
-        if escaped { text.append("\\") }
-        return text
     }
 
     public static func displayCell(_ source: String) -> AttributedString {

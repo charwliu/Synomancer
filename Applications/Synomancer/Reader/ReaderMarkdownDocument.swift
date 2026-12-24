@@ -2,19 +2,6 @@ import Foundation
 
 /// One immutable projection of a Markdown revision into selectable UTF-16 text.
 struct ReaderMarkdownDocument {
-    struct TaskMarker: Equatable {
-        let stateRange: NSRange
-        let displayOffset: Int
-        let state: String
-
-        var isChecked: Bool { state != " " }
-
-        func toggled(in source: String) -> String? {
-            guard let range = Range(stateRange, in: source), source[range] == state else { return nil }
-            return source.replacingCharacters(in: range, with: isChecked ? " " : "x")
-        }
-    }
-
     struct Run {
         let range: Range<Int>
         let sourceRange: Range<Int>?
@@ -30,7 +17,6 @@ struct ReaderMarkdownDocument {
         let displayRange: Range<Int>
         let kind: PresentationIntent.Kind
         let quoted: Bool
-        let task: TaskMarker?
         let runs: [Run]
         var table: MarkdownTable? = nil
         var mermaid: Mermaid? = nil
@@ -40,28 +26,12 @@ struct ReaderMarkdownDocument {
 
     struct Mermaid {
         let source: Data
-        let edit: EditableBlock
+        let sourceRange: Range<Int>
         let rendered: Bool
     }
 
     private typealias EmptyFence = MarkdownParser.EmptyFence
     private typealias SourceCoordinates = MarkdownParser.SourceCoordinates
-
-    struct EditableBlock: Equatable {
-        enum Kind: Equatable { case formula, code, diagram, embed }
-
-        let kind: Kind
-        let sourceRange: NSRange
-
-        func text(in source: String) -> String? {
-            Range(sourceRange, in: source).map { String(source[$0]) }
-        }
-
-        func replacing(in source: String, expecting expected: String, with replacement: String) -> String? {
-            guard source.utf8.elementsEqual(expected.utf8), let range = Range(sourceRange, in: source) else { return nil }
-            return source.replacingCharacters(in: range, with: replacement)
-        }
-    }
 
     let source: String
     let text: String
@@ -142,9 +112,6 @@ struct ReaderMarkdownDocument {
             }
             let start = block.range.lowerBound + shift
             let displayStart = block.displayRange.lowerBound + shift
-            let task = block.task.map {
-                TaskMarker(stateRange: $0.stateRange, displayOffset: $0.displayOffset + shift, state: $0.state)
-            }
             let runs = block.runs.flatMap { run -> [Run] in
                 var parts: [Run] = []
                 var lower = run.range.lowerBound
@@ -171,7 +138,7 @@ struct ReaderMarkdownDocument {
             }
             return .init(range: start..<(block.range.upperBound + shift),
                          displayRange: displayStart..<(block.displayRange.upperBound + shift),
-                         kind: block.kind, quoted: block.quoted, task: task, runs: runs,
+                         kind: block.kind, quoted: block.quoted, runs: runs,
                          table: block.table, mermaid: block.mermaid, code: block.code, embed: block.embed)
         }
         copyText(upTo: original.length)
@@ -245,9 +212,8 @@ struct ReaderMarkdownDocument {
                                  formula: run.formula, noteImage: run.noteImage)
                 }
                 let content = max(start, block.range.lowerBound)..<end
-                let task = block.task.flatMap { displayRange.contains($0.displayOffset) ? $0 : nil }
                 append(value, block: .init(range: content, displayRange: displayRange, kind: block.kind, quoted: block.quoted,
-                                           task: task, runs: runs))
+                                           runs: runs))
             }
             for embed in matches {
                 appendProse(to: embed.match.display.location, before: embed)
@@ -255,7 +221,7 @@ struct ReaderMarkdownDocument {
                 let run = Run(range: span, sourceRange: Range(embed.match.source), exact: false,
                               style: [], link: nil, formula: nil, noteImage: nil)
                 append("\u{FFFC}", block: .init(range: span, displayRange: span, kind: .paragraph,
-                                                 quoted: false, task: nil, runs: [run], embed: embed))
+                                                 quoted: false, runs: [run], embed: embed))
                 start = NSMaxRange(embed.match.display)
                 after = embed
             }
@@ -281,7 +247,7 @@ struct ReaderMarkdownDocument {
             let anchor = Run(range: span, sourceRange: Range(table.sourceRange), exact: false,
                              style: [], link: nil, formula: nil, noteImage: nil)
             result.append(Block(range: span, displayRange: span, kind: .tableHeaderRow, quoted: false,
-                                task: nil, runs: [anchor], table: table))
+                                runs: [anchor], table: table))
             projected += "\u{FFFC}"
             offset += 1
         }
@@ -320,14 +286,19 @@ struct ReaderMarkdownDocument {
         var blankBlocks: [Int: EmptyFence] = [:]
         for index in annotated.indices {
             let block = annotated[index]
-            guard let edit = editableCode(block, in: source), let fenced = edit.text(in: source) else { continue }
+            guard case .codeBlock(let language) = block.kind else { continue }
+            let ranges = block.runs.compactMap(\.sourceRange)
+            guard let first = ranges.first, let last = ranges.last,
+                  let indices = Range(NSRange(first.lowerBound..<last.upperBound), in: source) else { continue }
+            let range = first.lowerBound..<last.upperBound
+            let fenced = String(source[indices])
             let body = display.substring(with: NSRange(block.range))
             if body.allSatisfy(\.isWhitespace), MarkdownParser.openingFence(in: fenced) != nil {
-                blankBlocks[index] = EmptyFence(range: edit.sourceRange.location..<NSMaxRange(edit.sourceRange),
+                blankBlocks[index] = EmptyFence(range: range,
                                                 kind: block.kind, quoted: block.quoted)
-            } else if edit.kind == .diagram, MarkdownParser.isClosedFence(fenced) {
+            } else if language?.lowercased() == "mermaid", MarkdownParser.isClosedFence(fenced) {
                 let bytes = Data(body.utf8)
-                annotated[index].mermaid = Mermaid(source: bytes, edit: edit, rendered: rendered.contains(bytes))
+                annotated[index].mermaid = Mermaid(source: bytes, sourceRange: range, rendered: rendered.contains(bytes))
             }
         }
         guard !omitted.isEmpty || !blankBlocks.isEmpty || annotated.contains(where: { $0.mermaid?.rendered == true })
@@ -344,7 +315,7 @@ struct ReaderMarkdownDocument {
             let run = Run(range: span, sourceRange: fence.range, exact: true,
                           style: [], link: nil, formula: nil, noteImage: nil)
             projected.append(Block(range: span, displayRange: span, kind: fence.kind,
-                                   quoted: fence.quoted, task: nil, runs: [run]))
+                                   quoted: fence.quoted, runs: [run]))
             result += raw.substring(with: NSRange(fence.range))
             offset = span.upperBound
         }
@@ -365,10 +336,10 @@ struct ReaderMarkdownDocument {
                 let prefix = block.displayRange.lowerBound..<block.range.lowerBound
                 result += display.substring(with: NSRange(prefix)) + "\u{FFFC}"
                 let span = (offset + prefix.count)..<(offset + prefix.count + 1)
-                let run = Run(range: span, sourceRange: Range(diagram.edit.sourceRange), exact: false,
+                let run = Run(range: span, sourceRange: diagram.sourceRange, exact: false,
                               style: [], link: nil, formula: nil, noteImage: nil)
                 projected.append(Block(range: span, displayRange: offset..<span.upperBound, kind: block.kind,
-                                       quoted: block.quoted, task: nil, runs: [run], mermaid: diagram))
+                                       quoted: block.quoted, runs: [run], mermaid: diagram))
                 offset = span.upperBound
             } else {
                 projected.append(block.shiftingDisplay(by: offset - block.displayRange.lowerBound))
@@ -391,26 +362,6 @@ struct ReaderMarkdownDocument {
         let source = text as NSString
         guard (0..<source.length).contains(offset) else { return nil }
         return source.rangeOfComposedCharacterSequence(at: offset).location
-    }
-
-    func editableBlock(at offset: Int) -> EditableBlock? {
-        if let embed = blocks.first(where: { $0.range.contains(offset) })?.embed {
-            return EditableBlock(kind: .embed, sourceRange: embed.match.source)
-        }
-        guard let block = blocks.first(where: { $0.range.contains(offset) }) else { return nil }
-        if let formula = block.runs.first(where: { $0.range.contains(offset) })?.formula {
-            return EditableBlock(kind: .formula, sourceRange: NSRange(formula.range))
-        }
-        return block.mermaid?.edit ?? Self.editableCode(block, in: source)
-    }
-
-    private static func editableCode(_ block: Block, in source: String) -> EditableBlock? {
-        guard case .codeBlock(let language) = block.kind else { return nil }
-        let ranges = block.runs.compactMap(\.sourceRange)
-        guard let first = ranges.first, let last = ranges.last else { return nil }
-        let range = NSRange(first.lowerBound..<last.upperBound)
-        guard Range(range, in: source) != nil else { return nil }
-        return EditableBlock(kind: language?.lowercased() == "mermaid" ? .diagram : .code, sourceRange: range)
     }
 
     func chineseWord(at offset: Int) -> NSRange? {
@@ -634,7 +585,6 @@ struct ReaderMarkdownDocument {
         private var contentsStart = 0
         private var displayStart = 0
         private var quoted = false
-        private var task: TaskMarker?
         private var runs: [Run] = []
         private var code: MarkdownCode?
         private var afterHTMLLineBreak = false
@@ -671,7 +621,7 @@ struct ReaderMarkdownDocument {
                     let run = Run(range: span, sourceRange: sourceRange, exact: false, style: [], link: nil,
                                   formula: nil, noteImage: nil)
                     blocks.append(Block(range: span, displayRange: span, kind: .paragraph,
-                                        quoted: components.contains { $0.kind == .blockQuote }, task: nil, runs: [run]))
+                                        quoted: components.contains { $0.kind == .blockQuote }, runs: [run]))
                     return
                 }
                 value = "\n"
@@ -687,9 +637,8 @@ struct ReaderMarkdownDocument {
                    case .listItem(let ordinal) = list.kind {
                     let ordered = components.drop(while: { $0 != list }).dropFirst().first?.kind == .orderedList
                     if ordered { appendText("\(ordinal).  ") }
-                    if let range = projected, let marker = taskMarker(in: value, projected: range) {
-                        task = marker
-                        appendText(marker.isChecked ? "☑  " : "☐  ")
+                    if let range = projected, let checked = taskChecked(in: value, projected: range) {
+                        appendText(checked ? "☑  " : "☐  ")
                         let length = value.utf16.count
                         value = String(value.dropFirst(3).drop(while: { $0 == " " || $0 == "\t" }))
                         projected = min(range.lowerBound + length - value.utf16.count, range.upperBound)..<range.upperBound
@@ -743,7 +692,7 @@ struct ReaderMarkdownDocument {
             appendRun(value, style: style, link: link, sourceRange: sourceRange, noteImage: noteImage)
         }
 
-        private func taskMarker(in text: String, projected: Range<Int>) -> TaskMarker? {
+        private func taskChecked(in text: String, projected: Range<Int>) -> Bool? {
             let marker = String(text.prefix(3))
             guard marker == "[ ]" || marker == "[x]" || marker == "[X]",
                   text.dropFirst(3).first.map({ $0 == " " || $0 == "\t" }) ?? true else { return nil }
@@ -753,8 +702,7 @@ struct ReaderMarkdownDocument {
             let line = source.lineRange(for: NSRange(location: range.lowerBound, length: 0))
             let prefix = source.substring(with: NSRange(line.location..<range.lowerBound))
             guard Self.listMarker.firstMatch(in: prefix, range: NSRange(location: 0, length: prefix.utf16.count)) != nil else { return nil }
-            return TaskMarker(stateRange: NSRange(location: range.lowerBound + 1, length: 1),
-                              displayOffset: offset, state: String(marker.dropFirst().prefix(1)))
+            return marker != "[ ]"
         }
 
         private mutating func appendRun(_ value: String, style: InlinePresentationIntent, link: URL?,
@@ -771,10 +719,9 @@ struct ReaderMarkdownDocument {
         mutating func finishBlock() {
             guard let current else { return }
             blocks.append(Block(range: contentsStart..<offset, displayRange: displayStart..<offset,
-                                kind: current.kind, quoted: quoted, task: task, runs: runs, code: code))
+                                kind: current.kind, quoted: quoted, runs: runs, code: code))
             runs.removeAll(keepingCapacity: true)
             code = nil
-            task = nil
             self.current = nil
         }
 
@@ -913,7 +860,6 @@ private extension ReaderMarkdownDocument.Block {
     func shiftingDisplay(by delta: Int) -> Self {
         func shift(_ range: Range<Int>) -> Range<Int> { (range.lowerBound + delta)..<(range.upperBound + delta) }
         return .init(range: shift(range), displayRange: shift(displayRange), kind: kind, quoted: quoted,
-                     task: task.map { .init(stateRange: $0.stateRange, displayOffset: $0.displayOffset + delta, state: $0.state) },
                      runs: runs.map {
             .init(range: shift($0.range), sourceRange: $0.sourceRange, exact: $0.exact, style: $0.style,
                   link: $0.link, formula: $0.formula, noteImage: $0.noteImage)
