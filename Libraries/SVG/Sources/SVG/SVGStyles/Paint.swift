@@ -67,17 +67,16 @@ extension CSSComputedStyle {
      * @brief 解析 `fill` 或 `stroke` 词法对应的绘制服务（`none`、`url(...)` 渐变、CSS 渐变函数或纯色）。
      *
      * @param token 原始绘制属性词法文本。
-     * @param user 当前视口的用户坐标尺寸。
-     * @param bounds 目标图元包围盒。
+     * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @param resolver 文档渐变绘制服务求解器。
      * @return 解析得到的画刷；当值为 `none` 或回退为空时返回 `nil`。
      * @throws SVGError 当引用解析失败、语法不受支持或资源受限时抛出。
      */
-    func resolvePaint(_ token: String, user: Size2D, bounds: Rect2D,
+    func resolvePaint(_ token: String, in space: EffectSpace,
                       resolver: GradientResolver) throws -> Brush? {
         if token.lowercased() == "none" { return nil }
         if let address = CSSSyntax.address(token[...], quoted: false) {
-            do { return try resolver.resolve(address.url, bounds: bounds, user: user) }
+            do { return try resolver.resolve(address.url, in: space) }
             catch SVGError.missingResource { return try paintFallback(address.rest).map(Brush.color) }
         }
         if token.lowercased().contains("gradient(") {
@@ -86,9 +85,9 @@ extension CSSComputedStyle {
             guard layers.count == 1, case .gradient(let gradient) = layers[0].image else {
                 throw SVGError.unsupported(token)
             }
-            guard bounds.size.width > 0, bounds.size.height > 0 else { return nil }
-            let context = try CSSLengthContext(basis: nil, em: 16, rem: 16, ex: 0, ch: 0, viewport: user)
-            return try gradient.brush(in: bounds, context: context, current: paintColor("currentColor"))
+            guard space.bounds.size.width > 0, space.bounds.size.height > 0 else { return nil }
+            let context = try CSSLengthContext(basis: nil, em: 16, rem: 16, ex: 0, ch: 0, viewport: space.user)
+            return try gradient.brush(in: space.bounds, context: context, current: paintColor("currentColor"))
         }
         return try .color(paintColor(token))
     }
@@ -98,7 +97,7 @@ extension CSSComputedStyle {
         return try token.isEmpty || token.lowercased() == "none" ? nil : paintColor(token)
     }
 
-    func paintBrush(_ key: String, user: Size2D, bounds: Rect2D, resolver: GradientResolver,
+    func paintBrush(_ key: String, in space: EffectSpace, resolver: GradientResolver,
                     pattern: PaintBinding? = nil, context: MarkerContext?, world: Affine2D) throws -> Brush? {
         let token = paintToken(key) ?? (key == "fill" ? "black" : "none")
         let keyword = token.lowercased()
@@ -108,7 +107,7 @@ extension CSSComputedStyle {
             source = brush
         } else if keyword == "context-fill" || keyword == "context-stroke" {
             source = try context?.brush(fill: keyword == "context-fill", world: world)
-        } else { source = try resolvePaint(token, user: user, bounds: bounds, resolver: resolver) }
+        } else { source = try resolvePaint(token, in: space, resolver: resolver) }
         guard let brush = source else { return nil }
         let alpha = try opacity(key + "-opacity")
         switch brush {
@@ -126,8 +125,7 @@ extension CSSComputedStyle {
     /**
      * @brief 根据当前计算样式组装用于图元或文本渲染的完整 `Paint`（填充、描边、线型与填充规则）。
      *
-     * @param user 当前视口的用户坐标尺寸。
-     * @param bounds 目标图元在用户空间中的包围盒。
+     * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @param resolver 文档渐变绘制服务求解器。
      * @param patterns 已为 `fill` 或 `stroke` 单独绑定的图案节点索引映射表。
      * @param context 可选的标记上下文，用于解析 `context-fill` 与 `context-stroke`。
@@ -135,12 +133,13 @@ extension CSSComputedStyle {
      * @return 解析完成的 `Paint` 对象；若填充与描边均不可见则返回 `nil`。
      * @throws SVGError 当颜色、渐变、描边参数、虚线数量限制或填充规则无效时抛出。
      */
-    func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
+    func svgPaint(in space: EffectSpace, resolver: GradientResolver,
                   patterns: [String: PaintBinding], context: MarkerContext?, world: Affine2D,
                   dashFontContext: @escaping (String, Set<String>, Double) throws -> CSSLengthContext) throws -> Paint? {
-        let fill = try paintBrush("fill", user: user, bounds: bounds, resolver: resolver,
+        let user = space.user
+        let fill = try paintBrush("fill", in: space, resolver: resolver,
                                   pattern: patterns["fill"], context: context, world: world)
-        var stroke = try paintBrush("stroke", user: user, bounds: bounds, resolver: resolver,
+        var stroke = try paintBrush("stroke", in: space, resolver: resolver,
                                     pattern: patterns["stroke"], context: context, world: world)
         var style: StrokeStyle?
         if stroke != nil {

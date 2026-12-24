@@ -1036,6 +1036,90 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testClipTransformOriginUsesDeclaredCoordinateSpace() async throws {
+        func scene(boxTransform: String, userTransform: String) throws -> SVGScene {
+            let xml = """
+            <svg width="144" height="80">
+              <defs>
+                <clipPath id="box" clipPathUnits="objectBoundingBox" \(boxTransform)>
+                  <rect x=".25" y=".25" width=".375" height=".5"/>
+                </clipPath>
+                <clipPath id="user" clipPathUnits="userSpaceOnUse" \(userTransform)>
+                  <rect x="50" y="36" width="20" height="20"/>
+                </clipPath>
+              </defs>
+              <rect id="wide" x="8" y="4" width="64" height="32" fill="green" clip-path="url(#box)"/>
+              <rect id="narrow" x="80" y="4" width="48" height="32" fill="green" clip-path="url(#box)"/>
+              <svg x="10" y="38" width="100" height="40" viewBox="20 30 100 40">
+                <rect id="nested" x="20" y="30" width="100" height="40" fill="blue" clip-path="url(#user)"/>
+              </svg>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "clip-origin.svg", limits: SVGLimits()).scene()
+        }
+        let anchored = try scene(boxTransform: #"transform="scale(2 1)" transform-origin="center""#,
+                                 userTransform: #"style="transform: scale(2, 1); transform-origin: 50% 50%""#)
+        let explicit = try scene(boxTransform: #"transform="matrix(2 0 0 1 -.5 0)""#,
+                                 userTransform: #"transform="matrix(2 0 0 1 -70 0)""#)
+        XCTAssertEqual(anchored.hitTest(.init(x: 12, y: 16))?.instance.node, "wide")
+        XCTAssertEqual(anchored.hitTest(.init(x: 84, y: 16))?.instance.node, "narrow")
+        XCTAssertNil(anchored.hitTest(.init(x: 120, y: 16)))
+        XCTAssertEqual(anchored.hitTest(.init(x: 50, y: 50))?.instance.node, "nested")
+        XCTAssertNil(anchored.hitTest(.init(x: 75, y: 50)))
+        let system = try renderSystemSVG(anchored, width: 144, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
+        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 144, height: 80)))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == metalReference)
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[(16 * 144 + 12) * 4 + 3], 255)
+            XCTAssertEqual(pixels[(16 * 144 + 120) * 4 + 3], 0)
+            XCTAssertEqual(pixels[(50 * 144 + 50) * 4 + 3], 255)
+        }
+    }
+
+    func testGradientTransformOriginBindsPerViewportAndObjectBox() async throws {
+        func scene(object: String, first: String, second: String, shared: Bool) throws -> SVGScene {
+            let xml = """
+            <svg width="144" height="80">
+              <style>#box { transform-origin: 25% 50% }</style>
+              <defs>
+                <linearGradient id="stops"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+                <linearGradient id="box" href="#stops" \(object)/>
+                <linearGradient id="viewport" href="#stops" gradientUnits="userSpaceOnUse"
+                                x1="40" x2="80" \(first)/>
+                <linearGradient id="other" href="#stops" gradientUnits="userSpaceOnUse"
+                                x1="40" x2="80" \(second)/>
+              </defs>
+              <rect x="8" y="4" width="64" height="24" fill="url(#box)"/>
+              <rect x="80" y="4" width="48" height="24" fill="url(#box)"/>
+              <svg x="4" y="36" width="60" height="36" viewBox="20 30 60 36">
+                <rect x="20" y="30" width="60" height="36" fill="url(#viewport)"/>
+              </svg>
+              <svg x="76" y="36" width="64" height="36" viewBox="28 30 64 36">
+                <rect x="28" y="30" width="64" height="36" fill="url(#\(shared ? "viewport" : "other"))"/>
+              </svg>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "gradient-origin.svg", limits: SVGLimits()).scene()
+        }
+        let anchored = try scene(object: #"gradientTransform="scale(2 1)""#,
+                                 first: #"gradientTransform="scale(2 1)" transform-origin="center""#,
+                                 second: "", shared: true)
+        let explicit = try scene(object: #"gradientTransform="matrix(2 0 0 1 -.25 0)" style="transform-origin: 0 0""#,
+                                 first: #"gradientTransform="matrix(2 0 0 1 -50 0)""#,
+                                 second: #"gradientTransform="matrix(2 0 0 1 -60 0)""#, shared: false)
+        let system = try renderSystemSVG(anchored, width: 144, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
+        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 144, height: 80)))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == metalReference)
+        for pixels in [system, metal] {
+            XCTAssertEqual(pixels[(54 * 144 + 36) * 4 + 3], 255)
+            XCTAssertNotEqual(pixels[(54 * 144 + 36) * 4], pixels[(54 * 144 + 108) * 4])
+        }
+    }
+
     func testHiddenClipGeometryDoesNotRevealContent() async throws {
         let doc = try document("""
         <style>.hidden { display: none }</style>

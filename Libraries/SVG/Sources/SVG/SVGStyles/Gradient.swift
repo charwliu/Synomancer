@@ -21,6 +21,7 @@ private struct GradientDefinition {
     let spread: SpreadMode
     /// @brief 不可逆的渐变变换没有可绘制的画刷。
     let transform: Affine2D?
+    let transformOrigin: String?
     /// @brief 按单调非递减偏移量整理的渐变色标列表。
     let stops: [ColorStop]
     /// @brief 渐变颜色插值所使用的色彩空间。
@@ -29,27 +30,19 @@ private struct GradientDefinition {
     /**
      * @brief 将渐变定义绑定到目标图元的包围盒与用户坐标系，生成可渲染的底层画刷。
      *
-     * @param bounds 目标图元在用户空间中的轴对齐包围盒。
-     * @param user 当前视口的用户坐标尺寸，用于百分比与视口单位换算。
+     * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换、负半径与退化对象框不产生画刷。
      * @throws SVGError 当坐标或几何映射求值失败时抛出。
      */
-    func bind(_ bounds: Rect2D, user: Size2D) throws -> Brush? {
+    func bind(in space: EffectSpace) throws -> Brush? {
         guard let last = stops.last, let transform else { return nil }
-        let basis: Size2D
-        let toUser: Affine2D
-        if usesUserSpace {
-            basis = user
-            toUser = transform
-        } else {
-            guard bounds.size.width > 0, bounds.size.height > 0 else { return nil }
-            basis = Size2D(width: 1, height: 1)
-            let box = Affine2D(a: bounds.size.width, b: 0, c: 0, d: bounds.size.height,
-                               tx: bounds.origin.x, ty: bounds.origin.y)
-            toUser = try Geometry64.compose(box, transform)
-        }
+        guard usesUserSpace || (space.bounds.size.width > 0 && space.bounds.size.height > 0) else { return nil }
+        let (basis, map) = try space.units(usesUserSpace ? "userSpaceOnUse" : "objectBoundingBox")
+        let reference = usesUserSpace ? space.viewport : Rect2D(origin: .zero, size: basis)
+        let anchored = try svgApplyTransformOrigin(transform, transformOrigin, reference: reference, viewport: space.user)
+        let toUser = usesUserSpace ? anchored : try Geometry64.compose(map, anchored)
         func length(_ key: String, _ base: Double, _ fallback: Double = 0) throws -> Double {
-            try svgLength(coordinates[key], basis: base, viewport: user, fallback: fallback)
+            try svgLength(coordinates[key], basis: base, viewport: space.user, fallback: fallback)
         }
         let geometry: GraphicsCore.Gradient.Geometry
         if linear {
@@ -190,8 +183,9 @@ final class GradientResolver {
             guard let target = document.ids[String(href.dropFirst())], isGradient(target) else { break }
             current = target
         }
+        let css = try style(id)
         let space: ColorSpace
-        switch try style(id)["color-interpolation"]?.tokens.lowercased() ?? "srgb" {
+        switch css["color-interpolation"]?.tokens.lowercased() ?? "srgb" {
         case "linearrgb": space = .linearSRGB
         case "auto", "srgb": space = .sRGB
         default: throw SVGError.unsupported("color-interpolation")
@@ -205,7 +199,8 @@ final class GradientResolver {
         let usesUserSpace = attributes.removeValue(forKey: "gradientUnits") == "userSpaceOnUse"
         let transform = try svgPaintServerTransform(attributes.removeValue(forKey: "gradientTransform"))
         let result = GradientDefinition(linear: linear, coordinates: attributes, usesUserSpace: usesUserSpace,
-                                        spread: spread, transform: transform, stops: stops, interpolation: space)
+                                        spread: spread, transform: transform, transformOrigin: css["transform-origin"]?.tokens,
+                                        stops: stops, interpolation: space)
         definitions[id] = result
         return result
     }
@@ -219,12 +214,11 @@ final class GradientResolver {
      * @brief 解析文档内片段渐变引用并将其绑定到目标包围盒与用户坐标尺寸。
      *
      * @param reference 以 `#` 开头的渐变元素片段引用字符串。
-     * @param bounds 目标图元在用户空间中的包围盒。
-     * @param user 当前视口的用户坐标尺寸。
+     * @param space 目标图元的包围盒与当前用户坐标系的视口。
      * @return 解析并绑定后的画刷，若渐变为空或图元包围盒退化则返回 `nil`。
      * @throws SVGError 当引用为外部资源、目标缺失或渐变解析失败时抛出。
      */
-    func resolve(_ reference: String, bounds: Rect2D, user: Size2D) throws -> Brush? {
+    func resolve(_ reference: String, in space: EffectSpace) throws -> Brush? {
         guard reference.hasPrefix("#") else { throw SVGError.forbiddenResource }
         guard let id = document.ids[String(reference.dropFirst())] else { throw SVGError.missingResource(reference) }
         guard isGradient(id) else {
@@ -233,6 +227,6 @@ final class GradientResolver {
             if document.nodes[id].name == "pattern" { throw SVGError.unsupported("pattern") }
             throw SVGError.missingResource(reference)
         }
-        return try definition(id).bind(bounds, user: user)
+        return try definition(id).bind(in: space)
     }
 }

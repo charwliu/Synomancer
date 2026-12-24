@@ -111,7 +111,8 @@ extension SceneBuilder {
                     if let binding, case .tile(let tile) = binding.paint {
                         let measure = try PathMeasure(drawn, tolerance: 0.05)
                         commands = try patternCommands(tile, path: drawn, paint: paint, fixed: false, opacity: binding.opacity,
-                                                       space: EffectSpace(bounds: measure.bounds, user: user),
+                                                       space: EffectSpace(bounds: measure.bounds,
+                                                                          viewport: .init(origin: .zero, size: user)),
                                                        world: world, paintArea: measure.strokeBounds(stroke))
                     } else {
                         commands = [.path(drawn, paint: paint, nonScalingStroke: false)]

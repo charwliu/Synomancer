@@ -41,8 +41,9 @@ extension Rect2D {
 struct EffectSpace {
     /// @brief 目标图元在用户空间中的几何包围盒（用于 `objectBoundingBox` 映射）。
     let bounds: Rect2D
-    /// @brief 当前用户坐标系的参考视口尺寸（用于 `userSpaceOnUse` 与百分比换算）。
-    let user: Size2D
+    /// @brief 当前用户坐标系的视口，包括 viewBox 的原点。
+    let viewport: Rect2D
+    var user: Size2D { viewport.size }
 
     /**
      * @brief 根据单位属性名解析参考尺寸与到用户空间的仿射映射。
@@ -355,7 +356,8 @@ extension SceneBuilder {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = output.clipping ? nil : style["filter"]?.tokens
         var stages = try filterStages(filter, user: user, style: style)
-        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: user)
+        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)),
+                                viewport: referenceViewport ?? .init(origin: .zero, size: user))
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
         let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
@@ -401,8 +403,10 @@ extension SceneBuilder {
             case .definition(let id):
                 let node = document.nodes[id]
                 k = key(node.attributes["id"] ?? node.key)
-                let (size, map) = try space.units(node.attributes["clipPathUnits"])
-                let content = try expand(id, key: k, user: size, mapping: map, placement: world, clip: true)
+                let units = node.attributes["clipPathUnits"]
+                let (size, map) = try space.units(units)
+                let viewport = units == "objectBoundingBox" ? Rect2D(origin: .zero, size: size) : space.viewport
+                let content = try expand(id, key: k, user: size, mapping: map, placement: world, clipViewport: viewport)
                 table[k] = content.commands
                 regions = content.regions
             case .circle(let box):

@@ -1031,6 +1031,33 @@ macOS 与 iPad 模拟器的 HarfBuzz、Core Text 各完成 688 例严格回归�
 | `bbox-impact-1.svg` 与 `bbox-impact-2.svg` | 10.723 → 0.005 | 10.776 → 0.019 |
 | `bbox-impact-3.svg` | 0.321 → 0.070 | 0.331 → 0.080 |
 
+#### MVG 第七十四阶段裁剪路径与渐变的变换原点
+
+裁剪定义以 `clipPathUnits` 选择参考框，渐变以最终解析的 `gradientUnits` 选择参考框。
+`objectBoundingBox` 在归一化单位方框中解析原点，再映射到每个目标图元各自的包围盒。
+`userSpaceOnUse` 使用目标所在的视口，包含最近 `viewBox` 的原点和尺寸。局部变换
+按 `T(origin) × transform × T(−origin)` 复合，单位映射在外层应用。
+[CSS 变换参考框](https://www.w3.org/TR/css-transforms-1/#transform-box)
+
+裁剪定义的命令流和命中区域共用锚定后的变换。渐变缓存共享定义和待解析的 CSS
+`transform-origin`，按实例绑定时才求出原点和 `toUser`。系统和 Metal 读取同一份变换。
+四个 resvg 裁剪和渐变用例纳入严格回归。双后端合成用例以显式矩阵为像素对照，
+覆盖非正方形对象框、复用同一定义、不同原点的嵌套视口，以及裁剪命中。
+对嵌套 `viewBox="20 30 100 40"` 的补充用例，按 CSS 参考框规则将 `center`
+求为 `(70, 50)`。独立运行 resvg 0.51.0 时，该补充用例对应只按尺寸求得的
+`(50, 20)`，因此以显式矩阵验证非零视口原点。
+
+| 固定参考用例 | 系统平均 RGBA 通道误差 | Metal 平均 RGBA 通道误差 |
+| --- | ---: | ---: |
+| `on-clippath-objectBoundingBox.svg` | 58.165 → 0.009 | 58.176 → 0.036 |
+| `on-clippath.svg` | 30.383 → 0.022 | 30.386 → 0.021 |
+| `on-gradient-object-bounding-box.svg` | 3.764 → 0.023 | 3.766 → 0.003 |
+| `on-gradient-user-space-on-use.svg` | 3.142 → 0.023 | 3.144 → 0.003 |
+
+macOS 与 iPad 模拟器分别使用 HarfBuzz 和 Core Text 完成 692 例严格回归和
+1,679 例全量对照。四例在系统和 Metal 后端均由超差转为匹配。系统剩余 137 例
+像素差异，Metal 剩余 136 例。其他用例的逐例像素指标与第七十三阶段一致。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

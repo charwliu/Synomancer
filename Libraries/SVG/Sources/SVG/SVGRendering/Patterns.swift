@@ -78,7 +78,7 @@ extension SceneBuilder {
             return try patternCommands(tile, path: path, paint: paint, fixed: false, opacity: style.opacity(name + "-opacity"),
                                        space: space, world: .identity, paintArea: region)
         }
-        guard let brush = try style.paintBrush(name, user: space.user, bounds: space.bounds,
+        guard let brush = try style.paintBrush(name, in: space,
             resolver: gradients, pattern: pattern, context: output.context, world: world) else { return [] }
         return [.path(path, paint: try Paint(fill: brush), nonScalingStroke: false)]
     }
@@ -88,14 +88,14 @@ extension SceneBuilder {
      *
      * @param path 图形的二维路径命令序列。
      * @param style 图形元素的计算样式。
-     * @param user 当前用户坐标系的参考尺寸。
+     * @param viewport 当前用户坐标系的视口。
      * @param measure 路径的预计算几何度量（含包围盒）。
      * @param world 当前图形到输出空间的累计仿射变换。
      * @param node 对应的 SVG DOM 节点。
      * @return 实际绘制的画刷和描边参数，供命中测试和裁剪参考框使用。
      * @throws 当画笔、图案、标记解析或表面预算检查失败时抛出错误。
      */
-    func draw(_ path: [PathElement2D], style: CSSComputedStyle, user: Size2D,
+    func draw(_ path: [PathElement2D], style: CSSComputedStyle, viewport: Rect2D,
               measure: PathMeasure, world: Affine2D, node: Element, id: Int, shared: PathStyle?) throws -> Paint? {
         if output.clipping {
             let rule: FillRule = style["clip-rule"]?.tokens == "evenodd" ? .evenOdd : .nonZero
@@ -108,14 +108,15 @@ extension SceneBuilder {
             output.commands.append(.path(path, paint: paint, nonScalingStroke: fixed))
             return paint
         }
-        let space = EffectSpace(bounds: measure.bounds, user: user)
+        let space = EffectSpace(bounds: measure.bounds, viewport: viewport)
+        let user = space.user
         var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
             let strokeWidth = name == "stroke" ? style["stroke-width"]?.tokens : nil
             patterns[name] = try paintBinding(style[name]?.tokens, style: style, in: space, world: world,
                                               strokeWidth: strokeWidth)
         }
-        let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients,
+        let paint = try style.svgPaint(in: space, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world,
                                        dashFontContext: dashFontContext(id, style: style, user: user))
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
@@ -211,8 +212,7 @@ extension SceneBuilder {
             switch binding.source {
             case .pattern(let ref): paint = try resolvePattern(ref, style: binding.style, in: binding.space)
             case .brush(let token):
-                paint = try .brush(binding.style.resolvePaint(token, user: binding.space.user,
-                                                               bounds: binding.space.bounds, resolver: gradients))
+                paint = try .brush(binding.style.resolvePaint(token, in: binding.space, resolver: gradients))
             case .resolved(let value): paint = value
             }
             binding.paint = paint
@@ -261,7 +261,8 @@ extension SceneBuilder {
         // A template can reuse an active content node through another pattern ID.
         guard let content, !ancestors.contains(content) else { return nil }
         let (units, base) = try space.units(a["patternUnits"] == "userSpaceOnUse" ? "userSpaceOnUse" : "objectBoundingBox")
-        let tileSpace = EffectSpace(bounds: space.bounds, user: units)
+        let unitBox = Rect2D(origin: .zero, size: units)
+        let tileSpace = EffectSpace(bounds: space.bounds, viewport: unitBox)
         let width = try tileSpace.optionalLength(a["width"], basis: units.width) ?? 0
         let height = try tileSpace.optionalLength(a["height"], basis: units.height) ?? 0
         guard width > 0, height > 0 else { return nil }
@@ -271,7 +272,7 @@ extension SceneBuilder {
         do {
             guard let transform = try svgPaintServerTransform(a["patternTransform"]) else { return nil }
             let origin = try transform == .identity ? nil : gradients.style(id)["transform-origin"]?.tokens
-            let anchored = try svgApplyTransformOrigin(transform, origin, reference: units, viewport: space.user)
+            let anchored = try svgApplyTransformOrigin(transform, origin, reference: unitBox, viewport: space.user)
             let toUser = try Geometry64.compose(base, anchored)
             _ = try Geometry64.inverse(toUser)
             guard let (size, mapping) = try patternContents(a, tile: tile, space: space, base: base) else { return nil }

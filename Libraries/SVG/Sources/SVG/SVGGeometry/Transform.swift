@@ -92,7 +92,7 @@ func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
     return transform
 }
 
-func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: Size2D,
+func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: Rect2D,
                              viewport: Size2D) throws -> Affine2D {
     guard let raw, transform.a != 1 || transform.b != 0 || transform.c != 0 || transform.d != 1 else {
         return transform
@@ -116,8 +116,8 @@ func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: S
             guard values[2] != "auto", !values[2].contains("%") else { return transform }
             _ = try svgLength(values[2], basis: 0, viewport: viewport)
         }
-        origin = try Point2D(offset(x, from: "left", to: "right", relativeTo: reference.width),
-                             offset(y, from: "top", to: "bottom", relativeTo: reference.height))
+        origin = try reference.origin + Point2D(offset(x, from: "left", to: "right", relativeTo: reference.size.width),
+                                                 offset(y, from: "top", to: "bottom", relativeTo: reference.size.height))
     } catch SVGError.invalidGeometry { return transform }
     catch CSSError.unsupported { return transform }
     catch CSSError.invalidEnvironment { return transform }

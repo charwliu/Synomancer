@@ -86,7 +86,7 @@ extension SceneBuilder {
      * @param id `<text>` 元素在 `document.nodes` 中的索引。
      * @param root 当前渲染实例对应的 DOM 子树根节点索引。
      * @param style `<text>` 元素的 CSS 计算样式。
-     * @param user 当前视口的用户坐标尺寸。
+     * @param viewport 当前用户坐标系的视口。
      * @param world 当前 `<text>` 元素到世界空间的仿射变换。
      * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
@@ -94,8 +94,9 @@ extension SceneBuilder {
      * @return 所有参与排版的文本轮廓合并后的用户空间包围盒。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
-    func drawText(_ id: Int, root: Int, style: CSSComputedStyle, user: Size2D, world: Affine2D,
+    func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?) throws -> Rect2D? {
+        let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
@@ -273,7 +274,7 @@ extension SceneBuilder {
             if output.useGeometry != nil { continue }
             let drawing = TextInk(part: part, layout: layout, path: path, measure: measure, warp: warp)
             if patternOwners.isEmpty {
-                try emitTextInk(drawing, content: content, root: id, user: user, world: world, instance: instance,
+                try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
                                 objectBounds: [:])
             } else {
                 pendingInk.append(drawing)
@@ -282,7 +283,7 @@ extension SceneBuilder {
         // Object-box paint spans scope the entire element, even if a child
         // changes its paint or glyphs are placed in several anchored chunks.
         for drawing in pendingInk {
-            try emitTextInk(drawing, content: content, root: id, user: user, world: world, instance: instance,
+            try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
                             objectBounds: objectBounds)
         }
         if let bounds, output.useGeometry == nil {
@@ -308,7 +309,7 @@ extension SceneBuilder {
         return Rect2D(origin: low, size: .init(width: high.x - low.x, height: high.y - low.y))
     }
 
-    private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, user: Size2D, world: Affine2D,
+    private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,
                              instance: SVGInstance, objectBounds: [Int: Rect2D]) throws {
         try Task.checkCancellation()
         let part = ink.part
@@ -320,16 +321,17 @@ extension SceneBuilder {
             output.regions.append(Region(inverse: inverse, measure: ink.measure, rule: .nonZero, hit: hit))
             return
         }
-        let space = EffectSpace(bounds: ink.measure.bounds, user: user)
+        let space = EffectSpace(bounds: ink.measure.bounds, viewport: viewport)
+        let user = space.user
         var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
             let strokeWidth = name == "stroke" ? part.style["stroke-width"]?.tokens : nil
             let bounds = objectBounds[content.paintOwner(name, at: part.node)] ?? space.bounds
             patterns[name] = try paintBinding(part.style[name]?.tokens, style: part.style,
-                                              in: EffectSpace(bounds: bounds, user: user),
+                                              in: EffectSpace(bounds: bounds, viewport: viewport),
                                               world: world, strokeWidth: strokeWidth)
         }
-        guard let paint = try part.style.svgPaint(user, bounds: space.bounds, resolver: gradients, patterns: patterns,
+        guard let paint = try part.style.svgPaint(in: space, resolver: gradients, patterns: patterns,
                                                   context: output.context, world: world,
                                                   dashFontContext: dashFontContext(part.node, style: part.style, user: user,
                                                                                   inlineStyles: content.styles)) else { return }
@@ -345,13 +347,13 @@ extension SceneBuilder {
             else {
                 let bounds = objectBounds[content.paintOwner("fill", at: source)] ?? space.bounds
                 pattern = try paintBinding(sourceStyle["fill"]?.tokens, style: sourceStyle,
-                                           in: EffectSpace(bounds: bounds, user: user), world: world)
+                                           in: EffectSpace(bounds: bounds, viewport: viewport), world: world)
             }
             switch pattern {
             case .tile(let tile)?:
                 decorationPaints[index] = (.tile(tile), try sourceStyle.opacity("fill-opacity"))
             case .brush? where UsePaintBinding.channel(sourceStyle["fill"]?.tokens) != nil:
-                let brush = try sourceStyle.paintBrush("fill", user: user, bounds: space.bounds, resolver: gradients,
+                let brush = try sourceStyle.paintBrush("fill", in: space, resolver: gradients,
                                                        pattern: pattern, context: output.context, world: world)
                 decorationPaints[index] = (.brush(brush), 1)
             default: break
@@ -369,7 +371,7 @@ extension SceneBuilder {
         }
         if let index = groupIndex {
             try finishGroup(index, style: part.style, bounds: space.bounds, user: user, world: world,
-                            start: start, commandStart: commandStart)
+                            start: start, commandStart: commandStart, referenceViewport: viewport)
         }
     }
 

@@ -425,25 +425,25 @@ final class SceneBuilder {
      * @param mapping 施加在定义根节点上的额外坐标映射矩阵。
      * @param placement 定义局部空间到外层输出空间的放置变换。
      * @param target 可选的局部裁剪目标矩形；为 `nil` 时由外层目标逆变换推导。
-     * @param clip 是否以 `<clipPath>` 裁剪模式展开。
+     * @param clipViewport 非空时以裁剪模式展开，使用指定的裁剪定义坐标系。
      * @param context 可选的标记宿主绘制上下文。
      * @return 展开完成后收集到的隔离输出缓冲区。
      * @throws 当定义嵌套深度超过 16 层、存在循环引用或子节点展开失败时抛出错误。
      */
     func expand(_ id: Int, key: SVGInstance, user: Size2D, mapping: Affine2D,
                 placement: Affine2D, target: Rect2D? = nil,
-                clip: Bool = false, context: MarkerContext? = nil) throws -> Output {
+                clipViewport: Rect2D? = nil, context: MarkerContext? = nil) throws -> Output {
         guard expansionDepth < 16 else { throw SVGError.limitExceeded }
         expansionDepth += 1
         let saved = output
         defer { output = saved; expansionDepth -= 1 }
         let area = try target ?? Geometry64.inverse(placement).enclosing(saved.target)
         output = try Output(target: area, toScene: Geometry64.compose(saved.toScene, placement))
-        output.clipping = clip
+        output.clipping = clipViewport != nil
         output.context = context
         let depth = stack.count
         try visit(id, root: 0, parent: nil, user: user, transform: .identity,
-                  chain: key.useChain, link: nil, definition: mapping)
+                  chain: key.useChain, link: nil, definition: mapping, clipViewport: clipViewport)
         try drain(until: depth)
         return output
     }
@@ -551,7 +551,8 @@ final class SceneBuilder {
             }
         }
         let bounds = try needsBounds ? measureUse(target, host: host) : nil
-        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)), user: host.user)
+        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)),
+                                viewport: host.referenceViewport)
         for (key, source) in sources {
             bindings[key] = UsePaintBinding(source: source, style: host.style, space: space, world: host.world)
         }
@@ -582,10 +583,12 @@ final class SceneBuilder {
      * @param chain 当前 `<use>` 展开链。
      * @param link 父级传递的超链接地址。
      * @param definition 非 `nil` 时表示正在展开定义节点，并作为前置映射复合到局部变换中。
+     * @param clipViewport 裁剪定义根节点的参照视口。
      * @throws 当超过深度/预算限制、检测到循环引用、资源缺失或几何/样式解析失败时抛出错误。
      */
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
-                       chain: [String], link: String?, definition: Affine2D? = nil) throws {
+                       chain: [String], link: String?, definition: Affine2D? = nil,
+                       clipViewport: Rect2D? = nil) throws {
         if id == 0, document.hasEmptyRootViewport { return }
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
@@ -646,14 +649,16 @@ final class SceneBuilder {
         let shapes = Shapes(user: user, style: style, node: node)
         let geometry = output.useGeometry
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
-        if let definition { local = try Geometry64.compose(definition, local) }
-        else if (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
-            local = try svgApplyTransformOrigin(local, style["transform-origin"]?.tokens, reference: user, viewport: user)
+        let userBox = Rect2D(origin: .zero, size: user)
+        if (definition == nil || clipViewport != nil), (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
+            local = try svgApplyTransformOrigin(local, style["transform-origin"]?.tokens,
+                                                reference: clipViewport ?? userBox, viewport: user)
         }
+        if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
-        var referenceViewport = stack.last.flatMap {
+        var referenceViewport = clipViewport ?? stack.last.flatMap {
             $0.outputID == ObjectIdentifier(output) ? $0.referenceViewport : nil
-        } ?? Rect2D(origin: .zero, size: user)
+        } ?? userBox
         var viewportClip: Rect2D?
         if node.name == "use" || (node.name == "svg" && id != 0) {
             local = try Geometry64.compose(local, .init(translationX: shapes.x("x"), y: shapes.y("y")))
@@ -736,7 +741,7 @@ final class SceneBuilder {
                                chain: chain, link: link, local: local, outputID: ObjectIdentifier(output),
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
-            let textBounds = try drawText(id, root: root, style: style, user: user, world: world,
+            let textBounds = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                           instance: instance, link: link, inheritedLanguage: inheritedLanguage)
             stack[index].bounds = textBounds
             // A hidden text root can still have visible inline descendants.
@@ -767,7 +772,7 @@ final class SceneBuilder {
             }
             bounds = measure.bounds
             guard visible, geometry == nil else { break }
-            let paint = try draw(path, style: style, user: user, measure: measure,
+            let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
             if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
                 if ["rect", "circle", "ellipse"].contains(node.name) {
