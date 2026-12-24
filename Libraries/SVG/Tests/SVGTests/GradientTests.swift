@@ -131,11 +131,81 @@ final class GradientTests: XCTestCase {
         XCTAssertThrowsError(try scene(defs + path, visits: 5)) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
-        XCTAssertThrowsError(try scene("<linearGradient id='a' href='#b'/><radialGradient id='b' href='#a'/>" + path)) {
-            guard case SVGError.cyclicReference = $0 else { return XCTFail("\($0)") }
+        XCTAssertThrowsError(try scene("<linearGradient id='a' href='remote.svg#b'/>" + path)) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
         }
-        XCTAssertThrowsError(try scene("<linearGradient id='a' href='remote.svg#b'/>" + path))
         XCTAssertThrowsError(try scene("<pattern id='a'/>" + path))
+    }
+
+    func testGradientTemplateRecoveryPreservesEachEntry() throws {
+        let list = paints(try scene("""
+        <defs>
+          <linearGradient id="a" href="#b" x2="75%" spreadMethod="reflect"/>
+          <linearGradient id="b" href="#a" x2="50%" spreadMethod="repeat">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </linearGradient>
+          <radialGradient id="empty" href="#empty"/>
+          <rect id="wrong" spreadMethod="repeat"><stop stop-color="red"/></rect>
+          <linearGradient id="local" href="#wrong">
+            <stop stop-color="green"/><stop offset="1" stop-color="blue"/>
+          </linearGradient>
+          <linearGradient id="missing" href="#absent"><stop stop-color="lime"/></linearGradient>
+          <linearGradient id="wrong-empty" href="#wrong"/>
+        </defs>
+        <rect width="10" height="10" fill="url(#a)"/>
+        <rect width="10" height="10" fill="url(#b)"/>
+        <rect width="10" height="10" fill="url(#empty)"/>
+        <rect width="10" height="10" fill="url(#local)"/>
+        <rect width="10" height="10" fill="url(#missing)"/>
+        <rect width="10" height="10" fill="url(#wrong-empty)"/>
+        """))
+        XCTAssertEqual(list.count, 4)
+        guard list.count == 4, case .gradient(let a) = list[0].fill,
+              case .gradient(let b) = list[1].fill, case .gradient(let local) = list[2].fill,
+              case .color(let missing) = list[3].fill,
+              case .linear(let aStart, let aEnd) = a.geometry,
+              case .linear(let bStart, let bEnd) = b.geometry else { return XCTFail() }
+        XCTAssertEqual(aStart, Point2D(x: 0, y: 0))
+        XCTAssertEqual(bStart, aStart)
+        XCTAssertEqual(aEnd, Point2D(x: 0.75, y: 0))
+        XCTAssertEqual(bEnd, Point2D(x: 0.5, y: 0))
+        XCTAssertEqual(a.spread, .reflect)
+        XCTAssertEqual(b.spread, .repeatPattern)
+        XCTAssertEqual(a.stops.map(\.offset), [0, 1])
+        XCTAssertEqual(a.stops.map(\.color.channels), [SIMD4(1, 0, 0, 1), SIMD4(0, 0, 1, 1)])
+        XCTAssertEqual(b.stops.map(\.offset), a.stops.map(\.offset))
+        XCTAssertEqual(b.stops.map(\.color.channels), a.stops.map(\.color.channels))
+        XCTAssertEqual(local.spread, .pad)
+        XCTAssertEqual(local.stops.count, 2)
+        XCTAssertEqual(missing.channels, SIMD4(0, 1, 0, 1))
+    }
+
+    func testInvalidGradientParametersStayLocalToTheBrush() throws {
+        let list = paints(try scene("""
+        <defs>
+          <linearGradient id="recover" gradientUnits="bogus" spreadMethod="bogus" gradientTransform="invalid()">
+            <stop offset="5mm" stop-color="red"/><stop offset="50%"/><stop offset="-1mm"/>
+            <stop offset="200%" stop-color="blue"/>
+          </linearGradient>
+          <linearGradient id="singular" gradientTransform="matrix(1 1 1 1 3 4)"><stop/><stop offset="1"/></linearGradient>
+          <radialGradient id="negative-r" r="-20%"><stop/><stop offset="1"/></radialGradient>
+          <radialGradient id="negative-fr" fr="-2"><stop/><stop offset="1"/></radialGradient>
+        </defs>
+        <rect x="10" width="20" height="10" fill="url(#recover)"/>
+        <rect width="10" height="10" fill="url(#singular)" stroke="blue"/>
+        <rect width="10" height="10" fill="url(#negative-r)"/>
+        <rect width="10" height="10" fill="url(#negative-fr)"/>
+        <rect width="10" height="10" fill="lime"/>
+        """))
+        XCTAssertEqual(list.count, 3)
+        guard list.count == 3, case .gradient(let recovered) = list[0].fill,
+              case .color(let stroke) = list[1].stroke, case .color(let neighbor) = list[2].fill else { return XCTFail() }
+        XCTAssertEqual(recovered.spread, .pad)
+        XCTAssertEqual(recovered.toUser, Affine2D(a: 20, b: 0, c: 0, d: 10, tx: 10, ty: 0))
+        XCTAssertEqual(recovered.stops.map(\.offset), [0, 0.5, 0.5, 1])
+        XCTAssertNil(list[1].fill)
+        XCTAssertEqual(stroke.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(neighbor.channels, SIMD4(0, 1, 0, 1))
     }
 }
 

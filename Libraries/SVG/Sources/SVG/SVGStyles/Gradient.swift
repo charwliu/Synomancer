@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CSS
+@_spi(Values) import CSS
 import GraphicsCore
 
 /**
@@ -15,8 +15,12 @@ import GraphicsCore
 private struct GradientDefinition {
     /// @brief 是否为线性渐变（`true` 表示 `linearGradient`，`false` 表示 `radialGradient`）。
     let linear: Bool
-    /// @brief 合并继承链后的渐变几何与扩展属性表（如坐标、`gradientUnits`、`gradientTransform`、`spreadMethod`）。
-    let attributes: [String: String]
+    /// @brief 合并继承链后的坐标词元，绑定到具体图元时再求值。
+    let coordinates: [String: String]
+    let usesUserSpace: Bool
+    let spread: SpreadMode
+    /// @brief 不可逆的渐变变换没有可绘制的画刷。
+    let transform: Affine2D?
     /// @brief 按单调非递减偏移量整理的渐变色标列表。
     let stops: [ColorStop]
     /// @brief 渐变颜色插值所使用的色彩空间。
@@ -27,35 +31,25 @@ private struct GradientDefinition {
      *
      * @param bounds 目标图元在用户空间中的轴对齐包围盒。
      * @param user 当前视口的用户坐标尺寸，用于百分比与视口单位换算。
-     * @return 绑定后的渐变或纯色画刷；没有色标，或使用 `objectBoundingBox` 且包围盒宽高任一非正时返回 `nil`。
-     * @throws SVGError 当渐变单位、扩展模式、变换或几何参数非法或不受支持时抛出。
+     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换、负半径与退化对象框不产生画刷。
+     * @throws SVGError 当坐标或几何映射求值失败时抛出。
      */
     func bind(_ bounds: Rect2D, user: Size2D) throws -> Brush? {
-        guard let last = stops.last else { return nil }
+        guard let last = stops.last, let transform else { return nil }
         let basis: Size2D
-        let transform = try svgTransform(attributes["gradientTransform"])
         let toUser: Affine2D
-        switch attributes["gradientUnits"] ?? "objectBoundingBox" {
-        case "objectBoundingBox":
+        if usesUserSpace {
+            basis = user
+            toUser = transform
+        } else {
             guard bounds.size.width > 0, bounds.size.height > 0 else { return nil }
             basis = Size2D(width: 1, height: 1)
             let box = Affine2D(a: bounds.size.width, b: 0, c: 0, d: bounds.size.height,
                                tx: bounds.origin.x, ty: bounds.origin.y)
             toUser = try Geometry64.compose(box, transform)
-        case "userSpaceOnUse":
-            basis = user
-            toUser = transform
-        default: throw SVGError.unsupported("gradientUnits")
-        }
-        let spread: SpreadMode
-        switch attributes["spreadMethod"] ?? "pad" {
-        case "pad": spread = .pad
-        case "repeat": spread = .repeatPattern
-        case "reflect": spread = .reflect
-        default: throw SVGError.unsupported("spreadMethod")
         }
         func length(_ key: String, _ base: Double, _ fallback: Double = 0) throws -> Double {
-            try svgLength(attributes[key], basis: base, viewport: user, fallback: fallback)
+            try svgLength(coordinates[key], basis: base, viewport: user, fallback: fallback)
         }
         let geometry: GraphicsCore.Gradient.Geometry
         if linear {
@@ -69,7 +63,7 @@ private struct GradientDefinition {
             let focus = try Point2D(length("fx", basis.width, center.x), length("fy", basis.height, center.y))
             let radius = try length("r", basis.diagonal, basis.diagonal / 2)
             let fr = try length("fr", basis.diagonal)
-            guard radius >= 0, fr >= 0 else { throw SVGError.invalidGeometry }
+            guard radius >= 0, fr >= 0 else { return nil }
             guard radius > 0 else { return .color(last.color) }
             geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: min(fr, radius))
         }
@@ -153,7 +147,7 @@ final class GradientResolver {
      *
      * @param id 起始渐变元素在 `document.nodes` 中的索引。
      * @return 合并属性、色标与插值色彩空间后的渐变定义。
-     * @throws SVGError 当出现循环引用、缺失资源、外部禁用资源、超限或不支持的节点与属性时抛出。
+     * @throws SVGError 当使用外部禁用资源、超限或无法计算样式时抛出。
      */
     private func definition(_ id: Int) throws -> GradientDefinition {
         if let cached = definitions[id] { return cached }
@@ -163,16 +157,14 @@ final class GradientResolver {
         let linear = document.nodes[id].name == "linearGradient"
         let coordinates = linear ? ["x1", "y1", "x2", "y2"] : ["cx", "cy", "fx", "fy", "r", "fr"]
         let common = ["gradientUnits", "gradientTransform", "spreadMethod"]
+        let matchingKeys = common + coordinates
         var current = id
         while true {
             try charge()
-            guard seen.insert(current).inserted else { throw SVGError.cyclicReference }
+            guard seen.insert(current).inserted else { break }
             guard seen.count <= document.limits.depth else { throw SVGError.limitExceeded }
             let node = document.nodes[current]
-            guard node.name == "linearGradient" || node.name == "radialGradient" else {
-                throw SVGError.unsupported(node.name)
-            }
-            let keys = node.name == document.nodes[id].name ? common + coordinates : common
+            let keys = node.name == document.nodes[id].name ? matchingKeys : common
             for key in keys where attributes[key] == nil {
                 attributes[key] = node.attributes[key]
             }
@@ -182,15 +174,15 @@ final class GradientResolver {
                     guard document.nodes[child].name == "stop" else { continue }
                     guard stops.count < 4096 else { throw SVGError.limitExceeded }
                     let css = try style(child)
-                    let offset = try css["offset"] == nil ? 0 : css.opacity("offset")
+                    let offset = css["offset"].flatMap { CSSNumeric.numberOrPercentage($0.tokens) } ?? 0
                     let color = try css.paintColor(css["stop-color"]?.tokens ?? "black")
-                    stops.append(try ColorStop(offset: max(stops.last?.offset ?? 0, offset),
+                    stops.append(try ColorStop(offset: max(stops.last?.offset ?? 0, min(1, offset)),
                                                color: color.scaledAlpha(css.opacity("stop-opacity"))))
                 }
             }
             guard let href = node.href else { break }
             guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
-            guard let target = document.ids[String(href.dropFirst())] else { throw SVGError.missingResource(href) }
+            guard let target = document.ids[String(href.dropFirst())], isGradient(target) else { break }
             current = target
         }
         let space: ColorSpace
@@ -199,10 +191,33 @@ final class GradientResolver {
         case "auto", "srgb": space = .sRGB
         default: throw SVGError.unsupported("color-interpolation")
         }
-        let result = GradientDefinition(linear: linear,
-                                        attributes: attributes, stops: stops, interpolation: space)
+        let spread: SpreadMode
+        switch attributes.removeValue(forKey: "spreadMethod") {
+        case "repeat": spread = .repeatPattern
+        case "reflect": spread = .reflect
+        default: spread = .pad
+        }
+        let usesUserSpace = attributes.removeValue(forKey: "gradientUnits") == "userSpaceOnUse"
+        let transform = try gradientTransform(attributes.removeValue(forKey: "gradientTransform"))
+        let result = GradientDefinition(linear: linear, coordinates: attributes, usesUserSpace: usesUserSpace,
+                                        spread: spread, transform: transform, stops: stops, interpolation: space)
         definitions[id] = result
         return result
+    }
+
+    private func isGradient(_ id: Int) -> Bool {
+        let name = document.nodes[id].name
+        return name == "linearGradient" || name == "radialGradient"
+    }
+
+    private func gradientTransform(_ token: String?) throws -> Affine2D? {
+        guard let token else { return .identity }
+        let transform: Affine2D
+        do { transform = try svgTransform(token) }
+        catch SVGError.invalidGeometry { return .identity }
+        do { _ = try Geometry64.inverse(transform) }
+        catch GraphicsValueError.singular { return nil }
+        return transform
     }
 
     /**
@@ -217,6 +232,7 @@ final class GradientResolver {
     func resolve(_ reference: String, bounds: Rect2D, user: Size2D) throws -> Brush? {
         guard reference.hasPrefix("#") else { throw SVGError.forbiddenResource }
         guard let id = document.ids[String(reference.dropFirst())] else { throw SVGError.missingResource(reference) }
+        guard isGradient(id) else { throw SVGError.unsupported(document.nodes[id].name) }
         return try definition(id).bind(bounds, user: user)
     }
 }

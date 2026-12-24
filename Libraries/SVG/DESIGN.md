@@ -43,8 +43,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
 - [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标，按当前链判环，允许兄弟实例重复引用同一定义。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
-- [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。就近选取公共属性、同类坐标和首组直接色标。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。每次使用按当前对象框或用户视口绑定坐标，保留 gradientTransform、spreadMethod、sRGB 和 linearRGB。
-- [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。SVG 和 CSS 均产出 `GraphicsCore.Gradient`。透明度调整只更新色标，marker 重定位只更新 toUser，系统与向量后端读取相同定义。局部画刷缺失时可使用显式备用色或 none，环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
+- [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。每次从实际引用的渐变出发，就近选取公共属性、同类坐标和首组直接色标。模板目标缺失、类型错误或即将重复访问同一定义时停止继承，保留已取得的属性和色标。外部模板继续受资源限制。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项，非法偏移以零参与单调限制。单位或扩展模式非法时使用 objectBoundingBox 或 pad。语法无效的变换采用单位矩阵，合法但不可逆的变换和负半径使画刷不绘制。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。变换与扩展模式随定义缓存，坐标按每次使用时的对象框或用户视口求值，色彩空间支持 sRGB 和 linearRGB。
+- [画刷](Sources/SVG/SVGStyles/Paint.swift) 将 CSS 渐变函数交给 CSS 求值。SVG 和 CSS 均产出 `GraphicsCore.Gradient`。透明度调整只更新色标，marker 重定位只更新 toUser，系统与向量后端读取相同定义。局部画刷缺失时可使用显式备用色或 none。图案循环、越权引用与超限仍报错。填充和描边透明度分别乘入颜色或色标，整体透明度保留在外层组。paint-order 要求先描边时拆成有序命令，命中与无障碍仍按一个图形计算。symbol 仅由 use 实例化。引用 symbol 或 svg 时，use 显式指定的宽高分别覆盖对应尺寸，百分比按父视口解算，再按实例视口映射 viewBox。详见[第二阶段测试](Tests/SVGTests/GradientTests.swift)。
 - 解析和场景展开分别独立计数，默认各限制 50 万个路径元素。大型图纸可同时显式指定输入字节和路径元素配额，路径元素上限为 400 万。单个变换列表最多 4096 项。透明组按逻辑视口的 RGBA8 大小累计预检，后端仍须按实际比例和格式独立核算。缺少对应服务的图片和文字显式失败。仅有基础图形时 definitions 与文字选区为空。
 
 ### 大型路径文档
@@ -293,7 +293,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 457 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 476 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -401,6 +401,20 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | `recursive-on-self.svg` | 两个蒙版根互相引用，活动链上的两层有效蒙版参与合成。固定 PNG 只保留一层的效果。 |
 
 原 PNG 和阈值保持原样。双后端像素测试分别检查透明结果、非法声明的级联、循环中的多个应用对象和未受影响的内容。[CSS Masking 蒙版源](https://www.w3.org/TR/css-masking-1/#the-mask-image) · [SVG 2 引用规则](https://www.w3.org/TR/SVG2/linking.html#definitions)
+
+#### MVG 第四十九阶段渐变场景恢复
+
+全量调查的 167 个场景构建失败中，25 个来自 `linearGradient`、`radialGradient` 或 `stop`。24 个恢复绘制，其中 19 个在系统和 Metal 两个后端均匹配固定参考图，纳入严格回归。`radialGradient/invalid-xlink-href.svg` 的 `href="rect1"` 缺少片段标记，属于外部相对引用，仍由资源边界拒绝。[SVG 2 绘制服务](https://www.w3.org/TR/SVG2/pservers.html) · [SVG 2 引用分类](https://www.w3.org/TR/SVG2/linking.html#definitions)
+
+| 固定 PNG 标为 UB 的用例 | 双后端结果及交叉对照 |
+| --- | --- |
+| 线性和径向渐变各一例 `invalid-gradientTransform.svg` | 不可逆变换使填充透明，边框正常绘制。librsvg 2.63.5 同样省去填充，resvg 0.51.0 使用单位变换。 |
+| 径向渐变 `invalid-gradientUnits.svg` | 以 objectBoundingBox 绘制径向渐变。resvg 0.51.0 与 librsvg 2.63.5 同样采用该默认值。 |
+| 径向渐变 `fr=-1.svg` 和 `negative-r.svg` | 负半径使填充透明，边框正常绘制。两个外部渲染器在这两例均保留了可见填充，表现各异。 |
+
+以上 5 例的固定 PNG 含 UB 标记，仍计为参考图差异。逐像素判定沿用原参考图和阈值。[径向渐变参数](https://www.w3.org/TR/SVG2/pservers.html#RadialGradients)
+
+剩余 143 例场景失败按上游目录分布为文字 41、绘制 38、结构 28、形状 17、裁剪或蒙版 10、绘制服务 9。单项较集中的有 `switch` 13 例、`rect` 12 例、`use` 11 例、`textLength` 11 例和 `tref` 11 例。另有 7 例在 XML 或根几何解析阶段停止。
 
 ## 实施进展
 
