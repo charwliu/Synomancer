@@ -25,13 +25,21 @@ extension SceneBuilder {
         let alpha = try style.opacity("fill-opacity")
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
         var baselines = layout.uprightBaselines.makeIterator()
-        for run in layout.text.runs {
+        for (index, run) in layout.text.runs.enumerated() {
             guard let first = run.glyphs.first else { continue }
             let width = run.glyphs.reduce(0.0) { $0 + $1.advance.x }
             let frame = run.orientation == .horizontal ? nil : baselines.next()
             let start = frame == nil ? first.position : Point2D(0, run.fontSize / 2)
             let a = (frame ?? run.runToUser).map(start)
-            let b = (frame ?? run.runToUser).map(start + Point2D(width, 0))
+            var b = (frame ?? run.runToUser).map(start + Point2D(width, 0))
+            if !layout.decorationSpacing.isEmpty, layout.decorationSpacing[index] > 0 {
+                let direction = b - a
+                let length = hypot(direction.x, direction.y)
+                if length > 0 {
+                    let ratio = layout.decorationSpacing[index] / length
+                    b = b + Point2D(direction.x * ratio, direction.y * ratio)
+                }
+            }
             if let last = spans.last, last.size == run.fontSize, last.start.y == last.end.y,
                a.y == b.y, abs(last.end.y - a.y) < 1e-6, abs(last.end.x - a.x) < 1e-6 {
                 spans[spans.count - 1].end = b

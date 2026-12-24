@@ -122,7 +122,18 @@ extension SceneBuilder {
         // fragment once, and share its advance with the positioning pass.
         var prepared: [Int: TextBlob] = [:]
         var anchorShift: [Int: Double] = [:]
-        if let shaper = text as? any SVGTextShaper {
+        let shaper = text as? any SVGTextShaper
+        var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
+        if !content.lengths.isEmpty {
+            guard let shaper else { throw SVGError.unsupported("textLength shaper") }
+            for (index, part) in content.parts.enumerated() {
+                try Task.checkCancellation()
+                let input = try map.range(part.range, in: .unicodeScalar)
+                prepared[index] = try shaper.shape(input, font: part.shapingFont())
+            }
+            lengthAdjustments = try content.lengthAdjustments(shaped: prepared)
+        }
+        if let shaper {
             var first = 0
             while first < content.parts.count {
                 let start = content.parts[first]
@@ -141,12 +152,19 @@ extension SceneBuilder {
                     for index in first..<end {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
-                        let blob = try shaper.shape(input, font: item.shapingFont())
+                        let blob = try prepared[index] ?? shaper.shape(input, font: item.shapingFont())
                         prepared[index] = blob
-                        for run in blob.runs {
-                            advance += run.glyphs.reduce(0.0) { $0 + $1.advance.x }
+                        if !lengthAdjustments.isEmpty, let mapping = blob.mapping {
+                            for (cluster, adjustment) in zip(mapping.clusters, lengthAdjustments[index]) {
+                                advance += adjustment.advance(cluster.inlineWidth(in: mapping))
+                            }
+                        } else {
+                            for run in blob.runs {
+                                advance += run.glyphs.reduce(0.0) { $0 + $1.advance.x }
+                            }
                         }
                         advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
+                        anchorShift[index] = 0
                     }
                     let initial = content.positions[start.range.lowerBound]
                     advance -= (vertical ? initial.dy : initial.dx) ?? 0
@@ -181,9 +199,10 @@ extension SceneBuilder {
             default: throw SVGError.unsupported("text-anchor")
             }
             var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
-                                         baseline: cursor.y, anchor: prepared[index] == nil ? anchor : .start,
+                                         baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,
                                          path: line?.measure, startOffset: line?.offset ?? 0)
             request.legacyVerticalBaseline = legacyVertical
+            if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             if line != nil, let raw = part.style["baseline-shift"]?.tokens {
                 if let value = Double(raw), value.isFinite {
                     request.pathBaselineShift = value
@@ -196,12 +215,12 @@ extension SceneBuilder {
             let layout: SVGTextLayout
             let warp = line?.warp
             if let warp {
-                guard let shaper = text as? any SVGTextShaper else { throw SVGError.unsupported("stretch shaper") }
+                guard let shaper else { throw SVGError.unsupported("stretch shaper") }
                 let blob = try prepared.removeValue(forKey: index) ?? shaper.shape(input, font: part.shapingFont())
                 layout = try request.positioned(blob, warp: warp, remaining: &segments)
             } else if let blob = prepared.removeValue(forKey: index) {
                 layout = try request.positioned(blob)
-            } else if part.sideways, let shaper = text as? any SVGTextShaper {
+            } else if part.sideways, let shaper {
                 layout = try request.positioned(shaper.shape(input, font: part.shapingFont()))
             } else {
                 layout = try text.layout(request)

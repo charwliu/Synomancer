@@ -53,6 +53,80 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testTextLengthSpacingPreservesGlyphWidthAndJoinsUnderline() throws {
+        let result = try scene("""
+        <text x="100" y="45" font-size="20" text-anchor="middle" textLength="90"
+              text-decoration="underline">ABC</text>
+        """)
+        let layout = try XCTUnwrap(layouts(result).first)
+        XCTAssertEqual(layout.text.runs.count, 3)
+        XCTAssertTrue(layout.text.runs.allSatisfy { $0.runToUser.a == 1 })
+        let lines = result.commands.compactMap { command -> [PathElement2D]? in
+            guard case .path(let path, _, _) = command else { return nil }
+            return path
+        }
+        let line = try XCTUnwrap(lines.first)
+        XCTAssertEqual(lines.count, 1)
+        guard case .move(let start) = line.first, case .line(let end) = line.last else { return XCTFail() }
+        XCTAssertEqual(start.x, 55, accuracy: 0.01)
+        XCTAssertEqual(end.x, 145, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(result.hitTest(.init(x: 61, y: 40))?.text?.sources.first?.bounds), 0..<1)
+    }
+
+    func testNestedTextLengthsShareAnchorAndPreserveChildAdvance() throws {
+        let result = try scene("""
+        <text x="100" y="45" font-size="20" text-anchor="middle" textLength="120"
+              lengthAdjust="spacingAndGlyphs">A<tspan fill="red" textLength="40"
+              lengthAdjust="spacingAndGlyphs">BC</tspan>D</text>
+        """)
+        let parts = layouts(result)
+        XCTAssertEqual(parts.map { $0.geometry.mapping.coverage.bounds }, [0..<1, 1..<3, 3..<4])
+        let points = parts.map { $0.geometry.mapping.carets.map(\.position.x) }
+        guard points.count == 3 else { return XCTFail() }
+        XCTAssertEqual(try XCTUnwrap(points[0].min()), 40, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(points[2].max()), 160, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(points[1].max()) - XCTUnwrap(points[1].min()), 40, accuracy: 0.01)
+        let text = try XCTUnwrap(parts.first?.geometry.mapping.coverage.source)
+        let instance = try XCTUnwrap(result.hitTest(.init(x: 45, y: 40))?.instance)
+        let selection = try result.selection(text.range(1..<3, in: .unicodeScalar), in: instance)
+        let xs = selection.flatMap(\.contours).flatMap { $0.map(\.x) }
+        XCTAssertEqual(try XCTUnwrap(xs.max()) - XCTUnwrap(xs.min()), 40, accuracy: 0.01)
+    }
+
+    func testTextLengthScalesVerticalAndPathAdvances() throws {
+        let vertical = try scene("""
+        <text x="50" y="20" writing-mode="tb" textLength="50%" lengthAdjust="spacingAndGlyphs">ABC</text>
+        """)
+        let natural = try scene("<text x='50' y='20' writing-mode='tb'>ABC</text>")
+        let verticalCarets = try XCTUnwrap(layouts(vertical).first).geometry.mapping.carets.map(\.position)
+        let naturalCarets = try XCTUnwrap(layouts(natural).first).geometry.mapping.carets.map(\.position)
+        XCTAssertEqual(verticalCarets.count, naturalCarets.count)
+        for (adjusted, original) in zip(verticalCarets, naturalCarets) {
+            XCTAssertEqual(adjusted.x, original.x, accuracy: 0.01)
+        }
+        XCTAssertEqual(try XCTUnwrap(verticalCarets.map(\.y).min()), 20, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(verticalCarets.map(\.y).max()), 140, accuracy: 0.01)
+
+        let path = try scene("""
+        <defs><path id="guide" d="M10 40H210"/></defs>
+        <text><textPath href="#guide" textLength="80" startOffset="10" lengthAdjust="spacingAndGlyphs">ABC</textPath></text>
+        """)
+        let pathCarets = try XCTUnwrap(layouts(path).first).geometry.mapping.carets.map(\.position.x)
+        XCTAssertEqual(try XCTUnwrap(pathCarets.min()), 20, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(pathCarets.max()), 100, accuracy: 0.01)
+    }
+
+    func testInvalidTextLengthAndSingleClusterSpacingKeepNaturalAdvance() throws {
+        let natural = try scene("<text x='20' y='40' font-size='20'>A</text>")
+        let carets = try XCTUnwrap(layouts(natural).first).geometry.mapping.carets.map(\.position)
+        for length in ["-50", "inherit", "nonsense", "0", "200"] {
+            let drawing = try scene("<text x='20' y='40' font-size='20' textLength='\(length)'>A</text>")
+            XCTAssertEqual(try XCTUnwrap(layouts(drawing).first).geometry.mapping.carets.map(\.position), carets)
+        }
+        let collapsed = try scene("<text y='40' textLength='0' lengthAdjust='spacingAndGlyphs'>ABC</text>")
+        XCTAssertTrue(layouts(collapsed).isEmpty)
+    }
+
     func testMixedTextFallbackAndSelection() throws {
         let result = try scene("""
         <g transform="translate(30 10)"><a href="#book">

@@ -120,7 +120,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 通过 `import SVG` 与 `import SVGSystemRenderer` 引入文字适配器。一个文档复用一个 [SVGCoreTextProvider](Sources/SVGSystemRenderer/SVGCoreTextProvider.swift)，调用 `try document.scene(text: provider)`。可在初始化时传入已登记书内字体的 CoreTextFontRegistry。SVG 核心继续只依赖 CSS 和 GraphicsCore。现有阅读器保持原入口。
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
-- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。textLength 和外部路径暂不支持。
+- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset，按簇中心采样切向，中心在路径外的簇不绘制、不命中。外部路径暂不支持。
+- [文字长度](Sources/SVG/SVGText/TextLength.swift)在塑形后解析 `text`、`tspan` 和 `textPath` 的长度约束。`spacing` 调整视觉字形簇之间的推进量，单簇保持自然宽度。`spacingAndGlyphs` 同时缩放推进量与行内方向的字形、光标和选区。绝对定位与路径切换保留已有分块，间距不跨块。先处理内层长度，再将其调整后的度量计入外层，不重复拉伸内层字形。锚定、竖排、路径位置和文字装饰沿用调整后的推进量。百分比按当前视口的行内轴计算。负值和无法解析的长度按自然推进量处理，零长度保留两种调整模式各自的语义。[SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute)
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
 - 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 请求 Core Text 竖排字形。各片段共享原文索引，锚定使用整段的簇推进量与相对位移。当前处理单行定位，列间换行与双向段落重排未在此实现。
@@ -298,7 +299,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 545 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 560 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -447,6 +448,12 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 #### MVG 第五十三阶段裁剪与标记容错
 
 6 个裁剪用例和 7 个标记用例恢复绘制并匹配两个后端的参考图，均加入严格回归。专项测试验证循环裁剪保留有效轮廓交集，空裁剪会屏蔽命中，忽略裁剪中的图片时无需解码。滤镜区域为空时跳过已透明输出的裁剪。标记测试验证合法的嵌套放置、每个顶点各自展开、单位回退和非正尺寸。裁剪目录剩余 3 例构建失败均涉及 CSS `circle()` 裁剪及参考框，属于基本形状裁剪能力。
+
+#### MVG 第五十四阶段文字长度与字形调整
+
+16 个 `textLength` 相关场景恢复绘制。15 例匹配系统和 Metal 的参考图并纳入严格回归。专项测试核对字形宽度、连续下划线、内层长度与外层锚定、选择几何、竖排与路径推进、单簇及无效长度处理。
+
+`text/lengthAdjust/vertical.svg` 保留像素差异记录。两端的字形沿竖排轴缩放，字形的纵向范围与参考图一致。偏差主要来自旧式 `tb` 的横向基线，在 500 像素参考图上约为 15 像素。用 resvg 0.51.0 移除该样本的 `textLength` 后，参考实现的横向字形范围一致。用该版本重绘 `text/writing-mode/tb.svg` 时，字形比该用例的固定 PNG 向左约 19 像素。实现沿用第二十一阶段的旧式基线，保留两组参考结果供后续比较。[resvg 0.51.0 竖排定位](https://github.com/linebender/resvg/blob/v0.51.0/crates/usvg/src/text/layout.rs#L984)
 
 ## 实施进展
 

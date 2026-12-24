@@ -111,6 +111,7 @@ final class TextContent {
     var parts: [TextPart] = []
     /// @brief 与 `value` 中每个 Unicode 标量一一对应的字符定位数组。
     var positions: [CharacterPosition] = []
+    private(set) var lengths: [TextLengthScope] = []
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
     /// @brief 标记上一个输出的字符是否为可折叠空白，用于跨子元素合并连续空白并裁剪尾随空格。
@@ -138,7 +139,7 @@ final class TextContent {
      * @param path 当前生效的 `<textPath>` 节点索引（如有）。
      * @param link 当前生效的超链接目标地址（如有）。
      * @param preserve 继承自祖先的 `xml:space="preserve"` 保留空白标志。
-     * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到 `textLength` 等不支持的元素/属性时抛出。
+     * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, path: Int?,
                  link: String?, preserve: Bool) throws {
@@ -147,7 +148,6 @@ final class TextContent {
         let node = tree.nodes[id]
         if style["display"]?.tokens == "none" { return }
         if node.name == "textPath", try builder.textPathTarget(id) == nil { return }
-        guard node.attributes["textLength"] == nil else { throw SVGError.unsupported("textLength") }
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
@@ -170,7 +170,8 @@ final class TextContent {
         let font = try lists.isEmpty ? resolved : resolved.oriented(parent.orientation)
         let pathID = node.name == "textPath" ? id : path
         let target = node.name == "a" ? node.href ?? link : link
-        lists.append(try PositionList(node, user: user, start: positions.count))
+        let start = positions.count
+        lists.append(try PositionList(node, user: user, start: start))
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
             guard positions.count < min(100_000, builder.document.limits.visits) else { throw SVGError.limitExceeded }
@@ -235,6 +236,27 @@ final class TextContent {
             last.range = last.range.lowerBound..<positions.count
             if !last.range.isEmpty { parts.append(last) }
         }
+        if start < positions.count, let length = try textLength(node.attributes["textLength"], font: font) {
+            let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            lengths.append(TextLengthScope(range: start..<positions.count, length: length,
+                                           scalesGlyphs: mode == "spacingAndGlyphs"))
+        }
+    }
+
+    private func textLength(_ raw: String?, font: FontRequest) throws -> Double? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let length: Double
+        if let number = Double(raw) {
+            length = number
+        } else {
+            guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
+            let em = font.size
+            let basis = font.orientation == .horizontal ? user.width : user.height
+            let context = try CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
+            do { length = try expression.resolve(in: context) }
+            catch CSSError.invalidEnvironment { return nil }
+        }
+        return length.isFinite && length >= 0 ? length : nil
     }
 }
 

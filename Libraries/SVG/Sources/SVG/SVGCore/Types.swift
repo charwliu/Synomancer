@@ -113,6 +113,7 @@ public struct SVGTextLayout: Sendable {
     var next: Point2D?
     /// Upright glyph axes differ from the inline axes used by decorations.
     var uprightBaselines: [Affine2D] = []
+    var decorationSpacing: [Double] = []
     /// @brief 包含字符覆盖范围、簇与光标映射的文本绘制对象。
     public let text: TextBlob
     /// @brief 与 `text` 映射完全一致的字形几何表示，用于绘制与命中测试。
@@ -187,6 +188,7 @@ public struct SVGTextRequest: Sendable {
     public let startOffset: Double
     var legacyVerticalBaseline = false
     var pathBaselineShift: Double = 0
+    var lengthAdjustments: ArraySlice<TextLengthAdjustment>? = nil
 }
 
 /**
