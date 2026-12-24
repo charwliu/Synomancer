@@ -247,9 +247,10 @@ extension SVGTextRequest {
             if nativePen != nil { nativeVerticalPens[c.runIndex] = base + naturalWidth }
             pen += naturalWidth
             guard adjust.scale > 0 else { continue }
-            var angle = p?.radians ?? 0
+            let rotation = p?.radians ?? 0
+            var inlineAngle = 0.0
             var origin = vertical ? Point2D(-cross, start) : Point2D(start, cross)
-            if vertical && path == nil { angle += .pi / 2 }
+            if vertical && path == nil { inlineAngle = .pi / 2 }
             if let path {
                 let mid = start + width / 2
                 let distance = startOffset + start + width / 2
@@ -272,13 +273,22 @@ extension SVGTextRequest {
                     // The shifted alignment point stays fixed as the glyph's
                     // supplemental rotation is added to the path angle.
                     origin = sample.point + Point2D(-width / 2 * t.x - cross * t.y, -width / 2 * t.y + cross * t.x)
-                    angle += atan2(t.y, t.x)
+                    inlineAngle = atan2(t.y, t.x)
                 }
             }
-            let local = Affine2D(a: cos(angle), b: sin(angle), c: -sin(angle), d: cos(angle),
-                                 tx: origin.x, ty: origin.y)
-            let glyphFrame = Affine2D(a: local.a * adjust.scale, b: local.b * adjust.scale,
-                                      c: local.c, d: local.d, tx: local.tx, ty: local.ty)
+            let angle = rotation + inlineAngle
+            let glyphFrame: Affine2D
+            if adjust.scale == 1 || rotation == 0 {
+                glyphFrame = Affine2D(a: cos(angle) * adjust.scale, b: sin(angle) * adjust.scale,
+                                      c: -sin(angle), d: cos(angle), tx: origin.x, ty: origin.y)
+            } else {
+                // textLength scales in the inline frame; an authored rotation
+                // turns the glyph inside that frame without turning the axis.
+                let inline = Affine2D(a: cos(inlineAngle) * adjust.scale, b: sin(inlineAngle) * adjust.scale,
+                                     c: -sin(inlineAngle), d: cos(inlineAngle), tx: origin.x, ty: origin.y)
+                let rotate = Affine2D(a: cos(rotation), b: sin(rotation), c: -sin(rotation), d: cos(rotation), tx: 0, ty: 0)
+                glyphFrame = try Geometry64.compose(inline, rotate)
+            }
             // Express Core Text vertical coordinates in the inline/normal
             // frame. Carets lie on the baseline, independent of glyph bearings.
             let offset = upright
@@ -297,7 +307,8 @@ extension SVGTextRequest {
                                      orientation: run.orientation, runToUser: transform))
             let top = upright ? -run.fontSize / 2 : -metrics.ascent * run.fontSize
             let bottom = upright ? run.fontSize / 2 : metrics.descent * run.fontSize
-            let corners = [Point2D(0, top), Point2D(width, top), Point2D(width, bottom), Point2D(0, bottom)]
+            let corners = [Point2D(0, top), Point2D(naturalWidth, top),
+                           Point2D(naturalWidth, bottom), Point2D(0, bottom)]
             let graphemes = try input.source.graphemes(overlapping: c.source)
             guard let a = graphemes.first, let b = graphemes.last else { continue }
             let span = try input.source.range(a.bounds.lowerBound..<b.bounds.upperBound, in: input.unit)
@@ -310,13 +321,13 @@ extension SVGTextRequest {
                 }
             }
             if stops.isEmpty {
-                for (index, dx) in [(span.bounds.lowerBound, 0.0), (span.bounds.upperBound, width)] {
+                for (index, dx) in [(span.bounds.lowerBound, 0.0), (span.bounds.upperBound, naturalWidth)] {
                     let point = try input.source.range(index..<index, in: input.unit)
                     stops.append(TextCaret(point: point, affinity: dx == 0 ? .downstream : .upstream,
-                                           position: local.map(Point2D(dx, 0))))
+                                           position: glyphFrame.map(Point2D(dx, 0))))
                 }
             }
-            var contour = corners.map(local.map)
+            var contour = corners.map(glyphFrame.map)
             if let warp {
                 stops = try stops.map {
                     TextCaret(point: $0.point, affinity: $0.affinity, position: try warp.point($0.position))

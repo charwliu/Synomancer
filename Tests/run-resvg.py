@@ -36,6 +36,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/dominant-baseline/reset-size.svg",
     "text/dominant-baseline/use-script.svg",
     "text/font-size/negative-size.svg",
+    "text/lengthAdjust/vertical.svg",
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",

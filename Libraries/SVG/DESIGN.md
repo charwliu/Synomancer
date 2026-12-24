@@ -1259,6 +1259,33 @@ macOS 和 iPad 模拟器各以 Core Text、HarfBuzz 通过 711 例严格回归�
 Core Text 沿用套件原有的 `NotoColorEmoji.ttf` 系统字体回退，HarfBuzz 使用完整套件字体。
 SVG 包两端各通过 164 项测试，含本地提供的可选 `tiger.svg` 用例。
 
+#### MVG 第八十二阶段旧式竖排基线与文字长度
+
+`tb` 和 `tb-rl` 在指定 `textLength` 后继续沿用相同的横向基线。`spacing` 只调整推进量。
+`spacingAndGlyphs` 在基线原点保持不动的情况下沿行内轴缩放字形。`rotate` 先在局部行内坐标中
+转动字形，再应用行内缩放，竖排的缩放轴因此保持纵向。字形、插入符与选区共用缩放后坐标系。
+装饰线读取与排版一致的推进量，覆盖 HarfBuzz 直立字形只提供竖向推进量的情况。
+[SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute) ·
+[CSS Writing Modes 旧式值映射](https://www.w3.org/TR/css-writing-modes-3/)
+
+`text/lengthAdjust/vertical.svg` 的固定 PNG 与 resvg 0.51.0 重绘在 500 像素下的实黑字形边缘
+相差至多 1 像素。相同命令重绘 `text/writing-mode/tb.svg` 和 `tb-rl.svg` 时，字形左右边缘均比
+各自固定 PNG 左移 19 像素，纵向范围一致。两批参考的横向原点不同，因此保留旧式列基线。
+`text/lengthAdjust/vertical.svg` 纳入严格回归，保留原始 PNG 的像素判定，另用实际 Noto Sans 字面的
+x 高度算出列原点，将独立横排 `textLength` 结果旋转 90° 后与系统和 Metal 分别做逐像素比较。
+
+`tb-with-rotate.svg`、`tb-with-rotate-and-underline.svg` 和 `rtl-with-vertical-writing-mode.svg`
+三张固定 PNG 与套件既有的 UB 占位图逐字节相同。另用独立 SVG 变换验证两个旧式别名的旋转与
+纵向缩放，用场景回归检查插入符、选区和两种长度调整下的原生竖排下划线。
+
+补齐竖排推进量后，HarfBuzz 的 `mixed-languages-with-tb-and-underline.svg` 平均像素误差
+上升约 0.04，两个绘制后端仍判定匹配。另两个发生像素变化的用例 `textPath/complex.svg`
+和 `tb-with-rotate-and-underline.svg` 都使用 UB 占位图。
+
+macOS 与 iPad 模拟器各以 Core Text、HarfBuzz 通过 712 例严格回归，并逐例比对 1,679 例全量结果。
+系统仍匹配 1,551 例，Metal 仍匹配 1,552 例。两端 SVG 包各通过 166 项测试，新增旋转像素对照
+在两个塑形器和两个绘制后端均通过。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

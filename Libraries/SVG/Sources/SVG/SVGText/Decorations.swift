@@ -28,7 +28,7 @@ extension SceneBuilder {
         var baselines = layout.uprightBaselines.makeIterator()
         for (index, run) in layout.text.runs.enumerated() {
             guard let first = run.glyphs.first else { continue }
-            let width = run.glyphs.reduce(0.0) { $0 + $1.advance.x }
+            let width = run.glyphs.reduce(0.0) { $0 + run.inlineAdvance(of: $1) }
             let frame = run.orientation == .horizontal ? nil : baselines.next()
             let start = frame == nil ? first.position : Point2D(0, run.fontSize / 2)
             let a = (frame ?? run.runToUser).map(start)

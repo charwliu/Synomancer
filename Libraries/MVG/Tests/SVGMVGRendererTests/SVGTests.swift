@@ -94,6 +94,41 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testLegacyVerticalRotatedTextLengthMatchesExplicitTransform() async throws {
+        let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
+                                                   subdirectory: "Fixtures"))
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
+        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
+        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        for provider in providers {
+            func scene(_ attributes: String) throws -> SVGScene {
+                let xml = """
+                <svg width="200" height="180"><text font-family="GC Baseline Test"
+                  font-size="40" \(attributes)>A</text></svg>
+                """
+                return try SVGDocument(data: Data(xml.utf8), source: "vertical-length.svg", limits: SVGLimits())
+                    .scene(text: provider)
+            }
+            // The synthetic A advances 600/1000 em, so 48 user units at
+            // size 40 exactly double the page y axis after glyph rotation.
+            let reference = try scene(#"transform="translate(120 60) scale(1 2) rotate(45)""#)
+            let systemReference = try renderSystemSVG(reference, width: 200, height: 180)
+            let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
+            for mode in ["tb", "tb-rl"] {
+                let actual = try scene("""
+                x="120" y="60" alignment-baseline="alphabetic" writing-mode="\(mode)"
+                rotate="-45" textLength="48" lengthAdjust="spacingAndGlyphs"
+                """)
+                let system = try renderSystemSVG(actual, width: 200, height: 180)
+                XCTAssertTrue(system == systemReference, mode)
+                let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+                XCTAssertTrue(metal == metalReference, mode)
+            }
+            XCTAssertTrue(stride(from: 3, to: systemReference.count, by: 4).contains { systemReference[$0] == 255 })
+            XCTAssertTrue(stride(from: 3, to: metalReference.count, by: 4).contains { metalReference[$0] == 255 })
+        }
+    }
+
     func testPathTextShiftAndRotationAcrossClosedSeamMatchAnUnwrappedGuide() async throws {
         func scene(guide: String, offset: Int, method: String) throws -> SVGScene {
             let xml = """

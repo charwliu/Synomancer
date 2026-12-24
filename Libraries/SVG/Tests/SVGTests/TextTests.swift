@@ -941,4 +941,44 @@ extension TextTests {
         let box = try XCTUnwrap(result.selection(source, in: hit.instance).first?.contours.first)
         XCTAssertEqual(box[1].x - box[0].x, box[1].y - box[0].y, accuracy: 1e-6)
     }
+
+    func testLegacyTextLengthScalesRotatedGlyphsAlongTheColumn() throws {
+        for mode in ["tb", "tb-rl"] {
+            let result = try scene("""
+            <text x="120" y="60" font-size="20" writing-mode="\(mode)" rotate="-45"
+              textLength="20" lengthAdjust="spacingAndGlyphs">A</text>
+            """, provider: NativeVerticalText())
+            let part = try XCTUnwrap(layouts(result).first)
+            let mapping = part.geometry.mapping
+            let matrix = try XCTUnwrap(part.text.runs.first?.runToUser)
+            let origin = try XCTUnwrap(mapping.carets.first?.position)
+            XCTAssertEqual(origin.x, 114, accuracy: 1e-8)
+            XCTAssertEqual(origin.y, 60, accuracy: 1e-8)
+            XCTAssertEqual(matrix.a, sqrt(0.5), accuracy: 1e-8)
+            XCTAssertEqual(matrix.b, sqrt(2), accuracy: 1e-8)
+            let end = try XCTUnwrap(mapping.carets.last?.position)
+            XCTAssertEqual(end.x - origin.x, 10 * sqrt(0.5), accuracy: 1e-8)
+            XCTAssertEqual(end.y - origin.y, 10 * sqrt(2), accuracy: 1e-8)
+            let contour = try XCTUnwrap(part.geometry.selection(mapping.coverage).first?.contours.first)
+            XCTAssertEqual(contour[1].x - contour[0].x, end.x - origin.x, accuracy: 1e-8)
+            XCTAssertEqual(contour[1].y - contour[0].y, end.y - origin.y, accuracy: 1e-8)
+        }
+    }
+
+    func testLegacyTextLengthUnderlineUsesNativeVerticalAdvance() throws {
+        for (mode, adjust, length) in [("tb", "spacingAndGlyphs", 80.0), ("tb-rl", "spacing", 60.0)] {
+            let result = try scene("""
+            <text x="120" y="30" font-size="20" writing-mode="\(mode)" text-decoration="underline"
+              textLength="\(length)" lengthAdjust="\(adjust)">水木</text>
+            """, provider: NativeVerticalText())
+            let lines = result.commands.compactMap { command -> (Point2D, Point2D)? in
+                guard case .path(let path, let paint, _) = command, paint.stroke != nil,
+                      case .move(let start) = path.first, case .line(let end) = path.last else { return nil }
+                return (start, end)
+            }
+            XCTAssertFalse(lines.isEmpty)
+            XCTAssertEqual(try XCTUnwrap(lines.first?.0.y), 30, accuracy: 1e-8)
+            XCTAssertEqual(try XCTUnwrap(lines.last?.1.y), 30 + length, accuracy: 1e-8)
+        }
+    }
 }

@@ -228,6 +228,14 @@ final class ResvgSuiteTests: XCTestCase {
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/font-size/negative-size.svg":
             replacements = [(#"font-size="-50""#, #"font-size="16""#)]
+        case "text/lengthAdjust/vertical.svg":
+            // The legacy column uses Noto Sans Regular's 536/1000 x-height.
+            // Lay out the same advance horizontally then rotate the result
+            // into the column about the independently calculated origin.
+            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, 48, nil) : nil
+            let x = 120 - (font.map { Double(CTFontGetXHeight($0)) } ?? 48 * 0.536) / 2
+            replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90)\""),
+                            (#"writing-mode="tb""#, "")]
         case "text/text/complex-grapheme-split-by-tspan.svg":
             replacements = [(#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")]
         case "text/text/compound-emojis-and-coordinates-list.svg":
