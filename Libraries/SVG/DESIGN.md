@@ -664,6 +664,40 @@ macOS 和 iPad 模拟器分别用 HarfBuzz、Core Text 完成 1,679 例全量对
 Metal 增至 1,528 例。其余用例的原始参考图判定和像素指标一致，解析与场景构建失败均为 0。
 另用三点钟处的椭圆虚线和继承字号验证两个渲染器的完整画布与局部重放。
 
+#### MVG 第六十六阶段滤镜透明度与合成
+
+逐例读取第六十五阶段的 16 个透明度用例。将固定 PNG 的直通 RGBA 转为预乘值，
+核对 ImageIO 解码，再用同一输入和 500 × 500 尺寸在 resvg 0.51.0 上重绘。
+固定 PNG 的解码值一致，差异分为以下两类。
+
+| 用例 | 数量 | 证据与处理 |
+| --- | ---: | --- |
+| `feTile/with-subregion-{1,2,3}` | 3 | `feOffset` 在设备像素网格上移动 12.5 px。插值留下半透明首行和首列，随后被平铺放大。两个后端将平铺图中的显式 `feOffset` 量化为整像素平移，正负半像素均远离零取整。 |
+| `filter/` 下的高斯模糊、滤镜模板与子区域用例 | 9 | 固定 PNG 的主体 Alpha 与扣除白底分量后的数值一致。例如模板用例中心的预乘 RGBA 为 `(0,93,40,209)`，两个后端和 resvg 重绘的中心 Alpha 为 255，白底合成后颜色近似等价。 |
+| `feSpecularLighting` 的点光源和两个聚光灯用例 | 3 | 点光源中心在固定图中 Alpha 为 0，重绘和两后端的高光均为 255。另取高光外的部分覆盖和透明区域验证反射。 |
+| `feConvolveMatrix/edgeMode=none` | 1 | `(126,126)` 的固定参考 Alpha 为 80，重绘及两后端均为 220。内部样点仍保留原图案约 75% 的不透明度。 |
+
+平铺的输入周期与输出子区域继续取自声明，局部重放沿用整张滤镜的像素网格。CSS
+投影和 SVG `feDropShadow` 走原有路径。设备像素平移与
+[resvg 0.51.0 使用的 filtra 0.1.0 规划](https://docs.rs/crate/filtra/0.1.0/source/src/plan/planner.rs)
+一致。合成验证依据 [Filter Effects 1](https://www.w3.org/TR/filter-effects-1/)。
+
+3 个平铺用例使用原 PNG 的 RGBA 阈值。13 个参考 Alpha 差异继续保留原始超差判定，
+严格回归同时检查整图白底合成和逐例透明度采样，覆盖主体、滤镜裁剪及半透明过渡。
+采样坐标和范围与运行清单一起定义。[resvg 验收脚本](../../Tests/run-resvg.py)
+
+独立重绘还显示点光源斜面存在采样尺度差异。resvg 0.51.0 将离屏像素差分换算成
+用户空间斜率，现有后端在未声明 `kernelUnitLength` 时使用离屏像素尺度。
+在 macOS 上以新版参考图直接比较，13 例中有 12 例双后端匹配，点光源的系统与 Metal
+平均 RGBA 通道差分别为 4.173 和 4.171。
+试验同样的尺度换算使固定测试集内 17 个原本匹配的光照用例超差，因此本阶段保留
+现有光照计算，并将该误差单独记录。[filtra 光照实现](https://docs.rs/crate/filtra_kernels/0.1.0/source/src/lighting.rs)
+
+macOS 和 iPad 模拟器分别用 HarfBuzz、Core Text 完成 1,679 例全量对照和 678 例严格
+回归。三个平铺用例的平均 RGBA 通道差从 3.06–3.27 降至 0.016–0.018。
+另三个 `feTile` 用例误差下降，原判定保持一致。系统和 Metal 分别匹配 1,530 和 1,531 例，
+其余用例的像素指标一致，解析和场景构建失败均为 0。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

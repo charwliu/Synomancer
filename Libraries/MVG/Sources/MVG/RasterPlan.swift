@@ -288,11 +288,13 @@ extension RasterPlan {
             case .reference(let source):
                 guard results.indices.contains(source) else { throw MVGError.invalidResource }
                 output = results[source]
-            case .offset(0, 0):
+            case .offset(0, 0, _):
                 // Named source snapshot. The existing surface stays immutable.
                 break
-            case .offset(let x, let y):
-                try step(&self, [wide ? 8 : 1, Float(x * layer.scale.x), Float(y * layer.scale.y)])
+            case .offset(let x, let y, let pixelAligned):
+                let dx = x * layer.scale.x, dy = y * layer.scale.y
+                try step(&self, [wide ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
+                                 Float(pixelAligned ? dy.rounded() : dy)])
             case .tile(let input, let output):
                 let source = (SIMD2(input.origin.x, input.origin.y) - layer.origin) * layer.scale
                 let period = SIMD2(input.size.width, input.size.height) * layer.scale

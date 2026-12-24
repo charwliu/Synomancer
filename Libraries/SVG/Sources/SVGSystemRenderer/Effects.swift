@@ -264,7 +264,13 @@ extension Planner {
             let out = try surface(rect, device)
             switch step {
             case .offset(let p):
-                try copy(layer, rect.offsetBy(dx: p.x, dy: p.y), out)
+                var dx = p.x, dy = p.y
+                if group.filterOptions.pixelAlignedOffsets.contains(index) {
+                    let sx = Double(out.width) / rect.width, sy = Double(out.height) / rect.height
+                    dx = (dx * sx).rounded() / sx
+                    dy = (dy * sy).rounded() / sy
+                }
+                try copy(layer, rect.offsetBy(dx: dx, dy: dy), out)
             case .blend(let i, let mode):
                 guard results.indices.contains(i) else { throw SVGError.invalidDocument }
                 let linear = !group.filterOptions.sRGBSteps.contains(index)

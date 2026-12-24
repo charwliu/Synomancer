@@ -434,6 +434,29 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(alpha(64, 65), 0)
     }
 
+    func testTileRepeatsOffsetPixelsWithoutHalfCoveredSeams() async throws {
+        let drawing = try scene("""
+        <svg width="48" height="32">
+          <filter id="tile" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+            <feFlood x="12" y="6" width="8" height="8" flood-color="lime" flood-opacity=".5"/>
+            <feOffset dx="2.5" dy="-2.5" result="shifted"/>
+            <feFlood flood-color="blue"/>
+            <feTile in="shifted" x="3" y="3" width="34" height="19"/>
+          </filter>
+          <rect width="48" height="32" filter="url(#tile)"/>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "tile-offset-pixels")
+        for y in 0..<32 {
+            for x in 0..<48 {
+                let inside = (3..<37).contains(x) && (3..<22).contains(y)
+                let covered = inside && (x + 4) % 8 >= 3 && (y + 2) % 8 < 5
+                let offset = (y * 48 + x) * 4 + 3
+                XCTAssertEqual(Int(pixels[offset]), covered ? 128 : 0, accuracy: 1, "(\(x), \(y))")
+            }
+        }
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

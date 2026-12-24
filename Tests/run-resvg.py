@@ -237,6 +237,9 @@ SMOKE = [
     "filters/feTile/empty-region.svg",
     "filters/feTile/simple-case.svg",
     "filters/feTile/with-region.svg",
+    "filters/feTile/with-subregion-1.svg",
+    "filters/feTile/with-subregion-2.svg",
+    "filters/feTile/with-subregion-3.svg",
     "filters/feTurbulence/baseFrequency=-0.05.svg",
     "filters/feTurbulence/baseFrequency=0.01.svg",
     "filters/feTurbulence/baseFrequency=0.05--0.01.svg",
@@ -732,11 +735,29 @@ def font_profile(fonts):
     return "custom"
 
 
+# These fixed PNGs alter transparency relative to both the SVG and a fresh
+# resvg 0.51.0 render. Keep their raw verdict and check actual alpha separately.
+# Each probe is (x, y, minimum alpha, maximum alpha) in the 500 × 500 image.
+FILTER_MATTE_ALPHA = {
+    "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
+    "filters/feSpecularLighting/with-fePointLight.svg": [(250, 250, 255, 255), (220, 210, 188, 202)],
+    "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg": [(250, 250, 79, 83), (400, 400, 0, 0)],
+    "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
+    "filters/filter/complex-order-and-xlink-href.svg": [(250, 250, 255, 255), (20, 20, 0, 0)],
+    "filters/filter/everything-via-xlink-href.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (400, 400, 210, 214)],
+    "filters/filter/negative-subregion.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
+    "filters/filter/some-attributes-via-xlink-href.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (400, 400, 210, 214)],
+    "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-1.svg": [(150, 150, 255, 255), (220, 210, 0, 0)],
+    "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-2.svg": [(150, 150, 255, 255), (220, 210, 0, 0)],
+    "filters/filter/with-region-and-subregion.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (126, 126, 151, 155)],
+    "filters/filter/with-subregion-1.svg": [(150, 150, 255, 255), (250, 250, 0, 0)],
+    "filters/filter/with-subregion-2.svg": [(150, 150, 255, 255), (400, 400, 0, 0)],
+}
 WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     "structure/use/xlink-to-an-external-file.svg",
-}
+} | FILTER_MATTE_ALPHA.keys()
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -754,7 +775,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
-    known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK}
+    known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK} | WHITE_MATTE_CASES
     equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
     acceptance = Counter()
     for row in rows:
@@ -769,8 +790,13 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
             matte_mismatch = name in WHITE_MATTE_CASES and (
                 row.get("meanOnWhite", float("inf")) >= 3 or row.get("outliersOnWhite", float("inf")) >= 0.055
             )
+            probes = FILTER_MATTE_ALPHA.get(name, [])
+            alpha = row.get("filterAlphaSamples", [])
+            alpha_mismatch = len(alpha) != len(probes) or any(
+                not minimum <= value <= maximum for (_, _, minimum, maximum), value in zip(probes, alpha)
+            )
             equivalent_mismatch = name in equivalents and row.get("equivalentPixels") is not True
-            if row["status"] != expected or matte_mismatch or equivalent_mismatch:
+            if row["status"] != expected or matte_mismatch or alpha_mismatch or equivalent_mismatch:
                 verdict = "unexpected"
             else:
                 verdict = "knownDifference" if expected == "difference" else "match"
@@ -802,7 +828,7 @@ def main():
     names = fixtures(args.fetch)
     profile = font_profile(fonts)
     equivalents = TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set()
-    selected = names if args.survey else SMOKE + sorted(equivalents)
+    selected = names if args.survey else SMOKE + sorted(equivalents | FILTER_MATTE_ALPHA.keys())
     if args.prefix is not None:
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
@@ -821,6 +847,11 @@ def main():
                                          textBackend=args.text_backend, fontFiles=[str(font) for font in fonts],
                                          equivalentCases=sorted(equivalents.intersection(selected)),
                                          whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
+                                         filterAlphaProbes={
+                                             name: [dict(x=x, y=y, minimum=minimum, maximum=maximum)
+                                                    for x, y, minimum, maximum in FILTER_MATTE_ALPHA[name]]
+                                             for name in selected if name in FILTER_MATTE_ALPHA
+                                         },
                                          expectedStatuses=expectations)))
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",

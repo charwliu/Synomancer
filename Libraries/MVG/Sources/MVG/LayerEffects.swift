@@ -126,7 +126,7 @@ package enum LayerFilter: Sendable {
     case reference(Int)
     case morphology(Double, Double, dilate: Bool, linear: Bool)
     case gaussian(Double, Double, linear: Bool)
-    case offset(Double, Double)
+    case offset(Double, Double, pixelAligned: Bool = false)
     case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)

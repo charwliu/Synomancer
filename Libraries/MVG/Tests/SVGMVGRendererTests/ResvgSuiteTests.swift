@@ -22,6 +22,7 @@ final class ResvgSuiteTests: XCTestCase {
         let fontFiles: [String]?
         let equivalentCases: Set<String>?
         let whiteMatteCases: Set<String>?
+        let filterAlphaProbes: [String: [FilterAlphaProbe]]?
         let expectedStatuses: [String: [String: String]]?
     }
 
@@ -36,11 +37,18 @@ final class ResvgSuiteTests: XCTestCase {
         var outliersOnWhite: Double?
         var equivalentPixels: Bool?
         var alphaSamples: [AlphaSample]?
+        var filterAlphaSamples: [Int]?
     }
 
     private struct AlphaSample: Encodable {
         let x, y: Int
         let reference, rendered, gaussian: Int
+    }
+
+    private struct FilterAlphaProbe: Decodable {
+        let x, y, minimum, maximum: Int
+
+        func accepts(_ alpha: Int) -> Bool { minimum <= alpha && alpha <= maximum }
     }
 
     private func bitmap(_ w: Int, _ h: Int) throws -> CGContext {
@@ -143,7 +151,8 @@ final class ResvgSuiteTests: XCTestCase {
         }
     }
 
-    private func compare(_ bytes: [UInt8], reference: CGContext, name: String, backend: String) -> Result {
+    private func compare(_ bytes: [UInt8], reference: CGContext, name: String, backend: String,
+                         filterAlphaProbes: [FilterAlphaProbe]) throws -> Result {
         let expected = reference.data!.assumingMemoryBound(to: UInt8.self)
         var sum = 0, outliers = 0
         for i in stride(from: 0, to: bytes.count, by: 4) {
@@ -178,6 +187,14 @@ final class ResvgSuiteTests: XCTestCase {
         }
         if name == Self.hugeGaussianBlur {
             result.alphaSamples = hugeGaussianBlurSamples(bytes, reference: reference)
+        }
+        if !filterAlphaProbes.isEmpty {
+            result.filterAlphaSamples = try filterAlphaProbes.map { probe in
+                guard (0..<reference.width).contains(probe.x), (0..<reference.height).contains(probe.y) else {
+                    throw SVGError.unsupported("Filter Alpha sample outside \(name)")
+                }
+                return Int(bytes[(probe.y * reference.width + probe.x) * 4 + 3])
+            }
         }
         return result
     }
@@ -237,7 +254,7 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
-                       checkEquivalence: Bool) async throws -> [Result] {
+                       checkEquivalence: Bool, filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
@@ -272,7 +289,8 @@ final class ResvgSuiteTests: XCTestCase {
         var results = [Result]()
         do {
             let bytes = try systemPixels(scene, width: w, height: h)
-            var result = compare(bytes, reference: reference, name: name, backend: "system")
+            var result = try compare(bytes, reference: reference, name: name, backend: "system",
+                                     filterAlphaProbes: filterAlphaProbes)
             if let equivalent {
                 result.equivalentPixels = try bytes == systemPixels(equivalent, width: w, height: h)
             }
@@ -283,7 +301,8 @@ final class ResvgSuiteTests: XCTestCase {
         }
         do {
             let bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
-            var result = compare(bytes, reference: reference, name: name, backend: "metal")
+            var result = try compare(bytes, reference: reference, name: name, backend: "metal",
+                                     filterAlphaProbes: filterAlphaProbes)
             if let equivalent {
                 let expected = try await metalPixels(equivalent, width: w, height: h, renderer: renderer, stage: &stage)
                 result.equivalentPixels = bytes == expected
@@ -331,8 +350,9 @@ final class ResvgSuiteTests: XCTestCase {
         for name in selection.cases {
             try Task.checkCancellation()
             let checkEquivalence = selection.equivalentCases?.contains(name) == true
+            let alphaProbes = selection.filterAlphaProbes?[name] ?? []
             let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
-                                       checkEquivalence: checkEquivalence)
+                                       checkEquivalence: checkEquivalence, filterAlphaProbes: alphaProbes)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
                 FileHandle.standardOutput.write(Data(("RESVG_RESULT " + json + "\n").utf8))
@@ -350,6 +370,13 @@ final class ResvgSuiteTests: XCTestCase {
                     if selection.whiteMatteCases?.contains(name) == true {
                         XCTAssertLessThan(try XCTUnwrap(row.meanOnWhite, json), 3, json)
                         XCTAssertLessThan(try XCTUnwrap(row.outliersOnWhite, json), 0.055, json)
+                    }
+                    if !alphaProbes.isEmpty {
+                        let samples = try XCTUnwrap(row.filterAlphaSamples, json)
+                        XCTAssertEqual(samples.count, alphaProbes.count, json)
+                        for (probe, alpha) in zip(alphaProbes, samples) {
+                            XCTAssertTrue(probe.accepts(alpha), "\(row.backend) alpha at (\(probe.x), \(probe.y)): \(alpha)")
+                        }
                     }
                     if checkEquivalence { XCTAssertEqual(row.equivalentPixels, true, json) }
                 }

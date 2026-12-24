@@ -647,6 +647,7 @@ extension SceneBuilder {
                     steps.append(.blend(input: result, mode: "arithmetic"))
                 }
             case "feOffset":
+                if trackAreas { options.pixelAlignedOffsets.insert(start) }
                 steps.append(.offset(try primitiveOffset(a, map: map, fallback: 0)))
             case "feDropShadow":
                 let offset = try primitiveOffset(a, map: map, fallback: 2)
