@@ -155,10 +155,10 @@ extension Element {
      *
      * @param limit 允许生成的最大路径段数预算。
      * @return 解析得到的 `PathElement2D` 数组；非静态路径元素返回 `nil`。
-     * @throws SVGError.invalidGeometry 当 `d` 语法非法或 `points` 坐标个数非偶数时抛出。
+     * @throws SVGError.invalidGeometry 无可用引用的 textPath 内联路径非法时抛出。
      * @throws SVGError.limitExceeded 当路径段数或数值数量超出预算上限时抛出。
      */
-    mutating func fixedPath(limit: Int) throws -> [PathElement2D]? {
+    mutating func fixedPath(limit: Int, recovery: inout SVGRecovery) throws -> [PathElement2D]? {
         switch name {
         case "textPath":
             guard let data = attributes["path"] else { return nil }
@@ -172,16 +172,29 @@ extension Element {
             }
         case "path":
             var parser = SVGPathParser(bytes: Array((attributes["d"] ?? "").utf8))
-            let result = try parser.parse(limit: limit)
+            var result: [PathElement2D] = []
+            do {
+                try parser.appendPath(to: &result, limit: limit)
+            } catch SVGError.invalidGeometry {
+                recovery.truncatedPaths += 1
+            }
             arcInteriors = parser.arcInteriors
             return result
         case "polygon", "polyline":
-            let values = try svgNumbers(attributes["points"] ?? "", limit: limit * 2)
-            guard values.count.isMultiple(of: 2) else { throw SVGError.invalidGeometry }
+            var parser = SVGPathParser(bytes: Array((attributes["points"] ?? "").utf8))
             var result: [PathElement2D] = []
-            for i in stride(from: 0, to: values.count, by: 2) {
-                let p = Point2D(values[i], values[i + 1])
-                result.append(i == 0 ? .move(p) : .line(p))
+            parser.whitespace()
+            while parser.cursor < parser.bytes.count {
+                guard result.count < limit else { throw SVGError.limitExceeded }
+                if result.count % 512 == 0 { try Task.checkCancellation() }
+                do {
+                    let p = try parser.point(.zero)
+                    result.append(result.isEmpty ? .move(p) : .line(p))
+                } catch SVGError.invalidGeometry {
+                    recovery.truncatedPaths += 1
+                    break
+                }
+                parser.whitespace()
             }
             if !result.isEmpty && name == "polygon" { result.append(.close) }
             return result

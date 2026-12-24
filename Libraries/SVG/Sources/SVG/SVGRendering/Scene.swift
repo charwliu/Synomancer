@@ -418,7 +418,9 @@ final class SceneBuilder {
             style = try cascade.style(for: id, in: tree, inheriting: parent)
         }
         if style["display"]?.tokens == "none" { return }
-        let instance = SVGInstance(source: document.source, node: node.attributes["id"] ?? node.key, useChain: chain)
+        // Keep duplicate IDs for CSS matching, but never alias hit-test identities.
+        let uniqueID = node.attributes["id"].flatMap { document.ids[$0] == id ? $0 : nil }
+        let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
         let shapes = Shapes(user: user, style: style, node: node)
         var local = try node.name == "mask" ? Affine2D.identity : svgTransform(style["transform"]?.tokens)
         if let definition { local = try Geometry64.compose(definition, local) }

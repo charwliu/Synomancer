@@ -227,8 +227,8 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
 
     func testInvalidOrUnsupportedContent() {
         for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='https://example.org/a'/>", "<use href='#missing'/>",
-                     "<use id='a' href='#a'/>", "<g id='b'/><g id='b'/>", "<rect filter='url(#f)'/>",
-                     "<path d='M0 0L1e999 3'/>", "<g>", "<foreignObject/>"] {
+                     "<use id='a' href='#a'/>", "<g id=''/>", "<rect filter='url(#f)'/>",
+                     "<g xmlns='urn:other' onclick='x()'/>", "<g>", "<foreignObject/>"] {
             XCTAssertThrowsError(try document(body), body)
         }
         XCTAssertThrowsError(try viewport(Data("<!DOCTYPE svg><svg/>".utf8)))

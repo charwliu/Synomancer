@@ -110,6 +110,13 @@ struct Tree: CSSElementTree {
     ]
 }
 
+// Aggregate diagnostics only. Never retain malformed attribute strings here.
+package struct SVGRecovery: Sendable {
+    package internal(set) var truncatedPaths = 0
+    package internal(set) var duplicateIDs = 0
+    package internal(set) var foreignSubtrees = 0
+}
+
 /**
  * @brief 基于 Foundation `XMLParser` 的受限 SVG XML 解析器，负责安全过滤、命名空间绑定与节点树构建。
  */
@@ -120,6 +127,9 @@ final class XMLReader: NSObject, XMLParserDelegate {
     private var segments: Int
     /// @brief 当前打开元素的祖先索引栈。
     private var stack: [Int] = []
+    private var skippedDepth = 0
+    private var visits = 0
+    private(set) var recovery = SVGRecovery()
     /// @brief 命名空间前缀到作用域 URI 栈的映射（默认预置 `xml` 前缀）。
     private var bindings: [String: [String]] = ["xml": ["http://www.w3.org/XML/1998/namespace"]]
     /// @brief 解析中途主动中止时记录的首个错误。
@@ -159,7 +169,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
         parser.delegate = self
         let success = parser.parse()
         if let failure { throw failure }
-        guard success, parser.parserError == nil, stack.isEmpty, nodes.first?.name == "svg"
+        guard success, parser.parserError == nil, stack.isEmpty, skippedDepth == 0, nodes.first?.name == "svg"
         else { throw SVGError.invalidDocument }
     }
 
@@ -207,12 +217,10 @@ final class XMLReader: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         if Task.isCancelled { return stop(parser, CancellationError()) }
-        guard stack.count < limits.depth, nodes.count < limits.visits, attributes.count <= 4096
+        guard stack.count + skippedDepth < limits.depth, visits < limits.visits, attributes.count <= 4096
         else { return stop(parser, SVGError.limitExceeded) }
+        visits += 1
         let namespace = namespaceURI == "" ? nil : namespaceURI
-        guard namespace == nil || namespace == "http://www.w3.org/2000/svg" else {
-            return stop(parser, SVGError.unsupported(namespace ?? name))
-        }
         guard !["script", "foreignobject", "animate", "animatemotion", "animatecolor", "animatetransform",
                 "set", "discard"].contains(name.lowercased()) else { return stop(parser, SVGError.forbiddenResource) }
         var plain = attributes
@@ -234,15 +242,26 @@ final class XMLReader: NSObject, XMLParserDelegate {
                 qualified[uri, default: [:]][String(local)] = value
             } else { plain[key] = value }
         }
+        // A namespaced SVG may reset xmlns on a child. Do not reinterpret
+        // foreign content (including its text or IDs) as part of the SVG.
+        let unqualified = namespace == nil && nodes.first?.namespace == nil
+        if skippedDepth > 0 || (!unqualified && namespace != "http://www.w3.org/2000/svg") {
+            guard !stack.isEmpty else { return stop(parser, SVGError.unsupported(namespace ?? name)) }
+            if skippedDepth == 0 { recovery.foreignSubtrees += 1 }
+            skippedDepth += 1
+            return
+        }
         let index = nodes.count
         if let id = plain["id"] {
-            guard !id.isEmpty, !id.hasPrefix("/"), ids.updateValue(index, forKey: id) == nil else { return stop(parser, SVGError.invalidDocument) }
+            guard !id.isEmpty, !id.hasPrefix("/") else { return stop(parser, SVGError.invalidDocument) }
+            if ids[id] == nil { ids[id] = index }
+            else { recovery.duplicateIDs += 1 }
         }
         let path = stack.last.map { nodes[$0].key + "/" + String(nodes[$0].children.count) } ?? "/0"
         var node = Element(name: name, namespace: namespace, attributes: plain, qualified: qualified,
                            parent: stack.last, key: path)
         do {
-            node.geometry = try node.fixedPath(limit: segments)
+            node.geometry = try node.fixedPath(limit: segments, recovery: &recovery)
             segments -= node.geometry?.count ?? 0
             guard segments >= 0 else { throw SVGError.limitExceeded }
         } catch { return stop(parser, error) }
@@ -262,7 +281,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @param string 解析到的字符片段。
      */
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if let id = stack.last { nodes[id].text += string }
+        if skippedDepth == 0, let id = stack.last { nodes[id].text += string }
     }
 
     /**
@@ -284,6 +303,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @param qualifiedName 元素限定名。
      */
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        if skippedDepth > 0 { skippedDepth -= 1; return }
         _ = stack.popLast()
     }
 

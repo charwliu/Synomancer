@@ -1,7 +1,7 @@
 import CSS
 import Foundation
 import GraphicsCore
-import SVG
+@_spi(MVG) import SVG
 import XCTest
 
 @MainActor
@@ -145,7 +145,7 @@ final class SVGTests: XCTestCase {
     func testForbiddenInput() throws {
         for input in ["<!DOCTYPE svg><svg/>", "<svg onload='foo'/>", "<svg><script/></svg>",
                       "<svg><animate/></svg>", "<svg><image href='file:///a'/></svg>",
-                      "<svg><use href='https://a'/></svg>", "<svg><g id='a'/><g id='a'/></svg>",
+                      "<svg><use href='https://a'/></svg>", "<svg><g id='/0'/></svg>",
                       "<svg xmlns='urn:other'/>", "<svg><g></svg>"] {
             XCTAssertThrowsError(try document(input), input)
         }
@@ -165,7 +165,8 @@ final class SVGTests: XCTestCase {
         }
         XCTAssertThrowsError(try document("<svg><defs><g id='a'/></defs><use href='#a'/><use href='#a'/></svg>", visits: 5).scene())
         for d in ["L0 0", "M0 0 A1 1 0 2 1 4 5", "M0,0L1e999,1", "M,1,2", "M1 2Z3"] {
-            XCTAssertThrowsError(try document("<svg><path d='\(d)'/></svg>").scene(), d)
+            XCTAssertThrowsError(try SVGDocument.pathData(d), d)
+            XCTAssertEqual(try document("<svg><path d='\(d)'/></svg>").recovery.truncatedPaths, 1, d)
         }
         XCTAssertThrowsError(try document("<svg><text>Hello</text></svg>").scene())
     }
@@ -196,7 +197,7 @@ final class SVGTests: XCTestCase {
         """)
         XCTAssertEqual(doc.references.map(\.reference), ["b.svg#p", "fx.svg#mask", "img.png"])
         XCTAssertThrowsError(try document("<svg style='fill:url(https://invalid.example/a)'/>"))
-        XCTAssertThrowsError(try document("<svg><defs><path d='M0'/></defs></svg>"))
+        XCTAssertEqual(try document("<svg><defs><path d='M0'/></defs></svg>").recovery.truncatedPaths, 1)
     }
 
     func testBalancedGroupsAndSurfaceLimit() throws {
@@ -258,7 +259,8 @@ extension SVGTests {
             XCTAssertEqual(point.x.bitPattern, try XCTUnwrap(Double(token)).bitPattern, token)
         }
         for token in [".", "+.", "-", "1e", "1e+", "1e400"] {
-            XCTAssertThrowsError(try document("<svg><path d='M\(token) 1'/></svg>"), token)
+            XCTAssertThrowsError(try SVGDocument.pathData("M\(token) 1"), token)
+            XCTAssertEqual(try document("<svg><path d='M\(token) 1'/></svg>").recovery.truncatedPaths, 1, token)
         }
     }
 
@@ -296,5 +298,54 @@ extension SVGTests {
             return nil
         }
         XCTAssertEqual(scales, (1...10).map(Double.init))
+    }
+}
+
+extension SVGTests {
+    func testDocumentRetainsCompleteSegmentsOnly() throws {
+        let doc = try document("""
+        <svg width="100" height="100">
+          <path d="M1 2L3 4 5 6 7#9 M20 20L30 30"/>
+          <polygon points="0 0 5 0 5 5 9"/>
+          <polyline points="1,2 3,4 bad 5,6"/>
+          <path d="M0 0L5 5A10 10 0 3 1 50 50"/>
+          <rect id="after" x="80" y="80" width="10" height="10"/>
+        </svg>
+        """)
+        XCTAssertEqual(doc.recovery.truncatedPaths, 4)
+        let scene = try doc.scene()
+        let elements = paths(scene).map(\.elements)
+        XCTAssertEqual(Array(elements.prefix(4)).map(\.count), [3, 4, 2, 2])
+        XCTAssertEqual(scene.hitTest(.init(x: 85, y: 85))?.instance.node, "after")
+        let limits = try SVGLimits(inputBytes: 4096, pathElements: 2)
+        for shape in ["<path d='M0 0L1 1 2 2'/>", "<polygon points='0 0 1 1 2 2'/>"] {
+            XCTAssertThrowsError(try SVGDocument(data: Data("<svg>\(shape)</svg>".utf8), source: "x", limits: limits)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail("lost quota error") }
+            }
+        }
+    }
+
+    func testDuplicateIDAndForeignSubtrees() throws {
+        let doc = try document("""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:other" width="100" height="40">
+          <f:g id="r"><rect width="100" height="40"/><image href="unused.png"/></f:g>
+          <rect xmlns="" width="100" height="40"/>
+          <rect id="r" width="10" height="10"/>
+          <rect id="r" x="20" width="15" height="10"/>
+          <use href="#r" x="50"/>
+        </svg>
+        """)
+        XCTAssertTrue(doc.references.isEmpty)
+        XCTAssertEqual(doc.recovery.duplicateIDs, 1)
+        XCTAssertEqual(doc.recovery.foreignSubtrees, 2)
+        let scene = try doc.scene()
+        XCTAssertEqual(scene.hitTest(.init(x: 5, y: 5))?.instance.node, "r")
+        XCTAssertEqual(scene.hitTest(.init(x: 25, y: 5))?.instance.node, "/0/1")
+        XCTAssertEqual(scene.hitTest(.init(x: 55, y: 5))?.instance.node, "r")
+        XCTAssertNil(scene.hitTest(.init(x: 75, y: 5)))
+        let skipped = "<svg><g xmlns='urn:other'><g/></g></svg>"
+        XCTAssertThrowsError(try document(skipped, depth: 2))
+        XCTAssertThrowsError(try document(skipped, visits: 2))
+        XCTAssertThrowsError(try document("<svg><g xmlns='urn:other'><script/></g></svg>"))
     }
 }

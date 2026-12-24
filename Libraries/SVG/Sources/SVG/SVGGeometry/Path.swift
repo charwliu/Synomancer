@@ -244,6 +244,13 @@ struct SVGPathParser {
      */
     mutating func parse(limit: Int) throws -> [PathElement2D] {
         var path = [PathElement2D]()
+        try appendPath(to: &path, limit: limit)
+        return path
+    }
+
+    // Each complete argument group commits one segment. Document parsing can
+    // keep that prefix, while standalone pathData and textPath remain strict.
+    mutating func appendPath(to path: inout [PathElement2D], limit: Int) throws {
         var operations = 0
         var op: UInt8 = 0
         var relative = false
@@ -254,7 +261,7 @@ struct SVGPathParser {
         while true {
             whitespace()
             guard path.count <= limit else { throw SVGError.limitExceeded }
-            if cursor == bytes.count { return path }
+            if cursor == bytes.count { return }
             if path.count >= limit { throw SVGError.limitExceeded }
             if operations % 1024 == 0 { try Task.checkCancellation() }
             operations += 1
@@ -304,8 +311,12 @@ struct SVGPathParser {
                 let sweep = try flag()
                 let p = try point(base)
                 let first = path.count
-                try path.arc(
-                    from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
+                do {
+                    try path.arc(from: current, to: p, radii: radii, rotation: rotation, large: large, sweep: sweep)
+                } catch {
+                    path.removeSubrange(first...)
+                    throw error
+                }
                 if path.count > first + 1 { arcInteriors.formUnion(first..<(path.count - 1)) }
                 current = p
             case UInt8(ascii: "Z"):

@@ -13,6 +13,7 @@ import GraphicsCore
 public struct SVGDocument: Sendable {
     /// @brief 按文档先序存储的 XML 元素节点数组，索引 0 为根 `<svg>` 元素。
     let nodes: [Element]
+    package let recovery: SVGRecovery
     /// @brief 元素 `id` 属性到 `nodes` 数组索引的映射表。
     let ids: [String: Int]
     /// @brief 当前 SVG 文档的来源路径或标识，用作相对资源引用的解析基准。
@@ -48,6 +49,7 @@ public struct SVGDocument: Sendable {
         self.source = source
         self.limits = limits
         nodes = reader.nodes
+        recovery = reader.recovery
         ids = reader.ids
         var links: [SVGReference] = [], styles: [(media: String?, sheet: CSSSheet)] = []
         var seen: Set<String> = []
