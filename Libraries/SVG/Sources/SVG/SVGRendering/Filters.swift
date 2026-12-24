@@ -213,9 +213,9 @@ extension SceneBuilder {
         return matrix
     }
 
-    /// A flood defaults independently to the filter rectangle on each axis.
+    /// A flood or composite defaults independently to the filter rectangle on each axis.
     /// Explicit values use primitiveUnits, then intersect the filter region.
-    private func floodArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
+    private func primitiveArea(_ a: [String: String], _ region: Rect2D, _ space: EffectSpace,
                            _ size: Size2D, _ map: Affine2D) throws -> Rect2D {
         if ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) { return region }
         func value(_ key: String, _ basis: Double, _ scale: Double, _ offset: Double, _ fallback: Double) throws -> Double {
@@ -239,6 +239,32 @@ extension SceneBuilder {
         let bottom = min(y + h, region.origin.y + region.size.height)
         guard right > left, bottom > top else { return .init(origin: region.origin, size: .init(width: 0, height: 0)) }
         return .init(origin: .init(left, top), size: .init(width: right - left, height: bottom - top))
+    }
+
+    private func composite(_ a: [String: String], area: Rect2D?, results: [String: Int], previous: Int) throws
+        -> (SVGComposite, Int) {
+        func operand(_ name: String?) throws -> Int {
+            guard let name else { return previous }
+            let key = name == "SourceAlpha" ? "SourceGraphic" : name
+            guard let index = results[key] else { throw SVGError.unsupported("composite input") }
+            return index
+        }
+        let operation = SVGCompositeOperator(rawValue: a["operator"] ?? "") ?? .over
+        var k = SIMD4<Double>.zero
+        if operation == .arithmetic {
+            for i in 0..<4 {
+                guard let raw = a["k\(i + 1)"] else { continue }
+                // Permit signed coefficients outside [0,1]. Leave room for
+                // all four terms in the Metal float accumulator.
+                guard let n = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      abs(n) <= Double(Float.greatestFiniteMagnitude) / 8 else { throw SVGError.invalidGeometry }
+                k[i] = n
+            }
+        }
+        let info = try SVGComposite(source: operand(a["in"]), sourceAlpha: a["in"] == "SourceAlpha",
+                                    backdropAlpha: a["in2"] == "SourceAlpha", area: area,
+                                    operation: operation, coefficients: k)
+        return (info, try operand(a["in2"]))
     }
 
     private func primitiveOffset(_ a: [String: String], map: Affine2D, fallback: Double) throws -> Point2D {
@@ -270,8 +296,8 @@ extension SceneBuilder {
     /**
      * @brief 解析 `<filter>` 节点下的滤镜原语序列并转换为场景 `SVGFilter` 步骤列表。
      *
-     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow` 与
-     * `feBlend`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
+     * 当前支持 `feGaussianBlur`、`feOffset`、`feColorMatrix`、`feFlood`、`feDropShadow`、
+     * `feBlend` 与 `feComposite`，并限制原语数量不超过 64 个且按线性输入链校验 `in`/`result`。
      *
      * @param id `<filter>` 元素在文档中的节点索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
@@ -289,10 +315,11 @@ extension SceneBuilder {
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
         var flood: (area: Rect2D, color: ColorValue)?
-        // Retain the original surface only when a blend needs it.
+        // Retain a source alias for binary operations, even when the first primitive is a flood.
         let keepSource = try filter.children.contains { child in
             try gradients.charge()
             let node = document.nodes[child]
+            if node.name == "feComposite" { return true }
             return node.name == "feBlend" && (node.attributes["in2"] == "SourceGraphic" ||
                 node.attributes["in"] == "SourceGraphic" || node.attributes["in2"] == nil)
         }
@@ -313,16 +340,17 @@ extension SceneBuilder {
             let reversed = node.name == "feBlend" && a["in"] == "SourceGraphic" &&
                 ["multiply", "screen", "darken", "lighten"].contains(a["mode"] ?? "") &&
                 a["in2"].flatMap { results[$0] } == steps.indices.last
-            if node.name != "feFlood", !reversed, let input = a["in"] {
+            if node.name != "feFlood", node.name != "feComposite", !reversed, let input = a["in"] {
                 let valid = steps.isEmpty ? input == "SourceGraphic" : results[input] == steps.count - 1
                 guard valid else { throw SVGError.unsupported("filter input") }
             }
-            guard node.name == "feFlood" || ["x", "y", "width", "height"].allSatisfy({ a[$0] == nil }) else {
+            let hasArea = ["x", "y", "width", "height"].contains { a[$0] != nil }
+            guard !hasArea || node.name == "feFlood" || node.name == "feComposite" else {
                 throw SVGError.unsupported("primitive subregion")
             }
             let start = steps.count
             var encoded = false
-            if ["feColorMatrix", "feBlend", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            if ["feColorMatrix", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -333,7 +361,7 @@ extension SceneBuilder {
             switch node.name {
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
-                let area = try floodArea(a, region, space, size, map)
+                let area = try primitiveArea(a, region, space, size, map)
                 if steps.isEmpty {
                     flood = (area, color)
                     // Keep the result index available to a subsequent feBlend.
@@ -365,6 +393,12 @@ extension SceneBuilder {
                 remaining -= extra
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
+            case "feComposite":
+                guard let previous = steps.indices.last else { throw SVGError.invalidDocument }
+                let area = hasArea ? try primitiveArea(a, region, space, size, map) : nil
+                let (info, backdrop) = try composite(a, area: area, results: results, previous: previous)
+                options.composites[start] = info
+                steps.append(.blend(input: backdrop, mode: info.operation.rawValue))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
                 let name = reversed ? "SourceGraphic" : a["in2"]

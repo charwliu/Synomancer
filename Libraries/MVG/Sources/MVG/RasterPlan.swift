@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 import CoreGraphics
 import Metal
 
@@ -266,6 +267,13 @@ extension RasterPlan {
         }
         // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
         func transfer(_ linear: Bool) -> Float { linear == wide ? 0 : (linear ? 1 : -1) }
+        func pixelBounds(_ area: Rect2D) -> SIMD4<Float> {
+            let minX = (area.origin.x - layer.origin.x) * layer.scale.x
+            let minY = (area.origin.y - layer.origin.y) * layer.scale.y
+            let maxX = minX + area.size.width * layer.scale.x
+            let maxY = minY + area.size.height * layer.scale.y
+            return SIMD4(Float(minX), Float(minY), Float(maxX), Float(maxY))
+        }
         for filter in layer.filters {
             switch filter {
             case .offset(0, 0):
@@ -277,12 +285,19 @@ extension RasterPlan {
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init))
             case .flood(let area, let color):
-                let minX = (area.origin.x - layer.origin.x) * layer.scale.x
-                let minY = (area.origin.y - layer.origin.y) * layer.scale.y
-                let maxX = minX + area.size.width * layer.scale.x
-                let maxY = minY + area.size.height * layer.scale.y
+                let box = pixelBounds(area)
                 let c = wide ? try InputConversion.linear(color) : color
-                try step(&self, [10, Float(minX), Float(minY), Float(maxX), Float(maxY), c.x, c.y, c.z, c.w])
+                try step(&self, [10, box.x, box.y, box.z, box.w, c.x, c.y, c.z, c.w])
+            case .composite(let pass, let linear):
+                guard results.indices.contains(pass.source), results.indices.contains(pass.backdrop) else {
+                    throw MVGError.invalidResource
+                }
+                let box = pass.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
+                let k = pass.coefficients
+                output = results[pass.source]
+                try step(&self, [12, Float(pass.operation.rawValue), transfer(linear),
+                                 pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
+                                 k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w], other: results[pass.backdrop])
             case .blend(let i, let blend, let linear, let savedIsFront):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
                 let backdrop = savedIsFront ? output : results[i]

@@ -68,6 +68,30 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a = alpha > 0 ? float4(filter_transfer(rgb / alpha, -p[2]) * alpha, alpha) : float4(0);
             break;
         }
+        case 12: {
+            // feComposite works on premultiplied components in the primitive's
+            // interpolation space. Alpha-only inputs share the source texture.
+            float2 lo = max(float2(xy), float2(p[9], p[10]));
+            float2 hi = min(float2(xy) + 1, float2(p[11], p[12]));
+            float2 coverage = saturate(hi - lo);
+            float4 b = other.read(xy);
+            a.rgb = (p[3] != 0 || a.a == 0) ? float3(0) : filter_transfer(a.rgb / a.a, p[2]) * a.a;
+            b.rgb = (p[4] != 0 || b.a == 0) ? float3(0) : filter_transfer(b.rgb / b.a, p[2]) * b.a;
+            switch (uint(p[1])) {
+                case 0: a = a + b * (1 - a.a); break;
+                case 1: a *= b.a; break;
+                case 2: a *= 1 - b.a; break;
+                case 3: a = a * b.a + b * (1 - a.a); break;
+                case 4: a = a * (1 - b.a) + b * (1 - a.a); break;
+                case 5:
+                    a = saturate(p[5] * a * b + p[6] * a + p[7] * b + p[8]);
+                    a.rgb = min(a.rgb, float3(a.a));
+                    break;
+            }
+            a.rgb = a.a > 0 ? filter_transfer(a.rgb / a.a, -p[2]) * a.a : float3(0);
+            a *= coverage.x * coverage.y;
+            break;
+        }
         case 11:
             a = a.a > 0 ? float4(filter_transfer(a.rgb / a.a, p[1]) * a.a, a.a) : float4(0);
             break;

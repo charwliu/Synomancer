@@ -486,3 +486,25 @@ extension EffectTests {
         }
     }
 }
+
+extension EffectTests {
+    func testCompositeInputsAndBudget() throws {
+        func make(_ body: String, suffix: String = "") throws -> SVGScene {
+            try scene("""
+            <filter id="f">\(body)</filter>
+            <rect width="20" height="20" filter="url(#f) \(suffix)"/>
+            """)
+        }
+        for input in ["in", "in2"] {
+            XCTAssertThrowsError(try make("<feComposite \(input)='future'/><feFlood result='future'/>"))
+        }
+        for value in ["NaN", "1e90", "bad"] {
+            XCTAssertThrowsError(try make("<feComposite operator='arithmetic' k1='\(value)'/>"))
+        }
+        let chain = String(repeating: "<feComposite/>", count: 63)
+        _ = try make(chain, suffix: "opacity(.5)")
+        XCTAssertThrowsError(try make(chain, suffix: "opacity(.5) invert()")) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("expected shared primitive limit") }
+        }
+    }
+}

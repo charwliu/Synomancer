@@ -32,53 +32,108 @@ private func encodeChannel(_ value: Double, _ alpha: Double, linear: Bool) -> UI
     return UInt8((encoded * alpha * 255).rounded())
 }
 
-// Unlike CSS group compositing, feBlend defaults to linear RGB. Convert
-// straight channels before combining both inputs, retaining premultiplied storage.
-private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
-                         mode: String, linear: Bool) throws {
-    guard let blend = SVGGroupBlend(rawValue: mode) else { throw SVGError.unsupported("blend") }
+private func compositePixel(_ s: UnsafePointer<UInt8>, _ d: UnsafePointer<UInt8>,
+                            _ out: UnsafeMutablePointer<UInt8>, _ info: SVGComposite, linear: Bool, coverage: Double) {
+    func input(_ p: UnsafePointer<UInt8>, alphaOnly: Bool) -> SIMD4<Double> {
+        let alpha = Double(p[3]) / 255
+        var value = SIMD4<Double>(0, 0, 0, alpha)
+        if !alphaOnly && alpha > 0 {
+            for i in 0..<3 { value[i] = decodeChannel(p[i], p[3], linear: linear) * alpha }
+        }
+        return value
+    }
+    let a = input(s, alphaOnly: info.sourceAlpha)
+    let b = input(d, alphaOnly: info.backdropAlpha)
+    let result: SIMD4<Double>
+    switch info.operation {
+    case .over: result = a + b * (1 - a.w)
+    case .in: result = a * b.w
+    case .out: result = a * (1 - b.w)
+    case .atop: result = a * b.w + b * (1 - a.w)
+    case .xor: result = a * (1 - b.w) + b * (1 - a.w)
+    case .arithmetic:
+        let k = info.coefficients
+        let product = (a * b) * k.x
+        result = product + a * k.y + b * k.z + k.w
+    }
+    let alpha = min(1, max(0, result.w))
+    out[3] = UInt8((255 * alpha * coverage).rounded())
+    for i in 0..<3 {
+        out[i] = alpha > 0 ? encodeChannel(result[i] / alpha, alpha * coverage, linear: linear) : 0
+    }
+}
+
+private func filterComposite(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
+                             info: SVGComposite, linear: Bool) throws {
+    // The bitmap context has a flipped user space. Byte rows start at the top.
+    var bounds = CGRect(x: 0, y: 0, width: out.width, height: out.height)
+    if let area = info.area {
+        let box = try GraphicsCG.rect(area).applying(out.ctm)
+        bounds = CGRect(x: box.minX, y: CGFloat(out.height) - box.maxY, width: box.width, height: box.height)
+    }
+    try binaryPixels(source, backdrop, out) { s, d, q, x, y in
+        let w = max(0, min(x + 1, bounds.maxX) - max(x, bounds.minX))
+        let h = max(0, min(y + 1, bounds.maxY) - max(y, bounds.minY))
+        // k4 may generate color even when both inputs are transparent.
+        compositePixel(s, d, q, info, linear: linear, coverage: w * h)
+    }
+}
+
+private func binaryPixels(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
+                          _ body: (UnsafePointer<UInt8>, UnsafePointer<UInt8>, UnsafeMutablePointer<UInt8>,
+                                   CGFloat, CGFloat) throws -> Void) throws {
     source.flush()
     backdrop.flush()
     out.flush()
     guard let src = source.data?.assumingMemoryBound(to: UInt8.self),
           let dst = backdrop.data?.assumingMemoryBound(to: UInt8.self),
           let output = out.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
-    func decode(_ value: UInt8, _ alpha: UInt8) -> Double {
-        decodeChannel(value, alpha, linear: linear)
-    }
     for y in 0..<out.height {
         try Task.checkCancellation()
         for x in stride(from: 0, to: out.width * 4, by: 4) {
             let s = src + y * source.bytesPerRow + x
             let d = dst + y * backdrop.bytesPerRow + x
             let q = output + y * out.bytesPerRow + x
-            if s[3] == 0 || d[3] == 0 {
-                q.update(from: s[3] == 0 ? d : s, count: 4)
-                continue
-            }
-            let a = Double(s[3]) / 255, b = Double(d[3]) / 255
-            let alpha = a + b * (1 - a)
-            q[3] = UInt8((255 * alpha).rounded())
-            let u = SIMD3(decode(s[0], s[3]), decode(s[1], s[3]), decode(s[2], s[3]))
-            let v = SIMD3(decode(d[0], d[3]), decode(d[1], d[3]), decode(d[2], d[3]))
-            var mixed = u
-            switch blend {
-            case .normal: break
-            case .multiply: mixed = u * v
-            case .screen: mixed = u + v - u * v
-            case .darken: mixed.replace(with: v, where: v .< u)
-            case .lighten: mixed.replace(with: v, where: v .> u)
-            case .colorBurn:
-                for c in 0..<3 {
-                    mixed[c] = v[c] >= 1 ? 1 : u[c] == 0 ? 0 : max(0, 1 - (1 - v[c]) / u[c])
-                }
-            case .hue: mixed = hueBlend(u, v)
-            default: throw SVGError.unsupported("blend")
-            }
-            let rgb = u * (a * (1 - b)) + v * (b * (1 - a)) + mixed * (a * b)
+            try body(s, d, q, CGFloat(x / 4), CGFloat(y))
+        }
+    }
+}
+
+// Unlike CSS group compositing, feBlend defaults to linear RGB. Convert
+// straight channels before combining both inputs, retaining premultiplied storage.
+private func filterBlend(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
+                         mode: String, linear: Bool) throws {
+    guard let blend = SVGGroupBlend(rawValue: mode) else { throw SVGError.unsupported("blend") }
+    func decode(_ value: UInt8, _ alpha: UInt8) -> Double {
+        decodeChannel(value, alpha, linear: linear)
+    }
+    try binaryPixels(source, backdrop, out) { s, d, q, _, _ in
+        if s[3] == 0 || d[3] == 0 {
+            q.update(from: s[3] == 0 ? d : s, count: 4)
+            return
+        }
+        let a = Double(s[3]) / 255, b = Double(d[3]) / 255
+        let alpha = a + b * (1 - a)
+        q[3] = UInt8((255 * alpha).rounded())
+        let u = SIMD3(decode(s[0], s[3]), decode(s[1], s[3]), decode(s[2], s[3]))
+        let v = SIMD3(decode(d[0], d[3]), decode(d[1], d[3]), decode(d[2], d[3]))
+        var mixed = u
+        switch blend {
+        case .normal: break
+        case .multiply: mixed = u * v
+        case .screen: mixed = u + v - u * v
+        case .darken: mixed.replace(with: v, where: v .< u)
+        case .lighten: mixed.replace(with: v, where: v .> u)
+        case .colorBurn:
             for c in 0..<3 {
-                q[c] = encodeChannel(rgb[c] / alpha, alpha, linear: linear)
+                mixed[c] = v[c] >= 1 ? 1 : u[c] == 0 ? 0 : max(0, 1 - (1 - v[c]) / u[c])
             }
+        case .hue: mixed = hueBlend(u, v)
+        default: throw SVGError.unsupported("blend")
+        }
+        let rgb = u * (a * (1 - b)) + v * (b * (1 - a)) + mixed * (a * b)
+        for c in 0..<3 {
+            q[c] = encodeChannel(rgb[c] / alpha, alpha, linear: linear)
         }
     }
 }
@@ -169,9 +224,15 @@ extension Planner {
                 try copy(layer, rect.offsetBy(dx: p.x, dy: p.y), out)
             case .blend(let i, let mode):
                 guard results.indices.contains(i) else { throw SVGError.invalidDocument }
-                let savedIsFront = group.filterOptions.foregroundInputs.contains(index)
-                try filterBlend(savedIsFront ? results[i] : layer, savedIsFront ? layer : results[i],
-                                out, mode: mode, linear: !group.filterOptions.sRGBSteps.contains(index))
+                let linear = !group.filterOptions.sRGBSteps.contains(index)
+                if let info = group.filterOptions.composites[index] {
+                    guard results.indices.contains(info.source) else { throw SVGError.invalidDocument }
+                    try filterComposite(results[info.source], results[i], out, info: info, linear: linear)
+                } else {
+                    let savedIsFront = group.filterOptions.foregroundInputs.contains(index)
+                    try filterBlend(savedIsFront ? results[i] : layer, savedIsFront ? layer : results[i],
+                                    out, mode: mode, linear: linear)
+                }
             case .colorMatrix(let matrix):
                 if let area = group.filterOptions.floodAreas[index] {
                     out.setFillColor(red: matrix[4], green: matrix[9], blue: matrix[14], alpha: matrix[19])

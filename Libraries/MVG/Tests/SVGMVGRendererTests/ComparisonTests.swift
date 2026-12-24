@@ -945,3 +945,69 @@ extension ComparisonTests {
         XCTAssertEqual(pixels[4 * (32 * 96 + 58) + 3], 0)
     }
 }
+
+extension ComparisonTests {
+    func testCompositePremultipliedChannels() async throws {
+        for (op, expected) in [
+            ("over", [128, 0, 32, 160]), ("in", [32, 0, 0, 32]), ("out", [96, 0, 0, 96]),
+            ("atop", [32, 0, 32, 64]), ("xor", [96, 0, 32, 128]), ("arithmetic", [64, 0, 0, 64])
+        ] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f" color-interpolation-filters="sRGB">
+                <feFlood flood-color="blue" flood-opacity=".25" result="b"/>
+                <feFlood flood-color="green"/>
+                <feComposite in="SourceGraphic" in2="b" operator="\(op)" k2="1" k3="-1"/>
+              </filter>
+              <rect width="96" height="64" fill="red" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(s, label: "composite-\(op)", tolerance: 1)
+            for (i, value) in expected.enumerated() {
+                XCTAssertEqual(Int(pixels[4 * (32 * 96 + 48) + i]), value, accuracy: 2, op)
+            }
+        }
+    }
+
+    func testCompositeConstantClippedBeforeOffset() async throws {
+        let s = try scene("""
+        <svg width="96" height="64">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">
+            <feComposite in="SourceAlpha" in2="SourceGraphic" operator="arithmetic"
+                         k4=".25" x="20" y="12" width="36" height="16"/>
+            <feOffset dx="8"/>
+          </filter>
+          <rect width="8" height="8" filter="url(#f)"/>
+        </svg>
+        """)
+        let pixels = try await compare(s, label: "composite-clip", tolerance: 1)
+        for i in 0..<4 {
+            XCTAssertEqual(Int(pixels[4 * (18 * 96 + 32) + i]), 64, accuracy: 1)
+        }
+        XCTAssertEqual(pixels[4 * (18 * 96 + 24) + 3], 0)
+        XCTAssertEqual(pixels[4 * (40 * 96 + 32) + 3], 0)
+    }
+
+    func testCompositeAlphaAndFloatingReplay() async throws {
+        let renderer = try MVGRenderer()
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 24, y: 16, width: 48, height: 32),
+                                        output: .linearSRGB)
+        for (front, back, red) in [("SourceAlpha", "SourceGraphic", 0.25), ("SourceGraphic", "SourceAlpha", 0.5)] {
+            let s = try scene("""
+            <svg width="96" height="64">
+              <filter id="f"><feComposite in="\(front)" in2="\(back)"/></filter>
+              <rect width="96" height="64" fill="red" fill-opacity=".5" filter="url(#f)"/>
+            </svg>
+            """)
+            _ = try await compare(s, label: "composite-\(front)", tolerance: 1)
+            let page = try await renderer.compile(SVGRecorder.record(s))
+            let tile = try await renderer.render(page, request: request)
+            var wide = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &wide) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(24, 16, 1, 1), mipmapLevel: 0)
+            }
+            XCTAssertEqual(Double(wide.x), red, accuracy: 0.002)
+            XCTAssertEqual(Double(wide.w), 0.75, accuracy: 0.002)
+        }
+    }
+}

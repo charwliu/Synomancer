@@ -247,10 +247,25 @@ public enum SVGMaskMode: Sendable {
     case luminance
 }
 
+@_spi(MVG) public enum SVGCompositeOperator: String, Sendable {
+    case over, `in`, out, atop, xor, arithmetic
+}
+
+// The second input is carried by SVGFilter.blend. Both operands can refer
+// to saved results, including the same surface with different alpha views.
+@_spi(MVG) public struct SVGComposite: Sendable {
+    public let source: Int
+    public let sourceAlpha, backdropAlpha: Bool
+    public let area: Rect2D?
+    public let operation: SVGCompositeOperator
+    public let coefficients: SIMD4<Double>
+}
+
 // Indices refer to compiled steps, including any retained SourceGraphic.
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
     public internal(set) var foregroundInputs: Set<Int> = []
+    public internal(set) var composites: [Int: SVGComposite] = [:]
     public internal(set) var cssFunctions = false
     public internal(set) var sRGBSteps: Set<Int> = []
     public internal(set) var floodAreas: [Int: Rect2D] = [:]

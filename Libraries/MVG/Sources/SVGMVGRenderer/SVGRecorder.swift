@@ -144,6 +144,20 @@ private final class Builder {
             }
             return .matrix(values, linear: !options.sRGBSteps.contains(index), clamp: options.cssFunctions)
         case .blend(let input, let mode):
+            if let info = options.composites[index] {
+                let operation: LayerComposite.Operation = switch info.operation {
+                case .over: .over
+                case .in: .inside
+                case .out: .out
+                case .atop: .atop
+                case .xor: .xor
+                case .arithmetic: .arithmetic
+                }
+                let pass = LayerComposite(source: info.source, backdrop: input,
+                                          sourceAlpha: info.sourceAlpha, backdropAlpha: info.backdropAlpha,
+                                          area: info.area, operation: operation, coefficients: SIMD4<Float>(info.coefficients))
+                return .composite(pass, linear: !options.sRGBSteps.contains(index))
+            }
             guard let blend = SVGGroupBlend(rawValue: mode) else { throw MVGError.unsupportedFeature }
             return .blend(input, blend.rasterMode, linear: !options.sRGBSteps.contains(index),
                           savedIsFront: options.foregroundInputs.contains(index))

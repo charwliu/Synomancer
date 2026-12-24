@@ -6,7 +6,31 @@ import CoreGraphics
 import Foundation
 import Metal
 
+package struct LayerComposite: Sendable {
+    // Values are shared with layer_effect.metal, pass 12.
+    package enum Operation: UInt32, Sendable {
+        case over = 0, inside = 1, out = 2, atop = 3, xor = 4, arithmetic = 5
+    }
+    let source, backdrop: Int
+    let sourceAlpha, backdropAlpha: Bool
+    let area: Rect2D?
+    let operation: Operation
+    let coefficients: SIMD4<Float>
+
+    package init(source: Int, backdrop: Int, sourceAlpha: Bool, backdropAlpha: Bool,
+                 area: Rect2D?, operation: Operation, coefficients: SIMD4<Float>) {
+        self.source = source
+        self.backdrop = backdrop
+        self.sourceAlpha = sourceAlpha
+        self.backdropAlpha = backdropAlpha
+        self.area = area
+        self.operation = operation
+        self.coefficients = coefficients
+    }
+}
+
 package enum LayerFilter: Sendable {
+    case composite(LayerComposite, linear: Bool)
     case gaussian(Double, Double, linear: Bool)
     case offset(Double, Double)
     case matrix([Double], linear: Bool, clamp: Bool = false)
