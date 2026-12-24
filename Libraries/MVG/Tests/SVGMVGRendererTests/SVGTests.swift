@@ -367,8 +367,8 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testPointSpecularDefaultKernelUsesBothDeviceAxes() async throws {
-        func scene(width: Int, height: Int, kernel: String) throws -> SVGScene {
+    func testPositionalSpecularDefaultKernelUsesBothDeviceAxes() async throws {
+        func scene(width: Int, height: Int, kernel: String, light: String) throws -> SVGScene {
             let xml = """
             <svg width="\(width)" height="\(height)" viewBox="0 0 48 48" preserveAspectRatio="none">
               <radialGradient id="height">
@@ -378,28 +378,34 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
               <filter id="light" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
                       x="0" y="0" width="48" height="48">
                 <feSpecularLighting in="SourceAlpha" surfaceScale="12" specularExponent="10" \(kernel)>
-                  <fePointLight x="24" y="24" z="20"/>
+                  \(light)
                 </feSpecularLighting>
               </filter>
               <rect x="4" y="4" width="40" height="40" fill="url(#height)" filter="url(#light)"/>
             </svg>
             """
-            return try SVGDocument(data: Data(xml.utf8), source: "point-light.svg", limits: SVGLimits()).scene()
+            return try SVGDocument(data: Data(xml.utf8), source: "positioned-light.svg", limits: SVGLimits()).scene()
         }
 
-        for (width, height, units) in [(96, 192, "0.5 0.25"), (24, 48, "2 1")] {
-            let implicit = try scene(width: width, height: height, kernel: "")
-            let explicit = try scene(width: width, height: height, kernel: "kernelUnitLength=\"\(units)\"")
-            let implicitSystem = try renderSystemSVG(implicit, width: width, height: height)
-            let explicitSystem = try renderSystemSVG(explicit, width: width, height: height)
-            let implicitMetal = try await renderSVG(SVGMVGDocument(scene: implicit))
-            let explicitMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
+        let lights = [
+            #"<fePointLight x="24" y="24" z="20"/>"#,
+            #"<feSpotLight x="22" y="24" z="20" pointsAtX="25" pointsAtY="24" limitingConeAngle="35"/>"#,
+        ]
+        for light in lights {
+            for (width, height, units) in [(96, 192, "0.5 0.25"), (24, 48, "2 1")] {
+                let implicit = try scene(width: width, height: height, kernel: "", light: light)
+                let explicit = try scene(width: width, height: height, kernel: "kernelUnitLength=\"\(units)\"", light: light)
+                let implicitSystem = try renderSystemSVG(implicit, width: width, height: height)
+                let explicitSystem = try renderSystemSVG(explicit, width: width, height: height)
+                let implicitMetal = try await renderSVG(SVGMVGDocument(scene: implicit))
+                let explicitMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
 
-            XCTAssertTrue(implicitSystem == explicitSystem, "system \(width)×\(height)")
-            XCTAssertTrue(implicitMetal == explicitMetal, "Metal \(width)×\(height)")
-            let peak = ((height / 2) * width + width / 2) * 4 + 3
-            XCTAssertGreaterThan(implicitSystem[peak], 0)
-            XCTAssertGreaterThan(implicitMetal[peak], 0)
+                XCTAssertTrue(implicitSystem == explicitSystem, "system \(width)×\(height) \(light)")
+                XCTAssertTrue(implicitMetal == explicitMetal, "Metal \(width)×\(height) \(light)")
+                let peak = ((height / 2) * width + width / 2) * 4 + 3
+                XCTAssertGreaterThan(implicitSystem[peak], 0)
+                XCTAssertGreaterThan(implicitMetal[peak], 0)
+            }
         }
     }
 

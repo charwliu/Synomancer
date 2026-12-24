@@ -19,6 +19,9 @@ EMOJIS = "text/text/emojis.svg"
 JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
 POINT_SPECULAR = "filters/feSpecularLighting/with-fePointLight.svg"
 HSLA_SPECULAR = "filters/feSpecularLighting/lighting-color=hsla.svg"
+SPOT_SPECULAR = "filters/feSpecularLighting/with-feSpotLight.svg"
+SPOT_SPECULAR_EXPONENT = "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg"
+SPOT_SPECULAR_CONSTANT = "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg"
 BACKENDS = ("system", "metal")
 TEXT_EQUIVALENCE_CASES = {
     "text/font-size/negative-size.svg",
@@ -26,7 +29,9 @@ TEXT_EQUIVALENCE_CASES = {
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
 }
-LIGHTING_EQUIVALENCE_CASES = {POINT_SPECULAR, HSLA_SPECULAR}
+LIGHTING_EQUIVALENCE_CASES = {
+    POINT_SPECULAR, HSLA_SPECULAR, SPOT_SPECULAR, SPOT_SPECULAR_EXPONENT, SPOT_SPECULAR_CONSTANT,
+}
 SMOKE = [
     "filters/enable-background/accumulate-with-new.svg",
     "filters/enable-background/accumulate.svg",
@@ -236,7 +241,7 @@ SMOKE = [
     "filters/feSpecularLighting/specularExponent=0.svg",
     "filters/feSpecularLighting/specularExponent=256.svg",
     "filters/feSpecularLighting/with-feDistantLight.svg",
-    "filters/feSpecularLighting/with-feSpotLight.svg",
+    SPOT_SPECULAR,
     "filters/feTile/empty-region.svg",
     "filters/feTile/simple-case.svg",
     "filters/feTile/with-region.svg",
@@ -745,8 +750,8 @@ FILTER_ALPHA_PROBES = {
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
-    "filters/feSpecularLighting/with-feSpotLight-and-specular-and-exponent.svg": [(250, 250, 79, 83), (400, 400, 0, 0)],
-    "filters/feSpecularLighting/with-feSpotLight-and-specularConstant=5.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
+    SPOT_SPECULAR_EXPONENT: [(250, 250, 79, 83), (400, 400, 0, 0), (200, 140, 28, 34)],
+    SPOT_SPECULAR_CONSTANT: [(250, 250, 255, 255), (400, 400, 0, 0), (380, 160, 221, 227)],
     "filters/filter/complex-order-and-xlink-href.svg": [(250, 250, 255, 255), (20, 20, 0, 0)],
     "filters/filter/everything-via-xlink-href.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (400, 400, 210, 214)],
     "filters/filter/negative-subregion.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
