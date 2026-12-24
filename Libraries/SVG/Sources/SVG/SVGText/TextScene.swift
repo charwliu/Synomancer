@@ -88,14 +88,16 @@ extension SceneBuilder {
      * @param world 当前 `<text>` 元素到世界空间的仿射变换。
      * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
+     * @param inheritedLanguage 从当前渲染实例的祖先继承的语言声明（如有）。
      * @return 所有可见文本片段合并后的用户空间包围盒；若无可见文本则返回 `nil`。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, user: Size2D, world: Affine2D,
-                  instance: SVGInstance, link: String?) throws -> Rect2D? {
+                  instance: SVGInstance, link: String?, inheritedLanguage: String?) throws -> Rect2D? {
         let content = TextContent(self, root: root, user: user)
+        let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
-                                   language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
+                                   language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)
         try content.collect(id, style: style, parent: base, path: nil, link: link, preserve: false)
         guard !content.parts.isEmpty else { return nil }
         try gradients.charge(content.positions.count)

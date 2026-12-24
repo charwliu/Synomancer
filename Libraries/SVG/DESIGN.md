@@ -544,3 +544,21 @@ HarfBuzz 后端的回退范围为传入的字体文件。当前按字素选择�
 同一套 resvg 参考图可以使用 `Tests/run-resvg.py --survey --text-backend harfbuzz`
 或 `--text-backend coretext` 运行。加 `--prefix text/` 可只看文本样例。
 加 `--ipad <Simulator-UDID>` 可在 iPad 模拟器运行。
+
+CJK 对照可以通过可重复的 `--font` 参数加入本地字体。字体集合中的每个字面
+独立参与匹配。请求的字体族优先。遇到缺字时，CJK 字素按语言匹配已提供的
+Noto CJK、苹方或 Hiragino 等地区字面，再尝试其他已加载字体。
+支持 TTF、OTF、TTC 和 OTC；路径无法解析、指向目录或格式不符时，命令会在
+运行对照前报告具体路径。SVG 文字沿渲染实例继承语言，`<use>` 的宿主语言可
+传入被引用的文字。实例中的显式语言优先，空的 `xml:lang` 清除继承值。
+
+使用同一组苹方和 Hiragino W3 字体文件时，Mac 和 iPad 模拟器均能通过
+`xml-lang=ja.svg` 的严格参考图比较。字体文件从 Mac 上的可读位置传入。
+仅提供 Noto CJK 时可以验证地区字形，像素结果仍有差异。
+
+```sh
+python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=ja.svg \
+    --font "$pingfang_ttc" --font "$hiragino_w3_ttc"
+```
+
+在 iPad 模拟器验证时为同一条命令加上 `--ipad <Simulator-UDID>`。

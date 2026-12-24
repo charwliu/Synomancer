@@ -170,7 +170,8 @@ final class TextContent {
         // CSS inheritance metadata so relative sizes are resolved only once.
         let local = lists.isEmpty || Double(style["font-size"]?.tokens ?? "") != nil
             ? CSSComputedStyle(values: values) : style
-        let resolved = try local.font(parent: parent, context: context).request
+        let inherited = try node.languageAttribute.map { try parent.localized($0) } ?? parent
+        let resolved = try local.font(parent: inherited, context: context).request
         // SVG writing-mode belongs to the text element, not individual spans.
         let font = try lists.isEmpty ? resolved : resolved.oriented(parent.orientation)
         let pathID = node.name == "textPath" ? id : path
@@ -273,6 +274,11 @@ final class TextContent {
 }
 
 private extension FontRequest {
+    func localized(_ language: String) throws -> FontRequest {
+        return try FontRequest(descriptor: descriptor, size: size, style: style, language: language.isEmpty ? nil : language,
+                               script: script, features: features, orientation: orientation)
+    }
+
     func oriented(_ value: WritingOrientation) throws -> FontRequest {
         guard value != orientation else { return self }
         return try FontRequest(descriptor: descriptor, size: size, style: style, language: language,

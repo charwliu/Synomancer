@@ -16,6 +16,38 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testTextLanguageFollowsUseInstances() throws {
+        struct LanguageCheck: SVGTextProvider {
+            let expected: String?
+
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                XCTAssertEqual(request.font.language, expected)
+                return try SVGCoreTextProvider().layout(request)
+            }
+        }
+
+        let definitions = """
+            <defs><g xml:lang="zh-Hans">
+              <text id="label" y="30">骨</text>
+              <g id="nested"><use href="#label"/></g>
+              <text id="local" y="30" lang="ko" xml:lang="zh-Hant">骨</text>
+              <text id="span" y="30"><tspan xml:lang="ko">骨</tspan></text>
+            </g></defs>
+            """
+        let cases: [(String, String?)] = [
+            (#"<g xml:lang="ja"><text y="30">骨</text></g>"#, "ja"),
+            (definitions + ##"<use href="#label" xml:lang="ja"/>"##, "ja"),
+            (definitions + ##"<g lang="ja"><use href="#nested"/></g>"##, "ja"),
+            (definitions + ##"<use href="#local" xml:lang="ja"/>"##, "zh-Hant"),
+            (definitions + ##"<use href="#span" xml:lang="ja"/>"##, "ko"),
+            (definitions + ##"<g lang="ja"><use href="#nested" xml:lang=""/></g>"##, nil)
+        ]
+        for (body, expected) in cases {
+            let result = try scene(body, provider: LanguageCheck(expected: expected))
+            XCTAssertEqual(layouts(result).count, 1, body)
+        }
+    }
+
     func testConditionalSpanDoesNotConsumeCharacterPositions() throws {
         let xml = """
         <svg width="150" height="60"><text y="30" x="10 60" font-size="20">A<tspan

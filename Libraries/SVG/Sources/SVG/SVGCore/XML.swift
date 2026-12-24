@@ -36,6 +36,12 @@ struct Element: Sendable {
 
     /// @brief 返回元素的引用目标属性，优先读取无前缀 `href`，否则回退至 XLink 命名空间的 `xlink:href`。
     var href: String? { attributes["href"] ?? qualified["http://www.w3.org/1999/xlink"]?["href"] }
+
+    // An empty declaration clears the inherited language.
+    var languageAttribute: String? {
+        (qualified["http://www.w3.org/XML/1998/namespace"]?["lang"] ?? attributes["lang"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /**

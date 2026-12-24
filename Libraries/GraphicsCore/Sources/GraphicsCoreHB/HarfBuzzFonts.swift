@@ -13,8 +13,17 @@ public struct HarfBuzzFonts: FontResources {
     public init(files: [URL]) throws {
         let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
         self.scope = scope
-        ordered = try files.enumerated().map { index, file in
-            try OpenTypeFace(file, id: FontID(scope: scope, instance: SIMD2(UInt64(index), 0)))
+        ordered = try files.enumerated().flatMap { fileIndex, file in
+            guard let blob = hb_blob_create_from_file_or_fail(file.path) else {
+                throw FontError.invalidResource
+            }
+            defer { hb_blob_destroy(blob) }
+            let count = hb_face_count(blob)
+            guard count > 0 else { throw FontError.invalidResource }
+            return try (0..<count).map { faceIndex in
+                let id = FontID(scope: scope, instance: SIMD2(UInt64(fileIndex), UInt64(faceIndex)))
+                return try OpenTypeFace(blob: blob, index: faceIndex, id: id)
+            }
         }
         faces = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
     }
@@ -130,11 +139,8 @@ private final class OpenTypeFace: @unchecked Sendable {
     let italic: Bool
     var scale: Double { Double(units) }
 
-    init(_ url: URL, id: FontID) throws {
-        let blob = hb_blob_create_from_file_or_fail(url.path)
-        guard let blob else { throw FontError.invalidResource }
-        defer { hb_blob_destroy(blob) }
-        let face = hb_face_create(blob, 0)
+    init(blob: OpaquePointer, index: UInt32, id: FontID) throws {
+        guard let face = hb_face_create_or_fail(blob, index) else { throw FontError.invalidResource }
         defer { hb_face_destroy(face) }
         units = Int(hb_face_get_upem(face))
         guard units > 0, hb_face_get_glyph_count(face) > 0 else { throw FontError.invalidResource }
@@ -170,6 +176,46 @@ private final class OpenTypeFace: @unchecked Sendable {
     }
 }
 
+private enum CJKFallback {
+    static func familySuffix(for language: String?) -> String {
+        let parts = language?.lowercased().split(separator: "-") ?? []
+        switch parts.first {
+        case "ja": return "jp"
+        case "ko": return "kr"
+        case "zh", "yue":
+            if parts.contains("hk") || parts.contains("mo") { return "hk" }
+            if parts.contains("hant") || parts.contains("tw") || parts.first == "yue" { return "tc" }
+            return "sc"
+        default: return "sc"
+        }
+    }
+
+    static func preferredFamilies(for language: String?) -> [String] {
+        let suffix = familySuffix(for: language)
+        let systemFamilies: [String]
+        switch suffix {
+        case "jp": systemFamilies = ["hiragino sans", "hiragino kaku gothic pro-n"]
+        case "kr": systemFamilies = ["apple sd gothic neo"]
+        case "hk": systemFamilies = ["pingfang hk", "pingfang tc"]
+        case "tc": systemFamilies = ["pingfang tc"]
+        default: systemFamilies = ["pingfang sc", "hiragino sans gb"]
+        }
+        return ["noto sans cjk " + suffix, "noto serif cjk " + suffix] + systemFamilies
+    }
+
+    static func containsCJKScript(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch hb_unicode_script(hb_unicode_funcs_get_default(), scalar.value) {
+            case HB_SCRIPT_HAN, HB_SCRIPT_HIRAGANA, HB_SCRIPT_KATAKANA,
+                 HB_SCRIPT_HANGUL, HB_SCRIPT_BOPOMOFO:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
 extension HarfBuzzFonts {
     /// Shapes a text range with the supplied faces, selecting fallback at grapheme boundaries.
     public func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
@@ -194,13 +240,18 @@ extension HarfBuzzFonts {
         }
         let requested = ([request.descriptor.face].compactMap { $0 } + request.descriptor.families)
             .flatMap { family in ranked(ordered.filter { $0.names.contains(family.lowercased()) }) }
-        let candidates = requested + ranked(ordered)
-        guard let primary = candidates.first else { throw FontError.missingGlyph }
+        let fallback = ranked(ordered)
+        guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
+        let localized = CJKFallback.preferredFamilies(for: request.language)
+            .flatMap { family in fallback.filter { $0.names.contains(family) } }
         var segments: [(OpenTypeFace, Range<Int>)] = []
         var offset = 0
         for character in text {
             let end = offset + String(character).utf8.count
-            let face = candidates.first { $0.covers(character) } ?? primary
+            let face = requested.first { $0.covers(character) }
+                ?? (CJKFallback.containsCJKScript(character) ? localized.first { $0.covers(character) } : nil)
+                ?? fallback.first { $0.covers(character) }
+                ?? primary
             if let last = segments.last, last.0 === face {
                 segments[segments.count - 1].1 = last.1.lowerBound..<end
             } else {

@@ -19,6 +19,7 @@ final class ResvgSuiteTests: XCTestCase {
         let cases: [String]
         let survey: Bool
         let textBackend: String?
+        let fontFiles: [String]?
     }
 
     private struct Result: Encodable {
@@ -250,8 +251,10 @@ final class ResvgSuiteTests: XCTestCase {
         }
         var registered = [URL]()
         defer { for font in registered { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) } }
-        let files = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "ttf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let formats: Set<String> = ["ttf", "otf", "ttc", "otc"]
+        let suiteFonts = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
+            .filter { formats.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let files = suiteFonts + (selection.fontFiles ?? []).map { URL(fileURLWithPath: $0) }
         let text: any SVGTextProvider
         if selection.textBackend == "harfbuzz" {
             text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [

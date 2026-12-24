@@ -634,6 +634,7 @@ final class SceneBuilder {
                 bounds = try image(id, shapes, world: world, instance: instance, link: link)
             }
         case "text":
+            let inheritedLanguage = inheritedTextLanguage(for: id)
             // Inline filter groups need the already painted text prefix as well
             // as completed siblings of the outer text element.
             let index = stack.count
@@ -642,7 +643,7 @@ final class SceneBuilder {
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
             let textBounds = try drawText(id, root: root, style: style, user: user, world: world,
-                                          instance: instance, link: link)
+                                          instance: instance, link: link, inheritedLanguage: inheritedLanguage)
             stack[index].bounds = textBounds
             return
         case "use":
@@ -689,6 +690,24 @@ final class SceneBuilder {
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePatterns(useTarget, in: stack.count - 1)
         }
+    }
+
+    private func inheritedTextLanguage(for id: Int) -> String? {
+        let outputID = ObjectIdentifier(output)
+        var root = id
+        // Instance frames include the <use> hosts in inheritance order.
+        for frame in stack.reversed().prefix(while: { $0.outputID == outputID }) {
+            root = frame.id
+            if let language = document.nodes[root].languageAttribute { return language }
+        }
+        // An isolated definition keeps the source ancestry above its expansion root.
+        var ancestor = document.nodes[root].parent
+        while let index = ancestor {
+            let node = document.nodes[index]
+            if let language = node.languageAttribute { return language }
+            ancestor = node.parent
+        }
+        return nil
     }
 
     func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {

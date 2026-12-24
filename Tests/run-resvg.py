@@ -655,7 +655,19 @@ def main():
     parser.add_argument("--survey", action="store_true", help="report all differences without enforcing pixel matches")
     parser.add_argument("--prefix", help="select by case path prefix relative to tests/ (default: smoke, or all in survey)")
     parser.add_argument("--text-backend", choices=["coretext", "harfbuzz"], default="coretext")
+    parser.add_argument("--font", type=Path, action="append", default=[],
+                        help="include a local TTF, OTF, TTC or OTC font file (repeatable)")
     args = parser.parse_args()
+    fonts = []
+    for path in args.font:
+        try:
+            font = path.resolve(strict=True)
+            is_file = font.is_file()
+        except (OSError, RuntimeError) as error:
+            parser.error(f"--font cannot resolve {path}: {error}")
+        if not is_file or font.suffix.lower() not in {".ttf", ".otf", ".ttc", ".otc"}:
+            parser.error(f"--font requires a local TTF, OTF, TTC or OTC file: {path}")
+        fonts.append(font)
     names = fixtures(args.fetch)
     selected = names if args.survey else SMOKE
     if args.prefix is not None:
@@ -666,7 +678,8 @@ def main():
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
     manifest = folder / "manifest.json"
-    manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey, textBackend=args.text_backend)))
+    manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
+                                         textBackend=args.text_backend, fontFiles=[str(font) for font in fonts])))
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
                "-destination", f"platform=iOS Simulator,id={args.ipad}",
@@ -681,21 +694,22 @@ def main():
     env["TEST_RUNNER_MVG_RESVG_MANIFEST" if args.ipad else "MVG_RESVG_MANIFEST"] = str(manifest)
     with log.open("w") as output:
         run = subprocess.run(cmd, cwd=ROOT / "Libraries/MVG", env=env, stdout=output, stderr=subprocess.STDOUT)
-    rows, fonts = [], []
+    rows, unavailable_fonts = [], []
     for line in log.read_text(errors="replace").splitlines():
         if "RESVG_RESULT " in line:
             rows.append(json.loads(line.split("RESVG_RESULT ", 1)[1]))
         elif "RESVG_FONT_UNAVAILABLE " in line:
-            fonts.append(line.split("RESVG_FONT_UNAVAILABLE ", 1)[1])
+            unavailable_fonts.append(line.split("RESVG_FONT_UNAVAILABLE ", 1)[1])
     backends = ["system", "metal"]
     actual = Counter((row["name"], row["backend"]) for row in rows)
     expected = Counter((name, backend) for name in selected for backend in backends)
     counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in backends}
-    report = dict(revision=REV, platform=platform, simulator=args.ipad, survey=args.survey, textBackend=args.text_backend, counts=counts,
-                  byCategorySystemMetal=summarize(rows), unavailableFonts=fonts,
-                  complete=actual == expected, exitCode=run.returncode, results=rows)
+    report = dict(revision=REV, platform=platform, simulator=args.ipad, textBackend=args.text_backend, survey=args.survey, counts=counts,
+                  byCategorySystemMetal=summarize(rows), unavailableFonts=unavailable_fonts,
+                  extraFonts=[font.name for font in fonts], complete=actual == expected,
+                  exitCode=run.returncode, results=rows)
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps(counts), "unavailable fonts:", fonts)
+    print(json.dumps(counts), "unavailable fonts:", unavailable_fonts)
     if actual != expected or run.returncode:
         raise SystemExit(f"Failed or incomplete run. See {log}")
     if args.survey:
