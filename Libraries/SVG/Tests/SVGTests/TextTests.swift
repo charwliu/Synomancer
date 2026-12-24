@@ -29,6 +29,86 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(english.hitTest(.init(x: 65, y: 24))?.text?.sources.first?.bounds, 1..<2)
     }
 
+    func testTrefCopiesCharactersWithReferringStyleAndPositions() throws {
+        let result = try scene(##"""
+        <style>#reference { fill:green; font-size:20px }</style>
+        <defs><g id="source" fill="red">A<tspan display="none" x="300">B</tspan>   C</g></defs>
+        <text y="40" font-size="12"><tref id="reference" x="30" href="#source"
+          xml:space="preserve">ignored<title>ignored</title></tref></text>
+        """##)
+        let layout = try XCTUnwrap(layouts(result).first)
+        XCTAssertEqual(result.accessibility.map(\.label), ["AB   C"])
+        XCTAssertEqual(layout.geometry.mapping.coverage.bounds, 0..<6)
+        XCTAssertTrue(layout.text.runs.allSatisfy { $0.fontSize == 20 })
+        for command in result.commands {
+            if case .glyphs(_, let paint) = command {
+                guard case .color(let color) = paint.fill else { return XCTFail() }
+                XCTAssertEqual(color.channels, .init(0, 128.0 / 255, 0, 1))
+            }
+        }
+        let hit = try XCTUnwrap(result.hitTest(.init(x: 35, y: 35)))
+        XCTAssertEqual(hit.text?.sources.first?.bounds, 0..<1)
+        let coverage = layout.geometry.mapping.coverage
+        let range = try coverage.source.range(0..<2, in: coverage.unit)
+        XCTAssertEqual(try result.selection(range, in: hit.instance).map(\.range.bounds), [0..<1, 1..<2])
+    }
+
+    func testTrefSkipsEmptyTargetsWithoutAdvancingCharacterPositions() throws {
+        let xml = ##"""
+        <svg width="140" height="50" xmlns="http://www.w3.org/2000/svg"
+             xmlns:f="urn:foreign" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <defs>
+            <rect id="valid">Y</rect><text id="alternate">wrong</text>
+            <unknown id="unknown">wrong</unknown><f:text id="foreign">wrong</f:text>
+            <text id="nested"><tref href="#valid"/></text>
+          </defs>
+          <text x="10 60 100" y="35" font-size="20">X<tref href="#missing" x="invalid"/><tref href="#unknown"/><tref
+            href="#foreign"/><tref href="#nested"/><tref id="self" href="#self">wrong</tref><tref
+            href="#valid" display="none"/><tref href="#valid" xlink:href="#alternate"/>Z</text>
+        </svg>
+        """##
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "refs.svg", limits: SVGLimits())
+        let result = try doc.scene(text: SVGCoreTextProvider())
+        XCTAssertEqual(result.accessibility.map(\.label), ["XYZ"])
+        for (index, x) in [15.0, 65, 105].enumerated() {
+            XCTAssertEqual(result.hitTest(.init(x: x, y: 30))?.text?.sources.first?.bounds, index..<(index + 1))
+        }
+    }
+
+    func testTrefUsesSuppliedSVGTextWithIsolatedIDsAndBudget() throws {
+        let xml = """
+        <svg><defs><text id="label">wrong</text></defs>
+        <text y="30"><tref href="../assets/words.svg#label"/>-<tref href="../assets/words.svg#tail"/><tref
+          href="../assets/ignored.txt#label"/></text></svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "chapters/tref.svg", limits: SVGLimits(inputBytes: 512))
+        XCTAssertEqual(doc.references.map(\.reference), ["../assets/words.svg"])
+        let source = """
+        <svg><g id="label">远<tspan>程</tspan><tref href="missing.svg#ignore"/></g><text id="tail">T</text></svg>
+        """
+        let resources = ["assets/words.svg": SVGResource(bytes: Data(source.utf8), revision: "1")]
+        let provider = SVGCoreTextProvider()
+        XCTAssertEqual(try doc.scene(resources: resources, text: provider).accessibility.map(\.label), ["远程-T"])
+        XCTAssertEqual(try doc.scene(text: provider).accessibility.map(\.label), ["-"])
+        let oversized = SVGResource(bytes: Data(repeating: 32, count: 513), revision: "2")
+        XCTAssertThrowsError(try doc.scene(resources: ["assets/words.svg": oversized], text: provider)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try scene("<text><tref href='../assets/words.svg#label'/></text>")) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testTrefChargesRepeatedSourceCharactersBeforeWhitespaceCollapse() throws {
+        let spaces = String(repeating: " ", count: 24)
+        let refs = String(repeating: "<tref href='#source'/>", count: 4)
+        let xml = "<svg><defs><text id='source'>\(spaces)</text></defs><text>\(refs)X</text></svg>"
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "refs.svg", limits: SVGLimits(visits: 64))
+        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
     func testDecorationOrderOpacityAndExpansionLimit() throws {
         let result = try scene("""
         <text x="20" y="50" text-decoration="underline line-through red" fill-opacity=".25">A</text>

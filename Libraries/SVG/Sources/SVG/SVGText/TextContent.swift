@@ -131,7 +131,7 @@ final class TextContent {
     }
 
     /**
-     * @brief 递归收集指定文本元素及其 `<tspan>`/`<textPath>`/`<a>` 子节点的文本内容与定位属性。
+     * @brief 递归收集指定文本元素及其 `<tspan>`/`<tref>`/`<textPath>`/`<a>` 子节点的文本内容与定位属性。
      *
      * @param id 当前处理的文本节点索引。
      * @param style 当前节点的 CSS 计算样式。
@@ -148,6 +148,11 @@ final class TextContent {
         let node = tree.nodes[id]
         if style["display"]?.tokens == "none" { return }
         if node.name == "textPath", try builder.textPathTarget(id) == nil { return }
+        let referenceText: String?
+        if node.name == "tref" {
+            guard let value = try builder.referencedText(from: id) else { return }
+            referenceText = value
+        } else { referenceText = nil }
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
@@ -186,13 +191,9 @@ final class TextContent {
             positions.append(position)
             value.unicodeScalars.append(scalar)
         }
-        let bytes = node.text.utf8
-        var cursor = bytes.startIndex
-        for i in 0...node.children.count {
-            let previous = i == 0 ? 0 : node.childOffsets[i - 1]
-            let end = i == node.children.count ? bytes.endIndex : bytes.index(cursor, offsetBy: node.childOffsets[i] - previous)
+        func collectRun(_ text: String) throws {
             var lower = positions.count
-            for scalar in String(decoding: bytes[cursor..<end], as: UTF8.self).unicodeScalars {
+            for scalar in text.unicodeScalars {
                 let whitespace = scalar == " " || scalar == "\n" || scalar == "\r" || scalar == "\t"
                 // Keep a collapsed space in its original style and position
                 // list. Deferring it to the next span would consume that span's x/y.
@@ -212,22 +213,33 @@ final class TextContent {
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
                                       font: font, pathID: pathID, link: target))
             }
-            cursor = end
-            guard i < node.children.count else { break }
-            let child = node.children[i]
-            let element = tree.nodes[child]
-            let name = element.name
-            if ["title", "desc", "metadata"].contains(name) { continue }
-            if !builder.conditions.matches(element) {
-                try builder.gradients.charge()
-                continue
+        }
+        if let referenceText {
+            try collectRun(referenceText)
+        } else {
+            let bytes = node.text.utf8
+            var cursor = bytes.startIndex
+            for i in 0...node.children.count {
+                let previous = i == 0 ? 0 : node.childOffsets[i - 1]
+                let end = i == node.children.count ? bytes.endIndex : bytes.index(cursor, offsetBy: node.childOffsets[i] - previous)
+                try collectRun(String(decoding: bytes[cursor..<end], as: UTF8.self))
+                cursor = end
+                guard i < node.children.count else { break }
+                let child = node.children[i]
+                let element = tree.nodes[child]
+                let name = element.name
+                if ["title", "desc", "metadata"].contains(name) { continue }
+                if !builder.conditions.matches(element) {
+                    try builder.gradients.charge()
+                    continue
+                }
+                guard ["tspan", "tref", "textPath", "a"].contains(name) else { throw SVGError.unsupported(name) }
+                // A nested textPath cannot start a second path or consume
+                // character positions from the valid outer text.
+                if name == "textPath" && pathID != nil { continue }
+                let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
+                try collect(child, style: css, parent: font, path: pathID, link: target, preserve: keep)
             }
-            guard ["tspan", "textPath", "a"].contains(name) else { throw SVGError.unsupported(name) }
-            // A nested textPath cannot start a second path or consume
-            // character positions from the valid outer text.
-            if name == "textPath" && pathID != nil { continue }
-            let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
-            try collect(child, style: css, parent: font, path: pathID, link: target, preserve: keep)
         }
         // Only the outer text element knows whether this was trailing space.
         if lists.count == 1, collapsibleSpace, var last = parts.popLast() {

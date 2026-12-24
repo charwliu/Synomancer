@@ -7,6 +7,22 @@ import Foundation
 import GraphicsCore
 @_spi(Parsing) import CSS
 
+struct SVGTextReference {
+    let file: String?
+    let fragment: String
+
+    init?(_ href: String) {
+        let value = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let separator = value.firstIndex(of: "#") else { return nil }
+        let fragment = value[value.index(after: separator)...]
+        guard !fragment.isEmpty else { return nil }
+        file = separator == value.startIndex ? nil : String(value[..<separator])
+        self.fragment = String(fragment)
+    }
+
+    static func isSVGFile(_ path: String) -> Bool { path.lowercased().hasSuffix(".svg") }
+}
+
 /**
  * @brief 表示已解析并验证过的 SVG 文档，封装 DOM 节点树、内嵌样式表、外部引用与固有尺寸。
  */
@@ -83,7 +99,11 @@ public struct SVGDocument: Sendable {
         for node in reader.nodes {
             try Task.checkCancellation()
             if node.name != "a", let href = node.href {
-                if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
+                if node.name == "tref" {
+                    if let file = SVGTextReference(href)?.file, SVGTextReference.isSVGFile(file) {
+                        try collect(file)
+                    }
+                } else if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
                     guard embeddedType(href) != nil else { throw SVGError.forbiddenResource }
                 } else if node.name != "image" || !remoteImage(href) {
                     try collect(href)

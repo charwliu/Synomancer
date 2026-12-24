@@ -156,7 +156,8 @@ final class SceneBuilder {
     var nodeImages: [Int: ImageContent] = [:]
     var nearestImages = Set<ImageID>()
     var embeddedDocuments: [String: SVGDocument] = [:]
-    /// @brief 剩余允许消费的原始编码图像输入字节预算。
+    var textReferenceDocuments: [String: SVGDocument] = [:]
+    /// @brief 剩余允许消费的外部及内嵌资源字节预算。
     var encodedRemaining: Int
     var turbulenceTables: [Int64: TurbulenceTable] = [:]
     /// @brief 当前文档的 CSS 级联求值器。
