@@ -5,6 +5,7 @@
 
 import Foundation
 import GraphicsCore
+@_spi(Parsing) import CSS
 
 /**
  * @brief 按 SVG 数值列表语法（空白或可选逗号分隔）解析浮点数数组。
@@ -87,6 +88,41 @@ func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
     do { _ = try Geometry64.inverse(transform) }
     catch GraphicsValueError.singular { return nil }
     return transform
+}
+
+func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: Size2D,
+                             viewport: Size2D) throws -> Affine2D {
+    guard let raw, transform.a != 1 || transform.b != 0 || transform.c != 0 || transform.d != 1 else {
+        return transform
+    }
+    let values = CSSSyntax.words(in: raw[...]).map { $0.lowercased() }
+    guard (1...3).contains(values.count) else { return transform }
+    var x = values[0], y = values.count > 1 ? values[1] : "center"
+    if x == "top" || x == "bottom" || y == "left" || y == "right" { swap(&x, &y) }
+    func offset(_ token: String, from start: String, to end: String, relativeTo size: Double) throws -> Double {
+        switch token {
+        case start: return 0
+        case "center": return size / 2
+        case end: return size
+        case "auto": throw SVGError.invalidGeometry
+        default: return try svgLength(token, basis: size, viewport: viewport)
+        }
+    }
+    let origin: Point2D
+    do {
+        if values.count == 3 {
+            guard values[2] != "auto", !values[2].contains("%") else { return transform }
+            _ = try svgLength(values[2], basis: 0, viewport: viewport)
+        }
+        origin = try Point2D(offset(x, from: "left", to: "right", relativeTo: reference.width),
+                             offset(y, from: "top", to: "bottom", relativeTo: reference.height))
+    } catch SVGError.invalidGeometry { return transform }
+    catch CSSError.unsupported { return transform }
+    catch CSSError.invalidEnvironment { return transform }
+
+    let toOrigin = Affine2D(translationX: -origin.x, y: -origin.y)
+    let fromOrigin = Affine2D(translationX: origin.x, y: origin.y)
+    return try Geometry64.compose(fromOrigin, Geometry64.compose(transform, toOrigin))
 }
 
 /**

@@ -155,6 +155,50 @@ final class EffectTests: XCTestCase {
         XCTAssertNotNil(result.hitTest(.init(x: 11, y: 1)))
     }
 
+    func testPatternViewBoxFitsInUserSpace() throws {
+        let drawing = try scene("""
+        <pattern id="p" x=".25" y=".25" width=".5" height=".5"
+                 patternContentUnits="objectBoundingBox" viewBox="10 20 10 10">
+          <rect x="10" y="20" width="10" height="10"/>
+        </pattern>
+        <rect x="10" y="5" width="80" height="40" fill="url(#p)"/>
+        """)
+        for command in drawing.commands {
+            guard case .pattern(_, _, let key, _, let placement) = command else { continue }
+            guard case .push(_, let contents) = drawing.definitions[key]?.first else {
+                return XCTFail("Missing pattern contents")
+            }
+            let map = try Geometry64.compose(placement, contents)
+            XCTAssertEqual(map.a, 2, accuracy: 1e-9)
+            XCTAssertEqual(map.d, 2, accuracy: 1e-9)
+            XCTAssertEqual(map.tx + map.a * 10, 40, accuracy: 1e-9)
+            XCTAssertEqual(map.ty + map.d * 20, 15, accuracy: 1e-9)
+            return
+        }
+        XCTFail("Expected a pattern command")
+    }
+
+    func testPatternTransformOriginUsesItsReferenceSpace() throws {
+        let drawing = try scene("""
+        <style>#box { transform-origin: 75% bottom; }</style>
+        <pattern id="box" width=".5" height=".5" patternTransform="scale(2)" transform-origin="center">
+          <rect width="8" height="4"/>
+        </pattern>
+        <pattern id="user" patternUnits="userSpaceOnUse" width="20" height="20"
+                 patternTransform="scale(2)" transform-origin="top right">
+          <rect width="8" height="4"/>
+        </pattern>
+        <rect x="10" y="5" width="80" height="40" fill="url(#box)"/>
+        <rect x="100" y="5" width="80" height="40" fill="url(#user)"/>
+        """)
+        let maps = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        XCTAssertEqual(maps.map(\.tx), [-50, -200])
+        XCTAssertEqual(maps.map(\.ty), [-35, 0])
+    }
+
     func testPatternStrokeUsesSingleAlphaMask() throws {
         let result = try scene("""
         <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="5"><circle r="2"/></pattern>

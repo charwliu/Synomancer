@@ -101,7 +101,7 @@ struct Tree: CSSElementTree {
     private static let properties: Set<String> = [
         "display", "visibility", "pointer-events", "color", "opacity", "fill", "fill-opacity", "fill-rule",
         "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "font-size", "font-family",
+        "stroke-dasharray", "stroke-dashoffset", "vector-effect", "transform", "transform-origin", "font-size", "font-family",
         "white-space", "writing-mode", "font-weight", "font-style", "line-height", "text-anchor", "baseline-shift",
         "text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "mask", "filter", "clip-path", "marker-start", "marker-mid",

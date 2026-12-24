@@ -166,7 +166,9 @@ extension SceneBuilder {
         let tile = Rect2D(origin: origin, size: .init(width: width, height: height))
         do {
             guard let transform = try svgPaintServerTransform(a["patternTransform"]) else { return nil }
-            let toUser = try Geometry64.compose(base, transform)
+            let origin = try transform == .identity ? nil : gradients.style(id)["transform-origin"]?.tokens
+            let anchored = try svgApplyTransformOrigin(transform, origin, reference: units, viewport: space.user)
+            let toUser = try Geometry64.compose(base, anchored)
             _ = try Geometry64.inverse(toUser)
             guard let (size, mapping) = try patternContents(a, tile: tile, space: space, base: base) else { return nil }
             _ = try Geometry64.inverse(mapping)
@@ -182,10 +184,15 @@ extension SceneBuilder {
         do { box = try svgViewBox(a["viewBox"]) }
         catch SVGError.invalidGeometry { return nil }
         if let box {
+            // Fit in the tile's user-space dimensions before converting back
+            // to tile units. A non-square object box must not distort "meet".
+            let size = Size2D(width: tile.size.width * base.a, height: tile.size.height * base.d)
             let mapping: Affine2D
-            do { mapping = try svgMapping(box, tile.size, a["preserveAspectRatio"]) }
-            catch SVGError.invalidGeometry { mapping = try svgMapping(box, tile.size, nil) }
-            return (box.size, try Geometry64.compose(.init(translationX: tile.origin.x, y: tile.origin.y), mapping))
+            do { mapping = try svgMapping(box, size, a["preserveAspectRatio"]) }
+            catch SVGError.invalidGeometry { mapping = try svgMapping(box, size, nil) }
+            let normalization = Affine2D(a: 1 / base.a, b: 0, c: 0, d: 1 / base.d,
+                                         tx: tile.origin.x, ty: tile.origin.y)
+            return (box.size, try Geometry64.compose(normalization, mapping))
         }
         let (size, map) = try space.units(a["patternContentUnits"] == "objectBoundingBox" ? "objectBoundingBox" : "userSpaceOnUse")
         // Both unit maps are axis-aligned. Convert their scales while
