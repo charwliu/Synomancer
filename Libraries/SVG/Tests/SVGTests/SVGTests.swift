@@ -127,6 +127,84 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(paints, [.init(1, 0, 0, 1), .init(0, 0, 1, 1)])
     }
 
+    func testUseSkipsOnlyCyclicInstances() throws {
+        let scene = try document(##"""
+        <svg id="root" width="100" height="20">
+          <defs>
+            <g id="part">
+              <use href="#part" x="30"/>
+              <use id="first" href="#second"/>
+              <use id="second" href="#first"/>
+              <rect id="ink" width="10" height="10" aria-label="Repeated"/>
+            </g>
+          </defs>
+          <use id="self" href="#self"/>
+          <use href="#root"/>
+          <use href="#part"/><use href="#part" x="20"/>
+          <rect id="sibling" x="80" width="10" height="10"/>
+        </svg>
+        """##).scene()
+        XCTAssertEqual(paths(scene).count, 3)
+        let first = try XCTUnwrap(scene.hitTest(.init(x: 5, y: 5)))
+        let second = try XCTUnwrap(scene.hitTest(.init(x: 25, y: 5)))
+        XCTAssertEqual(first.instance.node, "ink")
+        XCTAssertEqual(second.instance.node, "ink")
+        XCTAssertEqual(first.instance.useChain.count, 1)
+        XCTAssertEqual(second.instance.useChain.count, 1)
+        XCTAssertNotEqual(first.instance.useChain, second.instance.useChain)
+        XCTAssertEqual(scene.accessibility.map(\.instance), [first.instance, second.instance])
+        XCTAssertNil(scene.hitTest(.init(x: 35, y: 5)))
+        XCTAssertEqual(scene.hitTest(.init(x: 85, y: 5))?.instance.node, "sibling")
+    }
+
+    func testUseSkipsUnresolvedAndNonRenderingTargets() throws {
+        let scene = try document(##"""
+        <svg width="100" height="20" xmlns="http://www.w3.org/2000/svg"
+             xmlns:f="urn:foreign" xmlns:l="http://www.w3.org/1999/xlink">
+          <unknown id="unknown"><rect id="ink" width="10" height="10"/></unknown>
+          <f:g><rect id="foreign" width="10" height="10"/></f:g>
+          <linearGradient id="gradient"><stop id="stop" offset="0"/></linearGradient>
+          <use/><use href="" l:href="#ink"/><use href="#"/><use href="#missing"/>
+          <use href="#unknown"/><use href="#foreign"/><use href="#stop"/><use href="#gradient"/>
+          <use l:href="#ink" x="20"/><rect id="sibling" x="80" width="10" height="10"/>
+        </svg>
+        """##).scene()
+        XCTAssertEqual(paths(scene).count, 2)
+        XCTAssertNil(scene.hitTest(.init(x: 5, y: 5)))
+        XCTAssertEqual(scene.hitTest(.init(x: 25, y: 5))?.instance.node, "ink")
+        XCTAssertEqual(scene.hitTest(.init(x: 85, y: 5))?.instance.node, "sibling")
+        XCTAssertThrowsError(try document("<svg><use href='other.svg#id'/></svg>").scene()) {
+            guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testUseCycleCanCloseThroughTargetChildren() throws {
+        let scene = try document(##"""
+        <svg width="100" height="20">
+          <defs>
+            <g id="outer">
+              <g id="inner">
+                <use id="nested" href="#intermediate" x="20"/>
+                <rect id="inner-ink" width="10" height="10"/>
+              </g>
+              <rect id="outer-ink" x="10" width="10" height="10"/>
+            </g>
+            <use id="intermediate" href="#outer"/>
+          </defs>
+          <use href="#nested"/>
+          <use href="#inner" x="40"/>
+          <rect id="sibling" x="80" width="10" height="10"/>
+        </svg>
+        """##).scene()
+        XCTAssertEqual(paths(scene).count, 5)
+        XCTAssertEqual(scene.hitTest(.init(x: 25, y: 5))?.instance.node, "inner-ink")
+        XCTAssertEqual(scene.hitTest(.init(x: 35, y: 5))?.instance.node, "outer-ink")
+        XCTAssertEqual(scene.hitTest(.init(x: 45, y: 5))?.instance.node, "inner-ink")
+        XCTAssertNil(scene.hitTest(.init(x: 65, y: 5)))
+        XCTAssertEqual(scene.hitTest(.init(x: 75, y: 5))?.instance.node, "outer-ink")
+        XCTAssertEqual(scene.hitTest(.init(x: 85, y: 5))?.instance.node, "sibling")
+    }
+
     func testDoublePrecisionAndArcs() throws {
         let scene = try document("""
         <svg><path d="M1e-8 0 q1 2 2 0t2 0 C5 1 6 2 7 3 s1 1 2 0 A2 2 0 0 1 13 3z"/></svg>
@@ -267,14 +345,11 @@ final class SVGTests: XCTestCase {
         XCTAssertThrowsError(try doc.scene())
     }
 
-    func testCyclesBudgetsAndInvalidGeometry() throws {
+    func testBudgetsAndInvalidGeometry() throws {
         XCTAssertThrowsError(try document("<svg><g/></svg>", depth: 1))
         XCTAssertThrowsError(try document("<svg><g/></svg>", visits: 1))
         XCTAssertThrowsError(try SVGDocument(data: Data("<svg/>".utf8), source: "", limits: SVGLimits(inputBytes: 5)))
         XCTAssertThrowsError(try document("<svg viewBox='0 0 0 1'/>"))
-        XCTAssertThrowsError(try document("<svg><g id='a'><use href='#a'/></g></svg>").scene()) {
-            guard case SVGError.cyclicReference = $0 else { return XCTFail() }
-        }
         XCTAssertThrowsError(try document("<svg><defs><g id='a'/></defs><use href='#a'/><use href='#a'/></svg>", visits: 5).scene())
         for d in ["L0 0", "M0 0 A1 1 0 2 1 4 5", "M0,0L1e999,1", "M,1,2", "M1 2Z3"] {
             XCTAssertThrowsError(try SVGDocument.pathData(d), d)

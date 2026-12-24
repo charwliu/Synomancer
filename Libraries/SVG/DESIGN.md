@@ -27,7 +27,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 ## 生命周期与安全
 
-1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域，用当前引用链判环。不同实例可重复使用同一定义。
+1. XML 解析保留节点顺序和命名空间。拒绝 DTD、实体声明、脚本和事件属性，关闭外部实体解析。ID 引用按文档隔离，use 按实例创建选择器作用域。目标缺失、不可实例化或指向当前展开链时，该次 use 为空。不同实例可重复使用同一定义。
 2. source 是不透明基址。references 列出待宿主处理的引用。默认仅允许片段与受限内嵌资源。书内适配器规范化并校验基址和路径后提供只读资源表，键为相对于 source 规范化后的完整引用，嵌套资源按各自基址解析，禁止越出书包。资源先异步预取，场景构造不做 I/O。链接作为命中结果返回，不自动打开。
 3. 先确定视口，按宽高、viewBox 比例及既有 300×150 缺省规则处理独立文档，再解算 preserveAspectRatio、嵌套视口和媒体条件。百分比使用属性对应的视口或对象包围盒。CSS 渐变函数由 CSS 解释，SVG 渐变节点、href 继承和坐标映射归 SVG。
 4. 文字由注入的服务定位。需要文字而无服务时明确失败。SVGTextProvider 返回含共享 TextBlob 和同一映射几何的 SVGTextLayout，以实际 FontID 绑定 FontResources。系统回退字体也在定位后封存，禁止从图片资源表或名称重建字体。服务依据字形簇应用逐字定位、基线、锚点和路径切向旋转，返回最终几何。服务返回的 mapping.coverage 必须等于 request.input，来源沿用原域和请求单位，命中与两个后端共用最终变换。隐藏节点保留选择器位置，命中按裁剪后的可交互几何和逆绘制顺序计算。出版物位置映射由 EBook 保存。
@@ -43,7 +43,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [双精度路径](Sources/SVG/SVGGeometry/Path.swift) 和 [变换](Sources/SVG/SVGGeometry/Transform.swift) 从 MVG 实现提取，改用 PathElement2D 和 Geometry64。支持相对和绝对命令、隐式重复、控制点反射和椭圆弧。每段弧最多 90°，以三次曲线表示。文档只解析一次 path、polygon 和 polyline。矩形、圆角、圆、椭圆及线段按用户视口解析百分比。长度采用 CSS 的严格求值入口，纯数值按 SVG 用户单位解释。独立文档优先使用指定视口，然后按绝对尺寸、viewBox 比例和 300×150 缺省值计算。嵌套 svg 支持坐标映射，按视口裁剪溢出内容并同步约束命中。
 - [基础形状容错](Sources/SVG/SVGGeometry/Shapes.swift)在宽高无效或非正时省略该矩形。非法或负圆角视为 auto，先借用有效的另一轴半径，再分别按矩形半宽、半高钳制。显式零半径生成直角矩形。椭圆缺失或非法的单轴半径借用另一轴，圆和椭圆没有正半径时省略。非法位置采用零，有限负坐标继续作为位置使用。省略形状时，在建立其滤镜等合成效果之前退出，场景遍历继续绘制其他图形。根视口和路径预算独立校验。[SVG 2 几何属性](https://www.w3.org/TR/SVG2/geometry.html) · [SVG 2 基本形状](https://www.w3.org/TR/SVG2/shapes.html)
 - [形状字体环境](Sources/SVG/SVGGeometry/ShapeLengths.swift)沿场景的继承链解析字号、字体与行高。em 和 lh 使用当前元素，rem 和 rlh 使用文档根元素。ex 和 cap 读取字体度量，ch 和 ic 分别使用 `0` 和 `水` 的字形推进。无塑形提供器或无法取得度量时采用字体相对回退。每个形状只解析一次字体环境，按需在同一形状内复用测量结果。形状和被 textPath 引用的基本图形使用相同的几何求值入口。[CSS Values 4 字体相对单位](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
-- [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标，按当前链判环，允许兄弟实例重复引用同一定义。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
+- [基础场景](Sources/SVG/SVGRendering/Scene.swift) 将原始元素树交给 SVG profile 的 CSSCascade，按宿主表、内嵌样式表、表现属性和行内样式计算物理几何、纯色填充及描边。每次构建场景按当前视口筛选 style 的 media 条件。局部 use 实例保留独立作用域和实例链。遍历用显式栈跟踪祖先和子节点游标。当前链上的循环 use 在预留绘制组前跳过。未知元素的子树不直接绘制，同文档的有效后代仍可由 ID 实例化。定义中固定几何的 PathMeasure 在单次场景内复用。支持组透明度、填充命中、链接及图形的 title 和 aria-label 边界。命中尚未覆盖描边和完整 pointer-events 规则。
 - [条件处理](Sources/SVG/SVGCore/Conditions.swift) 在构建场景时读取一次系统首选语言，并传给嵌入的 SVG 子文档。`systemLanguage` 接受逗号分隔的标签，复用 CSS 的 BCP 47 校验与别名规范化，并以首选语言作为完整子标签前缀。静态引擎拒绝任何显式 `requiredExtensions`，旧式 `requiredFeatures` 只接受 BasicStructure、Structure、ConditionalProcessing 和 Shape，空列表或含任一未支持的特性均不通过。`switch` 按文档顺序选择首个符合条件的可绘制子元素，保留组样式、变换、命中及无障碍语义。选中的元素若被 display 或 visibility 隐藏，后续分支仍跳过。检查过的候选计入访问预算。图形、文本片段及定义内的可绘制子节点同样检查条件，`defs`、`clipPath` 和渐变定义自身不参与筛选。裁剪路径中的 `switch` 不产生几何。公开场景入口沿用原签名，固定语言的入口仅供测试。[SVG 2 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing) · [SVG 1.1 特性标识](https://www.w3.org/TR/SVG11/feature.html)
 - [样式表](Sources/SVG/SVGStyles/StyleSheets.swift) 仅从宿主提供的只读表展开 UTF-8 CSS 的 @import。相对路径按每层表的书内基址归一化，拒绝越界、绝对地址、百分号编码、查询和片段。每场景最多 256 次导入，每次计入累计导入字节预算（上限为 inputBytes），CSS 另行限制递归和规则数量。场景间不共享解析缓存。
 - [渐变](Sources/SVG/SVGStyles/Gradient.swift) 支持局部 linearGradient、radialGradient、href 与 xlink:href。每次从实际引用的渐变出发，就近选取公共属性、同类坐标和首组直接色标。模板目标缺失、类型错误或即将重复访问同一定义时停止继承，保留已取得的属性和色标。外部模板继续受资源限制。定义沿原始祖先链计算变量、currentColor 与 stop 样式。色标偏移限于 0…1 且单调不减，最多 4096 项，非法偏移以零参与单调限制。单位或扩展模式非法时使用 objectBoundingBox 或 pad。语法无效的变换采用单位矩阵，合法但不可逆的变换和负半径使画刷不绘制。单色标与退化轴取末色，无色标或零面积对象框不绘制。定义访问与每次展开色标消耗场景访问预算。变换与扩展模式随定义缓存，坐标按每次使用时的对象框或用户视口求值，色彩空间支持 sRGB 和 linearRGB。
@@ -296,7 +296,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 520 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行 532 个严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -435,6 +435,12 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | `shapes/rect/ic-values.svg` | 固定 PNG 和 resvg 0.51.0 都只绘制外框。两个后端从表意字推进量求得正尺寸，绘制可见的绿色矩形。 |
 
 这两例沿用原参考图的像素差异判定。专项测试核对非法尺寸、圆角互补后的独立钳制、零圆角、错误位置、相邻图形命中、字体度量回退及 `use` 实例的字号继承。[CSS Values 4 字体度量](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
+
+#### MVG 第五十二阶段 use 引用恢复
+
+`structure/use/` 的 7 个循环和 3 个无效目标用例恢复绘制。引用只在当前展开链上判环。自引用、祖先引用、缺失片段和非绘制目标在建立命令、命中范围和无障碍记录之前跳过。沿实例目标的子节点重入当前绘制流中的活跃节点时，截断该分支。跨绘制流的循环沿用各特效的判环规则。有效实例继续按自己的变换、样式和引用链展开。外部文件用例 `xlink-to-an-external-file.svg` 仍由资源边界拒绝。专项测试覆盖两种循环闭合方式、相邻图形、重复实例、`href` 优先级、未知元素中的合法目标、非 SVG 命名空间和展开配额。[SVG 2 use 引用与实例树](https://www.w3.org/TR/SVG2/struct.html#UseElement)
+
+`structure/svg/rect-inside-a-non-SVG-element.svg` 和 `text/tspan/outside-the-text.svg` 同时恢复绘制。以上 12 例均匹配参考图并纳入严格回归。另有两个 `text/tref/` 用例继续报 `unsupported("tref")`，错误位置从外层非绘制元素前进到文字引用处理。
 
 ## 实施进展
 

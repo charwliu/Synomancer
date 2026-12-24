@@ -429,6 +429,16 @@ final class SceneBuilder {
     /// @brief 当前嵌套定义展开（`expand`）的递归深度计数。
     private var expansionDepth = 0
 
+    private func localUseTarget(_ href: String?, from id: Int) throws -> Int? {
+        guard let href = href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { return nil }
+        guard href.hasPrefix("#") else { throw SVGError.forbiddenResource }
+        guard let target = document.ids[String(href.dropFirst())], target != id, !ancestors.contains(target) else {
+            return nil
+        }
+        let name = document.nodes[target].name
+        return Self.renderableElements.contains(name) || name == "symbol" ? target : nil
+    }
+
     /**
      * @brief 访问单个 SVG 节点，计算样式、局部变换与视口裁剪，并发射图元命令或压入子节点帧。
      *
@@ -446,15 +456,23 @@ final class SceneBuilder {
                        chain: [String], link: String?, definition: Affine2D? = nil) throws {
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
-        guard !ancestors.contains(id) else { throw SVGError.cyclicReference }
+        if ancestors.contains(id) {
+            // A use can re-enter an active node through the target's children.
+            // Only recover within the same output, where use is the sole way
+            // for the document tree to revisit a node.
+            let outputID = ObjectIdentifier(output)
+            let frames = stack.reversed().prefix(while: { $0.outputID == outputID })
+            if frames.contains(where: { $0.id == id }) { return }
+            throw SVGError.cyclicReference
+        }
         let node = document.nodes[id]
-        if definition == nil, ["defs", "title", "desc", "metadata", "style", "linearGradient", "radialGradient",
-            "pattern", "marker", "clipPath", "mask", "filter"].contains(node.name) { return }
-        if node.name == "symbol" && root != id { return }
+        let renderable = Self.renderableElements.contains(node.name)
+        // Non-rendering nodes remain in the document for styling and ID lookup.
+        if definition == nil, !renderable, !(node.name == "symbol" && root == id) { return }
         // A switch is not clip geometry. Definition containers keep their
         // original semantics, while their renderable children test conditions.
         if output.clipping && node.name == "switch" { return }
-        if definition == nil || Self.renderableElements.contains(node.name) {
+        if definition == nil || renderable {
             guard conditions.matches(node) else { return }
         }
         let tree = Tree(nodes: document.nodes, root: root)
@@ -480,6 +498,13 @@ final class SceneBuilder {
             style = try cascade.style(for: id, in: tree, inheriting: parent)
         }
         if style["display"]?.tokens == "none" { return }
+        let useTarget: Int?
+        if node.name == "use" {
+            guard let target = try localUseTarget(node.href, from: id) else { return }
+            useTarget = target
+        } else {
+            useTarget = nil
+        }
         // Keep duplicate IDs for CSS matching, but never alias hit-test identities.
         let uniqueID = node.attributes["id"].flatMap { document.ids[$0] == id ? $0 : nil }
         let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
@@ -567,11 +592,11 @@ final class SceneBuilder {
             stack[index].bounds = textBounds
             return
         case "use":
-            guard let href = node.href, href.hasPrefix("#") else { throw SVGError.forbiddenResource }
-            guard let target = document.ids[String(href.dropFirst())] else { throw SVGError.missingResource(href) }
-            scope = target
-            instances.append(node.key)
-            children = [target]
+            if let useTarget {
+                scope = useTarget
+                instances.append(node.key)
+                children = [useTarget]
+            }
         default:
             if visible {
                 let path = try sizedShape ?? shapePath(shapes, id: id, usingSceneAncestry: true)
