@@ -524,6 +524,22 @@ struct SpeechPlaybackTests {
         precondition(interruptions == 2 && !speech.isReading(for: owner) && !speech.isReaderPaused)
         precondition(voice.resumes == resumeCount + 1 && voice.utterances.count == count + 1 && loads == [start])
 
+        for manuallyPaused in [false, true] {
+            let count = voice.utterances.count
+            try play(from: start, through: documentEnd)
+            try await wait("The lock-screen fixture did not start") { voice.utterances.count == count + 1 }
+            let beforeLock = voice.utterances[count]
+            if manuallyPaused { try await confirmPause(beforeLock) }
+            speech.stopReadingWhenInactive()
+            speech.stopReadingWhenInactive()
+            voice.emit(.cancelled, beforeLock)
+            voice.emit(.finished, beforeLock)
+            for _ in 0..<10 { await Task.yield() }
+            precondition(!speech.isReading(for: owner) && !speech.isReaderPaused && !voice.isSpeaking)
+            precondition(voice.utterances.count == count + 1 && interruptions == 2)
+        }
+        print("PASS: leaving the active state stops active and paused narration without an interruption alert")
+
         loads.removeAll()
         let boundaryCount = voice.utterances.count
         try play(from: start, through: documentEnd)

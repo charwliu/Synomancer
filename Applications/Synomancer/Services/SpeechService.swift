@@ -2,6 +2,10 @@ import Foundation
 import AVFoundation
 import OSLog
 import SwiftUI
+#if os(iOS)
+import Combine
+import UIKit
+#endif
 
 @MainActor
 protocol SystemSpeechSynthesizing: AnyObject {
@@ -634,6 +638,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     @Published private var playingReadingSegment: SpeechReadingStream.Segment?
     private var utteranceStarted = false
     private var pauseRequested = false
+#if os(iOS)
+    private var readerInactivityObserver: AnyCancellable?
+#endif
 
     @Published private var owner: PlaybackOwner?
     @Published private var readingFailure: String?
@@ -698,7 +705,17 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 self.finishInterruptedReading(message)
             }
         }
+#if os(iOS)
+        readerInactivityObserver = NotificationCenter.default
+            .publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.stopReadingWhenInactive() }
+#endif
         fetchVoices()
+    }
+
+    func stopReadingWhenInactive() {
+        guard owner?.isReader == true else { return }
+        stopCurrentPlayback()
     }
 
     private func getVoiceIdentifier() -> String? {
