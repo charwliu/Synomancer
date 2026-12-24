@@ -85,8 +85,7 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
             }
             return block.runs.flatMap { run -> [Match] in
                 guard let rawRange = run.sourceRange, rawRange.count >= 5, !run.style.contains(.code),
-                      run.formula == nil, run.noteImage == nil, run.link == nil,
-                      document.revealedSource != NSRange(rawRange) else { return [] }
+                      run.formula == nil, run.noteImage == nil, run.link == nil else { return [] }
                 let raw = source.substring(with: NSRange(rawRange))
                 guard raw.contains("[[") else { return [] }
                 var cursor = run.range.lowerBound

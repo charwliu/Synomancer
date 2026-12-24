@@ -2845,12 +2845,6 @@ private struct ReaderNoteEditor: View {
         let ranges: [NSRange]
     }
 
-    private struct BlockEdit: Identifiable {
-        let id = UUID()
-        let block: ReaderMarkdownDocument.EditableBlock
-        let source: String
-    }
-
     private enum CitationOpening {
         case source(ReaderSourceCitation)
         case excerpt(UUID, revision: ReaderNoteRevision, original: Bool)
@@ -2875,8 +2869,6 @@ private struct ReaderNoteEditor: View {
     @State private var viewportRestoration: ReaderNoteViewport.Restoration?
     @State private var revealedPassage: UUID?
     @State private var viewportOwner = UUID()
-    @State private var blockEdit: BlockEdit?
-    @State private var blockDraft = ""
     @State private var linkSelection: SourceSelection?
     @State private var linkAddress = ""
     @State private var exporting = false
@@ -3047,31 +3039,6 @@ private struct ReaderNoteEditor: View {
             Text(editing.linkCompletionError ?? "")
         }
         .onChange(of: preview) { _, _ in editorFocusChanged(false) }
-        .sheet(item: $blockEdit) { draft in
-            let current = editing.markdown.utf8.elementsEqual(draft.source.utf8)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Edit Block Source").font(.headline)
-                ReaderRawMarkdownEditor(text: $blockDraft, identifier: "MarkdownBlockSource", highlightsMarkdown: true)
-                if !current {
-                    Text("The note changed while this block was open.").foregroundStyle(.secondary)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { blockEdit = nil }.keyboardShortcut(.cancelAction)
-                    Button("Save") {
-                        guard let replacement = draft.block.replacing(in: editing.markdown, expecting: draft.source,
-                                                                      with: blockDraft) else { return }
-                        let range = NSRange(location: draft.block.sourceRange.location, length: blockDraft.utf16.count)
-                        editing.replaceMarkdown(replacement, expecting: draft.source, selection: [range])
-                        blockEdit = nil
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!current || attaching)
-                }
-            }
-            .padding(20)
-            .frame(minWidth: 320, idealWidth: 560, minHeight: 280, idealHeight: 420)
-        }
         .task(id: ReaderCloudController.shared.progressRevision) { await refreshAttachments() }
         .fileImporter(isPresented: $choosingAttachments, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
@@ -3763,13 +3730,15 @@ private struct ReaderNoteEditor: View {
 
     @ViewBuilder
     private var editorActions: some View {
-        formatMenu
-        Button("Undo", systemImage: "arrow.uturn.backward") { editing.undoManager.undo() }
-            .labelStyle(.iconOnly)
-            .disabled(!canEditBody)
-        Button("Redo", systemImage: "arrow.uturn.forward") { editing.undoManager.redo() }
-            .labelStyle(.iconOnly)
-            .disabled(!canEditBody)
+        if !preview {
+            formatMenu
+            Button("Undo", systemImage: "arrow.uturn.backward") { editing.undoManager.undo() }
+                .labelStyle(.iconOnly)
+                .disabled(!canEditBody)
+            Button("Redo", systemImage: "arrow.uturn.forward") { editing.undoManager.redo() }
+                .labelStyle(.iconOnly)
+                .disabled(!canEditBody)
+        }
         Button { editing.flush() } label: { Label("Save", systemImage: "checkmark") }
             .disabled(!editing.hasEdits || editing.saving)
             .keyboardShortcut("s", modifiers: .command)
@@ -3778,14 +3747,16 @@ private struct ReaderNoteEditor: View {
                 .labelStyle(.iconOnly)
                 .disabled(attaching || preparingExport)
         }
-        Menu("Add Attachment", systemImage: "paperclip") {
-            Button("Choose Files…", systemImage: "folder") { choosingAttachments = true }
-            #if os(iOS)
-            Button("Choose Photo…", systemImage: "photo") { choosingPhoto = true }
-            #endif
+        if !preview {
+            Menu("Add Attachment", systemImage: "paperclip") {
+                Button("Choose Files…", systemImage: "folder") { choosingAttachments = true }
+                #if os(iOS)
+                Button("Choose Photo…", systemImage: "photo") { choosingPhoto = true }
+                #endif
+            }
+            .labelStyle(.iconOnly)
+            .disabled(attaching)
         }
-        .labelStyle(.iconOnly)
-        .disabled(attaching)
         if let markdownFolder {
             Menu("Markdown File", systemImage: "doc.text") {
                 Button("Copy Markdown Filename", systemImage: "document.on.document") {
@@ -3976,9 +3947,6 @@ private struct ReaderNoteEditor: View {
     }
 
     private var notePreview: some View {
-        let action: (ReaderMarkdownDocument.TaskMarker, String) -> Void = { task, source in
-            toggleTask(task, displayedSource: source)
-        }
         let embeds = networkLibrary.map { library in
             ReaderNoteEmbedEnvironment(library: library, revision: editing.base, refresh: noteLinksRevision,
                                        openNote: openEmbeddedNote, openPDF: openAnswerCitation,
@@ -4002,25 +3970,10 @@ private struct ReaderNoteEditor: View {
             guard editing.markdown.utf8.elementsEqual(source.utf8),
                   editing.base.aiCitation(link.source) == link.citation else { return }
             openAnswerCitation(link.citation)
-        },
-                                     toggleTask: canEditBody ? action : nil, editBlock: !canEditBody ? nil : { block, source in
-            guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
-            blockDraft = text
-            blockEdit = BlockEdit(block: block, source: source)
-        }, proseEditing: !canEditBody ? nil : .init(selection: sourceSelection, undo: editing.undoManager) { edit in
-            guard canEditBody else { return false }
-            return editing.replaceMarkdown(edit.markdown, expecting: edit.original,
-                                           selection: [NSRange(location: edit.caret, length: 0)])
         }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
-                                  focusChanged: { if preview { editorFocusChanged($0) } },
-                                  publishesReadingCommands: true)
+                                     sourceSelection: sourceSelection, publishesReadingCommands: true)
         // The passage can become stale on the first edit. Only a new navigation request should remount the editor.
         .id(searchFocus?.id)
-    }
-
-    private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {
-        guard canEditBody, let value = task.toggled(in: displayedSource) else { return }
-        editing.replaceMarkdown(value, expecting: displayedSource)
     }
 
     private var versionPicker: some View {

@@ -151,10 +151,10 @@ public struct MarkdownVector: MarkdownBackend {
 
 ## 迁移验收
 
-先用已迁入的 [MarkdownParser](Sources/SwiftMarkdown/MarkdownParser.swift) 验证笔记源码坐标，再让 [ReaderMarkdownDocument](../../Applications/Synomancer/Reader/ReaderMarkdownDocument.swift) 和聊天的 [NativeMarkdownParser](../../Applications/Synomancer/UI/Shared/Chat/Components/ChatMessages/NativeMarkdownParser.swift) 接入同一源码模型。已迁入的格式操作按新编辑结果验证，预览按后端分别验收。对同一源码逐块比对三个配置，逐字符追加与全量解析须一致。覆盖组合字符、双向文字、表格转义、嵌套列表、代码内公式、未完输入、错域编辑、资源取消、公式基线、局部与整页拼接。系统客户端单独运行，MVG 路径独立验收。
+先用已迁入的 [MarkdownParser](Sources/SwiftMarkdown/MarkdownParser.swift) 验证笔记源码坐标，再让 [ReaderMarkdownDocument](../../Applications/Synomancer/Reader/ReaderMarkdownDocument.swift) 与聊天视图接入同一源码模型。已迁入的格式操作按新编辑结果验证，预览按后端分别验收。对同一源码逐块比对三个配置，逐字符追加与全量解析须一致。覆盖组合字符、双向文字、表格转义、嵌套列表、代码内公式、未完输入、错域编辑、资源取消、公式基线、局部与整页拼接。系统客户端单独运行，MVG 路径独立验收。
 
 ## 实施进展
 
-[SwiftMarkdown](Package.swift) 承接 Reader 的 Markdown 解析、源码坐标、公式遮罩、代码块、表格、语法标记与格式操作。ReaderMarkdownDocument 继续在应用层组合笔记附件、嵌入、AI 引用、朗读及编辑状态。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+[SwiftMarkdown](Package.swift) 承接 Reader 的 Markdown 解析、源码坐标、公式遮罩、代码块、表格、语法标记与格式操作。ReaderMarkdownDocument 继续在应用层组合笔记附件、嵌入、AI 引用和朗读。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
 
-标准块级与行内解析使用固定版本的 [swift-markdown](https://github.com/swiftlang/swift-markdown/tree/0.9.0)。投影层把上游语法树转换成编辑器已有的展示属性，并将半开 UTF-8 范围转换为现有源码坐标格式。裸链接和任务项继续走 Foundation 兼容路径，保留旧版显示与勾选位置。公式保护、表格原地修改和保存继续以原始字符串为准。
+笔记与聊天的标准块级和行内解析统一使用 Foundation 的 `AttributedString(markdown:options:)`，并启用原文位置属性。笔记在原文模式中编辑与保存，预览只读。表格、公式、附件和引用沿用应用层布局，原文与预览的坐标映射用来恢复选区和滚动位置。

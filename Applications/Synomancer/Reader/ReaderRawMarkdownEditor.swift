@@ -27,6 +27,18 @@ struct ReaderRawMarkdownEditor {
 
     private var usesHighlighting: Bool { selection != nil || highlightsMarkdown }
 
+    nonisolated static func backwardCRLFRange(in text: NSString, at selection: NSRange) -> NSRange? {
+        let caret = selection.location
+        guard selection.length == 0, caret > 0, caret <= text.length else { return nil }
+        if caret >= 2, text.character(at: caret - 2) == 13, text.character(at: caret - 1) == 10 {
+            return NSRange(location: caret - 2, length: 2)
+        }
+        if caret < text.length, text.character(at: caret - 1) == 13, text.character(at: caret) == 10 {
+            return NSRange(location: caret - 1, length: 2)
+        }
+        return nil
+    }
+
     private func publishEdit(_ value: String, replacing previous: String, selection ranges: [NSRange]) {
         if let commitEdit {
             commitEdit(value, previous, ranges)
@@ -160,7 +172,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         }
     }
 
-    private final class TextView: NSTextView {
+    final class TextView: NSTextView {
         weak var noteUndo: UndoManager?
         weak var sourceCoordinator: Coordinator?
 
@@ -172,6 +184,15 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         override func unmarkText() {
             super.unmarkText()
             sourceCoordinator?.commit(self)
+        }
+
+        override func deleteBackward(_ sender: Any?) {
+            guard isEditable, !hasMarkedText(), selectedRanges.count == 1,
+                  let range = ReaderRawMarkdownEditor.backwardCRLFRange(in: string as NSString, at: selectedRange()) else {
+                super.deleteBackward(sender)
+                return
+            }
+            insertText("", replacementRange: range)
         }
 
         override func keyDown(with event: NSEvent) {
@@ -306,6 +327,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ editor: UITextView) {
             guard parent.visible, !applyingUpdate, editor.markedTextRange == nil,
+                  (editor as? TextView)?.expandingDeletionSelection != true,
                   displayedSource.utf8.elementsEqual(editor.text.utf8), let selection = parent.selection else { return }
             let ranges = [editor.selectedRange]
             if selection.wrappedValue != ranges { selection.wrappedValue = ranges }
@@ -315,6 +337,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
     private final class TextView: UITextView {
         weak var noteUndo: UndoManager?
         weak var sourceCoordinator: Coordinator?
+        private(set) var expandingDeletionSelection = false
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -324,6 +347,16 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         override func unmarkText() {
             super.unmarkText()
             sourceCoordinator?.commit(self)
+        }
+
+        override func deleteBackward() {
+            if isEditable, markedTextRange == nil,
+               let range = ReaderRawMarkdownEditor.backwardCRLFRange(in: text as NSString, at: selectedRange) {
+                expandingDeletionSelection = true
+                selectedRange = range
+                expandingDeletionSelection = false
+            }
+            super.deleteBackward()
         }
 
         override var undoManager: UndoManager? { noteUndo == nil ? super.undoManager : nil }

@@ -76,10 +76,6 @@ public enum MarkdownParser {
     }
 
     private static func parse(_ source: String) -> AttributedString {
-        MarkdownProjection.parse(source) ?? foundationProjection(source)
-    }
-
-    static func foundationProjection(_ source: String) -> AttributedString {
         (try? AttributedString(markdown: source,
             options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
             ?? AttributedString(source)

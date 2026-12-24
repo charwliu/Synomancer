@@ -67,7 +67,6 @@ struct ReaderMarkdownDocument {
     let text: String
     let blocks: [Block]
     let hasRenderedMath: Bool
-    let revealedSource: NSRange?
     private let aiCitations: ReaderAINoteInlineCitations?
 
     init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
@@ -84,7 +83,7 @@ struct ReaderMarkdownDocument {
         }
         builder.finishBlock()
         let citedProse: Self? = if let revision = aiCitationRevision, revision.aiAnswerBlocks?.isEmpty == false {
-            Self(source: source, text: builder.text, blocks: builder.blocks, revealedSource: nil)
+            Self(source: source, text: builder.text, blocks: builder.blocks)
                 .projectingAICitations(from: revision)
         } else { nil }
         let prose = (citedProse?.text ?? builder.text, citedProse?.blocks ?? builder.blocks)
@@ -94,29 +93,39 @@ struct ReaderMarkdownDocument {
             projection = Self.projectCodeBlocks(in: source, from: projection.0, blocks: projection.1, rendered: renderedMermaid)
         }
         if inlineEmbeds {
-            let current = Self(source: source, text: projection.0, blocks: projection.1, revealedSource: nil)
+            let current = Self(source: source, text: projection.0, blocks: projection.1)
             let embeds = ReaderNoteEmbed.matches(in: current)
             if !embeds.isEmpty { projection = Self.projectEmbeds(embeds, in: current) }
         }
-        self = Self(source: source, text: projection.0, blocks: projection.1, revealedSource: nil,
+        self = Self(source: source, text: projection.0, blocks: projection.1,
                     aiCitations: citedProse?.aiCitations)
     }
 
-    private init(source: String, text: String, blocks: [Block], revealedSource: NSRange?,
+    private init(source: String, text: String, blocks: [Block],
                  aiCitations: ReaderAINoteInlineCitations? = nil) {
         self.source = source
         self.text = text
         self.blocks = blocks
-        self.revealedSource = revealedSource
         self.aiCitations = aiCitations
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
+    }
+
+    /// Share the parsed styles and math attachments when chat lays out adjacent prose as one view.
+    func fragment(_ blocks: ArraySlice<Block>) -> Self {
+        guard let first = blocks.first, let last = blocks.last else {
+            return Self(source: source, text: "", blocks: [])
+        }
+        let start = first.displayRange.lowerBound
+        let displayed = (text as NSString).substring(with: NSRange(start..<last.displayRange.upperBound))
+        return Self(source: source, text: displayed, blocks: blocks.map { $0.shiftingDisplay(by: -start) },
+                    aiCitations: aiCitations)
     }
 
     func projectingAICitations(from revision: ReaderNoteRevision?) -> Self {
         guard let revision, let answers = revision.aiAnswerBlocks, !answers.isEmpty else { return self }
         let citations = ReaderAINoteInlineCitations(document: self, revision: revision, answers: answers)
         guard !citations.markers.isEmpty else {
-            return Self(source: source, text: text, blocks: blocks, revealedSource: revealedSource, aiCitations: citations)
+            return Self(source: source, text: text, blocks: blocks, aiCitations: citations)
         }
         var markers = citations.markers[...]
         let original = text as NSString
@@ -166,7 +175,7 @@ struct ReaderMarkdownDocument {
                          table: block.table, mermaid: block.mermaid, code: block.code, embed: block.embed)
         }
         copyText(upTo: original.length)
-        return Self(source: source, text: projected, blocks: newBlocks, revealedSource: revealedSource,
+        return Self(source: source, text: projected, blocks: newBlocks,
                     aiCitations: citations)
     }
 
@@ -781,110 +790,6 @@ struct ReaderMarkdownDocument {
 }
 
 extension ReaderMarkdownDocument {
-    struct ProseEdit {
-        let original: String
-        let markdown: String
-        let caret: Int
-    }
-
-    /// Reveal the source of the active paragraph while leaving the rest of the note laid out.
-    func revealingProse(at caret: Int) -> Self {
-        let raw = source as NSString
-        guard (0...raw.length).contains(caret) else { return self }
-        let line = Self.sourceLines(in: raw, covering: NSRange(location: caret, length: 0))
-        let ranges = sourceLineRanges(in: raw)
-        let selected = ranges.firstIndex { range in
-            guard let range else { return false }
-            return caret >= range.location && caret <= NSMaxRange(range)
-        }
-        let insertion = selected ?? ranges.firstIndex { ($0?.location ?? raw.length) > caret } ?? blocks.count
-        let active = selected.flatMap { ranges[$0] } ?? line
-        if let selected {
-            guard blocks[selected].isProse,
-                  !ranges.indices.contains(where: { index in
-                      index != selected && ranges[index].map { NSIntersectionRange($0, active).length > 0 } == true
-                  }) else { return self }
-        }
-        // Markdown omits blank lines from its parsed blocks. Keep the ones next to the active source
-        // so every inserted line break has a distinct caret position, even at the end of the note.
-        let previousEnd = ranges[..<insertion].compactMap { $0 }.map(NSMaxRange).max() ?? 0
-        var start = active.location
-        while start > previousEnd {
-            let previous = raw.lineRange(for: NSRange(location: start - 1, length: 0))
-            guard previous.location < start, previous.location >= previousEnd, NSMaxRange(previous) == start,
-                  raw.substring(with: previous).allSatisfy({ $0 == " " || $0 == "\t" || $0.isNewline }) else { break }
-            start = previous.location
-        }
-        if selected != nil, previousEnd > 0, start < active.location {
-            start = NSMaxRange(raw.lineRange(for: NSRange(location: start, length: 0)))
-        }
-        let revealed = NSRange(start..<NSMaxRange(active))
-        var rendered = ""
-        var projected: [Block] = []
-        var offset = 0
-        let display = text as NSString
-        func separate() {
-            if !projected.isEmpty {
-                rendered += "\n"
-                offset += 1
-            }
-        }
-        for index in 0...blocks.count {
-            if index == insertion {
-                separate()
-                let value = raw.substring(with: revealed)
-                let span = offset..<(offset + value.utf16.count)
-                let run = Run(range: span, sourceRange: Range(revealed), exact: true, style: [], link: nil,
-                              formula: nil, noteImage: nil)
-                let block = selected.map { blocks[$0] }
-                projected.append(Block(range: span, displayRange: span, kind: block?.kind ?? .paragraph,
-                                       quoted: block?.quoted ?? false, task: nil, runs: [run]))
-                rendered += value
-                offset = span.upperBound
-            }
-            guard index < blocks.count, index != selected else { continue }
-            let block = blocks[index]
-            separate()
-            projected.append(block.shiftingDisplay(by: offset - block.displayRange.lowerBound))
-            rendered += display.substring(with: NSRange(block.displayRange))
-            offset += block.displayRange.count
-        }
-        return Self(source: source, text: rendered, blocks: projected, revealedSource: revealed, aiCitations: aiCitations)
-    }
-
-    func sourceSelection(for display: NSRange) -> NSRange? {
-        guard Range(display, in: text) != nil else { return nil }
-        if display.length == 0 {
-            return insertionOffset(at: display.location).map { NSRange(location: $0, length: 0) }
-        }
-        let first = display.location
-        let last = NSMaxRange(display)
-        guard let start = insertionOffset(at: first, preferFollowing: true),
-              let end = insertionOffset(at: last, preferFollowing: false), start <= end else { return nil }
-        return NSRange(start..<end)
-    }
-
-    func displayCaret(for caret: Int) -> Int? {
-        guard (0...source.utf16.count).contains(caret) else { return nil }
-        if let revealedSource, (revealedSource.location...NSMaxRange(revealedSource)).contains(caret),
-           let run = blocks.lazy.flatMap(\.runs).first(where: { $0.exact && $0.sourceRange == Range(revealedSource) }) {
-            return run.range.lowerBound + caret - revealedSource.location
-        }
-        var nearest: (distance: Int, position: Int)?
-        for run in blocks.lazy.flatMap(\.runs) {
-            guard let range = run.sourceRange else { continue }
-            if run.exact, caret >= range.lowerBound, caret <= range.upperBound {
-                return run.range.lowerBound + caret - range.lowerBound
-            }
-            let before = caret < range.lowerBound
-            let source = before ? range.lowerBound : range.upperBound
-            let position = before ? run.range.lowerBound : run.range.upperBound
-            let distance = abs(caret - source)
-            if nearest.map({ distance < $0.distance }) ?? true { nearest = (distance, position) }
-        }
-        return nearest?.position ?? (text.isEmpty ? 0 : nil)
-    }
-
     /// The first visible glyph follows the source, including across collapsed Markdown syntax and attachments.
     func sourceViewportOffset(at display: Int) -> Int {
         Self.transferOffset(display, in: modeSegments, from: \.display, to: \.source, following: true)
@@ -896,16 +801,14 @@ extension ReaderMarkdownDocument {
 
     func sourceSelectionForModeSwitch(_ range: NSRange) -> NSRange? {
         guard Range(range, in: text) != nil else { return nil }
-        if range.length == 0, let editable = sourceSelection(for: range) { return editable }
+        if range.length == 0, let offset = insertionOffset(at: range.location) {
+            return NSRange(location: offset, length: 0)
+        }
         return transferSelection(range, from: \.display, to: \.source)
     }
 
     func displaySelectionForModeSwitch(_ range: NSRange) -> NSRange? {
         guard Range(range, in: source) != nil else { return nil }
-        if range.length == 0, let revealedSource, (revealedSource.location...NSMaxRange(revealedSource)).contains(range.location),
-           let caret = displayCaret(for: range.location) {
-            return NSRange(location: caret, length: 0)
-        }
         return transferSelection(range, from: \.source, to: \.display)
     }
 
@@ -962,103 +865,7 @@ extension ReaderMarkdownDocument {
         return previous?.output ?? next?.output ?? 0
     }
 
-    func editingProse(in display: NSRange, replacement: String, addingHTMLBreakAtLineEdge: Bool = false) -> ProseEdit? {
-        guard let selection = Range(display, in: text) else { return nil }
-        let selected = text[selection]
-        if replacement.isEmpty, selected.count == 1, selected.first?.isNewline == true {
-            let completeBreak = Self.completingCRLF(display, in: text as NSString)
-            guard let range = deletedLineBreak(at: completeBreak) else { return nil }
-            return ProseEdit(original: source, markdown: source.replacingCharacters(in: range, with: ""),
-                             caret: NSRange(range, in: source).location)
-        }
-        guard let sourceRange = sourceSelection(for: display), let range = Range(sourceRange, in: source) else { return nil }
-        if display.length > 0 {
-            let original = String(source[range])
-            if !original.utf8.elementsEqual(selected.utf8) {
-                // An implicit line break may represent a blank line or CRLF in the Markdown.
-                // Other gaps can contain syntax or media and cannot safely be replaced here.
-                func fold(_ value: some StringProtocol) -> String {
-                    value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                }
-                guard fold(original).utf8.elementsEqual(fold(selected).utf8),
-                      original.contains(where: \.isNewline) || selected.contains(where: \.isNewline) else { return nil }
-            }
-        }
-        guard !replacement.contains("\u{FFFC}") else { return nil }
-        let newline = source.contains("\r\n") ? "\r\n" : "\n"
-        var insertion = replacement.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n", with: newline)
-        if addingHTMLBreakAtLineEdge, sourceRange.length == 0, insertion == newline {
-            var start = 0
-            var end = 0
-            (source as NSString).getLineStart(&start, end: nil, contentsEnd: &end, for: sourceRange)
-            if sourceRange.location == start || sourceRange.location == end { insertion += "<br>" }
-        }
-        let updated = source.replacingCharacters(in: range, with: insertion)
-        return ProseEdit(original: source, markdown: updated, caret: sourceRange.location + insertion.utf16.count)
-    }
-
-    private func deletedLineBreak(at display: NSRange) -> Range<String.Index>? {
-        let start = display.location
-        let end = NSMaxRange(display)
-        var previous: Int?
-        var following: Int?
-        for block in blocks where block.isProse && block.displayRange.lowerBound <= end && block.displayRange.upperBound >= start {
-            for run in block.runs where run.formula == nil && run.noteImage == nil {
-                guard let span = run.sourceRange else { continue }
-                if run.range == start..<end || (run.range.isEmpty && run.range.lowerBound == start) {
-                    if let range = Range(NSRange(span), in: source), MarkdownParser.isHTMLLineBreak(source[range]) {
-                        // A standalone tag owns its source line. An inline tag owns only the tag.
-                        if run.range.isEmpty {
-                            return Range((source as NSString).lineRange(for: NSRange(span)), in: source)
-                        }
-                        // Return at a source line edge inserts a newline followed by the tag.
-                        if range.lowerBound > source.startIndex, range.upperBound == source.endIndex ||
-                            !source[range.upperBound].isNewline {
-                            let preceding = source.index(before: range.lowerBound)
-                            if source[preceding].isNewline { return preceding..<range.upperBound }
-                        }
-                        return range
-                    }
-                }
-                if run.range.upperBound == start { previous = span.upperBound }
-                if run.range.lowerBound == end, following == nil { following = span.lowerBound }
-            }
-        }
-
-        let gap = sourceSelection(for: display) ?? {
-            guard let previous, let following, previous < following else { return nil }
-            return NSRange(previous..<following)
-        }()
-        guard let gap, gap.length > 0,
-              let range = Range(Self.completingCRLF(gap, in: source as NSString), in: source) else { return nil }
-        let original = source[range]
-        guard let first = original.firstIndex(where: \.isNewline),
-              let last = original.lastIndex(where: \.isNewline) else { return nil }
-        // The active source can expose the literal tag inserted by Return on this line.
-        if revealedSource != nil, original.count == 1, source[range.upperBound...].hasPrefix("<br>") {
-            let tagEnd = source.index(range.upperBound, offsetBy: "<br>".count)
-            if tagEnd == source.endIndex || !source[tagEnd].isNewline { return range.lowerBound..<tagEnd }
-        }
-        let afterLast = source.index(after: last)
-        // Hidden closing/opening delimiters can flank a projected newline. Keep them in the source.
-        guard source[first..<afterLast].allSatisfy(\.isWhitespace) else { return nil }
-        let escapes = source[..<first].reversed().prefix(while: { $0 == "\\" }).count
-        if !escapes.isMultiple(of: 2) { return source.index(before: first)..<afterLast }
-        if original.allSatisfy(\.isWhitespace) { return range }
-        return first..<afterLast
-    }
-
-    private static func completingCRLF(_ range: NSRange, in text: NSString) -> NSRange {
-        // A native edit or a parsed source span can end inside a CRLF pair.
-        var start = range.location
-        var end = NSMaxRange(range)
-        if start > 0, text.character(at: start) == 10, text.character(at: start - 1) == 13 { start -= 1 }
-        if end < text.length, text.character(at: end - 1) == 13, text.character(at: end) == 10 { end += 1 }
-        return NSRange(start..<end)
-    }
-
-    private func insertionOffset(at location: Int, preferFollowing: Bool? = nil) -> Int? {
+    private func insertionOffset(at location: Int) -> Int? {
         var previous: (position: Int, plain: Bool)?
         var following: (position: Int, plain: Bool)?
         for block in blocks where location >= block.displayRange.lowerBound && location <= block.displayRange.upperBound {
@@ -1073,34 +880,12 @@ extension ReaderMarkdownDocument {
                 if location == run.range.upperBound { previous = (range.upperBound, plain) }
             }
         }
-        if let preferFollowing { return preferFollowing ? following?.position ?? previous?.position : previous?.position ?? following?.position }
         if let previous, let following { return following.plain && !previous.plain ? following.position : previous.position }
         if let offset = previous?.position ?? following?.position { return offset }
         return blocks.isEmpty ? source.utf16.count : nil
     }
 
-    private static func sourceLines(in text: NSString, covering source: NSRange) -> NSRange {
-        guard text.length > 0 else { return source }
-        if source.location == text.length {
-            let previous = text.character(at: text.length - 1)
-            if previous == 10 || previous == 13 { return source }
-        }
-        var first = 0
-        var last = 0
-        let start = min(source.location, text.length - 1)
-        text.getLineStart(&first, end: nil, contentsEnd: nil, for: NSRange(location: start, length: 0))
-        let tail = max(start, NSMaxRange(source) - 1)
-        text.getLineStart(nil, end: nil, contentsEnd: &last, for: NSRange(location: tail, length: 0))
-        return NSRange(first..<last)
-    }
 
-    private func sourceLineRanges(in raw: NSString) -> [NSRange?] {
-        blocks.map { block in
-            let ranges = block.runs.compactMap(\.sourceRange)
-            guard let first = ranges.map(\.lowerBound).min(), let last = ranges.map(\.upperBound).max() else { return nil }
-            return Self.sourceLines(in: raw, covering: NSRange(first..<last))
-        }
-    }
 }
 
 private extension ReaderMarkdownDocument.Run {

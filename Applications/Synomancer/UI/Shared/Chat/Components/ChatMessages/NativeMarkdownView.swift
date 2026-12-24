@@ -2,80 +2,39 @@ import SwiftUI
 
 struct NativeMarkdownView: View {
     let content: String
-    @State private var parser = NativeMarkdownParseCache()
-
-    var body: some View {
-        NativeMarkdownBlocks(blocks: parser.parse(content))
-    }
-}
-
-private struct NativeMarkdownBlocks: View {
-    let blocks: [NativeMarkdownBlock]
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @State private var document = ReaderMarkdownDocument("", inlineTables: true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                NativeMarkdownBlockView(block: block).equatable()
+            ForEach(sections(in: document), id: \.lowerBound) { range in
+                let block = document.blocks[range.lowerBound]
+                if let table = block.table {
+                    ReaderMarkdownTableGrid(table: table, source: document.source, bodySize: bodySize, citationCells: [:])
+                        .frame(height: ReaderMarkdownTableGrid.height(for: table, bodySize: bodySize))
+                } else if let code = block.code {
+                    CodeBlockView(code: code.text, language: code.language)
+                } else {
+                    ReaderMarkdownAnswerView(document: document.fragment(document.blocks[range]))
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
-    }
-
-}
-
-private struct NativeMarkdownBlockView: View, Equatable {
-    let block: NativeMarkdownBlock
-
-    private func inline(_ value: String) -> Text {
-        let text = try? AttributedString(
-            markdown: value,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        return Text(text ?? AttributedString(value))
-    }
-
-    @ViewBuilder
-    var body: some View {
-        switch block {
-        case .paragraph(let value):
-            inline(value)
-        case .heading(let value, let level):
-            inline(value).font(headingFont(level)).fontWeight(.semibold)
-        case .code(let value, let language):
-            CodeBlockView(code: value, language: language)
-        case .listItem(let value, let marker):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker).frame(minWidth: 18, alignment: .trailing)
-                inline(value)
-            }
-        case .quote(let nested):
-            HStack(alignment: .top, spacing: 12) {
-                RoundedRectangle(cornerRadius: 2).fill(.secondary).frame(width: 3)
-                NativeMarkdownBlocks(blocks: nested).foregroundStyle(.secondary)
-            }.fixedSize(horizontal: false, vertical: true)
-        case .table(let rows):
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                inline(cell).fontWeight(rowIndex == 0 ? .semibold : .regular)
-                            }
-                        }
-                    }
-                }.padding(12)
-            }.background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-        case .divider:
-            Divider()
+        .onChange(of: Data(content.utf8), initial: true) { _, _ in
+            document = ReaderMarkdownDocument(content, inlineTables: true)
         }
     }
 
-    private func headingFont(_ level: Int) -> Font {
-        switch level {
-        case 1: .title
-        case 2: .title2
-        case 3: .title3
-        default: .headline
+    private func sections(in document: ReaderMarkdownDocument) -> [Range<Int>] {
+        var sections: [Range<Int>] = []
+        var start = 0
+        for (index, block) in document.blocks.enumerated() where block.table != nil || block.code != nil {
+            if start < index { sections.append(start..<index) }
+            sections.append(index..<(index + 1))
+            start = index + 1
         }
+        if start < document.blocks.count { sections.append(start..<document.blocks.count) }
+        return sections
     }
 }

@@ -233,28 +233,13 @@ Gemma-4 31B 8bit 的旧/新边界直接对照（1,759 token，固定 512 分块�
 
 ## 长回答的界面解析
 
-NativeMarkdownView 保存仅属于当前视图的解析缓存：代码围栏外的完整空行
-之前的块可以复用，正在生成的尾部继续解析。使用 UTF-8 严格前缀检查，
-编辑、截断或分词器修正之前文字时重新解析；代码块中的空行不会提前提交。
-没有空行的长段落或未闭合代码块仍需要解析整个未完成的尾部。
+聊天对每个流式快照使用与笔记预览相同的 Foundation Markdown 解析。相邻正文共用一个可选中文本视图，表格和代码块保留独立布局。原始回答仍用于复制和保存。
 
-每个 Markdown 块通过 Equatable 视图跳过未变化内容的行内格式解析；
-折叠的思考区只在展开时构建 Markdown 内容。不会建立全局聊天文本缓存。
-
-2026-10-07，M4 Max，Swift 优化构建：22,560 字节的混合 Markdown，346 次
-流式快照，ABBA 顺序完整解析为 136.4/134.1 ms，增量解析为 8.55/7.88 ms。
-这是块级解析的 CPU 时间，未包含行内样式、SwiftUI 布局或模型推理，不能据此
-推算 tokens/s。测试包含 682 次流式/编辑对照、Unicode 规范化及原有块解析回归。
-实际 NSHostingView 验证浅色/深色的完整 Markdown、未闭合代码、折叠思考和
-思考中状态，共 8 组与优化前逐像素一致（含滚动区域的代码与表格文字）。
-
-独立解析回归及基准：
+Markdown 回归覆盖未闭合标记、Unicode、列表、表格、公式和代码围栏。
 
 ```sh
-xcrun swiftc -O -module-cache-path /private/tmp/SynomancerMarkdownModuleCache \
-  Applications/Synomancer/UI/Shared/Chat/Components/ChatMessages/NativeMarkdownParser.swift \
-  Tests/NativeMarkdownParserTests.swift -o /private/tmp/SynomancerMarkdownTests
-/private/tmp/SynomancerMarkdownTests
+swift test --package-path Libraries/SwiftMarkdown
+bash Tests/run-reader-library-tests.sh --markdown-preview
 ```
 
 ## Qwen4-35B-A3B MLX 8-bit

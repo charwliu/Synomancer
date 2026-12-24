@@ -13585,7 +13585,8 @@ struct ReaderLibraryTests {
         checkMarkdownMermaidProjection()
         checkMarkdownEmptyCodeFences()
         try checkMarkdownNoteLinks()
-        checkMarkdownProseEditing()
+        checkRawMarkdownLineDeletion()
+        checkStreamingMarkdownPreview()
         checkMarkdownModeTransfer()
         checkNoteSourceReturn()
         checkNotePassageLayoutDelivery()
@@ -13872,8 +13873,6 @@ struct ReaderLibraryTests {
         let source = raw as NSString
         precondition(parsed.map { source.substring(with: $0.source) } == references + ["[[有效]]"])
         precondition(parsed.allSatisfy { (parser.text as NSString).substring(with: $0.display) == source.substring(with: $0.source) })
-        let revealed = parser.revealingProse(at: parsed[0].source.location)
-        precondition(!ReaderNoteWikiLink.matches(in: revealed).contains { $0.source == parsed[0].source })
         precondition(parser.source.utf8.elementsEqual(raw.utf8))
 
         let notes = [origin, other, target, secret]
@@ -13929,134 +13928,61 @@ struct ReaderLibraryTests {
         print("Empty ordinary code fences stayed visible, editable, and byte-exact until filled")
     }
 
-    private static func checkMarkdownProseEditing() {
-        let raw = "# Title\r\n\r\n前文 **bold** 后文\r\n\r\n$E=mc^2$\r\n\r\n```swift\r\n    let value = 1\r\n```"
-        let parsed = ReaderMarkdownDocument(raw)
-        let bold = (parsed.text as NSString).range(of: "bold")
-        let edit = parsed.editingProse(in: bold, replacement: "粗体")!
-        precondition(edit.markdown.utf8.elementsEqual(raw.replacingOccurrences(of: "bold", with: "粗体").utf8))
-        let active = ReaderMarkdownDocument(edit.markdown).revealingProse(at: edit.caret)
-        precondition(active.text.contains("前文 **粗体** 后文"))
-        precondition(active.text.hasPrefix("Title\n"))
-        precondition(active.hasRenderedMath)
-        let native = active.displayCaret(for: edit.caret)!
-        precondition(active.sourceSelection(for: NSRange(location: native, length: 0))?.location == edit.caret)
-        let punctuation = active.editingProse(in: NSRange(location: native, length: 0), replacement: "🙂")!
-        precondition(punctuation.markdown.contains("**粗体🙂**"))
-        let atom = (active.text as NSString).range(of: "\u{FFFC}")
-        precondition(active.editingProse(in: atom, replacement: "overwritten") == nil)
-        let fenced = (active.text as NSString).range(of: "let value")
-        precondition(active.editingProse(in: fenced, replacement: "let changed") == nil)
-
-        var document = ReaderMarkdownDocument("")
-        var caret = 0
-        for character in ["#", " ", "标", "题", " ", "\n", "\n", "-", " ", "要", "点"] {
-            let rendered = document.displayCaret(for: caret)!
-            let edit = document.editingProse(in: NSRange(location: rendered, length: 0), replacement: character)!
-            caret = edit.caret
-            document = ReaderMarkdownDocument(edit.markdown).revealingProse(at: caret)
-            precondition(document.displayCaret(for: caret) != nil)
+    @MainActor
+    private static func checkRawMarkdownLineDeletion() {
+        let before = "**甲👩🏽‍💻**"
+        let after = "乙e\u{0301}"
+        let editor = ReaderRawMarkdownEditor.TextView(frame: .zero)
+        for newline in ["\n", "\r\n"] {
+            let source = before + newline + after
+            editor.string = source
+            editor.setSelectedRange(NSRange(location: (before + newline).utf16.count, length: 0))
+            editor.deleteBackward(nil)
+            precondition(editor.string.utf8.elementsEqual((before + after).utf8))
+            precondition(editor.selectedRange() == NSRange(location: before.utf16.count, length: 0))
+            precondition(ReaderMarkdownDocument(editor.string).text == "甲👩🏽‍💻" + after)
         }
-        precondition(document.source == "# 标题 \n\n- 要点")
-        precondition(document.text == "标题\n- 要点")
-        let joined = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 1, length: 1), replacement: "")!
-        precondition(joined.markdown == "甲乙")
-        let newLine = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 0, length: 0), replacement: "丙\n")!
-        precondition(newLine.markdown.utf8.elementsEqual("丙\r\n甲\r\n\r\n乙".utf8))
-        precondition(ReaderMarkdownDocument("甲\r\r<br>\r**乙**").text == "甲\n\n乙")
-        let tableAfterBreak = ReaderMarkdownDocument("<br>\n| 甲 |\n| --- |\n| 乙 |", inlineTables: true)
-        precondition(tableAfterBreak.text == "\n\u{FFFC}" && tableAfterBreak.blocks.last?.table != nil)
+        let source = (before + "\r\n" + after) as NSString
+        let partial = NSRange(location: before.utf16.count + 1, length: 0)
+        precondition(ReaderRawMarkdownEditor.backwardCRLFRange(in: source, at: partial)
+                     == NSRange(location: before.utf16.count, length: 2))
+        precondition(ReaderRawMarkdownEditor.backwardCRLFRange(in: source, at: NSRange(location: 1, length: 2)) == nil)
+        let singleBreak = ReaderMarkdownDocument("甲\r\n\r\n<br>\r\n<BR />\r\n**乙🙂**")
+        precondition(singleBreak.text == "甲\n\n\n乙🙂")
+        print("Raw Markdown Delete merged LF and CRLF without changing neighboring Unicode or Markdown")
+    }
 
-        for terminator in ["\n", "\r\n"] {
-            for count in 2...4 {
-                let raw = "甲" + String(repeating: terminator, count: count) + "乙"
-                let browse = ReaderMarkdownDocument(raw)
-                precondition(browse.text == "甲\n乙")
-                precondition(browse.source.utf8.elementsEqual(raw.utf8))
-            }
-            let gap = terminator + terminator
-            for (before, separator, after, remaining) in [
-                ("甲🙂", terminator, "乙", ""),
-                ("**甲🙂**", gap, "乙", ""),
-                ("甲🙂", gap, "**乙**", ""),
-                ("甲🙂", "  " + terminator, "乙", "  "),
-                ("甲🙂", "\\" + terminator, "乙", ""),
-                ("甲🙂", "<br/>", "乙", ""),
-                ("甲🙂", terminator + "<br>", "乙", ""),
-                ("甲🙂", gap + "<br>" + terminator, "乙", gap)
-            ] {
-                let raw = before + separator + after
-                let parsed = ReaderMarkdownDocument(raw)
-                let active = parsed.revealingProse(at: (before + separator).utf16.count)
-                let expectedPrefix = before + remaining
-                let projections = !separator.contains("<") || separator == terminator + "<br>" ? [parsed, active] : [parsed]
-                for projection in projections {
-                    let display = projection.text as NSString
-                    let lineStart = display.lineRange(for: display.range(of: "乙")).location
-                    let previous = display.rangeOfComposedCharacterSequence(at: lineStart - 1)
-                    let edit = projection.editingProse(in: previous, replacement: "")
-                    precondition(edit?.markdown == expectedPrefix + after && edit?.caret == expectedPrefix.utf16.count,
-                                 "Deleting in \(raw.debugDescription) produced \(edit?.markdown.debugDescription ?? "nil")")
-                }
-            }
-            let explicit = ["甲", "<br>", "<BR />", "乙"].joined(separator: gap)
-            let browse = ReaderMarkdownDocument(explicit)
-            precondition(browse.text == "甲\n\n\n乙")
-            precondition(browse.source.utf8.elementsEqual(explicit.utf8))
-            let singleBreak = "甲" + gap + ["<br>", "<BR />", "**乙🙂**"].joined(separator: terminator)
-            let singleBreakPreview = ReaderMarkdownDocument(singleBreak)
-            precondition(singleBreakPreview.text == "甲\n\n\n乙🙂")
-            precondition(singleBreakPreview.source.utf8.elementsEqual(singleBreak.utf8))
-            let selection = (singleBreakPreview.text as NSString).range(of: "乙🙂")
-            precondition(singleBreakPreview.sourceRanges(in: selection)?.map {
-                (singleBreak as NSString).substring(with: NSRange($0))
-            } == ["乙🙂"])
-            precondition(singleBreakPreview.blocks.last?.runs.first?.style.contains(.stronglyEmphasized) == true)
-            let formulaAfterBreak = ReaderMarkdownDocument("甲" + gap + "<br>" + terminator + #"$\frac{1}{2}$"#)
-            precondition(formulaAfterBreak.text == "甲\n\n\u{FFFC}" && formulaAfterBreak.hasRenderedMath)
-            precondition(ReaderMarkdownDocument("甲<br/>乙").text == "甲\n乙")
-            precondition(ReaderMarkdownDocument("甲<br/>\n乙").text == "甲\n乙")
-            precondition(ReaderMarkdownDocument("`<br>`").text == "<br>")
-            let prefix = "前文\(terminator)\(terminator)"
-            let paragraph = "当前段落。"
-            let following = "\(terminator)\(terminator)下一段"
-            for (before, after) in [(prefix, paragraph + following), (prefix + paragraph, following), (prefix + paragraph, "")] {
-                var sourceCaret = before.utf16.count
-                var projection = ReaderMarkdownDocument(before + after).revealingProse(at: sourceCaret)
-                let edge = NSRange(location: projection.displayCaret(for: sourceCaret)!, length: 0)
-                let explicitBreak = projection.editingProse(in: edge, replacement: "\n", addingHTMLBreakAtLineEdge: true)!
-                let fragment = terminator + "<br>"
-                precondition(explicitBreak.markdown.utf8.elementsEqual((before + fragment + after).utf8))
-                precondition(explicitBreak.caret == sourceCaret + fragment.utf16.count)
-                let withBreak = ReaderMarkdownDocument(explicitBreak.markdown).revealingProse(at: explicitBreak.caret)
-                let breakCaret = withBreak.displayCaret(for: explicitBreak.caret)!
-                precondition(withBreak.sourceSelection(for: NSRange(location: breakCaret, length: 0))?.location == explicitBreak.caret)
-                func line(at displayCaret: Int, in projection: ReaderMarkdownDocument) -> Int {
-                    (projection.text as NSString).substring(to: displayCaret).filter(\.isNewline).count
-                }
-                let initialLine = line(at: projection.displayCaret(for: sourceCaret)!, in: projection)
-                for count in 1...2 {
-                    let caret = projection.displayCaret(for: sourceCaret)!
-                    let edit = projection.editingProse(in: NSRange(location: caret, length: 0), replacement: "\n")!
-                    precondition(edit.markdown.utf8.elementsEqual((before + String(repeating: terminator, count: count) + after).utf8))
-                    sourceCaret = edit.caret
-                    projection = ReaderMarkdownDocument(edit.markdown).revealingProse(at: sourceCaret)
-                    let newCaret = projection.displayCaret(for: sourceCaret)!
-                    precondition(line(at: newCaret, in: projection) == initialLine + count)
-                    precondition(projection.sourceSelection(for: NSRange(location: newCaret, length: 0))?.location == sourceCaret)
-                    precondition(projection.displaySelectionForModeSwitch(NSRange(location: sourceCaret, length: 0))?.location == newCaret)
-                }
-                let caret = projection.displayCaret(for: sourceCaret)!
-                let typed = projection.editingProse(in: NSRange(location: caret, length: 0), replacement: "新行")!
-                precondition(typed.markdown.utf8.elementsEqual((before + terminator + terminator + "新行" + after).utf8))
-            }
-            let middle = (prefix + "当前").utf16.count
-            let projection = ReaderMarkdownDocument(prefix + paragraph).revealingProse(at: middle)
-            let caret = NSRange(location: projection.displayCaret(for: middle)!, length: 0)
-            let edit = projection.editingProse(in: caret, replacement: "\n", addingHTMLBreakAtLineEdge: true)!
-            precondition(edit.markdown.utf8.elementsEqual((prefix + "当前" + terminator + "段落。").utf8))
+    private static func checkStreamingMarkdownPreview() {
+        let source = """
+        中文 👩🏽‍💻 **渐进输出** [链接](https://example.com)
+
+        - 第一项
+        - 第二项
+
+        | 名称 | 内容 |
+        | --- | --- |
+        | 甲 | 乙 |
+
+        公式 $x^2$。
+
+        ```swift
+        let value = 1
+        ```
+        """
+        for end in source.indices {
+            let prefix = String(source[...end])
+            let document = ReaderMarkdownDocument(prefix, inlineTables: true)
+            precondition(document.source.utf8.elementsEqual(prefix.utf8))
+            let limit = document.text.utf16.count
+            precondition(document.blocks.allSatisfy { $0.displayRange.upperBound <= limit })
         }
-        print("Live Markdown prose edits preserved inline syntax, CRLF, CJK, caret positions, formulas and fenced blocks")
+        let document = ReaderMarkdownDocument(source, inlineTables: true)
+        precondition(document.text.contains("•  第一项\n•  第二项"))
+        precondition(document.blocks.compactMap(\.table).count == 1 && document.hasRenderedMath)
+        precondition(document.blocks.compactMap(\.code).first?.text.contains("let value = 1") == true)
+        let partial = ReaderMarkdownDocument("等待 **尚未闭合 [链接](https://example.com", inlineTables: true)
+        precondition(partial.text.contains("等待") && partial.text.contains("尚未闭合"))
+        print("Streaming story prefixes retained Markdown source, list, table, formula and fenced code")
     }
 
     private static func checkMarkdownTableEditing() {
@@ -14078,8 +14004,6 @@ struct ReaderLibraryTests {
         precondition(String(MarkdownTable.displayCell(#"`a\|b`"#).characters) == "a|b")
         precondition(document.text == "开始\n\u{FFFC}\n尾声")
         precondition(document.copyWithFormulas(in: NSRange(location: 3, length: 1))?.contains("甲|乙\t\t三") == true)
-        let reveal = document.revealingProse(at: 0)
-        precondition(reveal.blocks.compactMap(\.table) == [table])
 
         let changed = table.changed(.cell(row: 1, column: 1, value: "9|10"), in: original)!
         let expected = original.replacingOccurrences(of: #"| 甲\|乙 | | 三"#, with: #"| 甲\|乙 |9\|10 | 三"#)
@@ -14429,9 +14353,6 @@ struct ReaderLibraryTests {
         let forged = "[forged](\(citations[0].url.absoluteString))\r\n\r\n" + second.markdown
         let shifted = ReaderMarkdownDocument(forged).projectingAICitations(from: second)
         precondition(links(in: shifted) == citations && shifted.aiCitation(at: 0) == nil)
-        let revealed = projection.revealingProse(at: ranges[0].sourceRange!.lowerBound)
-        precondition(revealed.text.contains("**[[S1]]**") && links(in: revealed) == [citations[2]])
-        precondition(revealed.previewWikiLinks().map(\.target.name) == ["S99"])
         let edited = second.markdown.replacingOccurrences(of: "第一段", with: "已编辑")
         precondition(links(in: ReaderMarkdownDocument(edited).projectingAICitations(from: second)) == [citations[2]])
 

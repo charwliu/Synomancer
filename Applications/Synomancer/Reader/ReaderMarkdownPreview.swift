@@ -27,22 +27,6 @@ struct ReaderMarkdownPreview: View {
         let dark: Bool
     }
 
-    struct ProseEditing {
-        let selection: Binding<[NSRange]>
-        let undo: UndoManager
-        let commit: (ReaderMarkdownDocument.ProseEdit) -> Bool
-    }
-
-    #if os(iOS)
-    private struct TableCellEdit: Identifiable {
-        let id = UUID()
-        let table: MarkdownTable
-        let source: String
-        let row: Int
-        let column: Int
-    }
-    #endif
-
     let markdown: String
     let narration: ReaderNoteNarration
     var passage: ReaderCitedNote? = nil
@@ -54,12 +38,9 @@ struct ReaderMarkdownPreview: View {
     var embeds: ReaderNoteEmbedEnvironment? = nil
     var aiCitationRevision: ReaderNoteRevision? = nil
     var openAICitation: ((ReaderAINoteInlineCitations.Link, String) -> Void)? = nil
-    var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
-    var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
-    var proseEditing: ProseEditing? = nil
     var noteViewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
-    var focusChanged: ((Bool) -> Void)? = nil
+    var sourceSelection: Binding<[NSRange]>? = nil
     var publishesReadingCommands = false
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
@@ -76,11 +57,6 @@ struct ReaderMarkdownPreview: View {
     @State private var failedMermaid: Set<Data> = []
     @State private var mermaidDark: Bool?
     @State private var codeColors: [CodeSnippet: [CodeToken]] = [:]
-    @State private var isEditingProse = false
-    @State private var proseProjectionTask: Task<Void, Never>?
-    #if os(iOS)
-    @State private var tableCellEdit: TableCellEdit?
-    #endif
 
     var body: some View {
         let narrationMessage = narration.error ?? readingRetryMessage
@@ -88,13 +64,6 @@ struct ReaderMarkdownPreview: View {
         let displayedSource = document.source
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                if proseEditing != nil {
-                    Button(isEditingProse ? "Done Editing" : "Edit",
-                           systemImage: isEditingProse ? "checkmark" : "pencil") {
-                        setProseEditing(!isEditingProse)
-                    }
-                    .accessibilityIdentifier("LivePreviewEditMode")
-                }
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
                     .disabled(document.validRange(selection) == nil)
                 readingMenu
@@ -102,12 +71,6 @@ struct ReaderMarkdownPreview: View {
                     Button("Open Citation", systemImage: "link") { openAICitation(citation, displayedSource) }
                 } else if let openNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
                     Button("Open Linked Note", systemImage: "link") { openNoteLink(link, displayedSource) }
-                }
-                if isEditingProse, let editBlock {
-                    Button("Edit Block Source", systemImage: "chevron.left.forwardslash.chevron.right") {
-                        if let block = document.editableBlock(at: selection.location) { editBlock(block, document.source) }
-                    }
-                    .disabled(document.editableBlock(at: selection.location) == nil)
                 }
             }
             .buttonStyle(.borderless)
@@ -123,17 +86,7 @@ struct ReaderMarkdownPreview: View {
                                        useComputerModern: true,
                                        noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
                                        openAICitation: openAICitation,
-                                       toggleTask: isEditingProse ? toggleTask : nil,
-                                       editBlockAt: !isEditingProse || editBlock == nil ? nil : { offset in
-                    guard let block = document.editableBlock(at: offset), let editBlock else { return false }
-                    editBlock(block, document.source)
-                    return true
-                }, prose: proseEditing.map { editor in
-                    ReaderMarkdownTextView.Prose(selection: editor.selection, undo: editor.undo,
-                                                 isEditing: isEditingProse, setEditing: setProseEditing,
-                                                 editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse,
-                                                 focusChanged: focusChanged)
-                }, overlayFramesChanged: { frames in
+                                       sourceSelection: sourceSelection, overlayFramesChanged: { frames in
                     if overlayFrames != frames { overlayFrames = frames }
                 }, mermaidImages: mermaidImages, codeColors: codeColors,
                                        noteViewport: noteViewport, viewportRestoration: viewportRestoration)
@@ -144,15 +97,13 @@ struct ReaderMarkdownPreview: View {
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
             guard !markdown.utf8.elementsEqual(document.source.utf8) else { return }
-            proseProjectionTask?.cancel()
-            document = proseProjection(markdown)
-            selection = proseEditing?.selection.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch)
+            document = parseNote(markdown)
+            selection = sourceSelection?.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch)
                 ?? NSRange(location: 0, length: 0)
             showingTranslation = false
             translationText = ""
         }
-        .onChange(of: aiCitationRevision?.id) { _, _ in refreshProseProjection() }
-        .onDisappear { proseProjectionTask?.cancel() }
+        .onChange(of: aiCitationRevision?.id) { _, _ in refreshPreview() }
         .task(id: mermaidRequest) { [request = mermaidRequest] in await renderMermaid(request) }
         .task(id: codeSnippets) { [snippets = codeSnippets] in
             let colors = await ReaderCodeHighlighter.shared.colors(for: snippets)
@@ -173,13 +124,6 @@ struct ReaderMarkdownPreview: View {
             }
             Button("OK", role: .cancel) {}
         } message: { Text(narrationMessage ?? "") }
-        #if os(iOS)
-        .sheet(item: $tableCellEdit) { cell in
-            ReaderMarkdownTableCellEditor(markdown: cell.table.cellSource(row: cell.row, column: cell.column, in: cell.source)) { value in
-                changeTable(cell.table, .cell(row: cell.row, column: cell.column, value: value), in: cell.source)
-            }
-        }
-        #endif
     }
 
     private var passageFocus: ReaderMarkdownTextView.PassageFocus? {
@@ -189,9 +133,9 @@ struct ReaderMarkdownPreview: View {
     }
 
     private func parseNote(_ source: String) -> ReaderMarkdownDocument {
-        ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil,
+        ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: true,
                                inlineEmbeds: embeds != nil,
-                               renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys),
+                               renderedMermaid: Set(mermaidImages.keys),
                                aiCitationRevision: aiCitationRevision)
     }
 
@@ -211,7 +155,7 @@ struct ReaderMarkdownPreview: View {
             let hadImages = !mermaidImages.isEmpty
             mermaidImages = [:]
             failedMermaid = []
-            if hadImages { refreshProseProjection() }
+            if hadImages { refreshPreview() }
         }
         mermaidImages = mermaidImages.filter { sources.contains($0.key) }
         failedMermaid.formIntersection(sources)
@@ -228,33 +172,12 @@ struct ReaderMarkdownPreview: View {
         failedMermaid.formUnion(failures)
         guard !images.isEmpty else { return }
         mermaidImages.merge(images) { _, new in new }
-        refreshProseProjection()
+        refreshPreview()
     }
 
-    private func refreshProseProjection() {
-        document = proseProjection(document.source)
-        if let range = proseEditing?.selection.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch) {
-            selection = range
-        }
-    }
-
-    private func proseProjection(_ source: String) -> ReaderMarkdownDocument {
-        let projection = parseNote(source)
-        guard isEditingProse, let caret = proseEditing?.selection.wrappedValue.first?.location else { return projection }
-        return projection.revealingProse(at: caret)
-    }
-
-    private func setProseEditing(_ enabled: Bool) {
-        guard let proseEditing, enabled != isEditingProse else { return }
-        noteViewport?.commitMarkedText?()
-        proseProjectionTask?.cancel()
-        if enabled, let range = proseEditing.selection.wrappedValue.first {
-            proseEditing.selection.wrappedValue = [NSRange(location: range.location, length: 0)]
-        }
-        isEditingProse = enabled
-        let projection = proseProjection(document.source)
-        document = projection
-        if let range = proseEditing.selection.wrappedValue.first.flatMap(projection.displaySelectionForModeSwitch) {
+    private func refreshPreview() {
+        document = parseNote(document.source)
+        if let range = sourceSelection?.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch) {
             selection = range
         }
     }
@@ -278,72 +201,11 @@ struct ReaderMarkdownPreview: View {
                     let markers = openAICitation == nil ? [] : document.aiCitationMarkers(in: table.sourceRange)
                     ReaderMarkdownTableGrid(table: table, source: source, bodySize: bodySize,
                                             citationCells: table.citationCells(in: source, markers: markers),
-                                            openCitation: { openAICitation?($0, source) },
-                                            allowsEdits: isEditingProse,
-                                            editCell: tableCellEditor(for: table, source: source)) { mutation in
-                        changeTable(table, mutation, in: source)
-                    }
+                                            openCitation: { openAICitation?($0, source) })
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
                 }
             }
-        }
-    }
-
-    private func tableCellEditor(for table: MarkdownTable, source: String) -> ((Int, Int) -> Void)? {
-        #if os(iOS)
-        return { row, column in
-            tableCellEdit = .init(table: table, source: source, row: row, column: column)
-        }
-        #else
-        return nil
-        #endif
-    }
-
-    private func changeTable(_ table: MarkdownTable, _ mutation: MarkdownTable.Mutation, in source: String) -> Bool {
-        guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
-        let updated = parseNote(markdown)
-        var caret = table.id
-        if case .cell(let row, let column, _) = mutation,
-           let updatedTable = updated.blocks.lazy.compactMap(\.table).first(where: { $0.id == table.id }),
-           updatedTable.rows.indices.contains(row), updatedTable.rows[row].contents.indices.contains(column) {
-            caret = updatedTable.rows[row].contents[column].location
-        }
-        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: caret)
-        guard proseEditing.commit(edit) else { return false }
-        document = updated
-        return true
-    }
-
-    private func commitProse(_ edit: ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument? {
-        guard isEditingProse, let proseEditing, proseEditing.commit(edit) else { return nil }
-        proseProjectionTask?.cancel()
-        let projection = parseNote(edit.markdown).revealingProse(at: edit.caret)
-        document = projection
-        return projection
-    }
-
-    private func moveActiveProse(to caret: Int) {
-        guard isEditingProse else { return }
-        proseProjectionTask?.cancel()
-        let revealed = document.revealedSource
-        if let revealed, (revealed.location...NSMaxRange(revealed)).contains(caret) { return }
-        let source = document.source
-        proseProjectionTask = Task { @MainActor in
-            guard !Task.isCancelled, isEditingProse, proseEditing?.selection.wrappedValue == [NSRange(location: caret, length: 0)],
-                  document.source.utf8.elementsEqual(source.utf8), document.revealedSource == revealed else { return }
-            document = parseNote(source).revealingProse(at: caret)
-        }
-    }
-
-    private func finishEditingProse() {
-        proseProjectionTask?.cancel()
-        guard let revealed = document.revealedSource else { return }
-        let source = document.source
-        proseProjectionTask = Task { @MainActor in
-            guard !Task.isCancelled, document.revealedSource == revealed,
-                  document.source.utf8.elementsEqual(source.utf8) else { return }
-            document = parseNote(source)
         }
     }
 
@@ -503,17 +365,6 @@ private struct ReaderMarkdownTextView {
         let range: NSRange
     }
 
-    struct Prose {
-        let selection: Binding<[NSRange]>
-        let undo: UndoManager
-        let isEditing: Bool
-        let setEditing: (Bool) -> Void
-        let editingEnded: () -> Void
-        let moveCaret: (Int) -> Void
-        let edit: (ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument?
-        let focusChanged: ((Bool) -> Void)?
-    }
-
     enum BrowseMotion: String, CaseIterable {
         case left = "h", down = "j", up = "k", right = "l"
 
@@ -572,35 +423,7 @@ private struct ReaderMarkdownTextView {
         }
     }
 
-    struct InputChange {
-        let range: NSRange
-        let replacement: String
-        var isReturnKey = false
-
-        func matches(_ prior: String, revised: String) -> Bool {
-            guard let source = Range(range, in: prior) else { return false }
-            return prior.replacingCharacters(in: source, with: replacement).utf8.elementsEqual(revised.utf8)
-        }
-
-        static func difference(from previous: String, to revised: String) -> Self? {
-            // Compare whole graphemes so an input-method commit cannot split an existing character.
-            let left = Array(previous)
-            let right = Array(revised)
-            let limit = min(left.count, right.count)
-            var prefix = 0
-            while prefix < limit, String(left[prefix]).utf8.elementsEqual(String(right[prefix]).utf8) { prefix += 1 }
-            if prefix == left.count && prefix == right.count { return nil }
-            var suffix = 0
-            while suffix < limit - prefix, String(left[left.count - suffix - 1]).utf8.elementsEqual(String(right[right.count - suffix - 1]).utf8) {
-                suffix += 1
-            }
-            let start = previous.index(previous.startIndex, offsetBy: prefix)
-            let end = previous.index(previous.endIndex, offsetBy: -suffix)
-            return Self(range: NSRange(start..<end, in: previous), replacement: String(right[prefix..<(right.count - suffix)]))
-        }
-    }
-
-    var document: ReaderMarkdownDocument
+    let document: ReaderMarkdownDocument
     let bodySize: CGFloat
     let width: CGFloat
     let colorScheme: ColorScheme
@@ -616,9 +439,7 @@ private struct ReaderMarkdownTextView {
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var makeNoteLinkPreview: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
     var openAICitation: ((ReaderAINoteInlineCitations.Link, String) -> Void)? = nil
-    var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
-    var editBlockAt: ((Int) -> Bool)? = nil
-    var prose: Prose? = nil
+    var sourceSelection: Binding<[NSRange]>? = nil
     var overlayFramesChanged: (([Int: CGRect]) -> Void)? = nil
     var mermaidImages: [Data: CGImage] = [:]
     var codeColors: [CodeSnippet: [CodeToken]] = [:]
@@ -647,36 +468,17 @@ private struct ReaderMarkdownTextView {
         return frames
     }
 
-    private func applyNativeText(_ text: String, proposed: InputChange?) -> (ReaderMarkdownDocument, Int)? {
-        guard let prose, prose.isEditing else { return nil }
-        let accepted = proposed.flatMap { $0.matches(document.text, revised: text) ? $0 : nil }
-        guard let change = accepted ?? InputChange.difference(from: document.text, to: text),
-              let edit = document.editingProse(in: change.range, replacement: change.replacement,
-                                               addingHTMLBreakAtLineEdge: change.isReturnKey),
-              let result = prose.edit(edit) else { return nil }
-        return (result, result.displayCaret(for: edit.caret) ?? result.displayViewportOffset(at: edit.caret))
-    }
-
-    private func reportSelection(_ range: NSRange, editing: Bool = false) {
+    private func reportSelection(_ range: NSRange) {
         selectionChanged?(range)
-        guard let prose, let mapped = document.sourceSelectionForModeSwitch(range) else { return }
-        if prose.selection.wrappedValue != [mapped] { prose.selection.wrappedValue = [mapped] }
-        guard editing, prose.isEditing, mapped.length == 0 else { return }
-        if document.sourceSelection(for: range) == mapped { prose.moveCaret(mapped.location) }
-        else { prose.editingEnded() }
-    }
-
-    private func beginProseEditing(at caret: NSRange) {
-        guard let prose, !prose.isEditing, caret.length == 0,
-              document.sourceSelection(for: caret) != nil else { return }
-        reportSelection(caret)
-        prose.setEditing(true)
+        guard let sourceSelection, let mapped = document.sourceSelectionForModeSwitch(range),
+              sourceSelection.wrappedValue != [mapped] else { return }
+        sourceSelection.wrappedValue = [mapped]
     }
 
     private func restoredSelection(fallback: NSRange) -> NSRange {
-        guard let target = prose?.selection.wrappedValue.first,
-              let range = document.displaySelectionForModeSwitch(target) else { return fallback }
-        return range
+        if let target = sourceSelection?.wrappedValue.first,
+           let range = document.displaySelectionForModeSwitch(target) { return range }
+        return Range(fallback, in: document.text) == nil ? NSRange(location: 0, length: 0) : fallback
     }
 
     private func noteSourceAnchor(in view: ReaderNoteNativeTextView) -> ReaderNoteViewport.Anchor? {
@@ -704,23 +506,6 @@ private struct ReaderMarkdownTextView {
             passageReady?()
             return true
         }
-    }
-
-    private static let taskTag = "synomancer-note-task"
-
-    private func task(at offset: Int) -> ReaderMarkdownDocument.TaskMarker? {
-        document.blocks.first { $0.task?.displayOffset == offset }?.task
-    }
-
-    private func tapTask(at offset: Int) -> Bool {
-        guard let task = task(at: offset), let toggleTask else { return false }
-        toggleTask(task, document.source)
-        return true
-    }
-
-    private mutating func updateProjection(_ projection: ReaderMarkdownDocument) {
-        document = projection
-        noteLinks = openNoteLink == nil ? [] : projection.previewWikiLinks()
     }
 
     private func tapCitation(at offset: Int, url: URL? = nil) -> Bool {
@@ -829,15 +614,6 @@ private struct ReaderMarkdownTextView {
             if block.kind == .thematicBreak {
                 result.addAttribute(.attachment, value: ReaderMarkdownRuleAttachment.make(), range: NSRange(block.range))
                 continue
-            }
-            if let task = block.task, toggleTask != nil {
-                let range = NSRange(location: task.displayOffset, length: 1)
-                #if os(macOS)
-                result.addAttribute(.link, value: URL(string: "\(Self.taskTag):toggle")!, range: range)
-                #else
-                result.addAttribute(.textItemTag, value: Self.taskTag, range: range)
-                result.addAttribute(.foregroundColor, value: UIColor.tintColor, range: range)
-                #endif
             }
             for run in block.runs {
                 let range = NSRange(run.range)
@@ -966,12 +742,10 @@ private struct ReaderMarkdownTextView {
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
         return passageFocus != previous.passageFocus
-            || document.revealedSource != previous.document.revealedSource
             || useComputerModern != previous.useComputerModern
             || !document.hasSameAICitations(as: previous.document)
             || (openAICitation == nil) != (previous.openAICitation == nil)
             || noteLinks != previous.noteLinks
-            || (toggleTask == nil) != (previous.toggleTask == nil)
             || noteImages != previous.noteImages || bodySize != previous.bodySize
             || ((document.hasRenderedMath || !noteImages.isEmpty || hasOverlays || !mermaidImages.isEmpty)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
@@ -1036,7 +810,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var source: Data?
         var codeColors: [CodeSnippet: [CodeToken]] = [:]
         var sizingContainer: NSTextContainer?
-        private var proposed: InputChange?
         private var overlayLayoutPending = false
 
         func scheduleOverlays(in view: TextView) {
@@ -1059,51 +832,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             }
         }
 
-        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
-            proposed = replacementString.map { InputChange(range: range, replacement: $0) }
-            return true
-        }
-
-        func textDidChange(_ notification: Notification) {
-            if let view = notification.object as? TextView { commit(view) }
-        }
-
-        func commit(_ view: TextView) {
-            guard var settings, settings.prose?.isEditing == true, !view.hasMarkedText(),
-                  !settings.document.text.utf8.elementsEqual(view.string.utf8) else { return }
-            let change = proposed
-            let result = settings.applyNativeText(view.string, proposed: change)
-            proposed = nil
-            let selection: NSRange
-            if let (projection, caret) = result {
-                settings.updateProjection(projection)
-                selection = NSRange(location: caret, length: 0)
-                source = Data(projection.source.utf8)
-                self.settings = settings
-            } else {
-                let location = min(change?.range.location ?? view.selectedRange().location, settings.document.text.utf16.count)
-                selection = settings.restoredSelection(fallback: NSRange(location: location, length: 0))
-            }
-            let clip = view.enclosingScrollView?.contentView
-            let origin = clip?.bounds.origin
-            view.delegate = nil
-            view.textStorage?.setAttributedString(settings.renderedText())
-            view.setSelectedRange(selection)
-            view.delegate = self
-            if let origin, let clip {
-                clip.scroll(to: origin)
-                view.enclosingScrollView?.reflectScrolledClipView(clip)
-            }
-            view.scrollRangeToVisible(selection)
-            settings.reportSelection(selection)
-        }
-
-        func textDidBeginEditing(_ notification: Notification) { settings?.prose?.focusChanged?(true) }
-
-        func textDidEndEditing(_ notification: Notification) {
-            settings?.prose?.focusChanged?(false)
-        }
-
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let view = notification.object as? TextView, !view.trackingMouseSelection else { return }
             selectionChanged(in: view)
@@ -1112,8 +840,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         func selectionChanged(in view: NSTextView) {
             guard let settings,
                   !view.hasMarkedText(), view.string.utf8.elementsEqual(settings.document.text.utf8) else { return }
-            if settings.prose?.isEditing == false { view.needsDisplay = true }
-            settings.reportSelection(view.selectedRange(), editing: view.window?.firstResponder === view)
+            if settings.sourceSelection != nil { view.needsDisplay = true }
+            settings.reportSelection(view.selectedRange())
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -1124,11 +852,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 }
                 return true
             }
-            guard url.scheme == ReaderMarkdownTextView.taskTag else { return false }
-            if let settings, let task = settings.task(at: charIndex) {
-                settings.toggleTask?(task, settings.document.source)
-            }
-            return true
+            return false
         }
     }
 
@@ -1150,11 +874,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var perform: ((ReaderMarkdownCommand) -> Void)?
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
-        var editBlockAt: ((Int) -> Bool)?
-        var tapTaskAt: ((Int) -> Bool)?
         var tapNoteLinkAt: ((Int) -> Bool)?
         weak var coordinator: Coordinator?
-        weak var proseUndo: UndoManager?
         private var noteLinkHover: ReaderNoteLinkHover?
         private var doubleClickCharacter: Int?
         private var browseColumn: CGFloat?
@@ -1163,7 +884,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func becomeFirstResponder() -> Bool {
             let accepted = super.becomeFirstResponder()
             if accepted { needsDisplay = true }
-            if accepted, coordinator?.settings?.prose != nil {
+            if accepted, coordinator?.settings?.sourceSelection != nil {
                 Task { @MainActor [weak self] in
                     guard let self, !trackingMouseSelection else { return }
                     coordinator?.selectionChanged(in: self)
@@ -1180,7 +901,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
-            guard coordinator?.settings?.prose?.isEditing == false,
+            guard coordinator?.settings?.sourceSelection != nil,
                   window?.firstResponder === self, selectedRange().length == 0,
                   let caret = browseCaretRect(), dirtyRect.intersects(caret) else { return }
             insertionPointColor.setFill()
@@ -1195,11 +916,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             var caret = convert(window.convertFromScreen(screen), from: nil)
             caret.size.width = 2
             return caret
-        }
-
-        override func unmarkText() {
-            super.unmarkText()
-            coordinator?.commit(self)
         }
 
         override func viewDidMoveToWindow() {
@@ -1235,22 +951,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            if modifiers.isEmpty, let settings = coordinator?.settings, let prose = settings.prose {
-                let key = event.charactersIgnoringModifiers ?? ""
-                if prose.isEditing ? event.keyCode == 53 : key == "i" {
-                    browseColumn = nil
-                    if !hasMarkedText() { settings.reportSelection(selectedRange()) }
-                    prose.setEditing(!prose.isEditing)
-                    return
-                }
-                if !prose.isEditing, let motion = BrowseMotion(key: key) {
-                    moveBrowseCaret(motion)
-                    return
-                }
-            }
-            if let proseUndo, event.charactersIgnoringModifiers?.lowercased() == "z" {
-                if modifiers == .command { proseUndo.undo(); return }
-                if modifiers == [.command, .shift] { proseUndo.redo(); return }
+            if modifiers.isEmpty, coordinator?.settings?.sourceSelection != nil,
+               let motion = BrowseMotion(key: event.charactersIgnoringModifiers ?? "") {
+                moveBrowseCaret(motion)
+                return
             }
             super.keyDown(with: event)
         }
@@ -1280,26 +984,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             browseColumn = nil
-            if let offset = character(at: point) {
-                if event.clickCount == 1, tapNoteLinkAt?(offset) == true || tapTaskAt?(offset) == true { return }
-                if event.clickCount == 2, editBlockAt?(offset) == true { return }
-                if event.clickCount == 2, let settings = coordinator?.settings, settings.prose?.isEditing == false,
-                   event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty {
-                    let caret = NSRange(location: characterIndexForInsertion(at: point), length: 0)
-                    if settings.document.sourceSelection(for: caret) != nil {
-                        setSelectedRange(caret)
-                        settings.beginProseEditing(at: caret)
-                        return
-                    }
-                }
-            }
+            if event.clickCount == 1, let offset = character(at: point), tapNoteLinkAt?(offset) == true { return }
             doubleClickCharacter = event.clickCount == 2 ? character(at: point) : nil
             trackingMouseSelection = true
             super.mouseDown(with: event)
             trackingMouseSelection = false
             doubleClickCharacter = nil
             if event.clickCount == 1, selectedRange().length == 0,
-               coordinator?.settings?.prose?.isEditing == false,
+               coordinator?.settings?.sourceSelection != nil,
                event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty {
                 let location = characterIndexForInsertion(at: point)
                 if location <= string.utf16.count { setSelectedRange(NSRange(location: location, length: 0)) }
@@ -1373,19 +1065,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = TextView(frame: .zero)
-        view.isEditable = prose?.isEditing == true
+        view.isEditable = false
         view.isSelectable = true
         view.coordinator = context.coordinator
-        if prose != nil {
-            view.setAccessibilityIdentifier("MarkdownLivePreview")
-            view.allowsUndo = false
-            view.isRichText = false
-            view.importsGraphics = false
-            view.isAutomaticQuoteSubstitutionEnabled = false
-            view.isAutomaticDashSubstitutionEnabled = false
-            view.isAutomaticTextReplacementEnabled = false
-            view.smartInsertDeleteEnabled = false
-        }
+        if sourceSelection != nil { view.setAccessibilityIdentifier("MarkdownLivePreview") }
         view.drawsBackground = false
         view.isVerticallyResizable = true
         view.autoresizingMask = [.width]
@@ -1436,7 +1119,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
         view.chineseWord = document.chineseWord(at:)
-        view.editBlockAt = editBlockAt
         if noteLinks.isEmpty && openAICitation == nil {
             view.tapNoteLinkAt = nil
         } else {
@@ -1446,25 +1128,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 return settings.tapCitation(at: offset) || settings.tapNoteLink(at: offset)
             }
         }
-        if prose != nil {
-            view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }
-        } else {
-            view.tapTaskAt = nil
-        }
-        view.proseUndo = prose?.isEditing == true ? prose?.undo : nil
-        let mode = prose?.isEditing
-        if previous?.prose?.isEditing != mode {
-            Task { @MainActor [weak view, weak coordinator] in
-                guard let view, let settings = coordinator?.settings, settings.prose?.isEditing == mode else { return }
-                view.isEditable = mode == true
-                view.needsDisplay = true
-                guard mode != nil, let window = view.window else { return }
-                if previous == nil, (window.firstResponder as? NSTextView)?.isFieldEditor == true { return }
-                if window.firstResponder !== view { window.makeFirstResponder(view) }
-                if mode == true { view.scrollRangeToVisible(view.selectedRange()) }
-            }
-        }
-        guard !view.hasMarkedText() else { return }
         viewport?.firstVisible = { [weak view] document in
             guard let view, view.noteViewportText.utf8.elementsEqual(document.text.utf8) else { return nil }
             return view.firstVisibleNoteCharacter(accepts: document.isReadableNarrationCharacter)
@@ -1473,9 +1136,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
             else { return nil }
             return (Data(settings.document.source.utf8), anchor)
-        }
-        noteViewport?.commitMarkedText = { [weak view] in
-            if let view, view.hasMarkedText() { view.unmarkText() }
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
@@ -1500,22 +1160,17 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         if restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport) { return }
         if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
-            if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
-               view.window?.firstResponder === view { view.scrollRangeToVisible(selection) }
         }
     }
 }
 #else
 extension ReaderMarkdownTextView: UIViewRepresentable {
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate {
         var settings: ReaderMarkdownTextView?
         let passageViewport = ReaderNoteViewport()
         var source: Data?
         var codeColors: [CodeSnippet: [CodeToken]] = [:]
-        private var proposed: InputChange?
-        private var viewportBeforeReturn: CGPoint?
-        private var pastedLineBreak: NSRange?
         private var overlayLayoutPending = false
 
         func scheduleOverlays(in view: UITextView) {
@@ -1538,74 +1193,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             if let view = scrollView as? UITextView { scheduleOverlays(in: view) }
         }
 
-        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            let isLineBreak = text.count == 1 && text.first?.isNewline == true
-            proposed = InputChange(range: range, replacement: text, isReturnKey: isLineBreak && pastedLineBreak != range)
-            viewportBeforeReturn = isLineBreak ? textView.contentOffset : nil
-            pastedLineBreak = nil
-            return true
-        }
-
-        func textPasteConfigurationSupporting(_ supporting: any UITextPasteConfigurationSupporting,
-                                               combineItemAttributedStrings items: [NSAttributedString],
-                                               for textRange: UITextRange) -> NSAttributedString {
-            let combined = NSMutableAttributedString(string: "")
-            for item in items { combined.append(item) }
-            if let view = supporting as? UITextView, combined.string.count == 1, combined.string.first?.isNewline == true {
-                let start = view.offset(from: view.beginningOfDocument, to: textRange.start)
-                let end = view.offset(from: view.beginningOfDocument, to: textRange.end)
-                let range = NSRange(start..<end)
-                pastedLineBreak = range
-                Task { @MainActor [weak self] in
-                    if self?.pastedLineBreak == range { self?.pastedLineBreak = nil }
-                }
-            }
-            return combined
-        }
-
-        func textViewDidChange(_ textView: UITextView) {
-            if let view = textView as? TextView { commit(view) }
-        }
-
-        func commit(_ view: TextView) {
-            guard var settings, settings.prose?.isEditing == true, view.markedTextRange == nil,
-                  !settings.document.text.utf8.elementsEqual(view.text.utf8) else { return }
-            view.clearPressedSelection()
-            let change = proposed
-            let returnOrigin = viewportBeforeReturn
-            let result = settings.applyNativeText(view.text, proposed: change)
-            proposed = nil
-            viewportBeforeReturn = nil
-            let selection: NSRange
-            if let (projection, caret) = result {
-                settings.updateProjection(projection)
-                selection = NSRange(location: caret, length: 0)
-                source = Data(projection.source.utf8)
-                self.settings = settings
-            } else {
-                let location = min(change?.range.location ?? view.selectedRange.location, settings.document.text.utf16.count)
-                selection = settings.restoredSelection(fallback: NSRange(location: location, length: 0))
-            }
-            let origin = returnOrigin ?? view.contentOffset
-            view.delegate = nil
-            view.attributedText = settings.renderedText()
-            view.selectedRange = selection
-            view.delegate = self
-            if returnOrigin != nil { view.layoutManager.ensureLayout(for: view.textContainer) }
-            view.setContentOffset(origin, animated: false)
-            view.scrollRangeToVisible(selection)
-            settings.reportSelection(selection)
-        }
-
-        func textViewDidBeginEditing(_ textView: UITextView) {
-            settings?.prose?.focusChanged?(true)
-            selectionChanged(in: textView)
-        }
-
-        func textViewDidEndEditing(_ textView: UITextView) {
-            settings?.prose?.focusChanged?(false)
-        }
-
         func textViewDidChangeSelection(_ textView: UITextView) {
             (textView as? TextView)?.updatePressedSelection()
             (textView as? TextView)?.updateBrowseCaret()
@@ -1616,15 +1203,14 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             guard let settings, textView.markedTextRange == nil,
                   textView.text.utf8.elementsEqual(settings.document.text.utf8) else { return }
             let selection = (textView as? TextView)?.noteSelection ?? textView.selectedRange
-            settings.reportSelection(selection, editing: textView.isFirstResponder)
+            settings.reportSelection(selection)
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             if case .link(let url) = textItem.content, url.scheme == ReaderAINoteInlineCitations.scheme {
                 return citationAction(for: textItem, url: url, in: textView)
             }
-            guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return defaultAction }
-            return taskAction(at: textItem.range.location)
+            return defaultAction
         }
 
         func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
@@ -1633,9 +1219,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 guard let action = citationAction(for: textItem, url: url, in: textView) else { return nil }
                 return .init(preview: nil, menu: UIMenu(children: [action]))
             }
-            guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return .init(menu: defaultMenu) }
-            guard let action = taskAction(at: textItem.range.location) else { return nil }
-            return .init(preview: nil, menu: UIMenu(children: [action]))
+            return .init(menu: defaultMenu)
         }
 
         private func citationAction(for item: UITextItem, url: URL, in view: UITextView) -> UIAction? {
@@ -1646,12 +1230,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                       view.text.utf8.elementsEqual(settings.document.text.utf8) else { return }
                 _ = settings.tapCitation(at: offset, url: url)
             }
-        }
-
-        private func taskAction(at offset: Int) -> UIAction? {
-            guard let settings, let task = settings.task(at: offset), let toggle = settings.toggleTask else { return nil }
-            let title = task.isChecked ? String(appLocalized: "Mark Incomplete") : String(appLocalized: "Mark Complete")
-            return UIAction(title: title) { _ in toggle(task, settings.document.source) }
         }
 
         func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
@@ -1696,18 +1274,14 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
-        var editBlockAt: ((Int) -> Bool)?
-        var tapTaskAt: ((Int) -> Bool)?
         var tapNoteLinkAt: ((Int) -> Bool)?
         weak var coordinator: Coordinator?
-        weak var proseUndo: UndoManager?
         private var pressedWord: NSRange?
         private var pressOrigin: CGPoint?
         private var selectionBeforePress: NSRange?
         private weak var wordPress: UILongPressGestureRecognizer?
         private(set) var narrationPress: ReaderNoteNarrationPress?
         private weak var blockTap: UITapGestureRecognizer?
-        private weak var editTap: UITapGestureRecognizer?
         private var noteLinkTouch: ReaderNoteLinkTouch?
         private let browsingInputView = UIView(frame: .zero)
         private let browsingCaret = CALayer()
@@ -1715,52 +1289,29 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         private var browseColumn: CGFloat?
 
         var noteSelection: NSRange {
-            if coordinator?.settings?.prose?.isEditing == false, let browseOffset {
+            if coordinator?.settings?.sourceSelection != nil, let browseOffset {
                 return NSRange(location: browseOffset, length: 0)
             }
             return selectedRange
         }
 
-        override var undoManager: UndoManager? { proseUndo == nil ? super.undoManager : nil }
-        override var canBecomeFirstResponder: Bool { coordinator?.settings?.prose != nil || super.canBecomeFirstResponder }
+        override var canBecomeFirstResponder: Bool { coordinator?.settings?.sourceSelection != nil || super.canBecomeFirstResponder }
         override var inputView: UIView? {
-            get { coordinator?.settings?.prose?.isEditing == false ? browsingInputView : super.inputView }
+            get { coordinator?.settings?.sourceSelection != nil ? browsingInputView : super.inputView }
             set { super.inputView = newValue }
         }
 
         override var keyCommands: [UIKeyCommand]? {
-            guard let prose = coordinator?.settings?.prose else { return super.keyCommands }
-            let mode = UIKeyCommand(input: prose.isEditing ? UIKeyCommand.inputEscape : "i",
-                                    modifierFlags: [], action: #selector(changeProseMode(_:)))
-            mode.wantsPriorityOverSystemBehavior = true
-            var commands = [mode] + (super.keyCommands ?? []).filter {
-                $0.input != mode.input || !$0.modifierFlags.isEmpty
-            }
-            if prose.isEditing {
-                commands += [
-                    UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(undoProse)),
-                    UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(redoProse))
-                ]
-            } else {
-                for motion in BrowseMotion.allCases {
-                    for input in [motion.rawValue, motion.arrowKey] {
-                        let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(moveBrowseCaret(_:)))
-                        command.wantsPriorityOverSystemBehavior = true
-                        commands.append(command)
-                    }
+            guard coordinator?.settings?.sourceSelection != nil else { return super.keyCommands }
+            var commands = super.keyCommands ?? []
+            for motion in BrowseMotion.allCases {
+                for input in [motion.rawValue, motion.arrowKey] {
+                    let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(moveBrowseCaret(_:)))
+                    command.wantsPriorityOverSystemBehavior = true
+                    commands.append(command)
                 }
             }
             return commands
-        }
-
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            if presses.count == 1, let key = presses.first?.key, key.keyCode == .keyboardEscape,
-               key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
-               coordinator?.settings?.prose?.isEditing == true {
-                setProseMode(editing: false)
-                return
-            }
-            super.pressesBegan(presses, with: event)
         }
 
         override func becomeFirstResponder() -> Bool {
@@ -1779,7 +1330,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
-            guard coordinator?.settings?.prose?.isEditing == false,
+            guard coordinator?.settings?.sourceSelection != nil,
                   let browseOffset, let position = position(from: beginningOfDocument, offset: browseOffset) else {
                 browsingCaret.isHidden = true
                 return
@@ -1797,7 +1348,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         override func caretRect(for position: UITextPosition) -> CGRect {
             var frame = super.caretRect(for: position)
-            guard coordinator?.settings?.prose != nil, frame.height > 0, !frame.isNull, !frame.isInfinite else { return frame }
+            guard coordinator?.settings?.sourceSelection != nil, frame.height > 0, !frame.isNull, !frame.isInfinite else { return frame }
 
             let character = offset(from: beginningOfDocument, to: position)
             let layout = layoutManager
@@ -1848,10 +1399,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             return closest
         }
 
-        func restoreBrowseCaret(at selection: NSRange, reset: Bool, show: Bool = false) {
-            if reset || coordinator?.settings?.prose?.isEditing != false {
+        func restoreBrowseCaret(at selection: NSRange, reset: Bool) {
+            if reset || coordinator?.settings?.sourceSelection == nil {
                 browseOffset = nil
-            } else if (show || browseOffset != nil), selection.length == 0 {
+            } else if browseOffset != nil, selection.length == 0 {
                 browseOffset = selection.location
             }
             updateBrowseCaret()
@@ -1866,7 +1417,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         @objc private func moveBrowseCaret(_ command: UIKeyCommand) {
-            guard let settings = coordinator?.settings, settings.prose?.isEditing == false,
+            guard let settings = coordinator?.settings, settings.sourceSelection != nil,
                   let key = command.input, let motion = BrowseMotion(key: key) else { return }
             let selected = noteSelection
             let target: Int?
@@ -1888,28 +1439,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             scrollRangeToVisible(noteSelection)
         }
 
-        override func unmarkText() {
-            super.unmarkText()
-            coordinator?.commit(self)
-        }
-
-        @objc private func undoProse() { proseUndo?.undo() }
-        @objc private func redoProse() { proseUndo?.redo() }
-
-        @objc private func changeProseMode(_ command: UIKeyCommand) {
-            guard let prose = coordinator?.settings?.prose,
-                  command.input == (prose.isEditing ? UIKeyCommand.inputEscape : "i") else { return }
-            setProseMode(editing: !prose.isEditing)
-        }
-
-        private func setProseMode(editing: Bool) {
-            if !editing, markedTextRange != nil { unmarkText() }
-            guard let settings = coordinator?.settings, let prose = settings.prose, prose.isEditing != editing else { return }
-            browseColumn = nil
-            if markedTextRange == nil { settings.reportSelection(noteSelection) }
-            prose.setEditing(editing)
-        }
-
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil { noteLinkTouch?.invalidate() }
@@ -1925,16 +1454,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             press.delegate = self
             addGestureRecognizer(press)
             wordPress = press
-            let tap = UITapGestureRecognizer(target: self, action: #selector(editTappedBlock(_:)))
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = self
             addGestureRecognizer(tap)
             blockTap = tap
-            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(editDoubleTappedLine(_:)))
-            doubleTap.numberOfTapsRequired = 2
-            doubleTap.delegate = self
-            addGestureRecognizer(doubleTap)
-            editTap = doubleTap
             if offersLinkPreview {
                 let touch = ReaderNoteLinkTouch()
                 touch.linkAt = { [weak self] point in self?.noteLinkHit(at: point) }
@@ -1964,17 +1488,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === editTap || other === editTap {
-                return gestureRecognizer === blockTap || other === blockTap
-            }
             guard let blockTap, blockTap.cancelsTouchesInView else { return true }
             return gestureRecognizer !== blockTap && other !== blockTap
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if gestureRecognizer === editTap {
-                return coordinator?.settings?.prose?.isEditing == false && noteLinkHit(at: touch.location(in: self)) == nil
-            }
             if let blockTap, gestureRecognizer === blockTap {
                 blockTap.cancelsTouchesInView = markedTextRange == nil && noteLinkHit(at: touch.location(in: self)) != nil
             }
@@ -1986,10 +1504,8 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === editTap { return coordinator?.settings?.prose?.isEditing == false }
             if gestureRecognizer === blockTap {
-                return editBlockAt != nil || tapTaskAt != nil || tapNoteLinkAt != nil
-                    || coordinator?.settings?.prose?.isEditing == false
+                return tapNoteLinkAt != nil || coordinator?.settings?.sourceSelection != nil
             }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
@@ -2005,29 +1521,20 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             narrationPress = nil
         }
 
-        @objc private func editTappedBlock(_ tap: UITapGestureRecognizer) {
+        @objc private func handleTap(_ tap: UITapGestureRecognizer) {
             let point = tap.location(in: self)
-            if isEditable, let settings = coordinator?.settings, markedTextRange == nil,
-               text.utf8.elementsEqual(settings.document.text.utf8), let character = characterRange(at: point),
-               selectionRects(for: character).contains(where: { $0.rect.contains(point) }),
-               settings.tapCitation(at: offset(from: beginningOfDocument, to: character.start)) { return }
             let local = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
             if let offset = ReaderMarkdownTextView.character(at: local, in: text as NSString, layout: layoutManager,
                                                                container: textContainer),
-               tapNoteLinkAt?(offset) == true || tapTaskAt?(offset) == true || editBlockAt?(offset) == true {
+               tapNoteLinkAt?(offset) == true {
                 return
             }
             _ = placeBrowseCaret(at: point)
         }
 
-        @objc private func editDoubleTappedLine(_ tap: UITapGestureRecognizer) {
-            guard placeBrowseCaret(at: tap.location(in: self)) else { return }
-            coordinator?.settings?.beginProseEditing(at: noteSelection)
-        }
-
         @discardableResult
         private func placeBrowseCaret(at point: CGPoint) -> Bool {
-            guard let settings = coordinator?.settings, settings.prose?.isEditing == false,
+            guard let settings = coordinator?.settings, settings.sourceSelection != nil,
                   text.utf8.elementsEqual(settings.document.text.utf8),
                   let position = closestPosition(to: point) else { return false }
             browseColumn = nil
@@ -2097,18 +1604,12 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         // Use the designated initializer so UIKit initializes the subclass's caret and input view.
         let view = TextView(frame: .zero, textContainer: container)
         view.installWordSelection(offersLinkPreview: makeNoteLinkPreview != nil)
-        view.isEditable = prose?.isEditing == true
+        view.isEditable = false
         view.isSelectable = true
         view.coordinator = context.coordinator
-        if prose != nil {
-            view.accessibilityIdentifier = "MarkdownLivePreview"
-            view.smartQuotesType = .no
-            view.smartDashesType = .no
-            view.smartInsertDeleteType = .no
-        }
+        if sourceSelection != nil { view.accessibilityIdentifier = "MarkdownLivePreview" }
         view.backgroundColor = .clear
         view.delegate = context.coordinator
-        view.pasteDelegate = context.coordinator
         if viewport == nil {
             view.isScrollEnabled = false
             view.textContainerInset = .zero
@@ -2138,7 +1639,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                                           changed: noteLinks != previous?.noteLinks || !document.source.utf8.elementsEqual(previous?.document.source.utf8 ?? "".utf8))
             view.copyFormula = document.copyWithFormulas(in:)
             view.chineseWord = document.chineseWord(at:)
-            view.editBlockAt = editBlockAt
             if noteLinks.isEmpty {
                 view.tapNoteLinkAt = nil
             } else {
@@ -2151,28 +1651,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                     return true
                 }
             }
-            if prose != nil {
-                view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }
-            } else {
-                view.tapTaskAt = nil
-            }
-            view.proseUndo = prose?.isEditing == true ? prose?.undo : nil
         }
-        let mode = prose?.isEditing
-        let returningToBrowse = mode == false && previous?.prose?.isEditing == true
-        if previous?.prose?.isEditing != mode {
-            Task { @MainActor [weak view, weak coordinator] in
-                guard let view, let settings = coordinator?.settings, settings.prose?.isEditing == mode else { return }
-                view.isEditable = mode == true
-                guard mode != nil, view.window != nil else { return }
-                if view.isFirstResponder { view.reloadInputViews() }
-                else { view.becomeFirstResponder() }
-                let selection = settings.restoredSelection(fallback: view.selectedRange)
-                (view as? TextView)?.restoreBrowseCaret(at: selection, reset: false, show: returningToBrowse)
-                if mode == true { view.scrollRangeToVisible(view.selectedRange) }
-            }
-        }
-        guard view.markedTextRange == nil else { return }
         viewport?.firstVisible = { [weak view] document in
             guard let view, view.noteViewportText.utf8.elementsEqual(document.text.utf8) else { return nil }
             return view.firstVisibleNoteCharacter(accepts: document.isReadableNarrationCharacter)
@@ -2181,9 +1660,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
             else { return nil }
             return (Data(settings.document.source.utf8), anchor)
-        }
-        noteViewport?.commitMarkedText = { [weak view] in
-            if let view, view.markedTextRange != nil { view.unmarkText() }
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
@@ -2211,8 +1687,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         if restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport) { return }
         if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
-            if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
-               view.isFirstResponder { view.scrollRangeToVisible(selection) }
         }
     }
 }
