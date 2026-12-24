@@ -440,7 +440,7 @@ private enum Properties {
         func isLength(_ token: String, nonnegative: Bool) -> Bool {
             if let number = Double(token) { return number.isFinite && (!nonnegative || number >= 0) }
             return CSSNumeric(token, nonnegative: nonnegative,
-                              allowsViewportUnits: true, allowsFontMetrics: false) != nil
+                              allowsViewportUnits: true, allowsFontMetrics: name != "stroke-width") != nil
         }
         switch name {
         case "fill", "stroke":

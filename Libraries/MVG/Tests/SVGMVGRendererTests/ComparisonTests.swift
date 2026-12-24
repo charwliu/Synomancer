@@ -418,6 +418,22 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(expected == actual)
     }
 
+    func testEllipseDashStartsAtThreeOClock() async throws {
+        let drawing = try scene("""
+        <svg width="128" height="96">
+          <g font-size="18" stroke-dasharray="1em 1000">
+            <ellipse cx="60" cy="45" rx="28" ry="20" fill="none" stroke="green" stroke-width="4" font-size="32"/>
+          </g>
+        </svg>
+        """)
+        let rgba = try await compare(drawing, label: "ellipse-dash-start")
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { rgba[4 * (y * 128 + x) + 3] }
+        XCTAssertGreaterThan(alpha(87, 49), 220)
+        XCTAssertEqual(alpha(60, 25), 0)
+        XCTAssertEqual(alpha(32, 45), 0)
+        XCTAssertEqual(alpha(64, 65), 0)
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

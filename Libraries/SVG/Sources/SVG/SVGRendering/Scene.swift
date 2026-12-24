@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CSS
+@_spi(Values) import CSS
 import GraphicsCore
 
 /**
@@ -744,7 +744,7 @@ final class SceneBuilder {
                     bounds = measure.bounds
                     if geometry != nil { break }
                     let paint = try draw(path, style: style, user: user, measure: measure,
-                                          world: world, node: node, shared: shared)
+                                          world: world, node: node, id: id, shared: shared)
                     if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
                         if ["rect", "circle", "ellipse"].contains(node.name) {
                             let box = measure.bounds, width = stroke.width
@@ -801,19 +801,54 @@ final class SceneBuilder {
         var lengths: ShapeFontLengths?
         return try shape.path { units, basis in
             if let lengths { return try lengths.context(for: units, basis: basis, viewport: shape.user) }
-            let frames = usingSceneAncestry
-                ? Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed()) : []
-            var inherited: [CSSComputedStyle] = []
-            var ancestor = document.nodes[frames.first?.id ?? id].parent
-            while let current = ancestor {
-                inherited.append(try gradients.style(current))
-                ancestor = document.nodes[current].parent
-            }
-            let styles = Array(inherited.reversed()) + frames.map(\.style) + [shape.style]
-            try gradients.charge(styles.count)
+            let styles = try fontStyles(id, style: shape.style, usingSceneAncestry: usingSceneAncestry)
             let resolved = try ShapeFontLengths(styles: styles, viewport: viewport.size, shaper: text as? any SVGTextShaper)
             lengths = resolved
             return try resolved.context(for: units, basis: basis, viewport: shape.user)
+        }
+    }
+
+    private func fontStyles(_ id: Int, style: CSSComputedStyle, usingSceneAncestry: Bool,
+                            inlineStyles: [Int: CSSComputedStyle] = [:]) throws -> [CSSComputedStyle] {
+        var frames = usingSceneAncestry
+            ? Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed()) : []
+        if frames.last?.id == id { frames.removeLast() }
+        var inherited: [CSSComputedStyle] = []
+        var ancestor = document.nodes[frames.first?.id ?? id].parent
+        while let current = ancestor {
+            inherited.append(try gradients.style(current))
+            ancestor = document.nodes[current].parent
+        }
+        var styles = Array(inherited.reversed()) + frames.map(\.style)
+        // Text fragments share the root text frame. Their inline ancestry
+        // comes from the instance's computed text styles.
+        var inline: [CSSComputedStyle] = []
+        var parent = document.nodes[id].parent
+        while let node = parent, node != frames.last?.id, let declared = inlineStyles[node] {
+            inline.append(declared)
+            parent = document.nodes[node].parent
+        }
+        styles += inline.reversed()
+        styles.append(style)
+        try gradients.charge(styles.count)
+        return styles
+    }
+
+    func dashFontContext(_ id: Int, style: CSSComputedStyle, user: Size2D,
+                         inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String, Set<String>, Double) throws -> CSSLengthContext {
+        var ancestry: [CSSComputedStyle]?
+        var measurements: [Int: ShapeFontLengths] = [:]
+        return { property, units, basis in
+            let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
+            ancestry = styles
+            // Inherited computed lengths retain the declaring element's
+            // font metrics. Percentages still use the receiving viewport.
+            var owner = styles.count - 1
+            while owner > 0, styles[owner].inheritsProperty(property) { owner -= 1 }
+            let lengths = try measurements[owner] ?? ShapeFontLengths(styles: Array(styles[...owner]),
+                viewport: self.viewport.size, shaper: self.text as? any SVGTextShaper)
+            measurements[owner] = lengths
+            return try lengths.context(for: units, basis: basis, viewport: user)
         }
     }
 }

@@ -60,12 +60,6 @@ extension SceneBuilder {
             let shape = document.nodes[target]
             let style = try gradients.style(target)
             path = try shapePath(Shapes(user: user, style: style, node: shape), id: target, usingSceneAncestry: false)
-            // The shared rounded-rect builder starts at twelve o’clock.
-            // SVG ellipse and circle equivalent paths start at three.
-            if (shape.name == "circle" || shape.name == "ellipse"), path.count == 6,
-               case .cubic(_, _, let right) = path[1] {
-                path = [.move(right), path[2], path[3], path[4], path[1], .close]
-            }
             transform = try svgElementTransform(style["transform"]?.tokens)
         }
         guard path.count <= segments else { throw SVGError.limitExceeded }
@@ -329,7 +323,9 @@ extension SceneBuilder {
                                               world: world, strokeWidth: strokeWidth)
         }
         guard let paint = try part.style.svgPaint(user, bounds: space.bounds, resolver: gradients, patterns: patterns,
-                                                  context: output.context, world: world) else { return }
+                                                  context: output.context, world: world,
+                                                  dashFontContext: dashFontContext(part.node, style: part.style, user: user,
+                                                                                  inlineStyles: content.styles)) else { return }
         let commandStart = output.commands.count
         let groupIndex = try part.node == root ? nil : reserveGroup(part.style)
         let start = output.regions.count

@@ -36,12 +36,16 @@ extension Size2D {
  * @return 解析后的双精度用户坐标长度。
  * @throws SVGError.invalidGeometry 当长度语法非法或求值失败时抛出。
  */
-func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Double = 0) throws -> Double {
+func svgLength(_ token: String?, basis: Double, viewport: Size2D, fallback: Double = 0,
+               fontContext: ((Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> Double {
     guard let token, token != "auto" else { return fallback }
     let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
     if let n = Double(value), n.isFinite { return n }
-    guard let expression = CSSNumeric(value, allowsViewportUnits: true, allowsFontMetrics: false) else {
+    guard let expression = CSSNumeric(value, allowsViewportUnits: true, allowsFontMetrics: fontContext != nil) else {
         throw SVGError.invalidGeometry
+    }
+    if let fontContext, !expression.fontUnits.isEmpty {
+        return try expression.resolve(in: fontContext(expression.fontUnits, basis))
     }
     return try expression.resolve(in: CSSLengthContext(basis: basis, em: 16, rem: 16, ex: 0, ch: 0, viewport: viewport))
 }
@@ -122,8 +126,15 @@ struct Shapes {
                 (rx, ry) = try radii()
                 guard rx > 0, ry > 0 else { return [] }
             }
-            return try Self.rounded((length("cx", user.width) ?? 0) - rx, (length("cy", user.height) ?? 0) - ry,
-                               rx * 2, ry * 2, rx, ry)
+            let outline = try Self.rounded((length("cx", user.width) ?? 0) - rx,
+                                           (length("cy", user.height) ?? 0) - ry,
+                                           rx * 2, ry * 2, rx, ry)
+            // A fully rounded box has exactly four quarter curves. SVG starts
+            // equivalent circle and ellipse paths at the rightmost vertex.
+            guard outline.count == 6, case .cubic(_, _, let right) = outline[1] else {
+                throw SVGError.invalidGeometry
+            }
+            return [.move(right), outline[2], outline[3], outline[4], outline[1], .close]
         case "line":
             return try [.move(Point2D(x("x1"), y("y1"))), .line(Point2D(x("x2"), y("y2")))]
         default: throw SVGError.unsupported(node.name)

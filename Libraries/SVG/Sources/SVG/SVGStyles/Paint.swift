@@ -137,17 +137,20 @@ extension CSSComputedStyle {
      * @throws SVGError 当颜色、渐变、描边参数、虚线数量限制或填充规则无效时抛出。
      */
     func svgPaint(_ user: Size2D, bounds: Rect2D, resolver: GradientResolver,
-                  patterns: [String: PatternPaint], context: MarkerContext?, world: Affine2D) throws -> Paint? {
+                  patterns: [String: PatternPaint], context: MarkerContext?, world: Affine2D,
+                  dashFontContext: @escaping (String, Set<String>, Double) throws -> CSSLengthContext) throws -> Paint? {
         let fill = try paintBrush("fill", user: user, bounds: bounds, resolver: resolver,
                                   pattern: patterns["fill"], context: context, world: world)
         var stroke = try paintBrush("stroke", user: user, bounds: bounds, resolver: resolver,
                                     pattern: patterns["stroke"], context: context, world: world)
         var style: StrokeStyle?
         if stroke != nil {
-            func distance(_ token: String?) throws -> Double {
-                try svgLength(token, basis: user.diagonal, viewport: user)
+            func dashLength(_ token: String?, property: String) throws -> Double {
+                try svgLength(token, basis: user.diagonal, viewport: user) { units, basis in
+                    try dashFontContext(property, units, basis)
+                }
             }
-            let width = try distance(self["stroke-width"]?.tokens ?? "1")
+            let width = try svgLength(self["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
             if width <= 0 { stroke = nil }
             else {
                 let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
@@ -159,11 +162,12 @@ extension CSSComputedStyle {
                 var dash: [Double] = []
                 if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
                     guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
-                    dash = try tokens.map { try distance(String($0)) }
+                    dash = try tokens.map { try dashLength(String($0), property: "stroke-dasharray") }
                     if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
                 }
                 style = try StrokeStyle(width: width, join: join, startCap: cap, endCap: cap,
-                    miterLimit: max(1, miter), dash: dash, phase: distance(self["stroke-dashoffset"]?.tokens))
+                    miterLimit: max(1, miter), dash: dash,
+                    phase: dashLength(self["stroke-dashoffset"]?.tokens, property: "stroke-dashoffset"))
             }
         }
         guard fill != nil || stroke != nil else { return nil }

@@ -138,6 +138,30 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(styles[2].dash, [2, 1])
     }
 
+    func testCircleAndEllipseStrokeUseSVGStartPointAndDeclaredDashFont() throws {
+        let drawing = try document("""
+        <svg width="200" height="100" fill="none" stroke="green" font-size="10">
+          <g font-size="20" stroke-dasharray="2em 10%" stroke-dashoffset="-0.5em">
+            <circle cx="50" cy="35" r="20" font-size="40"/>
+            <ellipse cx="125" cy="35" rx="30" ry="15" font-size="40" stroke-dashoffset="0.25em"/>
+          </g>
+        </svg>
+        """).scene()
+        let strokes = paths(drawing)
+        XCTAssertEqual(strokes.count, 2)
+        XCTAssertEqual(strokes.first?.elements.first, .move(Point2D(x: 70, y: 35)))
+        XCTAssertEqual(strokes.last?.elements.first, .move(Point2D(x: 155, y: 35)))
+        let diagonal = hypot(200.0, 100.0) / sqrt(2.0)
+        for item in strokes {
+            let dash = try XCTUnwrap(item.paint.style?.dash)
+            guard dash.count == 2 else { return XCTFail("Expected a dash and a percentage gap") }
+            XCTAssertEqual(dash[0], 40, accuracy: 1e-8)
+            XCTAssertEqual(dash[1], diagonal * 0.1, accuracy: 1e-8)
+        }
+        XCTAssertEqual(try XCTUnwrap(strokes.first?.paint.style?.phase), 30 + diagonal * 0.1, accuracy: 1e-8)
+        XCTAssertEqual(strokes.last?.paint.style?.phase, 10)
+    }
+
     func testSwitchSelectsFirstEligibleChildBeforeDisplay() throws {
         let doc = try document("""
         <svg width="120" height="50" xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:foreign">

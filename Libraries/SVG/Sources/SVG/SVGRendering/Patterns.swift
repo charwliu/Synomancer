@@ -91,7 +91,7 @@ extension SceneBuilder {
      * @throws 当画笔、图案、标记解析或表面预算检查失败时抛出错误。
      */
     func draw(_ path: [PathElement2D], style: CSSComputedStyle, user: Size2D,
-              measure: PathMeasure, world: Affine2D, node: Element, shared: PathStyle?) throws -> Paint? {
+              measure: PathMeasure, world: Affine2D, node: Element, id: Int, shared: PathStyle?) throws -> Paint? {
         if output.clipping {
             let rule: FillRule = style["clip-rule"]?.tokens == "evenodd" ? .evenOdd : .nonZero
             let paint = try Paint(fill: .color(white()), rule: rule)
@@ -111,7 +111,8 @@ extension SceneBuilder {
                                               strokeWidth: strokeWidth)
         }
         let paint = try style.svgPaint(user, bounds: measure.bounds, resolver: gradients,
-                                       patterns: patterns, context: output.context, world: world)
+                                       patterns: patterns, context: output.context, world: world,
+                                       dashFontContext: dashFontContext(id, style: style, user: user))
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
         let marked = markers.contains { $0 != nil } && ["path", "polyline", "polygon", "line"].contains(node.name)
