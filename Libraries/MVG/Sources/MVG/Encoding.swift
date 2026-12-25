@@ -170,7 +170,8 @@ struct Encoding {
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
             case .paint(let paint):
-                try brush(paint, images: images, transform: t, nearest: draw.nearestImage, periodic: draw.periodicImage)
+                try brush(paint, images: images, transform: t, nearest: draw.nearestImage,
+                          periodic: draw.periodicImage, stable: draw.stableImage)
             case .end: break
             }
         }
@@ -365,7 +366,7 @@ struct Encoding {
     }
 
     private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>],
-                                transform: Transform, nearest: Bool, periodic: Bool) throws {
+                                transform: Transform, nearest: Bool, periodic: Bool, stable: Bool) throws {
         switch paint {
         case .solid(let color):
             draws.append(68)
@@ -396,8 +397,12 @@ struct Encoding {
             let aligned = transform.x == Point(1, 0) && transform.y == Point(0, 1)
                 && transform.origin.rounded(.toNearestOrEven) == transform.origin
             // Medium quality is a linear, wrapping read for a rasterized vector tile.
-            let quality: UInt32 = periodic ? 0x8000_5000 : (aligned || nearest ? 0x8000_4000 : 0x8000_6000)
-            let sampling = quality | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
+            let quality: UInt32
+            if periodic { quality = 1 }
+            else if aligned || nearest { quality = 0 }
+            else if stable && !wide { quality = 3 }
+            else { quality = 2 }
+            let sampling = 0x8000_4000 | quality << 12 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
             data += [wide ? alpha.bitPattern : 0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
         }

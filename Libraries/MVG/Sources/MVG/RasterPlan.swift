@@ -83,7 +83,7 @@ private extension Scene.Draw {
         guard case .paint(.image(_, let opacity, let mode)) = operation else { return self }
         return .init(path: path, transform: transform, rule: rule, stroke: stroke,
                      operation: .paint(.image(slot, opacity: opacity, extend: mode)),
-                     nearestImage: nearestImage, periodicImage: periodicImage)
+                     nearestImage: nearestImage, periodicImage: periodicImage, stableImage: stableImage)
     }
 }
 

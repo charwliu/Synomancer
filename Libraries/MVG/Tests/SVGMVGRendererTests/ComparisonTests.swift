@@ -1530,13 +1530,15 @@ extension ComparisonTests {
                     tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 4,
                         from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
                 }
-                var metalError = 0, cropError = 0, tieDistance = 0.0
+                var metalError = 0, cropError = 0
                 for y in 0..<region.height {
                     for x in 0..<region.width {
                         let pageX = x + region.x, pageY = y + region.y
                         let source = CGPoint(x: Double(pageX) + 0.5, y: Double(pageY) + 0.5).applying(inverse)
                         let coordinate = (source.y - sourceBox.minY) * texelsPerY - 0.5
-                        let row = Int(floor(coordinate)), weight = coordinate - Double(row)
+                        let row = Int(floor(coordinate))
+                        let fraction = coordinate - Double(row)
+                        let weight = summed ? (fraction * 256).rounded() / 256 : fraction
                         let interpolated = zip(texel(row), texel(row + 1)).map {
                             Double($0) * (1 - weight) + Double($1) * weight
                         }
@@ -1550,21 +1552,13 @@ extension ComparisonTests {
                             if !full.isEmpty {
                                 let delta = abs(actual - Int(full[fullOffset + channel]))
                                 cropError = max(cropError, delta)
-                                if delta > 0 {
-                                    tieDistance = max(tieDistance, abs(reference - floor(reference) - 0.5))
-                                }
                             }
                         }
                     }
                 }
-                print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError) tieDistance=\(tieDistance)")
+                print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError)")
                 XCTAssertLessThanOrEqual(metalError, 1, label)
-                if summed {
-                    XCTAssertLessThanOrEqual(cropError, 1, label)
-                    XCTAssertLessThanOrEqual(tieDistance, 0.001, label)
-                } else {
-                    XCTAssertEqual(cropError, 0, label)
-                }
+                XCTAssertEqual(cropError, 0, label)
                 if full.isEmpty { full = bytes }
             }
 

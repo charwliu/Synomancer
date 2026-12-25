@@ -2420,6 +2420,21 @@ Quartz 插值，Metal 按输出像素中心计算插值。20,000 像素宽的图
 其余 5 处仅在 8 位通道的半级舍入点相差 1。
 [盒式高斯的独立像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百三十四阶段仿射盒式高斯的像素舍入
+
+前一阶段的五处 1 LSB 差异出现在 Metal 将已滤波并应用蒙版的离屏图层合成到输出时。
+局部重放改变了仿射变换的平移基准，浮点计算在 8 位通道的半级舍入点两侧落入不同的
+结果。盒式参数、采样边界和共享预算沿用原纹素网格上的计算。
+
+Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制及现有的放大权重计算后，
+将两个插值权重量化到 1/256。局部重放与整图使用同一规则。宽色域浮点输出继续按浮点
+权重采样。
+
+独立对照先计算盒式核的各分带系数和蒙版纹素，再分别使用 Quartz 插值和 Metal 的
+固定步长插值。定向测试要求旋转与斜切的全部局部区域与整图裁切逐字节一致，继续核查
+盒式参数、离屏尺寸和预算边界。
+[舍入与独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

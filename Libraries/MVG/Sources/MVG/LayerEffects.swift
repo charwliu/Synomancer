@@ -150,14 +150,15 @@ struct EffectLayer: Sendable {
     var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } + inputs.sorted { $0.key < $1.key }.map(\.value) }
 
     func samplingBorder(width: Double, height: Double, scale: SIMD2<Double>)
-        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?)? {
-        if filters.isEmpty { return (.init(repeating: 1), nil) }
+        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?, usesSummedBoxes: Bool)? {
+        if filters.isEmpty { return (.init(repeating: 1), nil, false) }
         guard let w = Int(exactly: width), let h = Int(exactly: height) else { return nil }
         let (pixels, overflow) = w.multipliedReportingOverflow(by: h)
         guard !overflow else { return nil }
         // One texel for the final image interpolation. Add the reach of every
         // spatial pass so reads from intermediate results also stay in bounds.
         var border = SIMD2<Double>(repeating: 1)
+        var usesSummedBoxes = false
         for (slot, filter) in filters.enumerated() where inputs[slot] == nil {
             switch filter {
             case .offset(let x, let y, let aligned):
@@ -171,7 +172,9 @@ struct EffectLayer: Sendable {
                                                       referencePixels: pixels, workPixels: nil) else { return nil }
                     switch kernel {
                     case .direct(let weights): border[axis] += Double(weights.count - 1)
-                    case .summedBoxes(let boxes): border[axis] += Double(boxes.map(\.radius).max() ?? 0)
+                    case .summedBoxes(let boxes):
+                        border[axis] += Double(boxes.map(\.radius).max() ?? 0)
+                        usesSummedBoxes = true
                     }
                 }
             case .reference, .matrix, .flood, .componentTransfer, .composite, .blend:
@@ -180,7 +183,7 @@ struct EffectLayer: Sendable {
                 return nil
             }
         }
-        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h)) : nil
+        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h), usesSummedBoxes) : nil
     }
 }
 
@@ -232,8 +235,9 @@ extension PageReplay {
         // the inverse corners enclosed, along with all finite filter reads.
         let localMask = layer.mask != nil && (layer.filters.isEmpty || !axisAligned)
         let oversizedFilter = !layer.filters.isEmpty && !fitsSurface(sample)
-        if localMask || oversizedFilter, !visible.contains(aligned),
-           let border = layer.samplingBorder(width: w, height: h, scale: .init(sx, sy)) {
+        let border = localMask || oversizedFilter
+            ? layer.samplingBorder(width: w, height: h, scale: .init(sx, sy)) : nil
+        if let border, !visible.contains(aligned) {
             let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
             let region = visible.applying(deviceToPixels).integral.insetBy(dx: -border.padding.x, dy: -border.padding.y)
             sample = sample.intersection(region)
@@ -273,9 +277,11 @@ extension PageReplay {
             scene.beginClip(.rect(Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)),
                             blend: layer.blend)
         }
-        scene.fill(.rect(0, 0, Float(size.width), Float(size.height)), with: .image(textures.count, opacity: layer.opacity),
-                   transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
-                                        Float(mapping.tx), Float(mapping.ty)))
+        scene.draws.append(.init(path: .rect(0, 0, Float(size.width), Float(size.height)),
+            transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
+                                 Float(mapping.tx), Float(mapping.ty)),
+            rule: .nonZero, stroke: nil, operation: .paint(.image(textures.count, opacity: layer.opacity)),
+            stableImage: border?.usesSummedBoxes == true && localMask && !axisAligned))
         if !layer.outputIsCropped || layer.blend != .normal { scene.endClip() }
         textures.append(.effect(source))
     }

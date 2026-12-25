@@ -192,6 +192,7 @@ public struct Scene: Sendable {
         let operation: Operation
         var nearestImage = false
         var periodicImage = false
+        var stableImage = false
     }
     var draws: [Draw] = []
     public var background: RGBA

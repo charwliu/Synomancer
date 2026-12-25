@@ -45,6 +45,7 @@ constant uint IMAGE_QUALITY_LOW = 0;
 constant uint IMAGE_QUALITY_MEDIUM = 1;
 /// @brief 图像质量等级：高。
 constant uint IMAGE_QUALITY_HIGH = 2;
+constant uint IMAGE_QUALITY_STABLE = 3;
 
 constant uint IMAGE_SOURCE_ATLAS = 0;
 constant uint IMAGE_SOURCE_EXTERNAL = 1;

@@ -439,6 +439,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             }
             case IMAGE_QUALITY_MEDIUM:
             case IMAGE_QUALITY_HIGH:
+            case IMAGE_QUALITY_STABLE:
             default:
             {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
@@ -463,9 +464,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                             float4 size = image.extents.xyxy;
                             neighbors = select(neighbors, neighbors + size, neighbors < 0.0f);
                             uv_quad = select(neighbors, neighbors - size, neighbors >= size) + image.atlas_offset.xyxy;
-                            // Use the same fixed interpolation grid after local replay
-                            // rebases the affine transform around a different sample origin.
-                            uv_frac = floor(fract(atlas_uv) * 256.0f + 0.5f) / 256.0f;
+                            uv_frac = fract(atlas_uv);
                         } else {
                             float2 clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
                             uv_quad = float4(floor(clamped), ceil(clamped));
@@ -473,6 +472,11 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                             // Sharpen magnified edges with a monotone cubic weight.
                             float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
                             uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));
+                        }
+                        if (image.quality == IMAGE_QUALITY_MEDIUM || image.quality == IMAGE_QUALITY_STABLE) {
+                            // Keep sample weights on the same grid when local replay
+                            // rebases the affine transform around a different origin.
+                            uv_frac = floor(uv_frac * 256.0f + 0.5f) / 256.0f;
                         }
 
                         float4 a = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
