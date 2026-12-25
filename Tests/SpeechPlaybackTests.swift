@@ -301,6 +301,22 @@ struct SpeechPlaybackTests {
         let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
         precondition(english.count == 1 && english[0].voice?.language == "en-US")
         precondition(english.map { SpeechReadingVoice.spokenText($0, usesQwen: false) } == ["A book that I read."])
+        let englishVoice = english[0].voice
+        let apostropheCases = [
+            "I don’t, you can’t.", "Don’t you?", "I don't, you can't.", "Don't you?",
+            "I’m sure he’d agree.", "I'm sure he'd agree.",
+            "It’s John’s book, and we’ll read it.", "It's John's book, and we'll read it.",
+            "They’ve said we’re ready.", "They've said we're ready.",
+        ]
+        for text in apostropheCases {
+            let run = SpeechReadingVoice.Run(text: text, voice: englishVoice)
+            for usesQwen in [true, false] {
+                precondition(SpeechReadingVoice.spokenPassages(run, usesQwen: usesQwen) == [text],
+                             "Apostrophe text changed: \(text), usesQwen: \(usesQwen)")
+            }
+        }
+        let letters = SpeechReadingVoice.Run(text: "Press T, then ‘Z’ or 'F'.", voice: englishVoice)
+        precondition(SpeechReadingVoice.spokenPassages(letters, usesQwen: true) == ["Press tee, then ‘zee’ or 'eff'."])
         let inches = "+ 1/512 inch\n+ 1/1,024 inch + 1/2,048 inch + 1/4,096 inch + 1/8,192 inch + 1/16,384 inch"
             + " + 1/32,768 inch + 1/65,536 inch + 1/131,072 inch + 1/262,144 inch …"
         let inchRun = SpeechReadingVoice.runs(text: inches, language: nil, available: [], usesQwen: true)[0]

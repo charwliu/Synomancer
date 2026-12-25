@@ -12,7 +12,8 @@ enum SpeechReadingVoice {
     private static let identifierPattern = #"(?<![\p{Latin}0-9])(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+(?![\p{Latin}0-9])"#
     private static let identifier = try! NSRegularExpression(pattern: identifierPattern)
     private static let identifierParts = try! NSRegularExpression(pattern: #"[A-Za-z]+|[0-9]+"#)
-    private static let standaloneLetter = try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}])[A-Za-z](?![\p{Latin}\p{N}])"#)
+    private static let standaloneLetter = try! NSRegularExpression(
+        pattern: #"(?<![\p{Latin}\p{N}])(?<!\p{Latin}['’])[A-Za-z](?![\p{Latin}\p{N}]|['’]\p{Latin})"#)
     private static let englishPhrase = try! NSRegularExpression(pattern: #"\p{Latin}+(?:[ \t]+\p{Latin}+)+"#)
     private static let bulletPrefix = try! NSRegularExpression(pattern: #"(?m)^\h*[•‣◦▪▫●○∙]\h*"#)
     private static let ellipsis = try! NSRegularExpression(pattern: #"\h*(?:[.．](?:\h*[.．]){2,}|[…⋯]+)\h*"#)
