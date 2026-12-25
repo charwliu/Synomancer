@@ -2609,6 +2609,22 @@ resvg 0.51.0 重绘的比较阈值。沿这条子区域路径构造的新对照�
 结果透传和重新生成覆盖率，并核对 Metal 局部重放与整图裁切。
 [独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十八阶段 feMerge 输出裁剪
+
+第 147 阶段的两种字体配置合计有 119 个固定 PNG 差异和 98 个新版重绘差异。复核滤镜
+合成时，resvg 的三个 `feMerge` 用例均通过，覆盖线性 RGB、sRGB 和仿射变换。新增
+共享半像素边界的显式子区域对照，验证合并原语本身的覆盖率。
+
+`feMerge` 将裁剪写到最后一个合成步骤，最终合成沿用该覆盖率。
+命名引用、零偏移和零半径模糊继续透传。没有子区域裁剪的多分支结果仍按滤镜域裁剪，
+空合并保持透明。
+
+独立参考先按源上合成公式计算各分支的 Alpha，再乘以子区域和像素的交集面积。临近
+滤镜边界的样点中，单分支、双分支和经命名透传的三分支在修复前均少了一半覆盖率，
+Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆盖隐式合并区域、
+空合并、后续原语重新生成覆盖率，以及 Metal 局部重放和整图裁切的一致性。
+[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

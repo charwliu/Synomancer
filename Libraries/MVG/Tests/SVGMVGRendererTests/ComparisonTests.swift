@@ -1121,6 +1121,47 @@ extension ComparisonTests {
         }
     }
 
+    func testMergePreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
+        let area = #"x="6.5" y="10.5" width="14" height="8""#
+        let first = #"<feMergeNode in="first"/>"#
+        let second = #"<feMergeNode in="second"/>"#
+        let twoLayers = first + second
+        let twoLayerAlpha = 0.25 + 0.5 * (1 - 0.25)
+        let variants = [
+            ("single", first, area, "", clipped, 0.5),
+            ("multiple", twoLayers, area, "", clipped, twoLayerAlpha),
+            ("named", twoLayers + first, area,
+             #"<feFlood flood-color="red"/><feOffset in="merged"/><feGaussianBlur stdDeviation="0"/>"#,
+             clipped, 0.5 + twoLayerAlpha * (1 - 0.5)),
+            ("implicit", twoLayers, "", "", region, twoLayerAlpha),
+            ("empty", "", area, "", clipped, 0.0),
+            ("new-coverage", twoLayers, area, #"<feComposite operator="arithmetic" k4="1"/>"#, region, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 9, height: 9),
+                     try PixelRegion(x: 16, y: 14, width: 10, height: 10)]
+        for (label, nodes, placement, after, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16">
+                  <feComposite operator="arithmetic" k4="0.5" result="first"/>
+                  <feComposite operator="arithmetic" k4="0.25" result="second"/>
+                  <feMerge \(placement) result="merged">\(nodes)</feMerge>
+                  \(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "merge-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

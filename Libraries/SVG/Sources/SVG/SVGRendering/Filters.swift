@@ -770,6 +770,9 @@ extension SceneBuilder {
                 let needsOutputCrop = needsClip && !redundantCrop
                 let area = needsOutputCrop ? visible : nil
                 appendMerge(operands, area: area, steps: &steps, options: &options)
+                if area != nil, !operands.isEmpty {
+                    resultsWithOutputCrop.insert(steps.count - 1)
+                }
                 cropped = inputsCropped || needsOutputCrop
             case "feComposite":
                 let area = needsClip ? visible : nil
