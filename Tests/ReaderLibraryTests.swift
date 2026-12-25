@@ -41,6 +41,7 @@ struct EBookReadingSurface: View {
 @MainActor
 final class SpeechSynthesizer {
     static let shared = SpeechSynthesizer()
+    var readsWholeParagraphs = false
     var onRead: ((SpeechReadingStream, UUID, ((SpeechReadingStream.Position) -> Void)?) -> Void)?
 
     func read(_ stream: SpeechReadingStream, for owner: UUID,
@@ -3168,6 +3169,14 @@ struct ReaderLibraryTests {
         let bodySegment = try await bodySpeech.load(bodySpeech.position)!
         precondition(bodySegment.text == "\(recognized.text)\n\(paragraph.text)", bodySegment.text)
         precondition(bodySegment.pageRegions == [recognized.bounds, paragraph.bounds])
+        let paragraphSpeech = ReaderPDFSpeech.stream(for: fullSelection, in: document, recognition: [0: rows],
+                                                      wholeParagraphs: true)
+        let firstParagraph = try await paragraphSpeech.load(paragraphSpeech.position)!
+        let secondParagraph = try await paragraphSpeech.load(firstParagraph.end)!
+        precondition(firstParagraph.text == recognized.text && firstParagraph.pageRegions == [recognized.bounds])
+        precondition(secondParagraph.text == paragraph.text && secondParagraph.pageRegions == [paragraph.bounds])
+        let noMoreParagraphs = try await paragraphSpeech.load(secondParagraph.end)
+        precondition(noMoreParagraphs == nil)
         let chatPassage = ReaderAIPDFCitation.captureOCR(selected, in: document, fingerprint: String(repeating: "a", count: 64),
                                                          pageIDs: [ReaderPDFAnchor.originalID(at: 0)])
         precondition(chatPassage?.text == selected.extractedText)
@@ -13474,6 +13483,12 @@ struct ReaderLibraryTests {
                      "Unexpected language order: \(languages)")
         precondition(loads == [1, 2, 3, 4] && cursor.section == 3)
 
+        let paragraphs = EBookSpeech(start: start, end: nil, publication: publication, currentChapter: first,
+                                     byLanguageRun: false) { try publication.chapter(at: $0) }
+        let mixedParagraph = try await paragraphs.segment(after: start)!
+        precondition(mixedParagraph.text == "甲cooperate bonjour again乙。")
+        precondition(mixedParagraph.start == start && mixedParagraph.end.offset == first.narrationParagraphs()[0].upperBound)
+
         let insideEnglish = SpeechReadingStream.Position(section: 0, offset: source.range(of: "operate").location)
         let selection = EBookSpeech(start: insideEnglish, end: target, publication: publication,
                                          currentChapter: first) { try publication.chapter(at: $0) }
@@ -13685,7 +13700,8 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         for flow: ReaderWebAppearance.Flow in [.paginated, .scrolled] {
             let session = EBookSession(library: library, readingLease: nil)
-            defer { session.stop(); SpeechSynthesizer.shared.onRead = nil }
+            let speech = SpeechSynthesizer.shared
+            defer { session.stop(); speech.onRead = nil; speech.readsWholeParagraphs = false }
             session.setViewport(CGSize(width: 340, height: 290))
             await session.open(file: file, book: book, edition: nil, initialPosition: nil,
                                appearance: .init(flow: flow, columns: .single),
@@ -13695,11 +13711,20 @@ struct ReaderLibraryTests {
             }
             var stream: SpeechReadingStream?
             var didPlay: ((SpeechReadingStream.Position) -> Void)?
-            SpeechSynthesizer.shared.onRead = { input, owner, callback in
+            speech.onRead = { input, owner, callback in
                 precondition(owner == session.speechID)
                 stream = input
                 didPlay = callback
             }
+            speech.readsWholeParagraphs = true
+            session.readAloudFromContext(at: 0, on: layout)
+            let paragraphStream = stream!
+            let fullParagraph = try await paragraphStream.load(paragraphStream.position)!
+            precondition(fullParagraph.text == paragraph && fullParagraph.start == paragraphStream.position)
+            let nextChapter = try await paragraphStream.load(fullParagraph.end)!
+            precondition(nextChapter.start.section == 1 && nextChapter.text == "新的一章开始了。")
+            speech.readsWholeParagraphs = false
+
             session.readAloud()
             precondition(stream?.position == .init(section: 0, offset: layout.logicalRange(onPage: 0)!.lowerBound))
             session.readAloudFromContext(at: 0, on: layout)

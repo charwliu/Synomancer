@@ -23,19 +23,22 @@ final class EBookSpeech {
     private let linearSections: [Bool]
     private let language: String?
     private let bySentence: Bool
+    private let byLanguageRun: Bool
     private let pageEnd: (EBookChapter, Int) -> Int?
     private let loadChapter: @MainActor (Int) async throws -> EBookChapter
     private let currentChapter: EBookChapter
     private var cachedChapter: Chapter?
 
     init(start: Position, end: Position?, publication: any ReaderReflowPublication, currentChapter: EBookChapter,
-         bySentence: Bool = false, pageEnd: @escaping (EBookChapter, Int) -> Int? = { _, _ in nil },
+         bySentence: Bool = false, byLanguageRun: Bool = true,
+         pageEnd: @escaping (EBookChapter, Int) -> Int? = { _, _ in nil },
          loadChapter: @escaping @MainActor (Int) async throws -> EBookChapter) {
         self.start = start
         self.end = end
         self.linearSections = publication.spine.map(\.isLinear)
         self.language = publication.language
         self.bySentence = bySentence
+        self.byLanguageRun = byLanguageRun
         self.pageEnd = pageEnd
         self.loadChapter = loadChapter
         self.currentChapter = currentChapter
@@ -69,7 +72,7 @@ final class EBookSpeech {
             guard text.isScalarBoundary(lower), text.isScalarBoundary(upper) else {
                 throw EPUBError.invalidPackage
             }
-            if let fragment = try chapter.speech.next(in: lower..<upper, bySentence: bySentence,
+            if let fragment = try chapter.speech.next(in: lower..<upper, bySentence: bySentence, byLanguageRun: byLanguageRun,
                                                      pageEnd: { pageEnd(chapter.value, $0) }, render: {
                 $0.text.replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
             }) {

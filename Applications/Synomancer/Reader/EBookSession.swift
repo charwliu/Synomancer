@@ -3027,18 +3027,21 @@ final class EBookSession: ReaderReflowSession {
         let revision = sessionID
         var prepared: (layout: EBookLayout, spread: EBookFixedSpread?)?
         var began = false
+        let speech = SpeechSynthesizer.shared
+        let wholeParagraphs = speech.readsWholeParagraphs
         let source = EBookSpeech(start: start, end: end, publication: package, currentChapter: chapter,
-                                      bySentence: true, pageEnd: { [weak self] chapter, offset in
+                                      bySentence: !wholeParagraphs, byLanguageRun: !wholeParagraphs,
+                                      pageEnd: { [weak self] chapter, offset in
             guard let self, self.sessionID == revision,
                   let target = narrationLayout(for: chapter, prepared: prepared) else { return nil }
             prepared = target
-            guard let index = target.layout.pageIndex(forLogicalOffset: offset) else { return nil }
+            guard !wholeParagraphs, let index = target.layout.pageIndex(forLogicalOffset: offset) else { return nil }
             return target.layout.logicalRange(onPage: index)?.upperBound
         }) { index in
             try await chapterLoader.chapter(at: index)
         }
         do {
-            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onSegmentStarted: { [weak self] position in
+            try speech.read(source.stream(), for: speechID, onSegmentStarted: { [weak self] position in
                 defer { began = true }
                 guard let self, self.sessionID == revision else { return }
                 if end == nil {

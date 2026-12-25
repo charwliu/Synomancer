@@ -83,34 +83,6 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         self.preferences = preferences
     }
 
-    // Bound the audio prepared per passage and respect the KernStride CLI limit.
-    static func passages(_ text: String, maximumBytes: Int = 8192) -> [String] {
-        var slices: [String] = []
-        let scalars = text.unicodeScalars
-        var start = scalars.startIndex
-        while start < scalars.endIndex {
-            var end = start
-            var bytes = 0
-            var boundary = start
-            while end < scalars.endIndex {
-                let scalar = scalars[end]
-                guard bytes + scalar.utf8.count <= maximumBytes else { break }
-                bytes += scalar.utf8.count
-                scalars.formIndex(after: &end)
-                if bytes >= maximumBytes / 2, scalar.properties.isWhitespace || ".!?。！？；;".unicodeScalars.contains(scalar) {
-                    boundary = end
-                }
-            }
-            if end < scalars.endIndex, boundary != start { end = boundary }
-            slices.append(String(scalars[start..<end]))
-            start = end
-        }
-        return slices.compactMap {
-            let text = $0.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : text
-        }
-    }
-
     func speak(_ utterance: AVSpeechUtterance) {
         clearPlayback()
         current = utterance
@@ -762,7 +734,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 do {
                     let cache = try await SpeechCacheAccess.speechConfiguration(in: settings)
                     try Task.checkCancellation()
-                    let chunks = SpeechTextChunks.split(text, firstLimit: 256, limit: 256).flatMap {
+                    let chunks = SpeechTextChunks.split(text).flatMap {
                         SpeechReadingVoice.runs(text: $0, language: nil, available: [])
                     }
                     guard !chunks.isEmpty else { self?.finish(); return }
@@ -822,7 +794,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 kernStrideSystem.delegate = speechDelegate
                 kernStrideSystem.playbackSpeed = 1
                 renderedVoice = kernStrideSystem
-                pendingUtterances = ReaderVoice.passages(text).map { passage in
+                pendingUtterances = SpeechTextChunks.passages(text).map { passage in
                     let utterance = AVSpeechUtterance(string: passage)
                     utterance.voice = voice
                     utterance.volume = playbackVolume
@@ -849,6 +821,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     func isReading(for sessionID: UUID) -> Bool { owner == .reader(sessionID) }
+
+    var readsWholeParagraphs: Bool { SpeechVoiceBackend.selection(in: preferences).usesQwen }
 
     func readingHighlight(for sessionID: UUID) -> SpeechReadingStream.Segment? {
         isReading(for: sessionID) ? playingReadingSegment : nil
@@ -1051,16 +1025,18 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                                            usesQwen: usesQwen)
         let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
         return runs.flatMap { run in
-            let passages = SpeechReadingVoice.spokenPassages(run, usesQwen: usesQwen).flatMap {
-                ReaderVoice.passages($0, maximumBytes: usesQwen ? 768 : 8192)
-            }
-            return passages.map { text in
+            Self.readingRequests(for: run, usesQwen: usesQwen).map { text in
                 let utterance = AVSpeechUtterance(string: text)
                 utterance.voice = usesQwen ? run.voice : SpeechReadingVoice.preferred(preferred, for: run.voice)
                 utterance.volume = playbackVolume
                 return utterance
             }
         }[...]
+    }
+
+    static func readingRequests(for run: SpeechReadingVoice.Run, usesQwen: Bool) -> [String] {
+        // Keep the pauses inserted by pronunciation rules within the paragraph's request.
+        SpeechTextChunks.passages(SpeechReadingVoice.spokenText(run, usesQwen: usesQwen))
     }
 
     private func startReadingUtterances(_ utterances: ArraySlice<AVSpeechUtterance>) {

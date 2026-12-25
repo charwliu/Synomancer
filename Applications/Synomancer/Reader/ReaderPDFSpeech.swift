@@ -148,36 +148,38 @@ final class ReaderPDFSpeech {
     }
 
     static func stream(for selection: ReaderPDFOCRSelection, in document: PDFDocument,
-                       recognition: [Int: [ReaderPDFRecognizedLine]]) -> SpeechReadingStream {
+                       recognition: [Int: [ReaderPDFRecognizedLine]], wholeParagraphs: Bool = false) -> SpeechReadingStream {
         let narration = NarrationLines(document: document, recognition: recognition)
         return SpeechReadingStream(start: .init(section: selection.start.page, offset: 0)) { position in
-            for fragment in selection.fragments where fragment.page > position.section
-                || (fragment.page == position.section && position.offset == 0) {
+            for fragment in selection.fragments where fragment.page >= position.section {
                 try Task.checkCancellation()
+                let first = fragment.page == position.section ? position.offset : 0
+                if !wholeParagraphs, first > 0 { continue }
                 guard let page = document.page(at: fragment.page) else { continue }
                 let margins = narration.margins(on: fragment.page)
                 let selected = zip(fragment.excerpts, fragment.regions).map { text, bounds in
-                    let line = Line(text: text, page: fragment.page,
-                                    bounds: ReaderPDFTranslation.displayed(bounds, rotation: page.rotation))
-                    return (line: line, region: bounds)
+                    Line(text: text, page: fragment.page,
+                         bounds: ReaderPDFTranslation.displayed(bounds, rotation: page.rotation), highlightBounds: bounds)
                 }.filter {
-                    !ReaderPDFTranslation.isRunningMatter($0.line, margins: margins)
+                    !ReaderPDFTranslation.isRunningMatter($0, margins: margins)
                 }
                 guard !selected.isEmpty else { continue }
-                let text: String
-                if selected.count == fragment.regions.count {
-                    text = selection.text(on: fragment)
+                let paragraphs: [Passage]
+                if !wholeParagraphs, selected.count == fragment.regions.count {
+                    paragraphs = [Passage(text: selection.text(on: fragment), bounds: fragment.regions)]
                 } else {
-                    let body = narration.lines(on: fragment.page).filter {
-                        !ReaderPDFTranslation.isRunningMatter($0, margins: margins)
-                    }
-                    text = ReaderPDFTranslation.passages(from: selected.map(\.line), pageLines: { _ in body })
-                        .map(\.text).joined(separator: "\n")
+                    let body = narration.lines(on: fragment.page).filter { !ReaderPDFTranslation.isRunningMatter($0, margins: margins) }
+                    let passages = ReaderPDFTranslation.passages(from: selected, pageLines: { _ in body })
+                    paragraphs = wholeParagraphs ? passages : [Passage(text: passages.map(\.text).joined(separator: "\n"),
+                                                                        bounds: selected.compactMap(\.highlightBounds))]
                 }
-                let speech = try PDFTextSegmenter(passages: [text], hasOCR: true)
-                guard let part = try speech.passage(at: 0) else { continue }
-                return Segment(text: part.text, language: part.language, start: .init(section: fragment.page, offset: 0),
-                               end: .init(section: fragment.page, offset: 1), pageRegions: selected.map(\.region))
+                let speech = try PDFTextSegmenter(passages: paragraphs.map(\.text), hasOCR: true)
+                for index in paragraphs.indices.dropFirst(first) {
+                    guard let part = try speech.passage(at: index) else { continue }
+                    return Segment(text: part.text, language: part.language,
+                                   start: .init(section: fragment.page, offset: index),
+                                   end: .init(section: fragment.page, offset: index + 1), pageRegions: paragraphs[index].bounds)
+                }
             }
             return nil
         }

@@ -73,7 +73,7 @@ public struct TextSegmenter: Sendable {
     }
 
     /// Pull the next nonblank segment, optionally bounded by a sentence or physical page.
-    public func next(in limits: Range<Int>, bySentence: Bool = false,
+    public func next(in limits: Range<Int>, bySentence: Bool = false, byLanguageRun: Bool = true,
                      pageEnd: (Int) -> Int? = { _ in nil },
                      render: ((Fragment) -> String)? = nil) throws -> Fragment? {
         try validate(limits)
@@ -92,7 +92,9 @@ public struct TextSegmenter: Sendable {
                     languageIndex += 1
                 }
                 var upper = limit
-                if languageIndex + 1 < languages.count { upper = min(upper, languages[languageIndex + 1].start) }
+                if byLanguageRun, languageIndex + 1 < languages.count {
+                    upper = min(upper, languages[languageIndex + 1].start)
+                }
                 if let boundary = pageEnd(lower), lower < boundary, boundary < upper {
                     let grapheme = source.rangeOfComposedCharacterSequence(at: boundary)
                     upper = min(upper, grapheme.location == boundary ? boundary : NSMaxRange(grapheme))

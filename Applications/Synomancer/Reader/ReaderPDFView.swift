@@ -4463,9 +4463,11 @@ struct ReaderPDFView: View {
             var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
             for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
             if let selectedOCR {
-                stream = ReaderPDFSpeech.stream(for: selectedOCR, in: document, recognition: recognition)
+                stream = ReaderPDFSpeech.stream(for: selectedOCR, in: document, recognition: recognition,
+                                                wholeParagraphs: speech.readsWholeParagraphs)
             } else if let source = ReaderPDFSpeech(document: document, recognition: recognition,
-                                                   selection: pdfView.currentSelection, origin: origin, bySentence: true) {
+                                                   selection: pdfView.currentSelection, origin: origin,
+                                                   bySentence: !speech.readsWholeParagraphs) {
                 stream = source.stream()
             } else {
                 operationError = empty

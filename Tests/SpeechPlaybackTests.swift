@@ -78,8 +78,9 @@ struct SpeechPlaybackTests {
         precondition(files().subtracting(before).isEmpty)
         print("PASS: actual muted PCM playback completion resets state and cleans up")
 
-        let multiSegment = String(repeating: "This is a local speech test. ", count: 12)
-        precondition(SpeechTextChunks.split(multiSegment, firstLimit: 256, limit: 256).count > 1)
+        let paragraph = String(repeating: "This is a local speech test. ", count: 6).trimmingCharacters(in: .whitespaces)
+        let multiSegment = paragraph + "\n\n" + paragraph
+        precondition(SpeechTextChunks.split(multiSegment) == [paragraph, paragraph])
         await speaker.speak(text: multiSegment) { completions += 1 }
         let third = Date()
         var completedSegments = 0
@@ -270,6 +271,9 @@ struct SpeechPlaybackTests {
         precondition(SpeechReadingVoice.spokenText(chineseRun("  •1L3 中枢；正文中的 A • B。"), usesQwen: true) == "一 L3 中枢；正文中的A • B。")
         let dialogue = chineseRun("“我……没有账户？”")
         precondition(SpeechReadingVoice.spokenPassages(dialogue, usesQwen: true) == [dialogue.text])
+        let paragraph = String(repeating: "甲说了一句话。乙又接着说。", count: 60)
+        precondition(paragraph.utf8.count > 768 && paragraph.utf8.count < 8192)
+        precondition(SpeechSynthesizer.readingRequests(for: chineseRun(paragraph), usesQwen: true) == [paragraph])
         precondition(SpeechReadingVoice.spokenPassages(dialogue, usesQwen: false) == ["“我，没有账户？”"])
         precondition(SpeechReadingVoice.spokenPassages(chineseRun("「先等等⋯我想想。」"), usesQwen: true)
                      == ["「先等等⋯我想想。」"])
@@ -335,6 +339,7 @@ struct SpeechPlaybackTests {
             "Plus one over two hundred sixty-two thousand one hundred forty-four of an inch",
         ]
         precondition(inchPassages == expectedInches, "Unexpected inch narration: \(inchPassages)")
+        precondition(SpeechSynthesizer.readingRequests(for: inchRun, usesQwen: true) == [inchPassages.joined(separator: "\n")])
         precondition(SpeechReadingVoice.spokenPassages(inchRun, usesQwen: false) == [String(inches.dropLast(2))])
         let mixedNumerators = SpeechReadingVoice.runs(text: "3/8 inches + 1/2 inch", language: "en-US", available: [])[0]
         precondition(SpeechReadingVoice.spokenPassages(mixedNumerators, usesQwen: true)
