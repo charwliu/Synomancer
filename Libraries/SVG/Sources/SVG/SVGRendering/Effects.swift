@@ -278,7 +278,10 @@ extension SceneBuilder {
                 // Each URL uses the same object geometry but a new input,
                 // result namespace, primitive units and clipping region.
                 let definition = try resolvedFilters[id] ?? filterDefinition(id)
-                region = try space.rect(definition.attributes, "filterUnits")
+                // A resolved filter with no primitive tree outputs transparent black.
+                // A later URL can still generate pixels from its own primitives.
+                region = definition.children.isEmpty ? Rect2D(origin: .zero, size: .init(width: 0, height: 0))
+                    : try space.rect(definition.attributes, "filterUnits")
                 if region.size.width == 0 || region.size.height == 0 {
                     output.commands.removeSubrange((index + 1)...)
                     groups.removeAll()
@@ -378,7 +381,7 @@ extension SceneBuilder {
             stages = try stages.filter { stage in
                 guard case .reference(let id) = stage else { return true }
                 let definition = try filterDefinition(id)
-                if definition.attributes["filterUnits"] == "userSpaceOnUse",
+                if !definition.children.isEmpty, definition.attributes["filterUnits"] == "userSpaceOnUse",
                    definition.attributes["primitiveUnits"] == "objectBoundingBox" {
                     let region = try space.rect(definition.attributes, "filterUnits")
                     if region.size.width > 0 && region.size.height > 0 { return false }

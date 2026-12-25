@@ -225,6 +225,36 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "filters/filter-functions/one-invalid-url-in-list.svg":
+            replacements = [(#"filter="grayscale(0.5) url(#missing) opacity(0.5)""#, "")]
+        case "filters/filter/invalid-FuncIRI.svg":
+            replacements = [(#"filter="url(#filter1)""#, "")]
+        case "filters/filter/no-children.svg":
+            replacements = [(#"filter="url(#filter1)""#, #"display="none""#)]
+        case "masking/mask/invalid-FuncIRI.svg":
+            replacements = [(#"mask="url(#mask1)""#, #"display="none""#)]
+        case "masking/mask/recursive-on-child.svg":
+            // Each target expands its own chain. Replace the second expansion
+            // with a leaf containing the same gradient and geometry.
+            let leaf = #"<mask id="leaf"><rect x="20" y="20" width="160" height="160" fill="url(#lg1)"/></mask>"#
+            replacements = [(#"<mask id="mask1">"#, leaf + #"<mask id="mask1">"#),
+                            (#"fill="url(#lg1)" mask="url(#mask2)""#, #"fill="url(#lg1)" mask="url(#leaf)""#),
+                            (#"fill="url(#lg1)" mask="url(#mask1)""#, #"fill="url(#lg1)" mask="url(#leaf)""#)]
+        case "masking/mask/recursive-on-self.svg":
+            // The visible object enters through mask2 and uses mask1 as its leaf.
+            replacements = [(#"id="mask1" mask="url(#mask2)""#, #"id="mask1""#)]
+        case "paint-servers/linearGradient/invalid-gradientTransform.svg":
+            replacements = [(#"fill="url(#lg1)""#, #"fill="none""#)]
+        case "paint-servers/pattern/invalid-patternTransform.svg":
+            replacements = [(#"fill="url(#patt1)""#, #"fill="none""#)]
+        case "paint-servers/radialGradient/fr=-1.svg",
+             "paint-servers/radialGradient/invalid-gradientTransform.svg",
+             "paint-servers/radialGradient/negative-r.svg":
+            replacements = [(#"fill="url(#rg1)""#, #"fill="none""#)]
+        case "painting/fill/invalid-FuncIRI-with-a-currentColor-fallback.svg":
+            replacements = [(#"fill="url(#lg1) currentColor""#, #"fill="none""#)]
+        case "painting/fill/invalid-FuncIRI-with-a-fallback-color.svg":
+            replacements = [(#"fill="url(#lg1) green""#, #"fill="none""#)]
         case "paint-servers/radialGradient/fr=0.5.svg":
             // The two circles enclose no swept area. The reference draws only the frame.
             replacements = [(#"<rect id="rect1" x="20" y="20" width="160" height="160" fill="url(#rg1)"/>"#, "")]

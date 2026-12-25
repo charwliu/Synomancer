@@ -58,6 +58,24 @@ TEXT_PLACEHOLDER_CASES = {
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
 }
+EMPTY_FILTER = "filters/filter/no-children.svg"
+FALLBACK_PLACEHOLDER_CASES = {
+    "masking/mask/recursive-on-child.svg",
+    "paint-servers/linearGradient/invalid-gradientTransform.svg",
+    "paint-servers/pattern/invalid-patternTransform.svg",
+    "paint-servers/radialGradient/fr=-1.svg",
+    "paint-servers/radialGradient/invalid-gradientTransform.svg",
+    "paint-servers/radialGradient/negative-r.svg",
+}
+PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL}
+FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
+    "filters/filter-functions/one-invalid-url-in-list.svg",
+    "filters/filter/invalid-FuncIRI.svg",
+    "masking/mask/invalid-FuncIRI.svg",
+    "masking/mask/recursive-on-self.svg",
+    "painting/fill/invalid-FuncIRI-with-a-currentColor-fallback.svg",
+    "painting/fill/invalid-FuncIRI-with-a-fallback-color.svg",
+}
 TEXT_PATH_CONTINUATION_CASES = {
     "text/textPath/mixed-children-1.svg",
     "text/textPath/mixed-children-2.svg",
@@ -861,7 +879,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
             return "match"
         return "difference"
-    if case in WHITE_MATTE_CASES or case in {HSLA_SPECULAR, COINCIDENT_RADIAL}:
+    if case in WHITE_MATTE_CASES or case in FALLBACK_REFERENCE_DIFFERENCES or case in {HSLA_SPECULAR, COINCIDENT_RADIAL}:
         return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
@@ -873,7 +891,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 
 def equivalent_cases(text_backend, profile):
-    shared = LIGHTING_EQUIVALENCE_CASES | {COINCIDENT_RADIAL}
+    shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
@@ -889,7 +907,7 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
-        if name in TEXT_PLACEHOLDER_CASES or name == COINCIDENT_RADIAL:
+        if name in PLACEHOLDER_CASES:
             row["referenceKind"] = "placeholder"
         if name not in selected or backend not in BACKENDS:
             verdict = "unexpected"
@@ -946,7 +964,7 @@ def main():
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
         raise SystemExit("Empty or invalid case selection")
-    for case in sorted((TEXT_PLACEHOLDER_CASES | {COINCIDENT_RADIAL}).intersection(selected)):
+    for case in sorted(PLACEHOLDER_CASES.intersection(selected)):
         png = (SUITE / "tests" / case).with_suffix(".png")
         if hashlib.sha256(png.read_bytes()).hexdigest() != PLACEHOLDER_SHA256:
             raise SystemExit(f"Placeholder reference changed: {case}")

@@ -97,6 +97,18 @@ class ResvgAcceptanceTests(unittest.TestCase):
             self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", True), {verdict: 1})
             self.assertEqual(rows[0]["referenceKind"], "placeholder")
 
+    def test_empty_and_missing_filters_have_distinct_reference_verdicts(self):
+        annotate = self.rules["annotate_acceptance"]
+        empty = self.rules["EMPTY_FILTER"]
+        missing = "filters/filter/invalid-FuncIRI.svg"
+        for equivalent in (True, False):
+            rows = [
+                {"name": empty, "backend": "metal", "status": "match", "equivalentPixels": equivalent},
+                {"name": missing, "backend": "metal", "status": "difference", "equivalentPixels": equivalent},
+            ]
+            self.assertEqual(annotate(rows, {empty, missing}, "harfbuzz", "suite-default", False),
+                             {"match": 1, "knownDifference": 1} if equivalent else {"unexpected": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

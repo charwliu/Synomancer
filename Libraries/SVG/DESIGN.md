@@ -1620,6 +1620,34 @@ resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg �
 [像素采样测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
 [固定套件对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)
 
+#### MVG 第九十七阶段无效引用、循环引用与绘制回退
+
+对第九十六阶段余下 31 例中的 13 个引用和回退用例，按原尺寸建立独立 SVG 对照。透明、原色
+及描边对照用 resvg 0.51.0 绘制，两个循环蒙版的无环版本用 librsvg 2.63.5 绘制。原固定 PNG
+继续用于全量比较，严格测试另比较系统和 Metal 各自绘制的原图与等价图。
+
+| 用例 | 数量 | 独立对照及结论 |
+| --- | ---: | --- |
+| `filter/invalid-FuncIRI`、`filter-functions/one-invalid-url-in-list` | 2 | 移除整条滤镜声明后均匹配。第一个固定图隐藏对象，第二个仍执行 URL 两侧的 CSS 函数。 |
+| `filter/no-children` | 1 | 有效滤镜没有原语树，等价图只画外框。修复前实际保留绿色矩形，修复后同时匹配固定 PNG 和独立对照。 |
+| `mask/invalid-FuncIRI` | 1 | 透明黑蒙版使目标无可见像素，独立外框匹配。固定图仍保留绿色矩形。 |
+| `mask/recursive-on-child`、`mask/recursive-on-self` | 2 | 子图元互引时，各目标保留自己的展开入口，并用无环叶子替代截断点。蒙版根互引时，保留可见目标进入的 `mask2 → mask1`。两个结果均匹配无环图。 |
+| 两例 `invalid-gradientTransform`、`invalid-patternTransform`、`fr=-1`、`negative-r` | 5 | 不可逆绘制服务变换和非法负半径对照使用 `fill="none"`。图案用例仍绘制原有描边。五张固定图均为占位图。 |
+| 两例 `invalid-FuncIRI-with-a-…-fallback` | 2 | URL 实际指向存在但无色标的渐变，等价图显式使用 `fill="none"`。固定图使用了颜色后备值。 |
+
+缺失或错误类型的滤镜 URL 使整条声明失效。有效但无原语树的滤镜则清空当前图像与之前的
+滤镜结果，后续 URL 仍可用 `feFlood` 等原语产生新图像。带描述节点或退化对象包围盒的空滤镜
+遵守同一输出规则。系统和 Metal 共用这套场景处理。回归分别检查前置滤镜被清空、后续填色、
+缺失 URL 使整链失效以及元素命中。
+[滤镜属性与无效 URL](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
+[滤镜原语树](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveTree)
+[蒙版源](https://www.w3.org/TR/css-masking-1/#the-mask-image)
+[SVG 2 绘制服务与渐变色标](https://www.w3.org/TR/SVG2/pservers.html#StopNotes)
+
+13 例的独立对照最大平均 RGBA 通道误差为 0.054，单位为 8 位通道值。`no-children.svg` 的
+固定图误差从系统 84.321 和 Metal 84.323 分别降至 0.001 和 0.003。非文字固定图差异并集
+从 96 例降至 95 例，原先缺少独立结论的 31 例余下 18 例。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -91,6 +91,36 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testEmptyFilterClearsItsInputAndAllowsLaterSourceGeneration() async throws {
+        let xml = """
+        <svg width="100" height="80">
+          <filter id="empty"><title>No filter primitives</title></filter>
+          <filter id="degenerate" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox"
+                  width="100" height="80"/>
+          <filter id="flood"><feFlood flood-color="lime"/></filter>
+          <rect id="filtered" x="4" y="4" width="16" height="20" fill="red" filter="url(#empty)"/>
+          <rect x="26" y="4" width="16" height="20" fill="red"
+                filter="url(#flood) url(#empty) blur(1px)"/>
+          <rect x="48" y="4" width="16" height="20" fill="red" filter="url(#empty) url(#flood)"/>
+          <rect x="70" y="4" width="16" height="20" fill="red" filter="url(#empty) url(#missing)"/>
+          <line x1="4" y1="44" x2="90" y2="44" stroke="red" stroke-width="6" filter="url(#degenerate)"/>
+        </svg>
+        """
+        let scene = try SVGDocument(data: Data(xml.utf8), source: "empty-filter.svg", limits: SVGLimits()).scene()
+        XCTAssertEqual(scene.hitTest(.init(x: 12, y: 12))?.instance.node, "filtered")
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        for (backend, bytes) in [("system", system), ("metal", metal)] {
+            for (x, y) in [(12, 12), (34, 12), (12, 44)] {
+                XCTAssertEqual(bytes[(y * 100 + x) * 4 + 3], 0, "\(backend), (\(x),\(y))")
+            }
+            let flood = (12 * 100 + 56) * 4
+            XCTAssertEqual(Array(bytes[flood..<(flood + 4)]), [0, 255, 0, 255], backend)
+            let original = (12 * 100 + 78) * 4
+            XCTAssertEqual(Array(bytes[original..<(original + 4)]), [255, 0, 0, 255], backend)
+        }
+    }
+
     func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
                                                    subdirectory: "Fixtures"))
