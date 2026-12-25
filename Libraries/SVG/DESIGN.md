@@ -2475,6 +2475,15 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 少 1 字节的实际提交验证表面计费。
 [宽色域混合卷积回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百三十八阶段混合高斯中间表面复用
+
+在先直接卷积、后补偿盒式滤波的宽色域路径上，测试验证前缀扫描读取直接卷积的中间
+表面，盒式求和覆写该表面。前缀与残差分别保存在独立表面，两个输入均与盒式求和的
+目标分离。测试同时检查复用后该用例的六张离屏表面和少 1 字节时的预算拒绝。
+
+旋转和斜切沿用双轴独立权重与两种色彩空间的像素参考，逐位比较局部重放与整图裁切。
+[表面复用与像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

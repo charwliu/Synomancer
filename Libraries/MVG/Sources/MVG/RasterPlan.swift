@@ -267,13 +267,15 @@ extension RasterPlan {
         // intermediate is an ordinary budgeted surface retained by MetalWork.
         func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil,
                   intermediate: Bool = false, turbulence: LayerTurbulence? = nil, scanAxis: Int? = nil,
-                  compensatedScan: Bool = false) throws {
+                  compensatedScan: Bool = false, reusing target: Int? = nil) throws {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
-            let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height,
-                                         floating: plan.wide || intermediate || scanAxis != nil,
-                                         halfPrecision: intermediate && !plan.wide && scanAxis == nil))
+            let id = target ?? plan.surfaces.count
+            if target == nil {
+                plan.surfaces.append(Surface(width: rect.width, height: rect.height,
+                                             floating: plan.wide || intermediate || scanAxis != nil,
+                                             halfPrecision: intermediate && !plan.wide && scanAxis == nil))
+            }
             plan.effects[plan.batches.count, default: []].append(
                 EffectPass(input: output, other: other ?? output, target: id, values: values,
                            turbulence: turbulence, scanAxis: scanAxis, compensatedScan: compensatedScan))
@@ -464,6 +466,7 @@ extension RasterPlan {
                 let sizes = layer.gaussianReferenceSize ?? .init(rect.width, rect.height)
                 let direction = transfer(linear)
                 var residual: Int?
+                var directIntermediate: Int?
                 for (axis, sigma) in axes {
                     guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis],
                             referencePixels: sizes.x * sizes.y, workPixels: rect.width * rect.height) else {
@@ -479,6 +482,7 @@ extension RasterPlan {
                     case .direct(let weights):
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
                         try step(&self, params + weights, intermediate: !last)
+                        if !last { directIntermediate = output }
                     case .summedBoxes(let boxes):
                         // Each scan is consumed by its box pass before the
                         // next axis can overwrite this scratch surface.
@@ -489,8 +493,12 @@ extension RasterPlan {
                         try step(&self, [18, Float(axis)], other: residual, scanAxis: axis,
                                  compensatedScan: residual != nil)
                         let params: [Float] = [residual == nil ? 19 : 20, Float(axis), Float(boxes.count), restoreColor]
+                        // The scan consumed the first axis's RGBA32Float
+                        // intermediate. The box pass reads only the prefixes,
+                        // and this temporary was never saved as a filter result.
                         try step(&self, params + boxes.flatMap { [Float($0.radius), $0.weight] },
-                                 other: residual, intermediate: !last)
+                                 other: residual, intermediate: !last,
+                                 reusing: residual == nil ? nil : directIntermediate)
                     }
                 }
             }

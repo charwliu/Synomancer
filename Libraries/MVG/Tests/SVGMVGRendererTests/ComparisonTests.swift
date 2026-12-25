@@ -1760,6 +1760,16 @@ extension ComparisonTests {
             }
             let gaussian = passes.filter { $0.values.first == 4 || $0.values.first == 20 }
             XCTAssertEqual(gaussian.map { Int($0.values[1]) }, (Array(radii.keys) + directRadii.keys).sorted(), label)
+            if directRadii[0] != nil && radii[1] != nil {
+                let convolution = try XCTUnwrap(direct.first)
+                let scan = try XCTUnwrap(scans.first)
+                let box = try XCTUnwrap(boxes.first)
+                XCTAssertEqual(convolution.target, scan.input, label)
+                XCTAssertEqual(box.target, convolution.target, label)
+                XCTAssertNotEqual(box.target, box.input, label)
+                XCTAssertNotEqual(box.target, box.other, label)
+                XCTAssertEqual(plan.surfaces.count, 6, label)
+            }
             if let gaussianParameters { XCTAssertEqual(gaussian.map(\.values), gaussianParameters) }
             else { gaussianParameters = gaussian.map(\.values) }
             let tile: RenderedTile
