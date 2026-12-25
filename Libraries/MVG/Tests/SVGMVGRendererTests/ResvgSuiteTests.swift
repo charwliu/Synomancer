@@ -226,6 +226,40 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "structure/style/external-CSS.svg":
+            replacements = [(#"@import "../../../resources/green.css""#, "#rect1 { fill: green; }")]
+        case "filters/filter/in=FillPaint-on-g-without-children.svg":
+            replacements = [(#"in="FillPaint""#, #"in="SourceGraphic""#),
+                            (##"<g id="g1" fill="url(#patt1)" filter="url(#filter1)"/>"##,
+                             ##"<rect x="20" y="20" width="160" height="160" fill="url(#patt1)" filter="url(#filter1)"/>"##)]
+        case "filters/filter/in=FillPaint-with-gradient.svg",
+             "filters/filter/in=FillPaint-with-pattern.svg",
+             "filters/filter/in=FillPaint-with-target-on-g.svg",
+             "filters/filter/in=FillPaint.svg", "filters/filter/in=StrokePaint.svg":
+            // Expand the radius-60 circle's default filter region by 10% on each side.
+            // Feed a rectangle covering that area to the blur as SourceGraphic.
+            let bounds = #"x="28" y="28" width="144" height="144""#
+            let input = name == "filters/filter/in=StrokePaint.svg" ? "StrokePaint" : "FillPaint"
+            var control = [(#"<filter id="filter1">"#, #"<filter id="filter1" filterUnits="userSpaceOnUse" "# + bounds + ">"),
+                           ("in=\"\(input)\"", #"in="SourceGraphic""#)]
+            if name == "filters/filter/in=FillPaint-with-target-on-g.svg" {
+                let group = """
+                <g id="g1" fill="url(#patt1)" filter="url(#filter1)">
+                        <circle id="circle1" cx="100" cy="100" r="60"/>
+                    </g>
+                """
+                control.append((group, "<rect " + bounds + ##" fill="url(#patt1)" filter="url(#filter1)"/>"##))
+            } else {
+                control.append((#"<circle id="circle1" cx="100" cy="100" r="60""#, "<rect " + bounds))
+            }
+            if name == "filters/filter/in=FillPaint-with-gradient.svg" {
+                // Anchor the gradient to the original circle, before growing the fill.
+                control.append((#"<linearGradient id="lg1">"#,
+                     #"<linearGradient id="lg1" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="160" y2="40">"#))
+            } else if input == "StrokePaint" {
+                control.append((#"fill="none" stroke="seagreen""#, #"fill="seagreen""#))
+            }
+            replacements = control
         case "filters/enable-background/inherit.svg":
             // The inner group inherits "new". Only its green rectangle is copied.
             replacements = [(#"<g id="g3" filter="url(#filter1)"/>"#,

@@ -37,6 +37,7 @@ CSS 解析器把颜色值和渐变插值空间统一映射到 `GraphicsCore.Colo
 ## 规则索引与层叠
 
 - [样式表](Sources/CSS/CSSCore/Sheet.swift) 和[声明](Sources/CSS/CSSCore/Declarations.swift) 按 UTF-8 字节记录位置。注释在字符串外用等长空白替换。无效声明、未知选择器、无法展开的导入和未知规则提供含来源、位置的诊断。导入由调用方显式展开，回调先接收当前表来源，再接收已解码引用。返回表的 source 作为递归链身份，继承顶层来源级别。未展开的导入不参与匹配。
+- 位于样式表末尾的有效 `@import` 可由文件结束终止。导入仍按顶层顺序检查并交由调用方展开，保留相对地址、来源和媒体条件。[CSS Syntax at-rule 解析](https://www.w3.org/TR/css-syntax-3/#consume-at-rule)
 - [选择器](Sources/CSS/CSSCascade/Selector.swift) 按最右端 ID、类、类型或通配符分桶。支持命名空间、属性比较、四种组合器、结构伪类、:lang、:is、:where 和 :not。外层列表和 :not 严格检查，:is 和 :where 忽略无效分支。原始树由宿主提供。无前缀属性使用 nil 命名空间，通配属性另以 "*" 请求宿主提供命名空间值。EBook 适配器可枚举全部同名属性，并按原文 CFI 和实例根缓存筛选位置。
 - [层叠器](Sources/CSS/CSSCascade/Cascade.swift) 依据[媒体查询](Sources/CSS/CSSCascade/Media.swift) 选择规则和字体候选。调用方按父到子的顺序传入计算样式。普通与重要来源、行内权重、SVG 表现属性及源序共同决定胜出声明。继承值保留来源，行内与表现属性使用空来源表示宿主文档。支持自定义属性、循环检测、var 回退、margin、padding、inset、四边宽度、样式和颜色、gap、overflow、marker 的展开。未指定的普通属性按需由宿主取默认值，color 默认黑色。
 - 单表上限 2 MiB、4096 条规则或语句，最多 16 层媒体嵌套。展开后上限 8 MiB、16384 条规则或语句、256 次导入、16 层导入链。层叠器最多 256 份表、16384 个有效选择器、256 个活动字体声明。每次匹配独立限制树遍历和选择器工作量，变量与普通属性展开分别受 2 MiB 总量约束。超限和取消通过抛错退出。每表至多保留 256 条诊断。

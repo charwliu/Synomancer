@@ -286,20 +286,22 @@ public struct CSSSheet: Sendable {
             guard count <= 4096 else { throw CSSError.limitExceeded }
             let offset = input.base.utf8.distance(from: input.base.startIndex, to: rest.startIndex)
             // An unterminated attribute selector must not consume subsequent rule blocks.
-            guard let end = CSSSyntax.boundaries(in: rest, for: [";", "{", "}"])
-                .first(where: { _ in true }) else { diagnose(offset, "unfinished rule"); break }
+            let end = CSSSyntax.boundaries(in: rest, for: [";", "{", "}"])
+                .first(where: { _ in true }) ?? rest.endIndex
             let header = rest[..<end]
-            let delimiter = rest[end]
-            rest = rest[rest.index(after: end)...]
+            let delimiter = end == rest.endIndex ? nil : rest[end]
+            rest = rest[(delimiter == nil ? end : rest.index(after: end))...]
             let keyword = header.prefix { CSSSyntax.isIdentifierCharacter($0) || $0 == "@" }.lowercased()
             let argument = header.dropFirst(keyword.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            // The stylesheet's end terminates an import just like a semicolon.
+            if (delimiter == ";" || delimiter == nil), keyword == "@import", canImport,
+               let url = CSSSyntax.address(argument[...]) {
+                entries.append(.include(url.url, String(url.rest), offset))
+                continue
+            }
+            guard let delimiter else { diagnose(offset, "unfinished rule"); break }
             if delimiter != "{" {
                 if delimiter == ";", keyword == "@charset", offset == 0 { continue }
-                if delimiter == ";", keyword == "@import", canImport,
-                   let url = CSSSyntax.address(argument[...]) {
-                    entries.append(.include(url.url, String(url.rest), offset))
-                    continue
-                }
                 canImport = false
                 if delimiter == ";", keyword == "@namespace", canDeclare {
                     var index = argument.startIndex

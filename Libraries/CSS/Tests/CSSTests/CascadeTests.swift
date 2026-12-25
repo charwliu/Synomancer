@@ -178,6 +178,25 @@ final class CascadeTests: XCTestCase {
         XCTAssertEqual(style["padding-bottom"]?.tokens, "5px")
     }
 
+    func testImportCanEndAtEndOfStylesheet() throws {
+        let sheet = try CSSSheet(#"@import "../narrow.css" screen and (max-width: 500px)"#, source: "images/cover.css")
+        XCTAssertEqual(sheet.imports.map(\.reference), ["../narrow.css"])
+        let expanded = try sheet.expandingImports { base, reference in
+            XCTAssertEqual(base, "images/cover.css")
+            XCTAssertEqual(reference, "../narrow.css")
+            return try CSSSheet("p { width: 7px }", source: "narrow.css")
+        }
+        XCTAssertEqual(try CSSCascade(sheets: [expanded], profile: .xhtml, viewport: .init(width: 320, height: 300))
+            .style(for: 3, in: Tree())["width"]?.tokens, "7px")
+        XCTAssertNil(try CSSCascade(sheets: [expanded], profile: .xhtml, viewport: .init(width: 640, height: 300))
+            .style(for: 3, in: Tree())["width"])
+
+        for invalid in [#"p { color: blue } @import "late.css""#, #"@import url("unclosed.css""#,
+                        #"@media screen { @import "nested.css" }"#, #"@import "block.css" {}"#] {
+            XCTAssertTrue(try CSSSheet(invalid, source: "invalid.css").imports.isEmpty, invalid)
+        }
+    }
+
     func testExpansionBudgetAndImportDepth() throws {
         let root = try CSSSheet("@import 'more';", source: "0")
         XCTAssertThrowsError(try root.expandingImports { source, _ in

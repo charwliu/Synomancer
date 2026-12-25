@@ -215,16 +215,16 @@ final class GradientTests: XCTestCase {
 extension GradientTests {
     func testImportedStylesAndViewportRebuild() throws {
         let xml = """
-        <svg><style>@import '../css/main.css';</style>
+        <svg><style>@import '../css/main.css'</style>
         <linearGradient id="ink" gradientUnits="userSpaceOnUse"><stop/><stop offset="1"/></linearGradient>
         <rect width="100%" height="10" fill="url(#ink)"/></svg>
         """
         let document = try SVGDocument(data: Data(xml.utf8), source: "img/a.svg", limits: SVGLimits())
         func resource(_ css: String) -> SVGResource { SVGResource(bytes: Data(css.utf8), revision: "1") }
-        let resources = ["css/main.css": resource("@import './sub/colors.css';"),
+        let resources = ["css/main.css": resource("@import './sub/colors.css'"),
                          "css/sub/colors.css": resource("stop { stop-color:red } @media (min-width:200px) { stop { stop-color:blue } }")]
         XCTAssertThrowsError(try document.scene())
-        XCTAssertThrowsError(try document.scene(resources: ["css/main.css": resource("@import '../../outside.css';")])) {
+        XCTAssertThrowsError(try document.scene(resources: ["css/main.css": resource("@import '../../outside.css'")])) {
             guard case SVGError.forbiddenResource = $0 else { return XCTFail("\($0)") }
         }
         for width in [100.0, 240.0] {

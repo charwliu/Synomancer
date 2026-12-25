@@ -46,6 +46,15 @@ MARKER_PERCENTAGES = "painting/marker/percent-values.svg"
 BACKGROUND_INHERIT = "filters/enable-background/inherit.svg"
 ICC_FALLBACK = "painting/fill/icc-color.svg"
 EXTERNAL_USE = "structure/use/xlink-to-an-external-file.svg"
+EXTERNAL_CSS = "structure/style/external-CSS.svg"
+PAINT_INPUT_PLACEHOLDERS = {
+    "filters/filter/in=FillPaint-on-g-without-children.svg",
+    "filters/filter/in=FillPaint-with-gradient.svg",
+    "filters/filter/in=FillPaint-with-pattern.svg",
+    "filters/filter/in=FillPaint-with-target-on-g.svg",
+    "filters/filter/in=FillPaint.svg",
+    "filters/filter/in=StrokePaint.svg",
+}
 TEXT_PLACEHOLDER_CASES = {
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
@@ -73,6 +82,7 @@ FALLBACK_PLACEHOLDER_CASES = {
     "paint-servers/radialGradient/negative-r.svg",
 }
 PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE, ICC_FALLBACK}
+PLACEHOLDER_CASES |= PAINT_INPUT_PLACEHOLDERS
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -907,7 +917,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
-    if case in COORDINATE_REFERENCE_DIFFERENCES or case in {BACKGROUND_INHERIT, ICC_FALLBACK}:
+    if case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in {BACKGROUND_INHERIT, ICC_FALLBACK}:
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
@@ -920,7 +930,8 @@ def equivalent_cases(text_backend, profile):
     shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
-    shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, COLOR_DODGE}
+    shared |= PAINT_INPUT_PLACEHOLDERS
+    shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":

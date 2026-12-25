@@ -1722,6 +1722,27 @@ marker 没有 `viewBox` 时，参考点的百分比使用引用方视口。marke
 [SVG 2 use 样式继承](https://www.w3.org/TR/SVG2/struct.html#UseElement) ·
 [CSS color-dodge 公式](https://www.w3.org/TR/compositing-1/#blendingcolordodge)
 
+#### MVG 第一百零二阶段非文字固定参考图复核与样式表导入
+
+从第一百零一阶段四份全量报告取非文字差异并集。93 张固定图中有 41 张的哈希与套件
+占位图相同。保留原 SVG、资源和像素尺寸，使用 resvg 0.51.0 重绘全部 93 例。修复前
+58 例双后端匹配重绘，35 例双后端仍有差异。35 例中，29 例已有严格回归的显式对照，
+另有 6 例使用 resvg 尚未支持的 `FillPaint` 或 `StrokePaint` 滤镜输入。复核这 6 例时，
+将相同画刷及滤镜坐标显式放到 `SourceGraphic` 矩形上再重绘。
+六个画刷输入及外部样式的独立参考图在两端双后端均通过，最大平均 RGBA 通道误差为
+0.307，单位为 8 位通道值。六个画刷输入现纳入严格集。两后端分别与显式矩形对照
+逐像素匹配，仍独立记录固定占位图的差异。
+
+`structure/style/external-CSS.svg` 的固定图和显式内联样式都给出绿色，原实现在样式表末尾
+丢弃省略分号的 `@import`，留下红色。CSS 解析器改为在合法的顶层导入到达文件末尾时
+保留该规则。SVG 仍通过宿主资源表展开本地样式表，按各级表的基址及原有配额处理。
+回归覆盖嵌套文件末尾导入、媒体条件、非法导入位置和越界引用。固定用例同时验证固定图
+和内联规则，已加入严格集。[CSS Syntax at-rule 解析](https://www.w3.org/TR/css-syntax-3/#consume-at-rule)
+
+匹配重绘仅证明两种实现的当前输出一致。`stroke-linejoin="arcs"` 仍使用尖角近似，
+resvg 0.51.0 也报告该值无法解析。两例远程图片继续受资源授权约束。占位参考图和历史
+透明度差异沿用第一百零一阶段的判定依据及阈值。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
