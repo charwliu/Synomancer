@@ -136,12 +136,22 @@ package enum LayerFilter: Sendable {
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
 }
 
+package struct LayerInputClips: Sendable {
+    let source: Rect2D?
+    let inputs: [Int: Rect2D]
+
+    package init(source: Rect2D?, inputs: [Int: Rect2D]) {
+        self.source = source
+        self.inputs = inputs
+    }
+}
+
 struct EffectLayer: Sendable {
     let content: DisplayList
     let filters: [LayerFilter]
     let clip, mask: DisplayList?
     var inputs: [Int: DisplayList] = [:]
-    var inputsWithDeferredCrop: Set<Int> = []
+    var inputClips: LayerInputClips?
     var outputIsCropped = false
     var blend: Blend = .normal
     let mode: MaskMode
@@ -297,19 +307,26 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        func raster(_ list: DisplayList, clipToBounds: Bool = true) throws -> LayerRaster {
+        func raster(_ list: DisplayList, crop: Rect2D?) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
                                     patternFallbackBudget: patternFallbackBudget)
-            try replay.record(child, clipToBounds: clipToBounds)
+            if let crop, crop != list.bounds {
+                let path = try RecordedPath(crop.mvgPath).vectorPath(toPixels, canvas: replay.canvas)
+                replay.scene.beginClip(path)
+                try replay.record(child, clipToBounds: false)
+                replay.scene.endClip()
+            } else {
+                try replay.record(child, clipToBounds: crop != nil)
+            }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        let content = try raster(layer.content)
-        let clip = try layer.clip.map { try raster($0) }
-        let mask = try layer.mask.map { try raster($0) }
+        let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source)
+        let clip = try layer.clip.map { try raster($0, crop: $0.bounds) }
+        let mask = try layer.mask.map { try raster($0, crop: $0.bounds) }
         var inputs: [Int: LayerRaster] = [:]
         for (slot, list) in layer.inputs {
-            inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
+            inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot])
         }
         var fixedImageSampling: FixedImageSampling?
         if sharedSamplingGrid {

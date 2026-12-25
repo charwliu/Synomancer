@@ -300,14 +300,18 @@ extension Planner {
             try surface(rect, device, pixels: pixels)
         }
         var layer = try layerSurface()
-        layer.clip(to: region)
+        if let clip = group.filterOptions.sourceClip(in: group.region) {
+            layer.clip(to: try GraphicsCG.rect(clip))
+        }
         try children(layer)
         var results: [CGContext] = []
         for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
             if let input = group.filterOptions.inputDefinitions[index] {
                 layer = try layerSurface()
-                if !group.filterOptions.inputsWithDeferredCrop.contains(index) { layer.clip(to: region) }
+                if let clip = group.filterOptions.inputClip(at: index, in: group.region) {
+                    layer.clip(to: try GraphicsCG.rect(clip))
+                }
                 try definition(input, device: device, viewport: viewport, depth: depth)(layer)
                 results.append(layer)
                 continue

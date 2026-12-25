@@ -481,6 +481,7 @@ extension SceneBuilder {
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
+        var imageResults = Set<Int>()
         var flood: (area: Rect2D, color: ColorValue)?
         var standard: [String: Int] = [:]
         var alphaSurfaces: [Int: Int] = [:]
@@ -633,14 +634,17 @@ extension SceneBuilder {
             switch node.name {
             case "feImage":
                 let placement = Affine2D(a: map.a, b: 0, c: 0, d: map.d, tx: declaredArea.origin.x, ty: declaredArea.origin.y)
-                let commands = try filterImage(child, target: declaredArea, visible: visible, user: size,
-                                               mapping: placement, world: world)
+                let image = try filterImage(child, target: declaredArea, visible: visible, user: size,
+                                            mapping: placement, world: world)
                 if steps.isEmpty {
-                    imageSource = commands
+                    imageSource = image.commands
                     steps.append(.offset(.zero))
                 } else {
-                    _ = storeInput(commands)
+                    _ = storeInput(image.commands)
                 }
+                if let clip = image.clip { options.inputCropRegions[start] = clip }
+                else { options.inputsWithDeferredCrop.insert(start) }
+                imageResults.insert(start)
             case "feDiffuseLighting", "feSpecularLighting":
                 let area = needsClip ? visible : nil
                 if let lighting = try lighting(child, map: map, area: area) {
@@ -795,7 +799,15 @@ extension SceneBuilder {
             if cropped { croppedResults.insert(steps.count - 1) }
             try saveResult(a["result"], area: declaredArea)
         }
-        options.outputIsCropped = hasIsolatedPaintBlur && croppedResults.contains(steps.count - 1)
+        if let last = steps.indices.last {
+            var source = last
+            // References and zero offsets preserve the image input's edge coverage.
+            while source > 0, !imageResults.contains(source), options.inputDefinitions[source] == nil,
+                  case .offset(.zero) = steps[source] {
+                source = options.references[source] ?? source - 1
+            }
+            options.outputIsCropped = imageResults.contains(source) || (hasIsolatedPaintBlur && croppedResults.contains(last))
+        }
         // Pixel alignment protects tile inputs. A later offset must keep
         // its fractional translation, and passthrough tiles sample nothing.
         if let lastTile = options.tiles.keys.max() {

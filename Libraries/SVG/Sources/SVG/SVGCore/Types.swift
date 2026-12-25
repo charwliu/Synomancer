@@ -335,7 +335,9 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var references: [Int: Int] = [:]
     // An input definition is rasterized in the filter's coordinate space.
     public internal(set) var inputDefinitions: [Int: SVGInstance] = [:]
-    // Isolated paint blurs are clipped by their explicit output crop.
+    // An image may narrow the input crop to its primitive subregion.
+    public internal(set) var inputCropRegions: [Int: Rect2D] = [:]
+    // Some inputs already have coverage or apply their own later crop.
     public internal(set) var inputsWithDeferredCrop: Set<Int> = []
     public internal(set) var outputIsCropped = false
     // Morphology shares the two-axis radius payload with blur.
@@ -351,6 +353,15 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var cssFunctions = false
     public internal(set) var sRGBSteps: Set<Int> = []
     public internal(set) var floodAreas: [Int: Rect2D] = [:]
+
+    public func inputClip(at index: Int, in region: Rect2D) -> Rect2D? {
+        inputsWithDeferredCrop.contains(index) ? nil : inputCropRegions[index] ?? region
+    }
+
+    public func sourceClip(in region: Rect2D) -> Rect2D? {
+        // A first feImage may replace the visual source instead of adding an input definition.
+        inputDefinitions[0] == nil ? inputClip(at: 0, in: region) : region
+    }
 }
 
 // CSS compositing is distinct from the filter graph's feBlend primitive.

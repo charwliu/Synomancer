@@ -103,10 +103,14 @@ private final class Builder {
                         try filter($0.element, index: $0.offset, options: group.filterOptions)
                     }
                     let inputs = try group.filterOptions.inputDefinitions.mapValues { try layer(definition($0)) }
+                    let clips = inputs.keys.reduce(into: [Int: Rect2D]()) { clips, index in
+                        clips[index] = group.filterOptions.inputClip(at: index, in: bounds)
+                    }
+                    let inputClips = LayerInputClips(source: group.filterOptions.sourceClip(in: bounds), inputs: clips)
                     try r.composite(finishEffectInput(content), filters: filters,
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
                                     inputs: inputs,
-                                    inputsWithDeferredCrop: group.filterOptions.inputsWithDeferredCrop,
+                                    inputClips: inputClips,
                                     outputIsCropped: outputIsCropped,
                                     blend: outputIsCropped ? group.blend.rasterMode : .normal,
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),

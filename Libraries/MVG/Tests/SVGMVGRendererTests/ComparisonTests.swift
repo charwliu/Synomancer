@@ -920,7 +920,7 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
-    private func checkPaintBlurPixels(_ drawing: SVGScene, label: String, regions: [PixelRegion],
+    private func checkReferencePixels(_ drawing: SVGScene, label: String, regions: [PixelRegion],
                                       expected: (Int, Int) -> [UInt8]) async throws {
         let w = Int(drawing.bounds.size.width), h = Int(drawing.bounds.size.height)
         let reference = (0..<h).flatMap { y in (0..<w).flatMap { x in expected(x, y) } }
@@ -939,6 +939,75 @@ extension ComparisonTests {
         let w = max(0, min(Double(x + 1), box.maxX) - max(Double(x), box.minX))
         let h = max(0, min(Double(y + 1), box.maxY) - max(Double(y), box.minY))
         return w * h
+    }
+
+    func testFilterImageClipsFractionalEdgesOnce() async throws {
+        let redPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        let sources = [("fragment", "#tile"), ("bitmap", "data:image/png;base64,\(redPNG)")]
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let inset = CGRect(x: 10.5, y: 10.5, width: 12, height: 12)
+        let oversized = #"x="4" y="4" width="28" height="28""#
+        let insetPlacement = #"x="10.5" y="10.5" width="12" height="12""#
+        let flood = #"<feFlood flood-color="blue"/>"#
+        let variants = [
+            ("first", "", "", oversized, region),
+            ("later", flood, "", oversized, region),
+            ("inset", "", "", insetPlacement, inset),
+            ("named", "", flood + #"<feOffset in="image"/>"#, insetPlacement, inset),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 8, width: 12, height: 12),
+                     try PixelRegion(x: 17, y: 18, width: 10, height: 10)]
+        for (source, href) in sources {
+            for (variant, before, after, placement, expected) in variants {
+                let drawing = try scene("""
+                <svg width="40" height="36">
+                  <defs>
+                    <rect id="tile" x="-50" y="-50" width="100" height="100" fill="red"/>
+                    <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16">
+                      \(before)
+                      <feImage result="image" href="\(href)" \(placement) preserveAspectRatio="none"/>
+                      \(after)
+                    </filter>
+                  </defs>
+                  <rect x="6" y="6" width="22" height="22" fill="blue" filter="url(#f)"/>
+                </svg>
+                """)
+                try await checkReferencePixels(drawing, label: "feImage-\(source)-\(variant)", regions: crops) { x, y in
+                    let alpha = UInt8((255 * self.pixelCoverage(x, y, in: expected)).rounded())
+                    return [alpha, 0, 0, alpha]
+                }
+            }
+        }
+    }
+
+    func testFilterImageSkewMatchesExplicitGeometry() async throws {
+        let actual = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <defs>
+            <rect id="tile" x="-60" width="120" height="120" fill="green"/>
+            <filter id="f" filterUnits="userSpaceOnUse" x="40" y="40" width="120" height="120">
+              <feImage href="#tile"/>
+            </filter>
+          </defs>
+          <rect x="40" y="40" width="120" height="120" filter="url(#f)"
+                transform="skewX(50) translate(-90)"/>
+        </svg>
+        """)
+        // The image covers [-20, 100] × [40, 160] before clipping to the filter.
+        // Apply x′ = x - 90 + y tan(50°) to the four corners of the intersection.
+        let expected = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <polygon fill="green" points="-2.329856296,40 57.670143704,40 200.680574816,160 140.680574816,160"/>
+        </svg>
+        """)
+        let native = try system(actual, 500, 500)
+        let nativeReference = try system(expected, 500, 500)
+        let metal = try await compare(actual, label: "feImage-skew")
+        let metalReference = try await compare(expected, label: "feImage-explicit-parallelogram")
+        for (backend, pixels, reference) in [("System", native, nativeReference), ("Metal", metal, metalReference)] {
+            let error = zip(pixels, reference).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            XCTAssertLessThan(Double(error) / Double(reference.count), 0.1, backend)
+        }
     }
 
     // Integrate the Gaussian over the digital stripe samples on one device
@@ -980,7 +1049,7 @@ extension ComparisonTests {
             let regions = try [(8, 7, 13, 11), (34, 13, 29, 19), (70, 28, 18, 12)].map { x, y, w, h in
                 try PixelRegion(x: reflected ? 96 - x - w : x, y: y, width: w, height: h)
             }
-            try await checkPaintBlurPixels(scene(xml), label: "paint-blur-fractional-filter-boundary-\(label)",
+            try await checkReferencePixels(scene(xml), label: "paint-blur-fractional-filter-boundary-\(label)",
                                            regions: regions) { x, y in
                 let x = reflected ? 95 - x : x
                 let green = UInt8((255 * pixelCoverage(x, y, in: upper)).rounded())
@@ -1010,7 +1079,7 @@ extension ComparisonTests {
         """)
         let left = CGRect(x: 19.375, y: 14.75, width: 22.75, height: 20)
         let right = CGRect(x: 52.1875, y: 14.75, width: 22.75, height: 20)
-        try await checkPaintBlurPixels(s, label: "paint-blur-anisotropic-sampling", regions: [
+        try await checkReferencePixels(s, label: "paint-blur-anisotropic-sampling", regions: [
             PixelRegion(x: 18, y: 13, width: 12, height: 13),
             PixelRegion(x: 37, y: 20, width: 22, height: 16),
             PixelRegion(x: 63, y: 13, width: 14, height: 24),
@@ -1051,7 +1120,7 @@ extension ComparisonTests {
               <g transform="matrix(1.75 0 0 .5 8 10)">\(body)</g>
             </svg>
             """)
-            try await checkPaintBlurPixels(drawing, label: "overlapping-pattern-blur-\(label)", regions: [
+            try await checkReferencePixels(drawing, label: "overlapping-pattern-blur-\(label)", regions: [
                 PixelRegion(x: 49, y: 13, width: 13, height: 12),
                 PixelRegion(x: 62, y: 19, width: 16, height: 18),
             ]) { x, y in
@@ -1171,7 +1240,7 @@ extension ComparisonTests {
                                                  mirror: mirror, blueAlpha: blueAlpha)
             XCTAssertEqual(try SVGRecorder.record(drawing).commandCount, 1, label)
             let direction = mirror ? -1.0 : 1.0
-            try await checkPaintBlurPixels(drawing, label: "periodic-pattern-\(label)", regions: [
+            try await checkReferencePixels(drawing, label: "periodic-pattern-\(label)", regions: [
                 PixelRegion(x: 5, y: side / 2 - 5, width: 17, height: 16),
                 PixelRegion(x: side - 21, y: side - 19, width: 18, height: 16),
             ]) { x, y in
@@ -1189,7 +1258,7 @@ extension ComparisonTests {
         let period = CGSize(width: 4, height: 4)
         let drawing = try overlappingPattern(width: side, height: side, period: period,
                                              phase: CGPoint(x: 65, y: 65), mirror: true)
-        try await checkPaintBlurPixels(drawing, label: "overlapping-pattern-aligned-mirror", regions: [
+        try await checkReferencePixels(drawing, label: "overlapping-pattern-aligned-mirror", regions: [
             PixelRegion(x: 15, y: 9, width: 19, height: 20),
             PixelRegion(x: 36, y: 37, width: 17, height: 16),
         ]) { x, y in
@@ -1201,7 +1270,7 @@ extension ComparisonTests {
     func testOversizedPatternUsesBoundedVectorReplay() async throws {
         let drawing = try overlappingPattern(width: 64, height: 48, period: CGSize(width: 20_000, height: 4),
                                              phase: .zero, mirror: false)
-        try await checkPaintBlurPixels(drawing, label: "oversized-pattern", regions: [
+        try await checkReferencePixels(drawing, label: "oversized-pattern", regions: [
             PixelRegion(x: 15, y: 9, width: 19, height: 20),
         ]) { _, y in
             y % 4 < 2 ? [0, 255, 0, 255] : [0, 0, 255, 255]
@@ -1219,7 +1288,7 @@ extension ComparisonTests {
           <rect width="100%" height="100%" fill="url(#p)"/>
         </svg>
         """)
-        try await checkPaintBlurPixels(drawing, label: "oversized-rotated-pattern", regions: [
+        try await checkReferencePixels(drawing, label: "oversized-rotated-pattern", regions: [
             PixelRegion(x: 9, y: 13, width: 19, height: 17),
             PixelRegion(x: 37, y: 28, width: 22, height: 19),
         ]) { x, _ in
@@ -1354,7 +1423,7 @@ extension ComparisonTests {
           </g>
         </svg>
         """)
-        try await checkPaintBlurPixels(drawing, label: "oversized-nested-complex-clips", regions: [
+        try await checkReferencePixels(drawing, label: "oversized-nested-complex-clips", regions: [
             PixelRegion(x: 15, y: 10, width: 21, height: 15),
             PixelRegion(x: 34, y: 21, width: 25, height: 15),
             PixelRegion(x: 19, y: 14, width: 26, height: 12),
@@ -1468,7 +1537,7 @@ extension ComparisonTests {
               <rect y="6" width="20000" height="24" fill="url(#ink)" mask="url(#m)"/>
             </svg>
             """)
-            try await checkPaintBlurPixels(drawing, label: "oversized-pattern-wide-mask-\(mode)", regions: [
+            try await checkReferencePixels(drawing, label: "oversized-pattern-wide-mask-\(mode)", regions: [
                 PixelRegion(x: 9, y: 11, width: 22, height: 9),
                 PixelRegion(x: 45, y: 23, width: 16, height: 10),
             ]) { _, y in
@@ -2075,7 +2144,7 @@ extension ComparisonTests {
           <g mask="url(#m)"><rect width="64" height="48" fill="url(#ink)" filter="url(#blur)"/></g>
         </svg>
         """)
-        try await checkPaintBlurPixels(drawing, label: "oversized-pattern-masked-filter", regions: [
+        try await checkReferencePixels(drawing, label: "oversized-pattern-masked-filter", regions: [
             PixelRegion(x: 13, y: 11, width: 11, height: 2),
             PixelRegion(x: 18, y: 22, width: 12, height: 3),
             PixelRegion(x: 50, y: 36, width: 11, height: 5),

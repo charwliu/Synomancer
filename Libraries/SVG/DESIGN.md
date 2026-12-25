@@ -2547,6 +2547,20 @@ resvg 0.51.0 原样重绘与六个 CSS 声明及镜像对照的预乘 RGBA 一�
 `image-rendering` 列为表现属性，因此两端按同一采样规则验收这两例。
 [SVG 2 表现属性](https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes)
 
+#### MVG 第一百四十四阶段 feImage 分数像素子区域裁剪
+
+先用声明的原语区域布置位图或同文档片段，再按原语子区域与滤镜域的交集栅格化。
+同文档片段直接使用输入裁剪。已经落在交集内的图片沿用放置框或 `slice` 轮廓的覆盖率。
+当滤镜末尾直接输出该图像，或通过命名结果、零偏移原样传递时，合成不再裁同一边缘。
+[Filter Effects 1 原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+
+以 `(8.5, 8.5)` 为起点的实色矩形，其角像素和半像素边缘的参考 Alpha 分别为 64 和 128。
+修复前同文档片段的样点为系统后端 1、15，Metal 1、16。位图为系统后端 16、63，
+Metal 16、64。修复后 Metal 为 64、128，系统后端为 63、127。回归覆盖首个图像输入、
+后续图像输入、内缩原语区域与命名结果复用，并以整图裁切验收 Metal 局部重放。
+resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不透明，边界以独立覆盖率验收。
+[分数像素覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

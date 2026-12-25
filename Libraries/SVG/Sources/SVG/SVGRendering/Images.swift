@@ -236,21 +236,22 @@ extension SceneBuilder {
     }
 
     func filterImage(_ id: Int, target: Rect2D, visible: Rect2D, user: Size2D,
-                     mapping: Affine2D, world: Affine2D) throws -> [SVGCommand] {
+                     mapping: Affine2D, world: Affine2D) throws -> (commands: [SVGCommand], clip: Rect2D?) {
         let node = document.nodes[id]
-        guard let href = node.href, !href.isEmpty else { return [] }
+        guard let href = node.href, !href.isEmpty else { return ([], nil) }
         if href.hasPrefix("#") {
             guard let targetID = document.ids[String(href.dropFirst())],
-                  !ancestors.contains(targetID) else { return [] }
+                  !ancestors.contains(targetID) else { return ([], nil) }
             let referenced = document.nodes[targetID]
-            guard Self.renderableElements.contains(referenced.name) else { return [] }
+            guard Self.renderableElements.contains(referenced.name) else { return ([], nil) }
             let content = try expand(targetID, key: key(referenced.key), user: user, mapping: mapping,
                                      placement: world, target: visible)
-            try reserve(visible, in: world)
-            return try cropped(content.commands, to: visible)
+            return (content.commands, visible)
         }
         let content = try imageResource(href, at: id, style: gradients.style(id))
-        return try imageCommands(content, target: target, node: node, world: world).0
+        let (commands, bounds) = try imageCommands(content, target: target, node: node, world: world)
+        // Image placement (including a slice clip) can already bound the input.
+        return (commands, intersection(bounds, visible) == bounds ? nil : visible)
     }
 
     private func imageCommands(_ content: ImageContent, target: Rect2D, node: Element,
