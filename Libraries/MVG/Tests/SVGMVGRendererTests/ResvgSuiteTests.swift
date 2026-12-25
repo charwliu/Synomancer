@@ -42,6 +42,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let repeatFilterURL = "filters/filter-functions/two-exact-urls.svg"
     private static let grayscaleAfterURL = "filters/filter-functions/url-and-grayscale.svg"
     private static let rootFilter = "filters/filter/on-the-root-svg.svg"
+    private static let fractionalBlurCrop = "filters/filter/with-subregion-1.svg"
     private static let viewBoxCircleClip = "masking/clipPath/circle-shorthand-with-view-box.svg"
     private static let rootViewBoxClip = "masking/clipPath/on-the-root-svg-without-size.svg"
     private static let autoSizeVectorImages: Set<String> = [
@@ -251,6 +252,21 @@ final class ResvgSuiteTests: XCTestCase {
           <rect x="1" y="1" width="\(size - 2)" height="\(size - 2)" fill="none" stroke="black"/>
         </svg>
         """.utf8)
+    }
+
+    private func explicitGaussianReference(x: Double, y: Double, width: Int, height: Int,
+                                           sigma: Int = 4, clip: String = "") -> Data {
+        let shape = ##"<rect x="20" y="20" width="160" height="160" fill="seagreen" filter="url(#blur)"/>"##
+        let content = clip.isEmpty ? shape : """
+        <clipPath id="crop"><rect \(clip)/></clipPath>
+        <g clip-path="url(#crop)">\(shape)</g>
+        """
+        return framedSVG(size: 200, content: """
+        <filter id="blur" filterUnits="userSpaceOnUse" x="\(x)" y="\(y)" width="\(width)" height="\(height)">
+          <feGaussianBlur stdDeviation="\(sigma)"/>
+        </filter>
+        \(content)
+        """)
     }
 
     private func equivalentSVG(_ data: Data, name: String, resources: [String: SVGResource], usingCoreText: Bool,
@@ -501,6 +517,26 @@ final class ResvgSuiteTests: XCTestCase {
             replacements = [(#"<filter id="filter1">"#, tile + #"<filter id="filter1">"#),
                             (#"x="40" y="30" width="90" height="75""#, #"x="31" y="22.5" width="108" height="90""#),
                             (#"filter="url(#filter1)""#, #"fill="url(#equivalent)""#)]
+        case "filters/filter/complex-order-and-xlink-href.svg":
+            // The selected template inherits the height and blur from filter0.
+            // The unused filter2 cannot supply its y and width to filter1.
+            return explicitGaussianReference(x: 36, y: 4, width: 192, height: 160, sigma: 2)
+        case "filters/filter/everything-via-xlink-href.svg", "filters/filter/some-attributes-via-xlink-href.svg":
+            return explicitGaussianReference(x: 36, y: 52, width: 128, height: 160)
+        case "filters/filter/negative-subregion.svg":
+            // Intersect x = -50, width = 192 with the filter region starting at x = 4.
+            return explicitGaussianReference(x: 4, y: 4, width: 192, height: 192,
+                                             clip: #"x="4" y="4" width="138" height="192""#)
+        case "filters/filter/with-region-and-subregion.svg":
+            return explicitGaussianReference(x: 49.6, y: 4, width: 192, height: 192,
+                                             clip: #"x="49.6" y="4" width="100" height="192""#)
+        case Self.fractionalBlurCrop:
+            return explicitGaussianReference(x: 4, y: 4, width: 192, height: 192,
+                                             clip: #"x="5" y="40" width="100" height="50""#)
+        case "filters/filter/with-subregion-2.svg":
+            // 50% uses the 200-unit viewport in userSpaceOnUse.
+            return explicitGaussianReference(x: 4, y: 4, width: 192, height: 192,
+                                             clip: #"x="4" y="4" width="100" height="192""#)
         case "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-1.svg",
              "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-2.svg":
             // The target spans [20,180] on both axes. The default filter
@@ -1206,20 +1242,30 @@ final class ResvgSuiteTests: XCTestCase {
         let rootFilter = result.name == Self.rootFilter
         let explicitClipOutline = result.name == Self.viewBoxCircleClip || result.name == Self.rootViewBoxClip
         let explicitImageGeometry = Self.autoSizeVectorImages.contains(result.name)
+        let blurCrop = result.name == Self.fractionalBlurCrop
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
-                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline || explicitImageGeometry,
+                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline || explicitImageGeometry
+                || blurCrop,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
         var saturationOutliersInRange = true
+        var blurCropMatches = true
         for index in stride(from: 0, to: actual.count, by: 4) {
             var maxDelta = 0
             for channel in index..<(index + 4) {
                 let delta = abs(Int(actual[channel]) - Int(expected[channel]))
                 sum += delta
                 maxDelta = max(maxDelta, delta)
+            }
+            if blurCrop && maxDelta > 0 {
+                // At 500 × 500 the right edge is at x = 262.5. A separate clip
+                // can round that half-covered column differently. Every other sample is exact.
+                let pixel = index / 4
+                blurCropMatches = blurCropMatches && maxDelta <= 3 && pixel % 500 == 262
+                    && (100..<225).contains(pixel / 500)
             }
             if maxDelta > 32 {
                 outliers += 1
@@ -1232,6 +1278,10 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if blurCrop {
+            result.equivalentPixels = blurCropMatches
+            return
+        }
         if convolution {
             if !ConvolutionReference.requiresExactPixels(result.name) {
                 result.equivalentPixels = mean <= 0.2 && outliers == 0

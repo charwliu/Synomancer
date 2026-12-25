@@ -78,6 +78,10 @@ CONVOLUTION_CONTROLS = CONVOLUTION_PLACEHOLDERS | {"filters/feConvolveMatrix/" +
 REPEATED_FILTER_URL = "filters/filter-functions/two-exact-urls.svg"
 FILTER_LIST_CONTROLS = {REPEATED_FILTER_URL, "filters/filter-functions/url-and-grayscale.svg"}
 ROOT_FILTER = "filters/filter/on-the-root-svg.svg"
+FILTER_REGION_CONTROLS = {"filters/filter/" + name + ".svg" for name in (
+    "complex-order-and-xlink-href", "everything-via-xlink-href", "negative-subregion",
+    "some-attributes-via-xlink-href", "with-region-and-subregion", "with-subregion-1", "with-subregion-2",
+)}
 LEGACY_IMAGE_CLIP = "masking/clip/simple-case.svg"
 VIEW_BOX_CIRCLE_CLIP = "masking/clipPath/circle-shorthand-with-view-box.svg"
 ROOT_VIEW_BOX_CLIP = "masking/clipPath/on-the-root-svg-without-size.svg"
@@ -989,13 +993,15 @@ FILTER_ALPHA_PROBES = {
     SPOT_SPECULAR_CONSTANT: [(250, 250, 255, 255), (400, 400, 0, 0), (380, 160, 221, 227)],
     "filters/filter/complex-order-and-xlink-href.svg": [(250, 250, 255, 255), (20, 20, 0, 0)],
     "filters/filter/everything-via-xlink-href.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (400, 400, 210, 214)],
-    "filters/filter/negative-subregion.svg": [(250, 250, 255, 255), (400, 400, 0, 0)],
+    "filters/filter/negative-subregion.svg": [(250, 250, 255, 255), (353, 250, 255, 255), (356, 250, 0, 0)],
     "filters/filter/some-attributes-via-xlink-href.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (400, 400, 210, 214)],
     "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-1.svg": [(150, 150, 255, 255), (220, 210, 0, 0)],
     "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-2.svg": [(150, 150, 255, 255), (220, 210, 0, 0)],
-    "filters/filter/with-region-and-subregion.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (126, 126, 151, 155)],
-    "filters/filter/with-subregion-1.svg": [(150, 150, 255, 255), (250, 250, 0, 0)],
-    "filters/filter/with-subregion-2.svg": [(150, 150, 255, 255), (400, 400, 0, 0)],
+    "filters/filter/with-region-and-subregion.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (126, 126, 151, 155),
+                                                   (373, 250, 255, 255), (374, 250, 0, 0)],
+    "filters/filter/with-subregion-1.svg": [(150, 150, 255, 255), (200, 99, 0, 0), (200, 224, 255, 255), (200, 226, 0, 0),
+                                          (262, 150, 126, 130)],
+    "filters/filter/with-subregion-2.svg": [(150, 150, 255, 255), (258, 250, 255, 255), (262, 250, 0, 0)],
     **{name: [(10, 10, 0, 0), (x, y, 255, 255)] for name, (x, y) in TEXT_ALPHA_POINTS.items()},
 }
 WHITE_MATTE_CASES = {
@@ -1038,6 +1044,7 @@ def equivalent_cases(text_backend, profile):
     shared |= STROKE_ALPHA_PROBES.keys()
     shared |= MARKER_OUTLINES
     shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | REMAINING_FILTER_CONTROLS
+    shared |= FILTER_REGION_CONTROLS
     shared.add(NESTED_PATTERN)
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES

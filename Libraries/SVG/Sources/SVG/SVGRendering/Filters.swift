@@ -463,8 +463,7 @@ extension SceneBuilder {
         var alphaSurfaces: [Int: Int] = [:]
         let inputless: Set<String> = ["feFlood", "feImage", "feTurbulence"]
         let multipleInputs: Set<String> = ["feBlend", "feComposite", "feMerge"]
-        // Scope subregion propagation to chains that need a repeat period.
-        let trackAreas = filter.children.contains { document.nodes[$0].name == "feTile" }
+        let alignsTileOffsets = filter.children.contains { document.nodes[$0].name == "feTile" }
         var areas: [Int: Rect2D] = [:]
         func inputArea(_ name: String?, _ previous: Int) -> Rect2D {
             guard let name else { return areas[previous] ?? region }
@@ -537,7 +536,8 @@ extension SceneBuilder {
             steps.append(.offset(.zero))
         }
         func saveResult(_ name: String?, area: Rect2D) throws {
-            if trackAreas { areas[steps.count - 1] = area }
+            // Untouched results and standard inputs already default to the filter region.
+            if area != region { areas[steps.count - 1] = area }
             if let name {
                 guard !name.isEmpty, !builtInInputs.contains(name) else {
                     throw SVGError.unsupported("filter result")
@@ -557,7 +557,7 @@ extension SceneBuilder {
             let input = inputArea(a["in"], previous)
             let hasArea = subregionKeys.contains { a[$0] != nil }
             var defaults = region
-            if trackAreas {
+            if !areas.isEmpty, alignsTileOffsets || node.name == "feGaussianBlur" {
                 switch node.name {
                 case "feTile", "feImage", "feFlood", "feTurbulence":
                     defaults = region
@@ -641,7 +641,8 @@ extension SceneBuilder {
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
                 steps.append(.blur(x: sigma.x, y: sigma.y))
-                if needsClip, let result = steps.indices.last {
+                // A zero blur already carries its input's fractional edge coverage.
+                if needsClip, hasArea || sigma != .zero, let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
@@ -649,7 +650,7 @@ extension SceneBuilder {
                     steps.append(.blend(input: result, mode: "arithmetic"))
                 }
             case "feOffset":
-                if trackAreas { options.pixelAlignedOffsets.insert(start) }
+                if alignsTileOffsets { options.pixelAlignedOffsets.insert(start) }
                 steps.append(.offset(try primitiveOffset(a, map: map, fallback: 0)))
             case "feDropShadow":
                 let offset = try primitiveOffset(a, map: map, fallback: 2)

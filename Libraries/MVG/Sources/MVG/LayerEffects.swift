@@ -170,11 +170,15 @@ extension PageReplay {
         // Rasterize the full filter extent, including inputs outside a requested tile.
         // Work in the layer's axes so blur and offset rotate with the content.
         var box = region
+        var pixels: Size2D?
         if placement.b == 0, placement.c == 0 {
-            box = try region.applying(placement).integral.applying(placement.inverted())
+            let aligned = region.applying(placement).integral
+            box = try aligned.applying(placement.inverted())
+            // Keep the integer device extent. Rounding again after the inverse can add a pixel.
+            if !layer.filters.isEmpty { pixels = aligned.size }
         }
-        let w = ceil(box.width * hypot(placement.a, placement.b))
-        let h = ceil(box.height * hypot(placement.c, placement.d))
+        let w = pixels?.width ?? ceil(box.width * hypot(placement.a, placement.b))
+        let h = pixels?.height ?? ceil(box.height * hypot(placement.c, placement.d))
         guard (1...16384).contains(w), (1...16384).contains(h),
               ceil(w / 256) * ceil(h / 256) <= 256 else { throw MVGError.capacityExceeded }
         let size = PixelRect(x: 0, y: 0, width: Int(w), height: Int(h))

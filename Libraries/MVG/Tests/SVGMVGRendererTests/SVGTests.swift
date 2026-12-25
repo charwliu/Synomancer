@@ -1092,6 +1092,56 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testGaussianBlurInheritsCroppedInputSubregion() async throws {
+        func scene(_ chain: String, source: String) throws -> SVGScene {
+            let xml = """
+            <svg width="96" height="64" xmlns="http://www.w3.org/2000/svg">
+              <filter id="blur" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="64">\(chain)</filter>
+              <rect \(source) fill="red" filter="url(#blur)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "blur-subregion.svg", limits: SVGLimits()).scene()
+        }
+        let source = #"x="12" y="4" width="50" height="52""#
+        let crop = #"x="24" y="18" width="24" height="24""#
+        let reference = try scene("<feGaussianBlur stdDeviation=\"2\" \(crop)/>", source: crop)
+        let systemReference = try renderSystemSVG(reference, width: 96, height: 64)
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
+        for chain in [
+            "<feGaussianBlur stdDeviation=\"0\" \(crop)/><feGaussianBlur stdDeviation=\"2\"/>",
+            """
+            <feGaussianBlur stdDeviation="0" \(crop) result="crop"/>
+            <feOffset in="SourceGraphic" dx="40"/>
+            <feGaussianBlur in="crop" stdDeviation="2"/>
+            """,
+        ] {
+            let output = try scene(chain, source: source)
+            let system = try renderSystemSVG(output, width: 96, height: 64)
+            let metal = try await renderSVG(SVGMVGDocument(scene: output))
+            XCTAssertTrue(system == systemReference)
+            XCTAssertTrue(metal == metalReference)
+            for pixels in [system, metal] {
+                XCTAssertEqual(pixels[(30 * 96 + 23) * 4 + 3], 0)
+                XCTAssertTrue((151...155).contains(pixels[(30 * 96 + 24) * 4 + 3]))
+                XCTAssertEqual(pixels[(30 * 96 + 36) * 4 + 3], 255)
+            }
+        }
+
+        let fractionalCrop = #"<feGaussianBlur stdDeviation="0" x="24.5" y="18" width="24" height="24" result="crop"/>"#
+        let cropped = try scene(fractionalCrop, source: source)
+        let identity = try scene(fractionalCrop + #"<feGaussianBlur in="crop" stdDeviation="0"/>"#, source: source)
+        let systemCropped = try renderSystemSVG(cropped, width: 96, height: 64)
+        let metalCropped = try await renderSVG(SVGMVGDocument(scene: cropped))
+        let systemIdentity = try renderSystemSVG(identity, width: 96, height: 64)
+        let metalIdentity = try await renderSVG(SVGMVGDocument(scene: identity))
+        XCTAssertTrue(systemIdentity == systemCropped)
+        XCTAssertTrue(metalIdentity == metalCropped)
+        for pixels in [systemIdentity, metalIdentity] {
+            XCTAssertEqual(pixels[(30 * 96 + 24) * 4 + 3], 128)
+            XCTAssertEqual(pixels[(30 * 96 + 25) * 4 + 3], 255)
+        }
+    }
+
     func testOversizedSVGBlurMatchesFiniteSurfaceAndLocalReplay() async throws {
         func scene(origin: Int, extent: Int) throws -> SVGScene {
             let xml = """

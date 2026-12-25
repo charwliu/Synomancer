@@ -82,7 +82,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - 每个 feMergeNode 消耗一次跨 URL 和 CSS 共用的 64 步配额，空合并消耗一次。单输入步骤重新选择已有表面时，引用本身不另计绘制步骤或表面。节点遍历仍受场景工作量限制。
 - feComposite 支持 over（默认）、in、out、atop、xor 和 arithmetic。in 和 in2 分别解析，可读取本段结果、内建输入及其 Alpha 视图。跨段只传递上段输出，命名结果不跨段。合成占一个原语，保留原图引用不额外占用原语配额。显式子区域按 primitiveUnits 求值，与滤镜区相交后在下一步采样前裁切。
 - feFlood 通过 CSS 层叠解析 flood-color 和 flood-opacity，默认黑色和 1，显式 inherit 与 currentColor 由定义树解析。首步填色且不再需要原图时，直接用矩形替换组内绘制命令，保留原图命中和无障碍信息。未指定的子区域分量沿用滤镜区域，显式分量按 primitiveUnits 解析后与滤镜区域相交。纯偏移链逐步裁切并折叠为矩形。退化的滤镜区域不生成像素。
-- 保留 SourceGraphic 或已有中间结果时，sRGB 填色用常量 4×5 矩阵记录颜色，随步骤保存填色子区域。后端在透明表面内只填充相交区域，零位移步骤引用原表面。此路径尚不支持非 sRGB 填色。普通链按每步显式子区域裁剪。包含 feTile 的链还传播各输入的子区域。
+- 保留 SourceGraphic 或已有中间结果时，sRGB 填色用常量 4×5 矩阵记录颜色，随步骤保存填色子区域。后端在透明表面内只填充相交区域，零位移步骤引用原表面。此路径尚不支持非 sRGB 填色。普通链按每步显式子区域裁剪，高斯模糊还使用所选输入的子区域补齐省略的分量。包含 feTile 的链继续传播各输入的子区域。
 - feColorMatrix 统一编译为作用于非预乘 RGBA 的行主序 4×5 矩阵。未知类型使用初始类型 matrix。matrix 数列缺省、非法或长度不为 20 项时使用单位矩阵。saturate 使用 0 到 1 的系数，非法或越界值按初始值 1 处理。hueRotate 以度为单位，按 360 度取余后计算，默认 0。luminanceToAlpha 将 RGB 清零，以 0.2125、0.7154、0.0721 加权原始直通道生成 Alpha。显式矩阵系数仍受后端可表示范围限制。
 - feOffset 与 feDropShadow 的 dx、dy 按数值解析，带单位或百分比时逐轴使用初始值，分别为 0 和 2。primitiveUnits 为 objectBoundingBox 时横向乘对象宽度，纵向乘对象高度。CSS 函数的长度解析独立保留。
 - feDropShadow 默认偏移 (2, 2)，stdDeviation 默认 2，可指定两个非负数分别控制两轴。非法或负值时省略模糊步骤。flood-color 默认黑色，支持 currentColor，颜色自身的 Alpha 与 flood-opacity、输入像素的模糊后 Alpha 相乘。使用滤镜区域裁剪，沿用单输入步骤的 in 和 result 约束，命名结果指向合成后的整层。模糊和最终合成遵循 color-interpolation-filters，常量着色矩阵始终以 sRGB 解释颜色。使用通用原语子区域裁剪，投影色限于 sRGB。
@@ -2018,6 +2018,35 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 [SVG 2 视口单位](https://www.w3.org/TR/SVG2/coords.html#Units) ·
 [CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
 [滤镜原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+
+#### MVG 第一百一十五阶段滤镜模板与子区域对照
+
+滤镜目录中 7 个只有白底和 Alpha 证据的子区域用例增加整图对照。原始 PNG 仍参与
+差异判定。每个坐标以原始 `200 × 200` 视口中的用户单位表示。
+
+| 用例 | 显式滤镜范围与裁剪 |
+| --- | --- |
+| `complex-order-and-xlink-href.svg` | 展平模板链后的滤镜范围为 `(36, 4, 192, 160)`，标准差为 2。未被引用的后续模板不参与求值。 |
+| `everything-via-xlink-href.svg`、`some-attributes-via-xlink-href.svg` | 两种模板写法都转换为 `(36, 52, 128, 160)`，标准差为 4。后者本地的模糊原语覆盖模板原语。 |
+| `negative-subregion.svg` | `x = −50` 配合默认宽度 192，右界为 142。用 `[4, 142]` 的独立裁剪与滤镜区域求交。 |
+| `with-region-and-subregion.svg` | 滤镜起点为 `(49.6, 4)`，滤镜输出用独立矩形 `(49.6, 4, 100, 192)` 裁剪。采样核对右边界两侧的 Alpha。 |
+| `with-subregion-1.svg` | 用独立裁剪矩形 `(5, 40, 100, 50)` 对照。500 × 500 输出的右边界位于 `x = 262.5`，边界样点 Alpha 为 128。系统对照在这一列的单通道误差最多为 3，其余像素及 Metal 对照逐字节一致。 |
+| `with-subregion-2.svg` | 用户坐标下 `50%` 使用 200 单位视口，独立裁剪矩形为 `(4, 4, 100, 192)`。 |
+
+共享场景记录偏离滤镜区域的原语子区域。普通滤镜链中的 `feGaussianBlur` 按命名或
+隐式输入的子区域补齐省略的分量，显式分量仍独立覆盖，标准输入沿用整个滤镜区域。
+结果裁剪使用现有合成步骤。合成用例对比显式 `24 × 24` 裁剪，验证连续模糊与跨过
+中间偏移的命名引用。修复前边界外的 Alpha 为 102，预期和修复后均为 0。零半径模糊
+透传已裁剪的输入时保留原覆盖率，半像素输入边缘的 Alpha 保持为 128。
+
+轴对齐的滤镜表面直接使用对齐到设备网格的整数像素宽高。用户坐标范围仍用于放置
+合成结果。`with-region-and-subregion.svg` 的右边界落在设备坐标 x = 374，修复前
+系统后端的相邻 Alpha 为 194、66，Metal 为 192、64。去掉对齐后的二次取整后，
+两端均为 255、0，并与独立裁剪逐字节一致。
+
+[子区域整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[模糊输入的像素回归](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift) ·
+[Filter Effects 1 原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
 
 ## 实施进展
 

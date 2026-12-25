@@ -200,12 +200,13 @@ extension Planner {
      *
      * @param rect 需要覆盖的用户空间矩形区域。
      * @param device 当前从用户空间到设备空间的仿射变换，用于估算离屏位图像素分辨率。
+     * @param pixels 已按设备网格对齐的整数宽高，存在时直接使用。
      * @return 已配置坐标变换的离屏 `CGContext`。
      * @throws SVGError.limitExceeded 当离屏位图尺寸超出允许范围或剩余表面内存预算不足时抛出。
      */
-    func surface(_ rect: CGRect, _ device: CGAffineTransform) throws -> CGContext {
-        let x = ceil(rect.width * hypot(device.a, device.b))
-        let y = ceil(rect.height * hypot(device.c, device.d))
+    func surface(_ rect: CGRect, _ device: CGAffineTransform, pixels: CGSize? = nil) throws -> CGContext {
+        let x = pixels?.width ?? ceil(rect.width * hypot(device.a, device.b))
+        let y = pixels?.height ?? ceil(rect.height * hypot(device.c, device.d))
         let ctx = try allocateSurface(width: x, height: y)
         ctx.translateBy(x: 0, y: y)
         ctx.scaleBy(x: x / rect.width, y: -y / rect.height)
@@ -288,17 +289,24 @@ extension Planner {
         // Keep the device grid for fractional filter extents. Rescaling to a rounded
         // bitmap and back would blur even the untouched axis of a one-axis filter.
         var rect = region
+        var pixels: CGSize?
         if device.b == 0, device.c == 0, device.a != 0, device.d != 0 {
-            rect = region.applying(device).integral.applying(device.inverted())
+            let aligned = region.applying(device).integral
+            if !group.filters.isEmpty { pixels = aligned.size }
+            rect = aligned.applying(device.inverted())
         }
-        var layer = try surface(rect, device)
+        func layerSurface() throws -> CGContext {
+            // A round trip through user coordinates can put an integer extent just above its boundary.
+            try surface(rect, device, pixels: pixels)
+        }
+        var layer = try layerSurface()
         layer.clip(to: region)
         try children(layer)
         var results: [CGContext] = []
         for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
             if let input = group.filterOptions.inputDefinitions[index] {
-                layer = try surface(rect, device)
+                layer = try layerSurface()
                 layer.clip(to: region)
                 try definition(input, device: device, viewport: viewport, depth: depth)(layer)
                 results.append(layer)
@@ -316,7 +324,7 @@ extension Planner {
                 results.append(layer)
                 continue
             }
-            let out = try surface(rect, device)
+            let out = try layerSurface()
             switch step {
             case .offset(let p):
                 var dx = p.x, dy = p.y
@@ -369,7 +377,7 @@ extension Planner {
             results.append(out)
         }
         for id in [group.clip, group.mask].compactMap({ $0 }) {
-            let mask = try surface(rect, device)
+            let mask = try layerSurface()
             let render = try definition(id, device: device, viewport: viewport, depth: depth)
             try render(mask)
             try apply(mask, to: layer, luminance: id == group.mask && group.maskMode == .luminance,
