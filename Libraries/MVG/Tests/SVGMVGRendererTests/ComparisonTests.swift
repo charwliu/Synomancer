@@ -931,7 +931,7 @@ extension ComparisonTests {
             let index = try XCTUnwrap(errors.indices.max { errors[$0] < errors[$1] })
             let start = index / 4 * 4
             XCTAssertLessThanOrEqual(errors[index], 1,
-                "\(backend) at (\(index / 4 % w), \(index / 4 / w)): \(actual[start..<start+4]), expected \(reference[start..<start+4])")
+                "\(label) \(backend) at (\(index / 4 % w), \(index / 4 / w)): \(actual[start..<start+4]), expected \(reference[start..<start+4])")
         }
     }
 
@@ -1038,6 +1038,48 @@ extension ComparisonTests {
             """)
             try await checkReferencePixels(drawing, label: "feComposite-coverage-\(label)", regions: crops) { x, y in
                 let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
+    func testFloodPreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let inset = CGRect(x: 8.5, y: 10.5, width: 12, height: 12)
+        let shifted = CGRect(x: 9.5, y: 10.5, width: 11, height: 12)
+        let bounds = #"x="8.5" y="8.5" width="16" height="16""#
+        let clipped = #"x="4.5" y="10.5" width="16" height="12""#
+        let prior = #"<feFlood flood-color="red"/>"#
+        let named = prior + #"<feOffset in="ink"/>"#
+        let zeroBlur = #"<feGaussianBlur stdDeviation="0"/>"#
+        let variants = [
+            ("first", "", bounds, "", region, 1.0, 1.0),
+            ("default", "", "", "", region, 1.0, 1.0),
+            ("group-opacity", "", bounds, "", region, 1.0, 0.5),
+            ("offset", "", clipped, #"<feOffset dx="1"/>"#, shifted, 1.0, 1.0),
+            ("first-zero-blur", "", clipped, zeroBlur, inset, 0.5, 1.0),
+            ("later", prior, bounds, "", region, 1.0, 1.0),
+            ("later-inset", prior, clipped, "", inset, 0.5, 1.0),
+            ("named-first", "", bounds, named, region, 1.0, 1.0),
+            ("named-later", prior, clipped, named + zeroBlur, inset, 0.5, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 8, width: 12, height: 12),
+                     try PixelRegion(x: 17, y: 18, width: 10, height: 10)]
+        for (label, before, placement, after, expected, floodOpacity, groupOpacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" \(bounds)>
+                  \(before)
+                  <feFlood flood-color="white" flood-opacity="\(floodOpacity)" result="ink" \(placement)/>
+                  \(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" opacity="\(groupOpacity)" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "feFlood-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * floodOpacity * groupOpacity * self.pixelCoverage(x, y, in: expected)).rounded())
                 return [alpha, alpha, alpha, alpha]
             }
         }

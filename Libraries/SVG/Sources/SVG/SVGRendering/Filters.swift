@@ -656,9 +656,12 @@ extension SceneBuilder {
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
                 let area = visible
+                resultsWithOutputCrop.insert(start)
                 cropped = true
                 if steps.isEmpty {
                     flood = (area, color)
+                    // The replacement path already ends at the visible subregion.
+                    options.inputsWithDeferredCrop.insert(start)
                     // Keep the result index available to a subsequent feBlend.
                     steps.append(.offset(.zero))
                 } else {
@@ -832,6 +835,7 @@ extension SceneBuilder {
                 rect = intersection(.init(origin: origin, size: rect.size), flood.area)
             }
             steps.removeAll()
+            options.outputIsCropped = true
         }
         let source = SVGCommand.path(rect.outline, paint: try Paint(fill: .color(flood.color)), nonScalingStroke: false)
         return ([source], steps, options)

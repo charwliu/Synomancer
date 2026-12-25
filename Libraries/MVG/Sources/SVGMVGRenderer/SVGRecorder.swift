@@ -74,11 +74,17 @@ private final class Builder {
             case .pop: try r.restore()
             case .beginGroup(let group):
                 let clip = try group.clip.map(definition)
+                let outputIsCropped = group.filterOptions.outputIsCropped
+                if group.filters.isEmpty, outputIsCropped, clip == nil, group.mask == nil,
+                   group.opacity == 1, group.blend == .normal {
+                    try record(commands, index: &index, into: r, depth: depth + 1, parent: parent, grouped: true)
+                    continue
+                }
                 let simple = try clip.flatMap { stream -> ([PathElement2D], GraphicsCore.Paint)? in
                     do { return try singleShape(stream[...]) }
                     catch MVGError.unsupportedFeature { return nil }
                 }
-                if group.filters.isEmpty, group.mask == nil, clip == nil || simple != nil {
+                if group.filters.isEmpty, !outputIsCropped, group.mask == nil, clip == nil || simple != nil {
                     try r.beginLayer(.init(bounds: group.region, opacity: group.opacity),
                                      blend: group.blend.rasterMode)
                     if let (shape, paint) = simple { try r.clip(shape, rule: paint.rule) }
@@ -94,7 +100,6 @@ private final class Builder {
                         try record(stream, into: child, depth: depth + 1, parent: world)
                         return try finishEffectInput(child)
                     }
-                    let outputIsCropped = group.filterOptions.outputIsCropped
                     let wrapsBlend = group.blend != .normal && !outputIsCropped
                     if wrapsBlend {
                         try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: group.blend.rasterMode)

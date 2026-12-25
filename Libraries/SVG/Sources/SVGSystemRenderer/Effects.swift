@@ -283,8 +283,12 @@ extension Planner {
      * @return 将合成结果按分组区域与不透明度绘制到目标上下文的 `Drawing` 闭包。
      * @throws 当任务被取消、滤镜输入引用无效、几何非法、超出资源限制或滤镜操作不受支持时抛出 `CancellationError` 或 `SVGError`。
      */
-    func composite(_ group: SVGGroup, _ children: CompositeDrawing, device: CGAffineTransform,
+    func composite(_ group: SVGGroup, _ children: @escaping CompositeDrawing, device: CGAffineTransform,
                    viewport: CGAffineTransform, depth: Int) throws -> CompositeDrawing {
+        if group.filters.isEmpty, group.filterOptions.outputIsCropped, group.clip == nil, group.mask == nil,
+           group.opacity == 1, group.blend == .normal {
+            return children
+        }
         let region = try GraphicsCG.rect(group.region)
         // Keep the device grid for fractional filter extents. Rescaling to a rounded
         // bitmap and back would blur even the untouched axis of a one-axis filter.
@@ -292,7 +296,7 @@ extension Planner {
         var pixels: CGSize?
         if device.b == 0, device.c == 0, device.a != 0, device.d != 0 {
             let aligned = region.applying(device).integral
-            if !group.filters.isEmpty { pixels = aligned.size }
+            if !group.filters.isEmpty || group.filterOptions.outputIsCropped { pixels = aligned.size }
             rect = aligned.applying(device.inverted())
         }
         func layerSurface() throws -> CGContext {

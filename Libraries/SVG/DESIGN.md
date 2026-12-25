@@ -2576,6 +2576,22 @@ resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不�
 [合成公式](https://www.w3.org/TR/filter-effects-1/#feCompositeElement) ·
 [覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十六阶段 feFlood 分数像素输出覆盖率
+
+`feFlood` 以原语子区域与滤镜区域的交集生成颜色和 Alpha。作为首个原语时，由替换源
+矩形的轮廓写入覆盖率，跳过输入表面的重复裁剪。出现在后续步骤时，填色步骤直接写入
+覆盖率。两种结果都标记为已裁剪，命名引用和零半径模糊沿用该标记。非零滤镜操作仍按
+各自的子区域处理。
+
+仅有 `feFlood` 或可折叠的偏移链时，场景保留滤镜组的区域，两端可直接绘制已裁剪的
+矩形。元素需要不透明度、混合、裁剪路径或蒙版时，合成阶段沿用填色覆盖率。
+
+独立对照用矩形与像素的交集面积乘以填色和元素不透明度，计算整图预乘 RGBA。修复前，
+首个 `feFlood` 的半像素边缘 Alpha 在系统后端为 31，在 Metal 为 64，独立参考为 128。
+回归覆盖显式和默认子区域、偏移、后续填色、命名结果、零半径模糊、元素不透明度，
+以及 Metal 局部重放与整图裁切。
+[覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
