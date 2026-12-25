@@ -170,8 +170,8 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         if let streamSession { return streamSession }
         let opened: any SpeechSynthesisSession
         if backend.usesQwen {
-            let cache = try await SpeechCacheAccess.speechConfiguration(in: preferences)
             let reference = backend == .kernStrideClone ? try VoiceCloneReference.selected(in: preferences) : nil
+            let cache = try await SpeechCacheAccess.speechConfiguration(in: preferences, voiceClone: reference != nil)
             opened = try await LocalTTSService.shared.openSession(cache: cache, reference: reference)
         } else {
             opened = try KernStrideSpeechSession()
@@ -749,13 +749,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
             let settings = preferences
             generationTask = Task { [weak self] in
                 do {
-                    let cache = try await SpeechCacheAccess.speechConfiguration(in: settings)
+                    let reference = backend == .kernStrideClone ? try VoiceCloneReference.selected(in: settings) : nil
+                    let cache = try await SpeechCacheAccess.speechConfiguration(in: settings, voiceClone: reference != nil)
                     try Task.checkCancellation()
                     let chunks = SpeechTextChunks.split(text).flatMap {
                         SpeechReadingVoice.runs(text: $0, language: nil, available: [])
                     }
                     guard !chunks.isEmpty else { self?.finish(); return }
-                    let reference = backend == .kernStrideClone ? try VoiceCloneReference.selected(in: settings) : nil
                     let session = try await LocalTTSService.shared.openSession(cache: cache, reference: reference)
                     defer { Task { await session.close() } }
                     self?.segmentCount = chunks.count

@@ -14,17 +14,18 @@ struct LocalTTSSettings: View {
     @AppStorage("localTTSSpeaker") private var speaker = "auto"
     @AppStorage("localTTSLanguage") private var language = "auto"
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
-    #if os(macOS)
+    #if os(macOS) || os(iOS)
     @AppStorage(VoiceCloneReference.audioNameKey) private var referenceName = ""
     @AppStorage(VoiceCloneReference.transcriptKey) private var referenceTranscript = ""
-    @State private var choosingReference = false
-    @State private var referenceError: String?
+    private enum ImportKind { case reference, model, cloneModel }
+    @State private var importKind = ImportKind.reference
+    @State private var isImporting = false
+    @State private var importError: String?
     #endif
     #if os(iOS)
     @AppStorage("kernStrideSpeechPrecision") private var precision = 8
     @State private var modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
-    @State private var choosingModel = false
-    @State private var modelError: String?
+    @State private var cloneFolder = SpeechCacheAccess.onDeviceSpeechConfiguration(voiceClone: true).path
     #endif
 
     private var usesQwen: Bool {
@@ -60,6 +61,12 @@ struct LocalTTSSettings: View {
                     Text(verbatim: "Native").tag(SpeechEngine.native)
                     Text("KernStride · Qwen3-TTS 1.7B").tag(SpeechEngine.localQwen)
                 }
+                if engine == .localQwen {
+                    Picker("Speech Model", selection: $model) {
+                        Text("KernStride · Qwen3-TTS 1.7B").tag(KernStrideSpeechModel.qwen3TTS)
+                        Text("Qwen3-TTS 声音克隆").tag(KernStrideSpeechModel.qwen3TTSClone)
+                    }
+                }
             }
             #endif
             if usesQwen {
@@ -68,35 +75,27 @@ struct LocalTTSSettings: View {
                     Text("Chinese").tag("chinese")
                     Text("English").tag("english")
                 }
-                #if os(macOS)
+                #if os(macOS) || os(iOS)
                 if model == .qwen3TTSClone {
-                    LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
-                    Button("选择参考音频…") { choosingReference = true }
-                    TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
-                        .lineLimit(3...6)
-                    Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时尝试离线转写。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("声音克隆使用共享 HF_HOME 中的 Qwen3-TTS 1.7B Base 模型。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    cloneSettings
                 } else {
                     speakerPicker
+                    #if os(macOS)
                     Text("Uses CustomVoice model and speech-tokenizer weights from the shared HF_HOME cache. No automatic model download.")
                         .font(.caption).foregroundStyle(.secondary)
-                }
-                #else
-                speakerPicker
-                #endif
-                #if os(iOS)
-                Picker("Inference precision", selection: $precision) {
-                    Text(verbatim: "INT8").tag(8)
-                    Text(verbatim: "BF16").tag(16)
-                }
-                Text("Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Choose Qwen3-TTS Model Folder…") { choosingModel = true }
-                if modelFolder != SpeechCacheAccess.defaultPath {
-                    Text(verbatim: URL(fileURLWithPath: modelFolder).lastPathComponent)
+                    #else
+                    Picker("Inference precision", selection: $precision) {
+                        Text(verbatim: "INT8").tag(8)
+                        Text(verbatim: "BF16").tag(16)
+                    }
+                    Text("Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Button("Choose Qwen3-TTS Model Folder…") { beginImport(.model) }
+                    if modelFolder != SpeechCacheAccess.defaultPath {
+                        Text(verbatim: URL(fileURLWithPath: modelFolder).lastPathComponent)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    #endif
                 }
                 #endif
             } else {
@@ -115,30 +114,59 @@ struct LocalTTSSettings: View {
                 Button("Open Settings", action: openVoiceSettings)
             }
         }
-        #if os(macOS)
-        .fileImporter(isPresented: $choosingReference, allowedContentTypes: [.audio]) { result in
+        #if os(macOS) || os(iOS)
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [importKind == .reference ? .audio : .folder]) { result in
             do {
-                try VoiceCloneReference.saveAudio(result.get())
-            } catch { referenceError = error.localizedDescription }
+                let url = try result.get()
+                if importKind == .reference {
+                    try VoiceCloneReference.saveAudio(url)
+                    return
+                }
+                #if os(iOS)
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                let voiceClone = importKind == .cloneModel
+                try SpeechCacheAccess.saveOnDeviceSpeechFolder(url, voiceClone: voiceClone)
+                if voiceClone { cloneFolder = url.path }
+                else { modelFolder = url.path }
+                #endif
+            } catch { importError = error.localizedDescription }
         }
-        .alert("Qwen3-TTS 声音克隆", isPresented: Binding(get: { referenceError != nil }, set: { if !$0 { referenceError = nil } })) {
-            Button("OK") { referenceError = nil }
-        } message: { Text(referenceError ?? "") }
-        #elseif os(iOS)
-        .fileImporter(isPresented: $choosingModel, allowedContentTypes: [.folder]) { result in
-            do {
-                let folder = try result.get()
-                let accessing = folder.startAccessingSecurityScopedResource()
-                defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
-                try SpeechCacheAccess.saveOnDeviceSpeechFolder(folder)
-                modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
-            } catch { modelError = error.localizedDescription }
-        }
-        .alert("Qwen3-TTS", isPresented: Binding(get: { modelError != nil }, set: { if !$0 { modelError = nil } })) {
-            Button("OK") { modelError = nil }
-        } message: { Text(modelError ?? "") }
+        .alert("Qwen3-TTS", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+            Button("OK") { importError = nil }
+        } message: { Text(importError ?? "") }
         #endif
     }
+
+    #if os(macOS) || os(iOS)
+    private func beginImport(_ kind: ImportKind) {
+        importKind = kind
+        isImporting = true
+    }
+
+    @ViewBuilder private var cloneSettings: some View {
+        LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
+        Button("选择参考音频…") { beginImport(.reference) }
+        TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
+            .lineLimit(3...6)
+        #if os(macOS)
+        Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时尝试离线转写。")
+            .font(.caption).foregroundStyle(.secondary)
+        Text("声音克隆使用共享 HF_HOME 中的 Qwen3-TTS 1.7B Base 模型。")
+            .font(.caption).foregroundStyle(.secondary)
+        #else
+        Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时仅使用参考音色。")
+            .font(.caption).foregroundStyle(.secondary)
+        Button("选择 Qwen3-TTS Base 模型文件夹…") { beginImport(.cloneModel) }
+        if cloneFolder != SpeechCacheAccess.defaultPath {
+            Text(verbatim: URL(fileURLWithPath: cloneFolder).lastPathComponent)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Text("声音克隆使用 Qwen3-TTS 1.7B Base BF16 模型。")
+            .font(.caption).foregroundStyle(.secondary)
+        #endif
+    }
+    #endif
 
     private var speakerPicker: some View {
         Picker("Speaker", selection: $speaker) {

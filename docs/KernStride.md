@@ -26,6 +26,24 @@ python3 ../kernstride/packaging/ios/pack_tts.py /path/to/official-snapshot /path
 - 书籍和聊天共用串行的设备会话，保留文件授权直到关闭。音频队列最多暂存两个待消费的块。取消后等待推理结束再复用模型。
 - 执行 `Tests/build-ipad-speech-tests.sh` 生成独立的测试应用。用开发证书签名安装后，在它的 Documents/model 放入 INT8 目录内容。仅测试 INT8 时传入 `--int8-only`。默认还需放入原始 `model.safetensors`，测试分别用两种精度合成，取消英文朗读并重放相同中文，检查采样率、有限值及重放一致性。输出为 `app-8.f32` 和 `app-16.f32`。测试程序退出后可用离线转写核对内容。
 
+### iPad 声音克隆
+
+在「设置 → 语音 → 朗读」选择 KernStride 和「Qwen3-TTS 声音克隆」。
+使用 `Qwen/Qwen3-TTS-12Hz-1.7B-Base` BF16 模型及其 `speech_tokenizer`。
+选择 1–30 秒的参考音频并填写对应逐字稿。逐字稿留空时使用参考音频的说话人特征。
+Base 模型目录和 CustomVoice 模型目录分别保存。
+
+#### 正式版听测
+
+在 iPad Pro 13 英寸（M5）的 Synomancer 1.0.1（构建 4）中，从同一份 EPUB
+正文工具栏的「朗读」入口复测以下中英文混合文本。
+
+> 今天的计划很简单，first we grab a coffee，然后去河边散步。Let's meet at the entrance at three.
+
+本次使用 12.89 秒中文参考音频和完整逐字稿。新参考的前 6.76 秒与先前参考的
+PCM 逐字节一致。用户在 iPad 正式版上听测后反馈，使用较长参考和完整逐字稿时，
+合成音色比先前使用 6.76 秒参考时更接近原参考音频。
+
 ## 生命周期
 
 `LocalChatService` 独占 `libks_chat.dylib` 的 C++ 会话。通过 `ks_chat_run_v1` 传递结构化角色和正文。模板控制符与用户文本分别编码。上下文上限为 65,536 个词元。温度为零且有兼容的 BF16 草稿文件时可启用 MTP。采样、停止串、流式输出和取消共用同一回调。当前 ks_chat_run_v1 在 C++ 侧过滤推理区和协议标记，回调只提供可见正文。Swift 流式缓冲从空串开始，避免重复添加思考标记而隐藏正式回答。取消或异常会释放会话。前缀完全匹配时可复用文本状态。

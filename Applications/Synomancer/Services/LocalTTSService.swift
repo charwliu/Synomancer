@@ -43,7 +43,8 @@ enum SpeechVoiceBackend: Equatable {
         #elseif os(iOS) && !targetEnvironment(simulator)
         if UIDevice.current.userInterfaceIdiom == .pad,
            preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.localQwen.rawValue {
-            return .localQwen
+            return preferences.string(forKey: KernStrideSpeechModel.preferenceKey) == KernStrideSpeechModel.qwen3TTSClone.rawValue
+                ? .kernStrideClone : .localQwen
         }
         #endif
         return .native
@@ -69,12 +70,16 @@ struct VoiceCloneReference: Sendable {
         return .init(bookmark: bookmark, transcript: text.isEmpty ? nil : text)
     }
 
-    #if os(macOS)
+    #if os(macOS) || os(iOS)
     @MainActor static func saveAudio(_ url: URL, in preferences: UserDefaults = .standard) throws {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        let bookmark = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                                            includingResourceValuesForKeys: nil, relativeTo: nil)
+        #if os(macOS)
+        let options: URL.BookmarkCreationOptions = [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+        #else
+        let options: URL.BookmarkCreationOptions = [.minimalBookmark]
+        #endif
+        let bookmark = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
         let previous = preferences.data(forKey: audioBookmarkKey).flatMap { try? SpeechCacheAccess.resolveBookmark($0) }
         if previous?.standardizedFileURL != url.standardizedFileURL {
             preferences.removeObject(forKey: transcriptKey)
@@ -83,6 +88,9 @@ struct VoiceCloneReference: Sendable {
         preferences.set(url.lastPathComponent, forKey: audioNameKey)
     }
 
+    #endif
+
+    #if os(macOS)
     func copyAudio(to directory: URL) throws -> URL {
         let scoped = try SpeechCacheAccess.resolveBookmark(bookmark)
         let accessing = scoped.startAccessingSecurityScopedResource()
@@ -174,7 +182,7 @@ actor LocalTTSService {
     func openSession(cache: SpeechCacheAccess.Configuration,
                      reference: VoiceCloneReference? = nil) throws -> any SpeechSynthesisSession {
         #if os(iOS) && !targetEnvironment(simulator)
-        return OnDeviceQwenSpeechSession(configuration: cache)
+        return OnDeviceQwenSpeechSession(configuration: cache, reference: reference)
         #else
         let root = try cache.resolve()
         let accessing = root.startAccessingSecurityScopedResource()
