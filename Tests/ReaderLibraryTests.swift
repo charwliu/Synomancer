@@ -3151,10 +3151,23 @@ struct ReaderLibraryTests {
             to: .init(page: 0, line: recognized.id, offset: recognized.text.utf16.count),
             pages: [0: .init(rotation: 0, bounds: bounds, lines: lines, complete: true)]
         )!
-        let selectedSpeech = ReaderPDFSpeech.stream(for: selected)
+        let selectedSpeech = ReaderPDFSpeech.stream(for: selected, in: document, recognition: [0: lines])
         let selectedSegment = try await selectedSpeech.load(selectedSpeech.position)!
         precondition(selected.extractedText == selectedSegment.text)
         precondition(selectedSegment.pageRegions == selected.fragments.first?.regions)
+        let paragraph = ReaderPDFRecognizedLine(pageID: "scan", text: "Second paragraph.",
+            bounds: CGRect(x: recognized.bounds.minX, y: 15, width: recognized.bounds.width, height: 10))
+        let folio = ReaderPDFRecognizedLine(pageID: "scan", text: "1", bounds: CGRect(x: 190, y: 2, width: 5, height: 5))
+        let rows = [recognized, paragraph, folio]
+        let fullSelection = ReaderPDFOCRSelection(
+            from: .init(page: 0, line: recognized.id, offset: 0), to: .init(page: 0, line: folio.id, offset: 1),
+            pages: [0: .init(rotation: 0, bounds: bounds, lines: rows, complete: true)]
+        )!
+        precondition(fullSelection.fragments.first?.regions.contains(folio.bounds) == true)
+        let bodySpeech = ReaderPDFSpeech.stream(for: fullSelection, in: document, recognition: [0: rows])
+        let bodySegment = try await bodySpeech.load(bodySpeech.position)!
+        precondition(bodySegment.text == "\(recognized.text)\n\(paragraph.text)", bodySegment.text)
+        precondition(bodySegment.pageRegions == [recognized.bounds, paragraph.bounds])
         let chatPassage = ReaderAIPDFCitation.captureOCR(selected, in: document, fingerprint: String(repeating: "a", count: 64),
                                                          pageIDs: [ReaderPDFAnchor.originalID(at: 0)])
         precondition(chatPassage?.text == selected.extractedText)
@@ -3196,25 +3209,35 @@ struct ReaderLibraryTests {
         precondition(ReaderPDFTranslation.text(from: formattedLine) == "但他们只会嘟囔着'x 的平方加 y 的平方’，却毫无进展。\n下一段。")
         let url = directory.appending(path: "PDFSpeech.pdf")
         var mediaBox = CGRect(x: 0, y: 0, width: 600, height: 700)
-        let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!
         let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 16, nil)
-        func draw(_ text: String, _ x: CGFloat, _ y: CGFloat) {
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
-                .init(kCTFontAttributeName as String): font,
-            ]))
-            context.textPosition = CGPoint(x: x, y: y)
-            CTLineDraw(line, context)
+        func makeSpeechFixture(at url: URL, withMargins: Bool) {
+            let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!
+            func draw(_ text: String, _ x: CGFloat, _ y: CGFloat) {
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                    .init(kCTFontAttributeName as String): font,
+                ]))
+                context.textPosition = CGPoint(x: x, y: y)
+                CTLineDraw(line, context)
+            }
+            for index in 0..<2 {
+                context.beginPDFPage(nil)
+                if withMargins { draw("运行页眉", 50, 675) }
+                if index == 0 {
+                    draw("左一。", 50, 620)
+                    draw("右一。", 325, 620)
+                    draw("左二。", 50, 594)
+                } else {
+                    draw("下一页。", 50, 620)
+                }
+                if withMargins {
+                    draw("运行页脚", 50, 48)
+                    draw(String(15 + index), 290, 16)
+                }
+                context.endPDFPage()
+            }
+            context.closePDF()
         }
-        context.beginPDFPage(nil)
-        draw("左一。", 50, 620)
-        draw("右一。", 325, 620)
-        draw("左二。", 50, 594)
-        context.endPDFPage()
-        context.beginPDFPage(nil)
-        draw("下一页。", 50, 620)
-        context.endPDFPage()
-        context.closePDF()
-
+        makeSpeechFixture(at: url, withMargins: false)
         let document = PDFDocument(url: url)!
         let page = document.page(at: 0)!
         let source = page.string! as NSString
@@ -3284,6 +3307,29 @@ struct ReaderLibraryTests {
             }
             return result
         }
+        let marginURL = directory.appending(path: "PDFSpeechMargins.pdf")
+        makeSpeechFixture(at: marginURL, withMargins: true)
+        let marginDocument = PDFDocument(url: marginURL)!
+        let marginPage = marginDocument.page(at: 0)!
+        let marginSource = marginPage.string! as NSString
+        let body = try passage(ReaderPDFSpeech(document: marginDocument, recognition: [:], selection: nil, origin: .page(0)))
+        precondition(body == "左一。左二。右一。下一页。", body)
+        let wholePage = marginPage.selection(for: marginPage.bounds(for: .cropBox))!
+        precondition(ReaderPDFTranslation.text(for: wholePage).contains("运行页眉"))
+        let singlePage = try passage(ReaderPDFSpeech(document: marginDocument, recognition: [:], selection: wholePage, origin: .selection))
+        precondition(singlePage == "左一。左二。右一。", singlePage)
+        let headerOffset = marginSource.range(of: "运行页眉").location
+        let fromHeader = try passage(ReaderPDFSpeech(document: marginDocument, recognition: [:], selection: nil,
+                                                      origin: .character(page: 0, offset: headerOffset)))
+        precondition(fromHeader == body, fromHeader)
+        let footer = marginPage.selection(for: marginSource.range(of: "15"))!
+        let footerViewport = ReaderPDFSpeech.VisiblePage(index: 0, region: footer.bounds(for: marginPage))
+        precondition(ReaderPDFSpeech(document: marginDocument, recognition: [:], selection: nil,
+                                     origin: .viewport([footerViewport])) == nil)
+        let numbered = ReaderPDFRecognizedLine(pageID: "ocr", text: "1", bounds: CGRect(x: 290, y: 6, width: 10, height: 16))
+        let numberedPassage = try passage(ReaderPDFSpeech(document: repeated, recognition: [0: [numbered]],
+                                                           selection: nil, origin: .page(0)))
+        precondition(numberedPassage == "重复。重复。", numberedPassage)
         let excerpt = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
                                                   selection: selection, origin: .selection))
         precondition(excerpt == "左二。右一", excerpt)
@@ -13392,8 +13438,11 @@ struct ReaderLibraryTests {
         }
         precondition(spoken == ["甲", "cooperate", "bonjour", "again", "乙。", "Cafe\u{301}", "salut", "尾。",
                                 "公式", "fraction", "结束。", "船返港。"], "Unexpected speech segments: \(spoken)")
-        precondition(languages == ["zh-Hans", "en", "fr", "en", "zh-Hans", "en", "fr", "zh-Hans",
-                                   "zh-Hans", "en", "zh-Hans", "zh-Hant"], "Unexpected language order: \(languages)")
+        let expectedLanguages = ["zh-Hans", "zh-Hans", "fr", "zh-Hans", "zh-Hans", "zh-Hans", "fr", "zh-Hans",
+                                 "zh-Hans", "zh-Hans", "zh-Hans", "zh-Hant"]
+        precondition(languages.map { $0.map { Locale.Language(identifier: $0).maximalIdentifier } }
+                     == expectedLanguages.map { Locale.Language(identifier: $0).maximalIdentifier },
+                     "Unexpected language order: \(languages)")
         precondition(loads == [1, 2, 3, 4] && cursor.section == 3)
 
         let insideEnglish = SpeechReadingStream.Position(section: 0, offset: source.range(of: "operate").location)
@@ -13401,7 +13450,7 @@ struct ReaderLibraryTests {
                                          currentChapter: first) { try publication.chapter(at: $0) }
         cursor = insideEnglish
         let initial = try await selection.segment(after: cursor)!
-        precondition(initial.text == "operate" && initial.language == "en" && initial.start == insideEnglish)
+        precondition(initial.text == "operate" && initial.language?.hasPrefix("zh") == true && initial.start == insideEnglish)
         while let segment = try await selection.segment(after: cursor) {
             precondition(segment.end <= target)
             if segment.end == target { precondition(segment.text == "船返" && segment.language == "zh-Hant") }
@@ -13423,7 +13472,7 @@ struct ReaderLibraryTests {
             let voice = SpeechReadingVoice.resolve("zh-Hant", available: [])
             precondition(voice?.language == traditional.language)
         }
-        print("Native ebook speech switched inline languages, kept graphemes and source limits, and skipped empty chapters")
+        print("Native ebook speech kept inline English in Chinese context, preserved other languages and source limits")
     }
 
     @MainActor

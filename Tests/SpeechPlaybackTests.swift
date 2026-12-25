@@ -233,25 +233,44 @@ struct SpeechPlaybackTests {
 
     private static func checkMixedReadingSequence() async throws {
         let text = "先读中文，再读 English in 2026，然后继续中文。"
-        let runs = SpeechReadingVoice.runs(text: text, language: "en-GB", available: [])
-        precondition(runs.map(\.text).joined() == text, "Splitting for narration must preserve the text")
-        precondition(runs.count == 3 && runs[1].voice?.language == "en-GB")
-        let expression = "P 等于 NP （ P = NP ）"
-        let initials = SpeechReadingVoice.runs(text: expression, language: nil, available: [],
-                                               keepInlineSymbolsInContext: true)
-        precondition(initials.map(\.text) == [expression] && initials[0].voice?.language.hasPrefix("zh-") == true)
-        let mixedQwen = SpeechReadingVoice.runs(text: text, language: "en-GB", available: [],
-                                                 keepInlineSymbolsInContext: true)
-        precondition(mixedQwen.map(\.text) == runs.map(\.text))
-        let formula = "但他们只会嘟囔着'x 的平方加 y 的平方’，却毫无进展。"
-        let formulaRuns = SpeechReadingVoice.runs(text: formula, language: nil, available: [],
-                                                  keepInlineSymbolsInContext: true)
-        precondition(formulaRuns.map(\.text) == [formula] && formulaRuns[0].voice?.language.hasPrefix("zh-") == true)
-        let mixedFormula = "\(formula) 接着读 English words，再继续。"
-        let mixedFormulaRuns = SpeechReadingVoice.runs(text: mixedFormula, language: nil, available: [],
-                                                       keepInlineSymbolsInContext: true)
-        precondition(mixedFormulaRuns.count == 3 && mixedFormulaRuns[0].text.hasPrefix(formula)
-                     && mixedFormulaRuns[1].voice?.language == "en-US" && mixedFormulaRuns.map(\.text).joined() == mixedFormula)
+        func chineseRun(_ text: String, language: String? = nil) -> SpeechReadingVoice.Run {
+            let runs = SpeechReadingVoice.runs(text: text, language: language, available: [])
+            precondition(runs.count == 1 && runs[0].text == text && runs[0].voice?.language.hasPrefix("zh-") == true)
+            return runs[0]
+        }
+        precondition(SpeechReadingVoice.spokenText(chineseRun(text, language: "en-GB"), usesQwen: false) == text)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(text, language: "en-GB"), usesQwen: true) == "先读中文，再读English in 2026，然后继续中文。")
+        let words = "中 English  World 文\n甲\u{00a0}K 线乙"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(words), usesQwen: false) == words)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(words), usesQwen: true) == "中English  World文\n甲K线乙")
+        let noisy = "甲\u{200B}乙，café🔖book 👩‍🔬\u{FFFC}\u{FFFD}\u{E000}2️⃣ × 3 = 6；€5，20°C。"
+        let readable = "甲乙，café book 2 × 3 = 6；€5，20°C。"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(noisy), usesQwen: false) == readable)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(noisy), usesQwen: true) == readable)
+        let identifiers = "比较1L3中枢、1L2上涨与1L1下跌。"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(identifiers), usesQwen: false) == identifiers)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(identifiers), usesQwen: true) == "比较一 L3中枢、一 L2上涨与一 L1下跌。")
+        precondition(SpeechReadingVoice.spokenText(chineseRun("1L1", language: "zh-CN"), usesQwen: true) == "一 L1")
+        let attachedIdentifier = "1L1中枢与12L03线段，重2kg。"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(attachedIdentifier), usesQwen: false) == attachedIdentifier)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(attachedIdentifier), usesQwen: true) == "一 L1中枢与一二 L03线段，重2kg。")
+        let kLine = "在以 1 分钟 K 线为来源的同一套递归结构中，同一时刻可以同时存在"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(kLine), usesQwen: false) == kLine)
+        let qwenKLine = kLine.replacingOccurrences(of: "分钟 K 线", with: "分钟K线")
+        precondition(SpeechReadingVoice.spokenText(chineseRun(kLine), usesQwen: true) == qwenKLine)
+        let terminology = "根 K 线统一记为 Ln，例如 L3 线段和L3中枢。"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(terminology), usesQwen: false) == terminology)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(terminology), usesQwen: true) == "根K线统一记为Ln，例如L 3 线段和L 3中枢。")
+        precondition(SpeechReadingVoice.spokenText(chineseRun("比较2A7、x2和AB12结果。"), usesQwen: true) == "比较二 A7、x 2和诶比一二结果。")
+        let list = "\(kLine)：\n• 1L3 中枢层面的中枢震荡；\n• 1L2 中枢层面的上涨；\n• 1L1 中枢层面的下跌或背驰。"
+        let systemList = list.replacingOccurrences(of: "\n• ", with: "\n")
+        let qwenList = "\(qwenKLine)：\n一 L3 中枢层面的中枢震荡；\n一 L2 中枢层面的上涨；\n一 L1 中枢层面的下跌或背驰。"
+        precondition(SpeechReadingVoice.spokenText(chineseRun(list), usesQwen: false) == systemList)
+        precondition(SpeechReadingVoice.spokenText(chineseRun(list), usesQwen: true) == qwenList)
+        precondition(SpeechReadingVoice.spokenText(chineseRun("  •1L3 中枢；正文中的 A • B。"), usesQwen: true) == "一 L3 中枢；正文中的A • B。")
+        let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
+        precondition(english.count == 1 && english[0].voice?.language == "en-US")
+        precondition(english.map { SpeechReadingVoice.spokenText($0, usesQwen: false) } == ["A book that I read."])
         let japan = SpeechReadingVoice.runs(text: "日本語の朗読 sample", language: "ja", available: [])
         precondition(japan.count == 1 && japan[0].voice?.language == "ja-JP")
 
@@ -261,35 +280,38 @@ struct SpeechPlaybackTests {
         let probe = ReaderVoiceProbe()
         let speech = SpeechSynthesizer(preferences: preferences, playbackVolume: 0, reader: probe)
         let session = UUID()
+        let decorative = "🔖\u{FFFD}\u{E000}"
         let start = SpeechReadingStream.Position(section: 0, offset: 0)
-        let end = SpeechReadingStream.Position(section: 0, offset: text.utf16.count)
+        let firstReadable = SpeechReadingStream.Position(section: 0, offset: decorative.utf16.count)
+        let end = SpeechReadingStream.Position(section: 0, offset: firstReadable.offset + list.utf16.count)
         var requests: [SpeechReadingStream.Position] = []
         var playbackStarts: [SpeechReadingStream.Position] = []
         try speech.read(.init(start: start) { position in
             requests.append(position)
-            return position == start ? .init(text: text, language: nil, start: start, end: end) : nil
+            if position == start { return .init(text: decorative, language: nil, start: start, end: firstReadable) }
+            return position == firstReadable ? .init(text: list, language: nil, start: firstReadable, end: end) : nil
         }, for: session, onSegmentStarted: { playbackStarts.append($0) },
         onEmpty: { preconditionFailure("The fixture has text") },
         onInterrupted: { _ in preconditionFailure("Mixed reading was interrupted") })
 
-        for (index, language) in ["zh-", "en-", "zh-"].enumerated() {
-            for _ in 0..<250 where probe.utterances.count == index {
-                try await Task.sleep(for: .milliseconds(4))
-            }
-            let utterance = probe.utterances[index]
-            precondition(utterance.voice?.language.hasPrefix(language) == true)
-            precondition(requests == [start], "The source must stay on the original segment during voice changes")
-            probe.emit(.started, utterance)
-            for _ in 0..<250 where playbackStarts.isEmpty {
-                try await Task.sleep(for: .milliseconds(4))
-            }
-            probe.emit(.finished, utterance)
+        for _ in 0..<250 where probe.utterances.isEmpty {
+            try await Task.sleep(for: .milliseconds(4))
         }
+        precondition(probe.utterances.count == 1)
+        let utterance = probe.utterances[0]
+        precondition(utterance.voice?.language.hasPrefix("zh-") == true)
+        precondition(utterance.speechString == systemList)
+        precondition(requests == [start, firstReadable], "A graphic-only segment must be skipped before synthesis")
+        probe.emit(.started, utterance)
+        for _ in 0..<250 where playbackStarts.isEmpty {
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        probe.emit(.finished, utterance)
         for _ in 0..<250 where speech.isReading(for: session) {
             try await Task.sleep(for: .milliseconds(4))
         }
-        precondition(requests == [start, end] && playbackStarts == [start] && !speech.isReading(for: session))
-        print("PASS: Chinese–English–Chinese voices preserve source order and advance the reading position once")
+        precondition(requests == [start, firstReadable, end] && playbackStarts == [firstReadable] && !speech.isReading(for: session))
+        print("PASS: Chinese mixed reading retains one voice and advances the original source position once")
     }
 
     private static func checkLiveNativeSpeed(_ speech: SpeechSynthesizer) async throws {

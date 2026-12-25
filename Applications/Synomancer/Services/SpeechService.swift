@@ -162,7 +162,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
                 }
                 if backend.usesQwen {
                     let profile = LocalTTSService.profile(text: utterance.speechString,
-                        voiceLanguage: utterance.voice?.language, in: preferences)
+                        voiceLanguage: utterance.voice?.language, respectChineseVoice: true, in: preferences)
                     try await session.speak(text: utterance.speechString, language: profile.language,
                                             speaker: profile.speaker, consume: consume)
                 } else {
@@ -1046,11 +1046,11 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private func makeReadingUtterances(_ segment: ReadingSegment) -> ArraySlice<AVSpeechUtterance> {
-        let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices,
-                                           keepInlineSymbolsInContext: playbackBackend.usesQwen)
+        let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: voices)
         let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
         return runs.flatMap { run in
-            let passages = ReaderVoice.passages(run.text, maximumBytes: playbackBackend.usesQwen ? 768 : 8192)
+            let spoken = SpeechReadingVoice.spokenText(run, usesQwen: playbackBackend.usesQwen)
+            let passages = ReaderVoice.passages(spoken, maximumBytes: playbackBackend.usesQwen ? 768 : 8192)
             return passages.map { text in
                 let utterance = AVSpeechUtterance(string: text)
                 utterance.voice = playbackBackend.usesQwen ? run.voice : SpeechReadingVoice.preferred(preferred, for: run.voice)

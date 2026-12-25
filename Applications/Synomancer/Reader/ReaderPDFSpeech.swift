@@ -32,6 +32,44 @@ final class ReaderPDFSpeech {
     private typealias Line = ReaderPDFTranslation.Line
     private typealias Passage = ReaderPDFTranslation.Passage
 
+    @MainActor
+    private final class NarrationLines {
+        private let document: PDFDocument
+        private let recognition: [Int: [ReaderPDFRecognizedLine]]
+        private var measured: [Int: [Line]] = [:]
+
+        init(document: PDFDocument, recognition: [Int: [ReaderPDFRecognizedLine]]) {
+            self.document = document
+            self.recognition = recognition
+        }
+
+        func lines(on index: Int) -> [Line] {
+            if let lines = measured[index] { return lines }
+            guard let page = document.page(at: index) else { return [] }
+            let native = ReaderPDFTranslation.readingLines(on: page, pageIndex: index)
+            let ocr = ReaderPDFTranslation.recognitionLines(
+                ReaderPDFRecognition.merge([], adding: recognition[index] ?? []), page: index, rotation: page.rotation
+            ).filter { line in
+                guard let bounds = line.bounds, let recognized = line.recognition else { return false }
+                return !native.contains { $0.bounds?.intersects(bounds) == true }
+                    || !ReaderPDFRecognition.hasNativeText(recognized.text, in: recognized.bounds, on: page)
+            }
+            let lines = native + ocr
+            measured[index] = lines
+            return lines
+        }
+
+        func margins(on index: Int) -> [Int: [CGRect]] {
+            let neighbors = max(0, index - 2)...min(document.pageCount - 1, index + 2)
+            measured = measured.filter { neighbors.contains($0.key) }
+            let margins = ReaderPDFTranslation.repeatedMargins(on: Array(neighbors), page: { index in
+                guard let page = document.page(at: index) else { return nil }
+                return ReaderPDFTranslation.displayed(page.bounds(for: .cropBox), rotation: page.rotation)
+            }, lines: { lines(on: $0) }, pageLabel: { self.document.page(at: $0)?.label })
+            return margins[index].map { [index: $0] } ?? [:]
+        }
+    }
+
     private struct PageText {
         let index: Int
         let paragraphs: [Passage]
@@ -46,6 +84,7 @@ final class ReaderPDFSpeech {
 
     private let document: PDFDocument
     private let recognition: [Int: [ReaderPDFRecognizedLine]]
+    private let narration: NarrationLines
     private let bySentence: Bool
     private let firstPage: Int
     private let lastPage: Int
@@ -59,6 +98,8 @@ final class ReaderPDFSpeech {
         self.document = document
         self.bySentence = bySentence
         self.recognition = recognition
+        let narration = NarrationLines(document: document, recognition: recognition)
+        self.narration = narration
         switch origin {
         case .selection:
             guard let selection, let page = selection.pages.map(document.index(for:)).min() else { return nil }
@@ -85,7 +126,8 @@ final class ReaderPDFSpeech {
             self.start = .point(point)
         case .viewport(let pages):
             self.selection = nil
-            guard let first = Self.firstVisiblePassage(in: document, pages: pages, recognition: recognition) else { return nil }
+            guard let first = Self.firstVisiblePassage(in: document, pages: pages, recognition: recognition,
+                                                      narration: narration) else { return nil }
             self.firstPage = first.index
             self.start = .visible(first.region)
             let passages = bySentence ? Self.sentences(first.paragraphs, page: document.page(at: first.index),
@@ -105,15 +147,39 @@ final class ReaderPDFSpeech {
         SpeechReadingStream(start: .init(section: firstPage, offset: 0)) { try self.segment(after: $0) }
     }
 
-    static func stream(for selection: ReaderPDFOCRSelection) -> SpeechReadingStream {
-        SpeechReadingStream(start: .init(section: selection.start.page, offset: 0)) { position in
-            guard let fragment = selection.fragments.first(where: {
-                $0.page > position.section || ($0.page == position.section && position.offset == 0)
-            }) else { return nil }
-            let speech = try PDFTextSegmenter(passages: [selection.text(on: fragment)], hasOCR: true)
-            guard let part = try speech.passage(at: 0) else { return nil }
-            return Segment(text: part.text, language: part.language, start: .init(section: fragment.page, offset: 0),
-                           end: .init(section: fragment.page, offset: 1), pageRegions: fragment.regions)
+    static func stream(for selection: ReaderPDFOCRSelection, in document: PDFDocument,
+                       recognition: [Int: [ReaderPDFRecognizedLine]]) -> SpeechReadingStream {
+        let narration = NarrationLines(document: document, recognition: recognition)
+        return SpeechReadingStream(start: .init(section: selection.start.page, offset: 0)) { position in
+            for fragment in selection.fragments where fragment.page > position.section
+                || (fragment.page == position.section && position.offset == 0) {
+                try Task.checkCancellation()
+                guard let page = document.page(at: fragment.page) else { continue }
+                let margins = narration.margins(on: fragment.page)
+                let selected = zip(fragment.excerpts, fragment.regions).map { text, bounds in
+                    let line = Line(text: text, page: fragment.page,
+                                    bounds: ReaderPDFTranslation.displayed(bounds, rotation: page.rotation))
+                    return (line: line, region: bounds)
+                }.filter {
+                    !ReaderPDFTranslation.isRunningMatter($0.line, margins: margins)
+                }
+                guard !selected.isEmpty else { continue }
+                let text: String
+                if selected.count == fragment.regions.count {
+                    text = selection.text(on: fragment)
+                } else {
+                    let body = narration.lines(on: fragment.page).filter {
+                        !ReaderPDFTranslation.isRunningMatter($0, margins: margins)
+                    }
+                    text = ReaderPDFTranslation.passages(from: selected.map(\.line), pageLines: { _ in body })
+                        .map(\.text).joined(separator: "\n")
+                }
+                let speech = try PDFTextSegmenter(passages: [text], hasOCR: true)
+                guard let part = try speech.passage(at: 0) else { continue }
+                return Segment(text: part.text, language: part.language, start: .init(section: fragment.page, offset: 0),
+                               end: .init(section: fragment.page, offset: 1), pageRegions: selected.map(\.region))
+            }
+            return nil
         }
     }
 
@@ -131,7 +197,7 @@ final class ReaderPDFSpeech {
                 if let selection {
                     passages = selectedPassages(on: page, in: selection)
                 } else {
-                    passages = Self.passages(on: page, index: index, recognition: recognition[index] ?? [],
+                    passages = Self.passages(on: page, index: index, recognition: recognition[index] ?? [], narration: narration,
                                                start: index == firstPage ? start : nil)
                 }
                 let ocr = recognition[index] ?? []
@@ -208,14 +274,28 @@ final class ReaderPDFSpeech {
     }
 
     private func selectedPassages(on page: PDFPage, in selection: PDFSelection) -> [Passage] {
-        if firstPage == lastPage { return Self.passages(in: selection, on: page) }
-        let fragments = (0..<selection.numberOfTextRanges(on: page)).compactMap {
-            page.selection(for: selection.range(at: $0, on: page))
-        }
-        guard !fragments.isEmpty else { return [] }
-        let pageSelection = PDFSelection(document: document)
-        pageSelection.add(fragments)
+        let index = document.index(for: page)
+        let margins = narration.margins(on: index)
+        let excluded = narration.lines(on: index).filter { ReaderPDFTranslation.isRunningMatter($0, margins: margins) }
+        if firstPage == lastPage, excluded.isEmpty { return Self.passages(in: selection, on: page) }
+        guard let pageSelection = Self.selection(selection, on: page, excluding: excluded) else { return [] }
         return Self.passages(in: pageSelection, on: page)
+    }
+
+    private static func selection(_ selection: PDFSelection, on page: PDFPage, excluding lines: [Line]) -> PDFSelection? {
+        guard let document = page.document else { return nil }
+        var ranges = IndexSet()
+        for index in 0..<selection.numberOfTextRanges(on: page) {
+            let range = selection.range(at: index, on: page)
+            guard range.location != NSNotFound else { continue }
+            ranges.insert(integersIn: range.location..<range.upperBound)
+        }
+        for range in lines.compactMap(\.sourceRange) { ranges.remove(integersIn: range) }
+        let fragments = ranges.rangeView.compactMap { page.selection(for: NSRange($0)) }
+        guard !fragments.isEmpty else { return nil }
+        let result = PDFSelection(document: document)
+        result.add(fragments)
+        return result
     }
 
     private static func passages(in selection: PDFSelection, on page: PDFPage) -> [Passage] {
@@ -314,31 +394,33 @@ final class ReaderPDFSpeech {
         return nil
     }
 
-    private static func firstVisiblePassage(in document: PDFDocument, pages: [VisiblePage], recognition: [Int: [ReaderPDFRecognizedLine]])
+    private static func firstVisiblePassage(in document: PDFDocument, pages: [VisiblePage],
+                                            recognition: [Int: [ReaderPDFRecognizedLine]], narration: NarrationLines)
         -> (index: Int, region: CGRect, paragraphs: [Passage])? {
         for entry in pages.sorted(by: { $0.index < $1.index }) {
             guard (0..<document.pageCount).contains(entry.index), let page = document.page(at: entry.index) else { continue }
             let region = entry.region.intersection(page.bounds(for: .cropBox))
             guard !region.isEmpty else { continue }
-            let paragraphs = passages(on: page, index: entry.index, recognition: recognition[entry.index] ?? [], start: .visible(region))
+            let paragraphs = passages(on: page, index: entry.index, recognition: recognition[entry.index] ?? [],
+                                      narration: narration, start: .visible(region))
             if !paragraphs.isEmpty { return (entry.index, region, paragraphs) }
         }
         return nil
     }
 
-    private static func passages(on page: PDFPage, index: Int, recognition: [ReaderPDFRecognizedLine], start: Start?) -> [Passage] {
-        let full = page.selection(for: page.bounds(for: .cropBox))
-        let native = ReaderPDFTranslation.readingLines(on: page, pageIndex: index, selection: full)
-        let ocr: [Line] = ReaderPDFRecognition.merge([], adding: recognition).compactMap { line in
-            guard let bounds = ReaderPDFTranslation.displayed(line.bounds, rotation: page.rotation) else { return nil }
-            if native.contains(where: { $0.bounds?.intersects(bounds) == true }),
-               ReaderPDFRecognition.hasNativeText(line.text, in: line.bounds, on: page) { return nil }
-            return Line(text: line.text, page: index, bounds: bounds, recognition: line)
-        }
-        let all = (native + ocr).sorted {
+    private static func passages(on page: PDFPage, index: Int, recognition: [ReaderPDFRecognizedLine],
+                                 narration: NarrationLines, start: Start?) -> [Passage] {
+        let margins = narration.margins(on: index)
+        func isMargin(_ line: Line) -> Bool { ReaderPDFTranslation.isRunningMatter(line, margins: margins) }
+        let all = narration.lines(on: index).sorted {
             ($0.bounds?.midY ?? 0, $0.bounds?.midX ?? 0) < ($1.bounds?.midY ?? 0, $1.bounds?.midX ?? 0)
         }
-        let ordered = ReaderPDFTranslation.readingOrder(all)
+        let body = all.filter { !isMargin($0) }
+        let ordered = ReaderPDFTranslation.readingOrder(isViewport(start) ? body : all)
+        let hasOCR = body.contains { $0.recognition != nil }
+        let full = hasOCR ? nil : page.selection(for: page.bounds(for: .cropBox)).flatMap { full in
+            margins.isEmpty ? full : selection(full, on: page, excluding: all.filter(isMargin))
+        }
         let source = (page.string ?? "") as NSString
         var first: Int?
         var offset: Int?
@@ -366,7 +448,7 @@ final class ReaderPDFSpeech {
                 if first == nil { return [] }
             case .visible(let rect):
                 guard let bounds = ReaderPDFTranslation.displayed(rect, rotation: page.rotation) else { return [] }
-                if ocr.isEmpty, let full, let tagged = PDFTaggedSelection.visiblePassages(for: full, firstOffset: { range in
+                if let full, let tagged = PDFTaggedSelection.visiblePassages(for: full, firstOffset: { range in
                     firstVisibleCharacter(in: rect, on: page, source: source, range: range)
                 }, joining: ReaderTranslationText.append) { return pagePassages(tagged, on: page) }
                 for (lineIndex, line) in ordered.enumerated() where line.bounds?.intersects(bounds) == true {
@@ -420,7 +502,7 @@ final class ReaderPDFSpeech {
                 if first == nil { return [] }
             }
         }
-        if ocr.isEmpty, let full, !isViewport(start) {
+        if let full, !isViewport(start) {
             if let tagOffset = offset ?? first.flatMap({ ordered[$0].sourceRange?.lowerBound }),
                let tagged = PDFTaggedSelection.content(for: full, startingAt: (index, tagOffset),
                                                               joining: ReaderTranslationText.append) {
@@ -442,7 +524,8 @@ final class ReaderPDFSpeech {
             suffix[0] = Line(text: (row.text as NSString).substring(from: recognizedOffset), page: row.page,
                              bounds: row.bounds, highlightBounds: clipped)
         }
-        return pagePassages(ReaderPDFTranslation.passages(from: suffix, pageLines: { _ in all }), rotation: page.rotation)
+        return pagePassages(ReaderPDFTranslation.passages(from: suffix.filter { !isMargin($0) }, pageLines: { _ in body }),
+                            rotation: page.rotation)
     }
 
     private static func isViewport(_ start: Start?) -> Bool {

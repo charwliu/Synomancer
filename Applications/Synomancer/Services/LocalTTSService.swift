@@ -59,6 +59,7 @@ actor LocalTTSService {
     static let shared = LocalTTSService()
 
     nonisolated static func profile(text: String, voiceLanguage: String? = nil,
+                                    respectChineseVoice: Bool = false,
                                     in preferences: UserDefaults) -> (language: String, speaker: String) {
         let preferred = preferences.string(forKey: "localTTSLanguage") ?? "auto"
         let code = voiceLanguage.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
@@ -66,7 +67,8 @@ actor LocalTTSService {
                      "de": "german", "es": "spanish", "it": "italian", "ru": "russian", "pt": "portuguese"]
         let detected = code.flatMap { names[$0] }
             ?? (text.unicodeScalars.contains { $0.properties.isIdeographic } ? "chinese" : "english")
-        return (preferred == "auto" ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
+        let followsVoice = preferred == "auto" || (respectChineseVoice && code == "zh")
+        return (followsVoice ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
     }
 
     static func snapshot(_ root: URL, prequantized: Bool = false) -> URL? {

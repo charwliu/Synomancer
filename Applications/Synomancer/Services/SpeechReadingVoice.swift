@@ -8,7 +8,23 @@ enum SpeechReadingVoice {
         let voice: AVSpeechSynthesisVoice?
     }
 
-    private static let chineseOrLatin = try! NSRegularExpression(pattern: #"(\p{Han}+)|\p{Latin}+"#)
+    private static let identifierPattern = #"(?<![\p{Latin}0-9])(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+(?![\p{Latin}0-9])"#
+    private static let identifier = try! NSRegularExpression(pattern: identifierPattern)
+    private static let identifierParts = try! NSRegularExpression(pattern: #"[A-Za-z]+|[0-9]+"#)
+    private static let standaloneLetter = try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}])[A-Za-z](?![\p{Latin}\p{N}])"#)
+    private static let englishPhrase = try! NSRegularExpression(pattern: #"\p{Latin}+(?:[ \t]+\p{Latin}+)+"#)
+    private static let bulletPrefix = try! NSRegularExpression(pattern: #"(?m)^\h*[•‣◦▪▫●○∙]\h*"#)
+    private static let hanLatinSpacing = try! NSRegularExpression(
+        pattern: #"(?<=\p{Han})\h+(?=\p{Latin})|(?<=\p{Latin})\h+(?=\p{Han})"#)
+    private static let letterNames = [
+        "ay", "bee", "see", "dee", "ee", "eff", "gee", "aitch", "eye", "jay", "kay", "ell", "em",
+        "en", "oh", "pee", "cue", "ar", "ess", "tee", "you", "vee", "double you", "ex", "why", "zee"
+    ]
+    private static let mandarinLetterNames = [
+        "诶", "比", "西", "迪", "伊", "艾弗", "吉", "艾尺", "艾", "杰", "凯", "艾勒", "艾姆",
+        "恩", "欧", "皮", "丘", "阿尔", "艾斯", "提", "优", "维", "达不溜", "艾克斯", "歪", "贼德"
+    ]
+    private static let mandarinDigits = Array("零一二三四五六七八九")
     private static let kanaOrHangul = try! NSRegularExpression(pattern: #"[\p{Hiragana}\p{Katakana}\p{Hangul}]"#)
 
     static func preferred(_ preferred: AVSpeechSynthesisVoice?, for resolved: AVSpeechSynthesisVoice?) -> AVSpeechSynthesisVoice? {
@@ -19,64 +35,123 @@ enum SpeechReadingVoice {
         return selected.languageCode == requested.languageCode && selected.script == requested.script ? preferred : resolved
     }
 
-    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice],
-                     keepInlineSymbolsInContext: Bool = false) -> [Run] {
-        func singleRun() -> [Run] {
-            [.init(text: text, voice: resolve(text: text, language: language, available: available))]
+    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice]) -> [Run] {
+        let code = language.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
+        let voice: AVSpeechSynthesisVoice?
+        if let context = chineseContextLanguage(for: text, preferredLanguage: language) {
+            voice = resolve(context, available: available)
+        } else if code == nil || code == "und" {
+            let containsHan = text.unicodeScalars.contains { $0.properties.isIdeographic }
+            let looksEnglish = NLLanguageRecognizer.dominantLanguage(for: text) == .english
+                || identifier.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+            voice = !containsHan && looksEnglish
+                ? resolve("en-US", available: available) : resolve(text: text, language: language, available: available)
+        } else {
+            voice = resolve(text: text, language: language, available: available)
         }
+        return [.init(text: text, voice: voice)]
+    }
 
-        let languageCode = language.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
-        guard languageCode == nil || languageCode == "und" || languageCode == "zh" || languageCode == "en" else {
-            return singleRun()
+    static func chineseContextLanguage(for text: String, preferredLanguage: String?) -> String? {
+        let code = preferredLanguage.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
+        guard code == nil || code == "und" || code == "zh" || code == "en",
+              text.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
+              kanaOrHangul.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil else { return nil }
+        return code == "zh" ? preferredLanguage : detectedChineseLanguage(for: text)
+    }
+
+    /// Normalize synthesis input while keeping cursor positions and highlights on the original text.
+    static func spokenText(_ run: Run, usesQwen: Bool) -> String {
+        let code = run.voice.flatMap { Locale.Language(identifier: $0.language).languageCode?.identifier }
+        let text = replacing(bulletPrefix, in: readableText(run.text)) { _, _ in "" }
+        guard code == "en" || (code == "zh" && usesQwen) else { return text }
+        let mandarin = code == "zh"
+        let input = mandarin ? replacing(hanLatinSpacing, in: text) { _, _ in "" } : englishLetterNames(in: text, run: run)
+        return replacing(identifier, in: input) { token, _ in
+            let source = token as NSString
+            let parts = identifierParts.matches(in: token, range: NSRange(location: 0, length: source.length))
+                .map { source.substring(with: $0.range) }
+            if mandarin, parts.count == 2, parts[0].count == 1, parts[0].first?.isLetter == true {
+                return parts.joined(separator: " ")
+            }
+            func isSpelled(_ part: String) -> Bool {
+                part.utf8.allSatisfy { (65...90).contains($0) }
+                    || (part.utf8.count == 1 && part.utf8.allSatisfy { (97...122).contains($0) })
+            }
+            guard parts.contains(where: isSpelled) else { return token }
+            if mandarin, let prefix = parts.first, prefix.first?.isNumber == true {
+                let digits = String(prefix.utf8.map { mandarinDigits[Int($0 - 48)] })
+                return digits + " " + token.dropFirst(prefix.count)
+            }
+            let separator = mandarin ? "" : " "
+            return parts.map { part in
+                if isSpelled(part) {
+                    return part.utf8.map { letterName($0, in: run, mandarin: mandarin) }.joined(separator: separator)
+                }
+                if mandarin, part.utf8.allSatisfy({ (48...57).contains($0) }) {
+                    return String(part.utf8.map { mandarinDigits[Int($0 - 48)] })
+                }
+                return part
+            }.joined(separator: separator)
         }
+    }
+
+    private static func readableText(_ text: String) -> String {
+        var result = ""
+        var needsSeparator = false
+        for character in text {
+            // Keycap emoji still represent a digit or punctuation mark.
+            let value = character.unicodeScalars.last?.value == 0x20E3
+                ? character.unicodeScalars.first.map(Character.init) ?? character : character
+            if value.isLetter || value.isNumber || value.isPunctuation || value.isWhitespace
+                || value.isMathSymbol || value.isCurrencySymbol || "°℃℉".contains(value) {
+                if needsSeparator, value.isLetter || value.isNumber { result.append(" ") }
+                result.append(value)
+                needsSeparator = false
+            } else if let last = result.last, last.isLetter || last.isNumber {
+                // A removed graphic must not fuse adjacent words. Invisible controls can occur within one word.
+                needsSeparator = needsSeparator || value.unicodeScalars.contains {
+                    switch $0.properties.generalCategory {
+                    case .control, .format, .nonspacingMark, .enclosingMark: false
+                    default: true
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func englishLetterNames(in text: String, run: Run) -> String {
         let source = text as NSString
-        let bounds = NSRange(location: 0, length: source.length)
-        guard kanaOrHangul.firstMatch(in: text, range: bounds) == nil else { return singleRun() }
-        let matches = chineseOrLatin.matches(in: text, range: bounds)
-        guard !matches.isEmpty else { return singleRun() }
+        let phrases = englishPhrase.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .filter { source.substring(with: $0.range).split(whereSeparator: \.isWhitespace).contains { $0.count > 1 } }
+        return replacing(standaloneLetter, in: text) { letter, range in
+            // Keep articles and pronouns inside ordinary English phrases.
+            if ["a", "i"].contains(letter.lowercased()), phrases.contains(where: {
+                NSLocationInRange(range.location, $0.range)
+            }) { return letter }
+            return letterName(letter.utf8[letter.utf8.startIndex], in: run, mandarin: false)
+        }
+    }
 
-        func isChinese(_ match: NSTextCheckingResult) -> Bool { match.range(at: 1).location != NSNotFound }
-        guard matches.contains(where: isChinese) else {
-            if languageCode == "zh" || languageCode != "en" && NLLanguageRecognizer.dominantLanguage(for: text) == .english {
-                return [.init(text: text, voice: resolve("en-US", available: available))]
-            }
-            return singleRun()
+    private static func replacing(_ pattern: NSRegularExpression, in text: String, transform: (String, NSRange) -> String) -> String {
+        let source = text as NSString
+        let matches = pattern.matches(in: text, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else { return text }
+        let output = NSMutableString(string: text)
+        for match in matches.reversed() {
+            output.replaceCharacters(in: match.range, with: transform(source.substring(with: match.range), match.range))
         }
+        return output as String
+    }
 
-        let chinese = resolve(text: text, language: languageCode == "zh" ? language : nil, available: available)
-        var readsAsChinese = matches.map(isChinese)
-        if keepInlineSymbolsInContext {
-            // Keep variables and initialisms with the surrounding Chinese words for Qwen.
-            func keepSymbols(in group: Range<Int>) {
-                guard matches[group].allSatisfy({ match in
-                    let bytes = source.substring(with: match.range).utf8
-                    return bytes.count == 1 || (bytes.count <= 3 && bytes.allSatisfy { (65...90).contains($0) })
-                }) else { return }
-                for index in group { readsAsChinese[index] = true }
-            }
-            var groupStart = matches.startIndex
-            for index in matches.indices where isChinese(matches[index]) {
-                keepSymbols(in: groupStart..<index)
-                groupStart = index + 1
-            }
-            keepSymbols(in: groupStart..<matches.endIndex)
+    private static func letterName(_ ascii: UInt8, in run: Run, mandarin: Bool) -> String {
+        let lowercased = ascii | 0x20
+        if mandarin { return mandarinLetterNames[Int(lowercased - 97)] }
+        if lowercased == 122, Locale.Language(identifier: run.voice?.language ?? "").region?.identifier == "GB" {
+            return "zed"
         }
-        let english = resolve(languageCode == "en" ? language ?? "en-US" : "en-US", available: available)
-        var runs: [Run] = []
-        var start = 0
-        var readsChinese = readsAsChinese[0]
-        for index in matches.indices.dropFirst() {
-            let nextReadsChinese = readsAsChinese[index]
-            guard nextReadsChinese != readsChinese else { continue }
-            // Keep punctuation, numbers and whitespace in their original order.
-            let end = matches[index].range.location
-            runs.append(.init(text: source.substring(with: NSRange(location: start, length: end - start)),
-                              voice: readsChinese ? chinese : english))
-            start = end
-            readsChinese = nextReadsChinese
-        }
-        runs.append(.init(text: source.substring(from: start), voice: readsChinese ? chinese : english))
-        return runs
+        return letterNames[Int(lowercased - 97)]
     }
 
     static func resolve(text: String, language: String?, available: [AVSpeechSynthesisVoice]) -> AVSpeechSynthesisVoice? {
@@ -90,14 +165,18 @@ enum SpeechReadingVoice {
             return resolve(detected.rawValue, available: available)
         }
 
-        // Latin abbreviations in Chinese PDFs and notes can dominate unconstrained recognition.
+        let preferred = detectedChineseLanguage(for: text)
+        let alternative: NLLanguage = preferred == NLLanguage.traditionalChinese.rawValue
+            ? .simplifiedChinese : .traditionalChinese
+        return resolve(preferred, available: available) ?? resolve(alternative.rawValue, available: available)
+    }
+
+    private static func detectedChineseLanguage(for text: String) -> String {
         let recognizer = NLLanguageRecognizer()
         recognizer.languageConstraints = [.simplifiedChinese, .traditionalChinese]
         recognizer.processString(text)
-        let traditional = recognizer.dominantLanguage == .traditionalChinese
-        let preferred: NLLanguage = traditional ? .traditionalChinese : .simplifiedChinese
-        let alternative: NLLanguage = traditional ? .simplifiedChinese : .traditionalChinese
-        return resolve(preferred.rawValue, available: available) ?? resolve(alternative.rawValue, available: available)
+        return (recognizer.dominantLanguage == .traditionalChinese
+                ? NLLanguage.traditionalChinese : .simplifiedChinese).rawValue
     }
 
     static func resolve(_ identifier: String, available: [AVSpeechSynthesisVoice]) -> AVSpeechSynthesisVoice? {

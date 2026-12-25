@@ -73,7 +73,16 @@ final class EBookSpeech {
                                                      pageEnd: { pageEnd(chapter.value, $0) }, render: {
                 $0.text.replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
             }) {
-                return Segment(text: fragment.text, language: fragment.language,
+                let voiceLanguage: String?
+                if fragment.language.flatMap({ Locale.Language(identifier: $0).languageCode?.identifier }) == "en",
+                   let paragraph = text.paragraph(containing: fragment.range.lowerBound) {
+                    let context = (text.string as NSString).substring(with: NSRange(paragraph))
+                    voiceLanguage = SpeechReadingVoice.chineseContextLanguage(for: context, preferredLanguage: language)
+                        ?? fragment.language
+                } else {
+                    voiceLanguage = fragment.language
+                }
+                return Segment(text: fragment.text, language: voiceLanguage,
                                start: .init(section: section, offset: fragment.range.lowerBound),
                                end: .init(section: section, offset: fragment.range.upperBound))
             }

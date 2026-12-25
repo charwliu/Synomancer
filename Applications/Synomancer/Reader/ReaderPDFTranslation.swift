@@ -151,14 +151,17 @@ enum ReaderPDFTranslation {
         }
     }
 
-    static func repeatedMargins(on pages: [Int], page: (Int) -> CGRect?, lines: (Int) -> [Line]) -> [Int: [CGRect]] {
-        guard pages.count > 1 else { return [:] }
+    static func repeatedMargins(on pages: [Int], page: (Int) -> CGRect?, lines: (Int) -> [Line],
+                                pageLabel: ((Int) -> String?)? = nil) -> [Int: [CGRect]] {
+        guard pages.count > 1 || pageLabel != nil else { return [:] }
         let margin = 0.085
         var candidates: [Int: [MarginLine]] = [:]
+        var result: [Int: [CGRect]] = [:]
         for index in pages {
-            guard let box = page(index) else { continue }
+            guard let box = page(index), !box.isEmpty else { continue }
             let rows = lines(index).compactMap { line -> (text: String, bounds: CGRect)? in line.bounds.map { (line.text, $0) } }
-            guard rows.contains(where: { (margin...(1 - margin)).contains(($0.bounds.midY - box.minY) / box.height) }) else { continue }
+            let hasBody = rows.contains { (margin...(1 - margin)).contains(($0.bounds.midY - box.minY) / box.height) }
+            let label = pageLabel?(index)
             for (value, bounds) in rows {
                 let distanceFromTop = (bounds.midY - box.minY) / box.height
                 let isTop = distanceFromTop < 0.5
@@ -169,14 +172,21 @@ enum ReaderPDFTranslation {
                     let gap = isTop ? other.bounds.midY - bounds.midY : bounds.midY - other.bounds.midY
                     return gap > min(bounds.height, other.bounds.height) * 0.5 ? (gap, other.bounds.height) : nil
                 }.min { $0.gap < $1.gap }
-                guard let (gap, height) = inside, gap >= max(bounds.height, height) * 1.4 else { continue }
                 let text = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let number = pageNumber(in: text)
+                let matchesLabel = label.map { $0.caseInsensitiveCompare(text) == .orderedSame
+                    || (number != nil && Int($0) == number) } == true
+                let isLabel = matchesLabel && (number != nil || text.range(of: #"^[IVXLCDM]+$"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil)
+                let separated = inside.map { $0.gap >= max(bounds.height, $0.height) * 1.4 } ?? (rows.count == 1)
+                guard separated else { continue }
+                if isLabel { result[index, default: []].append(bounds) }
+                guard hasBody else { continue }
                 let inset = min(bounds.minX - box.minX, box.maxX - bounds.maxX) / box.width
                 candidates[index, default: []].append(MarginLine(bounds: bounds, text: text, isTop: isTop, distance: distance,
-                                                              inset: inset, number: pageNumber(in: text)))
+                                                              inset: inset, number: number))
             }
         }
-        var result: [Int: [CGRect]] = [:]
         for index in pages {
             for offset in [1, 2] {
                 for line in candidates[index, default: []] {

@@ -4459,17 +4459,18 @@ struct ReaderPDFView: View {
         let empty = String(appLocalized: "There is no readable text at this position.")
         if let resuming {
             stream = resuming
-        } else if let selectedOCR {
-            stream = ReaderPDFSpeech.stream(for: selectedOCR)
         } else {
             var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
             for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
-            guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
-                                              selection: pdfView.currentSelection, origin: origin, bySentence: true) else {
+            if let selectedOCR {
+                stream = ReaderPDFSpeech.stream(for: selectedOCR, in: document, recognition: recognition)
+            } else if let source = ReaderPDFSpeech(document: document, recognition: recognition,
+                                                   selection: pdfView.currentSelection, origin: origin, bySentence: true) {
+                stream = source.stream()
+            } else {
                 operationError = empty
                 return
             }
-            stream = source.stream()
         }
         do {
             var narratedPage: Int?
