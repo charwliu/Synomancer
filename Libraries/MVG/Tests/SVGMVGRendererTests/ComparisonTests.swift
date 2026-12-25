@@ -589,16 +589,56 @@ final class ComparisonTests: XCTestCase {
         }
         let huge = try scene("""
           <svg width="64" height="64">
-            <filter id="f"><feGaussianBlur stdDeviation="1000"/></filter>
+            <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
+              <feGaussianBlur stdDeviation="1000"/>
+            </filter>
             <rect width="32" height="32" filter="url(#f)"/>
           </svg>
           """)
-        let renderer = try MVGRenderer()
-        let area = PixelRect(x: 0, y: 0, width: 64, height: 64)
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let list = try SVGRecorder.record(huge)
+        // The center alpha is visible in floating point but rounds to zero in RGBA8.
+        let request = try RenderRequest(pageToPixels: .identity, region: .init(x: 0, y: 0, width: 64, height: 64),
+                                        output: .linearSRGB)
+        let probe = try MVGRenderer(device: device)
+        let prepared = try await probe.prepare(probe.compile(list), request: request)
+        let plan = prepared.work.plan
+        let scans = plan.effects.values.flatMap { $0 }.filter { $0.scanAxis != nil }
+        XCTAssertEqual(scans.compactMap(\.scanAxis).sorted(), [0, 1])
+        for scan in scans {
+            XCTAssertEqual(plan.surfaces[scan.target].descriptor.pixelFormat, .rgba32Float)
+        }
+        let allocation = try AllocationPlan(plan, device: device, growth: 1, external: false, request: request)
+        let requiredBytes = allocation.bytes
+        let fitting = try MVGRenderer(device: device, budget: .init(cpuBytes: 8 << 20,
+                                      gpuBytes: requiredBytes, inFlight: 1))
+        let tile = try await fitting.render(fitting.compile(list), request: request)
+        XCTAssertEqual(tile.texture.pixelFormat, .rgba16Float)
+        func alpha(_ x: Int, _ y: Int) -> Double {
+            var pixel = SIMD4<Float16>.zero
+            withUnsafeMutableBytes(of: &pixel) {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            }
+            return Double(pixel.w)
+        }
+        // The center collects about 32² / (2π · 1000²), with a small truncation correction.
+        XCTAssertEqual(alpha(16, 16), 0.000164, accuracy: 0.000002)
+        XCTAssertEqual(alpha(60, 60), 0)
+        let admitted = await fitting.usage()
+        XCTAssertEqual(admitted.peakGPUBytes, requiredBytes)
+        XCTAssertEqual(admitted.inFlight, 0)
+
+        let capped = try MVGRenderer(device: device, budget: .init(cpuBytes: 8 << 20,
+                                     gpuBytes: requiredBytes - 1, inFlight: 1))
+        let rejected = try await capped.prepare(capped.compile(list), request: request)
         do {
-            _ = try await renderer.render(SVGRecorder.record(huge), options: .init(canvas: area, pageToPixels: .identity, region: area))
-            XCTFail("Expected blur capacity failure")
+            _ = try await capped.submit(rejected)
+            XCTFail("Expected Gaussian blur submission to exceed the GPU budget")
         } catch MVGError.capacityExceeded {}
+        let denied = await capped.usage()
+        XCTAssertEqual(denied.gpuBytes, 0)
+        XCTAssertEqual(denied.peakGPUBytes, 0)
+        XCTAssertEqual(denied.inFlight, 0)
     }
 }
 

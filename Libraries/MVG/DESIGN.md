@@ -1818,3 +1818,17 @@ macOS 和 iPad 模拟器分别用 Core Text、HarfBuzz 验证系统与 Metal 双
 macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 验证系统与 Metal 双后端。每组验证 763 个
 严格用例，以及 1,679 个全量用例。与第九十九阶段逐例比较，只有系统后端的 `color-dodge`
 从固定图超差变为匹配。余下非文字固定图差异并集为 93 例，此前待核查的 4 例均通过独立对照。
+
+### 第一百零一阶段 · 大半径高斯模糊预算回归
+
+[`testExpansionLimits`](Tests/SVGMVGRendererTests/ComparisonTests.swift) 使用双轴
+`stdDeviation="1000"` 核对两张 RGBA32Float 前缀和表面。按当前 Metal 设备的分配计划
+设置 GPU 字节预算。预算等于计划值时，验证浮点输出的中心 Alpha、滤镜区域外的透明像素、
+GPU 峰值及完成后的在途数。预算低 1 字节时，准备成功，提交返回 `capacityExceeded`，
+GPU 驻留用量、峰值和在途数均为零。原有极密虚线展开限制同样纳入测试。
+
+macOS 和 iPad 模拟器均通过这组预算边界测试。中心 Alpha 约为 0.000164，
+使用浮点输出可检验该值，避免 8 位 Alpha 舍入为零。
+
+两端分别以 Core Text、HarfBuzz 验证系统与 Metal 双后端。每组通过 763 个严格用例并完成
+1,679 个全量对照。逐例比较第一百阶段报告，两种后端的判定、像素误差和独立对照结果均一致。
