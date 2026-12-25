@@ -2625,6 +2625,23 @@ Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆�
 空合并、后续原语重新生成覆盖率，以及 Metal 局部重放和整图裁切的一致性。
 [独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十九阶段 feConvolveMatrix 输出裁剪
+
+第 148 阶段的 25 个卷积用例中，有 15 个固定 PNG 差异。已有独立对照核查了无效参数
+回退、偏置和边缘采样。25 个用例在 resvg 0.51.0 重绘对照中均符合阈值。
+例如 `edgeMode=none.svg` 在 `(126,126)` 的系统与 Metal Alpha 均为 220，与新版重绘
+一致，固定图为 80。
+
+卷积计算已经写入显式子区域的像素覆盖率。带子区域的恒等卷积回退也在同一步骤写入覆盖率。
+最终合成复用这些结果，命名引用和零半径模糊传递结果时沿用覆盖率。隐式区域的卷积仍在
+输出时按滤镜域裁剪，后续生成新覆盖率的原语按自身输出处理。
+
+独立对照用归一化纵向卷积核采样常量输入，再用矩形与像素的交集面积计算预乘 RGBA。
+修复前，两个后端在半像素边缘的 Alpha 均为 64，独立参考为 128。六组对照覆盖有效核、
+保留 Alpha、无效核回退、命名结果与零半径模糊、隐式区域和后续原语重新生成覆盖率，
+并核对 Metal 局部重放与整图裁切。
+[独立卷积 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

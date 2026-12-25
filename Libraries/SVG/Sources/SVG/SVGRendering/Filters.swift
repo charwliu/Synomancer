@@ -737,6 +737,7 @@ extension SceneBuilder {
                 }
             case "feConvolveMatrix":
                 let area = needsClip ? visible : nil
+                if area != nil { resultsWithOutputCrop.insert(start) }
                 if let info = try convolution(a, map: map, area: area) {
                     options.convolutions[start] = info
                     steps.append(.colorMatrix(identityRGBA))

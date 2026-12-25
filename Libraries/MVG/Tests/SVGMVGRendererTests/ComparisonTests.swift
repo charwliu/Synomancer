@@ -1162,6 +1162,46 @@ extension ComparisonTests {
         }
     }
 
+    func testConvolutionPreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
+        let area = #"x="6.5" y="10.5" width="14" height="8""#
+        let identity = #"order="1" kernelMatrix="1""#
+        // The output lies inside the vertical kernel's support on the
+        // constant input, so the normalized kernel keeps the source alpha.
+        let vertical = #"order="1 3" kernelMatrix="1 2 1" edgeMode="none""#
+        let variants = [
+            ("valid", vertical, area, "", clipped, 1.0, 1.0),
+            ("preserve-alpha", vertical + #" preserveAlpha="true""#, area, "", clipped, 0.5, 0.5),
+            ("invalid-kernel", #"order="3" kernelMatrix="1""#, area, "", clipped, 1.0, 1.0),
+            ("named", vertical, area,
+             #"<feFlood flood-color="red"/><feOffset in="convolved"/><feGaussianBlur stdDeviation="0"/>"#,
+             clipped, 0.5, 0.5),
+            ("implicit", identity, "", "", region, 1.0, 1.0),
+            ("new-coverage", vertical, area, #"<feComposite operator="arithmetic" k4="1"/>"#, region, 0.5, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 9, height: 9),
+                     try PixelRegion(x: 16, y: 14, width: 10, height: 10)]
+        for (label, kernel, placement, after, expected, inputAlpha, outputAlpha) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16">
+                  <feComposite operator="arithmetic" k4="\(inputAlpha)"/>
+                  <feConvolveMatrix \(kernel) \(placement) result="convolved"/>
+                  \(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "convolution-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * outputAlpha * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
