@@ -2494,6 +2494,15 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 整图裁切。两种轴顺序均参与回归。
 [混合高斯预算和像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十阶段双轴盒式滤波前缀表面复用
+
+双轴补偿盒式滤波用例核查两次扫描写入同一张 RGBA32Float 前缀表面，第二轴的输入为
+独立的第一轴求和结果，前缀与残差各占一张纹理。旋转和斜切用例均检查七张离屏表面、
+精确预算及少 1 字节的拒绝边界。独立像素对照覆盖扩展线性 sRGB 和 Display P3，
+逐位比较局部重放和整图裁切。普通盒式扫描也检查共享前缀，并以独立高斯覆盖率及
+整图裁切核查普通输出。
+[前缀复用与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

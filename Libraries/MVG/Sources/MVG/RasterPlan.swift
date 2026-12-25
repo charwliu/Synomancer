@@ -465,6 +465,7 @@ extension RasterPlan {
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
                 let sizes = layer.gaussianReferenceSize ?? .init(rect.width, rect.height)
                 let direction = transfer(linear)
+                var prefix: Int?
                 var residual: Int?
                 var directIntermediate: Int?
                 for (axis, sigma) in axes {
@@ -487,14 +488,16 @@ extension RasterPlan {
                                  reusing: last ? residual : nil)
                         if !last { directIntermediate = output }
                     case .summedBoxes(let boxes):
-                        // Each scan is consumed by its box pass before the
-                        // next axis can overwrite this scratch surface.
+                        // Each box pass consumes the prefix and optional residual
+                        // before the next scan overwrites them. The next axis
+                        // reads the separate box output.
                         if wide && layer.stableSampling && residual == nil {
                             residual = surfaces.count
                             surfaces.append(Surface(width: rect.width, height: rect.height, floating: true))
                         }
                         try step(&self, [18, Float(axis)], other: residual, scanAxis: axis,
-                                 compensatedScan: residual != nil)
+                                 compensatedScan: residual != nil, reusing: prefix)
+                        prefix = output
                         let params: [Float] = [residual == nil ? 19 : 20, Float(axis), Float(boxes.count), restoreColor]
                         // The scan consumed the first axis's RGBA32Float
                         // intermediate. The box pass reads only the prefixes,

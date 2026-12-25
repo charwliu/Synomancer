@@ -702,6 +702,8 @@ final class ComparisonTests: XCTestCase {
         let plan = prepared.work.plan
         let scans = plan.effects.values.flatMap { $0 }.filter { $0.scanAxis != nil }
         XCTAssertEqual(scans.compactMap(\.scanAxis).sorted(), [0, 1])
+        XCTAssertTrue(scans.allSatisfy { !$0.compensatedScan })
+        XCTAssertEqual(Set(scans.map(\.target)).count, 1)
         for scan in scans {
             XCTAssertEqual(plan.surfaces[scan.target].descriptor.pixelFormat, .rgba32Float)
         }
@@ -1778,6 +1780,17 @@ extension ComparisonTests {
                 XCTAssertNotEqual(box.target, box.input, label)
                 XCTAssertNotEqual(box.target, box.other, label)
                 XCTAssertEqual(plan.surfaces.count, 6, label)
+            }
+            if radii.count == 2 {
+                let firstScan = try XCTUnwrap(scans.first)
+                let secondScan = try XCTUnwrap(scans.last)
+                let firstBox = try XCTUnwrap(boxes.first)
+                XCTAssertEqual(secondScan.input, firstBox.target, label)
+                XCTAssertEqual(secondScan.target, firstScan.target, label)
+                XCTAssertNotEqual(secondScan.target, secondScan.input, label)
+                XCTAssertNotEqual(secondScan.target, secondScan.other, label)
+                XCTAssertEqual(plan.surfaces[secondScan.target].descriptor.pixelFormat, .rgba32Float, label)
+                XCTAssertEqual(plan.surfaces.count, 7, label)
             }
             if let gaussianParameters { XCTAssertEqual(gaussian.map(\.values), gaussianParameters) }
             else { gaussianParameters = gaussian.map(\.values) }
