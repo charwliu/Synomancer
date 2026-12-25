@@ -12,8 +12,8 @@ import XCTest
 
 @MainActor
 final class ComparisonTests: XCTestCase {
-    private func scene(_ xml: String) throws -> SVGScene {
-        let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
+    private func scene(_ xml: String, limits: SVGLimits? = nil) throws -> SVGScene {
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: limits ?? SVGLimits())
         return try doc.scene(text: SVGCoreTextProvider())
     }
 
@@ -1360,17 +1360,39 @@ extension ComparisonTests {
         }
     }
 
+    private enum AffineMaskInput {
+        case plain, paintBlur, shiftedBlur
+    }
+
     func testOversizedPatternInsideAffineMask() async throws {
-        let cases: [(String, CGAffineTransform, Int, Int, Int)] = [
-            ("quarter-turn", .init(a: 0, b: 1, c: -1, d: 0, tx: 39.125, ty: 34.375), 16, 17, 16),
-            ("rotation", .init(a: 0.6, b: 0.8, c: -0.8, d: 0.6, tx: 39.125, ty: 34.375), 21, 22, 21),
-            ("shear", .init(a: 1, b: 0, c: 0.75, d: 1, tx: 39.125, ty: 34.375), 27, 19, 14),
+        try await checkOversizedPatternInsideAffineMask(.plain)
+    }
+
+    func testOversizedPatternInsideFilteredAffineMask() async throws {
+        try await checkOversizedPatternInsideAffineMask(.paintBlur)
+        try await checkOversizedPatternInsideAffineMask(.shiftedBlur)
+    }
+
+    private func checkOversizedPatternInsideAffineMask(_ input: AffineMaskInput) async throws {
+        let filtered = input != .plain
+        let shifted = input == .shiftedBlur
+        let filterY = shifted ? 4 : 9
+        let filterHeight = shifted ? 136 : 126
+        let primitives = shifted
+            ? #"<feGaussianBlur in="SourceGraphic" stdDeviation="0 .8" result="blur"/><feOffset in="blur" dy="4"/>"#
+            : #"<feGaussianBlur in="FillPaint" stdDeviation="0 .8"/>"#
+        let cases: [(String, CGAffineTransform, Int, Int, (plain: Int, paint: Int, shifted: Int))] = [
+            ("quarter-turn", .init(a: 0, b: 1, c: -1, d: 0, tx: 39.125, ty: 34.375), 16, 17, (16, 0, 0)),
+            ("rotation", .init(a: 0.6, b: 0.8, c: -0.8, d: 0.6, tx: 39.125, ty: 34.375), 21, 22, (21, 35, 30)),
+            ("shear", .init(a: 1, b: 0, c: 0.75, d: 1, tx: 39.125, ty: 34.375), 27, 19, (14, 31, 23)),
         ]
         let crop = try PixelRegion(x: 44, y: 12, width: 14, height: 13)
         let viewport = try PixelRegion(x: 0, y: 0, width: 80, height: 72)
         let regions = [crop, try PixelRegion(x: 7, y: 45, width: 17, height: 18),
                        try PixelRegion(x: 63, y: 52, width: 15, height: 16)]
-        for (name, placement, sampleWidth, sampleHeight, cost) in cases {
+        for (name, placement, sampleWidth, sampleHeight, costs) in cases.dropFirst(filtered ? 1 : 0) {
+            let label = shifted ? "shifted \(name)" : (filtered ? "filtered \(name)" : name)
+            let filter = filtered ? #"filter="url(#soft)""# : ""
             let drawing = try scene("""
             <svg width="20000" height="144">
               <defs>
@@ -1386,28 +1408,47 @@ extension ComparisonTests {
                 <mask id="m" mask-type="luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="20000" height="144">
                   <rect width="20000" height="144" fill="url(#veil)"/>
                 </mask>
+                <filter id="soft" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"
+                        x="0" y="\(filterY)" width="20000" height="\(filterHeight)">
+                  \(primitives)
+                </filter>
               </defs>
-              <rect width="20000" height="144" fill="url(#ink)" mask="url(#m)"/>
+              <rect width="20000" height="144" fill="url(#ink)" mask="url(#m)" \(filter)/>
             </svg>
-            """)
+            """, limits: SVGLimits(surfaceBytes: 192 << 20))
             let transform = placement.translatedBy(x: -9_000, y: -72)
             let inverse = transform.inverted()
-            // Every observed pixel is inside the wide layer. The two source
-            // texels are in solid bands, so their masked values follow only
-            // the stripe periods and the interpolation weight.
             let texelsPerY = (name == "shear") ? 1.25 : 1.0
+            let offset = shifted ? Int(4 * texelsPerY) : 0
+            // The standalone FillPaint blur adds ceil(3 × .8) + 2 rows
+            // to either side in user space, before scaling the texel grid.
+            let sourceBox = CGRect(x: 0, y: filtered ? 4 : 0, width: 20_000, height: filtered ? 136 : 144)
+            let sigma = 0.8 * texelsPerY
+            let radius = Int(ceil(3 * sigma))
+            let weights = filtered ? (-radius...radius).map { exp(-0.5 * pow(Double($0) / sigma, 2)) } : [1]
+            let sum = weights.reduce(0, +)
+            func userRow(_ row: Int) -> Int {
+                Int(floor((Double(row) + 0.5) / texelsPerY + sourceBox.minY))
+            }
             func texel(_ row: Int) -> [UInt8] {
-                let y = Int(floor((Double(row) + 0.5) / texelsPerY))
+                let y = userRow(row)
                 let veilRow = (y % 12 + 12) % 12
-                let alpha: UInt8 = veilRow < 4 ? 255 : (veilRow < 8 ? 0 : 128)
-                return (y % 8 + 8) % 8 < 4 ? [0, alpha, 0, alpha] : [0, 0, alpha, alpha]
+                let alpha: Double = veilRow < 4 ? 255 : (veilRow < 8 ? 0 : 128)
+                var green = 0.0
+                for (i, weight) in weights.enumerated() {
+                    let sourceRow = userRow(row + i - (filtered ? radius : 0) - offset)
+                    if (sourceRow % 8 + 8) % 8 < 4 { green += weight }
+                }
+                let fraction = green / sum
+                return [0, UInt8(((255 * fraction).rounded() * alpha / 255).rounded()),
+                        UInt8(((255 * (1 - fraction)).rounded() * alpha / 255).rounded()), UInt8(alpha)]
             }
             let expectedSystem = try systemAffineStripeReference(transform: transform, viewport: viewport,
-                                                                 sourceHeight: Int(144 * texelsPerY), texel: texel)
+                sourceBox: sourceBox, sourceHeight: Int(sourceBox.height * texelsPerY), texel: texel)
             let native = try system(drawing, viewport.width, viewport.height, transform: transform)
             let systemError = zip(native, expectedSystem).map { abs(Int($0) - Int($1)) }.max() ?? 0
-            print("Affine mask \(name) systemError=\(systemError)")
-            XCTAssertLessThanOrEqual(systemError, 1, name)
+            print("Affine mask \(label) systemError=\(systemError)")
+            XCTAssertLessThanOrEqual(systemError, 1, label)
 
             let renderer = try MVGRenderer()
             let page = try await renderer.compile(SVGRecorder.record(drawing))
@@ -1419,8 +1460,9 @@ extension ComparisonTests {
                 let prepared = try await renderer.prepare(page, request: request)
                 if region == crop {
                     let surfaces = prepared.work.plan.surfaces
-                    XCTAssertEqual(surfaces.count, 3, name)
-                    XCTAssertTrue(surfaces.allSatisfy { $0.width == sampleWidth && $0.height == sampleHeight }, name)
+                    XCTAssertEqual(surfaces.count, shifted ? 5 : (filtered ? 6 : 3), label)
+                    let expectedHeight = sampleHeight + (filtered ? 2 * (radius + offset) : 0)
+                    XCTAssertTrue(surfaces.allSatisfy { $0.width == sampleWidth && $0.height == expectedHeight }, label)
                 }
                 let tile = try await renderer.submit(prepared).result()
                 var bytes = [UInt8](repeating: 0, count: region.width * region.height * 4)
@@ -1433,7 +1475,7 @@ extension ComparisonTests {
                     for x in 0..<region.width {
                         let pageX = x + region.x, pageY = y + region.y
                         let source = CGPoint(x: Double(pageX) + 0.5, y: Double(pageY) + 0.5).applying(inverse)
-                        let coordinate = source.y * texelsPerY - 0.5
+                        let coordinate = (source.y - sourceBox.minY) * texelsPerY - 0.5
                         let row = Int(floor(coordinate)), weight = coordinate - Double(row)
                         let reference = zip(texel(row), texel(row + 1)).map {
                             Int((Double($0) * (1 - weight) + Double($1) * weight).rounded())
@@ -1448,32 +1490,37 @@ extension ComparisonTests {
                         }
                     }
                 }
-                print("Affine mask \(name) \(region) metalError=\(metalError) cropError=\(cropError)")
-                XCTAssertLessThanOrEqual(metalError, 1, name)
-                XCTAssertEqual(cropError, 0, name)
+                print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError)")
+                XCTAssertLessThanOrEqual(metalError, 1, label)
+                XCTAssertEqual(cropError, 0, label)
                 if full.isEmpty { full = bytes }
             }
 
             let plan = try XCTUnwrap(page.storage as? PagePlan)
             let atlas = GlyphAtlasCache(pool: try ResourcePool(.init(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)))
             let options = try RenderRequest(pageToPixels: mapping, region: crop).options()
-            // Charge two commands per content tile and five per mask tile,
-            // including the opacity group's begin and end commands.
+            let cost: Int
+            switch input {
+            case .plain: cost = costs.plain
+            case .paintBlur: cost = costs.paint
+            case .shiftedBlur: cost = costs.shifted
+            }
             let budget = PatternFallbackBudget(limit: cost)
             try PageReplay(options: options, indexed: true, atlas: atlas, patternFallbackBudget: budget).record(plan)
-            XCTAssertEqual(budget.remaining, 0, name)
-            print("Affine mask \(name) patternCost=\(cost)")
+            XCTAssertEqual(budget.remaining, 0, label)
+            print("Affine mask \(label) patternCost=\(cost)")
             let short = PageReplay(options: options, indexed: true, atlas: atlas,
                                    patternFallbackBudget: .init(limit: cost - 1))
-            XCTAssertThrowsError(try short.record(plan), name) {
+            XCTAssertThrowsError(try short.record(plan), label) {
                 guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
             }
         }
     }
 
     private func systemAffineStripeReference(transform: CGAffineTransform, viewport: PixelRegion,
-                                             sourceHeight: Int, texel: (Int) -> [UInt8]) throws -> [UInt8] {
-        let width = 20_000
+                                             sourceBox: CGRect, sourceHeight: Int,
+                                             texel: (Int) -> [UInt8]) throws -> [UInt8] {
+        let width = Int(sourceBox.width)
         var pixels = Data(capacity: width * sourceHeight * 4)
         for row in 0..<sourceHeight {
             let color = texel(row)
@@ -1490,9 +1537,9 @@ extension ComparisonTests {
         ctx.translateBy(x: 0, y: CGFloat(viewport.height))
         ctx.scaleBy(x: 1, y: -1)
         ctx.concatenate(transform)
-        ctx.translateBy(x: 0, y: 144)
+        ctx.translateBy(x: sourceBox.minX, y: sourceBox.maxY)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: 144))
+        ctx.draw(image, in: CGRect(origin: .zero, size: sourceBox.size))
         return Array(UnsafeRawBufferPointer(start: ctx.data, count: viewport.width * viewport.height * 4))
     }
 

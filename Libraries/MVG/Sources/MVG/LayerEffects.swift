@@ -1,3 +1,4 @@
+@_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Rect2D
@@ -147,6 +148,38 @@ struct EffectLayer: Sendable {
     let placement: Affine2D
 
     var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } + inputs.sorted { $0.key < $1.key }.map(\.value) }
+
+    func samplingBorder(width: Double, height: Double, scale: SIMD2<Double>) -> SIMD2<Double>? {
+        if filters.isEmpty { return .init(repeating: 1) }
+        guard let w = Int(exactly: width), let h = Int(exactly: height) else { return nil }
+        let (pixels, overflow) = w.multipliedReportingOverflow(by: h)
+        guard !overflow else { return nil }
+        // One texel for the final image interpolation. Add the reach of every
+        // spatial pass so reads from intermediate results also stay in bounds.
+        var border = SIMD2<Double>(repeating: 1)
+        for (slot, filter) in filters.enumerated() where inputs[slot] == nil {
+            switch filter {
+            case .offset(let x, let y, let aligned):
+                let dx = x * scale.x, dy = y * scale.y
+                border += .init(aligned ? abs(dx.rounded()) : ceil(abs(dx)),
+                                aligned ? abs(dy.rounded()) : ceil(abs(dy)))
+            case .gaussian(let x, let y, _):
+                let sigma = SIMD2(x, y) * scale
+                for axis in 0..<2 where sigma[axis] != 0 {
+                    // Cropping must not turn the full surface's summed-box
+                    // approximation into a different, direct Gaussian kernel.
+                    guard case .direct(let weights)? = GaussianKernel(sigma: sigma[axis],
+                            length: axis == 0 ? w : h, pixels: pixels) else { return nil }
+                    border[axis] += Double(weights.count - 1)
+                }
+            case .reference, .matrix, .flood, .componentTransfer, .composite, .blend:
+                break
+            default:
+                return nil
+            }
+        }
+        return border.x.isFinite && border.y.isFinite ? border : nil
+    }
 }
 
 struct LayerRaster: Sendable {
@@ -187,18 +220,23 @@ extension PageReplay {
         let sx = w / box.width, sy = h / box.height
         var toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
         var sample = Rect2D(x: 0, y: 0, width: w, height: h)
+        func fitsSurface(_ rect: Rect2D) -> Bool {
+            (1...16384).contains(rect.width) && (1...16384).contains(rect.height)
+                && ceil(rect.width / 256) * ceil(rect.height / 256) <= 256
+        }
         // Map the visible rectangle back onto the original texel grid. Keep
-        // the four inverse corners enclosed and retain the sampling border.
-        // Filters can read the full layer extent.
-        if layer.mask != nil, layer.filters.isEmpty, !visible.contains(aligned) {
+        // the inverse corners enclosed, along with all finite filter reads.
+        let localMask = layer.mask != nil && (layer.filters.isEmpty || !axisAligned)
+        let oversizedFilter = !layer.filters.isEmpty && !fitsSurface(sample)
+        if localMask || oversizedFilter, !visible.contains(aligned),
+           let border = layer.samplingBorder(width: w, height: h, scale: .init(sx, sy)) {
             let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
-            let region = visible.applying(deviceToPixels).integral.insetBy(dx: -1, dy: -1)
+            let region = visible.applying(deviceToPixels).integral.insetBy(dx: -border.x, dy: -border.y)
             sample = sample.intersection(region)
             guard !sample.isEmpty else { return }
             toPixels = try Affine2D(translationX: -sample.minX, y: -sample.minY).compose(toPixels).checked()
         }
-        guard (1...16384).contains(sample.width), (1...16384).contains(sample.height),
-              ceil(sample.width / 256) * ceil(sample.height / 256) <= 256 else { throw MVGError.capacityExceeded }
+        guard fitsSurface(sample) else { throw MVGError.capacityExceeded }
         let size = PixelRect(x: 0, y: 0, width: Int(sample.width), height: Int(sample.height))
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
@@ -218,7 +256,8 @@ extension PageReplay {
         }
         let source = EffectRaster(content: content, clip: clip, mask: mask, mode: layer.mode, filters: layer.filters,
                                   filterInputs: inputs, width: size.width, height: size.height,
-                                  scale: .init(sx, sy), origin: .init(box.minX, box.minY))
+                                  scale: .init(sx, sy),
+                                  origin: .init(box.minX + sample.minX / sx, box.minY + sample.minY / sy))
         let mapping = try placement.compose(toPixels.inverted()).checked()
         if !layer.outputIsCropped {
             scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
