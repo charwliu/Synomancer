@@ -943,15 +943,85 @@ extension ComparisonTests {
         """)
     }
 
-    // Half of each source bitmap axis is green. Between source pixel centers
-    // the ideal periodic signal ramps linearly, including at the tile join.
-    private func halfTileResponse(_ coordinate: Double, period: Double) -> Double {
+    // Calculate the area of the green half in each bitmap texel, then sample
+    // the periodic signal between its pixel centers, including at the join.
+    private func halfTileResponse(_ coordinate: Double, period: Double, texelCount: Double? = nil) -> Double {
+        let count = texelCount ?? ceil(period)
         let offset = coordinate - floor(coordinate / period) * period
-        let spacing = period / ceil(period)
-        let half = spacing / 2
-        if offset < half { return 0.5 + offset / spacing }
-        if offset > period - half { return 0.5 - (period - offset) / spacing }
-        return min(1, max(0, (period / 2 + half - offset) / spacing))
+        let sample = offset * count / period - 0.5
+        let left = floor(sample)
+        func coverage(_ index: Double) -> Double {
+            let texel = index - floor(index / count) * count
+            return min(1, max(0, count / 2 - texel))
+        }
+        let weight = sample - left
+        return coverage(left) * (1 - weight) + coverage(left + 1) * weight
+    }
+
+    func testAffinePeriodicPatternSampling() async throws {
+        let side = 384
+        let tie = 0.5 + 1.0 / 512
+        let cases: [(String, CGAffineTransform, Double, Double)] = [
+            ("rotation", CGAffineTransform(a: 0.8, b: 0.6, c: -0.6, d: 0.8, tx: 0.375, ty: 0.625), 8, 8),
+            ("rotation-weight-tie", CGAffineTransform(a: 0.8, b: 0.6, c: -0.6, d: 0.8,
+                    tx: 0.5 - (0.8 * tie - 0.6 * 0.25), ty: 0.5 - (0.6 * tie + 0.8 * 0.25)), 8, 8),
+            ("rotation-30", CGAffineTransform(a: sqrt(3) / 2, b: 0.5, c: -0.5, d: sqrt(3) / 2,
+                                              tx: 0.25, ty: 0.625), 8, 8),
+            ("shear", CGAffineTransform(a: 1, b: 0, c: 0.75, d: 1, tx: 0.25, ty: 0.5), 8, 10),
+            ("anisotropic", CGAffineTransform(a: 1.2, b: 0.9, c: -0.45, d: 0.6, tx: 0.25, ty: 0.5), 12, 6),
+            ("odd-sheared-mirror", CGAffineTransform(a: -1, b: -0.5, c: 0.7, d: 1, tx: 0.75, ty: 0.25), 9, 10),
+        ]
+        for (label, transform, columns, rows) in cases {
+            let drawing = try scene("""
+            <svg width="\(side)" height="\(side)">
+              <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"
+                       patternTransform="matrix(\(transform.a) \(transform.b) \(transform.c) \(transform.d) \(transform.tx) \(transform.ty))">
+                <rect width="8" height="8" fill="blue"/>
+                <rect width="4" height="4" fill="lime"/>
+              </pattern>
+              <rect width="100%" height="100%" fill="url(#p)"/>
+            </svg>
+            """)
+            let renderer = try MVGRenderer()
+            let compiled = try await renderer.compile(SVGRecorder.record(drawing))
+            let inverse = transform.inverted()
+            let whole = try PixelRegion(x: 0, y: 0, width: side, height: side)
+            func pixels(in region: PixelRegion) async throws -> [UInt8] {
+                let request = try RenderRequest(pageToPixels: .identity, region: region)
+                let tile = try await renderer.render(compiled, request: request)
+                var bytes = [UInt8](repeating: 0, count: region.width * region.height * 4)
+                bytes.withUnsafeMutableBytes {
+                    tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 4,
+                        from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
+                }
+                return bytes
+            }
+            let full = try await pixels(in: whole)
+            var maxError = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    let sample = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5).applying(inverse)
+                    let green = halfTileResponse(sample.x, period: 8, texelCount: columns)
+                        * halfTileResponse(sample.y, period: 8, texelCount: rows)
+                    let expected = [Int(((1 - green) * 255).rounded()), Int((green * 255).rounded()), 0, 255]
+                    let index = 4 * (y * side + x)
+                    for channel in 0..<4 { maxError = max(maxError, abs(Int(full[index + channel]) - expected[channel])) }
+                }
+            }
+            XCTAssertLessThanOrEqual(maxError, 1, label)
+            for region in [try PixelRegion(x: 7, y: 11, width: 32, height: 31),
+                           try PixelRegion(x: 341, y: 332, width: 26, height: 27)] {
+                let crop = try await pixels(in: region)
+                var different = 0
+                for y in 0..<region.height {
+                    let offset = 4 * (y * region.width)
+                    let reference = 4 * ((region.y + y) * side + region.x)
+                    for i in 0..<(4 * region.width) where crop[offset + i] != full[reference + i] { different += 1 }
+                }
+                print("Affine periodic \(label) maxError=\(maxError) cropDifferences=\(different)")
+                XCTAssertEqual(different, 0, label)
+            }
+        }
     }
 
     func testOverlappingPatternFractionalRepeat() async throws {
@@ -1002,6 +1072,125 @@ extension ComparisonTests {
             PixelRegion(x: 15, y: 9, width: 19, height: 20),
         ]) { _, y in
             y % 4 < 2 ? [0, 255, 0, 255] : [0, 0, 255, 255]
+        }
+    }
+
+    func testOversizedRotatedPatternReplay() async throws {
+        let drawing = try scene("""
+        <svg width="64" height="48">
+          <pattern id="p" width="20000" height="4" patternUnits="userSpaceOnUse"
+                   patternTransform="matrix(0 1 -.5 0 64 0)">
+            <rect width="20000" height="4" fill="blue"/>
+            <rect width="10000" height="2" fill="lime"/>
+          </pattern>
+          <rect width="100%" height="100%" fill="url(#p)"/>
+        </svg>
+        """)
+        try await checkPaintBlurPixels(drawing, label: "oversized-rotated-pattern", regions: [
+            PixelRegion(x: 9, y: 13, width: 19, height: 17),
+            PixelRegion(x: 37, y: 28, width: 22, height: 19),
+        ]) { x, _ in
+            x.isMultiple(of: 2) ? [0, 0, 255, 255] : [0, 255, 0, 255]
+        }
+    }
+
+    func testOversizedShearedPatternReplayBudget() async throws {
+        let drawing = try scene("""
+        <svg width="1024" height="1024">
+          <pattern id="p" width="1" height="1" patternUnits="userSpaceOnUse">
+            <rect width="1" height="1" fill="blue"/>
+            <rect width=".5" height=".5" fill="lime"/>
+          </pattern>
+          <rect width="100%" height="100%" fill="url(#p)"/>
+        </svg>
+        """)
+        let list = try SVGRecorder.record(drawing)
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(list)
+        let plan = try XCTUnwrap(compiled.storage as? PagePlan)
+        let region = try PixelRegion(x: 13, y: 17, width: 22, height: 18)
+        // The page is compact at recording time. A later device transform
+        // produces the oversized, almost parallel tile axes.
+        let transform = Affine2D(a: 20_000, b: 20_000, c: 20_000, d: 20_000.1,
+                                 tx: 0.25 - 40_000 * 512, ty: 0.5 - 40_000.1 * 512)
+        let request = try RenderRequest(pageToPixels: transform, region: region)
+        let options = try request.options()
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)
+        let atlas = GlyphAtlasCache(pool: try ResourcePool(budget))
+
+        // The inverse bounding box covers about 160,000 cells. Only the
+        // diagonal strip through it intersects this small device viewport.
+        let deviceBounds = Rect2D(x: Double(region.x), y: Double(region.y),
+                                  width: Double(region.width), height: Double(region.height))
+        let oldBounds = try deviceBounds.applying(transform.inverted()).integral
+        XCTAssertGreaterThan(oldBounds.width * oldBounds.height, 100_000)
+        let replay = PageReplay(options: options, indexed: true, atlas: atlas)
+        replay.remainingPatternFallbackCommands = 3_000
+        try replay.record(plan)
+        let cost = 3_000 - replay.remainingPatternFallbackCommands
+        print("Oversized sheared pattern visible replay cost=\(cost)")
+        XCTAssertGreaterThan(cost, 0)
+        XCTAssertLessThan(cost, 3_000)
+        XCTAssertTrue(replay.textures.isEmpty)
+
+        let exact = PageReplay(options: options, indexed: true, atlas: atlas)
+        exact.remainingPatternFallbackCommands = cost
+        try exact.record(plan)
+        XCTAssertEqual(exact.remainingPatternFallbackCommands, 0)
+        let short = PageReplay(options: options, indexed: true, atlas: atlas)
+        short.remainingPatternFallbackCommands = cost - 1
+        XCTAssertThrowsError(try short.record(plan)) {
+            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
+        }
+
+        let prepared = try await renderer.prepare(compiled, request: request)
+        XCTAssertTrue(prepared.work.plan.surfaces.isEmpty)
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let allocation = try AllocationPlan(prepared.work.plan, device: device,
+                                            growth: 1, external: false, request: request)
+        let capped = try MVGRenderer(device: device, budget: .init(cpuBytes: 16 << 20,
+                                      gpuBytes: allocation.bytes - 1, inFlight: 1))
+        do {
+            _ = try await capped.render(capped.compile(list), request: request)
+            XCTFail("Expected GPU budget rejection")
+        } catch MVGError.capacityExceeded {}
+        let usage = await capped.usage()
+        XCTAssertEqual(usage.inFlight, 0)
+        XCTAssertEqual(usage.gpuBytes, 0)
+    }
+
+    func testOversizedNestedPatternChargesTransitiveWork() async throws {
+        let drawing = try scene("""
+        <svg width="16" height="4">
+          <pattern id="ink" width="2" height="2" patternUnits="userSpaceOnUse">
+            <rect width="2" height="2" fill="blue"/><rect width="1" height="1" fill="lime"/>
+          </pattern>
+          <pattern id="large" width="20000" height="8" patternUnits="userSpaceOnUse">
+            <rect width="20000" height="8" fill="url(#ink)"/>
+          </pattern>
+          <rect width="100%" height="100%" fill="url(#large)"/>
+        </svg>
+        """)
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(SVGRecorder.record(drawing))
+        let plan = try XCTUnwrap(compiled.storage as? PagePlan)
+        guard case .pattern(let pattern) = plan.recording.commands.first else {
+            return XCTFail("Expected a recorded pattern")
+        }
+        // One outer fill and two commands to rasterize its nested pattern.
+        XCTAssertEqual(pattern.replayCost, 3)
+        let request = try RenderRequest(pageToPixels: .identity,
+                                        region: PixelRegion(x: 0, y: 0, width: 16, height: 4))
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)
+        let atlas = GlyphAtlasCache(pool: try ResourcePool(budget))
+        let exact = PageReplay(options: try request.options(), indexed: true, atlas: atlas)
+        exact.remainingPatternFallbackCommands = 3
+        try exact.record(plan)
+        XCTAssertEqual(exact.remainingPatternFallbackCommands, 0)
+        let short = PageReplay(options: try request.options(), indexed: true, atlas: atlas)
+        short.remainingPatternFallbackCommands = 2
+        XCTAssertThrowsError(try short.record(plan)) {
+            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
         }
     }
 

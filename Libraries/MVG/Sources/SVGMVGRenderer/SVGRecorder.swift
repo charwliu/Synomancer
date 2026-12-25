@@ -133,7 +133,7 @@ private final class Builder {
                 }
                 let world = try parent.compose(r.transform).compose(t)
                 let tile = try pattern(id, tile: area, depth: depth, world: world)
-                try r.fillPattern(elements, rule: fillRule, tile: tile, tileToUser: t)
+                try r.fillPattern(elements, rule: fillRule, tile: tile.list, tileToUser: t, replayCost: tile.cost)
             }
         }
         if grouped { throw MVGError.invalidState }
@@ -251,7 +251,8 @@ private final class Builder {
         return list
     }
 
-    private func pattern(_ id: SVGInstance, tile: Rect2D, depth: Int, world: Affine2D) throws -> DisplayList {
+    private func pattern(_ id: SVGInstance, tile: Rect2D, depth: Int, world: Affine2D) throws
+        -> (list: DisplayList, cost: Int) {
         guard let stream = scene.definitions[id] else { throw MVGError.invalidResource }
         // Tile translations change placement, but not the pen used for fixed strokes.
         let linear = Affine2D(a: world.a, b: world.b, c: world.c, d: world.d, tx: 0, ty: 0)
@@ -267,6 +268,6 @@ private final class Builder {
         }
         guard let child = tiles[key], child.cost <= remaining else { throw MVGError.capacityExceeded }
         remaining -= child.cost
-        return child.list
+        return child
     }
 }

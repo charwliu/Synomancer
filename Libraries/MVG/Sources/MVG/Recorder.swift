@@ -311,13 +311,13 @@ public final class MVGRecorder: MVGContext {
     }
 
     package func fillPattern(_ path: [PathElement2D], rule: FillRule, tile: DisplayList,
-                             tileToUser: Affine2D) throws {
+                             tileToUser: Affine2D, replayCost: Int) throws {
         try writable()
         guard let recording = tile.storage as? Recording else { throw MVGError.invalidResource }
-        guard recording.depth < 64 else { throw MVGError.capacityExceeded }
+        guard recording.depth < 64, replayCost > 0 else { throw MVGError.capacityExceeded }
         let shape = try RecordedPath(path)
         commands.append(.pattern(.init(tile: tile, shape: shape, rule: rule,
-                                       tileToUser: try tileToUser.checked(), state: state)))
+                                       tileToUser: try tileToUser.checked(), state: state, replayCost: replayCost)))
         depth = max(depth, recording.depth + 1)
     }
 

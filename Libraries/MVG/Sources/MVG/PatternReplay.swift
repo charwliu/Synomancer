@@ -9,6 +9,7 @@ struct RecordedPattern: Sendable {
     let rule: FillRule
     let tileToUser: Affine2D
     let state: GraphicsState
+    let replayCost: Int
 }
 
 struct PatternRasterKey: Hashable {
@@ -77,7 +78,12 @@ extension PageReplay {
     private func replayOversizedPattern(_ pattern: RecordedPattern, child: PagePlan,
                                         matrix: Affine2D, placement: Affine2D) throws {
         let visible = pattern.shape.bounds.applying(matrix).intersection(canvas)
-        let local = try visible.applying(placement.inverted())
+        let inverse = try placement.inverted()
+        let corners = [
+            Point2D(visible.minX, visible.minY), Point2D(visible.maxX, visible.minY),
+            Point2D(visible.maxX, visible.maxY), Point2D(visible.minX, visible.maxY),
+        ].map(inverse.mapPoint)
+        let edges = corners.indices.map { (corners[$0], corners[($0 + 1) % corners.count]) }
         let tile = child.bounds
         func indices(_ start: Double, _ end: Double, origin: Double, period: Double) throws -> Range<Int> {
             let low = floor((start - origin) / period)
@@ -85,19 +91,44 @@ extension PageReplay {
             guard abs(low) < 1e12, abs(high) < 1e12, low <= high else { throw MVGError.capacityExceeded }
             return Int(low)..<Int(high)
         }
-        let columns = try indices(local.minX, local.maxX, origin: tile.minX, period: tile.width)
-        let rows = try indices(local.minY, local.maxY, origin: tile.minY, period: tile.height)
-        guard !columns.isEmpty, !rows.isEmpty else { return }
-        let cost = max(1, child.recording.commands.count)
-        guard columns.count <= remainingPatternFallbackCommands / cost / rows.count
-        else { throw MVGError.capacityExceeded }
-        remainingPatternFallbackCommands -= columns.count * rows.count * cost
+        let yCoordinates = corners.map(\.y)
+        guard let low = yCoordinates.min(), let high = yCoordinates.max() else { return }
+        let rows = try indices(low, high, origin: tile.minY, period: tile.height)
+        let cost = max(pattern.replayCost, child.recording.commands.count)
+        guard rows.count <= remainingPatternFallbackCommands / cost else { throw MVGError.capacityExceeded }
 
         let mode = pattern.state.blend == .normal && pattern.state.fill == 1 ? .clip : pattern.state.blend
         scene.beginClip(try pattern.shape.vectorPath(matrix, canvas: canvas), rule: pattern.rule,
                         blend: mode, opacity: pattern.state.fill)
         defer { scene.endClip() }
         for y in rows {
+            try Task.checkCancellation()
+            let top = tile.minY + Double(y) * tile.height
+            let bottom = top + tile.height
+            var minX = Double.infinity, maxX = -Double.infinity
+            // Project just this strip of the visible parallelogram. Its box
+            // can otherwise charge thousands of empty tiles under strong shear.
+            for (start, end) in edges {
+                let low = max(top, min(start.y, end.y))
+                let high = min(bottom, max(start.y, end.y))
+                guard low <= high else { continue }
+                if start.y == end.y {
+                    minX = min(minX, start.x, end.x)
+                    maxX = max(maxX, start.x, end.x)
+                } else {
+                    let rise = end.y - start.y
+                    let run = end.x - start.x
+                    let a = start.x + run * ((low - start.y) / rise)
+                    let b = start.x + run * ((high - start.y) / rise)
+                    minX = min(minX, a, b)
+                    maxX = max(maxX, a, b)
+                }
+            }
+            guard minX <= maxX else { continue }
+            let columns = try indices(minX, maxX, origin: tile.minX, period: tile.width)
+            guard columns.count <= remainingPatternFallbackCommands / cost
+            else { throw MVGError.capacityExceeded }
+            remainingPatternFallbackCommands -= columns.count * cost
             for x in columns {
                 try Task.checkCancellation()
                 let offset = placement.translatedBy(x: Double(x) * tile.width, y: Double(y) * tile.height)
