@@ -220,11 +220,18 @@ extension SVGTextRequest {
             let position = placement[offset]
             return Point2D(position?.dx ?? 0, position?.dy ?? 0) + (carried[offset] ?? .zero)
         }
-        for cluster in original.clusters where cluster.source.bounds.lowerBound != input.bounds.lowerBound {
-            let offset = delta(at: cluster.source.bounds.lowerBound)
-            total += vertical ? offset.y : offset.x
+        var extent = TextAnchorExtent()
+        for (index, cluster) in original.clusters.enumerated() {
+            let start = cluster.source.bounds.lowerBound
+            let offset = start == input.bounds.lowerBound ? Point2D.zero : delta(at: start)
+            let inlineOffset = vertical ? offset.y : offset.x
+            total += inlineOffset
+            if anchor != .start, lengthAdjustments != nil {
+                let width = widths[index] * (fontScales?[cluster.runIndex] ?? 1)
+                extent.append(width: width, adjustment: adjustment(at: index), offset: inlineOffset)
+            }
         }
-        let factor: Double = anchor == .middle ? 0.5 : anchor == .end ? 1 : 0
+        let anchorShift = extent.shift(for: anchor, advance: total)
         // The chunk origin belongs to the entire visual line, even when its
         // first logical character is at the right edge of a bidi run.
         let initial = positions.first
@@ -244,13 +251,13 @@ extension SVGTextRequest {
             let unadjustedWidth = widths[i]
             let naturalWidth = unadjustedWidth * fontScale
             let width = naturalWidth * adjust.scale
-            let advance = width + adjust.spacing
+            let advance = adjust.advance(naturalWidth)
             let absolute = lo == input.bounds.lowerBound ? nil : p
             let relative = delta(at: lo)
             let x = (absolute?.x ?? cursor.x) + relative.x
             let y = (absolute?.y ?? cursor.y) + relative.y
             cursor = vertical ? Point2D(x, y + advance) : Point2D(x + advance, y)
-            let start = (vertical ? y : x) - factor * total
+            let start = (vertical ? y : x) + adjust.leading - anchorShift
             let upright = run.orientation != .horizontal
             let face = try faces[run.font] ?? shaped.fonts.face(run.font)
             faces[run.font] = face
@@ -331,7 +338,10 @@ extension SVGTextRequest {
                 placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: fontSize / 2)
             }
             if upright { baselines.append(glyphFrame) }
-            if lengthAdjustments != nil { decorationSpacing.append(adjust.spacing) }
+            if lengthAdjustments != nil {
+                let nextLeading = i + 1 < original.clusters.count ? adjustment(at: i + 1).leading : 0
+                decorationSpacing.append(adjust.spacing + nextLeading)
+            }
             func scale(_ point: Point2D) -> Point2D { Point2D(point.x * fontScale, point.y * fontScale) }
             func scaleTranslation(_ t: Affine2D) -> Affine2D {
                 Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx * fontScale, ty: t.ty * fontScale)

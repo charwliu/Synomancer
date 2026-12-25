@@ -127,6 +127,8 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - SVG 的 `font` 表现属性按简写展开。字号接受用户单位，字体长写和样式表继续参与层叠。数值型 `font-size-adjust` 按实际塑形字面的 x 高比例调节字号、推进量、插入符和选区。回退字面独立计算，缺少有效 x 高时使用原字号，零值保留文字位置和后代的重置能力。计算字号与 `em` 保持原值，字体度量单位使用调整后的度量。[SVG 字体属性](https://www.w3.org/TR/SVG11/text.html#FontPropertiesUsedBySVG) · [CSS 字号调整](https://www.w3.org/TR/css-fonts-4/#font-size-adjust-prop)
 - [文字长度](Sources/SVG/SVGText/TextLength.swift)在塑形后解析 `text`、`tspan` 和 `textPath` 的长度约束。`spacing` 调整视觉字形簇之间的推进量，单簇保持自然宽度。`spacingAndGlyphs` 同时缩放推进量与行内方向的字形、光标和选区。绝对定位与路径切换保留已有分块，间距不跨块。先处理内层长度，再将其调整后的度量计入外层，不重复拉伸内层字形。锚定、竖排、路径位置和文字装饰沿用调整后的推进量。百分比按当前视口的行内轴计算。负值和无法解析的长度按自然推进量处理，零长度保留两种调整模式各自的语义。[SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute)
 - 常规文字与路径文字共用逐簇字距计算。相邻簇各贡献一半字距，样式片段间继续推进，绝对定位或路径切换产生的分块边界不加字距，首尾保留自然字形宽度。常规文字检测包含连写字符的塑形运行，保留这些运行的连接。[CSS 字距](https://www.w3.org/TR/css-text-3/#letter-spacing-property)
+- `word-spacing` 在空白折叠后作用于具有推进量的词分隔符，增减值各半分配到分隔符两侧，并与字距、字偶距独立相加。常规文字和路径文字共用这套推进量。数字按 SVG 用户单位解释，长度支持字体相对单位，百分比沿用回退。[CSS 词距](https://www.w3.org/TR/css-text-3/#word-spacing-property)
+- 间距导致推进逆行时，`text-anchor="middle"` 和 `end` 分别使用字形跨度的中点和末边。字形跨度包含定位后的左右边或上下边。由绝对坐标开启的新块沿用上一个块锚定前的笔位置，以便单独设置 x 或 y 时继承另一轴。[SVG 2 文字布局算法](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm)
 - 旧式 `kerning` 接受 `auto`、数值和长度。定值关闭塑形器字体字偶调整，再将给定值与 `letter-spacing` 叠加到簇间推进。百分比按当前 SVG 视口的归一化对角线计算。[SVG 1.1 字距属性](https://www.w3.org/TR/SVG11/text.html#SpacingProperties) · [SVG 1.1 长度单位](https://www.w3.org/TR/SVG11/coords.html#Units)
 - 文字对象框由已定位字形单元的推进宽度和字体度量合并得到，供对象坐标滤镜及其祖先组使用；可见文字标签沿用墨迹边界，命中沿用字形几何。隐藏字形仍参与对象框计算。定位阶段保存对象框，供对象坐标图案复用。[SVG 2 包围盒](https://www.w3.org/TR/SVG/coords.html#BoundingBoxes)
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
@@ -1389,6 +1391,24 @@ macOS 与 iPad 模拟器的 Core Text 和 HarfBuzz 四组结果一致。目标�
 的保留、调整后的 `ex`、跨片段锚定，以及零字号调整后恢复显示的子片段。
 全量文字原图差异在 Core Text 降为 26 例，HarfBuzz 为 27 例。严格集之外仍有两例极端负间距
 占位图和 `text-anchor/coordinates-list.svg` 的透明度差异，沿用第八十六阶段的核查记录。
+
+#### MVG 第八十八阶段坐标列表、透明度与负间距
+
+固定 `text-anchor/coordinates-list.svg` 是没有透明度表的索引 PNG，resvg 0.51.0 重绘与
+系统及 Metal 输出均保留透明背景。两个绝对 y 分别开启锚定块，第二块的 x 基于第一块锚定前的推进。
+独立对照从无锚定的 `T` 和 `ext` 取得自然推进量，为红、黑两层分别写入显式坐标。
+两层逐字形验证位置并比较 RGBA，另校验空白处 Alpha 和原图白底合成误差。
+追加用例验证第一块跨多个样式片段时，后续仅改变 y 的块仍从锚定前的 x 继续。
+
+极端负字距和负词距用例的固定 PNG 都与基线 UB 占位图字节相同。负字距用显式逐字 `dx`，
+负词距用分隔符两侧各 −5,000 单位的 `dx`，再按自然字宽和有符号位置的极值显式计算居中。
+可见字形移出视口，独立对照逐字形核对定位，包括可能留在视口内的空格，避免空白区域像素一致掩盖布局错误。
+修复包括应用词距、保留锚定前的游标，以及在负间距导致逆向推进时按字形跨度锚定。
+
+三个用例的系统与 Metal 输出各自与独立对照逐像素一致。坐标列表用例白底合成的每通道平均误差
+分别为 0.174014 和 0.191294，空白探针 Alpha 为 0。常规 `-5`、`10` 和 `2mm` 词距用例的
+双后端误差由约 0.64–0.79 降到 0.067–0.084。文字原图差异计数保持 Core Text 26 例、HarfBuzz 27 例，
+三例剩余未分类差异现均有独立回归。
 
 ## 实施进展
 

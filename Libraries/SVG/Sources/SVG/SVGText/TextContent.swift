@@ -25,6 +25,7 @@ struct TextPart {
     /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
     let letterSpacing: Double
+    let wordSpacing: Double
     let kerning: Double?
     let fontSizeAdjust: Double?
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
@@ -255,15 +256,16 @@ final class TextContent {
                 catch CSSError.invalidEnvironment { }
             }
         }
-        var letterSpacing = 0.0
-        if let raw = style["letter-spacing"]?.tokens {
-            if let spacing = Double(raw), spacing.isFinite {
-                letterSpacing = spacing
-            } else if !raw.contains("%"), let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
-                do { letterSpacing = try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
-                catch CSSError.invalidEnvironment { }
-            }
+        func spacing(_ property: String) throws -> Double {
+            guard let raw = style[property]?.tokens else { return 0 }
+            if let spacing = Double(raw), spacing.isFinite { return spacing }
+            guard !raw.contains("%"),
+                  let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return 0 }
+            do { return try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
+            catch CSSError.invalidEnvironment { return 0 }
         }
+        let letterSpacing = try spacing("letter-spacing")
+        let wordSpacing = try spacing("word-spacing")
         // SVG baseline shifts apply to text content children. An omitted
         // shift or `baseline` contributes zero to the enclosing offset.
         var baselineShift = inheritedShift
@@ -324,7 +326,7 @@ final class TextContent {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
                                       font: font, baselineShift: baselineShift, baselineTable: baselineTable,
-                                      pathID: pathID, letterSpacing: letterSpacing, kerning: kerning,
+                                      pathID: pathID, letterSpacing: letterSpacing, wordSpacing: wordSpacing, kerning: kerning,
                                       fontSizeAdjust: fontSizeAdjust, link: target))
             }
         }

@@ -407,10 +407,12 @@ private enum Properties {
             if CSSSyntax.wide(tokens) { return false }
             return name == "font-stretch" ? CSSSyntax.fontWidth(tokens) == nil
                 : (try? CSSSyntax.variations(tokens)) == nil
-        case "font-size-adjust", "kerning":
+        case "font-size-adjust", "kerning", "word-spacing":
             let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if CSSSyntax.wide(token) || token == (name == "kerning" ? "auto" : "none") { return false }
+            let initial = name == "kerning" ? "auto" : name == "word-spacing" ? "normal" : "none"
+            if CSSSyntax.wide(token) || token == initial { return false }
             if let number = Double(token) { return !number.isFinite || (name == "font-size-adjust" && number < 0) }
+            if name == "word-spacing", token.contains("%") { return true }
             return name == "font-size-adjust" ||
                 CSSNumeric(token, allowsViewportUnits: true, allowsFontMetrics: true) == nil
         case "font-size", "font-weight", "text-anchor":

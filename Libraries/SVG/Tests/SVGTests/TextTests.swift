@@ -80,6 +80,32 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(layouts(drawing).flatMap { $0.text.runs.map(\.fontSize) }, [64, 45])
     }
 
+    func testPositionListAnchorsEachChunkBeforeInheritingTheInlinePen() throws {
+        let drawing = try scene("""
+        <text x="100" y="60 100" text-anchor="middle">ABC</text>
+        <text x="100" y="60" text-anchor="middle">A<tspan fill="red">B</tspan><tspan y="120">C</tspan></text>
+        """, provider: NativeVerticalText())
+        let origins = try layouts(drawing).flatMap(\.text.runs).map { run in
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            return Point2D(x: run.runToUser.tx + glyph.position.x, y: run.runToUser.ty + glyph.position.y)
+        }
+        XCTAssertEqual(origins.map(\.x), [95, 100, 110, 90, 100, 115])
+        XCTAssertEqual(origins.map(\.y), [60, 100, 100, 60, 60, 120])
+    }
+
+    func testNegativeSpacingAnchorsTheActualSpanAndWordSpacingAddsAtSeparators() throws {
+        let drawing = try scene("""
+        <text x="100" y="60" text-anchor="middle" letter-spacing="-10000"><tspan font-size-adjust=".3">A</tspan>BC</text>
+        <text x="100" y="120" text-anchor="middle" word-spacing="-10000">A B</text>
+        <text x="20" y="180" word-spacing="20" letter-spacing="2">A<tspan xml:space="preserve">&#160;</tspan>B</text>
+        """, provider: NativeVerticalText())
+        let origins = try layouts(drawing).flatMap(\.text.runs).map { run in
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            return run.runToUser.tx + glyph.position.x
+        }
+        XCTAssertEqual(origins, [10090, 95, -9895, 5085, 95, -4895, 20, 42, 64])
+    }
+
     func testFontSizeAdjustUsesTheFaceMetricsAndPreservesComputedEm() throws {
         let drawing = try scene("""
         <text x="5em" y="2ex" font-size="20" font-size-adjust=".3" text-anchor="middle">A<tspan>B</tspan><tspan font-size-adjust="none">C</tspan></text>

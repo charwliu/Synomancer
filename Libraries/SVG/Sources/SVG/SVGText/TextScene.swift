@@ -132,6 +132,7 @@ extension SceneBuilder {
         // fragment once, and share its advance with the positioning pass.
         var prepared: [Int: TextBlob] = [:]
         var anchorShift: [Int: (amount: Double, anchor: SVGTextAnchor)] = [:]
+        var anchorContinuation: [Int: Double] = [:]
         func textAnchor(_ part: TextPart) -> SVGTextAnchor {
             let verticalRTL = part.font.orientation != .horizontal && part.style["direction"]?.tokens.lowercased() == "rtl"
             switch part.style["text-anchor"]?.tokens.lowercased() {
@@ -161,7 +162,9 @@ extension SceneBuilder {
         var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
         if !content.lengths.isEmpty ||
-            shaper != nil && content.parts.contains(where: { $0.letterSpacing != 0 || ($0.kerning ?? 0) != 0 }) {
+            shaper != nil && content.parts.contains(where: {
+                $0.letterSpacing != 0 || $0.wordSpacing != 0 || ($0.kerning ?? 0) != 0
+            }) {
             guard let shaper else { throw SVGError.unsupported("textLength shaper") }
             for (index, part) in content.parts.enumerated() {
                 try Task.checkCancellation()
@@ -186,6 +189,7 @@ extension SceneBuilder {
                 if end > first + 1 && anchor != .start {
                     let vertical = start.font.orientation != .horizontal
                     var advance = 0.0
+                    var extent = TextAnchorExtent()
                     for index in first..<end {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
@@ -196,6 +200,10 @@ extension SceneBuilder {
                             for (cluster, adjustment) in zip(mapping.clusters, lengthAdjustments[index]) {
                                 let width = cluster.inlineWidth(in: mapping) * (fontScales?[cluster.runIndex] ?? 1)
                                 advance += adjustment.advance(width)
+                                let scalar = cluster.source.bounds.lowerBound
+                                let position = content.positions[scalar]
+                                let offset = scalar == start.range.lowerBound ? 0 : (vertical ? position.dy : position.dx) ?? 0
+                                extent.append(width: width, adjustment: adjustment, offset: offset)
                             }
                         } else {
                             for (runIndex, run) in blob.runs.enumerated() {
@@ -208,7 +216,9 @@ extension SceneBuilder {
                     }
                     let initial = content.positions[start.range.lowerBound]
                     advance -= (vertical ? initial.dy : initial.dx) ?? 0
-                    anchorShift[first] = (anchor == .end ? advance : advance / 2, anchor)
+                    let shift = extent.shift(for: anchor, advance: advance)
+                    anchorShift[first] = (shift, anchor)
+                    anchorContinuation[end - 1] = shift
                 }
                 first = end
             }
@@ -259,6 +269,10 @@ extension SceneBuilder {
             if let next = layout.next { cursor = next }
             else if let last = layout.geometry.mapping.carets.last(where: { $0.point.bounds.lowerBound == part.range.upperBound }) {
                 cursor = last.position
+            }
+            if let shift = anchorContinuation[index] {
+                // Absolute positioning of the next chunk uses the pen before anchoring.
+                cursor = cursor + (part.font.orientation == .horizontal ? Point2D(shift, 0) : Point2D(0, shift))
             }
             guard !layout.text.runs.isEmpty else { continue }
             let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)

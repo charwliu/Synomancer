@@ -41,11 +41,14 @@ TEXT_EQUIVALENCE_CASES = {
     "text/font-size/negative-size.svg",
     "text/kerning/10percent.svg",
     "text/lengthAdjust/vertical.svg",
+    "text/letter-spacing/large-negative.svg",
+    "text/text-anchor/coordinates-list.svg",
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",
     "text/text/em-and-ex-coordinates.svg",
     "text/textPath/complex.svg",
     "text/textPath/with-baseline-shift-and-rotate.svg",
+    "text/word-spacing/large-negative.svg",
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
 }
@@ -815,6 +818,7 @@ FILTER_ALPHA_PROBES = {
     "filters/filter/with-region-and-subregion.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (126, 126, 151, 155)],
     "filters/filter/with-subregion-1.svg": [(150, 150, 255, 255), (250, 250, 0, 0)],
     "filters/filter/with-subregion-2.svg": [(150, 150, 255, 255), (400, 400, 0, 0)],
+    "text/text-anchor/coordinates-list.svg": [(10, 10, 0, 0)],
 }
 WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",

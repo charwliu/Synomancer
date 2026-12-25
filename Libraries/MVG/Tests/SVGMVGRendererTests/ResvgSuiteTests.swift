@@ -18,6 +18,9 @@ final class ResvgSuiteTests: XCTestCase {
     ]
     private static let circularText = "text/textPath/complex.svg"
     private static let shiftedRotatedText = "text/textPath/with-baseline-shift-and-rotate.svg"
+    private static let coordinateAnchor = "text/text-anchor/coordinates-list.svg"
+    private static let negativeLetterSpacing = "text/letter-spacing/large-negative.svg"
+    private static let negativeWordSpacing = "text/word-spacing/large-negative.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -526,6 +529,89 @@ final class ResvgSuiteTests: XCTestCase {
         return Data(source.utf8)
     }
 
+    private func positionedTextReference(_ data: Data, name: String, resources: [String: SVGResource],
+                                         text: any SVGTextProvider, actual: SVGScene) throws -> Data {
+        var source = try XCTUnwrap(String(data: data, encoding: .utf8), name)
+        func runs(in scene: SVGScene) -> [GlyphRun] {
+            scene.commands.flatMap { command -> [GlyphRun] in
+                if case .glyphs(let layout, _) = command { return layout.text.runs }
+                return []
+            }
+        }
+        func naturalWidths(_ value: String, size: Int) throws -> [Double] {
+            let xml = """
+            <svg viewBox="0 0 200 200"><text font-family="Noto Sans" font-size="\(size)">\(value)</text></svg>
+            """
+            let linear = try SVGDocument(data: Data(xml.utf8), source: "tests/" + name, limits: SVGLimits())
+                .scene(resources: resources, text: text, preferredLanguages: ["en"])
+            let widths = runs(in: linear).map { run in run.glyphs.reduce(0.0) { $0 + $1.advance.x } }
+            XCTAssertEqual(widths.count, value.count, name)
+            return widths
+        }
+        func replaceText(_ id: String, with replacement: String) throws {
+            let start = try XCTUnwrap(source.range(of: "<text id=\"\(id)\"")?.lowerBound, name)
+            let end = try XCTUnwrap(source.range(of: "</text>", range: start..<source.endIndex)?.upperBound, name)
+            source.replaceSubrange(start..<end, with: replacement)
+        }
+
+        var expected: [Point2D] = []
+        if name == Self.coordinateAnchor {
+            XCTAssertTrue(source.contains(#"y="100 120""#), name)
+            let width = try XCTUnwrap(naturalWidths("T", size: 22).first, name)
+            let suffix = try naturalWidths("ext", size: 22)
+            let firstX = 100 - width / 2
+            // The new y starts another chunk at the unanchored end of T.
+            let secondX = 100 + width - suffix.reduce(0, +) / 2
+            var x = secondX
+            let positions = [Point2D(x: firstX, y: 100)] + suffix.map { advance in
+                defer { x += advance }
+                return Point2D(x: x, y: 120)
+            }
+            expected = positions + positions
+            for (id, fill) in [("text1", "red"), ("text2", "black")] {
+                try replaceText(id, with: """
+                <text x="\(firstX)" y="100" fill="\(fill)">T</text>
+                <text x="\(secondX)" y="120" fill="\(fill)">ext</text>
+                """)
+            }
+        } else {
+            let letter = name == Self.negativeLetterSpacing
+            let value = letter ? "Text" : "Te xt"
+            XCTAssertTrue(source.contains(letter ? #"letter-spacing="-10000""# : #"word-spacing="-10000""#), name)
+            let widths = try naturalWidths(value, size: 24)
+            // Express spacing with signed dx values while preserving a single
+            // shaping run. Derive the center from all glyph edges.
+            let offsets = letter ? [0.0, -10_000, -10_000, -10_000] : [0.0, 0, -5_000, -5_000, 0]
+            var pen = 0.0
+            let initials = zip(widths, offsets).map { width, offset in
+                pen += offset
+                defer { pen += width }
+                return pen
+            }
+            let left = try XCTUnwrap(initials.min(), name)
+            let right = try XCTUnwrap(zip(initials, widths).map { start, width in start + width }.max(), name)
+            let x = 100 - (left + right) / 2
+            expected = initials.map { Point2D(x: $0 + x, y: 100) }
+            // The visible glyphs leave the viewport. The space can remain
+            // inside it, so check every origin, including the space.
+            for (index, pair) in zip(value, expected).enumerated() where pair.0 != " " {
+                XCTAssertTrue(expected[index].x + widths[index] < 0 || expected[index].x > 200, name)
+            }
+            let dx = offsets.map { String($0) }.joined(separator: " ")
+            try replaceText("text1", with: "<text x=\"\(x)\" y=\"100\" dx=\"\(dx)\">\(value)</text>")
+        }
+
+        let measured = try runs(in: actual).map { run in
+            map(run.runToUser, try XCTUnwrap(run.glyphs.first, name).position)
+        }
+        XCTAssertEqual(measured.count, expected.count, name)
+        for (point, target) in zip(measured, expected) {
+            XCTAssertEqual(point.x, target.x, accuracy: 1e-7, name)
+            XCTAssertEqual(point.y, target.y, accuracy: 1e-7, name)
+        }
+        return Data(source.utf8)
+    }
+
     private func systemPixels(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
         let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
         let ctx = try bitmap(width, height)
@@ -623,6 +709,8 @@ final class ResvgSuiteTests: XCTestCase {
                 control = try circularTextReference(data, resources: resources, text: text, actual: scene)
             } else if name == Self.shiftedRotatedText {
                 control = try shiftedRotatedTextReference(data, resources: resources, text: text, actual: scene)
+            } else if [Self.coordinateAnchor, Self.negativeLetterSpacing, Self.negativeWordSpacing].contains(name) {
+                control = try positionedTextReference(data, name: name, resources: resources, text: text, actual: scene)
             } else {
                 control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText)
             }
