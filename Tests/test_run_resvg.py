@@ -109,6 +109,17 @@ class ResvgAcceptanceTests(unittest.TestCase):
             self.assertEqual(annotate(rows, {empty, missing}, "harfbuzz", "suite-default", False),
                              {"match": 1, "knownDifference": 1} if equivalent else {"unexpected": 2})
 
+    def test_geometry_reference_differences_require_explicit_controls(self):
+        annotate = self.rules["annotate_acceptance"]
+        cases = self.rules["GEOMETRY_REFERENCE_DIFFERENCES"]
+        font_cases = self.rules["FONT_METRIC_GEOMETRY_CASES"]
+        self.assertFalse(font_cases & self.rules["equivalent_cases"]("coretext", "custom"))
+        for equivalent in (True, False):
+            rows = [{"name": case, "backend": "system", "status": "difference", "equivalentPixels": equivalent}
+                    for case in sorted(cases)]
+            self.assertEqual(annotate(rows, cases, "coretext", "suite-default", False),
+                             {"knownDifference" if equivalent else "unexpected": len(cases)})
+
 
 if __name__ == "__main__":
     unittest.main()

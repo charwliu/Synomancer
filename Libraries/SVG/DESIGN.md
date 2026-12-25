@@ -1648,6 +1648,33 @@ resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg �
 固定图误差从系统 84.321 和 Metal 84.323 分别降至 0.001 和 0.003。非文字固定图差异并集
 从 96 例降至 95 例，原先缺少独立结论的 31 例余下 18 例。
 
+#### MVG 第九十八阶段字体长度、逻辑视口与根尺寸
+
+八个固定用例都用显式长度或尺寸构造独立参考，并纳入严格回归。比较使用原测试尺寸和字体。
+
+| 用例 | 独立对照 |
+| --- | --- |
+| `ex-values` | Noto Sans Regular 的 x 高为每千字体单位 536。在字号 40 下，`1ex = 21.44`。 |
+| `ic-values` | Mplus 1p 的「水」字为全角推进。在字号 32 下，`1ic = 32`。固定图只有外框。 |
+| `vi-and-vb-values`、`vmin-and-vmax-values`、`vw-and-vh-values` | 初始视口为 `200×200`，矩形位置为 `(10, 10)`，大小为 `60×60`。显式对照使用用户单位。 |
+| 两个 `non-presentational-attribute` | 内联 `height:160px` 和样式表中的同一声明均等价于显式 `height="160"`。固定图沿用 SVG 1.1 对几何属性的处理。 |
+| `svg/no-size` | 无指定尺寸、宿主视口或 `viewBox` 时使用 `300×150`。显式同尺寸对照保留底部裁切。 |
+
+独立 SVG 的根尺寸按级联后的 `width`、`height` 求值。样式表、内联声明和继承的字体环境由
+现有 CSS 层叠提供。若宿主提供视口，输出表面使用该尺寸。零尺寸产生透明场景。媒体规则在
+宿主视口或初始尺寸提示下求值，子图元的视口单位使用最终场景尺寸。`intrinsicSize` 仍是解析时
+从根属性和 `viewBox` 提取的布局提示，依赖字体或视口上下文的值延后求解。实际场景尺寸由
+`scene.bounds` 提供。
+[SVG 初始视口](https://www.w3.org/TR/SVG2/coords.html#ViewportSpace)
+[SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html)
+[CSS 字体与视口相对单位](https://www.w3.org/TR/css-values-4/#relative-lengths)
+
+本机 WebKit 在根属性 `250×180` 与 CSS `200×120` 同时存在时采用 `200×120`。像素回归再将
+样式表宽度、内联 `em` 高度和竖排 `vi`、`vb` 同时放入一个 SVG，并与显式坐标对照。另核对
+宿主视口、百分比零宽，以及根属性中的 `em`、`vi` 和 `vb` 尺寸。根 `vi`、`vb` 使用初始
+尺寸提示求值一次，子元素再使用已建立的视口。
+[长度对照与根尺寸测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -163,6 +163,8 @@ final class SceneBuilder {
     /// @brief 当前文档的 CSS 级联求值器。
     let cascade: CSSCascade
     private let hasSheets: Bool
+    private let rootStyle: CSSComputedStyle
+    private let rootIsEmpty: Bool
     /// @brief 根场景视口矩形。
     let viewport: Rect2D
     /// @brief 渐变与定义节点样式解析及运算预算计费器。
@@ -239,9 +241,12 @@ final class SceneBuilder {
      * @param resources 外部预先供给的附属二进制资源映射。
      */
     init(document: SVGDocument, cascade: CSSCascade, viewport: Size2D, inherited: CSSComputedStyle?,
+         rootStyle: CSSComputedStyle, rootIsEmpty: Bool,
          text: (any SVGTextProvider)?, resources: [String: SVGResource], hasSheets: Bool,
          conditions: SVGConditions) {
         self.hasSheets = hasSheets
+        self.rootStyle = rootStyle
+        self.rootIsEmpty = rootIsEmpty
         self.conditions = conditions
         segments = document.limits.pathElements
         supplied = resources
@@ -595,7 +600,7 @@ final class SceneBuilder {
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?, definition: Affine2D? = nil,
                        clipViewport: Rect2D? = nil) throws {
-        if id == 0, document.hasEmptyRootViewport { return }
+        if id == 0, rootIsEmpty { return }
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
         if ancestors.contains(id) {
@@ -619,7 +624,9 @@ final class SceneBuilder {
         let tree = Tree(nodes: document.nodes, root: root)
         let style: CSSComputedStyle
         var shared: PathStyle?
-        if definition != nil {
+        if id == 0 {
+            style = rootStyle
+        } else if definition != nil {
             style = try gradients.style(id)
         } else if !hasSheets, node.name == "path", node.attributes["style"] == nil,
                   let cache = stack.last?.paths {

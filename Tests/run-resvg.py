@@ -76,6 +76,18 @@ FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "painting/fill/invalid-FuncIRI-with-a-currentColor-fallback.svg",
     "painting/fill/invalid-FuncIRI-with-a-fallback-color.svg",
 }
+FONT_METRIC_GEOMETRY_CASES = {
+    "shapes/rect/ex-values.svg",
+    "shapes/rect/ic-values.svg",
+}
+GEOMETRY_REFERENCE_DIFFERENCES = FONT_METRIC_GEOMETRY_CASES | {
+    "shapes/rect/vi-and-vb-values.svg",
+    "shapes/rect/vmin-and-vmax-values.svg",
+    "shapes/rect/vw-and-vh-values.svg",
+    "structure/style-attribute/non-presentational-attribute.svg",
+    "structure/style/non-presentational-attribute.svg",
+    "structure/svg/no-size.svg",
+}
 TEXT_PATH_CONTINUATION_CASES = {
     "text/textPath/mixed-children-1.svg",
     "text/textPath/mixed-children-2.svg",
@@ -881,6 +893,8 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in WHITE_MATTE_CASES or case in FALLBACK_REFERENCE_DIFFERENCES or case in {HSLA_SPECULAR, COINCIDENT_RADIAL}:
         return "difference"
+    if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
+        return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -892,8 +906,9 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 def equivalent_cases(text_backend, profile):
     shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
+    shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     if profile == "suite-default":
-        return shared | TEXT_EQUIVALENCE_CASES
+        return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
         return shared | {JAPANESE_FALLBACK}
     if text_backend == "harfbuzz" and profile == "noto-bold-italic":

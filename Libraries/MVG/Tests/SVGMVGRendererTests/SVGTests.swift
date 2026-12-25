@@ -121,6 +121,45 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testRootViewportUsesCascadedGeometryAndRespectsHostSize() async throws {
+        func document(_ xml: String) throws -> SVGDocument {
+            try SVGDocument(data: Data(xml.utf8), source: "root-size.svg", limits: SVGLimits())
+        }
+        let source = try document("""
+        <svg id="root" width="250" height="180" viewBox="0 0 100 60"
+             style="--root-height: 12em; height: var(--root-height); font-size: 10px">
+          <style>#root { width: 200px; }</style>
+          <rect id="box" writing-mode="vertical-rl" x="5vi" y="5vb" width="10vi" height="10vb" fill="green"/>
+        </svg>
+        """)
+        let actual = try source.scene()
+        let explicit = try document("""
+        <svg width="200" height="120" viewBox="0 0 100 60">
+          <rect x="6" y="10" width="12" height="20" fill="green"/>
+        </svg>
+        """).scene()
+        XCTAssertEqual(actual.bounds.size, .init(width: 200, height: 120))
+        XCTAssertEqual(actual.hitTest(.init(x: 14, y: 22))?.instance.node, "box")
+        XCTAssertNil(actual.hitTest(.init(x: 38, y: 22)))
+        let system = try renderSystemSVG(actual, width: 200, height: 120)
+        XCTAssertTrue(try system == renderSystemSVG(explicit, width: 200, height: 120))
+        let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+        let expectedMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == expectedMetal)
+
+        let supplied = try source.scene(viewport: .init(width: 240, height: 144))
+        XCTAssertEqual(supplied.bounds.size, .init(width: 240, height: 144))
+        let hidden = try document("""
+        <svg width="100" height="50" style="width: 0%"><rect width="50" height="50"/></svg>
+        """).scene(viewport: .init(width: 100, height: 50))
+        XCTAssertTrue(hidden.commands.isEmpty)
+        let relative = try document(#"<svg width="20em" height="12em" font-size="10"/>"#).scene()
+        XCTAssertEqual(relative.bounds.size, .init(width: 200, height: 120))
+        let logical = try document(#"<svg width="50vi" height="50vb" writing-mode="vertical-rl"/>"#)
+        XCTAssertNil(logical.intrinsicSize)
+        XCTAssertEqual(try logical.scene().bounds.size, .init(width: 75, height: 150))
+    }
+
     func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
                                                    subdirectory: "Fixtures"))

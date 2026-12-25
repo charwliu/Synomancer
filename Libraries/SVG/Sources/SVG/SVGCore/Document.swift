@@ -5,7 +5,7 @@
 
 import Foundation
 import GraphicsCore
-@_spi(Parsing) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 
 struct SVGTextReference {
     let file: String?
@@ -27,6 +27,7 @@ struct SVGTextReference {
  * @brief 表示已解析并验证过的 SVG 文档，封装 DOM 节点树、内嵌样式表、外部引用与固有尺寸。
  */
 public struct SVGDocument: Sendable {
+    private static let defaultViewport = Size2D(width: 300, height: 150)
     /// @brief 按文档先序存储的 XML 元素节点数组，索引 0 为根 `<svg>` 元素。
     let nodes: [Element]
     package let recovery: SVGRecovery
@@ -42,8 +43,7 @@ public struct SVGDocument: Sendable {
     private let links: [SVGReference]
     /// @brief 从根元素 `width`、`height` 与 `viewBox` 推导出的固有尺寸缓存。
     private let intrinsic: Size2D?
-    /// A nonpositive explicit root size produces a transparent scene.
-    let hasEmptyRootViewport: Bool
+    private let viewBoxSize: Size2D?
     /// @brief 文档中引用的外部相对资源列表，供宿主提前预取。
     public var references: [SVGReference] { links }
     /// @brief 文档可用于布局的正固有尺寸，缺失或根视口为空时为 `nil`。
@@ -132,27 +132,36 @@ public struct SVGDocument: Sendable {
         self.styles = styles
         self.links = links
         let a = reader.nodes[0].attributes
-        let box = try svgViewBox(a["viewBox"])
-        let base = box?.size ?? Size2D(width: 300, height: 150)
+        let box = try svgViewBox(a["viewBox"])?.size
+        viewBoxSize = box
+        let base = box ?? Self.defaultViewport
         func absolute(_ value: String?, _ basis: Double) throws -> Double? {
-            guard let value, !value.contains("%"), value != "auto" else { return nil }
+            guard let value, !value.contains("%"), value.lowercased() != "auto" else { return nil }
+            if let number = Double(value), number.isFinite { return number }
+            // Only count context-independent dimensions as intrinsic hints. In
+            // particular, a viewport unit must not feed its own resolved size.
+            if let length = CSSNumeric(value, allowsViewportUnits: true),
+               !length.fontUnits.isEmpty || CSSNumeric(value) == nil { return nil }
             return try svgLength(value, basis: basis, viewport: base)
         }
-        let w = try absolute(a["width"], base.width), h = try absolute(a["height"], base.height)
-        hasEmptyRootViewport = w.map { $0 <= 0 } == true || h.map { $0 <= 0 } == true
-        if hasEmptyRootViewport || (w == nil && h == nil && box == nil) {
-            intrinsic = nil
-        } else {
-            let width = w ?? (box == nil ? base.width : (h ?? base.height) * (base.width / base.height))
-            let height = h ?? (box == nil ? base.height : (w ?? base.width) * (base.height / base.width))
-            intrinsic = try Size2D(width: width, height: height).checked()
+        intrinsic = try Self.rootSize(width: absolute(a["width"], base.width),
+                                      height: absolute(a["height"], base.height), viewBox: box)
+    }
+
+    private static func rootSize(width: Double?, height: Double?, viewBox: Size2D?) throws -> Size2D? {
+        guard width.map({ $0 > 0 }) ?? true, height.map({ $0 > 0 }) ?? true else { return nil }
+        guard let box = viewBox else {
+            guard width != nil || height != nil else { return nil }
+            return try Size2D(width: width ?? defaultViewport.width, height: height ?? defaultViewport.height).checked()
         }
+        return try Size2D(width: width ?? (height ?? box.height) * (box.width / box.height),
+                          height: height ?? (width ?? box.width) * (box.height / box.width)).checked()
     }
 
     /**
      * @brief 在指定视口、外部样式表、继承样式及资源映射下构建可渲染的 SVG 场景。
      *
-     * @param viewport 目标视口尺寸；为 `nil` 时依次回退至文档固有尺寸与默认 `300×150`。
+     * @param viewport 宿主提供的目标视口尺寸；为 `nil` 时按级联后的根尺寸、`viewBox` 和默认 `300×150` 求值。
      * @param sheets 额外参与层叠的外部 CSS 样式表列表（优先级位于文档内嵌样式表之前）。
      * @param inherited 可选的宿主继承计算样式。
      * @param resources 已预取的外部资源表（按相对引用路径索引）。
@@ -174,16 +183,17 @@ public struct SVGDocument: Sendable {
         inherited: CSSComputedStyle? = nil, resources: [String: SVGResource] = [:],
         text: (any SVGTextProvider)? = nil, preferredLanguages: [String]) throws -> SVGScene {
         try Task.checkCancellation()
-        let size = try (viewport ?? intrinsic ?? Size2D(width: 300, height: 150)).checked()
+        let size = try (viewport ?? intrinsic ?? Self.defaultViewport).checked()
         do {
-            return try builder(size, sheets: sheets, inherited: inherited, resources: resources, text: text,
+            return try builder(size, useRootSize: viewport == nil, sheets: sheets, inherited: inherited,
+                               resources: resources, text: text,
                                conditions: SVGConditions(languages: preferredLanguages)).build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
         catch is GraphicsValueError { throw SVGError.invalidGeometry }
     }
 
-    func builder(_ size: Size2D, sheets: [CSSSheet] = [], inherited: CSSComputedStyle? = nil,
+    func builder(_ size: Size2D, useRootSize: Bool = false, sheets: [CSSSheet] = [], inherited: CSSComputedStyle? = nil,
                  resources: [String: SVGResource] = [:], text: (any SVGTextProvider)?,
                  conditions: SVGConditions) throws -> SceneBuilder {
         guard sheets.count <= 256 - styles.count else { throw SVGError.limitExceeded }
@@ -191,7 +201,37 @@ public struct SVGDocument: Sendable {
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
         let resolved = try resolvedSheets(sheets + active, resources: resources)
         let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
-        return SceneBuilder(document: self, cascade: cascade, viewport: size, inherited: inherited,
+        let rootStyle = try cascade.style(for: 0, in: Tree(nodes: nodes, root: 0), inheriting: inherited)
+        var fontLengths: ShapeFontLengths?
+        func rootLength(_ key: String, basis: Double) throws -> (used: Double?, intrinsic: Double?) {
+            func resolve(_ token: String?) throws -> (Double?, Double?) {
+                guard let token, token.lowercased() != "auto" else { return (nil, nil) }
+                let value = try svgLength(token, basis: basis, viewport: size,
+                                          verticalInlineAxis: rootStyle.verticalViewportInlineAxis) { units, basis in
+                    let lengths = try fontLengths ?? ShapeFontLengths(styles: [rootStyle], viewport: size,
+                                                                      shaper: text as? any SVGTextShaper)
+                    fontLengths = lengths
+                    return try lengths.context(for: units, basis: basis, viewport: size,
+                                               verticalInlineAxis: rootStyle.verticalViewportInlineAxis)
+                }
+                return (value, token.contains("%") ? nil : value)
+            }
+            do { return try resolve(rootStyle[key]?.tokens) }
+            catch SVGError.invalidGeometry { return try resolve(nodes[0].attributes[key]) }
+            catch CSSError.invalidEnvironment { return try resolve(nodes[0].attributes[key]) }
+        }
+        let width = try rootLength("width", basis: size.width)
+        let height = try rootLength("height", basis: size.height)
+        let rootIsEmpty = width.used.map { $0 <= 0 } == true || height.used.map { $0 <= 0 } == true
+        let layoutSize: Size2D
+        if useRootSize && !rootIsEmpty {
+            layoutSize = try Self.rootSize(width: width.intrinsic, height: height.intrinsic,
+                                           viewBox: viewBoxSize) ?? Self.defaultViewport
+        } else {
+            layoutSize = size
+        }
+        return SceneBuilder(document: self, cascade: cascade, viewport: layoutSize, inherited: inherited,
+                            rootStyle: rootStyle, rootIsEmpty: rootIsEmpty,
                             text: text, resources: resources, hasSheets: !resolved.isEmpty, conditions: conditions)
     }
 }

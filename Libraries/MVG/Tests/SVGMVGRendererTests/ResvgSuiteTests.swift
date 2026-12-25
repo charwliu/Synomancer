@@ -225,6 +225,29 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "shapes/rect/ex-values.svg":
+            // Noto Sans Regular has an x-height of 536 per 1,000 font units.
+            replacements = [(#"x="1ex" y="1ex" width="8ex" height="8ex" rx="2ex""#,
+                             #"x="21.44" y="21.44" width="171.52" height="171.52" rx="42.88""#)]
+        case "shapes/rect/ic-values.svg":
+            // The Mplus 1p ideograph for water advances by one em.
+            replacements = [(#"x="1ic" y="1ic" width="90ic" height="90ic""#,
+                             #"x="32" y="32" width="2880" height="2880""#)]
+        case "shapes/rect/vi-and-vb-values.svg":
+            replacements = [(#"x="5vi" y="5vb" width="30vb" height="30vi""#,
+                             #"x="10" y="10" width="60" height="60""#)]
+        case "shapes/rect/vmin-and-vmax-values.svg":
+            replacements = [(#"x="5vmin" y="5vmax" width="30vmin" height="30vmax""#,
+                             #"x="10" y="10" width="60" height="60""#)]
+        case "shapes/rect/vw-and-vh-values.svg":
+            replacements = [(#"x="5vw" y="5vh" width="30vw" height="30vh""#,
+                             #"x="10" y="10" width="60" height="60""#)]
+        case "structure/style-attribute/non-presentational-attribute.svg":
+            replacements = [(#"style="height:160px""#, #"height="160""#)]
+        case "structure/style/non-presentational-attribute.svg":
+            replacements = [("#rect1 { height:160px }", ""), (#"id="rect1""#, #"id="rect1" height="160""#)]
+        case "structure/svg/no-size.svg":
+            replacements = [(#"<svg id="svg1""#, #"<svg id="svg1" width="300" height="150""#)]
         case "filters/filter-functions/one-invalid-url-in-list.svg":
             replacements = [(#"filter="grayscale(0.5) url(#missing) opacity(0.5)""#, "")]
         case "filters/filter/invalid-FuncIRI.svg":
