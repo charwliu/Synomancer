@@ -2229,6 +2229,27 @@ SHA-256 均为 `131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2
 [高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
 [画刷模糊回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百二十三阶段多原语画刷模糊与命名结果
+
+多原语滤镜中，直接读取 `FillPaint` 或 `StrokePaint` 的非零高斯模糊在独立离屏组中取样。
+采样面由有效原语子区域与高斯核的支持范围求出，画刷坐标仍按被滤镜元素的坐标空间解析。
+扩展面内完成模糊，再把结果合成到父滤镜面并应用原语输出裁切。`SourceGraphic`、其他
+标准输入与后续原语在原滤镜域内执行。单原语滤镜继续使用第 122 阶段的采样面。
+
+命名表登记裁切后的结果。后续引用共用该结果表面并沿用对应的逻辑子区域，默认区域由其输入
+的子区域求并集。移位后的命名结果在自己的有效子区域内裁切。单个滤镜可以为多个画刷模糊
+分别申请不同大小的采样面，采样面和滤镜输出都计入离屏预算。零尺寸的原语输出透明像素。
+
+| 对照 | 覆盖内容 |
+| --- | --- |
+| 实色矩形与显式源图裁切 | 两次 `FillPaint`、一次 `StrokePaint`、原图复用、`feFlood`、命名输入移位及 `feMerge`。复现时蓝色角点 Alpha 为 138，修复后为 255，移位溢出位置的 Alpha 由 255 降到 0。两后端整图逐字节匹配。 |
+| 独立模糊并裁切的渐变与图案 | 在用户空间显式定位画刷，用两条普通模糊分别绘制左右半区。原用例使用 `primitiveUnits="objectBoundingBox"`、不同的 X/Y 半径及线性 RGB 与 sRGB 插值。整图单通道最大误差至多 1。 |
+| 精确离屏预算 | `300 × 200` 父滤镜只为 `8 × 10` 原语扩展出 `132 × 134` 的采样面。命名引用复用已裁切的结果。正好达到预算能绘制，少一个字节时拒绝构建。 |
+
+[滤镜原语子区域](https://www.w3.org/TR/filter-effects-1/#filter-primitive-subregion) ·
+[多原语双后端对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[采样面与预算回归](Tests/SVGTests/EffectTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

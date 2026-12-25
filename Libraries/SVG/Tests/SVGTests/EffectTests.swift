@@ -702,6 +702,35 @@ final class EffectTests: XCTestCase {
             }
         }
     }
+
+    func testPaintBlurChainBudgetsOnlyTheExpandedPrimitive() throws {
+        let svg = """
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="300" height="200">
+          <feGaussianBlur in="FillPaint" stdDeviation="20" x="12" y="14" width="8" height="10" result="saved"/>
+          <feFlood flood-color="blue"/>
+          <feOffset in="saved" dx="3"/>
+        </filter>
+        <rect x="12" y="14" width="8" height="10" filter="url(#f)"/>
+        """
+        // Six outer surfaces and two small sampling surfaces. Selecting the
+        // saved, cropped output is an alias and needs no additional surface.
+        let budget = 300 * 200 * 4 * 6 + 132 * 134 * 4 * 2
+        let drawing = try scene(svg, bytes: budget)
+        let group = try XCTUnwrap(groups(drawing).first)
+        XCTAssertEqual(group.region, .init(origin: .init(x: 0, y: 0), size: .init(width: 300, height: 200)))
+        let input = try XCTUnwrap(group.filterOptions.inputDefinitions[0])
+        guard case .beginGroup(let sampling)? = drawing.definitions[input]?.first else {
+            return XCTFail("expected one expanded sampling surface")
+        }
+        XCTAssertEqual(sampling.region, .init(origin: .init(x: -50, y: -48), size: .init(width: 132, height: 134)))
+        let area = Rect2D(origin: .init(x: 12, y: 14), size: .init(width: 8, height: 10))
+        XCTAssertEqual(group.filterOptions.composites[1]?.area, area)
+        XCTAssertEqual(group.filterOptions.references, [3: 1])
+        XCTAssertEqual(group.filterOptions.composites[5]?.area, area)
+        XCTAssertThrowsError(try scene(svg, bytes: budget - 1)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
 }
 
 extension EffectTests {

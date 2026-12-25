@@ -11,6 +11,7 @@ private let identityRGBA: [Double] = [1,0,0,0,0, 0,1,0,0,0, 0,0,1,0,0, 0,0,0,1,0
 private let transparentRGBA = [Double](repeating: 0, count: 20)
 private let colorMatrixCoefficientLimit = Double(Float.greatestFiniteMagnitude) / 8
 private let subregionKeys = ["x", "y", "width", "height"]
+private let paintInputs: Set<String> = ["FillPaint", "StrokePaint"]
 private let builtInInputs: Set<String> = ["SourceGraphic", "SourceAlpha", "BackgroundImage", "BackgroundAlpha",
                                          "FillPaint", "StrokePaint"]
 private typealias FilterOperand = (index: Int, alpha: Bool)
@@ -391,12 +392,15 @@ extension SceneBuilder {
     func paintBlurSurface(_ filter: FilterDefinition, space: EffectSpace, region: Rect2D) throws -> Rect2D? {
         guard filter.children.count == 1, let child = filter.children.first else { return nil }
         let node = document.nodes[child]
-        guard node.name == "feGaussianBlur",
-              node.attributes["in"] == "FillPaint" || node.attributes["in"] == "StrokePaint" else { return nil }
+        guard node.name == "feGaussianBlur", let input = node.attributes["in"], paintInputs.contains(input) else { return nil }
         let (_, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
                                       ? "objectBoundingBox" : "userSpaceOnUse")
         let sigma = try deviation(node.attributes["stdDeviation"], map: map, fallback: 0)
         guard sigma != .zero else { return nil }
+        return try paintSamplingRegion(region, sigma: sigma)
+    }
+
+    private func paintSamplingRegion(_ region: Rect2D, sigma: Point2D) throws -> Rect2D {
         // The extra units cover the kernel's pixel rounding and edge coverage.
         let padX = sigma.x > 0 ? (3 * sigma.x).rounded(.up) + 2 : 0
         let padY = sigma.y > 0 ? (3 * sigma.y).rounded(.up) + 2 : 0
@@ -469,7 +473,7 @@ extension SceneBuilder {
      */
     func primitives(_ filter: FilterDefinition, _ space: EffectSpace,
                     region: Rect2D, surfaceRegion: Rect2D, world: Affine2D, remaining: inout Int,
-                    customInput: (String) throws -> [SVGCommand]) throws
+                    customInput: (String, Rect2D) throws -> [SVGCommand]) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
         let (size, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
                                           ? "objectBoundingBox" : "userSpaceOnUse")
@@ -484,6 +488,7 @@ extension SceneBuilder {
         let multipleInputs: Set<String> = ["feBlend", "feComposite", "feMerge"]
         let alignsTileOffsets = filter.children.contains { document.nodes[$0].name == "feTile" }
         var areas: [Int: Rect2D] = [:]
+        var hasIsolatedPaintBlur = false
         func inputArea(_ name: String?, _ previous: Int) -> Rect2D {
             guard let name else { return areas[previous] ?? region }
             if builtInInputs.contains(name) { return region }
@@ -532,7 +537,7 @@ extension SceneBuilder {
                 return (results[key] ?? previous, false)
             }
             try chargePass()
-            let slot = storeInput(try customInput(key))
+            let slot = storeInput(try customInput(key, surfaceRegion))
             standard[key] = slot
             return (slot, alpha)
         }
@@ -576,7 +581,7 @@ extension SceneBuilder {
             let input = inputArea(a["in"], previous)
             let hasArea = subregionKeys.contains { a[$0] != nil }
             var defaults = region
-            if !areas.isEmpty, alignsTileOffsets || node.name == "feGaussianBlur" {
+            if !areas.isEmpty, alignsTileOffsets || hasIsolatedPaintBlur || node.name == "feGaussianBlur" {
                 switch node.name {
                 case "feTile", "feImage", "feFlood", "feTurbulence":
                     defaults = region
@@ -602,7 +607,10 @@ extension SceneBuilder {
                 try saveResult(a["result"], area: declaredArea)
                 continue
             }
-            if !inputless.contains(node.name), !multipleInputs.contains(node.name) {
+            let sigma = node.name == "feGaussianBlur" ? try deviation(a["stdDeviation"], map: map, fallback: 0) : .zero
+            let isolatedPaint = surfaceRegion == region && sigma != .zero
+                ? a["in"].flatMap { paintInputs.contains($0) ? $0 : nil } : nil
+            if isolatedPaint == nil, !inputless.contains(node.name), !multipleInputs.contains(node.name) {
                 let source = try resolve(a["in"], previous: previous)
                 try select(materialize(source))
             }
@@ -658,8 +666,23 @@ extension SceneBuilder {
                 steps.append(.blur(x: radius.x, y: radius.y))
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
-                let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
-                steps.append(.blur(x: sigma.x, y: sigma.y))
+                let blur = SVGFilter.blur(x: sigma.x, y: sigma.y)
+                if let isolatedPaint {
+                    let sample = try paintSamplingRegion(visible, sigma: sigma)
+                    try chargePass()
+                    try reserve(sample, in: world, copies: 2)
+                    var paintOptions = SVGFilterOptions()
+                    if encoded { paintOptions.sRGBSteps.insert(0) }
+                    let layer = SVGGroup(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
+                                         filterOptions: paintOptions, filters: [blur], region: sample)
+                    // Only this blur can sample the expanded paint. The outer
+                    // surface keeps its original bounds and crops this input.
+                    let commands = try customInput(isolatedPaint, sample)
+                    _ = storeInput([.beginGroup(layer)] + commands + [.endGroup])
+                    hasIsolatedPaintBlur = true
+                } else {
+                    steps.append(blur)
+                }
                 // A zero blur already carries its input's fractional edge coverage.
                 if needsClip || surfaceRegion != region, hasArea || sigma != .zero,
                    let result = steps.indices.last {

@@ -291,12 +291,12 @@ extension SceneBuilder {
                 paintSurface = try paintBlurSurface(definition, space: space, region: region)
                 let surface = paintSurface ?? region
                 let plan = try primitives(definition, space, region: region, surfaceRegion: surface,
-                                          world: world, remaining: &remaining) { name in
+                                          world: world, remaining: &remaining) { name, inputRegion in
                     if name == "BackgroundImage" {
                         return try self.filterBackdrop(before: commandStart, element: element, style: style, world: world)
                     }
                     return try self.filterPaint(name == "FillPaint" ? "fill" : "stroke",
-                                                style: style, space: space, region: surface, world: world)
+                                                style: style, space: space, region: inputRegion, world: world)
                 }
                 filters = plan.steps
                 filterOptions = plan.options

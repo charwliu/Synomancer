@@ -810,6 +810,99 @@ extension ComparisonTests {
         }
     }
 
+    func testPaintBlurChainReusesCroppedNamedResults() async throws {
+        let source = #"<rect x="0" y="36" width="12" height="9" fill="lime" stroke="blue" stroke-width="2"/>"#
+        let drawing = try scene("""
+        <svg width="88" height="52">
+          <filter id="chain" filterUnits="userSpaceOnUse" x="4" y="4" width="72" height="42">
+            <feGaussianBlur in="FillPaint" stdDeviation="3 2" x="4" y="8" width="28" height="16" result="upper"/>
+            <feFlood flood-color="red" x="4" y="8" width="8" height="16" result="bar"/>
+            <feGaussianBlur in="StrokePaint" stdDeviation="5" x="52" y="4" width="24" height="16" result="right"/>
+            <feGaussianBlur in="FillPaint" stdDeviation="1 2" x="38" y="28" width="16" height="12" result="lower"/>
+            <feOffset in="upper" dx="8" result="shifted"/>
+            <feOffset in="SourceGraphic" dx="12" result="graphic"/>
+            <feGaussianBlur in="FillPaint" stdDeviation="80000" width="0" result="empty"/>
+            <feMerge>
+              <feMergeNode in="upper"/><feMergeNode in="shifted"/><feMergeNode in="right"/>
+              <feMergeNode in="lower"/><feMergeNode in="bar"/><feMergeNode in="graphic"/><feMergeNode in="empty"/>
+            </feMerge>
+          </filter>
+          <g filter="url(#chain)" fill="lime" stroke="blue">\(source)</g>
+        </svg>
+        """)
+        let control = try scene("""
+        <svg width="88" height="52">
+          <clipPath id="source-crop"><rect x="4" y="4" width="72" height="42"/></clipPath>
+          <rect x="4" y="8" width="28" height="16" fill="lime"/>
+          <rect x="52" y="4" width="24" height="16" fill="blue"/>
+          <rect x="38" y="28" width="16" height="12" fill="lime"/>
+          <rect x="4" y="8" width="8" height="16" fill="red"/>
+          <g transform="translate(12 0)" clip-path="url(#source-crop)">\(source)</g>
+        </svg>
+        """)
+        let expected = try system(control, 88, 52)
+        let metal = try await compare(drawing, label: "named-paint-blur", tolerance: 0.5)
+        for (backend, actual) in [("System", try system(drawing, 88, 52)), ("Metal", metal)] {
+            func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+                let i = 4 * (y * 88 + x)
+                return actual[i..<i+4]
+            }
+            XCTAssertEqual(pixel(12, 8), [0, 255, 0, 255], backend)
+            XCTAssertEqual(pixel(32, 10), [0, 0, 0, 0], backend)
+            XCTAssertEqual(pixel(15, 40), [0, 0, 0, 0], backend)
+            XCTAssertEqual(pixel(52, 4), [0, 0, 255, 255], backend)
+            XCTAssertTrue(actual == expected, backend)
+        }
+    }
+
+    func testPaintBlurChainKeepsPaintCoordinatesAndColorSpace() async throws {
+        let pattern = """
+        <pattern id="stripes" patternUnits="userSpaceOnUse" width="12" height="12">
+          <rect width="12" height="12" fill="blue"/>
+          <rect width="6" height="12" fill="lime"/>
+        </pattern>
+        """
+        let stops = #"<stop stop-color="white"/><stop offset="1" stop-color="seagreen"/>"#
+        let drawing = try scene("""
+        <svg width="112" height="64">
+          \(pattern)
+          <linearGradient id="ramp">\(stops)</linearGradient>
+          <filter id="chain" filterUnits="userSpaceOnUse" x="8" y="8" width="96" height="48" primitiveUnits="objectBoundingBox">
+            <feGaussianBlur in="StrokePaint" stdDeviation=".05 .0625" x=".5" y="0" width=".5" height="1"
+                            color-interpolation-filters="sRGB" result="stripes"/>
+            <feGaussianBlur in="FillPaint" stdDeviation=".125 .0625" x="0" y="0" width=".5" height="1" result="ramp"/>
+            <feMerge><feMergeNode in="ramp"/><feMergeNode in="stripes"/></feMerge>
+          </filter>
+          <rect x="16" y="16" width="80" height="32" fill="url(#ramp)" stroke="url(#stripes)" filter="url(#chain)"/>
+        </svg>
+        """)
+        // Draw the paints in user space over an oversized rectangle. Blur the
+        // two ordinary images independently and then clip their visible halves.
+        let control = try scene("""
+        <svg width="112" height="64">
+          \(pattern)
+          <linearGradient id="ramp" gradientUnits="userSpaceOnUse" x1="16" y1="16" x2="96" y2="16">\(stops)</linearGradient>
+          <clipPath id="left"><rect x="16" y="16" width="40" height="32"/></clipPath>
+          <clipPath id="right"><rect x="56" y="16" width="40" height="32"/></clipPath>
+          <filter id="ramp-blur" filterUnits="userSpaceOnUse" x="-24" y="0" width="160" height="64">
+            <feGaussianBlur stdDeviation="10 2"/>
+          </filter>
+          <filter id="stripe-blur" filterUnits="userSpaceOnUse" x="-24" y="0" width="160" height="64">
+            <feGaussianBlur stdDeviation="4 2" color-interpolation-filters="sRGB"/>
+          </filter>
+          <g clip-path="url(#left)"><rect x="-24" width="160" height="64" fill="url(#ramp)" filter="url(#ramp-blur)"/></g>
+          <g clip-path="url(#right)"><rect x="-24" width="160" height="64" fill="url(#stripes)" filter="url(#stripe-blur)"/></g>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "paint-blur-coordinates", tolerance: 1)
+        let expectedMetal = try await compare(control, label: "paint-blur-coordinate-control", tolerance: 1)
+        for (backend, actual, expected) in [("System", try system(drawing, 112, 64), try system(control, 112, 64)),
+                                            ("Metal", metal, expectedMetal)] {
+            let errors = zip(actual, expected).map { abs(Int($0) - Int($1)) }
+            XCTAssertLessThanOrEqual(errors.max() ?? 0, 1, backend)
+        }
+    }
+
     func testInlineTextFiltersCompositeDescendants() async throws {
         let filter = #"filter="url(#shift)""#
         let pathText = #"<tspan fill="red">A</tspan><tspan fill="blue">B</tspan>"#
