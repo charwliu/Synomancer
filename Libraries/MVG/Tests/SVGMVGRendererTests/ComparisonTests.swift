@@ -1124,21 +1124,21 @@ extension ComparisonTests {
                                   width: Double(region.width), height: Double(region.height))
         let oldBounds = try deviceBounds.applying(transform.inverted()).integral
         XCTAssertGreaterThan(oldBounds.width * oldBounds.height, 100_000)
-        let replay = PageReplay(options: options, indexed: true, atlas: atlas)
-        replay.remainingPatternFallbackCommands = 3_000
+        let probe = PatternFallbackBudget(limit: 3_000)
+        let replay = PageReplay(options: options, indexed: true, atlas: atlas, patternFallbackBudget: probe)
         try replay.record(plan)
-        let cost = 3_000 - replay.remainingPatternFallbackCommands
+        let cost = 3_000 - probe.remaining
         print("Oversized sheared pattern visible replay cost=\(cost)")
         XCTAssertGreaterThan(cost, 0)
         XCTAssertLessThan(cost, 3_000)
         XCTAssertTrue(replay.textures.isEmpty)
 
-        let exact = PageReplay(options: options, indexed: true, atlas: atlas)
-        exact.remainingPatternFallbackCommands = cost
+        let exactBudget = PatternFallbackBudget(limit: cost)
+        let exact = PageReplay(options: options, indexed: true, atlas: atlas, patternFallbackBudget: exactBudget)
         try exact.record(plan)
-        XCTAssertEqual(exact.remainingPatternFallbackCommands, 0)
-        let short = PageReplay(options: options, indexed: true, atlas: atlas)
-        short.remainingPatternFallbackCommands = cost - 1
+        XCTAssertEqual(exactBudget.remaining, 0)
+        let short = PageReplay(options: options, indexed: true, atlas: atlas,
+                               patternFallbackBudget: .init(limit: cost - 1))
         XCTAssertThrowsError(try short.record(plan)) {
             guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
         }
@@ -1183,12 +1183,132 @@ extension ComparisonTests {
                                         region: PixelRegion(x: 0, y: 0, width: 16, height: 4))
         let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)
         let atlas = GlyphAtlasCache(pool: try ResourcePool(budget))
-        let exact = PageReplay(options: try request.options(), indexed: true, atlas: atlas)
-        exact.remainingPatternFallbackCommands = 3
+        let exactBudget = PatternFallbackBudget(limit: 3)
+        let exact = PageReplay(options: try request.options(), indexed: true, atlas: atlas, patternFallbackBudget: exactBudget)
         try exact.record(plan)
-        XCTAssertEqual(exact.remainingPatternFallbackCommands, 0)
-        let short = PageReplay(options: try request.options(), indexed: true, atlas: atlas)
-        short.remainingPatternFallbackCommands = 2
+        XCTAssertEqual(exactBudget.remaining, 0)
+        let short = PageReplay(options: try request.options(), indexed: true, atlas: atlas,
+                               patternFallbackBudget: .init(limit: 2))
+        XCTAssertThrowsError(try short.record(plan)) {
+            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testOversizedNestedPatternInsideComplexClips() async throws {
+        let drawing = try scene("""
+        <svg width="64" height="40">
+          <defs>
+            <pattern id="inner" patternUnits="userSpaceOnUse" width="20000" height="2">
+              <rect width="20000" height="2" fill="blue"/>
+              <rect width="20000" height="1" fill="lime"/>
+            </pattern>
+            <pattern id="outer" patternUnits="userSpaceOnUse" width="20000" height="6">
+              <rect width="20000" height="6" fill="red"/>
+              <rect width="20000" height="4" fill="url(#inner)"/>
+            </pattern>
+            <clipPath id="hole">
+              <path clip-rule="evenodd" d="M3 3H61V37H3Z M19 14H45V26H19Z"/>
+            </clipPath>
+            <clipPath id="bands">
+              <rect x="6" y="6" width="45" height="12"/>
+              <rect x="13" y="21" width="45" height="13"/>
+            </clipPath>
+          </defs>
+          <g clip-path="url(#hole)">
+            <g clip-path="url(#bands)">
+              <rect width="64" height="40" fill="url(#outer)" opacity=".5"/>
+            </g>
+          </g>
+        </svg>
+        """)
+        try await checkPaintBlurPixels(drawing, label: "oversized-nested-complex-clips", regions: [
+            PixelRegion(x: 15, y: 10, width: 21, height: 15),
+            PixelRegion(x: 34, y: 21, width: 25, height: 15),
+            PixelRegion(x: 19, y: 14, width: 26, height: 12),
+        ]) { x, y in
+            let inBand = ((6..<51).contains(x) && (6..<18).contains(y))
+                || ((13..<58).contains(x) && (21..<34).contains(y))
+            let inHole = (19..<45).contains(x) && (14..<26).contains(y)
+            guard inBand && !inHole else { return [0, 0, 0, 0] }
+            if y % 6 >= 4 { return [128, 0, 0, 128] }
+            return y.isMultiple(of: 2) ? [0, 128, 0, 128] : [0, 0, 128, 128]
+        }
+    }
+
+    func testOversizedNestedPatternBudgetWithClipStack() async throws {
+        let drawing = try scene("""
+        <svg width="48" height="400">
+          <pattern id="inner" width="20000" height="1" patternUnits="userSpaceOnUse">
+            <rect width="20000" height="1" fill="blue"/>
+            <rect width="10000" height="1" fill="lime"/>
+          </pattern>
+          <pattern id="outer" width="20000" height="2" patternUnits="userSpaceOnUse">
+            <rect y="-250" width="20000" height="900" fill="url(#inner)"/>
+          </pattern>
+          <clipPath id="upper">
+            <path clip-rule="evenodd" d="M4 10H42V14H4Z M18 10H30V14H18Z"/>
+          </clipPath>
+          <clipPath id="lower">
+            <rect x="8" y="270" width="32" height="2"/>
+          </clipPath>
+          <g clip-path="url(#upper)"><rect width="48" height="400" fill="url(#outer)"/></g>
+          <g clip-path="url(#lower)"><rect width="48" height="400" fill="url(#outer)"/></g>
+        </svg>
+        """)
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(SVGRecorder.record(drawing))
+        let plan = try XCTUnwrap(compiled.storage as? PagePlan)
+        let atlas = GlyphAtlasCache(pool: try ResourcePool(.init(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)))
+        let region = try PixelRegion(x: 0, y: 0, width: 48, height: 400)
+        let request = try RenderRequest(pageToPixels: .identity, region: region)
+        let options = try request.options()
+        // Three outer tiles cost three commands each. The inner fill extends
+        // beyond every parent tile, but only two inner rows per tile count.
+        let budget = PatternFallbackBudget(limit: 21)
+        let exact = PageReplay(options: options, indexed: true, atlas: atlas, patternFallbackBudget: budget)
+        try exact.record(plan)
+        XCTAssertEqual(budget.remaining, 0)
+        XCTAssertTrue(exact.textures.isEmpty)
+        let short = PageReplay(options: options, indexed: true, atlas: atlas,
+                               patternFallbackBudget: .init(limit: 20))
+        XCTAssertThrowsError(try short.record(plan)) {
+            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        let narrow = try PixelRegion(x: 12, y: 268, width: 21, height: 6)
+        let localBudget = PatternFallbackBudget(limit: 7)
+        let local = PageReplay(options: try RenderRequest(pageToPixels: .identity, region: narrow).options(),
+                               indexed: true, atlas: atlas, patternFallbackBudget: localBudget)
+        try local.record(plan)
+        XCTAssertEqual(localBudget.remaining, 0)
+        XCTAssertTrue(local.textures.isEmpty)
+    }
+
+    func testOversizedPatternBudgetIsSharedWithOffscreenClip() async throws {
+        let drawing = try scene("""
+        <svg width="32" height="8">
+          <pattern id="p" width="20000" height="2" patternUnits="userSpaceOnUse">
+            <rect width="20000" height="2" fill="blue"/>
+            <rect width="10000" height="1" fill="lime"/>
+          </pattern>
+          <clipPath id="union">
+            <rect width="5" height="8"/><rect x="8" width="8" height="8"/>
+          </clipPath>
+          <g clip-path="url(#union)"><rect width="16" height="8" fill="url(#p)"/></g>
+          <rect x="16" width="16" height="8" fill="url(#p)"/>
+        </svg>
+        """)
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(SVGRecorder.record(drawing))
+        let plan = try XCTUnwrap(compiled.storage as? PagePlan)
+        let region = try PixelRegion(x: 0, y: 0, width: 32, height: 8)
+        let options = try RenderRequest(pageToPixels: .identity, region: region).options()
+        let atlas = GlyphAtlasCache(pool: try ResourcePool(.init(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)))
+        let budget = PatternFallbackBudget(limit: 16)
+        let exact = PageReplay(options: options, atlas: atlas, patternFallbackBudget: budget)
+        try exact.record(plan)
+        XCTAssertEqual(budget.remaining, 0)
+        XCTAssertEqual(exact.textures.count, 1)
+        let short = PageReplay(options: options, atlas: atlas, patternFallbackBudget: .init(limit: 15))
         XCTAssertThrowsError(try short.record(plan)) {
             guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
         }

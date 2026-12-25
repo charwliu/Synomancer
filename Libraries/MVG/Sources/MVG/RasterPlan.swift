@@ -113,6 +113,7 @@ struct RasterPlan: Sendable {
         // Large samples are subdivided before building any command streams.
         let columns = (sample.width + 255) / 256
         let step = (256 / columns) * 256
+        let patternFallbackBudget = PatternFallbackBudget()
         for y in stride(from: 0, to: sample.height, by: step) {
             try Task.checkCancellation()
             let part = PixelRect(x: sample.x, y: sample.y + y, width: sample.width,
@@ -121,7 +122,8 @@ struct RasterPlan: Sendable {
                                       region: part, background: options.background,
                                       antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                       textAntialiasing: options.textAntialiasing, priority: options.priority)
-            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas), atlas: atlas)
+            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas), atlas: atlas,
+                                    patternFallbackBudget: patternFallbackBudget)
             try replay.record(page)
             try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
                        target: -1, rect: .init(x: 0, y: y, width: part.width, height: part.height))

@@ -77,7 +77,7 @@ final class PageReplay {
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
-    var remainingPatternFallbackCommands = 100_000
+    let patternFallbackBudget: PatternFallbackBudget
     private struct TextureKey: Hashable {
         let image: ObjectIdentifier
         let tint: RGBA?
@@ -99,8 +99,10 @@ final class PageReplay {
         return path
     }
 
-    init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache) {
+    init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache,
+         patternFallbackBudget: PatternFallbackBudget = PatternFallbackBudget()) {
         atlasCache = atlas
+        self.patternFallbackBudget = patternFallbackBudget
         self.indexed = indexed
         self.options = options
         canvas = Rect2D(x: 0, y: 0, width: Double(options.sample.width), height: Double(options.sample.height))
@@ -116,9 +118,13 @@ final class PageReplay {
     }
 
     func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend,
-                clipToBounds: Bool = true) throws {
-        guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
+                clipToBounds: Bool = true, patternVisibility: Rect2D? = nil) throws {
+        let bounds = plan.bounds.applying(transform)
+        guard opacity > 0, bounds.intersects(canvas) else { return }
+        var visible = patternVisibility ?? canvas
+        var clipBounds = [Rect2D]()
         if clipToBounds {
+            visible = visible.intersection(bounds.integral)
             let boundary = try RecordedPath(plan.bounds.mvgPath)
             scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
         }
@@ -187,17 +193,25 @@ final class PageReplay {
             switch command {
             case .clip(let path, let matrix, let rule, let alpha, let mode):
                 let placement = try transform.compose(matrix).checked()
-                guard alpha > 0, !path.bounds.isEmpty, path.bounds.applying(placement).intersects(canvas)
+                let box = path.bounds.applying(placement)
+                guard alpha > 0, !path.bounds.isEmpty, box.intersects(canvas)
                 else { suppressed = 1; continue }
+                clipBounds.append(visible)
+                // Clip coverage can occupy any sample pixel touching the path's bounds.
+                visible = visible.intersection(box.integral)
                 scene.beginClip(try path.vectorPath(placement, canvas: canvas), rule: rule, blend: mode, opacity: alpha)
-            case .end: scene.endClip()
+            case .end:
+                guard let previous = clipBounds.popLast() else { throw MVGError.invalidState }
+                visible = previous
+                scene.endClip()
             case .effect(let layer):
                 try composite(layer, in: plan, transform: transform)
             case .pattern(let pattern):
-                try drawPattern(pattern, in: plan, transform: transform)
+                try drawPattern(pattern, in: plan, transform: transform, visible: visible)
             case .child(let child, let matrix, let alpha, let mode):
                 guard let next = plan.children[child.id] else { throw MVGError.invalidResource }
-                try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode)
+                try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode,
+                           patternVisibility: visible)
             case .shape(let shape, let brush, let rule, let stroke, let state):
                 try paint(shape, brush: brush, rule: rule, stroke: stroke, state: state,
                           matrix: transform.compose(state.transform).checked(), plan: plan)

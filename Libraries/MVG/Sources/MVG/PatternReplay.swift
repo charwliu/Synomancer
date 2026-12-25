@@ -2,6 +2,26 @@ import Foundation
 import struct GraphicsCore.Affine2D
 import enum GraphicsCore.FillRule
 import struct GraphicsCore.Point2D
+import struct GraphicsCore.Rect2D
+
+// A preparation can recursively build many streams and subdivide the output.
+// All vector pattern expansion contributes to the same request-local limit.
+final class PatternFallbackBudget {
+    private(set) var remaining: Int
+
+    init(limit: Int = 100_000) {
+        remaining = limit
+    }
+
+    func check(_ tiles: Int, cost: Int) throws {
+        guard tiles <= remaining / cost else { throw MVGError.capacityExceeded }
+    }
+
+    func charge(_ tiles: Int, cost: Int) throws {
+        try check(tiles, cost: cost)
+        remaining -= tiles * cost
+    }
+}
 
 struct RecordedPattern: Sendable {
     let tile: DisplayList
@@ -18,7 +38,7 @@ struct PatternRasterKey: Hashable {
 }
 
 extension PageReplay {
-    func drawPattern(_ pattern: RecordedPattern, in page: PagePlan, transform: Affine2D) throws {
+    func drawPattern(_ pattern: RecordedPattern, in page: PagePlan, transform: Affine2D, visible: Rect2D) throws {
         let matrix = try transform.compose(pattern.state.transform).checked()
         guard pattern.state.fill > 0, !pattern.shape.path.isEmpty,
               pattern.shape.bounds.applying(matrix).intersects(canvas) else { return }
@@ -29,7 +49,9 @@ extension PageReplay {
         let height = ceil(tile.height * hypot(placement.c, placement.d))
         if !(1...16384).contains(width) || !(1...16384).contains(height)
             || ceil(width / 256) * ceil(height / 256) > 256 {
-            try replayOversizedPattern(pattern, child: child, matrix: matrix, placement: placement)
+            let coverage = pattern.shape.bounds.applying(matrix).intersection(visible)
+            guard !coverage.isEmpty else { return }
+            try replayOversizedPattern(pattern, child: child, matrix: matrix, placement: placement, visible: coverage)
             return
         }
 
@@ -46,7 +68,7 @@ extension PageReplay {
             let options = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                         antialiasing: .area, textRasterization: self.options.textRasterization,
                                         textAntialiasing: self.options.textAntialiasing)
-            let replay = PageReplay(options: options, atlas: atlasCache)
+            let replay = PageReplay(options: options, atlas: atlasCache, patternFallbackBudget: patternFallbackBudget)
             try replay.record(child)
             index = textures.count
             textures.append(.pattern(.init(scene: replay.scene, inputs: replay.textures), size))
@@ -76,8 +98,7 @@ extension PageReplay {
     // An oversized tile can cover a small visible region. Keep its vector
     // replay bounded by the same work limit as the old SVG expansion.
     private func replayOversizedPattern(_ pattern: RecordedPattern, child: PagePlan,
-                                        matrix: Affine2D, placement: Affine2D) throws {
-        let visible = pattern.shape.bounds.applying(matrix).intersection(canvas)
+                                        matrix: Affine2D, placement: Affine2D, visible: Rect2D) throws {
         let inverse = try placement.inverted()
         let corners = [
             Point2D(visible.minX, visible.minY), Point2D(visible.maxX, visible.minY),
@@ -95,7 +116,7 @@ extension PageReplay {
         guard let low = yCoordinates.min(), let high = yCoordinates.max() else { return }
         let rows = try indices(low, high, origin: tile.minY, period: tile.height)
         let cost = max(pattern.replayCost, child.recording.commands.count)
-        guard rows.count <= remainingPatternFallbackCommands / cost else { throw MVGError.capacityExceeded }
+        try patternFallbackBudget.check(rows.count, cost: cost)
 
         let mode = pattern.state.blend == .normal && pattern.state.fill == 1 ? .clip : pattern.state.blend
         scene.beginClip(try pattern.shape.vectorPath(matrix, canvas: canvas), rule: pattern.rule,
@@ -126,13 +147,12 @@ extension PageReplay {
             }
             guard minX <= maxX else { continue }
             let columns = try indices(minX, maxX, origin: tile.minX, period: tile.width)
-            guard columns.count <= remainingPatternFallbackCommands / cost
-            else { throw MVGError.capacityExceeded }
-            remainingPatternFallbackCommands -= columns.count * cost
+            try patternFallbackBudget.charge(columns.count, cost: cost)
             for x in columns {
                 try Task.checkCancellation()
                 let offset = placement.translatedBy(x: Double(x) * tile.width, y: Double(y) * tile.height)
-                try replay(child, transform: offset.checked(), opacity: 1, blend: .clip)
+                try replay(child, transform: offset.checked(), opacity: 1, blend: .clip,
+                           patternVisibility: visible.integral)
             }
         }
     }

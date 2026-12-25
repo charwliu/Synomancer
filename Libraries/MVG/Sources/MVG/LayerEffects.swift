@@ -192,7 +192,7 @@ extension PageReplay {
                                   textAntialiasing: options.textAntialiasing)
         func raster(_ list: DisplayList, clipToBounds: Bool = true) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
-            let replay = PageReplay(options: local, atlas: atlasCache)
+            let replay = PageReplay(options: local, atlas: atlasCache, patternFallbackBudget: patternFallbackBudget)
             try replay.record(child, clipToBounds: clipToBounds)
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
