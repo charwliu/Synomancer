@@ -806,6 +806,20 @@ extension ComparisonTests {
         return w * h
     }
 
+    // Integrate the Gaussian over the digital stripe samples on one device
+    // axis. The perpendicular samples have a constant response.
+    private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
+        let radius = Int(ceil(3 * sigma))
+        var sum = 0.0, covered = 0.0
+        for i in -radius...radius {
+            let weight = exp(-0.5 * pow(Double(i) / sigma, 2))
+            let folded = ((coordinate + i) % period + period) % period
+            sum += weight
+            if folded < period / 2 { covered += weight }
+        }
+        return covered / sum
+    }
+
     func testPaintBlurChainFractionalFilterBoundary() async throws {
         let source = """
         <svg width="96" height="48">
@@ -861,28 +875,55 @@ extension ComparisonTests {
         """)
         let left = CGRect(x: 19.375, y: 14.75, width: 22.75, height: 20)
         let right = CGRect(x: 52.1875, y: 14.75, width: 22.75, height: 20)
-        // Integrate the Gaussian over the repeating digital stripe samples on
-        // each device axis. The perpendicular samples have a constant response.
-        func stripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
-            let radius = Int(ceil(3 * sigma))
-            var sum = 0.0, covered = 0.0
-            for i in -radius...radius {
-                let weight = exp(-0.5 * pow(Double(i) / sigma, 2))
-                let folded = ((coordinate + i) % period + period) % period
-                sum += weight
-                if folded < period / 2 { covered += weight }
-            }
-            return covered / sum
-        }
         try await checkPaintBlurPixels(s, label: "paint-blur-anisotropic-sampling", regions: [
             PixelRegion(x: 18, y: 13, width: 12, height: 13),
             PixelRegion(x: 37, y: 20, width: 22, height: 16),
             PixelRegion(x: 63, y: 13, width: 14, height: 24),
         ]) { x, y in
             let l = pixelCoverage(x, y, in: left), r = pixelCoverage(x, y, in: right)
-            let red = l * stripe(x - 8, period: 14, sigma: 3.5)
-            let green = r * stripe(y - 10, period: 8, sigma: 2)
+            let red = l * blurredStripe(x - 8, period: 14, sigma: 3.5)
+            let green = r * blurredStripe(y - 10, period: 8, sigma: 2)
             return [red, green, l + r - red - green, l + r].map { UInt8((255 * $0).rounded()) }
+        }
+    }
+
+    func testOverlappingPatternGaussianBlur() async throws {
+        let ordinary = """
+        <filter id="blur" filterUnits="userSpaceOnUse" x="17.25" y="-4.5" width="29" height="68"
+                color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2 4"/></filter>
+        <clipPath id="output"><rect x="25.25" y="9.5" width="13" height="40"/></clipPath>
+        <g clip-path="url(#output)">
+          <rect x="17.25" y="-4.5" width="29" height="68" fill="url(#stripes)" filter="url(#blur)"/>
+        </g>
+        """
+        let chain = """
+        <filter id="blur" filterUnits="userSpaceOnUse" x="2" y="4" width="40" height="60"
+                color-interpolation-filters="sRGB">
+          <feGaussianBlur in="StrokePaint" stdDeviation="2 4" x="25.25" y="9.5" width="13" height="40" result="paint"/>
+          <feMerge><feMergeNode in="paint"/></feMerge>
+        </filter>
+        <rect x="8" y="12" width="30" height="24" fill="none" stroke="url(#stripes)" filter="url(#blur)"/>
+        """
+        // The opaque base and overlay form a fully opaque tile. Their composite
+        // is blue and green stripes, each four device pixels high.
+        let output = CGRect(x: 52.1875, y: 14.75, width: 22.75, height: 20)
+        for (label, body) in [("source", ordinary), ("paint", chain)] {
+            let drawing = try scene("""
+            <svg width="96" height="48">
+              <pattern id="stripes" patternUnits="userSpaceOnUse" width="8" height="16">
+                <rect width="8" height="16" fill="blue"/><rect width="8" height="8" fill="lime"/>
+              </pattern>
+              <g transform="matrix(1.75 0 0 .5 8 10)">\(body)</g>
+            </svg>
+            """)
+            try await checkPaintBlurPixels(drawing, label: "overlapping-pattern-blur-\(label)", regions: [
+                PixelRegion(x: 49, y: 13, width: 13, height: 12),
+                PixelRegion(x: 62, y: 19, width: 16, height: 18),
+            ]) { x, y in
+                let coverage = pixelCoverage(x, y, in: output)
+                let green = coverage * blurredStripe(y - 10, period: 8, sigma: 2)
+                return [0, green, coverage - green, coverage].map { UInt8((255 * $0).rounded()) }
+            }
         }
     }
 

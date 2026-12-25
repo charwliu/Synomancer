@@ -8,7 +8,15 @@ extension Planner {
         let steps = [cell.width * device.a, cell.width * device.b,
                      cell.height * device.c, cell.height * device.d]
         let fractional = steps.contains { abs($0 - $0.rounded()) > 1e-7 }
-        guard fractional else {
+        let origin = cell.origin.applying(device)
+        let nearGrid = abs(origin.x - origin.x.rounded()) <= 1e-7 && abs(origin.y - origin.y.rounded()) <= 1e-7
+        // Aligned offscreen surfaces can introduce tiny errors when converting
+        // the pixel bounds back to user space. Quartz's native repeat may skip
+        // pixels at tile joins when given this nearly integral grid.
+        let hasRoundoff = device.b == 0 && device.c == 0 && nearGrid
+            && (origin.x != origin.x.rounded() || origin.y != origin.y.rounded()
+                || steps[0] != steps[0].rounded() || steps[3] != steps[3].rounded())
+        guard fractional || hasRoundoff else {
             blit(image, in: cell, to: context, tiled: true)
             return
         }
