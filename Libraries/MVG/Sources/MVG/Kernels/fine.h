@@ -50,6 +50,7 @@ constant uint IMAGE_QUALITY_STABLE = 3;
 constant uint IMAGE_SOURCE_ATLAS = 0;
 constant uint IMAGE_SOURCE_EXTERNAL = 1;
 constant uint IMAGE_SOURCE_EXTERNAL_FLAG = 0x80000000u;
+constant uint IMAGE_FIXED_AFFINE_FLAG = 0x40000000u;
 constant uint IMAGE_RESOURCE_INDEX_SHIFT = 16u;
 constant uint IMAGE_RESOURCE_INDEX_MASK = 0x7FFFu;
 constant uint MAX_EXTERNAL_IMAGE_TEXTURES = 64;
@@ -183,10 +184,13 @@ inline CmdImage read_image(uint cmd_ix, const device uint* ptcl, const device ui
     uint x_extend = (sample_alpha >> 10u) & 3u;
     uint y_extend = (sample_alpha >> 8u) & 3u;
     uint source = (sample_alpha & IMAGE_SOURCE_EXTERNAL_FLAG) != 0u ? IMAGE_SOURCE_EXTERNAL : IMAGE_SOURCE_ATLAS;
-    uint resource_index = (sample_alpha >> IMAGE_RESOURCE_INDEX_SHIFT) & IMAGE_RESOURCE_INDEX_MASK;
-    // External images start at (0,0). Wide requests repurpose that word for float opacity.
+    uint resource_index = ((sample_alpha & ~IMAGE_FIXED_AFFINE_FLAG) >> IMAGE_RESOURCE_INDEX_SHIFT) & IMAGE_RESOURCE_INDEX_MASK;
+    uint affine_table = 0;
+    // External images start at (0,0). Wide requests use that word for
+    // opacity or for a fixed affine table with its own opacity.
     if (wide) {
-        alpha = as_type<float>(xy);
+        if ((sample_alpha & IMAGE_FIXED_AFFINE_FLAG) != 0u) affine_table = xy + 1u;
+        else alpha = as_type<float>(xy);
         xy = 0;
     }
     float x = static_cast<float>(xy >> 16u);
@@ -204,7 +208,8 @@ inline CmdImage read_image(uint cmd_ix, const device uint* ptcl, const device ui
             alpha,
             alpha_type,
             source,
-            resource_index};
+            resource_index,
+            affine_table};
 }
 
 /**

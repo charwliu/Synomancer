@@ -79,6 +79,7 @@ struct CmdImage {
     uint alpha_type;
     uint source;
     uint resource_index;
+    uint affine_table;
 };
 
 struct CmdEndClip {

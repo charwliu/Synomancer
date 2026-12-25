@@ -80,12 +80,12 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: .identity, region: size)
         let shift = Affine2D(translationX: -box.minX, y: -box.minY)
         let toLayer = try shift.compose(matrix).checked()
-        let ink = PageReplay(options: local, atlas: atlasCache)
+        let ink = PageReplay(options: local, wide: wide, atlas: atlasCache)
         // Shade the full device box. Apply the glyph's fractional edges only once.
         let shape = try RecordedPath(ink.canvas.mvgPath).applying(toLayer.inverted())
         try ink.paint(shape, brush: brush, rule: .nonZero, stroke: nil, state: GraphicsState(),
                       matrix: toLayer, plan: plan)
-        let mask = PageReplay(options: local, atlas: atlasCache)
+        let mask = PageReplay(options: local, wide: wide, atlas: atlasCache)
         try mask.drawImage(bitmap.image, rect: bitmap.boundsInEm, matrix: shift.compose(pixels),
                            opacity: 1, blend: .normal)
         let layer = EffectRaster(content: .init(scene: ink.scene, inputs: ink.textures), clip: nil,

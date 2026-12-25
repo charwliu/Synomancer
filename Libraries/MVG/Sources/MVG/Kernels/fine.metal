@@ -109,6 +109,26 @@ inline float4 ramp_sample(texture2d<float, access::sample> ramps, const device u
     return mix(ramps.read(uint2(lo, row), 0), ramps.read(uint2(hi, row), 0), fract(x));
 }
 
+inline ulong read_u64(const device uint* p) {
+    return ulong(p[0]) | (ulong(p[1]) << 32u);
+}
+
+inline void fixed_image_sample(const device uint* table, uint2 pixel, uint2 size,
+                               thread float4 &quad, thread float2 &fraction) {
+    constexpr ulong unit = 1ul << 40u;
+    const ulong2 x = ulong2(read_u64(table), read_u64(table + 2));
+    const ulong2 y = ulong2(read_u64(table + 4), read_u64(table + 6));
+    const ulong2 origin = ulong2(read_u64(table + 8), read_u64(table + 10));
+    const long2 p = as_type<long2>(x * ulong(pixel.x) + y * ulong(pixel.y) + origin - unit / 2);
+    const ulong2 bound = (ulong2(size) - 1ul) << 40u;
+    const ulong2 t = min(ulong2(max(p, long2(0))), bound);
+    const ulong2 lo = t >> 40u;
+    const ulong2 remainder = t & (unit - 1ul);
+    const ulong2 hi = lo + select(ulong2(0), ulong2(1), remainder != 0ul);
+    quad = float4(float2(lo), float2(hi));
+    fraction = float2(remainder) / float(unit);
+}
+
 /**
  * @brief 通用的精细光栅化器模板内核函数。
  *
@@ -407,6 +427,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 处理图像填充。
             CmdImage image = read_image(cmd_ix, ptcl, info, wide);
+            const device uint* affine = image.affine_table == 0u
+                ? nullptr : scene + config.knot_base + image.affine_table - 1u;
+            if (affine != nullptr) image.alpha = as_type<float>(affine[12]);
             float2 atlas_max = (image.atlas_offset + image.extents) - float2(1.0);
             switch (image.quality) {
             case IMAGE_QUALITY_LOW:
@@ -446,29 +469,30 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     if (area[i] != 0.0) {
                         // Map the destination pixel center into source texel space.
                         float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
-                        float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
-
-                        atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
-
-                        atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
-
-                        atlas_uv = (atlas_uv + image.atlas_offset) - float2(0.5f);
-
                         float4 uv_quad;
                         float2 uv_frac;
-                        if (image.quality == IMAGE_QUALITY_MEDIUM) {
-                            // The rasterized vector tile is periodic in both axes.
-                            // Wrap each neighbor after subtracting the half-texel.
-                            float2 lower = floor(atlas_uv) - image.atlas_offset;
-                            float4 neighbors = float4(lower, lower + 1.0f);
-                            float4 size = image.extents.xyxy;
-                            neighbors = select(neighbors, neighbors + size, neighbors < 0.0f);
-                            uv_quad = select(neighbors, neighbors - size, neighbors >= size) + image.atlas_offset.xyxy;
-                            uv_frac = fract(atlas_uv);
+                        if (affine != nullptr) {
+                            fixed_image_sample(affine, uint2(my_xy), uint2(image.extents), uv_quad, uv_frac);
                         } else {
-                            float2 clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
-                            uv_quad = float4(floor(clamped), ceil(clamped));
-                            uv_frac = fract(clamped);
+                            float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
+                            atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
+                            atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
+                            atlas_uv = (atlas_uv + image.atlas_offset) - float2(0.5f);
+                            if (image.quality == IMAGE_QUALITY_MEDIUM) {
+                                // Wrap each periodic neighbor after subtracting the half-texel.
+                                float2 lower = floor(atlas_uv) - image.atlas_offset;
+                                float4 neighbors = float4(lower, lower + 1.0f);
+                                float4 size = image.extents.xyxy;
+                                neighbors = select(neighbors, neighbors + size, neighbors < 0.0f);
+                                uv_quad = select(neighbors, neighbors - size, neighbors >= size) + image.atlas_offset.xyxy;
+                                uv_frac = fract(atlas_uv);
+                            } else {
+                                float2 clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+                                uv_quad = float4(floor(clamped), ceil(clamped));
+                                uv_frac = fract(clamped);
+                            }
+                        }
+                        if (image.quality != IMAGE_QUALITY_MEDIUM) {
                             // Sharpen magnified edges with a monotone cubic weight.
                             float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
                             uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));

@@ -72,6 +72,7 @@ final class PageReplay {
     let options: RenderOptions
     let canvas: Rect2D
     let indexed: Bool
+    let wide: Bool
     let atlasCache: GlyphAtlasCache
     var atlasBuilder: AtlasBuilder?
     var scene: Scene
@@ -99,11 +100,12 @@ final class PageReplay {
         return path
     }
 
-    init(options: RenderOptions, indexed: Bool = false, atlas: GlyphAtlasCache,
+    init(options: RenderOptions, indexed: Bool = false, wide: Bool = false, atlas: GlyphAtlasCache,
          patternFallbackBudget: PatternFallbackBudget = PatternFallbackBudget()) {
         atlasCache = atlas
         self.patternFallbackBudget = patternFallbackBudget
         self.indexed = indexed
+        self.wide = wide
         self.options = options
         canvas = Rect2D(x: 0, y: 0, width: Double(options.sample.width), height: Double(options.sample.height))
         scene = Scene(background: options.background)
@@ -178,7 +180,7 @@ final class PageReplay {
                 }
                 previousGroup = group
                 if !run.glyphs.isEmpty {
-                    let layer = textLayer ?? PageReplay(options: options, atlas: atlasCache)
+                    let layer = textLayer ?? PageReplay(options: options, wide: wide, atlas: atlasCache)
                     layer.scene.background = .clear
                     try layer.glyphs(run, brush: brush, state: state,
                                      matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)

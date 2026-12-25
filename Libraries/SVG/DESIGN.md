@@ -2450,6 +2450,18 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 及扩展线性 sRGB 对负分量的保留。
 [浮点输出与局部重放回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百三十六阶段宽色域双轴盒式高斯
+
+独立对照用四块 Display P3 色块和两档 Alpha 蒙版，覆盖色块间的混色、透明边缘和
+半透明覆盖。参考以双精度分别计算横向和纵向的分带权重，再用两轴覆盖率的乘积求每块
+色块对像素的贡献。对蒙版后的纹素独立计算双线性重采样和 Display P3 转换。测试覆盖
+旋转、斜切、扩展线性 sRGB 和 Display P3，共 4 张整图和 12 处局部区域。
+
+渲染计划检查两轴都使用累计盒式核，整图和局部的盒式参数一致。横向求和完成后，纵向
+扫描覆写同一个残差表面。两种变换均使用 Metal 纹理分配估算验证预算边界，在计算预算
+下完成渲染，并在少 1 字节时于分配前拒绝。
+[双轴盒式高斯浮点回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -32,7 +32,7 @@ struct Encoding {
     private(set) var wide: Bool
     var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
-    // Count with residual flag, then (position, optional residual, premultiplied color).
+    // Gradient knots and fixed affine image tables.
     var knots: [UInt32] = []
     var rampStride: Int { wide ? 16 : 4 }
     var rampRows: Int { ramps.count / (512 * (rampStride / 4)) }
@@ -170,8 +170,7 @@ struct Encoding {
                     min(radius, min(size.x, size.y) / 2).bitPattern, sigma.bitPattern,
                 ]
             case .paint(let paint):
-                try brush(paint, images: images, transform: t, nearest: draw.nearestImage,
-                          periodic: draw.periodicImage, stable: draw.stableImage)
+                try brush(paint, images: images, draw: draw)
             case .end: break
             }
         }
@@ -365,8 +364,7 @@ struct Encoding {
         return id
     }
 
-    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>],
-                                transform: Transform, nearest: Bool, periodic: Bool, stable: Bool) throws {
+    private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>], draw: Scene.Draw) throws {
         switch paint {
         case .solid(let color):
             draws.append(68)
@@ -393,18 +391,33 @@ struct Encoding {
                 throw VectorError.invalidPaint
             }
             let size = images[index]
+            let transform = draw.transform
             // Use direct texel reads on aligned grids or for explicit nearest-neighbor sampling.
             let aligned = transform.x == Point(1, 0) && transform.y == Point(0, 1)
                 && transform.origin.rounded(.toNearestOrEven) == transform.origin
             // Medium quality is a linear, wrapping read for a rasterized vector tile.
             let quality: UInt32
-            if periodic { quality = 1 }
-            else if aligned || nearest { quality = 0 }
-            else if stable { quality = 3 }
+            if draw.periodicImage { quality = 1 }
+            else if aligned || draw.nearestImage { quality = 0 }
+            else if draw.stableImage { quality = 3 }
             else { quality = 2 }
-            let sampling = 0x8000_4000 | quality << 12 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
+            var sampling = 0x8000_4000 | quality << 12 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
+            var imageData = wide ? alpha.bitPattern : 0
+            if quality == 3, let fixed = draw.fixedImageSampling {
+                guard knots.count < Int(UInt32.max) - 13 else { throw VectorError.capacityExceeded }
+                imageData = UInt32(knots.count)
+                sampling |= 0x4000_0000
+                try reserveKnots(knots.count + 13)
+                for pair in [fixed.x, fixed.y, fixed.origin] {
+                    for word in [pair.x, pair.y] {
+                        knots.append(UInt32(truncatingIfNeeded: word))
+                        knots.append(UInt32(word >> 32))
+                    }
+                }
+                knots.append(alpha.bitPattern)
+            }
             draws.append(652)
-            data += [wide ? alpha.bitPattern : 0, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
+            data += [imageData, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
         }
     }
 }

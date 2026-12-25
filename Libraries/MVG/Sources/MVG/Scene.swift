@@ -193,6 +193,7 @@ public struct Scene: Sendable {
         var nearestImage = false
         var periodicImage = false
         var stableImage = false
+        var fixedImageSampling: FixedImageSampling?
     }
     var draws: [Draw] = []
     public var background: RGBA

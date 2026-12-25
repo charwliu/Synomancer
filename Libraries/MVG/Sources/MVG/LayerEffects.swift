@@ -3,6 +3,7 @@ import struct GraphicsCore.ResourceTable
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Point2D
 import struct GraphicsCore.ColorValue
 import struct GraphicsCore.Size2D
 import CoreGraphics
@@ -150,8 +151,8 @@ struct EffectLayer: Sendable {
     var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } + inputs.sorted { $0.key < $1.key }.map(\.value) }
 
     func samplingBorder(width: Double, height: Double, scale: SIMD2<Double>)
-        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?, usesSummedBoxes: Bool)? {
-        if filters.isEmpty { return (.init(repeating: 1), nil, false) }
+        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?, usesSummedBoxes: Bool, dualAxisBoxes: Bool)? {
+        if filters.isEmpty { return (.init(repeating: 1), nil, false, false) }
         guard let w = Int(exactly: width), let h = Int(exactly: height) else { return nil }
         let (pixels, overflow) = w.multipliedReportingOverflow(by: h)
         guard !overflow else { return nil }
@@ -159,6 +160,7 @@ struct EffectLayer: Sendable {
         // spatial pass so reads from intermediate results also stay in bounds.
         var border = SIMD2<Double>(repeating: 1)
         var usesSummedBoxes = false
+        var dualAxisBoxes = false
         for (slot, filter) in filters.enumerated() where inputs[slot] == nil {
             switch filter {
             case .offset(let x, let y, let aligned):
@@ -167,6 +169,7 @@ struct EffectLayer: Sendable {
                                 aligned ? abs(dy.rounded()) : ceil(abs(dy)))
             case .gaussian(let x, let y, _):
                 let sigma = SIMD2(x, y) * scale
+                var boxAxes = 0
                 for axis in 0..<2 where sigma[axis] != 0 {
                     guard let kernel = GaussianKernel(sigma: sigma[axis], length: axis == 0 ? w : h,
                                                       referencePixels: pixels, workPixels: nil) else { return nil }
@@ -175,15 +178,17 @@ struct EffectLayer: Sendable {
                     case .summedBoxes(let boxes):
                         border[axis] += Double(boxes.map(\.radius).max() ?? 0)
                         usesSummedBoxes = true
+                        boxAxes += 1
                     }
                 }
+                dualAxisBoxes = dualAxisBoxes || boxAxes == 2
             case .reference, .matrix, .flood, .componentTransfer, .composite, .blend:
                 break
             default:
                 return nil
             }
         }
-        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h), usesSummedBoxes) : nil
+        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h), usesSummedBoxes, dualAxisBoxes) : nil
     }
 }
 
@@ -203,6 +208,38 @@ struct EffectRaster: Sendable {
     var origin: SIMD2<Double> = .zero
     var gaussianReferenceSize: SIMD2<Int>?
     var stableSampling = false
+}
+
+/// An affine map on the uncropped texel grid, with an integer change of
+/// origin for the current target and source. The shader evaluates it before
+/// rounding the fractional sample weights.
+struct FixedImageSampling: Sendable {
+    // Keep the same scale as fixed_image_sample in fine.metal.
+    private static let unit: UInt64 = 1 << 40
+    let x, y, origin: SIMD2<UInt64>
+
+    init?(map: Affine2D, anchor: Point2D, sample: Point2D, canvas: Rect2D) {
+        func fixed(_ value: Double) -> UInt64? {
+            Int64(exactly: (value * Double(Self.unit)).rounded()).map(UInt64.init(bitPattern:))
+        }
+        let center = map.mapPoint(.init(anchor.x + 0.5, anchor.y + 0.5))
+        let extent = canvas.applying(map)
+        // Leave a bit of headroom for multiplication and the half-texel shift.
+        let coordinateLimit = Double(1 << 22)
+        guard [extent.minX - sample.x, extent.maxX - sample.x,
+               extent.minY - sample.y, extent.maxY - sample.y].allSatisfy({ abs($0) < coordinateLimit }),
+              let ax = Int64(exactly: anchor.x), let ay = Int64(exactly: anchor.y),
+              let sx = Int64(exactly: sample.x), let sy = Int64(exactly: sample.y),
+              let a = fixed(map.a), let b = fixed(map.b), let c = fixed(map.c), let d = fixed(map.d),
+              let ox = fixed(center.x), let oy = fixed(center.y) else { return nil }
+        x = .init(a, b)
+        y = .init(c, d)
+        // Integer rebasing makes the two texture origins cancel exactly.
+        // The shader uses the same wrapping arithmetic before the signed clamp.
+        let dx = UInt64(bitPattern: ax), dy = UInt64(bitPattern: ay)
+        origin = .init(ox &- a &* dx &- c &* dy &- UInt64(bitPattern: sx) &* Self.unit,
+                       oy &- b &* dx &- d &* dy &- UInt64(bitPattern: sy) &* Self.unit)
+    }
 }
 
 extension PageReplay {
@@ -226,6 +263,7 @@ extension PageReplay {
         guard w >= 1, h >= 1, w.isFinite, h.isFinite else { throw MVGError.capacityExceeded }
         let sx = w / box.width, sy = h / box.height
         var toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
+        let referenceGrid = toPixels
         var sample = Rect2D(x: 0, y: 0, width: w, height: h)
         var referenceSize: SIMD2<Int>?
         func fitsSurface(_ rect: Rect2D) -> Bool {
@@ -240,7 +278,16 @@ extension PageReplay {
             ? layer.samplingBorder(width: w, height: h, scale: .init(sx, sy)) : nil
         if let border, !visible.contains(aligned) {
             let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
-            let region = visible.applying(deviceToPixels).integral.insetBy(dx: -border.padding.x, dy: -border.padding.y)
+            var region = visible.applying(deviceToPixels).integral.insetBy(dx: -border.padding.x, dy: -border.padding.y)
+            if wide && localMask && !axisAligned && border.dualAxisBoxes {
+                // Keep shared source texels in the same analytic raster tiles.
+                // Rounding outward preserves all filter and interpolation reads.
+                let tile = 16.0
+                let x = floor(region.minX / tile) * tile, y = floor(region.minY / tile) * tile
+                let tiled = Rect2D(x: x, y: y, width: ceil(region.maxX / tile) * tile - x,
+                                   height: ceil(region.maxY / tile) * tile - y)
+                if fitsSurface(sample.intersection(tiled)) { region = tiled }
+            }
             sample = sample.intersection(region)
             guard !sample.isEmpty else { return }
             toPixels = try Affine2D(translationX: -sample.minX, y: -sample.minY).compose(toPixels).checked()
@@ -253,7 +300,8 @@ extension PageReplay {
                                   textAntialiasing: options.textAntialiasing)
         func raster(_ list: DisplayList, clipToBounds: Bool = true) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
-            let replay = PageReplay(options: local, atlas: atlasCache, patternFallbackBudget: patternFallbackBudget)
+            let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
+                                    patternFallbackBudget: patternFallbackBudget)
             try replay.record(child, clipToBounds: clipToBounds)
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
@@ -265,6 +313,13 @@ extension PageReplay {
             inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
         }
         let stableSampling = border?.usesSummedBoxes == true && localMask && !axisAligned
+        var fixedImageSampling: FixedImageSampling?
+        if wide && stableSampling && border?.dualAxisBoxes == true {
+            let deviceOrigin = placement.mapPoint(box.origin)
+            let anchor = Point2D(floor(deviceOrigin.x), floor(deviceOrigin.y))
+            let map = try referenceGrid.compose(placement.inverted()).checked()
+            fixedImageSampling = FixedImageSampling(map: map, anchor: anchor, sample: sample.origin, canvas: canvas)
+        }
         let source = EffectRaster(content: content, clip: clip, mask: mask, mode: layer.mode, filters: layer.filters,
                                   filterInputs: inputs, width: size.width, height: size.height,
                                   scale: .init(sx, sy),
@@ -283,7 +338,7 @@ extension PageReplay {
             transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
                                  Float(mapping.tx), Float(mapping.ty)),
             rule: .nonZero, stroke: nil, operation: .paint(.image(textures.count, opacity: layer.opacity)),
-            stableImage: stableSampling))
+            stableImage: stableSampling, fixedImageSampling: fixedImageSampling))
         if !layer.outputIsCropped || layer.blend != .normal { scene.endClip() }
         textures.append(.effect(source))
     }

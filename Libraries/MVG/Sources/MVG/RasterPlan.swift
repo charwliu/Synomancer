@@ -83,7 +83,8 @@ private extension Scene.Draw {
         guard case .paint(.image(_, let opacity, let mode)) = operation else { return self }
         return .init(path: path, transform: transform, rule: rule, stroke: stroke,
                      operation: .paint(.image(slot, opacity: opacity, extend: mode)),
-                     nearestImage: nearestImage, periodicImage: periodicImage, stableImage: stableImage)
+                     nearestImage: nearestImage, periodicImage: periodicImage, stableImage: stableImage,
+                     fixedImageSampling: fixedImageSampling)
     }
 }
 
@@ -122,7 +123,8 @@ struct RasterPlan: Sendable {
                                       region: part, background: options.background,
                                       antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                       textAntialiasing: options.textAntialiasing, priority: options.priority)
-            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas), atlas: atlas,
+            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
+                                    wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
             try replay.record(page)
             try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
@@ -461,6 +463,7 @@ extension RasterPlan {
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
                 let sizes = layer.gaussianReferenceSize ?? .init(rect.width, rect.height)
                 let direction = transfer(linear)
+                var residual: Int?
                 for (axis, sigma) in axes {
                     guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis],
                             referencePixels: sizes.x * sizes.y, workPixels: rect.width * rect.height) else {
@@ -477,8 +480,9 @@ extension RasterPlan {
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
                         try step(&self, params + weights, intermediate: !last)
                     case .summedBoxes(let boxes):
-                        var residual: Int?
-                        if wide && layer.stableSampling {
+                        // Each scan is consumed by its box pass before the
+                        // next axis can overwrite this scratch surface.
+                        if wide && layer.stableSampling && residual == nil {
                             residual = surfaces.count
                             surfaces.append(Surface(width: rect.width, height: rect.height, floating: true))
                         }
