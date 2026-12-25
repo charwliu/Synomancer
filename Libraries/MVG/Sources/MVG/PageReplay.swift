@@ -118,10 +118,10 @@ final class PageReplay {
     }
 
     func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend,
-                clipToBounds: Bool = true, patternVisibility: Rect2D? = nil) throws {
+                clipToBounds: Bool = true, visibility: Rect2D? = nil) throws {
         let bounds = plan.bounds.applying(transform)
         guard opacity > 0, bounds.intersects(canvas) else { return }
-        var visible = patternVisibility ?? canvas
+        var visible = visibility ?? canvas
         var clipBounds = [Rect2D]()
         if clipToBounds {
             visible = visible.intersection(bounds.integral)
@@ -205,13 +205,13 @@ final class PageReplay {
                 visible = previous
                 scene.endClip()
             case .effect(let layer):
-                try composite(layer, in: plan, transform: transform)
+                try composite(layer, in: plan, transform: transform, visible: visible)
             case .pattern(let pattern):
                 try drawPattern(pattern, in: plan, transform: transform, visible: visible)
             case .child(let child, let matrix, let alpha, let mode):
                 guard let next = plan.children[child.id] else { throw MVGError.invalidResource }
                 try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode,
-                           patternVisibility: visible)
+                           visibility: visible)
             case .shape(let shape, let brush, let rule, let stroke, let state):
                 try paint(shape, brush: brush, rule: rule, stroke: stroke, state: state,
                           matrix: transform.compose(state.transform).checked(), plan: plan)

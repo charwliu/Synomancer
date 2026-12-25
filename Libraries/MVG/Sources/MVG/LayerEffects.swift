@@ -166,27 +166,39 @@ struct EffectRaster: Sendable {
 }
 
 extension PageReplay {
-    func composite(_ layer: EffectLayer, in plan: PagePlan, transform: Affine2D) throws {
+    func composite(_ layer: EffectLayer, in plan: PagePlan, transform: Affine2D, visible: Rect2D) throws {
         let placement = try transform.compose(layer.placement).checked()
         let region = layer.content.bounds
-        guard layer.opacity > 0, region.applying(placement).intersects(canvas) else { return }
-        // Rasterize the full filter extent, including inputs outside a requested tile.
-        // Work in the layer's axes so blur and offset rotate with the content.
+        let deviceBounds = region.applying(placement)
+        let aligned = deviceBounds.integral
+        guard layer.opacity > 0, aligned.intersects(visible) else { return }
+        // Work in the layer's axes so filters rotate with the content.
         var box = region
         var pixels: Size2D?
-        if placement.b == 0, placement.c == 0 {
-            let aligned = region.applying(placement).integral
+        let axisAligned = placement.b == 0 && placement.c == 0
+        if axisAligned {
             box = try aligned.applying(placement.inverted())
             // Keep the integer device extent. Rounding again after the inverse can add a pixel.
             if !layer.filters.isEmpty { pixels = aligned.size }
         }
         let w = pixels?.width ?? ceil(box.width * hypot(placement.a, placement.b))
         let h = pixels?.height ?? ceil(box.height * hypot(placement.c, placement.d))
-        guard (1...16384).contains(w), (1...16384).contains(h),
-              ceil(w / 256) * ceil(h / 256) <= 256 else { throw MVGError.capacityExceeded }
-        let size = PixelRect(x: 0, y: 0, width: Int(w), height: Int(h))
+        guard w >= 1, h >= 1, w.isFinite, h.isFinite else { throw MVGError.capacityExceeded }
         let sx = w / box.width, sy = h / box.height
-        let toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
+        var toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
+        var sample = Rect2D(x: 0, y: 0, width: w, height: h)
+        // Mask multiplication is per texel. Trim on the original pixel grid,
+        // retaining the bilinear border. Filters can read the full layer extent.
+        if axisAligned, layer.mask != nil, layer.filters.isEmpty, !visible.contains(aligned) {
+            let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
+            let region = visible.applying(deviceToPixels).integral.insetBy(dx: -1, dy: -1)
+            sample = sample.intersection(region)
+            guard !sample.isEmpty else { return }
+            toPixels = try Affine2D(translationX: -sample.minX, y: -sample.minY).compose(toPixels).checked()
+        }
+        guard (1...16384).contains(sample.width), (1...16384).contains(sample.height),
+              ceil(sample.width / 256) * ceil(sample.height / 256) <= 256 else { throw MVGError.capacityExceeded }
+        let size = PixelRect(x: 0, y: 0, width: Int(sample.width), height: Int(sample.height))
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
@@ -204,8 +216,8 @@ extension PageReplay {
             inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
         }
         let source = EffectRaster(content: content, clip: clip, mask: mask, mode: layer.mode, filters: layer.filters,
-                                      filterInputs: inputs,
-                                      width: Int(w), height: Int(h), scale: .init(sx, sy), origin: .init(box.minX, box.minY))
+                                  filterInputs: inputs, width: size.width, height: size.height,
+                                  scale: .init(sx, sy), origin: .init(box.minX, box.minY))
         let mapping = try placement.compose(toPixels.inverted()).checked()
         if !layer.outputIsCropped {
             scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
@@ -215,7 +227,7 @@ extension PageReplay {
             scene.beginClip(.rect(Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)),
                             blend: layer.blend)
         }
-        scene.fill(.rect(0, 0, Float(w), Float(h)), with: .image(textures.count, opacity: layer.opacity),
+        scene.fill(.rect(0, 0, Float(size.width), Float(size.height)), with: .image(textures.count, opacity: layer.opacity),
                    transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
                                         Float(mapping.tx), Float(mapping.ty)))
         if !layer.outputIsCropped || layer.blend != .normal { scene.endClip() }

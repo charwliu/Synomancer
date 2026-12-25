@@ -122,6 +122,7 @@ extension PageReplay {
         scene.beginClip(try pattern.shape.vectorPath(matrix, canvas: canvas), rule: pattern.rule,
                         blend: mode, opacity: pattern.state.fill)
         defer { scene.endClip() }
+        let tileVisibility = visible.integral
         for y in rows {
             try Task.checkCancellation()
             let top = tile.minY + Double(y) * tile.height
@@ -152,7 +153,7 @@ extension PageReplay {
                 try Task.checkCancellation()
                 let offset = placement.translatedBy(x: Double(x) * tile.width, y: Double(y) * tile.height)
                 try replay(child, transform: offset.checked(), opacity: 1, blend: .clip,
-                           patternVisibility: visible.integral)
+                           visibility: tileVisibility)
             }
         }
     }

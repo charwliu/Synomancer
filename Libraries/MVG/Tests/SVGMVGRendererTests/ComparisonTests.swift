@@ -1314,6 +1314,130 @@ extension ComparisonTests {
         }
     }
 
+    func testOversizedPatternInsideWideMaskUsesLocalSurface() async throws {
+        for mode in ["alpha", "luminance"] {
+            let drawing = try scene("""
+            <svg width="64" height="36">
+              <defs>
+                <pattern id="ink" width="20000" height="4" patternUnits="userSpaceOnUse">
+                  <rect width="20000" height="4" fill="blue"/>
+                  <rect width="20000" height="2" fill="lime"/>
+                </pattern>
+                <pattern id="veil" width="20000" height="6" patternUnits="userSpaceOnUse">
+                  <rect width="20000" height="2" fill="white"/>
+                  <rect y="2" width="20000" height="2" fill="black"/>
+                  <rect y="4" width="20000" height="2" fill="white" opacity=".5"/>
+                </pattern>
+                <mask id="m" mask-type="\(mode)" maskUnits="userSpaceOnUse" x="0" y="6" width="20000" height="24">
+                  <rect y="6" width="20000" height="24" fill="url(#veil)"/>
+                </mask>
+              </defs>
+              <rect y="6" width="20000" height="24" fill="url(#ink)" mask="url(#m)"/>
+            </svg>
+            """)
+            try await checkPaintBlurPixels(drawing, label: "oversized-pattern-wide-mask-\(mode)", regions: [
+                PixelRegion(x: 9, y: 11, width: 22, height: 9),
+                PixelRegion(x: 45, y: 23, width: 16, height: 10),
+            ]) { _, y in
+                guard (6..<30).contains(y) else { return [0, 0, 0, 0] }
+                let alpha: UInt8
+                switch y % 6 {
+                case 0, 1: alpha = 255
+                case 2, 3: alpha = mode == "alpha" ? 255 : 0
+                default: alpha = 128
+                }
+                return y % 4 < 2 ? [0, alpha, 0, alpha] : [0, 0, alpha, alpha]
+            }
+            let renderer = try MVGRenderer()
+            let page = try await renderer.compile(SVGRecorder.record(drawing))
+            let crop = try PixelRegion(x: 9, y: 11, width: 22, height: 9)
+            let prepared = try await renderer.prepare(page, request: RenderRequest(pageToPixels: .identity, region: crop))
+            let surfaces = prepared.work.plan.surfaces
+            XCTAssertEqual(surfaces.count, 3)
+            XCTAssertTrue(surfaces.allSatisfy { $0.width == 24 && $0.height == 11 })
+        }
+    }
+
+    func testMaskedOversizedPatternFilterSamplesOutsideReplayRegion() async throws {
+        let drawing = try scene("""
+        <svg width="64" height="48">
+          <defs>
+            <pattern id="ink" width="20000" height="8" patternUnits="userSpaceOnUse">
+              <rect width="12000" height="4" fill="lime"/>
+              <rect x="10000" width="10000" height="4" fill="lime"/>
+            </pattern>
+            <filter id="blur" filterUnits="userSpaceOnUse" x="4" y="2" width="56" height="44"
+                    color-interpolation-filters="sRGB">
+              <feGaussianBlur in="SourceGraphic" stdDeviation="0 1.5" result="soft"/>
+              <feOffset in="soft" dy="2"/>
+            </filter>
+            <mask id="m" mask-type="alpha" maskUnits="userSpaceOnUse" x="7" y="9" width="50" height="30">
+              <rect x="7" y="9" width="50" height="30" fill="white" opacity=".5"/>
+            </mask>
+          </defs>
+          <g mask="url(#m)"><rect width="64" height="48" fill="url(#ink)" filter="url(#blur)"/></g>
+        </svg>
+        """)
+        try await checkPaintBlurPixels(drawing, label: "oversized-pattern-masked-filter", regions: [
+            PixelRegion(x: 13, y: 11, width: 11, height: 2),
+            PixelRegion(x: 18, y: 22, width: 12, height: 3),
+            PixelRegion(x: 50, y: 36, width: 11, height: 5),
+        ]) { x, y in
+            guard (7..<57).contains(x), (9..<39).contains(y) else { return [0, 0, 0, 0] }
+            let alpha = UInt8((128 * blurredStripe(y - 2, period: 8, sigma: 1.5)).rounded())
+            return [0, alpha, 0, alpha]
+        }
+    }
+
+    func testOversizedPatternBudgetAcrossMaskAndFilterInputs() async throws {
+        let drawing = try scene("""
+        <svg width="16" height="12">
+          <pattern id="p" width="20000" height="2" patternUnits="userSpaceOnUse">
+            <rect width="20000" height="2" fill="white"/>
+            <rect width="10000" height="1" fill="lime"/>
+          </pattern>
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="2" width="16" height="8">
+            <feGaussianBlur in="FillPaint" stdDeviation="0 1"/>
+          </filter>
+          <mask id="m" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="2" width="16" height="8">
+            <rect y="2" width="16" height="8" fill="url(#p)"/>
+          </mask>
+          <clipPath id="left"><rect width="4" height="12"/></clipPath>
+          <clipPath id="right"><rect x="8" width="4" height="12"/></clipPath>
+          <g clip-path="url(#left)"><g clip-path="url(#right)">
+            <rect width="16" height="12" fill="url(#p)" filter="url(#f)" mask="url(#m)"/>
+          </g></g>
+          <rect width="16" height="12" fill="url(#p)" filter="url(#f)" mask="url(#m)"/>
+        </svg>
+        """)
+        let renderer = try MVGRenderer()
+        let page = try await renderer.compile(SVGRecorder.record(drawing))
+        let plan = try XCTUnwrap(page.storage as? PagePlan)
+        let atlas = GlyphAtlasCache(pool: try ResourcePool(.init(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1)))
+        for region in [try PixelRegion(x: 0, y: 0, width: 16, height: 12),
+                       try PixelRegion(x: 2, y: 5, width: 9, height: 2)] {
+            let options = try RenderRequest(pageToPixels: .identity, region: region).options()
+            // Both regions need the complete filter inputs. The effect under
+            // the disjoint clips must not allocate a surface or consume budget.
+            let exact = PatternFallbackBudget(limit: 40)
+            let replay = PageReplay(options: options, atlas: atlas, patternFallbackBudget: exact)
+            try replay.record(plan)
+            XCTAssertEqual(exact.remaining, 0)
+            guard replay.textures.count == 1, case .effect(let effect) = replay.textures[0] else {
+                return XCTFail("Expected a single visible effect")
+            }
+            // The eight output rows need three Gaussian taps and two
+            // edge-coverage rows on either side of the paint input.
+            XCTAssertEqual(effect.height, 8 + 2 * (3 + 2))
+            XCTAssertNotNil(effect.mask)
+            XCTAssertFalse(effect.filterInputs.isEmpty)
+            let short = PageReplay(options: options, atlas: atlas, patternFallbackBudget: .init(limit: 39))
+            XCTAssertThrowsError(try short.record(plan)) {
+                guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
+            }
+        }
+    }
+
     func testBlurReadsPaintBeyondFilterRegion() async throws {
         let drawing = try scene("""
         <svg width="80" height="40">
