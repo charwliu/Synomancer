@@ -284,7 +284,13 @@ struct SpeechPlaybackTests {
             precondition(SpeechReadingVoice.spokenText(chineseRun("长度2／3 英尺 ＋ 3⁄4厘米。"), usesQwen: usesQwen)
                          == "长度三分之二英尺，加四分之三厘米。")
             let undecoded = "日期2026/1/2，路径/1/2米，先记1/2英寸；另有1/2英寸+1/0英寸。"
-            precondition(SpeechReadingVoice.spokenText(chineseRun(undecoded), usesQwen: usesQwen) == undecoded)
+            precondition(SpeechReadingVoice.spokenText(chineseRun(undecoded), usesQwen: usesQwen)
+                         == "日期2026/1/2，路径/1/2米，先记二分之一英寸；另有1/2英寸+1/0英寸。")
+            let chineseList = "把1、1/2、1/4、1/8英寸依次加起来"
+            let run = chineseRun(chineseList)
+            precondition(run.text == chineseList)
+            precondition(SpeechReadingVoice.spokenPassages(run, usesQwen: usesQwen)
+                         == ["把1、二分之一、四分之一、八分之一英寸依次加起来"])
         }
         let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
         precondition(english.count == 1 && english[0].voice?.language == "en-US")
@@ -295,16 +301,16 @@ struct SpeechPlaybackTests {
         precondition(inchRun.text == inches && inchRun.voice?.language == "en-US")
         let inchPassages = SpeechReadingVoice.spokenPassages(inchRun, usesQwen: true)
         let expectedInches = [
-            "Plus a five hundred twelfth of an inch",
-            "Plus a one thousand twenty-fourth of an inch.",
-            "Plus a two thousand forty-eighth of an inch.",
-            "Plus a four thousand ninety-sixth of an inch.",
-            "Plus an eight thousand one hundred ninety-second of an inch.",
-            "Plus a sixteen thousand three hundred eighty-fourth of an inch.",
-            "Plus a thirty-two thousand seven hundred sixty-eighth of an inch.",
-            "Plus a sixty-five thousand five hundred thirty-sixth of an inch.",
-            "Plus a one hundred thirty-one thousand seventy-second of an inch.",
-            "Plus a two hundred sixty-two thousand one hundred forty-fourth of an inch",
+            "Plus one over five hundred twelve of an inch",
+            "Plus one over one thousand twenty-four of an inch.",
+            "Plus one over two thousand forty-eight of an inch.",
+            "Plus one over four thousand ninety-six of an inch.",
+            "Plus one over eight thousand one hundred ninety-two of an inch.",
+            "Plus one over sixteen thousand three hundred eighty-four of an inch.",
+            "Plus one over thirty-two thousand seven hundred sixty-eight of an inch.",
+            "Plus one over sixty-five thousand five hundred thirty-six of an inch.",
+            "Plus one over one hundred thirty-one thousand seventy-two of an inch.",
+            "Plus one over two hundred sixty-two thousand one hundred forty-four of an inch",
         ]
         precondition(inchPassages == expectedInches, "Unexpected inch narration: \(inchPassages)")
         precondition(SpeechReadingVoice.spokenPassages(inchRun, usesQwen: false) == [String(inches.dropLast(2))])
@@ -313,6 +319,12 @@ struct SpeechPlaybackTests {
                      == ["three eighths of an inch.", "Plus a half of an inch"])
         let fractionCases: [(String, [String])] = [
             ("1/2", ["one half"]),
+            ("1/99", ["one ninety-ninth"]),
+            ("1/100", ["one over one hundred"]),
+            ("101/3", ["one hundred one over three"]),
+            ("1/262,144", ["one over two hundred sixty-two thousand one hundred forty-four"]),
+            ("1/2 inch + 1/262,144 inch",
+             ["a half of an inch.", "Plus one over two hundred sixty-two thousand one hundred forty-four of an inch"]),
             ("3/4 cup", ["three quarters of a cup"]),
             ("1/2hour", ["a half of an hour"]),
             ("1/2 hour", ["a half of an hour"]),

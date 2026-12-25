@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		9140A9000000000000000004 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000002 /* KernStrideSpeechText */; };
+		9140A9000000000000000005 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000003 /* KernStrideSpeechText */; };
 		01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF72CA78B1200C1712D /* BeanCountParser */; };
 		01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */; };
 		01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = 01DDD72A2CAAA865004F1211 /* BeanCountTax */; };
@@ -232,6 +234,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B4D780AD9300000000000005 /* EBook in Frameworks */,
+				9140A9000000000000000004 /* KernStrideSpeechText in Frameworks */,
 				D2FBEAC03100000000000005 /* SwiftMath in Frameworks */,
 				B4D780AD9B00000000000001 /* SwiftText in Frameworks */,
 				B4D780AD9B00000000000002 /* SwiftTextPDF in Frameworks */,
@@ -256,6 +259,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				ADAD0000000000000000001C /* EBook in Frameworks */,
+				9140A9000000000000000005 /* KernStrideSpeechText in Frameworks */,
 				ADAD00000000000000000022 /* SwiftMath in Frameworks */,
 				B4D780AD9C00000000000001 /* SwiftText in Frameworks */,
 				B4D780AD9C00000000000002 /* SwiftTextPDF in Frameworks */,
@@ -457,6 +461,7 @@
 			name = Synomancer;
 			packageProductDependencies = (
 				B4D780AD9300000000000004 /* EBook */,
+				9140A9000000000000000002 /* KernStrideSpeechText */,
 				D2FBEAC03100000000000004 /* SwiftMath */,
 				B4D780AD9A00000000000001 /* SwiftText */,
 				B4D780AD9A00000000000002 /* SwiftTextPDF */,
@@ -514,6 +519,7 @@
 			name = "Synomancer-iPad";
 			packageProductDependencies = (
 				ADAD0000000000000000001B /* EBook */,
+				9140A9000000000000000003 /* KernStrideSpeechText */,
 				ADAD00000000000000000021 /* SwiftMath */,
 				B4D780AD9A00000000000001 /* SwiftText */,
 				B4D780AD9A00000000000002 /* SwiftTextPDF */,
@@ -617,6 +623,7 @@
 			);
 			mainGroup = 0169AB9F2C7C249D00F166DA;
 			packageReferences = (
+				9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */,
 				B4D780AD9300000000000001 /* XCLocalSwiftPackageReference "Libraries/EBook" */,
 				D2FBEAC03100000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMath" */,
 				D2FBEAC03200000000000001 /* XCLocalSwiftPackageReference "Libraries/SwiftMarkdown" */,
@@ -1072,6 +1079,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../kernstride/swift/speech";
+		};
 		A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Libraries/BeanCountParser;
@@ -1146,6 +1157,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		9140A9000000000000000002 /* KernStrideSpeechText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
+			productName = KernStrideSpeechText;
+		};
+		9140A9000000000000000003 /* KernStrideSpeechText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
+			productName = KernStrideSpeechText;
+		};
 		01B9AFF72CA78B1200C1712D /* BeanCountParser */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */;

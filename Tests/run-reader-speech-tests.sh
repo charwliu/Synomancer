@@ -26,7 +26,9 @@ cat > "$work/Sandbox.entitlements" <<'PLIST'
 </dict></plist>
 PLIST
 
-xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/KSModules \
+xcrun swiftc -swift-version 6 -module-cache-path "$work/ModuleCache" -emit-library -static -emit-module -module-name KernStrideSpeechText \
+    "../kernstride/swift/speech/Sources/KernStrideSpeechText/QwenSpeechText.swift" -o "$work/libKernStrideSpeechText.a"
+xcrun swiftc -swift-version 6 -parse-as-library -module-cache-path .build/KSModules -I "$work" "$work/libKernStrideSpeechText.a" \
     Applications/Synomancer/Services/{KernStride,LocalChatService,LocalChatModelCache}.swift \
     Applications/Synomancer/Services/{SpeechCacheAccess,LocalTTSService,SpeechService,SpeechReadingStream,SpeechReadingVoice,SpeechTextChunks,SpeechPlaybackTail,AutomaticResponseSpeech,AssistantMessageContent}.swift \
     Tests/SpeechPlaybackTests.swift -o "$app/Contents/MacOS/ReaderSpeechTests"
