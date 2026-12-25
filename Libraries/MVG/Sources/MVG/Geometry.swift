@@ -217,9 +217,9 @@ extension RecordedPath {
         let cap: CGLineCap = symmetric && style.startCap == .round ? .round :
             symmetric && style.startCap == .square ? .square : .butt
         let outline: CGPath
-        if style.usesArcJoin {
+        if let join = style.outlineJoin {
             do {
-                outline = try GraphicsCG.arcJoinedStroke(centerline.cgPath, style: style, cap: cap, alreadyDashed: true)
+                outline = try GraphicsCG.outlinedStroke(centerline.cgPath, style: style, join: join, cap: cap, alreadyDashed: true)
             } catch ResourceError.limitExceeded {
                 throw MVGError.capacityExceeded
             }

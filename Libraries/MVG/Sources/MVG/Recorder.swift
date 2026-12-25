@@ -215,7 +215,7 @@ public final class MVGRecorder: MVGContext {
         try style.validate()
         try paint.validate()
         let geometry = try RecordedPath(path)
-        if style.dash.isEmpty && !style.usesArcJoin {
+        if style.dash.isEmpty && style.outlineJoin == nil {
             commands.append(.shape(geometry, paint, .nonZero, style, state))
         } else {
             var fill = state

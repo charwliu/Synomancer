@@ -1,5 +1,5 @@
 import CoreGraphics
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 private typealias Vector = SIMD2<Double>
 
@@ -13,7 +13,7 @@ private func unit(_ a: Vector) -> Vector? {
     return size.isFinite && size > 0 ? a / size : nil
 }
 
-private func point(_ a: Vector) -> CGPoint { CGPoint(x: a.x, y: a.y) }
+private func cgPoint(_ a: Vector) -> CGPoint { CGPoint(x: a.x, y: a.y) }
 private func vector(_ a: Point2D) -> Vector { Vector(a.x, a.y) }
 
 private struct StrokeEndpoint {
@@ -33,7 +33,7 @@ private struct StrokeEndpoint {
             return nil
         }
         tangent = outgoing ? direction : -direction
-        if derivative == .zero {
+        if derivative == .zero || scale == 0 {
             curvature = 0
         } else {
             let magnitude = length(derivative)
@@ -188,7 +188,7 @@ private struct JoinEdge {
     }
 
     func append(from lo: Double, to hi: Double, into path: CGMutablePath) {
-        guard let center else { path.addLine(to: point(at(hi))); return }
+        guard let center else { path.addLine(to: cgPoint(at(hi))); return }
         let angle = (hi - lo) * sweep
         let pieces = max(1, Int(ceil(abs(angle) / (.pi / 4))))
         let arc = angle / Double(pieces)
@@ -196,8 +196,8 @@ private struct JoinEdge {
         var a = at(lo)
         for i in 1...pieces {
             let b = at(lo + (hi - lo) * Double(i) / Double(pieces))
-            path.addCurve(to: point(b), control1: point(a + perpendicular(a - center) * factor),
-                          control2: point(b - perpendicular(b - center) * factor))
+            path.addCurve(to: cgPoint(b), control1: cgPoint(a + perpendicular(a - center) * factor),
+                          control2: cgPoint(b - perpendicular(b - center) * factor))
             a = b
         }
     }
@@ -205,6 +205,11 @@ private struct JoinEdge {
 
 private struct JoinPlane {
     let origin, normal: Vector
+
+    init(normal: Vector, distance: Double) {
+        self.normal = normal
+        origin = normal * distance
+    }
 
     init?(tip: Vector, bisector: Vector, limit: Double) {
         let x = dot(tip, bisector), y = cross(bisector, tip)
@@ -233,8 +238,8 @@ private func appendJoin(_ edges: [JoinEdge], clip: JoinPlane?, vertex: Vector, r
         for (a, b) in zip(cuts, cuts.dropFirst()) where a < b {
             if let clip, !clip.contains(edge.at((a + b) / 2)) { continue }
             let start = edge.at(a)
-            if previous == nil { patch.move(to: point(start)) }
-            else if previous != start { patch.addLine(to: point(start)) }
+            if previous == nil { patch.move(to: cgPoint(start)) }
+            else if previous != start { patch.addLine(to: cgPoint(start)) }
             edge.append(from: a, to: b, into: patch)
             previous = edge.at(b)
         }
@@ -244,6 +249,44 @@ private func appendJoin(_ edges: [JoinEdge], clip: JoinPlane?, vertex: Vector, r
         outline.addPath(patch, transform: CGAffineTransform(a: radius, b: 0, c: 0, d: radius,
                                                            tx: vertex.x, ty: vertex.y))
     }
+}
+
+private func miterClipJoin(_ first: StrokeEndpoint, _ second: StrokeEndpoint, vertex: Vector,
+                           radius: Double, limit: Double, into outline: CGMutablePath) {
+    let turn = cross(first.tangent, second.tangent)
+    guard let bisector = unit(first.tangent - second.tangent), limit > 0 else { return }
+    let outer = turn < 0 ? 1.0 : -1
+    let p = perpendicular(first.tangent) * outer, q = perpendicular(second.tangent) * outer
+    var edges: [JoinEdge]
+    var clip: JoinPlane?
+    if abs(turn) < 1e-10 {
+        guard dot(first.tangent, second.tangent) < 0 else { return }
+        let extensionVector = bisector * limit
+        edges = [JoinEdge(p, p + extensionVector), JoinEdge(p + extensionVector, q + extensionVector),
+                 JoinEdge(q + extensionVector, q), JoinEdge(q, p)]
+    } else {
+        // The outer edges meet on the bisector. Their normal distance to
+        // the vertex is one pen radius in this coordinate system.
+        let tipDistance = 2 / length(first.tangent + second.tangent)
+        let tip = bisector * tipDistance
+        edges = [JoinEdge(.zero, p), JoinEdge(p, tip), JoinEdge(tip, q), JoinEdge(q, .zero)]
+        if tipDistance > limit { clip = JoinPlane(normal: bisector, distance: limit) }
+    }
+    if turn >= 0 { edges = edges.reversed().map(\.reversed) }
+    appendJoin(edges, clip: clip, vertex: vertex, radius: radius, into: outline)
+}
+
+private func appendStrokeCap(_ cap: CGLineCap, outward: Vector, at vertex: Vector,
+                             radius: Double, into outline: CGMutablePath) {
+    let p = perpendicular(outward), q = -p
+    let edges: [JoinEdge]
+    switch cap {
+    case .round: edges = [JoinEdge(p, q, center: .zero, sweep: -.pi), JoinEdge(q, p)]
+    case .square: edges = [JoinEdge(p, p + outward), JoinEdge(p + outward, q + outward),
+                           JoinEdge(q + outward, q), JoinEdge(q, p)]
+    default: return
+    }
+    appendJoin(edges, clip: nil, vertex: vertex, radius: radius, into: outline)
 }
 
 private func arcJoin(_ first: StrokeEndpoint, _ second: StrokeEndpoint, vertex: Vector, radius: Double,
@@ -292,10 +335,10 @@ private func arcJoin(_ first: StrokeEndpoint, _ second: StrokeEndpoint, vertex: 
 }
 
 extension GraphicsCG {
-    /// Stroke an SVG centerline, extending its outer edges with osculating
-    /// circles. Dash cuts precede the join pass so dash endpoints keep caps.
-    @_spi(Rendering) public static func arcJoinedStroke(
-        _ path: CGPath, style: StrokeStyle, cap: CGLineCap, alreadyDashed: Bool = false
+    /// Expand an SVG join into an outline. Dash cuts precede the join pass
+    /// so dash endpoints keep their original caps.
+    @_spi(Rendering) public static func outlinedStroke(
+        _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin, cap: CGLineCap, alreadyDashed: Bool = false
     ) throws -> CGPath {
         let centerline: CGPath
         if alreadyDashed || style.dash.isEmpty {
@@ -327,29 +370,73 @@ extension GraphicsCG {
         let elements = try GraphicsCG.path(centerline)
         guard elements.count <= 200_000 else { throw ResourceError.limitExceeded }
         let outline = CGMutablePath()
-        outline.addPath(centerline.copy(strokingWithWidth: style.width, lineCap: cap, lineJoin: .bevel,
-                                       miterLimit: style.miterLimit))
+        let clipsBevel: Bool
+        let curvedJoins: Bool
+        switch join {
+        case .arcs: clipsBevel = false; curvedJoins = true
+        case .miterClip(let limit): clipsBevel = limit < 1; curvedJoins = false
+        }
+        if !clipsBevel {
+            outline.addPath(centerline.copy(strokingWithWidth: style.width, lineCap: cap, lineJoin: .bevel,
+                                           miterLimit: style.miterLimit))
+        }
         let radius = style.width / 2
         guard radius > 0 else { return outline }
         var start = Vector.zero, current = start
         var first: StrokeEndpoint?, last: StrokeEndpoint?
+        var hasSegment = false
+        func addJoin(_ a: StrokeEndpoint, _ b: StrokeEndpoint, at vertex: Vector) {
+            switch join {
+            case .arcs:
+                arcJoin(a, b, vertex: vertex, radius: radius, limit: style.miterLimit, into: outline)
+            case .miterClip(let limit):
+                miterClipJoin(a, b, vertex: vertex, radius: radius, limit: limit, into: outline)
+            }
+        }
+        // Below one pen radius the cut can remove part of the bevel itself.
+        // Start from butt-ended segments so only the explicitly clipped join
+        // is added, and put caps back at the ends of open contours.
+        func appendSegment(to end: Vector, control1: Vector? = nil, control2: Vector? = nil) {
+            guard clipsBevel else { return }
+            let segment = CGMutablePath()
+            segment.move(to: cgPoint(current))
+            if let control1, let control2 {
+                segment.addCurve(to: cgPoint(end), control1: cgPoint(control1), control2: cgPoint(control2))
+            } else if let control1 {
+                segment.addQuadCurve(to: cgPoint(end), control: cgPoint(control1))
+            } else {
+                segment.addLine(to: cgPoint(end))
+            }
+            outline.addPath(segment.copy(strokingWithWidth: style.width, lineCap: .butt, lineJoin: .bevel,
+                                         miterLimit: style.miterLimit))
+        }
+        func appendOpenCaps() {
+            guard clipsBevel, hasSegment else { return }
+            appendStrokeCap(cap, outward: -(first?.tangent ?? Vector(1, 0)), at: start, radius: radius, into: outline)
+            appendStrokeCap(cap, outward: last?.tangent ?? Vector(1, 0), at: current, radius: radius, into: outline)
+        }
         func add(_ end: Vector, control1: Vector, control2: Vector?, factor: Double) {
             defer { current = end }
+            hasSegment = true
+            let scale = curvedJoins ? radius : 0
             if let startSide = StrokeEndpoint(from: current, through: control1, then: control2 ?? end, last: end,
-                                              factor: factor, scale: radius, outgoing: true),
+                                              factor: factor, scale: scale, outgoing: true),
                let endSide = StrokeEndpoint(from: end, through: control2 ?? control1,
                                              then: control2 == nil ? current : control1, last: current,
-                                             factor: factor, scale: radius, outgoing: false) {
-                if let last { arcJoin(last, startSide, vertex: current, radius: radius, limit: style.miterLimit, into: outline) }
+                                             factor: factor, scale: scale, outgoing: false) {
+                appendSegment(to: end, control1: control1, control2: control2)
+                if let last { addJoin(last, startSide, at: current) }
                 else { first = startSide }
                 last = endSide
             }
         }
         func line(_ end: Vector) {
             defer { current = end }
+            hasSegment = true
             guard let tangent = unit(end - current) else { return }
+            appendSegment(to: end)
             let side = StrokeEndpoint(tangent: tangent)
-            if let last { arcJoin(last, side, vertex: current, radius: radius, limit: style.miterLimit, into: outline) }
+            if let last { addJoin(last, side, at: current) }
             else { first = side }
             last = side
         }
@@ -357,17 +444,20 @@ extension GraphicsCG {
             if i.isMultiple(of: 512) { try Task.checkCancellation() }
             switch element {
             case .move(let p):
+                appendOpenCaps()
                 start = vector(p)
                 current = start
                 first = nil
                 last = nil
+                hasSegment = false
             case .close:
                 line(start)
                 if let first, let last {
-                    arcJoin(last, first, vertex: start, radius: radius, limit: style.miterLimit, into: outline)
+                    addJoin(last, first, at: start)
                 }
                 first = nil
                 last = nil
+                hasSegment = false
             case .line(let p): line(vector(p))
             case .quad(let control, let p):
                 add(vector(p), control1: vector(control), control2: nil, factor: 0.5)
@@ -375,6 +465,7 @@ extension GraphicsCG {
                 add(vector(p), control1: vector(c1), control2: vector(c2), factor: 2.0 / 3)
             }
         }
+        appendOpenCaps()
         return outline
     }
 }

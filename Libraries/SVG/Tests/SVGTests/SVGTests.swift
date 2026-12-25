@@ -1,6 +1,6 @@
 import CSS
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(MVG) @_spi(Testing) import SVG
 import XCTest
 
@@ -134,6 +134,10 @@ final class SVGTests: XCTestCase {
         XCTAssertTrue(styles[0].dash.isEmpty)
         XCTAssertEqual(styles[1].join, .miter)
         XCTAssertEqual(styles[1].miterLimit, 1)
+        guard case .miterClip(let clipLimit) = styles[1].outlineJoin else {
+            return XCTFail("Expected a clipped miter join")
+        }
+        XCTAssertEqual(clipLimit, 0.5)
         XCTAssertEqual(styles[2].miterLimit, 10)
         XCTAssertEqual(styles[2].dash, [2, 1])
     }

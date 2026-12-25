@@ -531,7 +531,7 @@ SVG 级联在选取胜出声明前检查填色、描边、透明度和绘制顺�
 
 描边语法检查覆盖线帽、连接、尖角限制、线宽与虚线列表。保留虚线数量限制、百分比求值和
 数学表达式中的空格。非法 `paint-order` 按级联回退，省略的绘制操作按默认顺序补齐。
-`arcs` 与 `miter-clip` 暂用共享的尖角连接绘制。系统与 Metal 读取同一份绘制命令。
+当时 `arcs` 与 `miter-clip` 使用共享的尖角连接绘制。系统与 Metal 读取同一份绘制命令。
 [SVG 2 绘制规则](https://www.w3.org/TR/SVG2/painting.html) ·
 [SVG 1.1 画刷和 ICC 备用色](https://www.w3.org/TR/SVG11/painting.html#SpecifyingPaint) ·
 [场景回归测试](Tests/SVGTests/SVGTests.swift)
@@ -546,7 +546,7 @@ macOS 和 iPad 模拟器各完成 1,679 例固定参考图对照。场景构建�
 恢复后仍有三例像素差异。`painting/fill/icc-color.svg` 使用声明的 sRGB 备用色，
 固定 PNG 留空。`painting/stroke-linejoin/arcs.svg` 使用尖角连接近似。
 `painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 留空。
-`miter-clip.svg` 的近似结果落在参考图阈值内，继续列入全量调查。
+`miter-clip.svg` 当时的近似结果落在参考图阈值内，第一百零四阶段加入了独立几何回归。
 
 #### MVG 第六十一阶段文字与 marker 的上下文图案
 
@@ -1751,7 +1751,7 @@ resvg 0.51.0 也报告该值无法解析。两例远程图片继续受资源授�
 平分圆弧度量，裁线垂直于度量圆弧在限制位置的切线。[SVG 2 草案的线连接](https://svgwg.org/svg2-draft/painting.html#LineJoin)
 
 SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边坐标系内使用
-[GraphicsCoreCG 的轮廓展开](../GraphicsCore/Sources/GraphicsCoreCG/ArcStroke.swift)，并将结果
+[GraphicsCoreCG 的轮廓展开](../GraphicsCore/Sources/GraphicsCoreCG/StrokeOutline.swift)，并将结果
 作为一条非零绕向的轮廓绘制。虚线先切出实际描边区间。非缩放描边在视口坐标中求轮廓，
 普通描边在本地坐标中求轮廓。退化控制点用有限的端点切线，无法稳定求出向前圆弧交点时
 使用裁切的切线连接。轮廓构建受路径与虚线工作量上限约束。
@@ -1760,6 +1760,23 @@ SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边
 半径约为 111.143 和 127.012 的外缘在 `(139.959, 52.011)` 相交。另检查 500×500 输出中
 `(346, 130)` 保持不透明、`(346, 128)` 保持透明。旧尖角在这两个点的覆盖率相反。
 独立几何测试覆盖线与曲线、相交外缘、相离外缘、包含外缘和受限剪裁。
+
+#### MVG 第一百零四阶段尖角裁切
+
+`stroke-linejoin="miter-clip"` 沿连接点的两条外缘切线延伸尖角。尖角超出限制时，用垂直
+于外角平分线的直线裁切。裁线到原连接点的距离是半线宽乘以 `stroke-miterlimit`。
+直线与曲线连接都使用端点切向。未超限时保留完整尖角。反向折返时使用等宽的截平延伸。
+[SVG 2 尖角限制和描边几何](https://svgwg.org/svg2-draft/painting.html#LineJoin)
+
+系统和 Metal 共用 GraphicsCoreCG 的轮廓展开。限制不小于 1 时，可在原生斜切轮廓上补充
+尖角。更短的限制可能截去斜切区域，轮廓由平头线段、裁切后的连接和开放轮廓的端帽合并
+而成。虚线先分段，闭合轮廓补齐首尾连接，非缩放描边在视口坐标中计算裁线。
+
+独立对照用显式多边形覆盖 90° 尖角、反向折返、闭合轮廓、虚线和非缩放描边。
+固定的 `painting/stroke-linejoin/miter-clip.svg` 还对照曲线交接处的显式裁切多边形，
+并检查斜切边与裁线之间的像素保持不透明、裁线外的像素保持透明。
+两端双后端的 Alpha 采样均为 255 和 0，系统和 Metal 相对固定图的平均每通道绝对误差
+由 0.116、0.141 分别降至 0.024、0.044。
 
 ## 实施进展
 

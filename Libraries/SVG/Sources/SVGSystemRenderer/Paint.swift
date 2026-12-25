@@ -59,12 +59,12 @@ extension Planner {
             guard let brush = optional else { continue }
             let style = stroke ? paint.style : nil
             let outline = try style.flatMap { style -> CGPath? in
-                guard style.usesArcJoin else { return nil }
+                guard let join = style.outlineJoin else { return nil }
                 var pen = fixed ?? .identity
                 guard let centerline = path.copy(using: &pen) else { throw SVGError.invalidGeometry }
                 let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
                 let ink: CGPath
-                do { ink = try GraphicsCG.arcJoinedStroke(centerline, style: style, cap: cap) }
+                do { ink = try GraphicsCG.outlinedStroke(centerline, style: style, join: join, cap: cap) }
                 catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
                 var user = pen.inverted()
                 guard let mapped = ink.copy(using: &user) else { throw SVGError.invalidGeometry }

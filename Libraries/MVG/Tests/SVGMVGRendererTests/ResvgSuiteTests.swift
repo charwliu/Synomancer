@@ -30,6 +30,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let verticalLength = "text/lengthAdjust/vertical.svg"
     private static let colorDodge = "painting/mix-blend-mode/color-dodge.svg"
     private static let arcLineJoin = "painting/stroke-linejoin/arcs.svg"
+    private static let clippedMiterJoin = "painting/stroke-linejoin/miter-clip.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -227,6 +228,15 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case Self.clippedMiterJoin:
+            // Intersect the two outer tangent lines with the plane at
+            // distance 8 from (125, 55) on the outer bisector.
+            let join = """
+            <path fill="green" d="M125 55 L125 51 L132.215034447540 51
+              L133.248959932695 54.893313037488 L126.984555753427 58.472972568498 Z"/>
+            """
+            replacements = [(#"stroke-linejoin="miter-clip""#, #"stroke-linejoin="bevel""#),
+                            (#"<path id="path2""#, join + "\n" + #"<path id="path2""#)]
         case Self.arcLineJoin:
             // The two endpoint circles have radii 111.142857 and 127.011688.
             // Their near intersection is (139.959456, 52.011348), inside the limit.
@@ -863,10 +873,10 @@ final class ResvgSuiteTests: XCTestCase {
         result.equivalentPixels = actual == control
         let transformedTile = result.name == "filters/feTile/complex-transform.svg"
         let colorDodge = result.name == Self.colorDodge
-        let arcLineJoin = result.name == Self.arcLineJoin
+        let expandedLineJoin = result.name == Self.arcLineJoin || result.name == Self.clippedMiterJoin
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning || transformedTile || colorDodge || arcLineJoin,
+                || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -894,7 +904,7 @@ final class ResvgSuiteTests: XCTestCase {
             result.equivalentPixels = mean <= 0.2 && fraction <= 0.00002
             return
         }
-        if arcLineJoin {
+        if expandedLineJoin {
             // Quartz expands the actual stroke before transforming it. The
             // control strokes the body at render scale, changing its edge coverage.
             result.equivalentPixels = mean <= 0.05 && fraction <= 0.0006

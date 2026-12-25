@@ -161,13 +161,18 @@ extension CSSComputedStyle {
                 let joinToken = paintToken("stroke-linejoin")?.lowercased()
                 let join = joinToken.flatMap { joins[$0] } ?? .miter
                 let miter = paintToken("stroke-miterlimit").flatMap(Double.init) ?? 4
+                let outlineJoin: StrokeOutlineJoin? = switch joinToken {
+                case "arcs": .arcs
+                case "miter-clip": .miterClip(limit: miter)
+                default: nil
+                }
                 var dash: [Double] = []
                 if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
                     guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
                     dash = try tokens.map { try dashLength(String($0), property: "stroke-dasharray") }
                     if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
                 }
-                style = try StrokeStyle(width: width, arcJoin: joinToken == "arcs", join: join, startCap: cap, endCap: cap,
+                style = try StrokeStyle(width: width, outlineJoin: outlineJoin, join: join, startCap: cap, endCap: cap,
                     miterLimit: max(1, miter), dash: dash,
                     phase: dashLength(self["stroke-dashoffset"]?.tokens, property: "stroke-dashoffset"))
             }

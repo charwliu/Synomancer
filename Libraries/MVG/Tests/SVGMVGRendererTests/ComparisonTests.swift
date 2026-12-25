@@ -693,6 +693,56 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testMiterClipAgainstExplicitPolygons() async throws {
+        let clipped = "M28 56 H70.142135623731 L72 57.857864376269 V100 H56 V72 H28 Z"
+        let cases = [
+            ("clipped", "M28 64 H64 V100", 1.25, "", clipped),
+            ("mirrored-turn", "M64 100 V64 H28", 1.25, "", clipped),
+            ("unclipped", "M28 64 H64 V100", 2, "", "M28 56 H72 V100 H56 V72 H28 Z"),
+            ("short-limit", "M28 64 H64 V100", 0.5, "",
+             "M28 56 H64 V58.343145750508 L69.656854249492 64 H72 V100 H56 V72 H28 Z"),
+            ("zero-limit-square-cap", "M28 64 H64 V100", 0, #"stroke-linecap="square""#,
+             "M20 56 H64 V64 H72 V108 H56 V72 H20 Z"),
+            ("reversing-tangent", "M28 64 H64 H28", 1.25, "", "M28 56 H74 V72 H28 Z"),
+            ("closed", "M32 32 H96 V96 H32 Z", 1.25, "",
+             "M24 25.857864376269 L25.857864376269 24 H102.142135623731 L104 25.857864376269"
+                + " V102.142135623731 L102.142135623731 104 H25.857864376269 L24 102.142135623731 Z M40 40 H88 V88 H40 Z"),
+            ("dash-crosses-join", "M28 64 H64 V100", 1.25, #"stroke-dasharray="48 40""#,
+             "M28 56 H70.142135623731 L72 57.857864376269 V76 H56 V72 H28 Z"),
+            ("dash-gap-at-join", "M28 64 H64 V100", 1.25, #"stroke-dasharray="28 16""#,
+             "M28 56 H56 V72 H28 Z M56 72 H72 V100 H56 Z"),
+            ("non-scaling", "M14 64 H32 V100", 1.25,
+             #"transform="scale(2 1)" vector-effect="non-scaling-stroke""#, clipped),
+        ]
+        for (label, path, limit, attributes, polygon) in cases {
+            func svg(_ body: String) throws -> SVGScene {
+                try scene("""
+                <svg width="256" height="256" viewBox="0 0 128 128">
+                  <g opacity=".5">\(body)</g>
+                </svg>
+                """)
+            }
+            // The non-scaling pen is measured in the 256-pixel viewport.
+            let width = label == "non-scaling" ? 32 : 16
+            let actual = try svg("""
+            <path d="\(path)" fill="none" stroke="green" stroke-width="\(width)"
+                  stroke-linejoin="miter-clip" stroke-miterlimit="\(limit)" \(attributes)/>
+            """)
+            let reference = try svg("<path fill='green' fill-rule='evenodd' d='\(polygon)'/>")
+            let metal = try await compare(actual, label: label, tolerance: 0.15)
+            let expectedMetal = try await compare(reference, label: label + "-polygon", tolerance: 0.15)
+            for (rendered, expected) in [(metal, expectedMetal), (try system(actual, 256, 256), try system(reference, 256, 256))] {
+                let differences = zip(rendered, expected).map { abs(Int($0.0) - Int($0.1)) }
+                XCTAssertLessThan(Double(differences.reduce(0, +)) / Double(rendered.count), 0.02, label)
+                if label == "clipped" || label == "unclipped" || label == "short-limit" {
+                    func alpha(_ x: Int, _ y: Int) -> Int { Int(rendered[(256 * y + x) * 4 + 3]) }
+                    XCTAssertEqual(alpha(137, 117), label == "short-limit" ? 0 : 128, accuracy: 1, label)
+                    XCTAssertEqual(alpha(142, 112), label == "unclipped" ? 128 : 0, accuracy: 1, label)
+                }
+            }
+        }
+    }
+
     func testArcLineJoinsAgainstExplicitCircularGeometry() async throws {
         let cases = [
             ("line-and-curve", "M44 74 Q54 64 64 64 V104", 4.0,
