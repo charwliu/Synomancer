@@ -144,6 +144,35 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(last.runToUser.tx + last.glyphs[0].position.x, 32, accuracy: 1e-8)
     }
 
+    func testInheritedKerningRetainsTheDeclaringFontMetric() throws {
+        let relative = try scene("""
+        <text x="20" y="40" font-size="20" kerning="1ex">A<tspan font-size="40">B</tspan>C</text>
+        """, provider: NativeVerticalText())
+        let absolute = try scene("""
+        <text x="20" y="40" font-size="20" kerning="12">A<tspan font-size="40">B</tspan>C</text>
+        """, provider: NativeVerticalText())
+        let percent = try scene("""
+        <text x="20" y="40" font-size="20" kerning="10%">A<tspan font-size="40">B</tspan>C</text>
+        """, provider: NativeVerticalText())
+        let zero = try scene("""
+        <text x="20" y="40" font-size="0" kerning="1ex"><tspan font-size="20">AB</tspan></text>
+        """, provider: NativeVerticalText())
+        func positions(_ drawing: SVGScene) -> [Double] {
+            layouts(drawing).flatMap(\.text.runs).flatMap { run in
+                run.glyphs.map { run.runToUser.tx + $0.position.x }
+            }
+        }
+        XCTAssertEqual(positions(absolute), [20, 42, 64])
+        XCTAssertEqual(positions(relative), positions(absolute))
+        XCTAssertEqual(positions(zero), [20, 30])
+        let gap = hypot(400.0, 240.0) / sqrt(2.0) / 10
+        let inheritedPercent = positions(percent)
+        XCTAssertEqual(inheritedPercent.count, 3)
+        for (index, x) in inheritedPercent.enumerated() {
+            XCTAssertEqual(x, 20 + Double(index) * (10 + gap), accuracy: 1e-8)
+        }
+    }
+
     func testTextPatternObjectBoundsFollowTheDeclaringTextElement() throws {
         let drawing = try scene("""
           <defs><pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
@@ -532,6 +561,25 @@ final class TextTests: XCTestCase {
         let pathCarets = try XCTUnwrap(layouts(path).first).geometry.mapping.carets.map(\.position.x)
         XCTAssertEqual(try XCTUnwrap(pathCarets.min()), 20, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(pathCarets.max()), 100, accuracy: 0.01)
+    }
+
+    func testVerticalTextLengthUsesTheSameExAsPositionLists() throws {
+        let units = try scene("""
+        <text x="4em" y="2ex" font-size="20" font-size-adjust=".3" writing-mode="tb"
+              textLength="calc(25% + 5ex)" lengthAdjust="spacingAndGlyphs">ABC</text>
+        """, provider: NativeVerticalText())
+        let explicit = try scene("""
+        <text x="80" y="12" font-size="20" font-size-adjust=".3" writing-mode="tb"
+              textLength="90" lengthAdjust="spacingAndGlyphs">ABC</text>
+        """, provider: NativeVerticalText())
+        let relativeLayout = try XCTUnwrap(layouts(units).first)
+        let absoluteLayout = try XCTUnwrap(layouts(explicit).first)
+        // 25% of 240 is 60. The adjusted x-height is 0.3 × 20 = 6.
+        let positions = relativeLayout.geometry.mapping.carets.map(\.position)
+        XCTAssertEqual(positions, absoluteLayout.geometry.mapping.carets.map(\.position))
+        XCTAssertEqual(try XCTUnwrap(positions.map(\.y).min()), 12, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(positions.map(\.y).max()), 102, accuracy: 1e-8)
+        XCTAssertEqual(relativeLayout.text.runs.map(\.runToUser), absoluteLayout.text.runs.map(\.runToUser))
     }
 
     func testInvalidTextLengthAndSingleClusterSpacingKeepNaturalAdvance() throws {

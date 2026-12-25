@@ -188,10 +188,12 @@ final class TextContent {
      * @param path 当前生效的 `<textPath>` 节点索引（如有）。
      * @param link 当前生效的超链接目标地址（如有）。
      * @param preserve 继承自祖先的 `xml:space="preserve"` 保留空白标志。
+     * @param kerning 父文字片段已解析为用户单位的旧式字偶距。
      * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, parentSize: Double, path: Int?,
-                 link: String?, preserve: Bool, baselineShift inheritedShift: Double = 0,
+                 link: String?, preserve: Bool, kerning inheritedKerning: Double? = nil,
+                 baselineShift inheritedShift: Double = 0,
                  dominantBaseline inheritedBaseline: TextBaselineTable? = nil) throws {
         try builder.gradients.charge()
         guard lists.count < 64 else { throw SVGError.limitExceeded }
@@ -242,13 +244,18 @@ final class TextContent {
         let fontSizeAdjust = style["font-size-adjust"].flatMap { Double($0.tokens) }
         var metrics: ShapeFontLengths?
         func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
+            if resolved.size == 0 {
+                return try CSSLengthContext(basis: basis, em: 0, rem: 16, ex: 0, ch: 0, viewport: user)
+            }
             let lengths = metrics ?? ShapeFontLengths(textFont: font, sizeAdjust: fontSizeAdjust,
                                                       shaper: builder.text as? any SVGTextShaper)
             metrics = lengths
             return try lengths.context(for: units, basis: basis, viewport: user)
         }
         var kerning: Double?
-        if let raw = style["kerning"]?.tokens {
+        if !lists.isEmpty, style.inheritsProperty("kerning") {
+            kerning = inheritedKerning
+        } else if let raw = style["kerning"]?.tokens {
             if let number = Double(raw), number.isFinite {
                 kerning = number
             } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
@@ -355,7 +362,7 @@ final class TextContent {
                 if name == "textPath" && pathID != nil { continue }
                 let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
-                            path: pathID, link: target, preserve: keep, baselineShift: baselineShift,
+                            path: pathID, link: target, preserve: keep, kerning: kerning, baselineShift: baselineShift,
                             dominantBaseline: dominantBaseline)
             }
         }
@@ -369,7 +376,8 @@ final class TextContent {
                 if !last.range.isEmpty { parts.append(last) }
             }
         }
-        if resolved.size > 0, start < positions.count, let length = try textLength(node.attributes["textLength"], font: font) {
+        if resolved.size > 0, start < positions.count,
+           let length = try textLength(node.attributes["textLength"], font: font, fontContext: fontContext) {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
@@ -429,7 +437,8 @@ final class TextContent {
         }
     }
 
-    private func textLength(_ raw: String?, font: FontRequest) throws -> Double? {
+    private func textLength(_ raw: String?, font: FontRequest,
+                            fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> Double? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         let length: Double
         if let number = Double(raw) {
@@ -438,9 +447,12 @@ final class TextContent {
             guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
             let em = font.size
             let basis = font.orientation == .horizontal ? user.width : user.height
-            let context = try CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
-            do { length = try expression.resolve(in: context) }
-            catch CSSError.invalidEnvironment { return nil }
+            do {
+                let ex = try expression.fontUnits.contains("ex") ? fontContext(["ex"], basis).ex : em / 2
+                let context = try CSSLengthContext(basis: basis, em: em, rem: 16,
+                                                   ex: ex, ch: em / 2, viewport: user)
+                length = try expression.resolve(in: context)
+            } catch CSSError.invalidEnvironment { return nil }
         }
         return length.isFinite && length >= 0 ? length : nil
     }

@@ -25,6 +25,9 @@ final class ResvgSuiteTests: XCTestCase {
     private static let fontShorthand = "text/font/simple-case.svg"
     private static let japaneseFallback = "text/text/xml-lang=ja.svg"
     private static let emojis = "text/text/emojis.svg"
+    private static let percentageKerning = "text/kerning/10percent.svg"
+    private static let kerningOrigins = [21.76, 68.448, 115.52, 160.912]
+    private static let verticalLength = "text/lengthAdjust/vertical.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -261,16 +264,20 @@ final class ResvgSuiteTests: XCTestCase {
             // Noto Sans Regular has 536 design units of x-height per 1,000 em.
             let usedSize = 64 * 0.3 / 0.536
             replacements = [(#"font-size="64""#, "font-size=\"\(usedSize)\""), (#"font-size-adjust="0.3""#, "")]
-        case "text/kerning/10percent.svg":
-            // A 200-square viewBox has a normalized diagonal of 200.
-            replacements = [(#"kerning="10%""#, #"letter-spacing="20" style="font-feature-settings: 'kern' 0""#)]
-        case "text/lengthAdjust/vertical.svg":
-            // The legacy column uses Noto Sans Regular's 536/1000 x-height.
-            // Lay out the same advance horizontally then rotate the result
-            // into the column about the independently calculated origin.
+        case Self.percentageKerning:
+            // Noto Sans has unkerned advances of 556, 564, 529 and 361 units.
+            // Center those four advances plus three 20-unit gaps from the viewBox diagonal.
+            let x = Self.kerningOrigins.map { String($0) }.joined(separator: " ")
+            replacements = [(#"x="100" y="100" text-anchor="middle" kerning="10%""#,
+                             "x=\"\(x)\" y=\"100\" style=\"font-feature-settings: 'kern' 0\"")]
+        case Self.verticalLength:
+            // The natural kerned advance is 1,920 font units. Map the
+            // unadjusted horizontal run into the column with an explicit transform.
             let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, 48, nil) : nil
             let x = 120 - (font.map { Double(CTFontGetXHeight($0)) } ?? 48 * 0.536) / 2
-            replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90)\""),
+            let scale = 150 / (1.920 * 48)
+            replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90) scale(\(scale) 1)\""),
+                            (#"textLength="150" lengthAdjust="spacingAndGlyphs""#, ""),
                             (#"writing-mode="tb""#, "")]
         case "text/text/complex-grapheme-split-by-tspan.svg":
             replacements = [(#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")]
@@ -663,7 +670,8 @@ final class ResvgSuiteTests: XCTestCase {
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
-                || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback,
+                || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
+                || result.name == Self.percentageKerning,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -679,6 +687,12 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if result.name == Self.percentageKerning {
+            // Absolute positioning and accumulated advances can round on
+            // opposite sides of a Core Graphics antialiasing boundary.
+            result.equivalentPixels = mean <= 0.0001 && outliers == 0
+            return
+        }
         // Metal's glyph and filled-outline edges can round differently.
         // Bound both the total difference and the number of affected pixels.
         if result.name == Self.circularText {
@@ -721,6 +735,18 @@ final class ResvgSuiteTests: XCTestCase {
 
         let equivalent: SVGScene?
         if checkEquivalence {
+            if name == Self.percentageKerning {
+                let runs = scene.commands.flatMap { command -> [GlyphRun] in
+                    if case .glyphs(let layout, _) = command { return layout.text.runs }
+                    return []
+                }
+                let origins = runs.flatMap { run in run.glyphs.map { map(run.runToUser, $0.position) } }
+                XCTAssertEqual(origins.count, Self.kerningOrigins.count, name)
+                for (point, x) in zip(origins, Self.kerningOrigins) {
+                    XCTAssertEqual(point.x, x, accuracy: 1e-7, name)
+                    XCTAssertEqual(point.y, 100, accuracy: 1e-7, name)
+                }
+            }
             let control: Data
             if Self.rotatedVerticalCases.contains(name) {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
@@ -878,6 +904,31 @@ final class ResvgSuiteTests: XCTestCase {
         }
     }
 
+    private func checkFontRelativeTextLengths(_ text: any SVGTextProvider, renderer: MVGRenderer) async throws {
+        let width = 240, height = 200
+        let source = """
+        <svg width="\(width)" height="\(height)" font-family="Noto Sans" font-size="20">
+          <text x="4" y="48" kerning="1em">A<tspan font-size="40">B</tspan>C</text>
+          <text x="6em" y="2ex" font-size-adjust=".3" writing-mode="tb"
+                textLength="calc(25% + 5ex)" lengthAdjust="spacingAndGlyphs">ABC</text>
+        </svg>
+        """
+        // The inherited gap is 20. The y coordinate is 2 × 6 and the
+        // vertical target is one quarter of 200 plus 5 × 6.
+        let control = source.replacingOccurrences(of: #"kerning="1em""#, with: #"kerning="20""#)
+            .replacingOccurrences(of: #"x="6em" y="2ex""#, with: #"x="120" y="12""#)
+            .replacingOccurrences(of: #"textLength="calc(25% + 5ex)""#, with: #"textLength="80""#)
+        let actual = try SVGDocument(data: Data(source.utf8), source: "font-lengths.svg", limits: SVGLimits()).scene(text: text)
+        let expected = try SVGDocument(data: Data(control.utf8), source: "font-lengths-control.svg", limits: SVGLimits()).scene(text: text)
+        let actualSystem = try systemPixels(actual, width: width, height: height)
+        let expectedSystem = try systemPixels(expected, width: width, height: height)
+        XCTAssertTrue(actualSystem == expectedSystem, "Font-relative text lengths differ from explicit coordinates")
+        var stage = "record"
+        let actualMetal = try await metalPixels(actual, width: width, height: height, renderer: renderer, stage: &stage)
+        let expectedMetal = try await metalPixels(expected, width: width, height: height, renderer: renderer, stage: &stage)
+        XCTAssertTrue(actualMetal == expectedMetal, "Font-relative text lengths differ from explicit coordinates")
+    }
+
     func testReferenceImages() async throws {
         guard let path = ProcessInfo.processInfo.environment["MVG_RESVG_MANIFEST"] else {
             throw XCTSkip("External resvg suite requires Tests/run-resvg.py")
@@ -926,6 +977,9 @@ final class ResvgSuiteTests: XCTestCase {
                 try await checkSupplementaryColorFont(provider, renderer: renderer)
             }
             text = provider
+        }
+        if selection.fontProfile == "suite-default", selection.equivalentCases?.contains(Self.verticalLength) == true {
+            try await checkFontRelativeTextLengths(text, renderer: renderer)
         }
         for name in selection.cases {
             try Task.checkCancellation()
