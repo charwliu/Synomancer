@@ -17,22 +17,28 @@ enum SpeechEngine: String {
 enum KernStrideSpeechModel: String {
     case system
     case qwen3TTS = "local"
+    case qwen3TTSClone = "clone"
 
     static let preferenceKey = "speechBackend"
     static let defaultSelection: Self = .qwen3TTS
 }
 
 enum SpeechVoiceBackend: Equatable {
-    case native, kernStrideSystem, kernStrideQwen, localQwen
+    case native, kernStrideSystem, kernStrideQwen, kernStrideClone, localQwen
 
-    var usesQwen: Bool { self == .kernStrideQwen || self == .localQwen }
+    var usesParagraphStream: Bool { self == .kernStrideQwen || self == .localQwen }
+    var usesQwen: Bool { usesParagraphStream || self == .kernStrideClone }
 
     @MainActor static func selection(in preferences: UserDefaults) -> Self {
         #if os(macOS)
         if preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.kernStride.rawValue {
             let model = preferences.string(forKey: KernStrideSpeechModel.preferenceKey)
                 .flatMap(KernStrideSpeechModel.init(rawValue:)) ?? KernStrideSpeechModel.defaultSelection
-            return model == .qwen3TTS ? .kernStrideQwen : .kernStrideSystem
+            switch model {
+            case .system: return .kernStrideSystem
+            case .qwen3TTS: return .kernStrideQwen
+            case .qwen3TTSClone: return .kernStrideClone
+            }
         }
         #elseif os(iOS) && !targetEnvironment(simulator)
         if UIDevice.current.userInterfaceIdiom == .pad,
@@ -42,6 +48,55 @@ enum SpeechVoiceBackend: Equatable {
         #endif
         return .native
     }
+}
+
+struct VoiceCloneReference: Sendable {
+    static let audioBookmarkKey = "qwenVoiceCloneAudioBookmark"
+    static let audioNameKey = "qwenVoiceCloneAudioName"
+    static let transcriptKey = "qwenVoiceCloneTranscript"
+
+    let bookmark: Data
+    let transcript: String?
+
+    @MainActor static func selected(in preferences: UserDefaults) throws -> Self {
+        guard let bookmark = preferences.data(forKey: audioBookmarkKey) else {
+            throw LocalTTSService.TTSError.cloneReferenceMissing
+        }
+        let text = (preferences.string(forKey: transcriptKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 8_192, !text.contains("\0") else {
+            throw LocalTTSService.TTSError.invalidReferenceTranscript
+        }
+        return .init(bookmark: bookmark, transcript: text.isEmpty ? nil : text)
+    }
+
+    #if os(macOS)
+    @MainActor static func saveAudio(_ url: URL, in preferences: UserDefaults = .standard) throws {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let bookmark = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                            includingResourceValuesForKeys: nil, relativeTo: nil)
+        let previous = preferences.data(forKey: audioBookmarkKey).flatMap { try? SpeechCacheAccess.resolveBookmark($0) }
+        if previous?.standardizedFileURL != url.standardizedFileURL {
+            preferences.removeObject(forKey: transcriptKey)
+        }
+        preferences.set(bookmark, forKey: audioBookmarkKey)
+        preferences.set(url.lastPathComponent, forKey: audioNameKey)
+    }
+
+    func copyAudio(to directory: URL) throws -> URL {
+        let scoped = try SpeechCacheAccess.resolveBookmark(bookmark)
+        let accessing = scoped.startAccessingSecurityScopedResource()
+        defer { if accessing { scoped.stopAccessingSecurityScopedResource() } }
+        let source = scoped.resolvingSymlinksInPath()
+        let metadata = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard metadata.isRegularFile == true, let size = metadata.fileSize, (1...(128 << 20)).contains(size) else {
+            throw LocalTTSService.TTSError.invalidReferenceAudio
+        }
+        let copy = directory.appendingPathComponent("reference").appendingPathExtension(source.pathExtension)
+        try FileManager.default.copyItem(at: source, to: copy)
+        return copy
+    }
+    #endif
 }
 
 struct AudioChunk: Sendable {
@@ -94,29 +149,40 @@ actor LocalTTSService {
         return (followsVoice ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
     }
 
-    static func snapshot(_ root: URL, prequantized: Bool = false) -> URL? {
-        let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    static func snapshot(_ root: URL, prequantized: Bool = false, voiceClone: Bool = false) -> URL? {
+        let repo = voiceClone ? "models--Qwen--Qwen3-TTS-12Hz-1.7B-Base" : "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
         var candidates = [root]
         for hub in [root, root.appendingPathComponent("hub")] {
             let directory = hub.appendingPathComponent(repo + "/snapshots")
             candidates += (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         }
         return candidates.first { url in
-            [prequantized ? "model.int8.safetensors" : "model.safetensors", "speech_tokenizer/model.safetensors", "config.json", "vocab.json"].allSatisfy {
-                FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path)
+            let files = [prequantized ? "model.int8.safetensors" : "model.safetensors",
+                         "speech_tokenizer/model.safetensors", "config.json", "vocab.json"]
+            guard files.allSatisfy({ FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path) }) else {
+                return false
             }
+            if voiceClone {
+                guard let data = try? Data(contentsOf: url.appendingPathComponent("config.json")),
+                      let config = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+                return config["tts_model_type"] as? String == "base"
+            }
+            return true
         }
     }
 
-    func openSession(cache: SpeechCacheAccess.Configuration) throws -> any SpeechSynthesisSession {
+    func openSession(cache: SpeechCacheAccess.Configuration,
+                     reference: VoiceCloneReference? = nil) throws -> any SpeechSynthesisSession {
         #if os(iOS) && !targetEnvironment(simulator)
         return OnDeviceQwenSpeechSession(configuration: cache)
         #else
         let root = try cache.resolve()
         let accessing = root.startAccessingSecurityScopedResource()
         do {
-            guard let model = Self.snapshot(root) else { throw TTSError.cacheMissing(root.path) }
-            return try KernStrideSpeechSession(model: model, scopedRoot: accessing ? root : nil)
+            guard let model = Self.snapshot(root, voiceClone: reference != nil) else {
+                throw reference == nil ? TTSError.cacheMissing(root.path) : TTSError.cloneModelMissing(root.path)
+            }
+            return try KernStrideSpeechSession(model: model, scopedRoot: accessing ? root : nil, reference: reference)
         } catch {
             if accessing { root.stopAccessingSecurityScopedResource() }
             throw error
@@ -140,10 +206,19 @@ actor LocalTTSService {
     }
 
     enum TTSError: LocalizedError {
-        case cacheMissing(String), invalidAudio
+        case cacheMissing(String), cloneModelMissing(String), cloneReferenceMissing
+        case invalidReferenceAudio, invalidReferenceTranscript, invalidAudio
         var errorDescription: String? {
             switch self {
             case .cacheMissing(let path): return "No complete Qwen3-TTS 1.7B CustomVoice model and speech tokenizer found in HF_HOME: \(path). Choose the huggingface/hub root in Settings."
+            case .cloneModelMissing(let path):
+                return "No complete Qwen3-TTS 1.7B Base model found in HF_HOME: \(path)."
+            case .cloneReferenceMissing:
+                return String(localized: "请在朗读设置中选择声音克隆的参考音频。")
+            case .invalidReferenceAudio:
+                return String(localized: "参考音频必须是可读取的音频文件，大小不能超过 128 MiB。")
+            case .invalidReferenceTranscript:
+                return String(localized: "参考音频逐字稿不能超过 8,192 字节或包含空字符。")
             case .invalidAudio: return "The local TTS model did not produce valid audio."
             }
         }
@@ -160,6 +235,8 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         let voice: String
         var paragraph: UInt32? = nil
         var expanded_standalone_letters: Bool? = nil
+        var reference_audio: String? = nil
+        var reference_text: String? = nil
     }
 
     private struct Event: Decodable {
@@ -181,13 +258,16 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
     private let folder: URL
     private let scopedRoot: URL?
     private let usesSystemVoice: Bool
+    private let referenceAudio: String?
+    private let referenceTranscript: String?
     private var buffered = Data()
     private var closed = false
     private var busy = false
 
-    init(model: URL? = nil, scopedRoot: URL? = nil) throws {
+    init(model: URL? = nil, scopedRoot: URL? = nil, reference: VoiceCloneReference? = nil) throws {
         let folder = try KernStride.temporaryDirectory()
         do {
+            let referenceAudio = try reference?.copyAudio(to: folder).path
             let process = Process()
             let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
             if let model {
@@ -217,6 +297,8 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
             self.folder = folder
             self.scopedRoot = scopedRoot
             self.usesSystemVoice = model == nil
+            self.referenceAudio = referenceAudio
+            self.referenceTranscript = reference?.transcript
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
@@ -238,10 +320,15 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         let locales = ["chinese": "zh-CN", "english": "en-US", "japanese": "ja-JP", "korean": "ko-KR",
                        "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
                        "russian": "ru-RU", "portuguese": "pt-PT"]
-        let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        try await speak(.init(task: nil, text: text, locale: locales[language] ?? language, voice: voice,
-                              paragraph: paragraph, expanded_standalone_letters: expandedStandaloneLetters ? true : nil),
-                        consume: consume)
+        let locale = locales[language] ?? language
+        if let referenceAudio {
+            try await speak(.init(task: nil, text: text, locale: locale, voice: "",
+                                  reference_audio: referenceAudio, reference_text: referenceTranscript), consume: consume)
+        } else {
+            let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
+            try await speak(.init(task: nil, text: text, locale: locale, voice: voice, paragraph: paragraph,
+                                  expanded_standalone_letters: expandedStandaloneLetters ? true : nil), consume: consume)
+        }
     }
 
     func speakSystem(text: String, locale: String, voice: String,
@@ -335,7 +422,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         scopedRoot?.stopAccessingSecurityScopedResource()
     }
 #else
-    init(model: URL? = nil, scopedRoot: URL? = nil) throws {
+    init(model: URL? = nil, scopedRoot: URL? = nil, reference: VoiceCloneReference? = nil) throws {
         throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
     }
 

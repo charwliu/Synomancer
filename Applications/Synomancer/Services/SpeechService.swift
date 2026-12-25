@@ -106,12 +106,12 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     func prepare(_ utterance: AVSpeechUtterance) {
         guard preparation?.utterance !== utterance else { return }
         cancelPreparation()
-        let pending = Preparation(utterance, paragraph: backend.usesQwen ? nextParagraph : nil)
-        if backend.usesQwen { nextParagraph += 1 }
+        let pending = Preparation(utterance, paragraph: backend.usesParagraphStream ? nextParagraph : nil)
+        if backend.usesParagraphStream { nextParagraph += 1 }
         preparation = pending
         switch backend {
         case .native: renderNative(pending)
-        case .kernStrideSystem, .kernStrideQwen, .localQwen: prepareStream(pending)
+        case .kernStrideSystem, .kernStrideQwen, .kernStrideClone, .localQwen: prepareStream(pending)
         }
     }
 
@@ -171,7 +171,8 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         let opened: any SpeechSynthesisSession
         if backend.usesQwen {
             let cache = try await SpeechCacheAccess.speechConfiguration(in: preferences)
-            opened = try await LocalTTSService.shared.openSession(cache: cache)
+            let reference = backend == .kernStrideClone ? try VoiceCloneReference.selected(in: preferences) : nil
+            opened = try await LocalTTSService.shared.openSession(cache: cache, reference: reference)
         } else {
             opened = try KernStrideSpeechSession()
         }
@@ -586,6 +587,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var synthesizer: any SystemSpeechSynthesizing { renderedVoice ?? nativeSynthesizer }
     private lazy var kernStrideSystem = ReaderVoice(backend: .kernStrideSystem, preferences: preferences)
     private lazy var kernStrideQwen = ReaderVoice(backend: .kernStrideQwen, preferences: preferences)
+    private lazy var kernStrideClone = ReaderVoice(backend: .kernStrideClone, preferences: preferences)
     private lazy var localQwen = ReaderVoice(backend: .localQwen, preferences: preferences)
     private let speechDelegate = SpeechEventsDelegate()
     private let audioTeardownQueue = DispatchQueue(label: "SpeechSynthesizer.audioTeardown", qos: .userInteractive)
@@ -753,7 +755,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                         SpeechReadingVoice.runs(text: $0, language: nil, available: [])
                     }
                     guard !chunks.isEmpty else { self?.finish(); return }
-                    let session = try await LocalTTSService.shared.openSession(cache: cache)
+                    let reference = backend == .kernStrideClone ? try VoiceCloneReference.selected(in: settings) : nil
+                    let session = try await LocalTTSService.shared.openSession(cache: cache, reference: reference)
                     defer { Task { await session.close() } }
                     self?.segmentCount = chunks.count
                     for (index, chunk) in chunks.enumerated() {
@@ -764,7 +767,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                         let profile = LocalTTSService.profile(text: chunk.text, voiceLanguage: chunk.voice?.language,
                                                              in: settings)
                         try await session.speak(
-                            text: chunk.text, language: profile.language, speaker: profile.speaker, paragraph: UInt32(index + 1),
+                            text: chunk.text, language: profile.language, speaker: profile.speaker,
+                            paragraph: backend.usesParagraphStream ? UInt32(index + 1) : nil,
                             consume: { [weak self] chunk in
                                 try await self?.enqueue(chunk, request: request)
                             })
@@ -875,6 +879,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         case .native: reader = nativeReader
         case .kernStrideSystem: reader = kernStrideSystem
         case .kernStrideQwen: reader = kernStrideQwen
+        case .kernStrideClone: reader = kernStrideClone
         case .localQwen: reader = localQwen
         }
         reader.delegate = speechDelegate
