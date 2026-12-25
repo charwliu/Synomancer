@@ -2561,6 +2561,21 @@ Metal 16、64。修复后 Metal 为 64、128，系统后端为 63、127。回归
 resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不透明，边界以独立覆盖率验收。
 [分数像素覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十五阶段 feComposite 分数像素输出覆盖率
+
+`feComposite` 显式裁剪后的覆盖率已经写入原语结果。终点输出直接采用该结果时，合成
+阶段沿用这次覆盖率。命名结果、零偏移和零半径模糊保留原覆盖率。省略子区域时，
+若合成未应用裁剪，滤镜区域仍在输出时裁剪一次。
+[Filter Effects 1 原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+
+独立参考用 `arithmetic` 的常数项 `k4` 生成白色带 Alpha 像素，并按矩形与像素的
+交集面积计算预乘 RGBA。显式半像素边缘的角像素和边缘 Alpha 从 16、64 恢复到
+64、128。内缩子区域验证半透明常量，回归另检查省略子区域、命名结果、
+零半径模糊和 Metal 局部重放。resvg 0.51.0 在这组探针上以整数像素表示子区域的边界，
+分数边界沿用独立面积参考。
+[合成公式](https://www.w3.org/TR/filter-effects-1/#feCompositeElement) ·
+[覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -1010,6 +1010,39 @@ extension ComparisonTests {
         }
     }
 
+    func testCompositePreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let inset = CGRect(x: 8.5, y: 10.5, width: 12, height: 12)
+        let bounds = #"x="8.5" y="8.5" width="16" height="16""#
+        let insetBounds = #"x="8.5" y="10.5" width="12" height="12""#
+        let variants = [
+            ("explicit", bounds, "", region, 1.0),
+            ("implicit", "", "", region, 1.0),
+            ("inset", insetBounds, "", inset, 0.4),
+            ("named", bounds, #"<feFlood flood-color="red"/><feOffset in="ink"/>"#, region, 1.0),
+            ("zero-blur", bounds, #"<feGaussianBlur stdDeviation="0"/>"#, region, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 8, width: 12, height: 12),
+                     try PixelRegion(x: 17, y: 18, width: 10, height: 10)]
+        for (label, placement, tail, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" \(bounds)>
+                  <feComposite operator="arithmetic" k4="\(opacity)" result="ink" \(placement)/>
+                  \(tail)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "feComposite-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

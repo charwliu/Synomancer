@@ -481,7 +481,7 @@ extension SceneBuilder {
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
-        var imageResults = Set<Int>()
+        var resultsWithOutputCrop = Set<Int>()
         var flood: (area: Rect2D, color: ColorValue)?
         var standard: [String: Int] = [:]
         var alphaSurfaces: [Int: Int] = [:]
@@ -644,7 +644,7 @@ extension SceneBuilder {
                 }
                 if let clip = image.clip { options.inputCropRegions[start] = clip }
                 else { options.inputsWithDeferredCrop.insert(start) }
-                imageResults.insert(start)
+                resultsWithOutputCrop.insert(start)
             case "feDiffuseLighting", "feSpecularLighting":
                 let area = needsClip ? visible : nil
                 if let lighting = try lighting(child, map: map, area: area) {
@@ -773,6 +773,7 @@ extension SceneBuilder {
                 let backdrop = try resolve(a["in2"], previous: previous)
                 let info = try composite(a, area: area, source: source, backdrop: backdrop)
                 options.composites[steps.count] = info
+                if area != nil { resultsWithOutputCrop.insert(steps.count) }
                 steps.append(.blend(input: backdrop.index, mode: info.operation.rawValue))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
@@ -801,12 +802,16 @@ extension SceneBuilder {
         }
         if let last = steps.indices.last {
             var source = last
-            // References and zero offsets preserve the image input's edge coverage.
-            while source > 0, !imageResults.contains(source), options.inputDefinitions[source] == nil,
-                  case .offset(.zero) = steps[source] {
-                source = options.references[source] ?? source - 1
+            // Passthrough steps preserve the coverage applied earlier in the graph.
+            trace: while source > 0, !resultsWithOutputCrop.contains(source), options.inputDefinitions[source] == nil {
+                switch steps[source] {
+                case .offset(.zero), .blur(0, 0):
+                    source = options.references[source] ?? source - 1
+                default:
+                    break trace
+                }
             }
-            options.outputIsCropped = imageResults.contains(source) || (hasIsolatedPaintBlur && croppedResults.contains(last))
+            options.outputIsCropped = resultsWithOutputCrop.contains(source) || (hasIsolatedPaintBlur && croppedResults.contains(last))
         }
         // Pixel alignment protects tile inputs. A later offset must keep
         // its fractional translation, and passthrough tiles sample nothing.
