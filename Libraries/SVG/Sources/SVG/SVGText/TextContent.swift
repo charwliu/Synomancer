@@ -146,7 +146,7 @@ final class TextContent {
     private(set) var lengths: [TextLengthScope] = []
     private var paintOwners: [Int: (fill: Int, stroke: Int)] = [:]
     private(set) var styles: [Int: CSSComputedStyle] = [:]
-    private var scriptBaselines: [Int: TextBaseline] = [:]
+    private var scriptBaselines: [Int: TextBaseline.Script] = [:]
     private var decorationOwners: [Int: [Int?]] = [:]
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
@@ -175,7 +175,9 @@ final class TextContent {
 
     func resolvedBaseline(_ table: TextBaselineTable?) -> TextBaselineTable? {
         guard var table, case .script(let owner) = table.baseline else { return table }
-        table.baseline = scriptBaselines[owner] ?? .alphabetic
+        let script = scriptBaselines[owner]
+        table.baseline = script?.baseline ?? .alphabetic
+        table.scriptTag = script?.tag
         return table
     }
 

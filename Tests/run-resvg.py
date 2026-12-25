@@ -39,8 +39,8 @@ TEXT_ALPHA_POINTS = {
     "text/font-size-adjust/simple-case.svg": (315, 218),
     "text/text-anchor/coordinates-list.svg": (285, 285),
 }
-TEXT_EQUIVALENCE_CASES = {
-    EMOJIS,
+TEXT_PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2"
+TEXT_PLACEHOLDER_CASES = {
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
     "text/alignment-baseline/ideographic.svg",
@@ -48,22 +48,23 @@ TEXT_EQUIVALENCE_CASES = {
     "text/direction/rtl-with-vertical-writing-mode.svg",
     "text/dominant-baseline/reset-size.svg",
     "text/dominant-baseline/use-script.svg",
-    FONT_SHORTHAND,
-    "text/font-size-adjust/simple-case.svg",
     "text/font-size/negative-size.svg",
-    "text/kerning/10percent.svg",
-    "text/lengthAdjust/vertical.svg",
     "text/letter-spacing/large-negative.svg",
-    "text/text-anchor/coordinates-list.svg",
     "text/text/complex-grapheme-split-by-tspan.svg",
-    "text/text/compound-emojis-and-coordinates-list.svg",
-    "text/text/em-and-ex-coordinates.svg",
     "text/textPath/complex.svg",
     "text/textPath/with-baseline-shift-and-rotate.svg",
     "text/word-spacing/large-negative.svg",
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
-} | TEXT_ALPHA_POINTS.keys()
+}
+TEXT_EQUIVALENCE_CASES = TEXT_PLACEHOLDER_CASES | TEXT_ALPHA_POINTS.keys() | {
+    EMOJIS,
+    FONT_SHORTHAND,
+    "text/kerning/10percent.svg",
+    "text/lengthAdjust/vertical.svg",
+    "text/text/compound-emojis-and-coordinates-list.svg",
+    "text/text/em-and-ex-coordinates.svg",
+}
 LIGHTING_EQUIVALENCE_CASES = {
     POINT_SPECULAR, HSLA_SPECULAR, SPOT_SPECULAR, SPOT_SPECULAR_EXPONENT, SPOT_SPECULAR_CONSTANT,
     POINT_BOUNDING_BOX, SPOT_BOUNDING_BOX,
@@ -879,6 +880,8 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
+        if name in TEXT_PLACEHOLDER_CASES:
+            row["referenceKind"] = "placeholder"
         if name not in selected or backend not in BACKENDS:
             verdict = "unexpected"
         elif survey and name not in known_cases and name not in equivalents and name not in SMOKE:
@@ -934,6 +937,10 @@ def main():
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
         raise SystemExit("Empty or invalid case selection")
+    for case in sorted(TEXT_PLACEHOLDER_CASES.intersection(selected)):
+        png = (SUITE / "tests" / case).with_suffix(".png")
+        if hashlib.sha256(png.read_bytes()).hexdigest() != TEXT_PLACEHOLDER_SHA256:
+            raise SystemExit(f"Text placeholder reference changed: {case}")
 
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))

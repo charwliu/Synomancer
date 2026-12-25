@@ -262,7 +262,8 @@ extension SVGTextRequest {
             let face = try faces[run.font] ?? shaped.fonts.face(run.font)
             faces[run.font] = face
             let metrics = face.metrics
-            let needsScript = face.baselines != nil && (baselineTable != nil || vertical && !legacyVerticalBaseline)
+            let needsScript = face.baselines != nil && (baselineTable.map { !$0.usesScriptDefault }
+                                                        ?? (vertical && !legacyVerticalBaseline))
             let script = needsScript ? try TextBaseline.scriptTag(for: c.source) : nil
             // Legacy SVG tb centers sideways text on the x-height. Modern
             // vertical modes use the midpoint of the typographic extents.

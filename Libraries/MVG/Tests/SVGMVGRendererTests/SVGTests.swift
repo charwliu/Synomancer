@@ -146,6 +146,51 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testDominantScriptKeepsOneBASEScriptAcrossMixedRuns() async throws {
+        let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
+                                                   subdirectory: "Fixtures"))
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
+        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
+        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        // The fixture's Han row defaults to -160 units/em and the Latin row to 0.
+        let cases = [
+            (#"<text x="20 65 115" y="60" dominant-baseline="use-script">水A水</text>"#,
+             #"<text x="20 65 115" y="53.6">水A水</text>"#),
+            (#"<text x="20 65 115" y="60" dominant-baseline="use-script">A水A</text>"#,
+             #"<text x="20 65 115" y="60">A水A</text>"#),
+            (#"<text x="20" y="60" dominant-baseline="use-script">水<tspan x="65" font-size="60" dominant-baseline="reset-size">A</tspan><tspan x="115" font-size="60" dominant-baseline="no-change">水</tspan></text>"#,
+             #"<text x="20" y="53.6">水<tspan x="65" y="50.4" font-size="60">A</tspan><tspan x="115" y="53.6" font-size="60">水</tspan></text>"#),
+            (#"<text x="20" y="60" dominant-baseline="use-script">水<tspan x="65" dominant-baseline="use-script">A</tspan><tspan x="115">水</tspan></text>"#,
+             #"<text x="20" y="53.6">水<tspan x="65" y="60">A</tspan><tspan x="115" y="53.6">水</tspan></text>"#),
+            (##"<defs><path id="guide" d="M20 60H200"/></defs><text dominant-baseline="use-script"><textPath href="#guide" x="0 45 95">水A水</textPath></text>"##,
+             ##"<defs><path id="guide" d="M20 53.6H200"/></defs><text><textPath href="#guide" x="0 45 95">水A水</textPath></text>"##),
+            (#"<text x="120" y="20 65 110" writing-mode="vertical-rl" dominant-baseline="use-script">水A水</text>"#,
+             #"<g writing-mode="vertical-rl"><text x="135" y="20" alignment-baseline="central">水</text><text x="127" y="65" alignment-baseline="alphabetic">A</text><text x="135" y="110" alignment-baseline="central">水</text></g>"#),
+            (#"<text writing-mode="vertical-rl" dominant-baseline="use-script"><tspan font-size="0">ไทยไทย</tspan><tspan x="120" y="60">A</tspan></text>"#,
+             #"<text x="129.2" y="60" writing-mode="vertical-rl" alignment-baseline="alphabetic">A</text>"#),
+        ]
+        for provider in providers {
+            func scene(_ body: String) throws -> SVGScene {
+                let xml = """
+                <svg width="200" height="180" font-family="GC Baseline Test" font-size="40">\(body)</svg>
+                """
+                return try SVGDocument(data: Data(xml.utf8), source: "dominant-script.svg", limits: SVGLimits())
+                    .scene(text: provider)
+            }
+            for (body, explicit) in cases {
+                let actual = try scene(body)
+                let control = try scene(explicit)
+                let system = try renderSystemSVG(actual, width: 200, height: 180)
+                let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+                XCTAssertTrue(try renderSystemSVG(control, width: 200, height: 180) == system, body)
+                let expectedMetal = try await renderSVG(SVGMVGDocument(scene: control))
+                XCTAssertTrue(expectedMetal == metal, body)
+                XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+                XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
+            }
+        }
+    }
+
     func testLegacyVerticalRotatedTextLengthMatchesExplicitTransform() async throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
