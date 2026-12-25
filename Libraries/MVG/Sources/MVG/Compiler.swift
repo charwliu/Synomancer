@@ -100,6 +100,7 @@ struct Compiler {
             switch command {
             case .child(let child, _, _, _): lists = [child]
             case .effect(let effect): lists = effect.lists
+            case .pattern(let pattern): lists = [pattern.tile]
             default: continue
             }
             for child in lists {

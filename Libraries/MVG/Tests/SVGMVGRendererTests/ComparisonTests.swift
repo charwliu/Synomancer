@@ -403,7 +403,7 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(output.suffix(128 * 32 * 4).contains { $0 > 128 })
     }
 
-    func testRejectExcessivePattern() throws {
+    func testTinyPatternUsesBoundedRecording() async throws {
         let pattern = try scene("""
           <svg width="64" height="64">
             <defs><pattern id="p" width="0.1" height="0.1" patternUnits="userSpaceOnUse">
@@ -412,9 +412,11 @@ final class ComparisonTests: XCTestCase {
             <rect width="64" height="64" fill="url(#p)"/>
           </svg>
           """)
-        XCTAssertThrowsError(try SVGRecorder.record(pattern)) {
-            guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
-        }
+        XCTAssertEqual(try SVGRecorder.record(pattern).commandCount, 1)
+        let pixels = try await compare(pattern, label: "tiny-pattern", replayRegions: [
+            PixelRegion(x: 17, y: 19, width: 21, height: 24),
+        ])
+        XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).allSatisfy { pixels[$0] == 255 })
     }
 
     func testColorGlyphSizesIndependentOfOrder() async throws {
@@ -952,38 +954,30 @@ extension ComparisonTests {
         return min(1, max(0, (period / 2 + half - offset) / spacing))
     }
 
-    func testQuartzOverlappingPatternFractionalRepeat() throws {
+    func testOverlappingPatternFractionalRepeat() async throws {
         let variants: [(String, Int, CGSize, CGPoint, Bool, Double)] = [
             ("translated", 64, CGSize(width: 8, height: 8), CGPoint(x: 0.25, y: 0.5), false, 1),
-            ("translated mirror", 64, CGSize(width: 8, height: 8), CGPoint(x: 64.25, y: 64.5), true, 1),
-            ("fractional period", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 0.25, y: 0.5), false, 1),
-            ("fractional period mirror", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 64.25, y: 64.5), true, 1),
+            ("translated-mirror", 64, CGSize(width: 8, height: 8), CGPoint(x: 64.25, y: 64.5), true, 1),
+            ("fractional-period", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 0.25, y: 0.5), false, 1),
+            ("fractional-period-mirror", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 64.25, y: 64.5), true, 1),
             ("translucent", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 0.25, y: 0.5), false, 0.5),
-            ("dense mirror", 448, CGSize(width: 1.25, height: 1.25), CGPoint(x: 448.25, y: 448.5), true, 1),
+            ("dense-mirror", 448, CGSize(width: 1.25, height: 1.25), CGPoint(x: 448.25, y: 448.5), true, 1),
         ]
         for (label, side, period, phase, mirror, blueAlpha) in variants {
             let drawing = try overlappingPattern(width: side, height: side, period: period, phase: phase,
                                                  mirror: mirror, blueAlpha: blueAlpha)
-            let actual = try system(drawing, side, side)
+            XCTAssertEqual(try SVGRecorder.record(drawing).commandCount, 1, label)
             let direction = mirror ? -1.0 : 1.0
-            var maximum = 0
-            var worst = ""
-            for y in 0..<side {
+            try await checkPaintBlurPixels(drawing, label: "periodic-pattern-\(label)", regions: [
+                PixelRegion(x: 5, y: side / 2 - 5, width: 17, height: 16),
+                PixelRegion(x: side - 21, y: side - 19, width: 18, height: 16),
+            ]) { x, y in
+                let horizontal = halfTileResponse(direction * (Double(x) + 0.5 - phase.x), period: period.width)
                 let vertical = halfTileResponse(direction * (Double(y) + 0.5 - phase.y), period: period.height)
-                for x in 0..<side {
-                    let horizontal = halfTileResponse(direction * (Double(x) + 0.5 - phase.x), period: period.width)
-                    let green = horizontal * vertical
-                    let blue = (1 - green) * (255 * blueAlpha).rounded()
-                    let expected = [0, 255 * green, blue, 255 * green + blue].map { Int($0.rounded()) }
-                    let start = (y * side + x) * 4
-                    let error = zip(actual[start..<start+4], expected).map { abs(Int($0) - $1) }.max() ?? 0
-                    if error > maximum {
-                        maximum = error
-                        worst = "\(x),\(y): \(Array(actual[start..<start+4])) expected \(expected)"
-                    }
-                }
+                let green = horizontal * vertical
+                let blue = (1 - green) * (255 * blueAlpha).rounded()
+                return [0, 255 * green, blue, 255 * green + blue].map { UInt8($0.rounded()) }
             }
-            XCTAssertLessThanOrEqual(maximum, 1, "\(label) \(worst)")
         }
     }
 
@@ -998,6 +992,16 @@ extension ComparisonTests {
         ]) { x, y in
             let green = (side - x) % 4 < 2 && (side - y) % 4 < 2
             return green ? [0, 255, 0, 255] : [0, 0, 255, 255]
+        }
+    }
+
+    func testOversizedPatternUsesBoundedVectorReplay() async throws {
+        let drawing = try overlappingPattern(width: 64, height: 48, period: CGSize(width: 20_000, height: 4),
+                                             phase: .zero, mirror: false)
+        try await checkPaintBlurPixels(drawing, label: "oversized-pattern", regions: [
+            PixelRegion(x: 15, y: 9, width: 19, height: 20),
+        ]) { _, y in
+            y % 4 < 2 ? [0, 255, 0, 255] : [0, 0, 255, 255]
         }
     }
 

@@ -76,6 +76,8 @@ final class PageReplay {
     var atlasBuilder: AtlasBuilder?
     var scene: Scene
     var textures: [RasterSource] = []
+    var patternSlots: [PatternRasterKey: Int] = [:]
+    var remainingPatternFallbackCommands = 100_000
     private struct TextureKey: Hashable {
         let image: ObjectIdentifier
         let tint: RGBA?
@@ -113,8 +115,8 @@ final class PageReplay {
         try Task.checkCancellation()
     }
 
-    private func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend,
-                        clipToBounds: Bool = true) throws {
+    func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend,
+                clipToBounds: Bool = true) throws {
         guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
         if clipToBounds {
             let boundary = try RecordedPath(plan.bounds.mvgPath)
@@ -191,6 +193,8 @@ final class PageReplay {
             case .end: scene.endClip()
             case .effect(let layer):
                 try composite(layer, in: plan, transform: transform)
+            case .pattern(let pattern):
+                try drawPattern(pattern, in: plan, transform: transform)
             case .child(let child, let matrix, let alpha, let mode):
                 guard let next = plan.children[child.id] else { throw MVGError.invalidResource }
                 try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode)

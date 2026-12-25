@@ -52,6 +52,7 @@ enum Command: Sendable {
     case image(ImageID, Rect2D, GraphicsState)
     case text(RecordedRun, RasterBrush, GraphicsState)
     case effect(EffectLayer)
+    case pattern(RecordedPattern)
     case child(DisplayList, Affine2D, Float, Blend)
     case clip(RecordedPath, Affine2D, FillRule, Float, Blend)
     case end
@@ -306,6 +307,17 @@ public final class MVGRecorder: MVGContext {
         guard recording.depth < 64 else { throw MVGError.capacityExceeded }
         let placement = try transform.compose(matrix.checked()).checked()
         commands.append(.child(child, placement, Float(opacity) * state.fill, state.blend))
+        depth = max(depth, recording.depth + 1)
+    }
+
+    package func fillPattern(_ path: [PathElement2D], rule: FillRule, tile: DisplayList,
+                             tileToUser: Affine2D) throws {
+        try writable()
+        guard let recording = tile.storage as? Recording else { throw MVGError.invalidResource }
+        guard recording.depth < 64 else { throw MVGError.capacityExceeded }
+        let shape = try RecordedPath(path)
+        commands.append(.pattern(.init(tile: tile, shape: shape, rule: rule,
+                                       tileToUser: try tileToUser.checked(), state: state)))
         depth = max(depth, recording.depth + 1)
     }
 

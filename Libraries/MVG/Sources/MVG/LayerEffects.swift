@@ -311,6 +311,8 @@ extension Recording {
                         height = max(height, try child.recordingDepth + 1)
                     case .effect(let layer):
                         for child in layer.lists { height = max(height, try child.recordingDepth + 1) }
+                    case .pattern(let pattern):
+                        height = max(height, try pattern.tile.recordingDepth + 1)
                     default: break
                     }
                     index += 1

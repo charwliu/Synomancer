@@ -191,6 +191,7 @@ public struct Scene: Sendable {
         let stroke: Stroke?
         let operation: Operation
         var nearestImage = false
+        var periodicImage = false
     }
     var draws: [Draw] = []
     public var background: RGBA

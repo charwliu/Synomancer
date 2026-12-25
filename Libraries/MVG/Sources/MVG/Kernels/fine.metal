@@ -453,14 +453,27 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
 
                         atlas_uv = (atlas_uv + image.atlas_offset) - float2(0.5f);
 
-                        float2 atlas_uv_clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
-                        float4 uv_quad = float4(floor(atlas_uv_clamped), ceil(atlas_uv_clamped));
-
-                        float2 uv_frac = fract(atlas_uv_clamped);
-                        // Sharpen magnified edges with a monotone cubic weight.
-                        // Keep linear filtering along unscaled and minified axes.
-                        float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
-                        uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));
+                        float4 uv_quad;
+                        float2 uv_frac;
+                        if (image.quality == IMAGE_QUALITY_MEDIUM) {
+                            // The rasterized vector tile is periodic in both axes.
+                            // Wrap each neighbor after subtracting the half-texel.
+                            float2 lower = floor(atlas_uv) - image.atlas_offset;
+                            float4 neighbors = float4(lower, lower + 1.0f);
+                            float4 size = image.extents.xyxy;
+                            neighbors = select(neighbors, neighbors + size, neighbors < 0.0f);
+                            uv_quad = select(neighbors, neighbors - size, neighbors >= size) + image.atlas_offset.xyxy;
+                            // Use the same fixed interpolation grid after local replay
+                            // rebases the affine transform around a different sample origin.
+                            uv_frac = floor(fract(atlas_uv) * 256.0f + 0.5f) / 256.0f;
+                        } else {
+                            float2 clamped = clamp(atlas_uv, image.atlas_offset, atlas_max);
+                            uv_quad = float4(floor(clamped), ceil(clamped));
+                            uv_frac = fract(clamped);
+                            // Sharpen magnified edges with a monotone cubic weight.
+                            float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
+                            uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));
+                        }
 
                         float4 a = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL
                                                           ? external_images[image.resource_index].read(

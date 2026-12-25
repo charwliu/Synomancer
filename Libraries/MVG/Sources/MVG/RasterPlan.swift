@@ -8,6 +8,7 @@ enum RasterSource: Sendable {
     case text(Scene, [RasterSource])
     case atlas(AtlasPage)
     case effect(EffectRaster)
+    case pattern(LayerRaster, PixelRect)
 }
 
 struct BitmapUpload: Sendable {
@@ -81,7 +82,8 @@ private extension Scene.Draw {
     func remap(_ slot: Int) -> Self {
         guard case .paint(.image(_, let opacity, let mode)) = operation else { return self }
         return .init(path: path, transform: transform, rule: rule, stroke: stroke,
-                     operation: .paint(.image(slot, opacity: opacity, extend: mode)), nearestImage: nearestImage)
+                     operation: .paint(.image(slot, opacity: opacity, extend: mode)),
+                     nearestImage: nearestImage, periodicImage: periodicImage)
     }
 }
 
@@ -137,6 +139,9 @@ struct RasterPlan: Sendable {
             switch source {
             case .effect(let layer):
                 ids[ids.count - 1] = try appendEffect(layer, aa: aa)
+            case .pattern(let tile, let size):
+                surfaces.append(.init(width: size.width, height: size.height, floating: wide))
+                try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size)
             case .bitmap(let image, let tint):
                 surfaces.append(.init(width: image.width, height: image.height,
                                       upload: .init(image: image, tint: tint), floating: wide))

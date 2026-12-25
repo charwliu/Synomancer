@@ -131,13 +131,9 @@ private final class Builder {
                     for (path, paint) in fills { try r.draw(path: path, paint: paint) }
                     continue
                 }
-                try r.save()
-                try r.clip(elements, rule: fillRule)
-                try r.concat(t)
-                let bounds = try PathMeasure(elements, tolerance: 0.1).bounds
-                let box = try bounds.applying(t.inverted())
-                try pattern(id, tile: area, box: box, into: r, depth: depth, world: parent.compose(r.transform))
-                try r.restore()
+                let world = try parent.compose(r.transform).compose(t)
+                let tile = try pattern(id, tile: area, depth: depth, world: world)
+                try r.fillPattern(elements, rule: fillRule, tile: tile, tileToUser: t)
             }
         }
         if grouped { throw MVGError.invalidState }
@@ -255,8 +251,7 @@ private final class Builder {
         return list
     }
 
-    private func pattern(_ id: SVGInstance, tile: Rect2D, box: Rect2D, into r: MVGRecorder,
-                         depth: Int, world: Affine2D) throws {
+    private func pattern(_ id: SVGInstance, tile: Rect2D, depth: Int, world: Affine2D) throws -> DisplayList {
         guard let stream = scene.definitions[id] else { throw MVGError.invalidResource }
         // Tile translations change placement, but not the pen used for fixed strokes.
         let linear = Affine2D(a: world.a, b: world.b, c: world.c, d: world.d, tx: 0, ty: 0)
@@ -264,31 +259,14 @@ private final class Builder {
         if tiles[key] == nil {
             let start = remaining
             let child = try recorder(tile)
-            try child.beginLayer(.init(bounds: tile, opacity: 1))
             try record(stream, into: child, depth: depth + 1, parent: linear)
-            try child.endLayer()
             let list = try child.finish()
-            // Charge the transitive replay cost per instance, including nested tiles.
+            // Charge a single rasterized tile, including its nested content.
             tiles[key] = (list, max(1, list.commandCount) + start - remaining)
             remaining = start
         }
-        guard let child = tiles[key] else { throw MVGError.invalidResource }
-        func range(_ low: CGFloat, _ high: CGFloat, _ origin: CGFloat, _ size: CGFloat) throws -> Range<Int> {
-            let a = floor((low - origin) / size), b = ceil((high - origin) / size)
-            guard abs(a) < 1e12, abs(b) < 1e12, a <= b else { throw MVGError.capacityExceeded }
-            return Int(a)..<Int(b)
-        }
-        let xs = try range(box.minX, box.maxX, tile.minX, tile.width)
-        let ys = try range(box.minY, box.maxY, tile.minY, tile.height)
-        guard !xs.isEmpty, !ys.isEmpty else { return }
-        guard xs.count <= remaining / child.cost / ys.count else { throw MVGError.capacityExceeded }
-        remaining -= xs.count * ys.count * child.cost
-        for y in ys {
-            for x in xs {
-                try Task.checkCancellation()
-                let offset = Affine2D(translationX: CGFloat(x) * tile.width, y: CGFloat(y) * tile.height)
-                try r.draw(list: child.list, transform: offset, opacity: 1)
-            }
-        }
+        guard let child = tiles[key], child.cost <= remaining else { throw MVGError.capacityExceeded }
+        remaining -= child.cost
+        return child.list
     }
 }

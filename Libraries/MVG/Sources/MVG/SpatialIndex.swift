@@ -88,6 +88,8 @@ struct SpatialIndex: Sendable {
                 add(rect.applying(state.transform))
             case .effect(let effect):
                 add(effect.content.bounds.applying(effect.placement))
+            case .pattern(let pattern):
+                if !pattern.shape.path.isEmpty { add(pattern.shape.bounds.applying(pattern.state.transform)) }
             case .child(let list, let placement, _, _):
                 add(list.bounds.applying(placement))
             case .text(let run, _, let state):
