@@ -295,6 +295,13 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/text/em-and-ex-coordinates.svg":
             // The pinned Noto Sans Regular face has sxHeight 536 and 1,000 units/em.
             replacements = [(#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)]
+        case "text/textPath/mixed-children-1.svg":
+            replacements = [(#"<tspan id="tspan1" fill="green">"#,
+                             #"<tspan id="tspan1" x="180" y="100" fill="green">"#)]
+        case "text/textPath/mixed-children-2.svg":
+            replacements = [(#"<tspan id="tspan1" fill="green">"#,
+                             #"<tspan id="tspan1" x="80" y="100" fill="green">"#),
+                            ("\n        .\n", "\n        <tspan x=\"180\" y=\"100\">.</tspan>\n")]
         case "text/textPath/link-to-rect.svg":
             replacements = [(#"<text id="text1""#,
                              #"<defs><path id="rect-guide" d="M40 40H160V160H40Z"/></defs><text id="text1""#),
@@ -446,10 +453,11 @@ final class ResvgSuiteTests: XCTestCase {
             if case .glyphs(let layout, _) = command { return layout }
             return nil
         }.first, name)
-        let glyphsOnCircle = try XCTUnwrap(actual.commands.compactMap { command -> SVGTextLayout? in
+        let actualLayouts = actual.commands.compactMap { command -> SVGTextLayout? in
             if case .glyphs(let layout, _) = command { return layout }
             return nil
-        }.first, name)
+        }
+        let glyphsOnCircle = try XCTUnwrap(actualLayouts.first, name)
         let cells = try part.geometry.selection(part.geometry.mapping.coverage)
         let circleCells = try glyphsOnCircle.geometry.selection(glyphsOnCircle.geometry.mapping.coverage)
         XCTAssertEqual(part.text.runs.count, 7, name)
@@ -483,7 +491,16 @@ final class ResvgSuiteTests: XCTestCase {
             lines += "<path d=\"M\(coordinates(a))L\(coordinates(b))\" fill=\"none\" stroke=\"black\" stroke-width=\"\(run.fontSize / 16)\"/>"
             distance += advance + 5
         }
-        let tail = String(source[start..<path.lowerBound])
+        // The path closes at its start, displaced by the negative startOffset.
+        // Place the straight continuation at the analytic point on the circle.
+        let angle = Double.pi - 10.0 / 60
+        let end = Point2D(x: 100 + 60 * cos(angle), y: 100 + 60 * sin(angle))
+        let continuation = try XCTUnwrap(actualLayouts.dropFirst().first, name)
+        let firstCaret = try XCTUnwrap(continuation.geometry.mapping.carets.first, name)
+        XCTAssertEqual(firstCaret.position.x, end.x, accuracy: 0.05, name)
+        XCTAssertEqual(firstCaret.position.y, end.y, accuracy: 0.05, name)
+        let tail = String(source[start..<path.lowerBound]).replacingOccurrences(
+            of: #"<text id="text1""#, with: "<text id=\"text1\" x=\"\(end.x)\" y=\"\(end.y)\"")
         source.replaceSubrange(start..<close.upperBound, with: lines + "<path d=\"\(ink)\" fill=\"black\"/>" + tail)
         return Data(source.utf8)
     }

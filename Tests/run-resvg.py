@@ -57,7 +57,11 @@ TEXT_PLACEHOLDER_CASES = {
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
 }
-TEXT_EQUIVALENCE_CASES = TEXT_PLACEHOLDER_CASES | TEXT_ALPHA_POINTS.keys() | {
+TEXT_PATH_CONTINUATION_CASES = {
+    "text/textPath/mixed-children-1.svg",
+    "text/textPath/mixed-children-2.svg",
+}
+TEXT_EQUIVALENCE_CASES = TEXT_PLACEHOLDER_CASES | TEXT_ALPHA_POINTS.keys() | TEXT_PATH_CONTINUATION_CASES | {
     EMOJIS,
     FONT_SHORTHAND,
     "text/kerning/10percent.svg",
@@ -850,7 +854,7 @@ WHITE_MATTE_CASES = {
 
 def expected_pixel_status(case, backend, text_backend, profile):
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
-        if case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
+        if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
             return "match"
         return "difference"
     if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:

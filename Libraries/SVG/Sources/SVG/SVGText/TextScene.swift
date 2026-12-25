@@ -277,9 +277,16 @@ extension SceneBuilder {
         for (index, part) in content.parts.enumerated() {
             try Task.checkCancellation()
             if part.pathID != pathID {
+                let first = content.positions[part.range.lowerBound]
+                if part.pathID == nil, let guide = line, first.x == nil, first.y == nil {
+                    // Resume ordinary text at the end of the guide. A closed
+                    // guide completes a lap at its offset starting point.
+                    cursor = try guide.measure.sample(distance: guide.closed ? guide.offset : guide.measure.length).point
+                } else {
+                    cursor = .zero
+                }
                 pathID = part.pathID
                 line = try pathID.map { try textPath($0, user: user, world: world) }
-                cursor = .zero
             }
             let input = try map.range(part.range, in: .unicodeScalar)
             let placements = try part.range.map { i -> SVGTextPlacement in

@@ -864,6 +864,35 @@ extension TextTests {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
         }
     }
+
+    func testTextAfterPathContinuesAtTheGuideEndpoint() throws {
+        let cases = [
+            (#"<textPath path="M30 40H130V65">A</textPath>"#, "", Point2D(x: 130, y: 65)),
+            (#"<textPath path="M30 40H130V65" startOffset="999">A</textPath>"#, "", Point2D(x: 130, y: 65)),
+            (#"<textPath path="M30 40H130V65" side="right">A</textPath>"#, "", Point2D(x: 30, y: 40)),
+            (#"<textPath path="M30 40H130V65H30Z" startOffset="-10">A</textPath>"#, "", Point2D(x: 30, y: 50)),
+            (#"<textPath path="M30 40H130V65H30Z" startOffset="10%">A</textPath>"#,
+             #"writing-mode="tb""#, Point2D(x: 55, y: 40)),
+            (##"<textPath href="#guide">A</textPath>"##, "", Point2D(x: 148, y: 74)),
+            (#"<textPath path="M30 40H130 M80 95H150">A</textPath>"#, "", Point2D(x: 150, y: 95)),
+        ]
+        for (guide, mode, anchor) in cases {
+            let result = try scene("""
+            <defs><path id="guide" transform="translate(18 9)" d="M30 40H130V65"/></defs>
+            <text font-size="20" \(mode)>\(guide)水<tspan x="240" y="180">木</tspan></text>
+            """, provider: NativeVerticalText())
+            let tail = try XCTUnwrap(layouts(result).dropLast().last)
+            let caret = try XCTUnwrap(tail.geometry.mapping.carets.first?.position)
+            XCTAssertEqual(caret.x, anchor.x, accuracy: 1e-8, guide)
+            XCTAssertEqual(caret.y, anchor.y, accuracy: 1e-8, guide)
+            let positioned = try XCTUnwrap(layouts(result).last?.geometry.mapping.carets.first?.position)
+            XCTAssertEqual(positioned, Point2D(x: 240, y: 180), guide)
+        }
+        let anchored = try scene("""
+        <text><textPath path="M30 40H130">A</textPath><tspan x="220" y="150">B</tspan></text>
+        """, provider: NativeVerticalText())
+        XCTAssertEqual(layouts(anchored).last?.geometry.mapping.carets.first?.position, Point2D(x: 220, y: 150))
+    }
 }
 
 extension TextTests {
