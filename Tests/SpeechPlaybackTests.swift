@@ -289,6 +289,14 @@ struct SpeechPlaybackTests {
         let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
         precondition(english.count == 1 && english[0].voice?.language == "en-US")
         precondition(english.map { SpeechReadingVoice.spokenText($0, usesQwen: false) } == ["A book that I read."])
+        for (source, language) in [
+            ("嘎！", "zh-CN"), ("“嘎！”", "zh-CN"), ("嘿！", "zh-CN"), ("“嘿！”", "zh-CN"),
+            ("Help!", "en-US"), ("“Help!”", "en-US"), ("“嘿！”劳莉追着那只鸟跑。", "zh-CN"),
+        ] {
+            let runs = SpeechReadingVoice.runs(text: source, language: language, available: [])
+            precondition(runs.map(\.text) == [source])
+            precondition(runs.map { SpeechReadingVoice.spokenText($0, usesQwen: true) } == [source])
+        }
         let japan = SpeechReadingVoice.runs(text: "日本語の朗読 sample", language: "ja", available: [])
         precondition(japan.count == 1 && japan[0].voice?.language == "ja-JP")
 
