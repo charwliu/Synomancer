@@ -536,13 +536,33 @@ struct ReaderLibraryView: View {
         if isReadingWindow {
             return ReaderTabBar(tabs: readingTabs, select: { selection in
                 if selection == .library { revealLibrary() }
-            }, close: { readingTabs.close($0) }, showsLibraryTab: false, standalone: true)
+            }, close: { readingTabs.close($0) }, showsLibraryTab: false, standalone: true,
+               closePublication: closePadPublication)
         }
         #endif
         guard !isReadingWindow, usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
               !readingTabs.books.isEmpty else { return nil }
         return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) },
-                            showsLibraryTab: !usesSeparateReadingPage)
+                            showsLibraryTab: !usesSeparateReadingPage, closePublication: closePadPublication)
+    }
+
+    private var closePadPublication: (() -> Void)? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              case .book(let id) = selection,
+              let book = readingTabs.books.first(where: { $0.id == id }),
+              book.format == .pdf || book.format == .epub else { return nil }
+        return {
+            if let readingWindowID {
+                saveReadingPositionsBeforeSuspension()
+                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+            } else {
+                readingTabs.close(id)
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {

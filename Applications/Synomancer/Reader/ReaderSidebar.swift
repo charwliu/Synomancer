@@ -654,7 +654,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             if showsPublicationBackButton {
                 #if os(iOS)
                 if let tabBar {
-                    ReaderLibraryBackButton { tabBar.select(.library) }
+                    ReaderPublicationExitButton(tabBar: tabBar)
                     if !showsPublicationTabStrip && !tabBar.standalone { tabBar.navigationMenu }
                 }
                 #endif
@@ -776,7 +776,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 if tabBar.showsLibraryTab {
                     Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
                 } else {
-                    ReaderLibraryBackButton(followsTheme: usesGroupedDocumentToolbar) { tabBar.select(.library) }
+                    ReaderPublicationExitButton(tabBar: tabBar, followsTheme: usesGroupedDocumentToolbar)
                 }
             }
             #endif

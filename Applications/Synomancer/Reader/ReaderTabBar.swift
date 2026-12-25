@@ -111,18 +111,26 @@ struct ReaderBookToolbar: View {
     }
 }
 
-struct ReaderLibraryBackButton: View {
+struct ReaderPublicationExitButton: View {
     @Environment(\.colorScheme) private var colorScheme
+    let tabBar: ReaderTabBar
     var followsTheme = false
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            ReaderRoundButtonLabel(symbol: "chevron.backward", dark: followsTheme && colorScheme == .dark)
+        let close = tabBar.closePublication
+        Button {
+            if let close {
+                close()
+            } else {
+                tabBar.select(.library)
+            }
+        } label: {
+            ReaderRoundButtonLabel(symbol: close == nil ? "chevron.backward" : "xmark",
+                                   dark: followsTheme && colorScheme == .dark)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Back")
-        .accessibilityIdentifier("ReaderPublicationBack")
+        .accessibilityLabel(Text(close == nil ? "Back" : "Close"))
+        .accessibilityIdentifier(close == nil ? "ReaderPublicationBack" : "ReaderPublicationClose")
     }
 }
 
@@ -138,6 +146,7 @@ struct ReaderTabBar: View {
     var comparisonTitle: ((String) -> String?)? = nil
     var closeComparison: ((String) -> Void)? = nil
     var openNewTab: (() -> Void)?
+    var closePublication: (() -> Void)?
 
     var body: some View {
         Group {

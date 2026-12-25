@@ -4962,7 +4962,7 @@ struct ReaderPDFView: View {
         #else
         HStack(spacing: 8) {
             if let tabBar {
-                ReaderLibraryBackButton(followsTheme: true) { tabBar.select(.library) }
+                ReaderPublicationExitButton(tabBar: tabBar, followsTheme: true)
             }
             Menu {
                 displayOptionsActions
