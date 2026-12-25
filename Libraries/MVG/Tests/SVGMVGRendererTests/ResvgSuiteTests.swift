@@ -39,6 +39,8 @@ final class ResvgSuiteTests: XCTestCase {
     private static let patternOverflow = "paint-servers/pattern/overflow=visible.svg"
     private static let usePatternBounds = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
     private static let nestedPattern = "paint-servers/pattern/out-of-order-referencing.svg"
+    private static let repeatFilterURL = "filters/filter-functions/two-exact-urls.svg"
+    private static let grayscaleAfterURL = "filters/filter-functions/url-and-grayscale.svg"
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -279,6 +281,23 @@ final class ResvgSuiteTests: XCTestCase {
             return Self.explicitUsePatternBounds()
         case Self.nestedPattern:
             return Self.explicitNestedPattern()
+        case Self.repeatFilterURL, Self.grayscaleAfterURL:
+            // The default 10% margin around [20, 180]² gives [4, 196]².
+            // With a solid source, the blur changes coverage only, so CSS
+            // grayscale can be applied to the source color in the control.
+            let repeated = name == Self.repeatFilterURL
+            let secondBlur = repeated ? #"<feGaussianBlur stdDeviation="4"/>"# : ""
+            let gray = (46 * 0.2126 + 139 * 0.7152 + 87 * 0.0722) / 255 * 100
+            let fill = repeated ? "seagreen" : "rgb(\(gray)%,\(gray)%,\(gray)%)"
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <filter id="b" filterUnits="userSpaceOnUse" x="4" y="4" width="192" height="192">
+                <feGaussianBlur stdDeviation="4"/>\(secondBlur)
+              </filter>
+              <rect x="20" y="20" width="160" height="160" fill="\(fill)" filter="url(#b)"/>
+              <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+            </svg>
+            """.utf8)
         case Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth:
             // Compare explicit fill geometry, including the fixture's frame.
             let shape: String
@@ -1059,7 +1078,18 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
-        result.equivalentPixels = actual == control
+        let convolution = ConvolutionReference.includes(result.name)
+        let expected: [UInt8]
+        if convolution {
+            guard let pixels = ConvolutionReference.pixels(result.name, over: control) else {
+                result.equivalentPixels = false
+                return
+            }
+            expected = pixels
+        } else {
+            expected = control
+        }
+        result.equivalentPixels = actual == expected
         let transformedTile = result.name == "filters/feTile/complex-transform.svg"
         let colorDodge = result.name == Self.colorDodge
         let expandedLineJoin = result.name == Self.arcLineJoin || result.name == Self.clippedMiterJoin
@@ -1070,16 +1100,18 @@ final class ResvgSuiteTests: XCTestCase {
         let singularPattern = result.name == Self.singularPatternTransform
         let patternOverflow = result.name == Self.patternOverflow
         let nestedPattern = result.name == Self.nestedPattern
+        let filterList = result.name == Self.repeatFilterURL || result.name == Self.grayscaleAfterURL
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
-                || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow,
-              actual.count == control.count else { return }
+                || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
+                || convolution || filterList,
+              actual.count == expected.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
             var maxDelta = 0
             for channel in index..<(index + 4) {
-                let delta = abs(Int(actual[channel]) - Int(control[channel]))
+                let delta = abs(Int(actual[channel]) - Int(expected[channel]))
                 sum += delta
                 maxDelta = max(maxDelta, delta)
             }
@@ -1089,6 +1121,18 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if convolution {
+            if !ConvolutionReference.requiresExactPixels(result.name) {
+                result.equivalentPixels = mean <= 0.2 && outliers == 0
+            }
+            return
+        }
+        if filterList {
+            if result.name == Self.grayscaleAfterURL {
+                result.equivalentPixels = mean <= 0.15 && outliers == 0
+            }
+            return
+        }
         if singularPattern { return } // Require byte equality with the stroke-only control.
         if patternOverflow {
             // Quartz rounds a few coverage samples at the rounded target edge.
@@ -1207,7 +1251,9 @@ final class ResvgSuiteTests: XCTestCase {
                 }
             }
             let control: Data
-            if Self.rotatedVerticalCases.contains(name) {
+            if ConvolutionReference.includes(name) {
+                control = ConvolutionReference.frame
+            } else if Self.rotatedVerticalCases.contains(name) {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
             } else if name == Self.circularText {
                 control = try circularTextReference(data, resources: resources, text: text, actual: scene)

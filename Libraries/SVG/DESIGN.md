@@ -1898,6 +1898,34 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 [CSS Transforms 的奇异矩阵规则](https://www.w3.org/TR/css-transforms-1/#transform-function-lists) ·
 [SVG 2 备用画刷](https://svgwg.org/svg2-draft/painting.html#SpecifyingPaint)
 
+#### MVG 第一百一十阶段卷积与滤镜列表的独立像素对照
+
+第 109 阶段的全量报告中，`filters/` 下有 47 个用例与固定 PNG 超差。其中 15 个已有
+整图等价对照，11 个已有 Alpha 采样，21 个尚无独立检查。先补齐卷积的 14 个未对照用例，
+再将卷积透明边缘用例从 Alpha 采样扩展到整图，并验证两例滤镜列表。
+
+| 用例 | 独立对照与结论 |
+| --- | --- |
+| 9 个无效卷积核、尺寸或目标点 | 直接按 40 × 40 用户单位的图案周期、蓝黄矩形及其透明度生成 SourceGraphic。10 张相同历史 PNG（含零除数）只有外框。9 个无效参数样例在两个后端均逐字节保留输入。 |
+| `divisor=0.svg` | 9 个权重均为 0.1，除数取 0.9，预期为 3 × 3 样本的均值。系统与 Metal 的平均通道误差分别为 0.011 和 0.01177。 |
+| `bias=-0.5.svg`、`bias=0.5.svg`、`bias=9999.svg` | 从 SourceGraphic 的 sRGB 预乘色值求得线性 RGB 输入，再按卷积、偏置和 Alpha 公式求值。正偏置在无墨处生成约 128 的 Alpha，极大正偏置生成不透明白。三例固定图为 UB 占位图。 |
+| `edgeMode=none.svg` 与 `edgeMode=wrap-with-matrix-larger-than-target.svg` | 前者在目标外补透明黑，沿用既有 Alpha 测点并比较整图。后者按 34 个设备像素宽的滤镜位图计算回绕，旋转后的唯一非零核系数读取 `x + 9`。该固定图为 UB 占位图。 |
+| `two-exact-urls.svg` | 用一条滤镜中的两个显式高斯模糊基元对照重复 URL。滤镜区域由原对象框的 10% 外扩得到 `[4,196]²`。两个后端均逐字节匹配。固定图为 UB 占位图。 |
+| `url-and-grayscale.svg` | 对纯色 `seagreen` 先按 CSS 的 sRGB 权重求灰度 115.4738，再模糊得到相同覆盖率的对照。固定图中心为 122，librsvg 2.63.5 重绘为 122，resvg 0.51.0 重绘为 115。系统与 Metal 相对独立对照的平均通道误差为 0.091248 和 0.099144。 |
+
+[卷积像素对照](../MVG/Tests/SVGMVGRendererTests/ConvolutionReference.swift)使用固定输入的
+坐标和色值计算预期 RGBA。外框单独绘制。卷积用例的平均通道误差最多为 0.14725。
+17 个对照均无最大通道差超过 32 的像素。严格集同时核对固定参考图判定和独立对照。
+
+尚无独立对照的 5 例为 `enable-background/with-mask.svg`、
+`feColorMatrix/type=saturate-with-a-large-coefficient.svg`、
+`feColorMatrix/type=saturate-with-negative-coefficient.svg`、
+`feTurbulence/stitchTiles=stitch.svg` 和 `filter/on-the-root-svg.svg`。
+原有 Alpha 探针和白底对照继续执行。
+
+[Filter Effects 1 卷积核、边缘与偏置](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement) ·
+[Filter Effects 1 滤镜函数的顺序与色彩空间](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
