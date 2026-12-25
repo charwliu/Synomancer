@@ -151,7 +151,7 @@ struct EffectLayer: Sendable {
     var lists: [DisplayList] { [content, clip, mask].compactMap { $0 } + inputs.sorted { $0.key < $1.key }.map(\.value) }
 
     func samplingBorder(width: Double, height: Double, scale: SIMD2<Double>)
-        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?, usesSummedBoxes: Bool, dualAxisBoxes: Bool)? {
+        -> (padding: SIMD2<Double>, referenceSize: SIMD2<Int>?, usesSummedBoxes: Bool, twoAxisWithBoxes: Bool)? {
         if filters.isEmpty { return (.init(repeating: 1), nil, false, false) }
         guard let w = Int(exactly: width), let h = Int(exactly: height) else { return nil }
         let (pixels, overflow) = w.multipliedReportingOverflow(by: h)
@@ -160,7 +160,7 @@ struct EffectLayer: Sendable {
         // spatial pass so reads from intermediate results also stay in bounds.
         var border = SIMD2<Double>(repeating: 1)
         var usesSummedBoxes = false
-        var dualAxisBoxes = false
+        var twoAxisWithBoxes = false
         for (slot, filter) in filters.enumerated() where inputs[slot] == nil {
             switch filter {
             case .offset(let x, let y, let aligned):
@@ -169,7 +169,6 @@ struct EffectLayer: Sendable {
                                 aligned ? abs(dy.rounded()) : ceil(abs(dy)))
             case .gaussian(let x, let y, _):
                 let sigma = SIMD2(x, y) * scale
-                var boxAxes = 0
                 for axis in 0..<2 where sigma[axis] != 0 {
                     guard let kernel = GaussianKernel(sigma: sigma[axis], length: axis == 0 ? w : h,
                                                       referencePixels: pixels, workPixels: nil) else { return nil }
@@ -178,17 +177,16 @@ struct EffectLayer: Sendable {
                     case .summedBoxes(let boxes):
                         border[axis] += Double(boxes.map(\.radius).max() ?? 0)
                         usesSummedBoxes = true
-                        boxAxes += 1
+                        twoAxisWithBoxes = twoAxisWithBoxes || (sigma.x != 0 && sigma.y != 0)
                     }
                 }
-                dualAxisBoxes = dualAxisBoxes || boxAxes == 2
             case .reference, .matrix, .flood, .componentTransfer, .composite, .blend:
                 break
             default:
                 return nil
             }
         }
-        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h), usesSummedBoxes, dualAxisBoxes) : nil
+        return border.x.isFinite && border.y.isFinite ? (border, .init(w, h), usesSummedBoxes, twoAxisWithBoxes) : nil
     }
 }
 
@@ -276,17 +274,18 @@ extension PageReplay {
         let oversizedFilter = !layer.filters.isEmpty && !fitsSurface(sample)
         let border = localMask || oversizedFilter
             ? layer.samplingBorder(width: w, height: h, scale: .init(sx, sy)) : nil
+        let stableSampling = border?.usesSummedBoxes == true && localMask && !axisAligned
+        let sharedSamplingGrid = wide && stableSampling && border?.twoAxisWithBoxes == true
         if let border, !visible.contains(aligned) {
             let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
             var region = visible.applying(deviceToPixels).integral.insetBy(dx: -border.padding.x, dy: -border.padding.y)
-            if wide && localMask && !axisAligned && border.dualAxisBoxes {
-                // Keep shared source texels in the same analytic raster tiles.
-                // Rounding outward preserves all filter and interpolation reads.
+            if sharedSamplingGrid {
+                // Anchor the analytic raster tiles to the original texel grid.
+                // A partial final tile needs no extra texels beyond the read region.
                 let tile = 16.0
                 let x = floor(region.minX / tile) * tile, y = floor(region.minY / tile) * tile
-                let tiled = Rect2D(x: x, y: y, width: ceil(region.maxX / tile) * tile - x,
-                                   height: ceil(region.maxY / tile) * tile - y)
-                if fitsSurface(sample.intersection(tiled)) { region = tiled }
+                let anchored = Rect2D(x: x, y: y, width: region.maxX - x, height: region.maxY - y)
+                if fitsSurface(sample.intersection(anchored)) { region = anchored }
             }
             sample = sample.intersection(region)
             guard !sample.isEmpty else { return }
@@ -312,9 +311,8 @@ extension PageReplay {
         for (slot, list) in layer.inputs {
             inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
         }
-        let stableSampling = border?.usesSummedBoxes == true && localMask && !axisAligned
         var fixedImageSampling: FixedImageSampling?
-        if wide && stableSampling && border?.dualAxisBoxes == true {
+        if sharedSamplingGrid {
             let deviceOrigin = placement.mapPoint(box.origin)
             let anchor = Point2D(floor(deviceOrigin.x), floor(deviceOrigin.y))
             let map = try referenceGrid.compose(placement.inverted()).checked()

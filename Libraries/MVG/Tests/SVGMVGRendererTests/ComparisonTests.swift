@@ -1387,6 +1387,15 @@ extension ComparisonTests {
     }
 
     func testWideDualAxisSummedBoxAffineMaskReplay() async throws {
+        try await checkWideTwoAxisAffineMask(deviation: .init(24, 31))
+    }
+
+    func testWideMixedGaussianAffineMaskReplay() async throws {
+        try await checkWideTwoAxisAffineMask(deviation: .init(4, 31), directAxis: 0)
+        try await checkWideTwoAxisAffineMask(deviation: .init(24, 4), directAxis: 1)
+    }
+
+    private func checkWideTwoAxisAffineMask(deviation: SIMD2<Double>, directAxis: Int? = nil) async throws {
         let patches: [(CGRect, SIMD4<Double>)] = [
             (.init(x: 667, y: 528, width: 92, height: 96), .init(1.22494, -0.042057, -0.019638, 1)),
             (.init(x: 759, y: 528, width: 100, height: 96), .init(-0.22494, 1.042057, -0.078636, 1)),
@@ -1398,7 +1407,6 @@ extension ComparisonTests {
             (.init(x: 770, y: 496, width: 150, height: 192), 1),
         ]
         let extent = CGSize(width: 1536, height: 1280)
-        let deviation = SIMD2(24.0, 31.0)
         let drawing = try scene("""
         <svg width="1536" height="1280">
           <defs>
@@ -1408,7 +1416,7 @@ extension ComparisonTests {
             </mask>
             <filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="1536" height="1280"
                     color-interpolation-filters="linearRGB">
-              <feGaussianBlur stdDeviation="24 31"/>
+              <feGaussianBlur stdDeviation="\(deviation.x) \(deviation.y)"/>
             </filter>
           </defs>
           <g filter="url(#soft)" mask="url(#veil)">
@@ -1430,8 +1438,17 @@ extension ComparisonTests {
         for (name, placement, scale) in transforms {
             let sigma = deviation * scale
             let rx = Int(ceil(3 * sigma.x)), ry = Int(ceil(3 * sigma.y))
-            let x = summedBoxWeights(sigma: sigma.x, radius: rx)
-            let y = summedBoxWeights(sigma: sigma.y, radius: ry)
+            let x = directAxis == 0 ? directGaussianWeights(sigma: sigma.x, radius: rx)
+                : summedBoxWeights(sigma: sigma.x, radius: rx)
+            let y = directAxis == 1 ? directGaussianWeights(sigma: sigma.y, radius: ry)
+                : summedBoxWeights(sigma: sigma.y, radius: ry)
+            var boxRadii = [0: rx, 1: ry]
+            var directRadii = [Int: Int]()
+            var label = name
+            if let directAxis {
+                directRadii[directAxis] = boxRadii.removeValue(forKey: directAxis)
+                label += directAxis == 0 ? " direct-x" : " direct-y"
+            }
             // Precompute each rectangle's independent one-axis convolutions.
             // The product gives the 2D coverage without replaying either shader.
             func convolved(_ low: Double, _ high: Double, count: Int, radius: Int, weights: [Double]) -> [Double] {
@@ -1454,11 +1471,17 @@ extension ComparisonTests {
                 return ink.reduce(.zero) { $0 + $1.2 * ($1.0[x] * $1.1[y] * alpha) }
             }
             for output in [ColorSpace.linearSRGB, .displayP3] {
-                try await checkWideAffineMask(drawing, label: name, output: output,
+                try await checkWideAffineMask(drawing, label: label, output: output,
                     transform: placement.translatedBy(x: -754, y: -608), regions: regions,
-                    scale: scale, radii: [0: rx, 1: ry], texel: texel)
+                    scale: scale, radii: boxRadii, directRadii: directRadii, texel: texel)
             }
         }
+    }
+
+    private func directGaussianWeights(sigma: Double, radius: Int) -> [Double] {
+        let taps = (-radius...radius).map { (8192 * exp(-0.5 * pow(Double($0) / sigma, 2))).rounded() }
+        let total = taps.reduce(0, +)
+        return taps.map { $0 / total }
     }
 
     private func summedBoxWeights(sigma: Double, radius: Int) -> [Double] {
@@ -1699,7 +1722,7 @@ extension ComparisonTests {
 
     private func checkWideAffineMask(_ drawing: SVGScene, label: String, output: ColorSpace,
                                      transform: CGAffineTransform, regions: [PixelRegion],
-                                     scale: SIMD2<Double>, radii: [Int: Int],
+                                     scale: SIMD2<Double>, radii: [Int: Int], directRadii: [Int: Int] = [:],
                                      texel: (Int, Int) -> SIMD4<Double>) async throws {
         let renderer = try MVGRenderer()
         let list = try SVGRecorder.record(drawing)
@@ -1709,15 +1732,18 @@ extension ComparisonTests {
         let inverse = transform.inverted()
         let viewport = try XCTUnwrap(regions.first)
         var full = [SIMD4<Float16>]()
-        var boxParameters: [[Float]]?
+        let twoAxis = radii.count + directRadii.count == 2
+        var gaussianParameters: [[Float]]?
         for region in regions {
             let request = try RenderRequest(pageToPixels: mapping, region: region, output: output)
             let prepared = try await renderer.prepare(page, request: request)
             let plan = prepared.work.plan
             let passes = plan.effects.keys.sorted().flatMap { plan.effects[$0, default: []] }
             let boxes = passes.filter { $0.values.first == 20 }
+            let direct = passes.filter { $0.values.first == 4 }
             let scans = passes.filter(\.compensatedScan)
             XCTAssertEqual(boxes.map { Int($0.values[1]) }, radii.keys.sorted(), label)
+            XCTAssertEqual(direct.map { Int($0.values[1]) }, directRadii.keys.sorted(), label)
             XCTAssertEqual(scans.count, boxes.count, label)
             for (scan, box) in zip(scans, boxes) {
                 XCTAssertEqual(scan.other, box.other)
@@ -1725,14 +1751,23 @@ extension ComparisonTests {
                 XCTAssertEqual(plan.surfaces[scan.other].descriptor.pixelFormat, .rgba32Float)
                 XCTAssertEqual(Int(box.values[4]), radii[Int(box.values[1])])
             }
-            if let boxParameters { XCTAssertEqual(boxes.map(\.values), boxParameters) }
-            else { boxParameters = boxes.map(\.values) }
-            XCTAssertEqual(Set(scans.map(\.other)).count, 1, label)
+            let residuals = Set(scans.map(\.other))
+            XCTAssertEqual(residuals.count, 1, label)
+            for convolution in direct {
+                XCTAssertEqual(Int(convolution.values[2]), directRadii[Int(convolution.values[1])], label)
+                XCTAssertEqual(plan.surfaces[convolution.target].descriptor.pixelFormat, .rgba32Float, label)
+                XCTAssertFalse(residuals.contains(convolution.target), label)
+            }
+            let gaussian = passes.filter { $0.values.first == 4 || $0.values.first == 20 }
+            XCTAssertEqual(gaussian.map { Int($0.values[1]) }, (Array(radii.keys) + directRadii.keys).sorted(), label)
+            if let gaussianParameters { XCTAssertEqual(gaussian.map(\.values), gaussianParameters) }
+            else { gaussianParameters = gaussian.map(\.values) }
             let tile: RenderedTile
-            if radii.count == 2, output == .displayP3, region == regions[1] {
+            if twoAxis, output == .displayP3, region == regions[1] {
                 let scan = try XCTUnwrap(scans.first)
                 tile = try await renderWithResidualBudget(list, request: request, prepared: prepared,
-                    device: renderer.backend.device, residual: plan.surfaces[scan.other], label: label)
+                    device: renderer.backend.device, residual: plan.surfaces[scan.other], label: label,
+                    kind: directRadii.isEmpty ? "Dual-axis" : "Mixed-axis")
             } else {
                 tile = try await renderer.submit(prepared).result()
             }
@@ -1743,7 +1778,8 @@ extension ComparisonTests {
                     from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
             }
             var referenceError = 0.0, cropError = 0.0, differences = 0
-            var extended = false
+            var referenceOverage = 0.0
+            var extended = false, aboveOne = false
             for y in 0..<region.height {
                 for x in 0..<region.width {
                     let pageX = x + region.x, pageY = y + region.y
@@ -1772,7 +1808,16 @@ extension ComparisonTests {
                     extended = extended || pixel.x < 0 || pixel.y < 0 || pixel.z < 0
                     for channel in 0..<4 {
                         let value = Double(pixel[channel])
-                        referenceError = max(referenceError, value.isFinite ? abs(value - reference[channel]) : .infinity)
+                        let expected = reference[channel]
+                        let error = value.isFinite ? abs(value - expected) : .infinity
+                        referenceError = max(referenceError, error)
+                        // Keep the existing tolerance in [−1, 1]. At larger
+                        // magnitudes the RGBA16Float resolve may lose a wider
+                        // representable step, plus affine interpolation error.
+                        let extraStep = abs(expected) > 1 ? Double(Float16(expected).ulp - Float16(0.5).ulp) : 0
+                        let tolerance = 0.0006 + extraStep
+                        referenceOverage = max(referenceOverage, error - tolerance)
+                        aboveOne = aboveOne || value > 1
                         if !full.isEmpty {
                             let original = full[pageY * viewport.width + pageX][channel]
                             if pixel[channel].bitPattern != original.bitPattern {
@@ -1783,17 +1828,21 @@ extension ComparisonTests {
                     }
                 }
             }
-            if output == .linearSRGB && region == viewport { XCTAssertTrue(extended, label) }
-            let kind = radii.count == 2 ? "Dual-axis affine mask" : "Wide affine mask"
+            if output == .linearSRGB && region == viewport {
+                XCTAssertTrue(extended, label)
+                if directRadii[1] != nil { XCTAssertTrue(aboveOne, label) }
+            }
+            let kind = directRadii.isEmpty ? (twoAxis ? "Dual-axis affine mask" : "Wide affine mask") : "Mixed-axis affine mask"
             print("\(kind) \(label) \(output) \(region) referenceError=\(referenceError) cropError=\(cropError) differences=\(differences)")
-            XCTAssertLessThanOrEqual(referenceError, 0.0006, label)
+            XCTAssertEqual(referenceOverage, 0, label)
             XCTAssertEqual(differences, 0, "\(label) \(output) \(region)")
             if full.isEmpty { full = pixels }
         }
     }
 
     private func renderWithResidualBudget(_ list: DisplayList, request: RenderRequest, prepared: PreparedScene,
-                                          device: any MTLDevice, residual: Surface, label: String) async throws -> RenderedTile {
+                                          device: any MTLDevice, residual: Surface, label: String,
+                                          kind: String) async throws -> RenderedTile {
         let allocation = try AllocationPlan(prepared.work.plan, device: device, growth: prepared.work.hint.value,
                                             external: false, request: request)
         let bytes = allocation.bytes
@@ -1816,7 +1865,7 @@ extension ComparisonTests {
         let textureBytes = device.heapTextureSizeAndAlign(descriptor: residual.descriptor).size
         let pageMask = Int(getpagesize()) - 1
         let residualBytes = (textureBytes + pageMask) & ~pageMask
-        print("Dual-axis residual \(label) \(residual.width)x\(residual.height) bytes=\(residualBytes) total=\(bytes)")
+        print("\(kind) residual \(label) \(residual.width)x\(residual.height) bytes=\(residualBytes) total=\(bytes)")
         return tile
     }
 
