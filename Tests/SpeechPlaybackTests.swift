@@ -321,6 +321,22 @@ struct SpeechPlaybackTests {
         }
         let letters = SpeechReadingVoice.Run(text: "Press T, then ‘Z’ or 'F'.", voice: englishVoice)
         precondition(SpeechReadingVoice.spokenPassages(letters, usesQwen: true) == ["Press tee, then ‘zee’ or 'eff'."])
+        func requests(_ text: String, usesQwen: Bool = true) -> [SpeechSynthesizer.ReadingRequest] {
+            SpeechSynthesizer.preparedReadingRequests(for: .init(text: text, voice: englishVoice), usesQwen: usesQwen)
+        }
+        let expanded = requests(letters.text)
+        let original = requests("Press tee, then ‘zee’ or 'eff'.")
+        precondition(expanded.map(\.text) == original.map(\.text))
+        precondition(expanded.map(\.expandedStandaloneLetters) == [true])
+        precondition(original.map(\.expandedStandaloneLetters) == [false])
+        precondition(requests("I don't, you can't.").map(\.expandedStandaloneLetters) == [false])
+        precondition(requests("Launch T42.").map(\.expandedStandaloneLetters) == [false])
+        precondition(requests("A book that I read.").map(\.expandedStandaloneLetters) == [false])
+        precondition(requests(letters.text, usesQwen: false).map(\.expandedStandaloneLetters) == [false])
+        let split = requests(String(repeating: "We read the book. ", count: 460) + "Press T.")
+        precondition(split.count > 1 && split.last?.expandedStandaloneLetters == true)
+        precondition(split.dropLast().allSatisfy { !$0.expandedStandaloneLetters })
+
         let inches = "+ 1/512 inch\n+ 1/1,024 inch + 1/2,048 inch + 1/4,096 inch + 1/8,192 inch + 1/16,384 inch"
             + " + 1/32,768 inch + 1/65,536 inch + 1/131,072 inch + 1/262,144 inch …"
         let inchRun = SpeechReadingVoice.runs(text: inches, language: nil, available: [], usesQwen: true)[0]

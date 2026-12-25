@@ -55,6 +55,21 @@ protocol SpeechSynthesisSession: Actor {
     func close() async
 }
 
+extension SpeechSynthesisSession {
+    func speakReaderPassage(text: String, language: String, speaker: String,
+                            expandedStandaloneLetters: Bool,
+                            consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        #if os(macOS)
+        if expandedStandaloneLetters, let helper = self as? KernStrideSpeechSession {
+            try await helper.speak(text: text, language: language, speaker: speaker,
+                                   expandedStandaloneLetters: true, consume: consume)
+            return
+        }
+        #endif
+        try await speak(text: text, language: language, speaker: speaker, consume: consume)
+    }
+}
+
 actor LocalTTSService {
     static let shared = LocalTTSService()
 
@@ -135,6 +150,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         let text: String
         let locale: String
         let voice: String
+        var expanded_standalone_letters: Bool? = nil
     }
 
     private struct Event: Decodable {
@@ -199,6 +215,12 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
 
     func speak(text: String, language: String, speaker: String,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        try await speak(text: text, language: language, speaker: speaker,
+                        expandedStandaloneLetters: false, consume: consume)
+    }
+
+    func speak(text: String, language: String, speaker: String, expandedStandaloneLetters: Bool,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         if usesSystemVoice {
             try await speakSystem(text: text, locale: language, voice: speaker, consume: consume)
             return
@@ -207,7 +229,8 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
                        "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
                        "russian": "ru-RU", "portuguese": "pt-PT"]
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        try await speak(.init(task: nil, text: text, locale: locales[language] ?? language, voice: voice), consume: consume)
+        try await speak(.init(task: nil, text: text, locale: locales[language] ?? language, voice: voice,
+                              expanded_standalone_letters: expandedStandaloneLetters ? true : nil), consume: consume)
     }
 
     func speakSystem(text: String, locale: String, voice: String,

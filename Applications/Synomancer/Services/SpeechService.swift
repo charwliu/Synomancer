@@ -42,6 +42,10 @@ private protocol SpeechPreparing: ReaderSpeechPlaying {
     func prepare(_ utterance: AVSpeechUtterance)
 }
 
+private final class ReaderUtterance: AVSpeechUtterance, @unchecked Sendable {
+    var expandedStandaloneLetters = false
+}
+
 @MainActor
 private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegate {
     weak var delegate: AVSpeechSynthesizerDelegate?
@@ -135,8 +139,10 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
                 if backend.usesQwen {
                     let profile = LocalTTSService.profile(text: utterance.speechString,
                         voiceLanguage: utterance.voice?.language, respectChineseVoice: true, in: preferences)
-                    try await session.speak(text: utterance.speechString, language: profile.language,
-                                            speaker: profile.speaker, consume: consume)
+                    try await session.speakReaderPassage(
+                        text: utterance.speechString, language: profile.language, speaker: profile.speaker,
+                        expandedStandaloneLetters: (utterance as? ReaderUtterance)?.expandedStandaloneLetters == true,
+                        consume: consume)
                 } else {
                     let voice = utterance.voice ?? AVSpeechSynthesisVoice(language: nil)
                     try await session.speak(text: utterance.speechString, language: voice?.language ?? "en-US",
@@ -1025,8 +1031,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                                            usesQwen: usesQwen)
         let preferred = preferences.string(forKey: "voiceIdentifier").flatMap(AVSpeechSynthesisVoice.init(identifier:))
         return runs.flatMap { run in
-            Self.readingRequests(for: run, usesQwen: usesQwen).map { text in
-                let utterance = AVSpeechUtterance(string: text)
+            Self.preparedReadingRequests(for: run, usesQwen: usesQwen).map { request -> AVSpeechUtterance in
+                let utterance = ReaderUtterance(string: request.text)
+                utterance.expandedStandaloneLetters = request.expandedStandaloneLetters
                 utterance.voice = usesQwen ? run.voice : SpeechReadingVoice.preferred(preferred, for: run.voice)
                 utterance.volume = playbackVolume
                 return utterance
@@ -1034,9 +1041,48 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         }[...]
     }
 
+    struct ReadingRequest: Equatable {
+        let text: String
+        let expandedStandaloneLetters: Bool
+    }
+
     static func readingRequests(for run: SpeechReadingVoice.Run, usesQwen: Bool) -> [String] {
+        preparedReadingRequests(for: run, usesQwen: usesQwen).map(\.text)
+    }
+
+    static func preparedReadingRequests(for run: SpeechReadingVoice.Run, usesQwen: Bool) -> [ReadingRequest] {
+        let passages = SpeechReadingVoice.preparedPassages(run, usesQwen: usesQwen)
         // Keep the pauses inserted by pronunciation rules within the paragraph's request.
-        SpeechTextChunks.passages(SpeechReadingVoice.spokenText(run, usesQwen: usesQwen))
+        let text = passages.map(\.text).joined(separator: "\n")
+        let requests = SpeechTextChunks.passages(text)
+        var ranges: [NSRange] = []
+        if usesQwen {
+            var offset = 0
+            for passage in passages {
+                ranges += passage.expandedLetterRanges.map { NSRange(location: offset + $0.location, length: $0.length) }
+                offset += passage.text.utf16.count + 1
+            }
+        }
+        guard !ranges.isEmpty else {
+            return requests.map { .init(text: $0, expandedStandaloneLetters: false) }
+        }
+
+        // The splitter emits ordered substrings of the normalized paragraph.
+        // Match their ranges so a split request inherits only its own expansions.
+        let source = text as NSString
+        var cursor = 0
+        var first = 0
+        return requests.map { request in
+            let range = source.range(of: request, options: .literal,
+                                     range: NSRange(cursor..<source.length))
+            guard range.location != NSNotFound else {
+                return .init(text: request, expandedStandaloneLetters: false)
+            }
+            cursor = NSMaxRange(range)
+            while first < ranges.count && NSMaxRange(ranges[first]) <= range.location { first += 1 }
+            let expanded = first < ranges.count && NSIntersectionRange(ranges[first], range).length > 0
+            return .init(text: request, expandedStandaloneLetters: expanded)
+        }
     }
 
     private func startReadingUtterances(_ utterances: ArraySlice<AVSpeechUtterance>) {

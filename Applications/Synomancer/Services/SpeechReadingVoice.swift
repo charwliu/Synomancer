@@ -69,8 +69,17 @@ enum SpeechReadingVoice {
         spokenPassages(run, usesQwen: usesQwen).joined(separator: "\n")
     }
 
-    /// Normalize synthesis input while keeping cursor positions and highlights on the original text.
+    struct PreparedPassage {
+        let text: String
+        let expandedLetterRanges: [NSRange]
+    }
+
     static func spokenPassages(_ run: Run, usesQwen: Bool) -> [String] {
+        preparedPassages(run, usesQwen: usesQwen).map(\.text)
+    }
+
+    /// Normalize synthesis input while keeping cursor positions and highlights on the original text.
+    static func preparedPassages(_ run: Run, usesQwen: Bool) -> [PreparedPassage] {
         let code = run.voice.flatMap { Locale.Language(identifier: $0.language).languageCode?.identifier }
         let rawPassages = code == "en" && usesQwen
             ? QwenSpeechText.passages(run.text, mode: .englishReading) : [run.text]
@@ -79,13 +88,16 @@ enum SpeechReadingVoice {
             let paused = ellipsisPauses(in: cleaned, chinese: code == "zh", deferChineseEllipsis: code == "zh" && usesQwen)
             return code == "zh" ? QwenSpeechText.passages(paused, mode: .chineseReading) : [paused]
         }
-        guard code == "en" || (code == "zh" && usesQwen) else { return passages }
+        guard code == "en" || (code == "zh" && usesQwen) else {
+            return passages.map { .init(text: $0, expandedLetterRanges: []) }
+        }
         return passages.map { namedLetters(in: $0, run: run, mandarin: code == "zh") }
     }
 
-    private static func namedLetters(in text: String, run: Run, mandarin: Bool) -> String {
-        let input = mandarin ? replacing(hanLatinSpacing, in: text) { _, _ in "" } : englishLetterNames(in: text, run: run)
-        return replacing(identifier, in: input) { token, _ in
+    private static let expandedLetter = NSAttributedString.Key("ExpandedStandaloneSpeechLetter")
+
+    private static func namedLetters(in text: String, run: Run, mandarin: Bool) -> PreparedPassage {
+        func pronouncedIdentifier(_ token: String) -> String {
             let source = token as NSString
             let parts = identifierParts.matches(in: token, range: NSRange(location: 0, length: source.length))
                 .map { source.substring(with: $0.range) }
@@ -112,6 +124,23 @@ enum SpeechReadingVoice {
                 return part
             }.joined(separator: separator)
         }
+        if mandarin {
+            let input = replacing(hanLatinSpacing, in: text) { _, _ in "" }
+            return .init(text: replacing(identifier, in: input) { token, _ in pronouncedIdentifier(token) },
+                         expandedLetterRanges: [])
+        }
+
+        let output = NSMutableAttributedString(string: text)
+        nameStandaloneLetters(in: output, run: run)
+        replaceMatches(identifier, in: output) { token, _ in
+            let named = pronouncedIdentifier(token)
+            return named == token ? nil : NSAttributedString(string: named)
+        }
+        var ranges: [NSRange] = []
+        output.enumerateAttribute(expandedLetter, in: NSRange(location: 0, length: output.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        return .init(text: output.string, expandedLetterRanges: ranges)
     }
 
     private static func ellipsisPauses(in text: String, chinese: Bool, deferChineseEllipsis: Bool) -> String {
@@ -156,16 +185,29 @@ enum SpeechReadingVoice {
         return result
     }
 
-    private static func englishLetterNames(in text: String, run: Run) -> String {
+    private static func nameStandaloneLetters(in output: NSMutableAttributedString, run: Run) {
+        let text = output.string
         let source = text as NSString
         let phrases = englishPhrase.matches(in: text, range: NSRange(text.startIndex..., in: text))
             .filter { source.substring(with: $0.range).split(whereSeparator: \.isWhitespace).contains { $0.count > 1 } }
-        return replacing(standaloneLetter, in: text) { letter, range in
+        replaceMatches(standaloneLetter, in: output) { letter, range in
             // Keep articles and pronouns inside ordinary English phrases.
             if ["a", "i"].contains(letter.lowercased()), phrases.contains(where: {
                 NSLocationInRange(range.location, $0.range)
-            }) { return letter }
-            return letterName(letter.utf8[letter.utf8.startIndex], in: run, mandarin: false)
+            }) { return nil }
+            return NSAttributedString(string: letterName(letter.utf8[letter.utf8.startIndex], in: run, mandarin: false),
+                                      attributes: [expandedLetter: true])
+        }
+    }
+
+    private static func replaceMatches(_ pattern: NSRegularExpression, in output: NSMutableAttributedString,
+                                       transform: (String, NSRange) -> NSAttributedString?) {
+        let text = output.string
+        let source = text as NSString
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: source.length)).reversed() {
+            if let replacement = transform(source.substring(with: match.range), match.range) {
+                output.replaceCharacters(in: match.range, with: replacement)
+            }
         }
     }
 
