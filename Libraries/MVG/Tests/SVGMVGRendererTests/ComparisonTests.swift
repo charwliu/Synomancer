@@ -927,6 +927,80 @@ extension ComparisonTests {
         }
     }
 
+    private func overlappingPattern(width: Int, height: Int, period: CGSize, phase: CGPoint,
+                                    mirror: Bool, blueAlpha: Double = 1) throws -> SVGScene {
+        try scene("""
+        <svg width="\(width)" height="\(height)">
+          <pattern id="p" width="\(period.width)" height="\(period.height)" patternUnits="userSpaceOnUse"
+                   patternTransform="matrix(\(mirror ? -1 : 1) 0 0 \(mirror ? -1 : 1) \(phase.x) \(phase.y))">
+            <rect width="\(period.width)" height="\(period.height)" fill="blue" fill-opacity="\(blueAlpha)"/>
+            <rect width="\(period.width / 2)" height="\(period.height / 2)" fill="lime"/>
+          </pattern>
+          <rect width="100%" height="100%" fill="url(#p)"/>
+        </svg>
+        """)
+    }
+
+    // Half of each source bitmap axis is green. Between source pixel centers
+    // the ideal periodic signal ramps linearly, including at the tile join.
+    private func halfTileResponse(_ coordinate: Double, period: Double) -> Double {
+        let offset = coordinate - floor(coordinate / period) * period
+        let spacing = period / ceil(period)
+        let half = spacing / 2
+        if offset < half { return 0.5 + offset / spacing }
+        if offset > period - half { return 0.5 - (period - offset) / spacing }
+        return min(1, max(0, (period / 2 + half - offset) / spacing))
+    }
+
+    func testQuartzOverlappingPatternFractionalRepeat() throws {
+        let variants: [(String, Int, CGSize, CGPoint, Bool, Double)] = [
+            ("translated", 64, CGSize(width: 8, height: 8), CGPoint(x: 0.25, y: 0.5), false, 1),
+            ("translated mirror", 64, CGSize(width: 8, height: 8), CGPoint(x: 64.25, y: 64.5), true, 1),
+            ("fractional period", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 0.25, y: 0.5), false, 1),
+            ("fractional period mirror", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 64.25, y: 64.5), true, 1),
+            ("translucent", 64, CGSize(width: 7.5, height: 5.25), CGPoint(x: 0.25, y: 0.5), false, 0.5),
+            ("dense mirror", 448, CGSize(width: 1.25, height: 1.25), CGPoint(x: 448.25, y: 448.5), true, 1),
+        ]
+        for (label, side, period, phase, mirror, blueAlpha) in variants {
+            let drawing = try overlappingPattern(width: side, height: side, period: period, phase: phase,
+                                                 mirror: mirror, blueAlpha: blueAlpha)
+            let actual = try system(drawing, side, side)
+            let direction = mirror ? -1.0 : 1.0
+            var maximum = 0
+            var worst = ""
+            for y in 0..<side {
+                let vertical = halfTileResponse(direction * (Double(y) + 0.5 - phase.y), period: period.height)
+                for x in 0..<side {
+                    let horizontal = halfTileResponse(direction * (Double(x) + 0.5 - phase.x), period: period.width)
+                    let green = horizontal * vertical
+                    let blue = (1 - green) * (255 * blueAlpha).rounded()
+                    let expected = [0, 255 * green, blue, 255 * green + blue].map { Int($0.rounded()) }
+                    let start = (y * side + x) * 4
+                    let error = zip(actual[start..<start+4], expected).map { abs(Int($0) - $1) }.max() ?? 0
+                    if error > maximum {
+                        maximum = error
+                        worst = "\(x),\(y): \(Array(actual[start..<start+4])) expected \(expected)"
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(maximum, 1, "\(label) \(worst)")
+        }
+    }
+
+    func testOverlappingPatternAlignedMirrorReplay() async throws {
+        let side = 64
+        let period = CGSize(width: 4, height: 4)
+        let drawing = try overlappingPattern(width: side, height: side, period: period,
+                                             phase: CGPoint(x: 65, y: 65), mirror: true)
+        try await checkPaintBlurPixels(drawing, label: "overlapping-pattern-aligned-mirror", regions: [
+            PixelRegion(x: 15, y: 9, width: 19, height: 20),
+            PixelRegion(x: 36, y: 37, width: 17, height: 16),
+        ]) { x, y in
+            let green = (side - x) % 4 < 2 && (side - y) % 4 < 2
+            return green ? [0, 255, 0, 255] : [0, 0, 255, 255]
+        }
+    }
+
     func testBlurReadsPaintBeyondFilterRegion() async throws {
         let drawing = try scene("""
         <svg width="80" height="40">

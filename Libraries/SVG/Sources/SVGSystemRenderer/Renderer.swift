@@ -186,7 +186,7 @@ final class Planner {
                     ctx.addPath(path)
                     ctx.clip(using: rule == .evenOdd ? .evenOdd : .winding)
                     ctx.concatenate(mapping)
-                    self.tilePattern(image, cell: rect, in: ctx)
+                    try self.tilePattern(image, cell: rect, in: ctx)
                 }
             }
             operations.append { ctx in
