@@ -2175,6 +2175,32 @@ macOS 和 iPad 模拟器的 Core Text、HarfBuzz 各配置均通过 42 个滤镜
 [SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
 [CSS 值与单位](https://www.w3.org/TR/css-values-4/)
 
+#### MVG 第一百二十一阶段内联文字滤镜与旧式竖排对照
+
+复核第 120 阶段的 7 个文字重绘差异。固定 PNG、resvg 0.51.0 原样重绘和独立对照各自
+保留判定。独立对照纳入套件默认字体配置的严格用例。
+
+| 用例 | 独立构造 |
+| --- | --- |
+| `textPath/with-filter.svg`、`tspan/with-filter.svg` | 用外层图形组承载 `stdDeviation="4"` 的模糊。路径用例的两行分为独立文字对象，仅第二行进入滤镜组。普通文字保留原坐标和字形。resvg 的原样重绘与去掉内联滤镜的重绘逐字节一致。将滤镜移到外层后可见模糊。 |
+| `writing-mode/inheritance.svg`、`tb.svg`、`tb-rl.svg` | 将无竖排属性的横向文字旋转 90°，平移到 `(120 − xHeight / 2, 30)`。继承值及两个旧式别名共用一套坐标。 |
+| `writing-mode/tb-with-alignment.svg` | 64 号 Noto Sans 的 `Text` 字串自然推进量为 `1.920 × 64`，显式以 `y = 100 − 1.920 × 64 / 2` 起排。 |
+| `writing-mode/tb-with-dx-on-second-tspan.svg` | 48 号文字的两列均从 `y = 30` 起排，列位分别为 `125 − xHeight / 2` 和 `75 − xHeight / 2`，用两段独立横向文字验证 `dx=-50`。 |
+
+HarfBuzz 对照使用 Noto Sans 每千单位 536 的 x 高度，Core Text 对照读取同字面的原生 x 高度。
+5 个竖排用例均与显式坐标逐字节一致，保留已有的旧式列基线。resvg 重绘的黑色字形边界在
+500 × 500 图上左移 15–19 像素。该比较记录两套参考的列位置差异。
+
+新增的合成回归将 `tspan` 和 `textPath` 各拆成多个子 `tspan`。修复前，两个后端都会遗漏
+外层内联滤镜。场景构建现在以声明滤镜的元素为合成范围，汇总子片段的字形单元包围盒，
+按祖先层级嵌套合成并在退出元素时执行一次滤镜。隐藏字形仍参与对象包围盒计算。
+双后端以显式偏移图形组验证相关片段进入滤镜、后续兄弟文字不受影响，并检查 Metal 局部重放。
+
+[文字滤镜回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[7 例固定套件对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[SVG 2 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextElement) ·
+[CSS Writing Modes 旧式值](https://www.w3.org/TR/css-writing-modes-3/)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -659,6 +659,50 @@ final class ResvgSuiteTests: XCTestCase {
             replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90) scale(\(scale) 1)\""),
                             (#"textLength="150" lengthAdjust="spacingAndGlyphs""#, ""),
                             (#"writing-mode="tb""#, "")]
+        case "text/writing-mode/inheritance.svg", "text/writing-mode/tb.svg", "text/writing-mode/tb-rl.svg",
+             "text/writing-mode/tb-with-alignment.svg", "text/writing-mode/tb-with-dx-on-second-tspan.svg":
+            let twoColumns = name.hasSuffix("tb-with-dx-on-second-tspan.svg")
+            let fontSize = twoColumns ? 48.0 : 64.0
+            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, fontSize, nil) : nil
+            let halfXHeight = (font.map { Double(CTFontGetXHeight($0)) } ?? fontSize * 0.536) / 2
+            if twoColumns {
+                // The second span has an absolute inline origin of 30 and
+                // moves the cross-axis origin from 125 to 75 via dx=-50.
+                let columns = """
+                <text transform="translate(\(125 - halfXHeight) 30) rotate(90)">Text 1</text>
+                <text transform="translate(\(75 - halfXHeight) 30) rotate(90)">Text 2</text>
+                """
+                replacements = [("""
+                <text id="text1" x="125" writing-mode="tb">
+                        <tspan id="tspan1" y="30">Text 1</tspan>
+                        <tspan id="tspan2" dx="-50" y="30">Text 2</tspan>
+                    </text>
+                """, columns)]
+            } else {
+                let centered = name.hasSuffix("tb-with-alignment.svg")
+                let placement = centered ? #"x="120" y="100""# : #"x="120" y="30""#
+                // "Text" has a 1,920-unit kerned advance in Noto Sans.
+                let y = centered ? 100 - 1.920 * fontSize / 2 : 30
+                let mode = name.hasSuffix("tb-rl.svg") ? "tb-rl" : "tb"
+                var changes = [("writing-mode=\"\(mode)\"", ""),
+                               (placement, "transform=\"translate(\(120 - halfXHeight) \(y)) rotate(90)\"")]
+                if centered {
+                    // The horizontal control starts at an explicit origin.
+                    changes.append((#"text-anchor="middle""#, ""))
+                }
+                replacements = changes
+            }
+        case "text/tspan/with-filter.svg":
+            replacements = [(#"<text id="text1" x="33" y="100">"#,
+                             ##"<g filter="url(#filter1)"><text id="text1" x="33" y="100">"##),
+                            (##"<tspan id="tspan1" filter="url(#filter1)">"##, #"<tspan id="tspan1">"#),
+                            ("</text>", "</text></g>")]
+        case "text/textPath/with-filter.svg":
+            // Move the blur to a separate graphics group around the second
+            // text object and retain its original guide and path coordinates.
+            replacements = [(##"<textPath id="textPath2" xlink:href="#pathForText2" filter="url(#filter1)">"##,
+                             ##"</text><g filter="url(#filter1)"><text font-family="Noto Sans" font-size="24"><textPath id="textPath2" xlink:href="#pathForText2">"##),
+                            ("</text>\n\n    <!-- image frame -->", "</text></g>\n\n    <!-- image frame -->")]
         case "text/text/complex-grapheme-split-by-tspan.svg":
             replacements = [(#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")]
         case Self.emojis:

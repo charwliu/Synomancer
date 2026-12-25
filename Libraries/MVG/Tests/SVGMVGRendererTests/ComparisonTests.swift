@@ -782,6 +782,35 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testInlineTextFiltersCompositeDescendants() async throws {
+        let filter = #"filter="url(#shift)""#
+        let pathText = #"<tspan fill="red">A</tspan><tspan fill="blue">B</tspan>"#
+        let definitions = """
+        <svg width="192" height="112" font-size="20">
+          <defs>
+            <path id="guide" d="M8 80H120"/>
+            <filter id="shift" x="0" y="0" width="192" height="112" filterUnits="userSpaceOnUse">
+              <feOffset dx="24" dy="8"/>
+            </filter>
+          </defs>
+        """
+        let drawing = try scene(definitions + """
+          <text x="8" y="30"><tspan \(filter)><tspan>A</tspan><tspan x="68">B</tspan></tspan><tspan x="140">C</tspan></text>
+          <text><textPath href="#guide" \(filter)>\(pathText)</textPath></text>
+        </svg>
+        """)
+        let control = try scene(definitions + """
+          <g \(filter)><text x="8" y="30"><tspan>A</tspan><tspan x="68">B</tspan></text></g>
+          <text x="140" y="30">C</text>
+          <g \(filter)><text><textPath href="#guide">\(pathText)</textPath></text></g>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "inline-text-filters")
+        let expectedMetal = try await compare(control, label: "grouped-text-filters")
+        XCTAssertTrue(metal == expectedMetal, "Metal")
+        XCTAssertTrue(try system(drawing, 192, 112) == system(control, 192, 112), "System")
+    }
+
     func testBackgroundInputUsesValidContainerScopes() async throws {
         let drawing = try scene("""
         <svg width="96" height="48">

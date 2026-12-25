@@ -175,6 +175,15 @@ COORDINATE_REFERENCE_DIFFERENCES = {
     "masking/clipPath/transform-on-clipPath.svg",
     "structure/symbol/with-transform.svg",
 }
+TEXT_REDRAW_CONTROLS = {
+    "text/textPath/with-filter.svg",
+    "text/tspan/with-filter.svg",
+    "text/writing-mode/inheritance.svg",
+    "text/writing-mode/tb.svg",
+    "text/writing-mode/tb-rl.svg",
+    "text/writing-mode/tb-with-alignment.svg",
+    "text/writing-mode/tb-with-dx-on-second-tspan.svg",
+}
 TEXT_PATH_CONTINUATION_CASES = {
     "text/textPath/mixed-children-1.svg",
     "text/textPath/mixed-children-2.svg",
@@ -1055,7 +1064,7 @@ def equivalent_cases(text_backend, profile):
     if text_backend == "harfbuzz" and profile in {"suite-default", "apple-cjk"}:
         shared.add(JAPANESE_FALLBACK)
     if profile == "suite-default":
-        return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
+        return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES | TEXT_REDRAW_CONTROLS
     if text_backend == "harfbuzz" and profile == "noto-bold-italic":
         return shared | {FONT_SHORTHAND}
     return shared

@@ -24,12 +24,11 @@ private struct TextInk {
     let warp: TextWarp?
 }
 
-private struct TextOpacityGroup {
+private struct InlineTextGroup {
     let node: Int
     let index: Int
     let regionStart: Int
     let commandStart: Int
-    var bounds: Rect2D?
 }
 
 extension SceneBuilder {
@@ -169,48 +168,58 @@ extension SceneBuilder {
         var objectBounds: [Int: Rect2D] = [:]
         var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
-        let opacityStyles = try output.clipping || output.useGeometry != nil ? [:] :
+        let effectStyles = try output.clipping || output.useGeometry != nil ? [:] :
             content.styles.filter { node, style in
-                guard node != id, style["opacity"] != nil else { return false }
+                guard node != id else { return false }
+                if (style["filter"]?.tokens ?? "none") != "none" { return true }
+                guard style["opacity"] != nil else { return false }
                 return try style.opacity("opacity") < 1
             }
-        var opacityGroups: [TextOpacityGroup] = []
-        func updateOpacityGroups(for node: Int?) throws {
-            guard !opacityStyles.isEmpty else { return }
+        let boundsOwners = patternOwners.union(effectStyles.keys)
+        func accumulateBounds(_ bounds: Rect2D, for node: Int) throws {
+            guard !boundsOwners.isEmpty else { return }
+            var ancestor: Int? = node
+            while let current = ancestor {
+                if boundsOwners.contains(current) {
+                    objectBounds[current] = try objectBounds[current].map { try $0.union(bounds) } ?? bounds
+                }
+                ancestor = current == id ? nil : document.nodes[current].parent
+            }
+        }
+        var inlineGroups: [InlineTextGroup] = []
+        func updateInlineGroups(for node: Int?) throws {
+            guard !effectStyles.isEmpty else { return }
             var owners: [Int] = []
             var ancestor = node
             while let current = ancestor, current != id {
                 try gradients.charge()
-                if opacityStyles[current] != nil { owners.append(current) }
+                if effectStyles[current] != nil { owners.append(current) }
                 ancestor = document.nodes[current].parent
             }
             owners.reverse()
-            let shared = zip(opacityGroups, owners).prefix { $0.node == $1 }.count
-            while opacityGroups.count > shared {
-                let group = opacityGroups.removeLast()
-                guard let style = opacityStyles[group.node] else { throw SVGError.invalidDocument }
-                try finishGroup(group.index, style: style, bounds: group.bounds, user: user, world: world,
-                                start: group.regionStart, commandStart: group.commandStart, referenceViewport: viewport)
+            let shared = zip(inlineGroups, owners).prefix { $0.node == $1 }.count
+            while inlineGroups.count > shared {
+                let group = inlineGroups.removeLast()
+                guard let style = effectStyles[group.node] else { throw SVGError.invalidDocument }
+                try finishGroup(group.index, style: style, bounds: objectBounds[group.node], user: user, world: world,
+                                start: group.regionStart, commandStart: group.commandStart, referenceViewport: viewport,
+                                element: group.node)
             }
             for owner in owners.dropFirst(shared) {
                 let commandStart = output.commands.count
-                guard let style = opacityStyles[owner], let index = try reserveGroup(style) else {
+                guard let style = effectStyles[owner], let index = try reserveGroup(style) else {
                     throw SVGError.invalidDocument
                 }
-                opacityGroups.append(.init(node: owner, index: index, regionStart: output.regions.count,
-                                           commandStart: commandStart))
+                inlineGroups.append(.init(node: owner, index: index, regionStart: output.regions.count,
+                                          commandStart: commandStart))
             }
         }
         func emit(_ ink: TextInk) throws {
-            // Absolute coordinates and nested spans can split one element
-            // into several layouts. Apply its opacity after painting them all.
-            try updateOpacityGroups(for: ink.part.node)
-            for index in opacityGroups.indices {
-                opacityGroups[index].bounds = try opacityGroups[index].bounds.map { try $0.union(ink.objectBounds) }
-                    ?? ink.objectBounds
-            }
+            // Position lists and nested spans can split one element into
+            // multiple layouts. Composite its effects once over all of them.
+            try updateInlineGroups(for: ink.part.node)
             try emitTextInk(ink, content: content, root: id, viewport: viewport, world: world, instance: instance,
-                            objectBounds: objectBounds, insideOwnOpacityGroup: opacityGroups.last?.node == ink.part.node)
+                            objectBounds: objectBounds, insideOwnGroup: inlineGroups.last?.node == ink.part.node)
         }
         if !content.lengths.isEmpty ||
             shaper != nil && content.parts.contains(where: {
@@ -336,15 +345,7 @@ extension SceneBuilder {
             let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
             if let cells {
                 bounds = try bounds.map { try $0.union(cells) } ?? cells
-            }
-            if !patternOwners.isEmpty, let cells {
-                var node: Int? = part.node
-                while let current = node {
-                    if patternOwners.contains(current) {
-                        objectBounds[current] = try objectBounds[current].map { try $0.union(cells) } ?? cells
-                    }
-                    node = current == id ? nil : document.nodes[current].parent
-                }
+                try accumulateBounds(cells, for: part.node)
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
@@ -355,6 +356,7 @@ extension SceneBuilder {
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
                 bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
+                try accumulateBounds(measure.bounds, for: part.node)
             }
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
@@ -371,7 +373,7 @@ extension SceneBuilder {
         for drawing in pendingInk {
             try emit(drawing)
         }
-        try updateOpacityGroups(for: nil)
+        try updateInlineGroups(for: nil)
         if let visibleInkBounds {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(visibleInkBounds)))
@@ -395,7 +397,7 @@ extension SceneBuilder {
     }
 
     private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,
-                             instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnOpacityGroup: Bool) throws {
+                             instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnGroup: Bool) throws {
         try Task.checkCancellation()
         let part = ink.part
         let inverse = try Geometry64.inverse(world)
@@ -421,7 +423,7 @@ extension SceneBuilder {
                                                   dashFontContext: dashFontContext(part.node, style: part.style, user: user,
                                                                                   inlineStyles: content.styles)) else { return }
         let commandStart = output.commands.count
-        let groupIndex = try part.node == root || insideOwnOpacityGroup ? nil : reserveGroup(part.style)
+        let groupIndex = try part.node == root || insideOwnGroup ? nil : reserveGroup(part.style)
         let start = output.regions.count
         let decorations = try part.style.decorations()
         var decorationPaints: [Int: (paint: PaintBinding, opacity: Double)] = [:]

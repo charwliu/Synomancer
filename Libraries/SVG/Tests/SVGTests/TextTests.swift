@@ -206,6 +206,8 @@ final class TextTests: XCTestCase {
              Rect2D(origin: .init(x: 20, y: 34), size: .init(width: 80, height: 40))),
             (#"<text x="20" y="50" font-size="20">A<tspan x="60" y="80" filter="url(#box)">B</tspan></text>"#,
              Rect2D(origin: .init(x: 60, y: 64), size: .init(width: 10, height: 20))),
+            (#"<text x="20" y="50" font-size="20">A<tspan filter="url(#box)"><tspan x="60" y="80">B</tspan><tspan x="100" y="60" visibility="hidden">C</tspan><tspan x="80" y="70">D</tspan></tspan></text>"#,
+             Rect2D(origin: .init(x: 60, y: 44), size: .init(width: 50, height: 40))),
             (#"<g filter="url(#box)"><text x="20" y="50" font-size="20" transform="translate(15 6)">A</text></g>"#,
              Rect2D(origin: .init(x: 35, y: 40), size: .init(width: 10, height: 20))),
             (#"<text x="20" y="50" font-size="20" letter-spacing="30" filter="url(#box)">AB<tspan>C</tspan></text>"#,
