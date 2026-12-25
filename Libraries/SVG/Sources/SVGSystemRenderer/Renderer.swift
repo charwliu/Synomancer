@@ -22,7 +22,7 @@ public enum SVGSystemRenderer {
      */
     public static func draw(_ scene: SVGScene, in context: CGContext) throws {
         let bounds = try GraphicsCG.rect(scene.bounds)
-        let plan = try Planner(scene).prepare(scene.commands, device: context.ctm)
+        let plan = try Planner(scene).preparePage(bounds, device: context.ctm)
         try Task.checkCancellation()
         let savedPath = context.path
         context.saveGState()
@@ -33,12 +33,13 @@ public enum SVGSystemRenderer {
         }
         context.beginPath()
         context.clip(to: bounds)
-        plan(context)
+        try plan(context)
     }
 }
 
 /// @brief 无错误抛出的延迟绘制闭包，用于在准备阶段完成后向目标 `CGContext` 回放绘图操作。
 typealias Drawing = (CGContext) -> Void
+typealias CompositeDrawing = (CGContext) throws -> Void
 
 /**
  * @brief 负责将 `SVGScene` 中的指令流预先解析、光栅化并编译为无失败绘制闭包的渲染规划器。
@@ -75,25 +76,29 @@ final class Planner {
      * @return 对应定义内容的 `Drawing` 绘制闭包。
      * @throws 当实例定义不存在、递归深度超限或内部指令规划失败时抛出相应错误。
      */
-    func definition(_ id: SVGInstance, device: CGAffineTransform, viewport: CGAffineTransform, depth: Int) throws -> Drawing {
+    func definition(_ id: SVGInstance, device: CGAffineTransform, viewport: CGAffineTransform,
+                    depth: Int) throws -> CompositeDrawing {
         guard let commands = scene.definitions[id] else { throw SVGError.invalidDocument }
-        return try prepare(commands, device: device, viewport: viewport, depth: depth + 1)
+        var index = 0
+        return try stream(commands, index: &index, device: device, viewport: viewport, depth: depth + 1,
+                          grouped: false).draw
     }
 
     /**
-     * @brief 从头开始规划一段完整的 SVG 渲染指令序列。
-     *
-     * @param commands 待规划的 SVG 指令数组。
-     * @param device 初始用户空间到设备空间的仿射变换。
-     * @param viewport 初始局部空间到视口空间的仿射变换，默认为单位矩阵。
-     * @param depth 初始递归深度，默认为 `0`。
-     * @return 封装全部渲染操作的 `Drawing` 闭包。
-     * @throws 当指令流结构不平衡、深度超限、资源或绘制规划失败时抛出相应错误。
+     * @brief 规划 SVG 页面。若根合成域需要读取背景，则在回放前将其绘制到受预算限制的离屏表面。
      */
-    func prepare(_ commands: [SVGCommand], device: CGAffineTransform,
-                 viewport: CGAffineTransform = .identity, depth: Int = 0) throws -> Drawing {
+    func preparePage(_ bounds: CGRect, device: CGAffineTransform) throws -> CompositeDrawing {
         var index = 0
-        return try stream(commands, index: &index, device: device, viewport: viewport, depth: depth, grouped: false)
+        let plan = try stream(scene.commands, index: &index, device: device, viewport: .identity, depth: 0, grouped: false)
+        guard plan.readsBackdrop else { return plan.draw }
+        let pixels = bounds.applying(device).integral
+        let layer = try deviceSurface(pixels, transform: device)
+        try plan.draw(layer)
+        guard let image = layer.makeImage() else { throw SVGError.limitExceeded }
+        return { context in
+            context.concatenate(device.inverted())
+            context.draw(image, in: pixels)
+        }
     }
 
     /**
@@ -109,11 +114,13 @@ final class Planner {
      * @throws 当递归深度超过 128、变换栈或分组不匹配、资源无效或任务被取消时抛出相应错误。
      */
     private func stream(_ commands: [SVGCommand], index: inout Int, device: CGAffineTransform,
-                        viewport: CGAffineTransform, depth: Int, grouped: Bool) throws -> Drawing {
+                        viewport: CGAffineTransform, depth: Int,
+                        grouped: Bool) throws -> (draw: CompositeDrawing, readsBackdrop: Bool) {
         guard depth <= 128 else { throw SVGError.limitExceeded }
         var transform = CGAffineTransform.identity
         var stack: [CGAffineTransform] = []
-        var operations: [Drawing] = []
+        var operations: [CompositeDrawing] = []
+        var readsBackdrop = false
         var ended = false
         loop: while index < commands.count {
             try Task.checkCancellation()
@@ -122,7 +129,7 @@ final class Planner {
             let local = transform
             let scale = local.concatenating(device)
             let world = local.concatenating(viewport)
-            let draw: Drawing
+            let draw: CompositeDrawing
             switch command {
             case .push(_, let t):
                 stack.append(local)
@@ -134,7 +141,8 @@ final class Planner {
                 continue
             case .beginGroup(let group):
                 let children = try stream(commands, index: &index, device: scale, viewport: world, depth: depth + 1, grouped: true)
-                draw = try composite(group, children, device: scale, viewport: world, depth: depth)
+                draw = try composite(group, children.draw, device: scale, viewport: world, depth: depth)
+                readsBackdrop = readsBackdrop || group.blend == .colorDodge
             case .endGroup:
                 guard grouped else { throw SVGError.invalidDocument }
                 ended = true
@@ -163,7 +171,7 @@ final class Planner {
                 let content = try definition(id, device: tileDevice, viewport: mapping.concatenating(world), depth: depth)
                 let rect = try GraphicsCG.rect(tile)
                 let surface = try surface(rect, tileDevice)
-                content(surface)
+                try content(surface)
                 guard let image = surface.makeImage() else { throw SVGError.limitExceeded }
                 draw = { ctx in
                     ctx.addPath(path)
@@ -174,13 +182,13 @@ final class Planner {
             }
             operations.append { ctx in
                 ctx.saveGState()
+                defer { ctx.restoreGState() }
                 ctx.concatenate(local)
-                draw(ctx)
-                ctx.restoreGState()
+                try draw(ctx)
             }
         }
         guard stack.isEmpty, ended == grouped else { throw SVGError.invalidDocument }
-        return { ctx in for op in operations { op(ctx) } }
+        return ({ ctx in for op in operations { try op(ctx) } }, readsBackdrop)
     }
 
     /**

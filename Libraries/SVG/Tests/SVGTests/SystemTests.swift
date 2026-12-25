@@ -57,6 +57,40 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(ctx, 5, 5), [0, 0, 0, 0])
     }
 
+    func testColorDodgeRespectsHostTransformClipAndSurfaceBudget() throws {
+        let xml = """
+            <rect x="4" y="4" width="28" height="20" fill="#008000"/>
+            <rect x="16" y="8" width="20" height="12" fill="yellow" opacity=".5" style="mix-blend-mode:color-dodge"/>
+            """
+        let ctx = try canvas(160, 90)
+        ctx.setFillColor(red: 1, green: 0, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+        ctx.translateBy(x: 7, y: 5)
+        ctx.scaleBy(x: 2, y: 2)
+        ctx.clip(to: CGRect(x: 0, y: 0, width: 34, height: 32))
+        ctx.move(to: CGPoint(x: 2, y: 3))
+        ctx.addLine(to: CGPoint(x: 6, y: 9))
+        let path = ctx.path
+        let transform = ctx.ctm
+        let limited = try document(xml, surface: 20_000).scene()
+        XCTAssertThrowsError(try SVGSystemRenderer.draw(limited, in: ctx)) {
+            guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
+        }
+        XCTAssertEqual(pixel(ctx, 47, 27), [255, 0, 255, 255])
+        XCTAssertEqual(ctx.path, path)
+        try SVGSystemRenderer.draw(document(xml).scene(), in: ctx)
+        XCTAssertEqual(pixel(ctx, 19, 18), [0, 128, 0, 255])
+        XCTAssertEqual(pixel(ctx, 47, 27), [0, 192, 0, 255])
+        let outsideBackdrop = pixel(ctx, 74, 27)
+        XCTAssertEqual(outsideBackdrop[0], 255)
+        XCTAssertEqual(Int(outsideBackdrop[1]), 128, accuracy: 1)
+        XCTAssertEqual(Int(outsideBackdrop[2]), 127, accuracy: 1)
+        XCTAssertEqual(outsideBackdrop[3], 255)
+        XCTAssertEqual(pixel(ctx, 76, 27), [255, 0, 255, 255])
+        XCTAssertEqual(ctx.path, path)
+        XCTAssertEqual(ctx.ctm, transform)
+    }
+
     func testEmbeddedPNGMeetSliceHitAndMixedFontScope() throws {
         let encoded = try image().base64EncodedString()
         let url = "data:image/png;base64," + encoded

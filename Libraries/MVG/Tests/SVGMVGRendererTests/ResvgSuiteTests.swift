@@ -28,6 +28,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let percentageKerning = "text/kerning/10percent.svg"
     private static let kerningOrigins = [21.76, 68.448, 115.52, 160.912]
     private static let verticalLength = "text/lengthAdjust/vertical.svg"
+    private static let colorDodge = "painting/mix-blend-mode/color-dodge.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -225,6 +226,33 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "filters/enable-background/inherit.svg":
+            // The inner group inherits "new". Only its green rectangle is copied.
+            replacements = [(#"<g id="g3" filter="url(#filter1)"/>"#,
+                             #"<rect x="120" y="20" width="60" height="60" fill="green"/>"#)]
+        case "painting/fill/icc-color.svg":
+            // No acmecmyk profile is declared. The specified sRGB fallback is red.
+            replacements = [(#"red icc-color(acmecmyk, 0.11, 0.48, 0.83, 0.00)"#, "red")]
+        case Self.colorDodge:
+            let gradient = """
+            <linearGradient id="covered" gradientUnits="userSpaceOnUse" x1="40" x2="180" y1="40" y2="40">
+              <stop stop-color="#008000"/><stop offset="1" stop-color="lime"/>
+            </linearGradient>
+            <linearGradient id="uncovered" href="#lg1" gradientUnits="userSpaceOnUse" x1="40" x2="180" y1="40" y2="40"/>
+            """
+            // Over opaque green, yellow contributes no red or blue in the overlap.
+            // Green is the source-over interpolation from 128 to 255 by source alpha.
+            let shapes = """
+            <rect x="40" y="40" width="120" height="120" fill="url(#covered)"/>
+            <rect x="160" y="40" width="20" height="140" fill="url(#uncovered)"/>
+            <rect x="40" y="160" width="120" height="20" fill="url(#uncovered)"/>
+            """
+            replacements = [(#"<rect id="rect2" x="40" y="40" width="140" height="140" fill="url(#lg1)""#
+                             + "\n" + #"          style="mix-blend-mode:color-dodge"/>"#, gradient + shapes)]
+        case "structure/use/xlink-to-an-external-file.svg":
+            let inline = #"<text x="40" y="120" fill="green" font-family="Noto Sans" font-size="64">Text</text>"#
+            replacements = [(##"<use id="use1" xlink:href="../../../resources/simple-text.svg#text1" fill="green""##
+                             + "\n" + #"         font-family="Noto Sans" font-size="64"/>"#, inline)]
         case "masking/clipPath/circle-shorthand-with-stroke-box.svg":
             // The 120-unit rectangle has a 20-unit stroke and a 140-unit stroke box.
             let clip = #"<clipPath id="equivalent"><circle cx="100" cy="100" r="70"/></clipPath>"#
@@ -789,9 +817,10 @@ final class ResvgSuiteTests: XCTestCase {
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
         let transformedTile = result.name == "filters/feTile/complex-transform.svg"
+        let colorDodge = result.name == Self.colorDodge
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning || transformedTile,
+                || result.name == Self.percentageKerning || transformedTile || colorDodge,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -811,6 +840,12 @@ final class ResvgSuiteTests: XCTestCase {
             // The offscreen tile pass samples the transformed edges on a
             // different raster grid from the explicit vector pattern.
             result.equivalentPixels = mean <= 0.8 && fraction <= 0.015
+            return
+        }
+        if colorDodge {
+            // The source ramp is quantized before blending. The explicit ramp
+            // also splits the geometry along two edges of the overlap.
+            result.equivalentPixels = mean <= 0.2 && fraction <= 0.00002
             return
         }
         if result.name == Self.percentageKerning {

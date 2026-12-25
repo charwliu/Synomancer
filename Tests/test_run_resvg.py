@@ -58,7 +58,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
             for backend in ("system", "metal"):
                 with self.subTest(text_backend=text_backend, backend=backend):
                     self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
-                                     "difference" if backend == "system" else "match")
+                                     "match")
                     self.assertEqual(expected(self.rules["EMOJIS"], backend, text_backend, "suite-default"),
                                      "match")
                     self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, "suite-default"),
@@ -69,15 +69,28 @@ class ResvgAcceptanceTests(unittest.TestCase):
 
     def test_known_difference_keeps_raw_status_and_rejects_errors(self):
         annotate = self.rules["annotate_acceptance"]
-        case = self.rules["COLOR_DODGE"]
+        case = self.rules["ICC_FALLBACK"]
         for status, verdict in (("difference", "knownDifference"), ("match", "unexpected"), ("draw", "unexpected")):
             with self.subTest(status=status):
-                rows = [{"name": case, "backend": "system", "status": status}]
+                rows = [{"name": case, "backend": "system", "status": status, "equivalentPixels": True}]
                 totals = annotate(rows, {case}, "harfbuzz", "suite-default", False)
                 self.assertEqual(totals, {verdict: 1})
                 self.assertEqual(rows[0]["status"], status)
                 self.assertEqual(rows[0]["expectedStatus"], "difference")
                 self.assertEqual(rows[0]["acceptance"], verdict)
+
+    def test_miscellaneous_svg_cases_require_independent_controls(self):
+        annotate = self.rules["annotate_acceptance"]
+        for equivalent in (True, False):
+            for backend in ("metal", "system"):
+                rows = [
+                    {"name": self.rules[key], "backend": backend, "equivalentPixels": equivalent,
+                     "status": status, "meanOnWhite": 0, "outliersOnWhite": 0}
+                    for key, status in (("COLOR_DODGE", "match"), ("EXTERNAL_USE", "difference"),
+                                        ("ICC_FALLBACK", "difference"), ("BACKGROUND_INHERIT", "difference"))
+                ]
+                self.assertEqual(annotate(rows, {row["name"] for row in rows}, "coretext", "suite-default", False),
+                                 {"match": 1, "knownDifference": 3} if equivalent else {"unexpected": 4})
 
     def test_survey_classifies_named_cases_and_leaves_other_cases_unclassified(self):
         annotate = self.rules["annotate_acceptance"]

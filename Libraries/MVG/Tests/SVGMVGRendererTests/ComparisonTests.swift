@@ -699,9 +699,7 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
-    func testMetalBurnAndDodgeChannels() async throws {
-        // Quartz and SVG differ on partially transparent color dodge. Check the
-        // two GPU pixels against the source-over equation independently.
+    func testBurnAndDodgeChannels() async throws {
         let s = try scene("""
           <svg width="64" height="32">
             <rect width="64" height="32" fill="#008000"/>
@@ -718,9 +716,32 @@ extension ComparisonTests {
             output.texture.getBytes($0.baseAddress!, bytesPerRow: $0.count,
                                     from: MTLRegionMake2D(0, 0, 32, 1), mipmapLevel: 0)
         }
+        let systemPixels = try system(s, 64, 32)
         for (x, green) in [(0, 128), (31, 192)] {
             for (c, value) in [0, green, 0, 255].enumerated() {
                 XCTAssertEqual(Int(row[x * 4 + c]), value, accuracy: 1)
+                XCTAssertEqual(Int(systemPixels[(15 * 64 + 16 + x) * 4 + c]), value, accuracy: 1)
+            }
+        }
+    }
+
+    func testDodgeUsesPremultipliedSourceOverInAnIsolatedLayer() async throws {
+        let s = try scene("""
+          <svg width="64" height="32">
+            <rect width="64" height="32" fill="blue"/>
+            <g style="isolation:isolate" transform="translate(7 3)">
+              <rect width="32" height="20" fill="#008000" fill-opacity=".5"/>
+              <rect x="5" width="38" height="20" fill="yellow" opacity=".5" style="mix-blend-mode:color-dodge"/>
+            </g>
+          </svg>
+          """)
+        let pixels = try await compare(s, label: "dodge-isolated", tolerance: 1)
+        // The isolated overlap is (64,160,0,191) before drawing over blue.
+        for (x, rgba) in [(9, [0, 64, 127, 255]), (24, [64, 160, 64, 255]),
+                          (45, [128, 128, 127, 255]), (56, [0, 0, 255, 255])] {
+            let i = (12 * 64 + x) * 4
+            for (channel, value) in rgba.enumerated() {
+                XCTAssertEqual(Int(pixels[i + channel]), value, accuracy: 2)
             }
         }
     }

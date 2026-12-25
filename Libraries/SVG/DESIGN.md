@@ -334,7 +334,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 | 样例 | 字体后端与配置 | 系统 | Metal |
 | --- | --- | --- | --- |
-| `painting/mix-blend-mode/color-dodge.svg` | 任一字体后端及配置 | 已知超差 | 匹配 |
+| `painting/mix-blend-mode/color-dodge.svg` | 任一字体后端及配置 | 匹配 | 匹配 |
 | `text/text/emojis.svg` | HarfBuzz | 匹配 | 匹配 |
 | `text/text/emojis.svg` | Core Text，套件默认字体或 Apple CJK | 已知超差 | 已知超差 |
 | `text/text/xml-lang=ja.svg` | HarfBuzz，套件默认字体 | 已知超差 | 已知超差 |
@@ -366,7 +366,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
    - feConvolveMatrix 的 25 个用例均进入绘制。10 个双后端匹配，15 个仍超差。9 个无效核尺寸、矩阵长度或目标点样例采用输入传递，参考图中的滤镜内容为空。divisor=0 使用默认除数，参考图中的滤镜内容为空。4 个参考图标为 UB，涵盖 3 个极端或非零 bias 用例和 1 个跨周期循环边缘用例。edgeMode=none 的系统与 Metal 平均 RGBA 差约为 3.023 和 3.016，白底差约为 0.060 和 0.063。解析阶段剩余 7 例为 4 例 DTD 或实体声明、1 例 Windows-1251 编码及 2 例无效根尺寸。
    - two-urls 的填色接模糊已进入严格集。two-exact-urls 参考图只有 UB 字样，实际执行两次模糊。url-and-grayscale 参考图中心灰度为 122，CSS 按 sRGB 对 seagreen 求灰度约为 116，系统和 Metal 的平均通道差约 3.56 和 3.57，均超过阈值 3。两例仍按原图记录超差。one-invalid-url-in-list 的参考图继续执行其余函数。当前整条声明失效，原图保持可见。重复偏移、分段裁切、颜色及透明度另有像素断言。
    - feGaussianBlur 的 13 例中 12 例匹配，超大半径仍触发预算限制。CSS blur 的 6 例均匹配。feColorMatrix 的 16 例中 14 例匹配，另 2 例越界饱和度的参考图标为 UB。原有匹配无回退，两端所有样例判定一致。mask 目录 39 例中，两平台均有 6 例在场景阶段停止，on-a-horizontal-line.svg 在绘制或录制阶段失败。其余 32 例两端均匹配。
-3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。当时该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。当前验收规则见上表。
+3. 两端系统后端的 painting/mix-blend-mode/color-dodge.svg 平均通道差约 6.55。独立 Core Graphics 测试中，在绿色分量为 0.5 的不透明背景上混合半透明黄色，绿色输出为 1，SVG 预期约为 0.75。当时该样本保留在全量调查中，Metal 单独断言通道结果。其余 21 个混合与隔离样本进入双后端严格集。系统后端的修复及现行双后端验收见[第一百阶段](#mvg-第一百阶段背景继承颜色回退外部引用与色彩减淡)。
 4. painting/stroke-linecap 的 9 项和路径文字的 17 项、writing-mode 的 21 项纳入严格集。writing-mode 共 23 项，余下的 tb-with-rotate 和 tb-with-rotate-and-underline 参考图均标为 UB，仍按原始 RGBA 计为超差。text/textPath 目录 44 项在两端各后端均有 38 项匹配，全部进入绘制，6 项像素超差。
    - writing-mode=tb 已匹配。complex 的参考图仅含 UB 标记，实际图已渲染，仍计为超差。method=stretch 的参考 PNG 与 simple-case 完全相同，另用曲线上的大写 H 验证双侧墨迹扩展、选区、命中和局部重放。
    - 3 项内联路径与 link-to-rect 的参考图为白底，实际输出保留透明度。合成至白底后，前三项的系统和 Metal 平均通道差分别为 0.620013、0.652377，矩形为 0.620553、0.633996。四项仍计为超差。
@@ -1701,6 +1701,26 @@ marker 没有 `viewBox` 时，参考点的百分比使用引用方视口。marke
 检查离屏采样导致的边缘误差。描边框圆形裁剪同时核对透明输出和固定图的白底合成。六张独立
 参考图的最大平均 RGBA 通道误差为 0.497，单位为 8 位通道值。marker 固定图误差在系统后端
 从 4.416 降至 0.049，在 Metal 从 4.437 降至 0.043。
+
+#### MVG 第一百阶段背景继承、颜色回退、外部引用与色彩减淡
+
+核对最后四个尚无独立对照的非文字像素差异。保留固定 PNG 和原有像素阈值，严格验收同时要求显式对照通过。
+
+| 固定套件用例 | 独立对照与处理 |
+| --- | --- |
+| `filters/enable-background/inherit.svg` | 内层显式继承到 `new`，从透明背景开始。把滤镜替换为向右平移 100 单位的绿色矩形。固定图还包含外层蓝色矩形的副本，两后端匹配显式对照。 |
+| `painting/fill/icc-color.svg` | 文档没有声明 `acmecmyk` 配置。对照使用指定的 sRGB 红色，两个后端都保留填充和边框。固定 PNG 的校验和与套件 UB 占位图相同。 |
+| `structure/use/xlink-to-an-external-file.svg` | 直接在 `(40, 120)` 排版绿色、64 单位的 Noto Sans 文本。两个后端逐像素匹配内联对照。固定 PNG 使用白底，仍独立检查白底合成误差。 |
+| `painting/mix-blend-mode/color-dodge.svg` | 在不透明绿色重叠区域，用从 `#008000` 到 `#00ff00` 的显式不透明渐变替换混合，其余区域保留源渐变。系统后端固定图平均通道差由 6.550 降至 0.059，Metal 为 0.050。 |
+
+系统后端在 `color-dodge` 时用直通通道求混合值，再按源和背景透明度执行预乘源上合成。
+组滤镜、蒙版和不透明度先于混合。已隔离的组合成域复用其离屏位图，只有根合成域本身需要
+读取背景时才建立对齐设备像素的页面表面。计算仅覆盖目标与裁剪交集，额外表面受现有字节预算约束。
+根合成在修改宿主上下文前完成。回归覆盖透明和不透明背景、隔离、坐标变换、宿主裁剪、配额耗尽和 Metal 局部重放。
+[SVG 1.1 背景继承](https://www.w3.org/TR/SVG11/filters.html#EnableBackgroundProperty) ·
+[SVG 1.1 画刷颜色回退](https://www.w3.org/TR/SVG11/painting.html#SpecifyingPaint) ·
+[SVG 2 use 样式继承](https://www.w3.org/TR/SVG2/struct.html#UseElement) ·
+[CSS color-dodge 公式](https://www.w3.org/TR/compositing-1/#blendingcolordodge)
 
 ## 实施进展
 

@@ -206,14 +206,69 @@ extension Planner {
     func surface(_ rect: CGRect, _ device: CGAffineTransform) throws -> CGContext {
         let x = ceil(rect.width * hypot(device.a, device.b))
         let y = ceil(rect.height * hypot(device.c, device.d))
-        guard (1...32768).contains(x), (1...32768).contains(y),
-              Int(x) <= remaining / 4 / Int(y) else { throw SVGError.limitExceeded }
-        remaining -= Int(x) * Int(y) * 4
-        let ctx = try bitmap(Int(x), Int(y))
+        let ctx = try allocateSurface(width: x, height: y)
         ctx.translateBy(x: 0, y: y)
         ctx.scaleBy(x: x / rect.width, y: -y / rect.height)
         ctx.translateBy(x: -rect.minX, y: -rect.minY)
         return ctx
+    }
+
+    private func allocateSurface(width: CGFloat, height: CGFloat) throws -> CGContext {
+        guard (1...32768).contains(width), (1...32768).contains(height),
+              Int(width) <= remaining / 4 / Int(height) else { throw SVGError.limitExceeded }
+        remaining -= Int(width) * Int(height) * 4
+        return try bitmap(Int(width), Int(height))
+    }
+
+    // Preserve the target pixel grid, including the origin of a cropped tile.
+    func deviceSurface(_ pixels: CGRect, transform: CGAffineTransform) throws -> CGContext {
+        let ctx = try allocateSurface(width: pixels.width, height: pixels.height)
+        ctx.translateBy(x: -pixels.minX, y: -pixels.minY)
+        ctx.concatenate(transform)
+        return ctx
+    }
+
+    private func dodge(_ image: CGImage, in rect: CGRect, clippedTo region: CGRect, opacity: Double,
+                       into target: CGContext) throws {
+        guard opacity > 0 else { return }
+        let transform = target.ctm
+        target.saveGState()
+        target.concatenate(transform.inverted())
+        let clip = target.boundingBoxOfClipPath
+        target.restoreGState()
+        let bounds = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+        let pixels = region.applying(transform).intersection(clip).intersection(bounds).integral
+        guard !pixels.isEmpty else { return }
+        let source = try deviceSurface(pixels, transform: .identity)
+        source.clip(to: clip)
+        source.concatenate(transform)
+        source.clip(to: region)
+        blit(image, in: rect, to: source)
+        source.flush()
+        target.flush()
+        guard let src = source.data?.assumingMemoryBound(to: UInt8.self),
+              let dst = target.data?.assumingMemoryBound(to: UInt8.self) else { throw SVGError.limitExceeded }
+        let firstRow = target.height - Int(pixels.maxY)
+        let firstColumn = Int(pixels.minX) * 4
+        for y in 0..<source.height {
+            try Task.checkCancellation()
+            let row = dst + (firstRow + y) * target.bytesPerRow + firstColumn
+            for x in stride(from: 0, to: source.width * 4, by: 4) {
+                let s = src + y * source.bytesPerRow + x
+                if s[3] == 0 { continue }
+                let d = row + x
+                let a = Double(s[3]) / 255 * opacity
+                let b = Double(d[3]) / 255
+                for c in 0..<3 {
+                    let cs = min(1, Double(s[c]) / Double(s[3]))
+                    let cb = b == 0 ? 0 : min(1, Double(d[c]) / Double(d[3]))
+                    let mixed = cb == 0 ? 0 : cs == 1 ? 1 : min(1, cb / (1 - cs))
+                    let result = cs * a * (1 - b) + cb * b * (1 - a) + mixed * a * b
+                    d[c] = UInt8((min(1, result) * 255).rounded())
+                }
+                d[3] = UInt8((min(1, a + b * (1 - a)) * 255).rounded())
+            }
+        }
     }
 
     /**
@@ -227,8 +282,8 @@ extension Planner {
      * @return 将合成结果按分组区域与不透明度绘制到目标上下文的 `Drawing` 闭包。
      * @throws 当任务被取消、滤镜输入引用无效、几何非法、超出资源限制或滤镜操作不受支持时抛出 `CancellationError` 或 `SVGError`。
      */
-    func composite(_ group: SVGGroup, _ children: Drawing, device: CGAffineTransform,
-                   viewport: CGAffineTransform, depth: Int) throws -> Drawing {
+    func composite(_ group: SVGGroup, _ children: CompositeDrawing, device: CGAffineTransform,
+                   viewport: CGAffineTransform, depth: Int) throws -> CompositeDrawing {
         let region = try GraphicsCG.rect(group.region)
         // Keep the device grid for fractional filter extents. Rescaling to a rounded
         // bitmap and back would blur even the untouched axis of a one-axis filter.
@@ -238,7 +293,7 @@ extension Planner {
         }
         var layer = try surface(rect, device)
         layer.clip(to: region)
-        children(layer)
+        try children(layer)
         var results: [CGContext] = []
         for (index, step) in group.filters.enumerated() {
             try Task.checkCancellation()
@@ -316,11 +371,15 @@ extension Planner {
         for id in [group.clip, group.mask].compactMap({ $0 }) {
             let mask = try surface(rect, device)
             let render = try definition(id, device: device, viewport: viewport, depth: depth)
-            render(mask)
+            try render(mask)
             try apply(mask, to: layer, luminance: id == group.mask && group.maskMode == .luminance,
                       linear: group.linearLuminance)
         }
         guard let image = layer.makeImage() else { throw SVGError.limitExceeded }
+        if group.blend == .colorDodge {
+            // Quartz saturates color dodge before applying source alpha.
+            return { ctx in try self.dodge(image, in: rect, clippedTo: region, opacity: group.opacity, into: ctx) }
+        }
         return { ctx in
             ctx.clip(to: region)
             ctx.setAlpha(group.opacity)

@@ -43,6 +43,9 @@ PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2ced
 COINCIDENT_RADIAL = "paint-servers/radialGradient/fr=0.5.svg"
 TRANSFORMED_TILE = "filters/feTile/complex-transform.svg"
 MARKER_PERCENTAGES = "painting/marker/percent-values.svg"
+BACKGROUND_INHERIT = "filters/enable-background/inherit.svg"
+ICC_FALLBACK = "painting/fill/icc-color.svg"
+EXTERNAL_USE = "structure/use/xlink-to-an-external-file.svg"
 TEXT_PLACEHOLDER_CASES = {
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
@@ -69,7 +72,7 @@ FALLBACK_PLACEHOLDER_CASES = {
     "paint-servers/radialGradient/invalid-gradientTransform.svg",
     "paint-servers/radialGradient/negative-r.svg",
 }
-PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE}
+PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE, ICC_FALLBACK}
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -749,7 +752,7 @@ SMOKE = [
     "shapes/path/invalid-transform.svg",
     "structure/image/recursive-1.svg",
     "structure/image/recursive-2.svg",
-    "structure/use/xlink-to-an-external-file.svg",
+    EXTERNAL_USE,
     "text/font-size/zero-size-on-parent-1.svg",
     "text/font-size/zero-size.svg",
     "text/font-weight/invalid-number-1.svg",
@@ -891,7 +894,7 @@ FILTER_ALPHA_PROBES = {
 WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
-    "structure/use/xlink-to-an-external-file.svg",
+    EXTERNAL_USE,
 } | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
@@ -904,9 +907,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
-    if case in COORDINATE_REFERENCE_DIFFERENCES:
-        return "difference"
-    if case == COLOR_DODGE and backend == "system":
+    if case in COORDINATE_REFERENCE_DIFFERENCES or case in {BACKGROUND_INHERIT, ICC_FALLBACK}:
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
@@ -919,6 +920,7 @@ def equivalent_cases(text_backend, profile):
     shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
+    shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, COLOR_DODGE}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
@@ -929,7 +931,7 @@ def equivalent_cases(text_backend, profile):
 
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
-    known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK} | WHITE_MATTE_CASES
+    known_cases = {EMOJIS, JAPANESE_FALLBACK} | WHITE_MATTE_CASES
     equivalents = equivalent_cases(text_backend, profile)
     acceptance = Counter()
     for row in rows:
