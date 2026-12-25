@@ -187,9 +187,10 @@ extension PageReplay {
         let sx = w / box.width, sy = h / box.height
         var toPixels = Affine2D(scaleX: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
         var sample = Rect2D(x: 0, y: 0, width: w, height: h)
-        // Mask multiplication is per texel. Trim on the original pixel grid,
-        // retaining the bilinear border. Filters can read the full layer extent.
-        if axisAligned, layer.mask != nil, layer.filters.isEmpty, !visible.contains(aligned) {
+        // Map the visible rectangle back onto the original texel grid. Keep
+        // the four inverse corners enclosed and retain the sampling border.
+        // Filters can read the full layer extent.
+        if layer.mask != nil, layer.filters.isEmpty, !visible.contains(aligned) {
             let deviceToPixels = try toPixels.compose(placement.inverted()).checked()
             let region = visible.applying(deviceToPixels).integral.insetBy(dx: -1, dy: -1)
             sample = sample.intersection(region)
