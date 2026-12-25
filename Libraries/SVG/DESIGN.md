@@ -2087,6 +2087,32 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 [字面与独立轮廓测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
 [回归用例配置](../../Tests/run-resvg.py)
 
+#### MVG 第一百一十八阶段固定图差异复核与平铺后偏移
+
+从第 117 阶段的 macOS、iPad 模拟器、Core Text 和 HarfBuzz 全量报告中，取任一
+双后端超出固定 PNG 阈值的用例并集，共 119 例，其中 92 例为非文字、27 例为文字。
+以固定 PNG 的尺寸、套件字体及本地资源，用 resvg 0.51.0 重绘全部用例。每例按主要
+证据计入一组，固定 PNG 判定、重绘结果和独立对照分别记录。
+
+| 分类 | 用例数 | 复核依据 |
+| --- | ---: | --- |
+| 固定 UB 占位图 | 56 | SHA-256 与已确认的占位图相同，实际内容另用几何、轮廓或计算像素验收。 |
+| 固定图与现行重绘差异 | 35 | 两端各字体及绘制后端均匹配 resvg 0.51.0 重绘。 |
+| 固定图和重绘均有差异，独立对照通过 | 24 | 另以明确坐标、字体度量、透明度或规范语义验收，涵盖滤镜输入与裁剪、画刷回退、新版单位及历史文字定位。 |
+| 固定图依赖远程图片 | 2 | 两个外链图片用例按离线资源条件核对外框和透明主体。 |
+| HarfBuzz 字体配置 | 2 | 补充 Apple 地区字面后，日文回退匹配固定 PNG。补充同版本 Noto Sans Bold Italic 后，粗斜体的显式字面对照通过，固定图仍记录差异。 |
+
+从 `feTile/complex-transform.svg` 检查平铺与偏移的顺序时，用精简场景复现平铺
+后的 `feOffset` 错误吸附到整数像素。以 `dx=0.5`、`dy=-0.5` 平移实色平铺区域，
+独立对照为从 `(4.5, 3.5)` 开始的 `16 × 8` 矩形。修复前两个后端的左右边缘
+Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平铺之前的偏移保留
+采样对齐标记，之后的偏移按原向量插值。修复后的左右 Alpha 与独立对照相差至多 1，
+整图单通道误差也至多为 1。Metal 局部重放用整图裁切验收。
+
+[平铺与偏移回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[Filter Effects 1 偏移](https://www.w3.org/TR/filter-effects-1/#feOffsetElement) ·
+[Filter Effects 1 平铺](https://www.w3.org/TR/filter-effects-1/#feTileElement)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

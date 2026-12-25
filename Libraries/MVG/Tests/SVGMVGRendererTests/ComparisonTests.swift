@@ -493,6 +493,29 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testOffsetAfterTilePreservesFractionalCoverage() async throws {
+        let drawing = try scene("""
+        <svg width="32" height="24">
+          <filter id="tile" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="24">
+            <feFlood x="4" y="4" width="8" height="8" flood-color="lime"/>
+            <feTile x="4" y="4" width="16" height="8" result="tiles"/>
+            <feOffset in="tiles" dx=".5" dy="-.5" x="0" y="0" width="32" height="24"/>
+          </filter>
+          <rect width="32" height="24" filter="url(#tile)"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "fractional-offset-after-tile", tolerance: 1)
+        let system = try system(drawing, 32, 24)
+        let control = try scene(#"<svg width="32" height="24"><rect x="4.5" y="3.5" width="16" height="8" fill="lime"/></svg>"#)
+        let expected = try self.system(control, 32, 24)
+        for (backend, bytes) in [("system", system), ("Metal", metal)] {
+            let maxError = zip(bytes, expected).map { abs(Int($0) - Int($1)) }.max()
+            XCTAssertLessThanOrEqual(try XCTUnwrap(maxError), 1, backend)
+            XCTAssertEqual(Int(bytes[(6 * 32 + 4) * 4 + 3]), 128, accuracy: 1, backend)
+            XCTAssertEqual(Int(bytes[(6 * 32 + 20) * 4 + 3]), 128, accuracy: 1, backend)
+        }
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

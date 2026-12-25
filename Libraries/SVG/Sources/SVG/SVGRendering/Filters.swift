@@ -735,6 +735,13 @@ extension SceneBuilder {
             }
             try saveResult(a["result"], area: declaredArea)
         }
+        // Pixel alignment protects tile inputs. A later offset must keep
+        // its fractional translation, and passthrough tiles sample nothing.
+        if let lastTile = options.tiles.keys.max() {
+            options.pixelAlignedOffsets = options.pixelAlignedOffsets.filter { $0 < lastTile }
+        } else {
+            options.pixelAlignedOffsets.removeAll()
+        }
         guard let flood else { return (imageSource, steps, options) }
         var rect = flood.area
         // A chain of offsets inherits its input subregion. Intersect after
