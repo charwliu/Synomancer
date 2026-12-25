@@ -375,13 +375,18 @@ final class ComparisonTests: XCTestCase {
         ]
         let clear: [UInt8] = [0, 0, 0, 0]
         let axisOrigin = 8
-        for extent in [3, 12, 23] {
+        let cases = [
+            ("optimizeSpeed", 3, false), ("optimizeSpeed", 12, false), ("optimizeSpeed", 23, false),
+            ("crisp-edges", 23, false), ("crisp-edges", 23, true),
+        ]
+        for (hint, extent, mirrored) in cases {
             let frame = "x=\"8\" y=\"8\" width=\"\(extent)\" height=\"\(extent)\""
             let sampling = """
-            image-rendering="optimizeSpeed" href="data:image/png;base64,\(Self.samplingPNG)"
+            image-rendering=" \(hint) " href="data:image/png;base64,\(Self.samplingPNG)"
             """
+            func imageColumn(_ x: Int) -> Int { mirrored ? 39 - x : x }
             let expected = (0..<40 * 40).flatMap { pixel in
-                let x = pixel % 40 - axisOrigin, y = pixel / 40 - axisOrigin
+                let x = imageColumn(pixel % 40) - axisOrigin, y = pixel / 40 - axisOrigin
                 guard (0..<extent).contains(x), (0..<extent).contains(y) else { return clear }
                 // Map (x + 0.5, y + 0.5) to the 3 × 3 source grid.
                 let column = (2 * x + 1) * 3 / (2 * extent)
@@ -398,15 +403,17 @@ final class ComparisonTests: XCTestCase {
             <rect \(frame) filter="url(#f)"/>
             """
             for (name, content) in [("image", image), ("feImage", filter)] {
-                let label = "nearest-\(name)-\(extent)"
-                let imageScene = try scene("<svg width=\"40\" height=\"40\">\(content)</svg>")
+                let label = "\(hint)-\(name)-\(extent)" + (mirrored ? "-mirrored" : "")
+                let body = mirrored ? #"<g transform="translate(40 0) scale(-1 1)">\#(content)</g>"# : content
+                let imageScene = try scene("<svg width=\"40\" height=\"40\">\(body)</svg>")
                 let systemActual = try system(imageScene, 40, 40)
                 XCTAssertTrue(systemActual == expected, label)
                 let region = try PixelRegion(x: 13, y: 11, width: 15, height: 17)
                 let metalActual = try await compare(imageScene, label: label, replayRegions: [region])
                 if extent == 23 {
                     let samples = [(23, 12), (12, 23), (23, 23)]
-                    XCTAssertEqual(samples.map { metalActual[($0.1 * 40 + $0.0) * 4 + 3] }, [255, 64, 32], label)
+                    let alpha = samples.map { metalActual[($0.1 * 40 + imageColumn($0.0)) * 4 + 3] }
+                    XCTAssertEqual(alpha, [255, 64, 32], label)
                 }
                 XCTAssertTrue(metalActual == expected, label)
             }
@@ -418,7 +425,7 @@ final class ComparisonTests: XCTestCase {
         let asset = #"\#(frame) href="data:image/png;base64,\#(Self.samplingPNG)""#
         let actual = try scene("""
         <svg width="120" height="80">
-          <style>.nearest { image-rendering: OpTiMiZeSpEeD; image-rendering: invalid }</style>
+          <style>.nearest { image-rendering: CrIsP-EdGeS; image-rendering: invalid }</style>
           <defs>
             <image id="shared" \(asset)/>
             <filter id="f" filterUnits="userSpaceOnUse" class="nearest" \(frame)>

@@ -166,7 +166,8 @@ extension SceneBuilder {
     }
 
     private func imageResource(_ href: String, at node: Int, style: CSSComputedStyle) throws -> ImageContent {
-        let nearest = style["image-rendering"]?.tokens.lowercased() == "optimizespeed"
+        let hint = style["image-rendering"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nearest = hint == "crisp-edges" || hint == "optimizespeed"
         let key = ImageNodeKey(node: node, nearest: nearest)
         if let cached = nodeImages[key] { return cached }
         let content = try resource(href, nearest: nearest)

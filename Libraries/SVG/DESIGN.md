@@ -164,7 +164,7 @@ try SVGSystemRenderer.draw(scene, in: context)
 - [图片场景](Sources/SVG/SVGRendering/Images.swift) 支持 image 的 href、xlink:href、固有尺寸、百分比、meet、slice 和 none。内嵌 Base64 支持 PNG、JPEG（含 image/jpg）、单帧 GIF、SVG 和 SVGZ。缺少 MIME 的 data:;base64 仅按签名识别上述类型。内嵌资源不进入外部预取列表。书内资源沿用样式表的路径规范化。命中采用实际可见矩形，保留链接和无障碍名称。重复实例按节点和规范化引用复用解码结果。内嵌图片的缓存键忽略 MIME 大小写及 Base64 排版空白，保留声明的格式。
 - 静态图片不访问网络。image 的 HTTP 和 HTTPS 地址既不交给宿主预取，也不产生绘制或命中区域。其余节点继续绘制。文件 URL、目录越界、未知 MIME 和声明格式不符仍报错。
 - 内嵌及宿主按相对键提供的 SVG/SVGZ 作为独立子文档解析。gzip 仅接收一个完整成员，使用系统 zlib 按块解压，压缩字节和展开字节共同计费。子文档使用独立样式、ID、视口和资源命名空间，不允许再次引用 image、feImage 或外部资源。重放合并矢量命令、局部定义和字体租约，共享访问、路径、像素及离屏预算。交互只暴露外层图片。闭合边小于当前累计弧长的可表示增量时保留填充边，避免向采样表写入重复距离。
-- feImage 支持以图片替换滤镜输入，保留源对象的语义及命中。按 primitiveUnits 和 preserveAspectRatio 在完整子区域内定位图片，随后按滤镜区域裁剪。首步且无需保留原图时直接替换绘制输入。其他位置将图片记录为独立的滤镜输入，后续可以按结果名引用。同文档片段重用定义展开，保留节点的样式和变换，并按原语坐标系放置。空引用、缺失片段及指向当前展开祖先的引用产生透明输入。其他资源或配额错误仍按原有规则处理。位图上的 image-rendering="optimizeSpeed" 属性令系统和 Metal 使用最近邻采样，矢量图片保留路径。
+- feImage 支持以图片替换滤镜输入，保留源对象的语义及命中。按 primitiveUnits 和 preserveAspectRatio 在完整子区域内定位图片，随后按滤镜区域裁剪。首步且无需保留原图时直接替换绘制输入。其他位置将图片记录为独立的滤镜输入，后续可以按结果名引用。同文档片段重用定义展开，保留节点的样式和变换，并按原语坐标系放置。空引用、缺失片段及指向当前展开祖先的引用产生透明输入。其他资源或配额错误仍按原有规则处理。位图的 `image-rendering: crisp-edges` 和旧式 `optimizeSpeed` 均使用最近邻采样，矢量图片保留路径。
 - [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
 - [系统图案平铺](Sources/SVGSystemRenderer/Patterns.swift) 复用一次光栅化的图案单元。平铺步长经目标画布的实际 CTM 映射后如果为设备整像素，使用 Quartz 原生平铺。分数像素步长按裁剪区域求可见行列，每个单元直接由原点和整数行列计算位置，保留旋转、缩放及负索引处的相位。每次绘制最多增加 100,000 次位图放置，计入同次调用的离屏合成。所需放置量超出剩余配额或行列超出可表示范围时，使用原生平铺。[Quartz 平铺接口](https://developer.apple.com/documentation/coregraphics/cgcontext/draw(_:in:bytiling:))
 - [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
@@ -2529,6 +2529,23 @@ Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相�
 均与独立参考逐字节一致。专项回归还覆盖无效声明、优先级及 `use` 中的 `initial`。
 [像素和样式回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
 [SVG 图片绘制提示](https://www.w3.org/TR/SVG11/painting.html#ImageRenderingProperty)
+
+#### MVG 第一百四十三阶段 SVG crisp-edges 位图采样
+
+以既有 `optimizeSpeed` 图片用例的采样规则为基线，核查等价的 `crisp-edges`。
+两种关键字共用最近邻资源和采样路径，继续按计算样式处理表现属性、内联声明和祖先继承。
+[CSS Images 3 图片缩放](https://www.w3.org/TR/css-images-3/#the-image-rendering)
+
+用带透明度的合成位图，根据目标像素中心直接计算非整数放大和水平镜像的参考 RGBA。
+普通图片和 `feImage` 各覆盖表现属性、内联声明、继承和镜像。修复前系统后端的两个
+边界 Alpha 为 224 和 48，Metal 为 226 和 51，参考值为 255 和 96。专项测试同时
+检查整图 RGBA、Alpha、Metal 局部重放，以及同一图片在不同采样模式下的 `use` 实例。
+[纹素与实例对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
+resvg 0.51.0 原样重绘与六个 CSS 声明及镜像对照的预乘 RGBA 一致。两个表现属性用例
+各有 478 个像素与独立参考不同，预乘 RGBA 与省略表现属性的重绘逐字节一致。SVG 2 将
+`image-rendering` 列为表现属性，因此两端按同一采样规则验收这两例。
+[SVG 2 表现属性](https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes)
 
 ## 实施进展
 

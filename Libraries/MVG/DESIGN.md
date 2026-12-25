@@ -2407,3 +2407,16 @@ macOS 和 iPad 模拟器各通过 32 项定向测试、183 项 SVG 包测试和 
 Core Text 和 HarfBuzz 均通过 822 个 resvg 严格用例。1,679 个固定 PNG、16 个显式
 重绘和 1,676 张 resvg 0.51.0 原样重绘图的逐例像素指标与第 141 阶段一致。
 macOS 完整 MVG 测试仍复现两条已有的 `use` 断言失败。
+
+### 第一百四十三阶段 · SVG crisp-edges 位图采样
+
+将已支持的 `optimizeSpeed` 与 `crisp-edges` 映射到同一最近邻路径。普通图片与
+`feImage` 使用相同的计算样式和资源缓存规则。独立 RGBA 对照覆盖非整数放大、镜像、
+表现属性、内联声明和祖先继承。Metal 另以整图裁切核对局部重放。
+[采样规则及独立对照](../SVG/DESIGN.md#mvg-第一百四十三阶段svg-crisp-edges-位图采样)
+
+macOS 和 iPad 模拟器各通过 32 项定向测试和 183 项 SVG 包测试。系统和 Metal 后端
+的八个 `crisp-edges` 用例均与独立 RGBA 参考逐字节一致。Core Text 和 HarfBuzz
+均通过 822 个 resvg 严格用例。1,679 个固定 PNG、16 个显式重绘和 1,676 张 resvg
+0.51.0 原样重绘图的逐例像素指标与第 142 阶段一致。macOS 完整 MVG 测试仍复现
+两条已有的 `use` 断言失败。
