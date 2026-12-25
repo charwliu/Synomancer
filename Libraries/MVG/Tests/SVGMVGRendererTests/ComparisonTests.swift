@@ -693,6 +693,64 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testSingularPatternTransformUsesFallbackAndKeepsStroke() async throws {
+        let patterned = try scene("""
+        <svg width="72" height="24">
+          <pattern id="singular" patternUnits="userSpaceOnUse" width="8" height="8"
+                   patternTransform="matrix(1 2 2 4 4 6)">
+            <rect width="4" height="8" fill="blue"/>
+          </pattern>
+          <pattern id="inherited" href="#singular"/>
+          <pattern id="reflected" href="#singular" patternTransform="scale(-1 1)"/>
+          <rect x="4" y="4" width="16" height="16" fill="url(#singular)" stroke="red" stroke-width="2"/>
+          <rect x="28" y="4" width="16" height="16" fill="url(#inherited) lime" fill-opacity=".5"/>
+          <rect x="48" y="4" width="16" height="16" fill="url(#reflected) lime"/>
+        </svg>
+        """)
+        let explicit = try scene("""
+        <svg width="72" height="24">
+          <rect x="4" y="4" width="16" height="16" fill="none" stroke="red" stroke-width="2"/>
+          <rect x="28" y="4" width="16" height="16" fill="lime" fill-opacity=".5"/>
+          <rect x="52" y="4" width="4" height="16" fill="blue"/>
+          <rect x="60" y="4" width="4" height="16" fill="blue"/>
+        </svg>
+        """)
+        let metal = try await compare(patterned, label: "singular-pattern-fallback")
+        let expectedMetal = try await compare(explicit, label: "singular-pattern-explicit")
+        XCTAssertTrue(metal == expectedMetal)
+        XCTAssertTrue(try system(patterned, 72, 24) == system(explicit, 72, 24))
+    }
+
+    func testPatternCellClipsSpillBeforeRepeatingAtNonzeroOrigin() async throws {
+        // Paint only the intersection with each 8 × 8 cell, then with the target.
+        // The red and blue shapes spill in opposite horizontal directions.
+        let explicit = try scene("""
+        <svg width="32" height="28">
+          <path fill="red" d="M6 6h2v4h-2z M12 6h4v4h-4z M20 6h4v4h-4z
+            M6 14h2v4h-2z M12 14h4v4h-4z M20 14h4v4h-4z
+            M6 22h2v2h-2z M12 22h4v2h-4z M20 22h4v2h-4z"/>
+          <path fill="blue" d="M10 4h2v2h-2z M18 4h2v2h-2z
+            M10 12h2v2h-2z M18 12h2v2h-2z M10 20h2v2h-2z M18 20h2v2h-2z"/>
+        </svg>
+        """)
+        let expectedSystem = try system(explicit, 32, 28)
+        let expectedMetal = try await compare(explicit, label: "pattern-spill-explicit")
+        for overflow in ["", #"overflow="hidden""#, #"overflow="visible""#] {
+            let patterned = try scene("""
+            <svg width="32" height="28">
+              <pattern id="p" x="4" y="4" width="8" height="8" patternUnits="userSpaceOnUse" \(overflow)>
+                <rect x="-3" y="2" width="7" height="4" fill="red"/>
+                <rect x="6" width="5" height="2" fill="blue"/>
+              </pattern>
+              <rect x="6" y="4" width="20" height="20" fill="url(#p)"/>
+            </svg>
+            """)
+            let metal = try await compare(patterned, label: "pattern-spill-\(overflow)")
+            XCTAssertTrue(metal == expectedMetal, overflow)
+            XCTAssertTrue(try system(patterned, 32, 28) == expectedSystem, overflow)
+        }
+    }
+
     func testUsePaintBoundsFromTransformedGeometry() async throws {
         let painted = try scene("""
         <svg width="160" height="92">

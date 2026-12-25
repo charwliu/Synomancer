@@ -35,6 +35,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let lineGradientFallback = "painting/stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg"
     private static let negativeStrokeWidth = "painting/stroke-width/negative.svg"
     private static let gradientUnitsFallback = "paint-servers/radialGradient/invalid-gradientUnits.svg"
+    private static let singularPatternTransform = "paint-servers/pattern/invalid-patternTransform.svg"
     private static let patternOverflow = "paint-servers/pattern/overflow=visible.svg"
     private static let usePatternBounds = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
     private static let nestedPattern = "paint-servers/pattern/out-of-order-referencing.svg"
@@ -246,7 +247,18 @@ final class ResvgSuiteTests: XCTestCase {
             // The target is [20,180] squared. Map the default center and
             // radius from the unit box into explicit user-space lengths.
             replacements = [(#"gradientUnits="qwe""#, #"gradientUnits="userSpaceOnUse" cx="100" cy="100" r="80""#)]
+        case Self.singularPatternTransform:
+            // The zero matrix maps the entire tile to a point. The target keeps
+            // its own stroke and has no fallback fill.
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <rect x="20" y="20" width="160" height="160" rx="20" ry="20" fill="none" stroke="darkblue"/>
+              <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+            </svg>
+            """.utf8)
         case Self.patternOverflow:
+            // The two motifs stay inside each 20 × 20 cell. Only the
+            // rounded target boundary can clip the explicitly placed tiles.
             let tiles = stride(from: 20, to: 180, by: 20).flatMap { y in
                 stride(from: 20, to: 180, by: 20).map { x in
                     """
@@ -445,8 +457,6 @@ final class ResvgSuiteTests: XCTestCase {
             replacements = [(#"id="mask1" mask="url(#mask2)""#, #"id="mask1""#)]
         case "paint-servers/linearGradient/invalid-gradientTransform.svg":
             replacements = [(#"fill="url(#lg1)""#, #"fill="none""#)]
-        case "paint-servers/pattern/invalid-patternTransform.svg":
-            replacements = [(#"fill="url(#patt1)""#, #"fill="none""#)]
         case "paint-servers/radialGradient/fr=-1.svg",
              "paint-servers/radialGradient/invalid-gradientTransform.svg",
              "paint-servers/radialGradient/negative-r.svg":
@@ -1056,12 +1066,14 @@ final class ResvgSuiteTests: XCTestCase {
         let explicitStroke = [Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth].contains(result.name)
         let explicitMarker = result.name.hasPrefix("painting/marker/")
             && Self.markerOutlines.contains(URL(fileURLWithPath: result.name).lastPathComponent)
-        let explicitPaintServer = [Self.gradientUnitsFallback, Self.patternOverflow, Self.usePatternBounds].contains(result.name)
+        let explicitPaintServer = [Self.gradientUnitsFallback, Self.usePatternBounds].contains(result.name)
+        let singularPattern = result.name == Self.singularPatternTransform
+        let patternOverflow = result.name == Self.patternOverflow
         let nestedPattern = result.name == Self.nestedPattern
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
-                || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern,
+                || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -1077,6 +1089,12 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if singularPattern { return } // Require byte equality with the stroke-only control.
+        if patternOverflow {
+            // Quartz rounds a few coverage samples at the rounded target edge.
+            result.equivalentPixels = mean <= 0.005 && fraction <= 0.00002
+            return
+        }
         if nestedPattern {
             // Separate rectangle draws can round shared subpixel edges
             // differently from the control's compound paths.

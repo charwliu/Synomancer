@@ -499,7 +499,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 恢复构建的 11 例包括 8 个图案样本、2 个零包围盒描边样本和 1 个指向不可用局部画刷的描边样本。其中 7 例匹配双后端参考图。另有 6 个原有图案坐标差异修复，一并加入严格回归。
 
-第五十六阶段中，三个循环图案已在 Metal 后端匹配固定参考图。对 `self-recursive.svg` 的 500×500 系统图取样，绿色横线间距为 62 像素，参考图的间距交替为 62 和 63 像素，到了第七条线中心已偏移 3.5 像素。分数像素平铺已在下一阶段修复。`invalid-patternTransform.svg` 的变换不可逆，两后端均省略图案并保留描边。该用例在固定测试集标记为未定义行为，固定 PNG 使用黑色填充，resvg 0.51.0 则仍绘制图案。该差异保留在全量调查中。
+第五十六阶段中，三个循环图案已在 Metal 后端匹配固定参考图。对 `self-recursive.svg` 的 500×500 系统图取样，绿色横线间距为 62 像素，参考图的间距交替为 62 和 63 像素，到了第七条线中心已偏移 3.5 像素。分数像素平铺已在下一阶段修复。`invalid-patternTransform.svg` 的变换不可逆，两后端均省略图案并保留描边。该用例在固定测试集标记为未定义行为，固定 PNG 是 UB 占位图，resvg 0.51.0 则仍绘制图案。该差异保留在全量调查中。
 
 #### MVG 第五十七阶段图案分数像素平铺
 
@@ -513,7 +513,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 剩余与图案相关的参考图差异分两类。
 
-- `overflow=visible.svg`、`invalid-patternTransform.svg` 和 `in=FillPaint-with-pattern.svg` 标记为 UB，固定集三张 PNG 的 SHA-256 完全一致，图像为黑色圆形占位。用 resvg 0.51.0 重绘时，前两例绘制图案，第三例报告不支持 FillPaint 输入。继续使用现有的单元裁剪、不可逆变换回退及独立 FillPaint 图案输入。
+- `overflow=visible.svg`、`invalid-patternTransform.svg` 和 `in=FillPaint-with-pattern.svg` 标记为 UB，固定集三张 PNG 的 SHA-256 完全一致，图像为带边框的 UB 字样占位图。用 resvg 0.51.0 重绘时，前两例绘制图案，第三例报告不支持 FillPaint 输入。继续使用现有的单元裁剪、不可逆变换回退及独立 FillPaint 图案输入。
 - 第五十八阶段的 `painting/context/` 三个 `<use>` 图案用例因缺少宿主画刷绑定而有差异。第五十九阶段补齐了绑定与坐标映射。
 
 #### MVG 第五十九阶段 use 上下文图案
@@ -545,7 +545,7 @@ macOS 和 iPad 模拟器各完成 1,679 例固定参考图对照。场景构建�
 
 恢复后仍有三例像素差异。`painting/fill/icc-color.svg` 使用声明的 sRGB 备用色，
 固定 PNG 留空。`painting/stroke-linejoin/arcs.svg` 使用尖角连接近似。
-`painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 使用黑圆占位图。
+`painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 使用 UB 占位图。
 `miter-clip.svg` 当时的近似结果落在参考图阈值内，第一百零四阶段加入了独立几何回归。
 
 #### MVG 第六十一阶段文字与 marker 的上下文图案
@@ -595,7 +595,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器完成固定套件的 1,679 例对�
 
 剩余 4 项本阶段恢复绘制后的参考差异分别是负字号和跨 `tspan` 拆字素的占位 PNG，
 复合彩色 emoji，以及 `em-and-ex-coordinates.svg` 的 `ex` 求值。前两张 PNG 和第五十八
-阶段记录的黑圆占位图字节相同。用 resvg 0.51.0 重绘最后一例，把 `y="3.1ex"` 替换为
+阶段记录的 UB 占位图字节相同。用 resvg 0.51.0 重绘最后一例，把 `y="3.1ex"` 替换为
 `y="99.2"` 得到完全相同的像素，等价于以 `0.5em` 作为 `ex`。本实现有字体度量时使用
 实际 x-height，套件 Noto Sans Regular 字面为 `0.536em`。
 
@@ -632,7 +632,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器分别用 HarfBuzz、Core Text 完�
 
 | 固定用例 | 差异证据与等价对照 |
 | --- | --- |
-| `negative-size.svg` | 固定 PNG 与下例及 `overflow=visible.png` 的黑圆占位图字节相同。等价文档显式使用非法声明回退后的字号 16。 |
+| `negative-size.svg` | 固定 PNG 与下例及 `overflow=visible.png` 的 UB 占位图字节相同。等价文档显式使用非法声明回退后的字号 16。 |
 | `complex-grapheme-split-by-tspan.svg` | 固定 PNG 是同一占位图。等价文档在两个元素中各写一个完整的组合字素，验证首标量决定整簇样式。 |
 | `compound-emojis-and-coordinates-list.svg` | 旧 PNG 的笑脸、螃蟹和彩虹旗基线为 90、130、150。用 resvg 0.51.0 显式给三个字素设置这组坐标，彩色像素的主要连通区域与旧图位置相差至多 1 像素。按 SVG 2 标量列表定位时，等价 SVG 使用 90、111、130。HarfBuzz 的原始输出另与 resvg 0.51.0 的显式标量坐标图对照，ImageMagick 归一化平均绝对误差约为 0.0011。 |
 | `em-and-ex-coordinates.svg` | 固定图使用 `0.5em` 估算。套件 Noto Sans Regular 的 `sxHeight` 为 536，`unitsPerEm` 为 1000。等价 SVG 使用测得的 x-height 将坐标直接写成 `x=32`、`y=106.3424`。[CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths) |
@@ -654,7 +654,7 @@ macOS 与 iPad Pro 13 英寸（M5）模拟器分别用 HarfBuzz、Core Text 完�
 
 | 根因或证据 | 基线用例数 | 本阶段判断 |
 | --- | ---: | --- |
-| 黑圆占位参考图 | 56 | PNG 的 SHA-256 与已确认的黑圆占位图相同。 |
+| UB 占位参考图 | 56 | PNG 的 SHA-256 与已确认的 UB 占位图相同。 |
 | 不透明白底参考图 | 8 | PNG 本身不透明。白底合成后，所有差异记录落入现有像素阈值。 |
 | 滤镜透明度或合成差异 | 16 | 白底合成后落入现有阈值，但 PNG 含透明度。保留原始判定，具体 Alpha 分歧待查。 |
 | 圆形虚线 | 14 | 共享路径从十二点钟开始，导致虚线相位偏移，其中两例还需要解析字体相对单位。 |
@@ -866,7 +866,7 @@ macOS 与 iPad 模拟器的 HarfBuzz、Core Text 各通过 678 例严格回归�
 
 | 根因或证据 | 用例数 | 归类依据 |
 | --- | ---: | --- |
-| 黑圆占位参考图 | 56 | PNG 与已确认的占位图字节相同。其中 42 例已与独立重绘匹配。 |
+| UB 占位参考图 | 56 | PNG 与已确认的占位图字节相同。其中 42 例已与独立重绘匹配。 |
 | 历史透明度、合成和光照参考图 | 17 | 10 例滤镜 Alpha、3 例白底、4 例光照，已有合成、Alpha 样点或独立重绘对照。 |
 | 参考版本差异 | 12 | 两个后端与新版重绘均匹配，旧图差异机制仍有待细分。 |
 | 卷积无效参数的回退 | 10 | 固定图主体透明。现有实现对无效核透传输入，对零除数使用默认除数。 |
@@ -899,7 +899,7 @@ macOS 和 iPad 模拟器的 HarfBuzz 与 Core Text 各完成 1,679 例全量对�
 
 用例路径相对于固定版本 resvg-test-suite 的 `tests/`。每个用例只列在一个组。
 
-**黑圆占位参考图（56 例）**
+**UB 占位参考图（56 例）**
 
 - `filters/enable-background/` 下的 `with-mask.svg`
 - `filters/feColorMatrix/` 下的 `type=saturate-with-a-large-coefficient.svg`、`type=saturate-with-negative-coefficient.svg`
@@ -1587,7 +1587,7 @@ HarfBuzz 的地区回退同时识别 Noto CJK 命名和独立地区命名，例�
 取第九十五阶段 Core Text、HarfBuzz 在 macOS 和 iPad 模拟器的差异并集，排除文字用例后有
 99 个 SVG。保持原尺寸、字体目录和资源，使用 resvg 0.51.0 逐例重新生成透明参考图。
 修复前有 58 例双后端匹配，39 例双后端均有差异，2 例为单后端差异。41 张固定 PNG
-共用黑圆占位图，其中 26 例已匹配重绘。卷积的非法核大小、目标坐标和零除数共 10 例也已
+共用 UB 占位图，其中 26 例已匹配重绘。卷积的非法核大小、目标坐标和零除数共 10 例也已
 匹配重绘，非法核透传其输入，零除数按核系数求和。固定 PNG 和重绘都保留各自的误差数据。
 [滤镜规范的卷积规则](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement)
 
@@ -1780,7 +1780,7 @@ SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边
 
 #### MVG 第一百零五阶段描边差异复核
 
-对第 104 阶段的 75 个 `painting/stroke*` 用例核查固定图。两个超差用例都是黑圆占位图。
+对第 104 阶段的 75 个 `painting/stroke*` 用例核查固定图。两个超差用例都是 UB 占位图。
 圆弧连接沿用第 103 阶段的显式圆弧对照。负线宽声明无效，继续按 CSS 级联求宽度。
 该用例无其他线宽声明，独立对照用 1 用户单位宽的红色矩形环，并检查轮廓内外的 Alpha。
 固定 PNG 与圆弧用例的占位图哈希相同。resvg 0.51.0 和 librsvg 原样重绘时省略了红色描边。
@@ -1877,6 +1877,26 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 参考差异。全量用例中的变化还涉及填色透明度和文字图案，原有匹配均通过复测。
 
 [SVG 2 图案坐标与单元裁剪](https://svgwg.org/svg2-draft/pservers.html#PatternElement)
+
+#### MVG 第一百零九阶段图案固定参考差异复核
+
+图案目录剩余两张固定 PNG 的 SHA-256 相同，均为带边框的黑色 UB 字样占位图。严格测试
+同时校验固定 PNG 的哈希及原有差异判定，再与各用例的独立几何比较。
+
+| 用例 | 几何对照与重绘结果 |
+| --- | --- |
+| `invalid-patternTransform.svg` | 零矩阵把图案单元压缩成一点。独立对照只绘制圆角矩形的原有描边和外框。系统与 Metal 均逐字节匹配。librsvg 2.63.5 的原样重绘也逐字节匹配由它绘制的对照。resvg 0.51.0 的原样重绘与它绘制的 `overflow=visible.svg` 字节相同，都保留了棋盘图案。 |
+| `overflow=visible.svg` | 两个 10 × 10 色块都在 20 × 20 单元内。显式铺设色块，再按圆角目标裁剪。相对对照，系统绘制的平均每通道误差为 0.001278，最大通道差超过 32 的像素有 2 个。Metal 逐字节匹配。两个参考实现分别重绘原样和对照，两张图各自逐字节相同。 |
+
+[双后端专项测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)另用行列式为零的非零
+矩阵检查模板继承、无备用色时的描边、半透明备用色和可逆反射覆盖继承值。跨单元测试使用
+非零平铺原点，核对溢出色块在相邻单元和目标边缘处的几何交集。SVG 2 对显式
+`overflow="visible"` 时单元外内容的呈现未作定义。本实现对单元外内容采用裁剪。
+原用例验证单元内的色块及目标圆角的裁剪。
+
+[SVG 2 图案的 overflow 规则](https://svgwg.org/svg2-draft/pservers.html#PatternElement) ·
+[CSS Transforms 的奇异矩阵规则](https://www.w3.org/TR/css-transforms-1/#transform-function-lists) ·
+[SVG 2 备用画刷](https://svgwg.org/svg2-draft/painting.html#SpecifyingPaint)
 
 ## 实施进展
 
