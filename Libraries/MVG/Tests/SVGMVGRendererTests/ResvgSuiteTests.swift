@@ -41,6 +41,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let nestedPattern = "paint-servers/pattern/out-of-order-referencing.svg"
     private static let repeatFilterURL = "filters/filter-functions/two-exact-urls.svg"
     private static let grayscaleAfterURL = "filters/filter-functions/url-and-grayscale.svg"
+    private static let rootFilter = "filters/filter/on-the-root-svg.svg"
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -281,6 +282,20 @@ final class ResvgSuiteTests: XCTestCase {
             return Self.explicitUsePatternBounds()
         case Self.nestedPattern:
             return Self.explicitNestedPattern()
+        case Self.rootFilter:
+            // The root's source includes both rectangles. Its object box
+            // is [1, 199]², giving a filter extent of [-18.8, 218.8]².
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <filter id="b" filterUnits="userSpaceOnUse" x="-18.8" y="-18.8" width="237.6" height="237.6">
+                <feGaussianBlur stdDeviation="4"/>
+              </filter>
+              <g filter="url(#b)">
+                <rect x="20" y="20" width="160" height="160" fill="seagreen"/>
+                <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+              </g>
+            </svg>
+            """.utf8)
         case Self.repeatFilterURL, Self.grayscaleAfterURL:
             // The default 10% margin around [20, 180]² gives [4, 196]².
             // With a solid source, the blur changes coverage only, so CSS
@@ -1079,9 +1094,16 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         let convolution = ConvolutionReference.includes(result.name)
+        let filterPixels = FilterPixelReference(rawValue: result.name)
         let expected: [UInt8]
         if convolution {
             guard let pixels = ConvolutionReference.pixels(result.name, over: control) else {
+                result.equivalentPixels = false
+                return
+            }
+            expected = pixels
+        } else if let filterPixels {
+            guard let pixels = filterPixels.pixels(over: control) else {
                 result.equivalentPixels = false
                 return
             }
@@ -1101,13 +1123,15 @@ final class ResvgSuiteTests: XCTestCase {
         let patternOverflow = result.name == Self.patternOverflow
         let nestedPattern = result.name == Self.nestedPattern
         let filterList = result.name == Self.repeatFilterURL || result.name == Self.grayscaleAfterURL
+        let rootFilter = result.name == Self.rootFilter
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
-                || convolution || filterList,
+                || convolution || filterList || filterPixels != nil || rootFilter,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
+        var saturationOutliersInRange = true
         for index in stride(from: 0, to: actual.count, by: 4) {
             var maxDelta = 0
             for channel in index..<(index + 4) {
@@ -1115,7 +1139,12 @@ final class ResvgSuiteTests: XCTestCase {
                 sum += delta
                 maxDelta = max(maxDelta, delta)
             }
-            if maxDelta > 32 { outliers += 1 }
+            if maxDelta > 32 {
+                outliers += 1
+                if filterPixels == .largeSaturation && !FilterPixelReference.allowsSaturationRounding(actual, at: index) {
+                    saturationOutliersInRange = false
+                }
+            }
         }
         let mean = Double(sum) / Double(actual.count)
         let fraction = Double(outliers * 4) / Double(actual.count)
@@ -1127,6 +1156,20 @@ final class ResvgSuiteTests: XCTestCase {
             }
             return
         }
+        if let filterPixels {
+            switch filterPixels {
+            case .maskedBackdrop:
+                result.equivalentPixels = mean <= 0.025 && outliers == 0
+            case .negativeSaturation:
+                result.equivalentPixels = mean <= 0.25 && outliers == 0
+            case .stitchedNoise:
+                result.equivalentPixels = mean <= 0.0001 && outliers == 0
+            case .largeSaturation:
+                result.equivalentPixels = mean <= 0.15 && saturationOutliersInRange
+            }
+            return
+        }
+        if rootFilter { return } // Keep byte equality with the explicitly filtered group.
         if filterList {
             if result.name == Self.grayscaleAfterURL {
                 result.equivalentPixels = mean <= 0.15 && outliers == 0
@@ -1251,8 +1294,8 @@ final class ResvgSuiteTests: XCTestCase {
                 }
             }
             let control: Data
-            if ConvolutionReference.includes(name) {
-                control = ConvolutionReference.frame
+            if ConvolutionReference.includes(name) || FilterPixelReference(rawValue: name) != nil {
+                control = FilterPixelReference.frame
             } else if Self.rotatedVerticalCases.contains(name) {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
             } else if name == Self.circularText {

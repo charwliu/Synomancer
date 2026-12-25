@@ -1926,6 +1926,26 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 [Filter Effects 1 卷积核、边缘与偏置](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement) ·
 [Filter Effects 1 滤镜函数的顺序与色彩空间](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
 
+#### MVG 第一百一十一阶段背景蒙版、饱和度、噪声拼接与根滤镜
+
+第 110 阶段尚无独立对照的 5 个滤镜用例共用同一张带边框的 UB 占位图。保留固定 PNG
+的哈希和差异判定，另为实际图形建立像素对照。
+
+| 用例 | 独立对照与结论 |
+| --- | --- |
+| `enable-background/with-mask.svg` | 蓝色矩形决定蒙版的默认范围，横坐标从 24 到 96。偏移后的背景从 120 开始，因此被蒙版裁掉。剩余像素用灰度渐变的亮度乘以 Alpha，再将蓝色合成到绿色之上。系统与 Metal 的平均通道误差分别为 0.010482 和 0.00325。扩大蒙版的专项用例让绿色、蓝色及两者的重叠区可见，验证背景先捕获再偏移，最终只应用一次蒙版。 |
+| 饱和度 `99999` 与 `-0.5` | 按四个 sRGB 色标插值，量化到输入表面后转为线性 RGB，以 `Y + s × (RGB − Y)` 计算各通道。大系数用例在 Metal 上逐字节匹配。系统后端有 400 个像素的最大通道差超过 32，均可由源渐变通道在一个 8 位级别内的舍入引起的阈值跳变解释。负系数用例的平均误差分别为 0.1867 和 0.0148。 |
+| `feTurbulence/stitchTiles=stitch.svg` | 120 用户单位的原语子区域将 0.03 调整到每 30 单位一个周期，横向和纵向各四个周期。根据 SVG 的种子递推与排列预先推导 4 × 4 格点的 RGBA 梯度，在 500 × 500 输出的像素中心计算拼接噪声。系统和 Metal 的平均通道误差分别为 0.000009 和 0.000006。 |
+| `filter/on-the-root-svg.svg` | 将同一模糊显式应用到包含主体矩形和外框的组，滤镜范围取 `[-18.8, 218.8]²`。两个后端均逐字节匹配。独立 Alpha 采样显示外框中心、主体上边界外一像素及主体中心分别为 25、122 和 255。 |
+
+[数值对照](../MVG/Tests/SVGMVGRendererTests/FilterPixelReference.swift)覆盖蒙版、饱和度和拼接噪声。
+[扩大蒙版专项用例](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)比较整页和 Metal 局部重放。
+[SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
+[CSS Masking 1 蒙版像素](https://www.w3.org/TR/css-masking-1/#MaskValues) ·
+[Filter Effects 1 色彩矩阵](https://www.w3.org/TR/filter-effects-1/#feColorMatrixElement) ·
+[Filter Effects 1 拼接噪声](https://www.w3.org/TR/filter-effects-1/#element-attrdef-feturbulence-stitchtiles) ·
+[Filter Effects 1 滤镜适用元素](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

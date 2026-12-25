@@ -77,6 +77,14 @@ CONVOLUTION_CONTROLS = CONVOLUTION_PLACEHOLDERS | {"filters/feConvolveMatrix/" +
 )}
 REPEATED_FILTER_URL = "filters/filter-functions/two-exact-urls.svg"
 FILTER_LIST_CONTROLS = {REPEATED_FILTER_URL, "filters/filter-functions/url-and-grayscale.svg"}
+ROOT_FILTER = "filters/filter/on-the-root-svg.svg"
+REMAINING_FILTER_CONTROLS = {
+    "filters/enable-background/with-mask.svg",
+    "filters/feColorMatrix/type=saturate-with-a-large-coefficient.svg",
+    "filters/feColorMatrix/type=saturate-with-negative-coefficient.svg",
+    "filters/feTurbulence/stitchTiles=stitch.svg",
+    ROOT_FILTER,
+}
 NESTED_PATTERN = "paint-servers/pattern/out-of-order-referencing.svg"
 PAINT_INPUT_PLACEHOLDERS = {
     "filters/filter/in=FillPaint-on-g-without-children.svg",
@@ -118,6 +126,7 @@ PLACEHOLDER_CASES |= MARKER_PLACEHOLDERS
 PLACEHOLDER_CASES |= PAINT_SERVER_PLACEHOLDERS
 PLACEHOLDER_CASES |= CONVOLUTION_PLACEHOLDERS
 PLACEHOLDER_CASES.add(REPEATED_FILTER_URL)
+PLACEHOLDER_CASES |= REMAINING_FILTER_CONTROLS
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -936,9 +945,14 @@ MARKER_ALPHA_PROBES = {
     "painting/marker/marker-on-rect.svg": [(50, 40, 238, 240)],
     "painting/marker/marker-on-rounded-rect.svg": [(88, 40, 238, 240)],
 }
+ROOT_FILTER_ALPHA_PROBES = {
+    # A 2.5 px stroke and a half-plane blurred with a 10 px standard deviation.
+    ROOT_FILTER: [(250, 2, 24, 26), (250, 49, 121, 124), (250, 250, 255, 255)],
+}
 FILTER_ALPHA_PROBES = {
     **STROKE_ALPHA_PROBES,
     **MARKER_ALPHA_PROBES,
+    **ROOT_FILTER_ALPHA_PROBES,
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
@@ -959,7 +973,8 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     EXTERNAL_USE,
-} | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - MARKER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
+} | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - MARKER_ALPHA_PROBES.keys()
+     - ROOT_FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -973,6 +988,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
             or case in PAINT_SERVER_CONTROLS or case in CONVOLUTION_CONTROLS or case in FILTER_LIST_CONTROLS
+            or case in REMAINING_FILTER_CONTROLS
             or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -990,7 +1006,8 @@ def equivalent_cases(text_backend, profile):
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()
     shared |= MARKER_OUTLINES
-    shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | {NESTED_PATTERN}
+    shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | REMAINING_FILTER_CONTROLS
+    shared.add(NESTED_PATTERN)
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":

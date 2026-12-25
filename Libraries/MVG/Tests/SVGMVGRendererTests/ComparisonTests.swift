@@ -693,6 +693,46 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testBackdropInsideMaskIsCapturedBeforeMasking() async throws {
+        let mask = """
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="36" mask-type="alpha">
+            <rect width="80" height="36" fill="white" fill-opacity=".5"/>
+          </mask>
+        """
+        let green = #"<rect x="4" y="4" width="16" height="16" fill="lime"/>"#
+        let blue = #"<rect x="12" y="12" width="16" height="16" fill="blue"/>"#
+        let filtered = try scene("""
+        <svg width="80" height="36">\(mask)
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="36">
+            <feOffset in="BackgroundImage" dx="40"/>
+          </filter>
+          <g enable-background="new">\(green)
+            <g mask="url(#m)">\(blue)<g filter="url(#f)"/></g>
+          </g>
+        </svg>
+        """)
+        let explicit = try scene("""
+        <svg width="80" height="36">\(mask)\(green)
+          <g mask="url(#m)">\(blue)
+            <g transform="translate(40)">\(green)\(blue)</g>
+          </g>
+        </svg>
+        """)
+        let metal = try await compare(filtered, label: "masked-background-input")
+        let expectedMetal = try await compare(explicit, label: "masked-background-explicit")
+        for (actual, expected) in [(metal, expectedMetal), (try system(filtered, 80, 36), try system(explicit, 80, 36))] {
+            XCTAssertTrue(actual == expected)
+            func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+                let i = (80 * y + x) * 4
+                return actual[i..<i + 4]
+            }
+            XCTAssertEqual(pixel(8, 8), [0, 255, 0, 255])
+            XCTAssertEqual(pixel(48, 8), [0, 128, 0, 128])
+            XCTAssertEqual(pixel(56, 16), [0, 0, 128, 128])
+            XCTAssertEqual(pixel(72, 16), [0, 0, 0, 0])
+        }
+    }
+
     func testSingularPatternTransformUsesFallbackAndKeepsStroke() async throws {
         let patterned = try scene("""
         <svg width="72" height="24">

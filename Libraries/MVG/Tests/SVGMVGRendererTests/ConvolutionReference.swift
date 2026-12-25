@@ -26,12 +26,6 @@ enum ConvolutionReference {
         pow((0.2 + 0.055) / 1.055, 2.4) * 0.9375, 0.9375
     )
 
-    static let frame = Data("""
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
-    </svg>
-    """.utf8)
-
     static func includes(_ name: String) -> Bool {
         guard name.hasPrefix(directory) else { return false }
         let file = String(name.dropFirst(directory.count))
