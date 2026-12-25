@@ -7,6 +7,7 @@ import SVG
 import SVGSystemRenderer
 import SVGMVGRenderer
 import GraphicsCore
+import GraphicsCoreHB
 @testable import MVG
 
 private func viewport(_ data: Data, viewport: Size2D? = nil) throws -> SVGMVGDocument {
@@ -57,6 +58,70 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
+        let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
+                                                   subdirectory: "Fixtures"))
+        let fonts = try HarfBuzzFonts(files: [font])
+        func shape(_ text: String, face: String?, weight: Double) throws -> TextBlob {
+            let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
+            return try fonts.shape(input, request: FontRequest(
+                descriptor: .init(families: ["GC Coverage Fixture"], face: face, weight: weight),
+                size: 64, style: .italic, language: nil, script: nil, features: FontFeatures([:]),
+                orientation: .horizontal))
+        }
+        let synthetic = try shape("AB", face: nil, weight: 700)
+        XCTAssertEqual(synthetic.runs.count, 2)
+        for (index, name) in ["GCCoverage-FirstItalic", "GCCoverage-SecondItalic"].enumerated() {
+            let character = index == 0 ? "A" : "B"
+            let explicit = try shape(character, face: name, weight: 700)
+            let baseRun = try XCTUnwrap(explicit.runs.first)
+            let boldRun = try XCTUnwrap(synthetic.runs.dropFirst(index).first)
+            let base = try XCTUnwrap(baseRun.glyphs.first)
+            let bold = try XCTUnwrap(boldRun.glyphs.first)
+            XCTAssertEqual(bold.id, base.id, character)
+            XCTAssertEqual(bold.advance, base.advance, character)
+            XCTAssertTrue(fonts.fonts.contains(baseRun.font), name)
+            XCTAssertFalse(fonts.fonts.contains(boldRun.font), character)
+            let basePath = try XCTUnwrap(explicit.fonts.outline(base.id, in: baseRun.font))
+            let boldPath = try XCTUnwrap(synthetic.fonts.outline(bold.id, in: boldRun.font))
+            XCTAssertGreaterThan(try PathMeasure(boldPath, tolerance: 0.001).bounds.size.width,
+                                 try PathMeasure(basePath, tolerance: 0.001).bounds.size.width, character)
+        }
+    }
+
+    func testHarfBuzzMatchesStandaloneNotoRegionalFamilies() async throws {
+        let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
+                                                   subdirectory: "Fixtures"))
+        let provider = try SVGHarfBuzzProvider(fontFiles: [font])
+        let cases = [
+            ("", "漢カー", "Noto Sans JP"),
+            (#"xml:lang="ja-JP""#, "漢カー", "Noto Sans JP"),
+            (#"xml:lang="und-Jpan""#, "漢", "Noto Sans JP"),
+            (#"xml:lang="zh-Hant""#, "漢", "Noto Sans TC"),
+            ("", "漢", "Noto Sans SC"),
+            (#"xml:lang="ja" font-family="Noto Sans SC""#, "漢カー", "Noto Sans SC"),
+        ]
+        func scene(explicit: Bool) throws -> SVGScene {
+            let samples = cases.enumerated().map { index, entry in
+                let (style, label, family) = entry
+                let selection = explicit ? "font-family=\"\(family)\"" : style
+                return "<text x=\"10\" y=\"\(25 + index * 30)\" \(selection)>\(label)</text>"
+            }.joined()
+            let xml = "<svg width=\"100\" height=\"185\" font-size=\"24\" font-family=\"Missing\">\(samples)</svg>"
+            return try SVGDocument(data: Data(xml.utf8), source: "regional-fonts.svg", limits: SVGLimits())
+                .scene(text: provider)
+        }
+        let actual = try scene(explicit: false)
+        let expected = try scene(explicit: true)
+        let system = try renderSystemSVG(actual, width: 100, height: 185)
+        XCTAssertTrue(try system == renderSystemSVG(expected, width: 100, height: 185))
+        let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+        let metalControl = try await renderSVG(SVGMVGDocument(scene: expected))
+        XCTAssertTrue(metal == metalControl)
+        XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+        XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
+    }
+
     func testInlineTextOpacityCompositesOnceAcrossPositionedChunks() async throws {
         let file = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))

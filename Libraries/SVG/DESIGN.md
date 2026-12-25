@@ -1562,6 +1562,26 @@ HarfBuzz 涉及 27 例。按主要原因归类如下。
 `very-long-text.svg` 的路径文本超出引导线，修复后尾文同样从路径终点开始。全量扫描仍判定
 匹配，平均通道误差最高为 1.203。独立对照以实际路径终点验收，固定 PNG 保留原值。
 
+#### MVG 第九十五阶段粗斜体与地区选面
+
+| 固定用例 | 独立字面对照与结果 |
+| --- | --- |
+| `text/font/simple-case.svg` | 给 HarfBuzz 补充与套件字体同版的 Noto Sans v2.000 Bold Italic，核对所选字面与显式 PostScript 名相同。用 resvg 0.51.0 从显式字体长写重绘，400×400 图的末端实黑像素止于 x=316，固定图止于 x=325。固定图仍判定差异。 |
+| `text/text/xml-lang=ja.svg` | 默认套件的 HarfBuzz 字体集中缺少对应的地区字面，固定差异保留。补充本机字面后，渲染结果匹配固定图，也匹配分别显式指定 PingFang SC、Hiragino Sans 和 PingFang TC 的独立重绘。 |
+
+两端系统与 Metal 对粗斜体和日文独立重绘的平均通道误差分别不超过 0.024 和 0.293。
+补充真实字面后，与固定图的误差上限分别为 3.112 和 0.750。原始阈值仍为 3，粗斜体的
+固定图差异单独记录。
+
+粗斜体的合成资格按实际覆盖字素的斜体字面设置。过去只给排序第一的斜体字面增厚，
+该字面缺字时，后续斜体轮廓会保持常规字重。合成测试把 A、B 分别放入同字族的两个斜体字面，
+核对两个字形的轮廓都增厚，推进量保持原值。真实粗斜体、显式字面和显式字重轴沿用原选面规则。
+
+HarfBuzz 的地区回退同时识别 Noto CJK 命名和独立地区命名，例如 `Noto Sans JP`。
+独立对照将日文字面放在简中和繁中字面之后，核对 `ja-JP`、`und-Jpan`、无语言且含假名、
+`zh-Hant` 和调用方显式指定字族时的选择，两种绘制后端均比较实际像素。
+[Noto Sans JP 字族元数据](https://github.com/google/fonts/blob/main/ofl/notosansjp/METADATA.pb)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -297,11 +297,13 @@ private final class OpenTypeFace: @unchecked Sendable {
 }
 
 private enum CJKFallback {
-    static func familySuffix(for language: String?) -> String {
+    static func familySuffix(for language: String?, containsKana: @autoclosure () -> Bool) -> String {
         let parts = language?.lowercased().split(separator: "-") ?? []
         switch parts.first {
         case "ja": return "jp"
         case "ko": return "kr"
+        case "und", nil:
+            return parts.dropFirst().first == "jpan" || containsKana() ? "jp" : "sc"
         case "zh", "yue":
             if parts.contains("hk") || parts.contains("mo") { return "hk" }
             if parts.contains("hant") || parts.contains("tw") || parts.first == "yue" { return "tc" }
@@ -310,8 +312,7 @@ private enum CJKFallback {
         }
     }
 
-    static func preferredFamilies(for language: String?) -> [String] {
-        let suffix = familySuffix(for: language)
+    static func preferredFamilies(suffix: String) -> [String] {
         let systemFamilies: [String]
         switch suffix {
         case "jp": systemFamilies = ["hiragino sans", "hiragino kaku gothic pro-n", "mplus 1p"]
@@ -320,7 +321,8 @@ private enum CJKFallback {
         case "tc": systemFamilies = ["pingfang tc"]
         default: systemFamilies = ["pingfang sc", "hiragino sans gb"]
         }
-        return ["noto sans cjk " + suffix, "noto serif cjk " + suffix] + systemFamilies
+        return ["noto sans cjk " + suffix, "noto sans " + suffix,
+                "noto serif cjk " + suffix, "noto serif " + suffix] + systemFamilies
     }
 
     static func containsKana(_ character: Character) -> Bool {
@@ -437,21 +439,23 @@ extension HarfBuzzFonts {
         for family in families {
             if canSynthesize {
                 let matches = fallback.filter { $0.names.contains(family) }
-                // An explicitly requested family has a bold face, but its
-                // best matching italic face is regular or medium.
-                if let face = matches.first, !seen.contains(face.id), face.italic,
-                   availableWeight(face) <= 500,
-                   matches.contains(where: { availableWeight($0) >= 600 }) {
-                    embolden[face.id] = Float((weight - availableWeight(face)) / 10_000)
+                if matches.contains(where: { availableWeight($0) >= 600 }) {
+                    // The best-ranked italic may not cover every grapheme.
+                    // Record the adjustment for each eligible face in this family.
+                    for face in matches where face.italic && !seen.contains(face.id) {
+                        let baseWeight = availableWeight(face)
+                        if baseWeight <= 500 {
+                            embolden[face.id] = Float((weight - baseWeight) / 10_000)
+                        }
+                    }
                 }
             }
             appendExactMatches(for: family)
         }
         guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
-        let primaryLanguage = request.language?.split(separator: "-").first?.lowercased()
-        let japanese = primaryLanguage == "ja"
-            || ((primaryLanguage == nil || primaryLanguage == "und") && text.contains(where: CJKFallback.containsKana))
-        let localized = CJKFallback.preferredFamilies(for: japanese ? "ja" : request.language)
+        let suffix = CJKFallback.familySuffix(for: request.language, containsKana: text.contains(where: CJKFallback.containsKana))
+        let japanese = suffix == "jp"
+        let localized = CJKFallback.preferredFamilies(suffix: suffix)
             .flatMap { family in fallback.filter { $0.names.contains(family) } }
         var segments: [(OpenTypeFace, Range<Int>)] = []
         var offset = 0
