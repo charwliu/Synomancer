@@ -702,6 +702,7 @@ extension SceneBuilder {
                    let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
+                    resultsWithOutputCrop.insert(steps.count)
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                         backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                     steps.append(.blend(input: result, mode: "arithmetic"))
@@ -794,6 +795,7 @@ extension SceneBuilder {
                let result = steps.indices.last {
                 guard remaining > 0 else { throw SVGError.limitExceeded }
                 remaining -= 1
+                resultsWithOutputCrop.insert(steps.count)
                 options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                     backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                 options.sRGBSteps.insert(steps.count)

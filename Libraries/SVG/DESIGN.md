@@ -2592,6 +2592,23 @@ resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不�
 以及 Metal 局部重放与整图裁切。
 [覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十七阶段滤镜原语输出裁剪
+
+第 146 阶段的 119 个固定参考图差异中有 47 个滤镜用例。`with-region-and-subregion.svg`
+及 `with-subregion-1.svg`、`with-subregion-2.svg` 均通过现有显式裁剪对照，也符合
+resvg 0.51.0 重绘的比较阈值。沿这条子区域路径构造的新对照，让滤镜域与输出子区域
+共用半像素边界，复现了最终合成重复应用该边缘覆盖率的问题。
+
+高斯模糊和共用原语裁剪逻辑在生成裁剪步骤时标记对应结果。经命名引用、零偏移或零半径
+模糊到达终点时，合成沿用该覆盖率。若后续原语重新生成像素，终点重新按自身输出决定
+是否需要裁剪。
+
+独立对照由不透明常量原语生成输入，模糊沿垂直方向采样，裁剪位于完整核支持范围内。
+最终预乘 RGBA 由目标矩形与像素的交集面积决定。修复前两个后端在半像素边缘的 Alpha
+均为 64，参考为 128。六组测试包括单轴模糊、显式零模糊裁剪、偏移、颜色矩阵、命名
+结果透传和重新生成覆盖率，并核对 Metal 局部重放与整图裁切。
+[独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

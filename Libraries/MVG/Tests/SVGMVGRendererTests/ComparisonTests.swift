@@ -1085,6 +1085,42 @@ extension ComparisonTests {
         }
     }
 
+    func testFilterPrimitiveCropsFractionalOutputOnce() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let clipped = CGRect(x: 8.5, y: 12.5, width: 12, height: 8)
+        let area = #"x="6.5" y="12.5" width="14" height="8" result="ink""#
+        // The first composite produces opaque white across the surface. The
+        // crop stays more than three sigma away from either end of the blur axis.
+        let white = #"<feComposite operator="arithmetic" k4="1"/>"#
+        let blur = #"<feGaussianBlur stdDeviation="0 1" \#(area)/>"#
+        let variants = [
+            ("blur", blur, "", clipped),
+            ("explicit-zero-blur", #"<feGaussianBlur stdDeviation="0" \#(area)/>"#, "", clipped),
+            ("offset", #"<feOffset dx="-1" \#(area)/>"#, "", clipped),
+            ("color-matrix", #"<feColorMatrix type="saturate" values="1" \#(area)/>"#, "", clipped),
+            ("named", blur, #"<feFlood flood-color="red"/><feOffset in="ink"/><feGaussianBlur stdDeviation="0"/>"#, clipped),
+            ("new-coverage", blur, white, region),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 11, width: 9, height: 8),
+                     try PixelRegion(x: 16, y: 15, width: 10, height: 8)]
+        for (label, primitive, after, expected) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16">
+                  \(white)\(primitive)\(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "primitive-crop-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
