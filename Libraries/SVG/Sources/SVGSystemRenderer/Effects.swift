@@ -229,7 +229,7 @@ extension Planner {
         return ctx
     }
 
-    private func dodge(_ image: CGImage, in rect: CGRect, clippedTo region: CGRect, opacity: Double,
+    private func dodge(_ image: CGImage, in rect: CGRect, clippedTo region: CGRect?, opacity: Double,
                        into target: CGContext) throws {
         guard opacity > 0 else { return }
         let transform = target.ctm
@@ -238,12 +238,12 @@ extension Planner {
         let clip = target.boundingBoxOfClipPath
         target.restoreGState()
         let bounds = CGRect(x: 0, y: 0, width: target.width, height: target.height)
-        let pixels = region.applying(transform).intersection(clip).intersection(bounds).integral
+        let pixels = (region ?? rect).applying(transform).intersection(clip).intersection(bounds).integral
         guard !pixels.isEmpty else { return }
         let source = try deviceSurface(pixels, transform: .identity)
         source.clip(to: clip)
         source.concatenate(transform)
-        source.clip(to: region)
+        if let region { source.clip(to: region) }
         blit(image, in: rect, to: source)
         source.flush()
         target.flush()
@@ -307,7 +307,7 @@ extension Planner {
             try Task.checkCancellation()
             if let input = group.filterOptions.inputDefinitions[index] {
                 layer = try layerSurface()
-                layer.clip(to: region)
+                if !group.filterOptions.inputsWithDeferredCrop.contains(index) { layer.clip(to: region) }
                 try definition(input, device: device, viewport: viewport, depth: depth)(layer)
                 results.append(layer)
                 continue
@@ -384,12 +384,13 @@ extension Planner {
                       linear: group.linearLuminance)
         }
         guard let image = layer.makeImage() else { throw SVGError.limitExceeded }
+        let outputClip = group.filterOptions.outputIsCropped ? nil : region
         if group.blend == .colorDodge {
             // Quartz saturates color dodge before applying source alpha.
-            return { ctx in try self.dodge(image, in: rect, clippedTo: region, opacity: group.opacity, into: ctx) }
+            return { ctx in try self.dodge(image, in: rect, clippedTo: outputClip, opacity: group.opacity, into: ctx) }
         }
         return { ctx in
-            ctx.clip(to: region)
+            if let outputClip { ctx.clip(to: outputClip) }
             ctx.setAlpha(group.opacity)
             if group.blend != .normal { ctx.setBlendMode(group.blend.systemMode) }
             blit(image, in: rect, to: ctx)

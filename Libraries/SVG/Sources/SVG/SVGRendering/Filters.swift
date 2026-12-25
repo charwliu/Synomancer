@@ -488,6 +488,7 @@ extension SceneBuilder {
         let multipleInputs: Set<String> = ["feBlend", "feComposite", "feMerge"]
         let alignsTileOffsets = filter.children.contains { document.nodes[$0].name == "feTile" }
         var areas: [Int: Rect2D] = [:]
+        var croppedResults: Set<Int> = []
         var hasIsolatedPaintBlur = false
         func inputArea(_ name: String?, _ previous: Int) -> Rect2D {
             guard let name else { return areas[previous] ?? region }
@@ -513,6 +514,7 @@ extension SceneBuilder {
         if keepSource {
             steps.append(.offset(.zero))
             standard["SourceGraphic"] = 0
+            croppedResults.insert(0)
         }
         func chargePass() throws {
             guard remaining > 0 else { throw SVGError.limitExceeded }
@@ -539,6 +541,7 @@ extension SceneBuilder {
             try chargePass()
             let slot = storeInput(try customInput(key, surfaceRegion))
             standard[key] = slot
+            croppedResults.insert(slot)
             return (slot, alpha)
         }
         func materialize(_ value: FilterOperand) throws -> Int {
@@ -604,6 +607,7 @@ extension SceneBuilder {
             let needsClip = hasArea || visible != region
             if needsClip && (visible.size.width == 0 || visible.size.height == 0) {
                 steps.append(.colorMatrix(transparentRGBA))
+                croppedResults.insert(steps.count - 1)
                 try saveResult(a["result"], area: declaredArea)
                 continue
             }
@@ -617,6 +621,7 @@ extension SceneBuilder {
             let isLighting = node.name == "feDiffuseLighting" || node.name == "feSpecularLighting"
             let start = steps.count
             var encoded = false
+            var cropped = false
             if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
@@ -647,6 +652,7 @@ extension SceneBuilder {
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
                 let area = visible
+                cropped = true
                 if steps.isEmpty {
                     flood = (area, color)
                     // Keep the result index available to a subsequent feBlend.
@@ -675,22 +681,24 @@ extension SceneBuilder {
                     if encoded { paintOptions.sRGBSteps.insert(0) }
                     let layer = SVGGroup(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
                                          filterOptions: paintOptions, filters: [blur], region: sample)
-                    // Only this blur can sample the expanded paint. The outer
-                    // surface keeps its original bounds and crops this input.
+                    // Sample the expanded paint without the implicit input
+                    // clip. The explicit crop below owns its pixel coverage.
                     let commands = try customInput(isolatedPaint, sample)
-                    _ = storeInput([.beginGroup(layer)] + commands + [.endGroup])
+                    let slot = storeInput([.beginGroup(layer)] + commands + [.endGroup])
+                    options.inputsWithDeferredCrop.insert(slot)
                     hasIsolatedPaintBlur = true
                 } else {
                     steps.append(blur)
                 }
                 // A zero blur already carries its input's fractional edge coverage.
-                if needsClip || surfaceRegion != region, hasArea || sigma != .zero,
+                if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
                    let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                         backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                     steps.append(.blend(input: result, mode: "arithmetic"))
+                    cropped = true
                 }
             case "feOffset":
                 if alignsTileOffsets { options.pixelAlignedOffsets.insert(start) }
@@ -737,7 +745,6 @@ extension SceneBuilder {
             case "feColorMatrix":
                 steps.append(.colorMatrix(try colorMatrix(a)))
             case "feMerge":
-                let area = needsClip ? visible : nil
                 var operands: [FilterOperand] = []
                 for id in node.children {
                     try gradients.charge()
@@ -747,7 +754,15 @@ extension SceneBuilder {
                     if !operands.isEmpty { try chargePass() }
                     operands.append(try resolve(mergeNode.attributes["in"], previous: previous))
                 }
+                let inputsCropped = operands.allSatisfy { croppedResults.contains($0.index) }
+                // A merge rectangle that contains the cropped inputs adds no
+                // coverage of its own. Applying it would darken a shared edge.
+                let redundantCrop = hasIsolatedPaintBlur && inputsCropped
+                    && intersection(defaults, visible) == intersection(defaults, region)
+                let needsOutputCrop = needsClip && !redundantCrop
+                let area = needsOutputCrop ? visible : nil
                 appendMerge(operands, area: area, steps: &steps, options: &options)
+                cropped = inputsCropped || needsOutputCrop
             case "feComposite":
                 let area = needsClip ? visible : nil
                 let source = try resolve(a["in"], previous: previous)
@@ -775,9 +790,12 @@ extension SceneBuilder {
                     backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                 options.sRGBSteps.insert(steps.count)
                 steps.append(.blend(input: result, mode: "arithmetic"))
+                cropped = true
             }
+            if cropped { croppedResults.insert(steps.count - 1) }
             try saveResult(a["result"], area: declaredArea)
         }
+        options.outputIsCropped = hasIsolatedPaintBlur && croppedResults.contains(steps.count - 1)
         // Pixel alignment protects tile inputs. A later offset must keep
         // its fractional translation, and passthrough tiles sample nothing.
         if let lastTile = options.tiles.keys.max() {

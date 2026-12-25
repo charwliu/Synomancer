@@ -310,11 +310,14 @@ public final class MVGRecorder: MVGContext {
     }
 
     package func composite(_ content: DisplayList, filters: [LayerFilter], clip: DisplayList?,
-                           mask: DisplayList?, inputs: [Int: DisplayList] = [:], mode: MaskMode, opacity: Float) throws {
+                           mask: DisplayList?, inputs: [Int: DisplayList] = [:],
+                           inputsWithDeferredCrop: Set<Int> = [], outputIsCropped: Bool = false,
+                           blend: Blend = .normal, mode: MaskMode, opacity: Float) throws {
         try writable()
         try validateOpacity(opacity)
         let effect = EffectLayer(content: content, filters: filters, clip: clip, mask: mask, inputs: inputs,
-                                 mode: mode, opacity: opacity, placement: transform)
+                                 inputsWithDeferredCrop: inputsWithDeferredCrop, outputIsCropped: outputIsCropped,
+                                 blend: blend, mode: mode, opacity: opacity, placement: transform)
         var level = depth
         for list in effect.lists {
             guard let recording = list.storage as? Recording, list.bounds == content.bounds else {

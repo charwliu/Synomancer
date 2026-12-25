@@ -139,6 +139,9 @@ struct EffectLayer: Sendable {
     let filters: [LayerFilter]
     let clip, mask: DisplayList?
     var inputs: [Int: DisplayList] = [:]
+    var inputsWithDeferredCrop: Set<Int> = []
+    var outputIsCropped = false
+    var blend: Blend = .normal
     let mode: MaskMode
     let opacity: Float
     let placement: Affine2D
@@ -187,22 +190,35 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        func raster(_ list: DisplayList) throws -> LayerRaster {
+        func raster(_ list: DisplayList, clipToBounds: Bool = true) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, atlas: atlasCache)
-            try replay.record(child)
+            try replay.record(child, clipToBounds: clipToBounds)
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        let source = try EffectRaster(content: raster(layer.content), clip: layer.clip.map(raster),
-                                      mask: layer.mask.map(raster), mode: layer.mode, filters: layer.filters,
-                                      filterInputs: layer.inputs.mapValues(raster),
+        let content = try raster(layer.content)
+        let clip = try layer.clip.map { try raster($0) }
+        let mask = try layer.mask.map { try raster($0) }
+        var inputs: [Int: LayerRaster] = [:]
+        for (slot, list) in layer.inputs {
+            inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
+        }
+        let source = EffectRaster(content: content, clip: clip, mask: mask, mode: layer.mode, filters: layer.filters,
+                                      filterInputs: inputs,
                                       width: Int(w), height: Int(h), scale: .init(sx, sy), origin: .init(box.minX, box.minY))
         let mapping = try placement.compose(toPixels.inverted()).checked()
-        scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
+        if !layer.outputIsCropped {
+            scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
+        } else if layer.blend != .normal {
+            // Isolate the blend without antialiasing the already-cropped pixels again.
+            let bounds = box.applying(placement).integral.intersection(canvas)
+            scene.beginClip(.rect(Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)),
+                            blend: layer.blend)
+        }
         scene.fill(.rect(0, 0, Float(w), Float(h)), with: .image(textures.count, opacity: layer.opacity),
                    transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
                                         Float(mapping.tx), Float(mapping.ty)))
-        scene.endClip()
+        if !layer.outputIsCropped || layer.blend != .normal { scene.endClip() }
         textures.append(.effect(source))
     }
 }

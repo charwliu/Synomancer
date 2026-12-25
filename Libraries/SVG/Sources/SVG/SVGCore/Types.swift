@@ -335,6 +335,9 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var references: [Int: Int] = [:]
     // An input definition is rasterized in the filter's coordinate space.
     public internal(set) var inputDefinitions: [Int: SVGInstance] = [:]
+    // Isolated paint blurs are clipped by their explicit output crop.
+    public internal(set) var inputsWithDeferredCrop: Set<Int> = []
+    public internal(set) var outputIsCropped = false
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var turbulence: [Int: SVGTurbulence] = [:]

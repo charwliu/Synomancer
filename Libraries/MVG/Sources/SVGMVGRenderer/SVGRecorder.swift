@@ -94,7 +94,9 @@ private final class Builder {
                         try record(stream, into: child, depth: depth + 1, parent: world)
                         return try finishEffectInput(child)
                     }
-                    if group.blend != .normal {
+                    let outputIsCropped = group.filterOptions.outputIsCropped
+                    let wrapsBlend = group.blend != .normal && !outputIsCropped
+                    if wrapsBlend {
                         try r.beginLayer(.init(bounds: bounds, opacity: 1), blend: group.blend.rasterMode)
                     }
                     let filters = try group.filters.enumerated().map {
@@ -104,9 +106,12 @@ private final class Builder {
                     try r.composite(finishEffectInput(content), filters: filters,
                                     clip: clip.map(layer), mask: group.mask.map { try layer(definition($0)) },
                                     inputs: inputs,
+                                    inputsWithDeferredCrop: group.filterOptions.inputsWithDeferredCrop,
+                                    outputIsCropped: outputIsCropped,
+                                    blend: outputIsCropped ? group.blend.rasterMode : .normal,
                                     mode: group.maskMode == .alpha ? .alpha : (group.linearLuminance ? .linearLuminosity : .luminosity),
                                     opacity: Float(group.opacity))
-                    if group.blend != .normal { try r.endLayer() }
+                    if wrapsBlend { try r.endLayer() }
                 }
             case .endGroup:
                 guard grouped else { throw MVGError.invalidState }

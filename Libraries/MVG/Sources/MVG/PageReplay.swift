@@ -105,19 +105,22 @@ final class PageReplay {
         scene = Scene(background: options.background)
     }
 
-    func record(_ plan: PagePlan) throws {
+    func record(_ plan: PagePlan, clipToBounds: Bool = true) throws {
         let sample = options.sample
         let shift = Affine2D(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
         let local = try shift.compose(options.pageToPixels).checked()
-        try replay(plan, transform: local, opacity: 1, blend: .clip)
+        try replay(plan, transform: local, opacity: 1, blend: .clip, clipToBounds: clipToBounds)
         try Task.checkCancellation()
     }
 
-    private func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend) throws {
+    private func replay(_ plan: PagePlan, transform: Affine2D, opacity: Float, blend: Blend,
+                        clipToBounds: Bool = true) throws {
         guard opacity > 0, plan.bounds.applying(transform).intersects(canvas) else { return }
-        let boundary = try RecordedPath(plan.bounds.mvgPath)
-        scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
-        defer { scene.endClip() }
+        if clipToBounds {
+            let boundary = try RecordedPath(plan.bounds.mvgPath)
+            scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
+        }
+        defer { if clipToBounds { scene.endClip() } }
         var suppressed = 0
         // Only adjacent text with identical enclosing clips may share coverage.
         // Flush before any state boundary or non-text draw to preserve order.

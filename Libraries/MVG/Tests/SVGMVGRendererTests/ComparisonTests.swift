@@ -162,7 +162,8 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
-    private func compare(_ scene: SVGScene, label: String, tolerance: Double = 3, benchmark: Bool = false) async throws -> [UInt8] {
+    private func compare(_ scene: SVGScene, label: String, tolerance: Double = 3, benchmark: Bool = false,
+                         replayRegions: [PixelRegion]? = nil) async throws -> [UInt8] {
         let w = Int(scene.bounds.size.width), h = Int(scene.bounds.size.height)
         let start = nowMS()
         let list = try SVGRecorder.record(scene)
@@ -179,7 +180,8 @@ final class ComparisonTests: XCTestCase {
         var full: [UInt8] = []
         let compiled = try await renderer.compile(list)
         if benchmark { print("Paris compileMS=\(nowMS()-compileStart)") }
-        for region in [canvas, try PixelRegion(x: w/4, y: h/4, width: w/2, height: h/2)] {
+        let regions = try replayRegions ?? [PixelRegion(x: w/4, y: h/4, width: w/2, height: h/2)]
+        for region in [canvas] + regions {
             let request = try RenderRequest(pageToPixels: .identity, region: region)
             let first = nowMS()
             let output: RenderedTile
@@ -252,7 +254,8 @@ final class ComparisonTests: XCTestCase {
             print("SVG-Metal \(label) \(region) mean=\(mean) outliers=\(fraction) tileMean=\(seam)")
             XCTAssertLessThan(mean, tolerance)
             XCTAssertLessThan(fraction, 0.055)
-            XCTAssertLessThan(seam, 0.5)
+            if replayRegions != nil { XCTAssertEqual(tileError, 0, label) }
+            else { XCTAssertLessThan(seam, 0.5) }
             if full.isEmpty { full = bytes }
         }
         if benchmark { try await stressMap(list, canvas: canvas) }
@@ -782,6 +785,107 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    private func checkPaintBlurPixels(_ drawing: SVGScene, label: String, regions: [PixelRegion],
+                                      expected: (Int, Int) -> [UInt8]) async throws {
+        let w = Int(drawing.bounds.size.width), h = Int(drawing.bounds.size.height)
+        let reference = (0..<h).flatMap { y in (0..<w).flatMap { x in expected(x, y) } }
+        let metal = try await compare(drawing, label: label, tolerance: 0.5, replayRegions: regions)
+        let native = try system(drawing, w, h)
+        for (backend, actual) in [("System", native), ("Metal", metal)] {
+            let errors = zip(actual, reference).map { abs(Int($0) - Int($1)) }
+            let index = try XCTUnwrap(errors.indices.max { errors[$0] < errors[$1] })
+            let start = index / 4 * 4
+            XCTAssertLessThanOrEqual(errors[index], 1,
+                "\(backend) at (\(index / 4 % w), \(index / 4 / w)): \(actual[start..<start+4]), expected \(reference[start..<start+4])")
+        }
+    }
+
+    private func pixelCoverage(_ x: Int, _ y: Int, in box: CGRect) -> Double {
+        let w = max(0, min(Double(x + 1), box.maxX) - max(Double(x), box.minX))
+        let h = max(0, min(Double(y + 1), box.maxY) - max(Double(y), box.minY))
+        return w * h
+    }
+
+    func testPaintBlurChainFractionalFilterBoundary() async throws {
+        let source = """
+        <svg width="96" height="48">
+          <filter id="chain" filterUnits="userSpaceOnUse" x="4.25" y="3.5" width="48.25" height="36.5">
+            <feGaussianBlur in="FillPaint" stdDeviation="3 5" x="3" y="2" width="20.5" height="16" result="a"/>
+            <feGaussianBlur in="StrokePaint" stdDeviation="2 4" x="33.25" y="25.75" width="24" height="19" result="b"/>
+            <feMerge x="4.25" y="3.5" width="48.25" height="36.5"><feMergeNode in="a"/><feMergeNode in="b"/></feMerge>
+          </filter>
+          <rect x="8" y="8" width="32" height="24" fill="lime" stroke="blue" filter="url(#chain)"
+                transform="matrix(TRANSFORM)" style="mix-blend-mode:BLEND"/>
+        </svg>
+        """
+        // The transform maps the two clipped rectangles to these device bounds.
+        // Constant paint has a constant Gaussian response. Only pixel coverage varies.
+        let upper = CGRect(x: 10.875, y: 8.75, width: 28.875, height: 10.875)
+        let lower = CGRect(x: 54.375, y: 25.4375, width: 28.875, height: 10.6875)
+        // Color dodge over a transparent backdrop preserves the source color and alpha.
+        for (label, reflected, blend) in [("normal", false, "normal"), ("reflected", true, "normal"),
+                                          ("color-dodge", false, "color-dodge")] {
+            let transform = reflected ? "-1.5 0 0 .75 91.5 6.125" : "1.5 0 0 .75 4.5 6.125"
+            let xml = source.replacingOccurrences(of: "TRANSFORM", with: transform)
+                .replacingOccurrences(of: "BLEND", with: blend)
+            let regions = try [(8, 7, 13, 11), (34, 13, 29, 19), (70, 28, 18, 12)].map { x, y, w, h in
+                try PixelRegion(x: reflected ? 96 - x - w : x, y: y, width: w, height: h)
+            }
+            try await checkPaintBlurPixels(scene(xml), label: "paint-blur-fractional-filter-boundary-\(label)",
+                                           regions: regions) { x, y in
+                let x = reflected ? 95 - x : x
+                let green = UInt8((255 * pixelCoverage(x, y, in: upper)).rounded())
+                let blue = UInt8((255 * pixelCoverage(x, y, in: lower)).rounded())
+                return [0, green, blue, max(green, blue)]
+            }
+        }
+    }
+
+    func testPaintBlurChainAnisotropicFractionalSampling() async throws {
+        let s = try scene("""
+        <svg width="96" height="48">
+          <pattern id="vertical" patternUnits="userSpaceOnUse" width="8" height="16">
+            <rect x="4" width="4" height="16" fill="blue"/><rect width="4" height="16" fill="red"/>
+          </pattern>
+          <pattern id="horizontal" patternUnits="userSpaceOnUse" width="8" height="16">
+            <rect y="8" width="8" height="8" fill="blue"/><rect width="8" height="8" fill="lime"/>
+          </pattern>
+          <filter id="chain" filterUnits="userSpaceOnUse" x="2" y="4" width="40" height="60" color-interpolation-filters="sRGB">
+            <feGaussianBlur in="FillPaint" stdDeviation="2 4" x="6.5" y="9.5" width="13" height="40" result="a"/>
+            <feGaussianBlur in="StrokePaint" stdDeviation="2 4" x="25.25" y="9.5" width="13" height="40" result="b"/>
+            <feMerge><feMergeNode in="a"/><feMergeNode in="b"/></feMerge>
+          </filter>
+          <rect x="8" y="12" width="30" height="24" fill="url(#vertical)" stroke="url(#horizontal)"
+                filter="url(#chain)" transform="matrix(1.75 0 0 .5 8 10)"/>
+        </svg>
+        """)
+        let left = CGRect(x: 19.375, y: 14.75, width: 22.75, height: 20)
+        let right = CGRect(x: 52.1875, y: 14.75, width: 22.75, height: 20)
+        // Integrate the Gaussian over the repeating digital stripe samples on
+        // each device axis. The perpendicular samples have a constant response.
+        func stripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
+            let radius = Int(ceil(3 * sigma))
+            var sum = 0.0, covered = 0.0
+            for i in -radius...radius {
+                let weight = exp(-0.5 * pow(Double(i) / sigma, 2))
+                let folded = ((coordinate + i) % period + period) % period
+                sum += weight
+                if folded < period / 2 { covered += weight }
+            }
+            return covered / sum
+        }
+        try await checkPaintBlurPixels(s, label: "paint-blur-anisotropic-sampling", regions: [
+            PixelRegion(x: 18, y: 13, width: 12, height: 13),
+            PixelRegion(x: 37, y: 20, width: 22, height: 16),
+            PixelRegion(x: 63, y: 13, width: 14, height: 24),
+        ]) { x, y in
+            let l = pixelCoverage(x, y, in: left), r = pixelCoverage(x, y, in: right)
+            let red = l * stripe(x - 8, period: 14, sigma: 3.5)
+            let green = r * stripe(y - 10, period: 8, sigma: 2)
+            return [red, green, l + r - red - green, l + r].map { UInt8((255 * $0).rounded()) }
+        }
+    }
+
     func testBlurReadsPaintBeyondFilterRegion() async throws {
         let drawing = try scene("""
         <svg width="80" height="40">
