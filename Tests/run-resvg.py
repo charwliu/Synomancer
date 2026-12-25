@@ -2,6 +2,7 @@
 """Run pinned resvg reference pairs without adding fixtures to the app or package."""
 import argparse
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
 COLOR_DODGE = "painting/mix-blend-mode/color-dodge.svg"
 EMOJIS = "text/text/emojis.svg"
 JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
+FONT_SHORTHAND = "text/font/simple-case.svg"
+NOTO_BOLD_ITALIC_SHA256 = "871c3129a8ba4dcd6b37949c9931f1087ff0434731e6db15798f00fc98808480"
 POINT_SPECULAR = "filters/feSpecularLighting/with-fePointLight.svg"
 HSLA_SPECULAR = "filters/feSpecularLighting/lighting-color=hsla.svg"
 SPOT_SPECULAR = "filters/feSpecularLighting/with-feSpotLight.svg"
@@ -36,7 +39,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/direction/rtl-with-vertical-writing-mode.svg",
     "text/dominant-baseline/reset-size.svg",
     "text/dominant-baseline/use-script.svg",
-    "text/font/simple-case.svg",
+    FONT_SHORTHAND,
     "text/font-size-adjust/simple-case.svg",
     "text/font-size/negative-size.svg",
     "text/kerning/10percent.svg",
@@ -797,6 +800,13 @@ def font_profile(fonts):
         return "suite-default"
     if names == sorted(["pingfang.ttc", "ヒラギノ角ゴシック w3.ttc"]):
         return "apple-cjk"
+    if names == ["notosans-bolditalic.ttf"]:
+        digest = hashlib.sha256()
+        with fonts[0].open("rb") as file:
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                digest.update(chunk)
+        if digest.hexdigest() == NOTO_BOLD_ITALIC_SHA256:
+            return "noto-bold-italic"
     return "custom"
 
 
@@ -833,7 +843,7 @@ WHITE_MATTE_CASES = {
 
 def expected_pixel_status(case, backend, text_backend, profile):
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
-        if case == "text/font/simple-case.svg" and text_backend == "coretext":
+        if case == FONT_SHORTHAND and text_backend == "coretext":
             return "match"
         return "difference"
     if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:
@@ -844,12 +854,24 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
+    if case == FONT_SHORTHAND and text_backend == "harfbuzz" and profile == "noto-bold-italic":
+        return "difference"
     return "match"
+
+
+def equivalent_cases(text_backend, profile):
+    if profile == "suite-default":
+        return LIGHTING_EQUIVALENCE_CASES | TEXT_EQUIVALENCE_CASES
+    if text_backend == "harfbuzz" and profile == "apple-cjk":
+        return LIGHTING_EQUIVALENCE_CASES | {JAPANESE_FALLBACK}
+    if text_backend == "harfbuzz" and profile == "noto-bold-italic":
+        return LIGHTING_EQUIVALENCE_CASES | {FONT_SHORTHAND}
+    return LIGHTING_EQUIVALENCE_CASES
 
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
     known_cases = {COLOR_DODGE, EMOJIS, JAPANESE_FALLBACK} | WHITE_MATTE_CASES
-    equivalents = LIGHTING_EQUIVALENCE_CASES | (TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set())
+    equivalents = equivalent_cases(text_backend, profile)
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
@@ -900,7 +922,7 @@ def main():
         fonts.append(font)
     names = fixtures(args.fetch)
     profile = font_profile(fonts)
-    equivalents = LIGHTING_EQUIVALENCE_CASES | (TEXT_EQUIVALENCE_CASES if profile == "suite-default" else set())
+    equivalents = equivalent_cases(args.text_backend, profile)
     selected = names if args.survey else SMOKE + sorted((equivalents | FILTER_ALPHA_PROBES.keys()) - set(SMOKE))
     if args.prefix is not None:
         selected = [name for name in names if name.startswith(args.prefix)]
@@ -917,7 +939,8 @@ def main():
         if "difference" in differences.values():
             expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
-                                         textBackend=args.text_backend, fontFiles=[str(font) for font in fonts],
+                                         textBackend=args.text_backend, fontProfile=profile,
+                                         fontFiles=[str(font) for font in fonts],
                                          equivalentCases=sorted(equivalents.intersection(selected)),
                                          whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
                                          filterAlphaProbes={

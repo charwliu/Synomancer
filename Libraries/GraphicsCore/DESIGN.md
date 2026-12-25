@@ -12,6 +12,13 @@
 
 GraphicsCoreHB 是额外的可选塑形产品，使用包内 CHarfBuzz 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
 
+HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。同一请求字族有粗体，
+但最佳斜体字面的可用字重落在常规或中等范围时，可以按字重差增厚该斜体字面的轮廓。
+合成通过独立的不可变字体实例保留原推进量，并给轮廓资源分配独立身份。显式字面和显式
+`wght` 轴仍由调用方控制。地区回退在请求字族缺字时生效。日文地区字面可覆盖
+长音符和共用标点。未标语言或标为 `und` 的片段含假名时，可用假名确定日文回退。
+[HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HarfBuzzFonts.swift)
+
 GraphicsCoreHB 根据 `FontRequest` 将字重、字宽、斜体和倾斜角映射到字面支持的
 `wght`、`wdth`、`ital`、`slnt`。`FontDescriptor.face` 可以指定命名实例的
 PostScript 名称，或按请求的字体族顺序查找实例的子族名称。命名实例提供初始坐标，

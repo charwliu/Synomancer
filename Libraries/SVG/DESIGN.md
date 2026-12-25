@@ -1410,6 +1410,29 @@ macOS 与 iPad 模拟器的 Core Text 和 HarfBuzz 四组结果一致。目标�
 双后端误差由约 0.64–0.79 降到 0.067–0.084。文字原图差异计数保持 Core Text 26 例、HarfBuzz 27 例，
 三例剩余未分类差异现均有独立回归。
 
+#### MVG 第八十九阶段粗斜体选面与日文回退
+
+| 用例 | 选面核查与独立验收 |
+| --- | --- |
+| `text/font/simple-case.svg` | 套件内 Noto Sans Regular 和 Italic 与 Noto 官方 v2.000 同字节，字体集中缺少 Bold Italic。HarfBuzz 为这种粗斜体请求保留实际斜体轮廓和定位推进，用独立字体实例进行原位增厚。专项核对字形编号、字距、轮廓宽度、显式斜体和普通粗体。补充同一提交的真实粗斜体后，验证它优先于合成，并与显式 PostScript 字面的绘制对照。 |
+| `text/text/xml-lang=ja.svg` | 默认套件缺少独立的简中、日文和繁中地区字面，原图判定保留为差异。额外提供苹方和 Hiragino W3 时分别选中 PingFang SC、Hiragino Sans 和 PingFang TC，系统与 Metal 各自与显式指定字族的三行对照。专项还核对无标签且含假名、显式 `ja-JP`、日文长音符、繁中语言，以及优先使用调用方指定的字族。 |
+
+真实 Noto Sans Bold Italic 来自官方字体仓库的 [v2.000 文件](https://github.com/notofonts/noto-fonts/blob/bc9353da6f625b7a47035de952c2e8fd9e3ae889/hinted/NotoSans-BoldItalic.ttf)。
+resvg 0.51.0 用该字面重绘显式长写，在 400×400 的参考尺寸上，末端字形的黑色实心像素止于
+x=316，固定 PNG 止于 x=325。真实粗斜体降低了与固定图的差异，但仍超过原判定阈值。
+两种字体配置各自保留原图比较，并分别核对合成轮廓与真实字面选择。补充字体保存在本地，
+测试脚本凭 SHA-256 启用同版本粗斜体的专项配置。
+
+```sh
+python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/font/simple-case.svg \
+    --font "$noto_bold_italic_ttf"
+python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=ja.svg \
+    --font "$pingfang_ttc" --font "$hiragino_w3_ttc"
+```
+
+两条命令都可加 `--ipad <Simulator-UDID>`。默认字体配置下，两平台以 Core Text、HarfBuzz
+各通过 728 例严格回归并完成 1,679 例全量对照。逐例对比第八十八阶段，既有匹配判定无回退。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

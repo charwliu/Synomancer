@@ -225,8 +225,8 @@ private final class OpenTypeFace: @unchecked Sendable {
         return min(max(value, Double(axis.min_value)), Double(axis.max_value))
     }
 
-    func instance(for request: FontRequest, named index: UInt32?) throws -> OpenTypeFace {
-        guard !axes.isEmpty else { return self }
+    func instance(for request: FontRequest, named index: UInt32?, embolden: Float) throws -> OpenTypeFace {
+        guard !axes.isEmpty || embolden > 0 else { return self }
         var preferred: [hb_tag_t: Double] = [:]
         let face = hb_font_get_face(font)
         if let index {
@@ -264,11 +264,15 @@ private final class OpenTypeFace: @unchecked Sendable {
             guard clamped != axis.default_value else { return nil }
             return hb_variation_t(tag: axis.tag, value: clamped)
         }
-        guard !coords.isEmpty else { return self }
+        guard !coords.isEmpty || embolden > 0 else { return self }
         // The default subfont functions delegate to their parent and would use its axis coordinates.
         guard let instance = hb_font_create(face) else { throw FontError.limitExceeded }
         hb_ot_font_set_funcs(instance)
         hb_font_set_variations(instance, coords, UInt32(coords.count))
+        if embolden > 0 {
+            // Keep the italic face's advances and kerning. Only thicken the contours.
+            hb_font_set_synthetic_bold(instance, embolden, embolden, 1)
+        }
         hb_font_make_immutable(instance)
         return OpenTypeFace(base: self, font: instance)
     }
@@ -302,7 +306,7 @@ private enum CJKFallback {
         let suffix = familySuffix(for: language)
         let systemFamilies: [String]
         switch suffix {
-        case "jp": systemFamilies = ["hiragino sans", "hiragino kaku gothic pro-n"]
+        case "jp": systemFamilies = ["hiragino sans", "hiragino kaku gothic pro-n", "mplus 1p"]
         case "kr": systemFamilies = ["apple sd gothic neo"]
         case "hk": systemFamilies = ["pingfang hk", "pingfang tc"]
         case "tc": systemFamilies = ["pingfang tc"]
@@ -311,14 +315,25 @@ private enum CJKFallback {
         return ["noto sans cjk " + suffix, "noto serif cjk " + suffix] + systemFamilies
     }
 
-    static func containsCJKScript(_ character: Character) -> Bool {
+    static func containsKana(_ character: Character) -> Bool {
+        character.unicodeScalars.contains {
+            let script = hb_unicode_script(hb_unicode_funcs_get_default(), $0.value)
+            return script == HB_SCRIPT_HIRAGANA || script == HB_SCRIPT_KATAKANA
+        }
+    }
+
+    static func usesLocalizedFace(_ character: Character, japanese: Bool) -> Bool {
         character.unicodeScalars.contains { scalar in
             switch hb_unicode_script(hb_unicode_funcs_get_default(), scalar.value) {
             case HB_SCRIPT_HAN, HB_SCRIPT_HIRAGANA, HB_SCRIPT_KATAKANA,
                  HB_SCRIPT_HANGUL, HB_SCRIPT_BOPOMOFO:
                 return true
             default:
-                return false
+                // Shared Japanese punctuation has Script=Common.
+                return japanese && ((0x3000...0x303F).contains(scalar.value)
+                    || (0x3099...0x309C).contains(scalar.value)
+                    || (0x30A0...0x30FF).contains(scalar.value)
+                    || (0xFF61...0xFF9F).contains(scalar.value))
             }
         }
     }
@@ -335,10 +350,16 @@ extension HarfBuzzFonts {
         case .normal: italic = false
         case .italic, .oblique: italic = true
         }
+        let weight = request.descriptor.weight
+        let weightTag = HB_STYLE_TAG_WEIGHT.rawValue
+        let canSynthesize = request.descriptor.face == nil && italic && weight >= 600
+            && request.descriptor.variations["wght"] == nil
+        func availableWeight(_ face: OpenTypeFace) -> Double {
+            face.closest(weight, axis: weightTag, default: face.weight)
+        }
         func ranked(_ faces: [OpenTypeFace]) -> [OpenTypeFace] {
             faces.sorted {
                 func distance(_ face: OpenTypeFace) -> Double {
-                    let weight = request.descriptor.weight
                     let width = 100 * request.descriptor.width
                     let angle: Double
                     switch request.style {
@@ -349,7 +370,7 @@ extension HarfBuzzFonts {
                     let matchesStyle = face.italic == italic
                         || face.closest(italic ? 1 : 0, axis: HB_STYLE_TAG_ITALIC.rawValue, default: -1) == (italic ? 1 : 0)
                         || face.closest(angle, axis: HB_STYLE_TAG_SLANT_ANGLE.rawValue, default: .infinity) == angle
-                    return abs(face.closest(weight, axis: HB_STYLE_TAG_WEIGHT.rawValue, default: face.weight) - weight)
+                    return abs(availableWeight(face) - weight)
                         + abs(face.closest(width, axis: HB_STYLE_TAG_WIDTH.rawValue, default: face.width * 100) - width)
                         + (matchesStyle ? 0 : 1000)
                 }
@@ -385,16 +406,33 @@ extension HarfBuzzFonts {
                 }
             }
         }
-        for family in families { appendExactMatches(for: family) }
+        var embolden: [FontID: Float] = [:]
+        for family in families {
+            if canSynthesize {
+                let matches = fallback.filter { $0.names.contains(family) }
+                // An explicitly requested family has a bold face, but its
+                // best matching italic face is regular or medium.
+                if let face = matches.first, !seen.contains(face.id), face.italic,
+                   availableWeight(face) <= 500,
+                   matches.contains(where: { availableWeight($0) >= 600 }) {
+                    embolden[face.id] = Float((weight - availableWeight(face)) / 10_000)
+                }
+            }
+            appendExactMatches(for: family)
+        }
         guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
-        let localized = CJKFallback.preferredFamilies(for: request.language)
+        let primaryLanguage = request.language?.split(separator: "-").first?.lowercased()
+        let japanese = primaryLanguage == "ja"
+            || ((primaryLanguage == nil || primaryLanguage == "und") && text.contains(where: CJKFallback.containsKana))
+        let localized = CJKFallback.preferredFamilies(for: japanese ? "ja" : request.language)
             .flatMap { family in fallback.filter { $0.names.contains(family) } }
         var segments: [(OpenTypeFace, Range<Int>)] = []
         var offset = 0
         for character in text {
             let end = offset + String(character).utf8.count
             let face = requested.first { $0.covers(character) }
-                ?? (CJKFallback.containsCJKScript(character) ? localized.first { $0.covers(character) } : nil)
+                ?? (CJKFallback.usesLocalizedFace(character, japanese: japanese)
+                    ? localized.first { $0.covers(character) } : nil)
                 ?? fallback.first { $0.covers(character) }
                 ?? primary
             if let last = segments.last, last.0 === face {
@@ -416,7 +454,8 @@ extension HarfBuzzFonts {
             if let instance = instances[baseFace.id] {
                 face = instance
             } else {
-                face = try baseFace.instance(for: request, named: named[baseFace.id])
+                face = try baseFace.instance(for: request, named: named[baseFace.id],
+                                             embolden: embolden[baseFace.id, default: 0])
                 instances[baseFace.id] = face
             }
             guard let buffer = hb_buffer_create() else {

@@ -1,6 +1,7 @@
 import CoreText
 import Foundation
 import GraphicsCore
+import GraphicsCoreHB
 import ImageIO
 import Metal
 import MVG
@@ -21,12 +22,15 @@ final class ResvgSuiteTests: XCTestCase {
     private static let coordinateAnchor = "text/text-anchor/coordinates-list.svg"
     private static let negativeLetterSpacing = "text/letter-spacing/large-negative.svg"
     private static let negativeWordSpacing = "text/word-spacing/large-negative.svg"
+    private static let fontShorthand = "text/font/simple-case.svg"
+    private static let japaneseFallback = "text/text/xml-lang=ja.svg"
 
     private struct Selection: Decodable {
         let root: String
         let cases: [String]
         let survey: Bool
         let textBackend: String?
+        let fontProfile: String?
         let fontFiles: [String]?
         let equivalentCases: Set<String>?
         let whiteMatteCases: Set<String>?
@@ -209,7 +213,8 @@ final class ResvgSuiteTests: XCTestCase {
         return result
     }
 
-    private func equivalentSVG(_ data: Data, name: String, usingCoreText: Bool) throws -> Data {
+    private func equivalentSVG(_ data: Data, name: String, usingCoreText: Bool,
+                               explicitBoldItalic: Bool) throws -> Data {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
@@ -241,9 +246,16 @@ final class ResvgSuiteTests: XCTestCase {
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/font-size/negative-size.svg":
             replacements = [(#"font-size="-50""#, #"font-size="16""#)]
-        case "text/font/simple-case.svg":
-            replacements = [(#"font="bold italic 64 Noto Sans""#,
-                             #"font-size="64" font-weight="bold" font-style="italic" font-family="Noto Sans""#)]
+        case Self.fontShorthand:
+            let face = explicitBoldItalic
+                ? #"font-size="64" font-family="NotoSans-BoldItalic""#
+                : #"font-size="64" font-weight="bold" font-style="italic" font-family="Noto Sans""#
+            replacements = [(#"font="bold italic 64 Noto Sans""#, face)]
+        case Self.japaneseFallback:
+            // Explicit faces serve as the control for language-driven fallback.
+            replacements = [(#"id="text1" x="100""#, #"id="text1" font-family="PingFang SC" x="100""#),
+                            (#"id="text2" x="100""#, #"id="text2" font-family="Hiragino Sans" x="100""#),
+                            (#"id="text3" x="100""#, #"id="text3" font-family="PingFang TC" x="100""#)]
         case "text/font-size-adjust/simple-case.svg":
             // Noto Sans Regular has 536 design units of x-height per 1,000 em.
             let usedSize = 64 * 0.3 / 0.536
@@ -645,7 +657,7 @@ final class ResvgSuiteTests: XCTestCase {
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
-                || result.name == Self.shiftedRotatedText,
+                || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -678,7 +690,8 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
-                       checkEquivalence: Bool, usingCoreText: Bool, filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
+                       checkEquivalence: Bool, usingCoreText: Bool, explicitBoldItalic: Bool,
+                       filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
         let png = url.deletingPathExtension().appendingPathExtension("png")
@@ -712,7 +725,8 @@ final class ResvgSuiteTests: XCTestCase {
             } else if [Self.coordinateAnchor, Self.negativeLetterSpacing, Self.negativeWordSpacing].contains(name) {
                 control = try positionedTextReference(data, name: name, resources: resources, text: text, actual: scene)
             } else {
-                control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText)
+                control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText,
+                                            explicitBoldItalic: explicitBoldItalic)
             }
             let document = try SVGDocument(data: control,
                                            source: "tests/" + name, limits: SVGLimits())
@@ -752,6 +766,66 @@ final class ResvgSuiteTests: XCTestCase {
         return results
     }
 
+    private func shaped(_ string: String, fonts: HarfBuzzFonts, families: [String] = ["Noto Sans"],
+                        face: String? = nil, weight: Double = 400, style: FontStyle = .normal,
+                        language: String? = nil) throws -> TextBlob {
+        let range = try TextIndexMap(string).range(0..<string.utf8.count, in: .utf8)
+        return try fonts.shape(range, request: FontRequest(
+            descriptor: FontDescriptor(families: families, face: face, weight: weight),
+            size: 64, style: style, language: language, script: nil,
+            features: FontFeatures([:]), orientation: .horizontal))
+    }
+
+    private func checkHarfBuzzBoldItalic(_ files: [URL], hasRealFace: Bool) throws {
+        let fonts = try HarfBuzzFonts(files: files)
+        let boldItalic = try shaped("Text", fonts: fonts, weight: 700, style: .italic)
+        let boldRun = try XCTUnwrap(boldItalic.runs.first)
+        if hasRealFace {
+            let named = try shaped("Text", fonts: fonts, face: "NotoSans-BoldItalic")
+            let namedRun = try XCTUnwrap(named.runs.first)
+            XCTAssertEqual(boldRun.font, namedRun.font)
+            XCTAssertTrue(fonts.fonts.contains(boldRun.font))
+            XCTAssertEqual(boldRun.glyphs.map(\.advance), namedRun.glyphs.map(\.advance))
+            return
+        }
+        let italic = try shaped("Text", fonts: fonts, style: .italic)
+        let namedItalic = try shaped("Text", fonts: fonts, face: "NotoSans-Italic", weight: 700, style: .italic)
+        let bold = try shaped("Text", fonts: fonts, weight: 700)
+        let namedBold = try shaped("Text", fonts: fonts, face: "NotoSans-Bold")
+        let plainRun = try XCTUnwrap(italic.runs.first)
+        XCTAssertEqual(namedItalic.runs.first?.font, plainRun.font)
+        XCTAssertEqual(bold.runs.first?.font, namedBold.runs.first?.font)
+        XCTAssertNotEqual(boldRun.font, plainRun.font)
+        XCTAssertEqual(boldRun.glyphs.map(\.id), plainRun.glyphs.map(\.id))
+        XCTAssertEqual(boldRun.glyphs.map(\.advance), plainRun.glyphs.map(\.advance))
+        let glyph = try XCTUnwrap(plainRun.glyphs.first?.id)
+        let plainPath = try XCTUnwrap(italic.fonts.outline(glyph, in: plainRun.font))
+        let boldPath = try XCTUnwrap(boldItalic.fonts.outline(glyph, in: boldRun.font))
+        XCTAssertGreaterThan(try PathMeasure(boldPath, tolerance: 0.001).bounds.size.width,
+                             try PathMeasure(plainPath, tolerance: 0.001).bounds.size.width)
+        XCTAssertEqual(try italic.fonts.outline(glyph, in: plainRun.font), plainPath)
+    }
+
+    private func checkHarfBuzzJapaneseFallback(_ files: [URL]) throws {
+        let fonts = try HarfBuzzFonts(files: files)
+        let japanese = try shaped("漢カー", fonts: fonts, families: ["Hiragino Sans"], language: "ja")
+        let inferred = try shaped("漢カー", fonts: fonts)
+        let explicit = try shaped("漢カー", fonts: fonts, language: "ja-JP")
+        let face = try XCTUnwrap(japanese.runs.first?.font)
+        XCTAssertEqual(japanese.runs.map(\.font), [face])
+        XCTAssertEqual(explicit.runs.map(\.font), [face])
+        XCTAssertEqual(inferred.runs.map(\.font), [face])
+        XCTAssertEqual(explicit.runs.flatMap(\.glyphs).map(\.id), japanese.runs.flatMap(\.glyphs).map(\.id))
+        let traditional = try shaped("漢カー", fonts: fonts, language: "zh-Hant")
+        let pingFang = try shaped("漢", fonts: fonts, families: ["PingFang TC"])
+        XCTAssertEqual(traditional.runs.first?.font, pingFang.runs.first?.font)
+        XCTAssertNotEqual(traditional.runs.first?.font, face)
+        let requested = try shaped("漢カー", fonts: fonts, families: ["Mplus 1p"], language: "ja")
+        let mplus = try shaped("漢", fonts: fonts, families: ["Mplus 1p"])
+        XCTAssertEqual(requested.runs.map(\.font), [try XCTUnwrap(mplus.runs.first?.font)])
+        XCTAssertNotEqual(requested.runs.first?.font, face)
+    }
+
     func testReferenceImages() async throws {
         guard let path = ProcessInfo.processInfo.environment["MVG_RESVG_MANIFEST"] else {
             throw XCTSkip("External resvg suite requires Tests/run-resvg.py")
@@ -770,8 +844,16 @@ final class ResvgSuiteTests: XCTestCase {
         let suiteFonts = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
             .filter { formats.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         let files = suiteFonts + (selection.fontFiles ?? []).map { URL(fileURLWithPath: $0) }
+        let explicitBoldItalic = selection.textBackend == "harfbuzz" && selection.fontProfile == "noto-bold-italic"
         let text: any SVGTextProvider
         if selection.textBackend == "harfbuzz" {
+            if selection.cases.contains(Self.fontShorthand),
+               explicitBoldItalic || selection.fontFiles?.isEmpty != false {
+                try checkHarfBuzzBoldItalic(files, hasRealFace: explicitBoldItalic)
+            }
+            if selection.equivalentCases?.contains(Self.japaneseFallback) == true {
+                try checkHarfBuzzJapaneseFallback(files)
+            }
             text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [
                 "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono",
                 "system-ui": "Noto Sans"
@@ -790,6 +872,7 @@ final class ResvgSuiteTests: XCTestCase {
             let alphaProbes = selection.filterAlphaProbes?[name] ?? []
             let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
                                        checkEquivalence: checkEquivalence, usingCoreText: selection.textBackend != "harfbuzz",
+                                       explicitBoldItalic: explicitBoldItalic,
                                        filterAlphaProbes: alphaProbes)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
