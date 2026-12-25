@@ -386,6 +386,24 @@ extension SceneBuilder {
         return Point2D(x * map.a, y * map.d)
     }
 
+    /// A standalone blur of a paint input samples the paint beyond its output
+    /// crop. Keep enough of that paint for the finite Gaussian kernel.
+    func paintBlurSurface(_ filter: FilterDefinition, space: EffectSpace, region: Rect2D) throws -> Rect2D? {
+        guard filter.children.count == 1, let child = filter.children.first else { return nil }
+        let node = document.nodes[child]
+        guard node.name == "feGaussianBlur",
+              node.attributes["in"] == "FillPaint" || node.attributes["in"] == "StrokePaint" else { return nil }
+        let (_, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
+                                      ? "objectBoundingBox" : "userSpaceOnUse")
+        let sigma = try deviation(node.attributes["stdDeviation"], map: map, fallback: 0)
+        guard sigma != .zero else { return nil }
+        // The extra units cover the kernel's pixel rounding and edge coverage.
+        let padX = sigma.x > 0 ? (3 * sigma.x).rounded(.up) + 2 : 0
+        let padY = sigma.y > 0 ? (3 * sigma.y).rounded(.up) + 2 : 0
+        let size = try Size2D(width: region.size.width + 2 * padX, height: region.size.height + 2 * padY).checked()
+        return Rect2D(origin: region.origin - Point2D(padX, padY), size: size)
+    }
+
     private func floodColor(_ style: CSSComputedStyle) throws -> ColorValue {
         try style.paintColor(style["flood-color"]?.tokens ?? "black")
             .scaledAlpha(style.opacity("flood-opacity"))
@@ -443,13 +461,14 @@ extension SceneBuilder {
      * @param filter 解析后的滤镜模板属性及原语索引。
      * @param space 用于解析 `primitiveUnits` 与几何参数的当前效果坐标空间。
      * @param region 滤镜在用户空间的裁剪区域。
+     * @param surfaceRegion 在用户空间为滤镜输入分配的离屏范围。通常等于裁剪区域。
      * @param remaining 整条滤镜链剩余的原语预算。
      * @param world 当前用户空间到输出空间的变换。
      * @return 可替代源图的绘制命令与按执行顺序排列的滤镜步骤列表。
      * @throws 当存在不支持的滤镜属性/原语、非法数值或超出原语数量与预算上限时抛出错误。
      */
     func primitives(_ filter: FilterDefinition, _ space: EffectSpace,
-                    region: Rect2D, world: Affine2D, remaining: inout Int,
+                    region: Rect2D, surfaceRegion: Rect2D, world: Affine2D, remaining: inout Int,
                     customInput: (String) throws -> [SVGCommand]) throws
         -> (source: [SVGCommand]?, steps: [SVGFilter], options: SVGFilterOptions) {
         let (size, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
@@ -642,7 +661,8 @@ extension SceneBuilder {
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 0)
                 steps.append(.blur(x: sigma.x, y: sigma.y))
                 // A zero blur already carries its input's fractional edge coverage.
-                if needsClip, hasArea || sigma != .zero, let result = steps.indices.last {
+                if needsClip || surfaceRegion != region, hasArea || sigma != .zero,
+                   let result = steps.indices.last {
                     guard remaining > 0 else { throw SVGError.limitExceeded }
                     remaining -= 1
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,

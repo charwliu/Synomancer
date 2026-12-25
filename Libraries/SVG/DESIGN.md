@@ -2201,6 +2201,34 @@ HarfBuzz 对照使用 Noto Sans 每千单位 536 的 x 高度，Core Text 对照
 [SVG 2 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextElement) ·
 [CSS Writing Modes 旧式值](https://www.w3.org/TR/css-writing-modes-3/)
 
+#### MVG 第一百二十二阶段占位图、字体配置与画刷模糊
+
+对第 119 阶段未生成显式重绘的 18 个用例补齐 resvg 0.51.0 对照。16 张固定 PNG 的
+SHA-256 均为 `131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2`，
+与套件 UB 占位图一致。固定 PNG、原样重绘及显式重绘分别记录判定。
+
+| 用例 | 例数 | 显式对照及诊断 |
+| --- | ---: | --- |
+| `FillPaint` / `StrokePaint` 模糊 | 6 | resvg 原样重绘报告不支持这两类输入。两个实色用例直接填满滤镜域。渐变和图案对照用 `SourceGraphic` 将普通画刷铺到输出域之外，再模糊并裁切。渐变起止仍锚定原圆形的 `(40, 160)` 横向范围。 |
+| `feTile/complex-transform.svg` | 1 | 将偏移后的矩形 `[36, 38] × [33, 38]` 按 10 单位显式平铺，与 `(31, 22.5, 108, 90)` 的输出区域求交，再应用原变换。 |
+| `mask/recursive-on-child.svg` | 1 | 每个入口使用无环叶子展开两层相同亮度蒙版，保持原矩形与外框。 |
+| 无效变换、负半径、重合渐变圆 | 6 | 透明填色与显式外框对照。图案变换不可逆的用例保留原有描边。 |
+| `icc-color.svg` | 1 | 以显式 sRGB 红色验证未声明 ICC 配置时的备用色。 |
+| `rtl-with-vertical-writing-mode.svg` | 1 | 用 Noto Sans 轮廓和显式 90° 旋转验收。列原点为 `100 − 64 × 0.536 / 2`，首字从 `150 − 64 × 1.920` 开始。 |
+| `text/font/simple-case.svg` | 1 | 固定套件未提供匹配的粗斜体字面。加载同版 Noto Sans Bold Italic 后，用该字面的显式字形轮廓重绘。原固定图保留位置差异。 |
+| `text/text/xml-lang=ja.svg` | 1 | 分别用苹方简体、Hiragino W3 和苹方繁体的显式轮廓重绘，补充地区字面后通过原固定图判定。默认字体配置另用 Mplus 1p 轮廓复核。 |
+
+确认的实际问题是直接读取画刷的独立 `feGaussianBlur` 在执行模糊前截断了画刷。
+无限实色输入理论上不受高斯模糊影响。共享场景为这类模糊扩大取样表面以覆盖高斯核，
+按扩大后的尺寸计入离屏预算，随后裁切到逻辑滤镜域与原语子区域的交集。
+系统和 Metal 回归用两块纯色矩形核对整个输出，覆盖不等轴 `FillPaint` 和带显式原语区域的
+`StrokePaint`。实色样点的 Alpha 从 87 恢复到 255，裁切边界外仍为透明。渐变和图案的
+严格回归使用留有独立余量的普通绘制，验证模糊输入与裁切的顺序。
+
+[滤镜画刷输入与无限域](https://www.w3.org/TR/filter-effects-1/#element-attrdef-filter-primitive-in) ·
+[高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
+[画刷模糊回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

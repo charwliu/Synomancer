@@ -259,6 +259,7 @@ extension SceneBuilder {
             let filterOptions: SVGFilterOptions
             let filters: [SVGFilter]
             var sourceBlur: Point2D?
+            var paintSurface: Rect2D?
             switch stage {
             case .functions(let steps, let padX, let padY, let options):
                 guard steps.count <= remaining else { throw SVGError.limitExceeded }
@@ -287,12 +288,15 @@ extension SceneBuilder {
                     groups.removeAll()
                     continue
                 }
-                let plan = try primitives(definition, space, region: region, world: world, remaining: &remaining) { name in
+                paintSurface = try paintBlurSurface(definition, space: space, region: region)
+                let surface = paintSurface ?? region
+                let plan = try primitives(definition, space, region: region, surfaceRegion: surface,
+                                          world: world, remaining: &remaining) { name in
                     if name == "BackgroundImage" {
                         return try self.filterBackdrop(before: commandStart, element: element, style: style, world: world)
                     }
                     return try self.filterPaint(name == "FillPaint" ? "fill" : "stroke",
-                                                style: style, space: space, region: region, world: world)
+                                                style: style, space: space, region: surface, world: world)
                 }
                 filters = plan.steps
                 filterOptions = plan.options
@@ -313,7 +317,7 @@ extension SceneBuilder {
             // Re-selecting an immutable result does not allocate another surface.
             let copies = 1 + filters.count - filterOptions.references.count
             do {
-                try reserve(region, in: world, copies: copies)
+                try reserve(paintSurface ?? region, in: world, copies: copies)
             } catch SVGError.limitExceeded {
                 let device = try Geometry64.compose(output.toScene, world)
                 guard let sigma = sourceBlur, device.b == 0, device.c == 0, device.a != 0, device.d != 0,
@@ -334,7 +338,7 @@ extension SceneBuilder {
                 region = compact
             }
             groups.append(.init(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
-                                filterOptions: filterOptions, filters: filters, region: region))
+                                filterOptions: filterOptions, filters: filters, region: paintSurface ?? region))
         }
         guard let outer = groups.popLast() else {
             guard region.size.width > 0, region.size.height > 0 else { return nil }

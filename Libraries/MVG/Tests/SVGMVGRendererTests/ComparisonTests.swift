@@ -782,6 +782,34 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testBlurReadsPaintBeyondFilterRegion() async throws {
+        let drawing = try scene("""
+        <svg width="80" height="40">
+          <filter id="fill" filterUnits="userSpaceOnUse" x="4" y="4" width="24" height="20">
+            <feGaussianBlur in="FillPaint" stdDeviation="3 2"/>
+          </filter>
+          <filter id="stroke" filterUnits="userSpaceOnUse" x="36" y="4" width="32" height="32">
+            <feGaussianBlur in="StrokePaint" stdDeviation="2" x="40" y="8" width="20" height="16"/>
+          </filter>
+          <circle cx="16" cy="14" r="4" fill="lime" filter="url(#fill)"/>
+          <circle cx="50" cy="16" r="4" fill="none" stroke="blue" filter="url(#stroke)"/>
+        </svg>
+        """)
+        let control = try scene("""
+        <svg width="80" height="40">
+          <rect x="4" y="4" width="24" height="20" fill="lime"/>
+          <rect x="40" y="8" width="20" height="16" fill="blue"/>
+        </svg>
+        """)
+        let expected = try system(control, 80, 40)
+        let metal = try await compare(drawing, label: "continuous-filter-paint")
+        for (backend, actual) in [("System", try system(drawing, 80, 40)), ("Metal", metal)] {
+            let edge = (4 * 80 + 4) * 4
+            XCTAssertEqual(actual[edge..<edge+4], [0, 255, 0, 255], backend)
+            XCTAssertTrue(actual == expected, backend)
+        }
+    }
+
     func testInlineTextFiltersCompositeDescendants() async throws {
         let filter = #"filter="url(#shift)""#
         let pathText = #"<tspan fill="red">A</tspan><tspan fill="blue">B</tspan>"#

@@ -412,38 +412,42 @@ final class ResvgSuiteTests: XCTestCase {
             """)
         case "structure/svg/invalid-id-attribute-1.svg", "structure/svg/invalid-id-attribute-2.svg":
             return framedSVG(size: 200, content: #"<rect x="20" y="20" width="160" height="160" fill="green"/>"#)
-        case "filters/filter/in=FillPaint-on-g-without-children.svg":
-            replacements = [(#"in="FillPaint""#, #"in="SourceGraphic""#),
-                            (##"<g id="g1" fill="url(#patt1)" filter="url(#filter1)"/>"##,
-                             ##"<rect x="20" y="20" width="160" height="160" fill="url(#patt1)" filter="url(#filter1)"/>"##)]
-        case "filters/filter/in=FillPaint-with-gradient.svg",
-             "filters/filter/in=FillPaint-with-pattern.svg",
-             "filters/filter/in=FillPaint-with-target-on-g.svg",
-             "filters/filter/in=FillPaint.svg", "filters/filter/in=StrokePaint.svg":
-            // Expand the radius-60 circle's default filter region by 10% on each side.
-            // Feed a rectangle covering that area to the blur as SourceGraphic.
-            let bounds = #"x="28" y="28" width="144" height="144""#
-            let input = name == "filters/filter/in=StrokePaint.svg" ? "StrokePaint" : "FillPaint"
-            var control = [(#"<filter id="filter1">"#, #"<filter id="filter1" filterUnits="userSpaceOnUse" "# + bounds + ">"),
-                           ("in=\"\(input)\"", #"in="SourceGraphic""#)]
-            if name == "filters/filter/in=FillPaint-with-target-on-g.svg" {
-                let group = """
-                <g id="g1" fill="url(#patt1)" filter="url(#filter1)">
-                        <circle id="circle1" cx="100" cy="100" r="60"/>
-                    </g>
+        case "filters/filter/in=FillPaint.svg", "filters/filter/in=StrokePaint.svg":
+            // Blurring an everywhere-constant input leaves the color intact.
+            return framedSVG(size: 200, content: #"<rect x="28" y="28" width="144" height="144" fill="seagreen"/>"#)
+        case "filters/filter/in=FillPaint-on-g-without-children.svg", "filters/filter/in=FillPaint-with-gradient.svg",
+             "filters/filter/in=FillPaint-with-pattern.svg", "filters/filter/in=FillPaint-with-target-on-g.svg":
+            let hasUserSpaceRegion = name.hasSuffix("on-g-without-children.svg")
+            let gradient = name.hasSuffix("with-gradient.svg")
+            let origin = hasUserSpaceRegion ? 20 : 28
+            let extent = hasUserSpaceRegion ? 160 : 144
+            let sigma = gradient ? 4 : 1
+            let paint: String
+            if gradient {
+                // The source brush stays anchored to the original 120-unit circle.
+                paint = """
+                <linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="160" y2="40">
+                    <stop stop-color="white"/><stop offset="1" stop-color="seagreen"/>
+                </linearGradient>
                 """
-                control.append((group, "<rect " + bounds + ##" fill="url(#patt1)" filter="url(#filter1)"/>"##))
             } else {
-                control.append((#"<circle id="circle1" cx="100" cy="100" r="60""#, "<rect " + bounds))
+                let color = hasUserSpaceRegion ? "green" : "seagreen"
+                paint = """
+                <pattern id="paint" patternUnits="userSpaceOnUse" width="20" height="20">
+                    <rect width="10" height="10" fill="grey"/>
+                    <rect x="10" y="10" width="10" height="10" fill="\(color)"/>
+                </pattern>
+                """
             }
-            if name == "filters/filter/in=FillPaint-with-gradient.svg" {
-                // Anchor the gradient to the original circle, before growing the fill.
-                control.append((#"<linearGradient id="lg1">"#,
-                     #"<linearGradient id="lg1" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="160" y2="40">"#))
-            } else if input == "StrokePaint" {
-                control.append((#"fill="none" stroke="seagreen""#, #"fill="seagreen""#))
-            }
-            replacements = control
+            // The explicit source has more than 3 sigma of paint on every edge.
+            // Apply the original filter's clip only after blurring that source.
+            let padded = "x=\"\(origin - 16)\" y=\"\(origin - 16)\" width=\"\(extent + 32)\" height=\"\(extent + 32)\""
+            return framedSVG(size: 200, content: """
+            \(paint)
+            <clipPath id="crop"><rect x="\(origin)" y="\(origin)" width="\(extent)" height="\(extent)"/></clipPath>
+            <filter id="blur" filterUnits="userSpaceOnUse" \(padded)><feGaussianBlur stdDeviation="\(sigma)"/></filter>
+            <g clip-path="url(#crop)"><rect \(padded) fill="url(#paint)" filter="url(#blur)"/></g>
+            """)
         case "filters/enable-background/inherit.svg":
             // The inner group inherits "new". Only its green rectangle is copied.
             replacements = [(#"<g id="g3" filter="url(#filter1)"/>"#,
@@ -1327,16 +1331,18 @@ final class ResvgSuiteTests: XCTestCase {
         let explicitClipOutline = result.name == Self.viewBoxCircleClip || result.name == Self.rootViewBoxClip
         let explicitImageGeometry = Self.autoSizeVectorImages.contains(result.name)
         let blurCrop = result.name == Self.fractionalBlurCrop
+        let gradientPaintBlur = result.name == "filters/filter/in=FillPaint-with-gradient.svg"
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
                 || convolution || filterList || pixelReference != nil || rootFilter || explicitClipOutline || explicitImageGeometry
-                || blurCrop,
+                || blurCrop || gradientPaintBlur,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
         var saturationOutliersInRange = true
         var blurCropMatches = true
+        var paintColorsMatch = true
         for index in stride(from: 0, to: actual.count, by: 4) {
             var maxDelta = 0
             for channel in index..<(index + 4) {
@@ -1351,6 +1357,11 @@ final class ResvgSuiteTests: XCTestCase {
                 blurCropMatches = blurCropMatches && maxDelta <= 3 && pixel % 500 == 262
                     && (100..<225).contains(pixel / 500)
             }
+            if gradientPaintBlur {
+                // Quartz can round an expanded-gradient channel differently
+                // on the separate surface. The geometric coverage stays exact.
+                paintColorsMatch = paintColorsMatch && maxDelta <= 1 && actual[index+3] == expected[index+3]
+            }
             if maxDelta > 32 {
                 outliers += 1
                 if pixelReference == .largeSaturation && !ResvgPixelReference.allowsSaturationRounding(actual, at: index) {
@@ -1364,6 +1375,10 @@ final class ResvgSuiteTests: XCTestCase {
         result.equivalentOutliers = fraction
         if blurCrop {
             result.equivalentPixels = blurCropMatches
+            return
+        }
+        if gradientPaintBlur {
+            result.equivalentPixels = paintColorsMatch
             return
         }
         if convolution {
