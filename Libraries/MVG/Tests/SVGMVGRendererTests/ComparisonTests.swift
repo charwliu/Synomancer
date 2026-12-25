@@ -693,6 +693,39 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testSquarePointCapsAndStrokePaintFallback() async throws {
+        let drawing = try scene("""
+        <svg width="128" height="96">
+          <linearGradient id="unusable"><stop stop-color="red"/></linearGradient>
+          <linearGradient id="empty"/>
+          <path d="M16 24 H64 M32 24 L32 24 M96 24 L96 24 M112 24" fill="none"
+            stroke="green" stroke-width="16" stroke-linecap="square" stroke-opacity=".5"/>
+          <path d="M16 56 H72" stroke="url(#unusable) currentColor" color="blue"
+            stroke-width="8" stroke-opacity=".5"/>
+          <path d="M16 80 H72" stroke="url(#empty) red" stroke-width="8"/>
+        </svg>
+        """)
+        let explicit = try scene("""
+        <svg width="128" height="96">
+          <path d="M8 16H72V32H8Z M88 16H104V32H88Z" fill="green" fill-opacity=".5"/>
+          <path d="M16 52H72V60H16Z" fill="blue" fill-opacity=".5"/>
+        </svg>
+        """)
+        let actualMetal = try await compare(drawing, label: "square-points-and-fallback", tolerance: 0.05)
+        let expectedMetal = try await compare(explicit, label: "square-points-and-fallback-shapes", tolerance: 0.05)
+        for (actual, expected) in [(actualMetal, expectedMetal), (try system(drawing, 128, 96), try system(explicit, 128, 96))] {
+            let delta = zip(actual, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            XCTAssertLessThan(Double(delta) / Double(actual.count), 0.01)
+            func alpha(_ x: Int, _ y: Int) -> Int { Int(actual[4 * (128 * y + x) + 3]) }
+            XCTAssertEqual(alpha(32, 24), 128, accuracy: 1, "The overlapping point and segment paint once")
+            XCTAssertEqual(alpha(89, 17), 128, accuracy: 1, "The square keeps its corner")
+            XCTAssertEqual(alpha(96, 14), 0, "The old diamond extended above the square")
+            XCTAssertEqual(alpha(112, 24), 0, "A move-only subpath has no cap")
+            XCTAssertEqual(alpha(24, 56), 128, accuracy: 1, "Paint fallback retains stroke opacity")
+            XCTAssertEqual(alpha(24, 80), 0, "A valid empty gradient remains transparent")
+        }
+    }
+
     func testMiterClipAgainstExplicitPolygons() async throws {
         let clipped = "M28 56 H70.142135623731 L72 57.857864376269 V100 H56 V72 H28 Z"
         let cases = [

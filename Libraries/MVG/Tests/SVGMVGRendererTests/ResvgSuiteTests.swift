@@ -31,6 +31,9 @@ final class ResvgSuiteTests: XCTestCase {
     private static let colorDodge = "painting/mix-blend-mode/color-dodge.svg"
     private static let arcLineJoin = "painting/stroke-linejoin/arcs.svg"
     private static let clippedMiterJoin = "painting/stroke-linejoin/miter-clip.svg"
+    private static let squarePointCaps = "painting/stroke-linecap/zero-length-path-with-square.svg"
+    private static let lineGradientFallback = "painting/stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg"
+    private static let negativeStrokeWidth = "painting/stroke-width/negative.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -228,6 +231,29 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth:
+            // Compare explicit fill geometry, including the fixture's frame.
+            let shape: String
+            switch name {
+            case Self.squarePointCaps:
+                shape = """
+                <path fill="green" d="M90 60H110V80H90Z M60 90H80V110H60Z
+                  M120 90H140V110H120Z M90 120H110V140H90Z"/>
+                """
+            case Self.lineGradientFallback:
+                shape = #"<path fill="green" d="M98.5 20H101.5V180H98.5Z M20 98.5H180V101.5H20Z"/>"#
+            default:
+                shape = """
+                <path fill="red" fill-rule="evenodd"
+                  d="M39.5 39.5H160.5V160.5H39.5Z M40.5 40.5H159.5V159.5H40.5Z"/>
+                """
+            }
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              \(shape)
+              <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+            </svg>
+            """.utf8)
         case Self.clippedMiterJoin:
             // Intersect the two outer tangent lines with the plane at
             // distance 8 from (125, 55) on the outer bisector.
@@ -874,9 +900,10 @@ final class ResvgSuiteTests: XCTestCase {
         let transformedTile = result.name == "filters/feTile/complex-transform.svg"
         let colorDodge = result.name == Self.colorDodge
         let expandedLineJoin = result.name == Self.arcLineJoin || result.name == Self.clippedMiterJoin
+        let explicitStroke = [Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth].contains(result.name)
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin,
+                || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin || explicitStroke,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -908,6 +935,10 @@ final class ResvgSuiteTests: XCTestCase {
             // Quartz expands the actual stroke before transforming it. The
             // control strokes the body at render scale, changing its edge coverage.
             result.equivalentPixels = mean <= 0.05 && fraction <= 0.0006
+            return
+        }
+        if explicitStroke {
+            result.equivalentPixels = mean <= 0.03 && fraction <= 0.0004
             return
         }
         if result.name == Self.percentageKerning {

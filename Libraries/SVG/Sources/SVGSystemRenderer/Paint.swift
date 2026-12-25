@@ -59,17 +59,28 @@ extension Planner {
             guard let brush = optional else { continue }
             let style = stroke ? paint.style : nil
             let outline = try style.flatMap { style -> CGPath? in
-                guard let join = style.outlineJoin else { return nil }
+                let join = style.outlineJoin
+                let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
+                guard join != nil || cap == .square else { return nil }
                 var pen = fixed ?? .identity
                 guard let centerline = path.copy(using: &pen) else { throw SVGError.invalidGeometry }
-                let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
                 let ink: CGPath
-                do { ink = try GraphicsCG.outlinedStroke(centerline, style: style, join: join, cap: cap) }
-                catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
+                do {
+                    if cap == .square, let square = try GraphicsCG.strokeWithSquarePointCaps(centerline, style: style, join: join) {
+                        ink = square
+                    } else if let join {
+                        ink = try GraphicsCG.outlinedStroke(centerline, style: style, join: join, cap: cap)
+                    } else {
+                        return nil
+                    }
+                } catch ResourceError.limitExceeded {
+                    throw SVGError.limitExceeded
+                }
                 var user = pen.inverted()
                 guard let mapped = ink.copy(using: &user) else { throw SVGError.invalidGeometry }
                 return mapped
             }
+            if outline?.isEmpty == true { continue }
             var bounds = (outline ?? path).boundingBoxOfPath
             if let style, outline == nil {
                 let margin = style.width * style.miterLimit

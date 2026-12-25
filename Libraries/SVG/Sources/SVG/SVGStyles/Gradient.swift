@@ -31,12 +31,14 @@ private struct GradientDefinition {
      * @brief 将渐变定义绑定到目标图元的包围盒与用户坐标系，生成可渲染的底层画刷。
      *
      * @param space 目标图元的包围盒与当前用户坐标系的视口。
-     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换、负半径与退化对象框不产生画刷。
-     * @throws SVGError 当坐标或几何映射求值失败时抛出。
+     * @param reference 正在绑定的渐变引用。
+     * @return 绑定后的渐变或纯色画刷；空色标、不可逆变换与负半径不产生画刷。
+     * @throws SVGError 当对象框退化、坐标或几何映射求值失败时抛出。
      */
-    func bind(in space: EffectSpace) throws -> Brush? {
+    func bind(in space: EffectSpace, reference: String) throws -> Brush? {
         guard let last = stops.last, let transform else { return nil }
-        guard usesUserSpace || (space.bounds.size.width > 0 && space.bounds.size.height > 0) else { return nil }
+        guard usesUserSpace || (space.bounds.size.width > 0 && space.bounds.size.height > 0)
+        else { throw SVGError.missingResource(reference) }
         let (basis, map) = try space.units(usesUserSpace ? "userSpaceOnUse" : "objectBoundingBox")
         let reference = usesUserSpace ? space.viewport : Rect2D(origin: .zero, size: basis)
         let anchored = try svgApplyTransformOrigin(transform, transformOrigin, reference: reference, viewport: space.user)
@@ -252,6 +254,6 @@ final class GradientResolver {
             if document.nodes[id].name == "pattern" { throw SVGError.unsupported("pattern") }
             throw SVGError.missingResource(reference)
         }
-        return try definition(id).bind(in: space)
+        return try definition(id).bind(in: space, reference: reference)
     }
 }

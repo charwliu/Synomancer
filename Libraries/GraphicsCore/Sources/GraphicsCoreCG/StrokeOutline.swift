@@ -335,10 +335,74 @@ private func arcJoin(_ first: StrokeEndpoint, _ second: StrokeEndpoint, vertex: 
 }
 
 extension GraphicsCG {
+    /// Replace Quartz's diamond on zero-length square-capped subpaths with
+    /// a pen-aligned square. Keep dashes on other subpaths in the native stroker.
+    @_spi(Rendering) public static func strokeWithSquarePointCaps(
+        _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin?
+    ) throws -> CGPath? {
+        let elements = try GraphicsCG.path(path)
+        let caps = CGMutablePath()
+        let radius = style.width / 2
+        var remaining: [PathElement2D] = []
+        var offset = style.phase
+        let firstDash = style.dash.firstIndex { length in
+            if offset <= length { return true }
+            offset -= length
+            return false
+        }
+        let paintsPoint = firstDash?.isMultiple(of: 2) ?? true
+        var start = Point2D(x: 0, y: 0)
+        var subpath = 0, unmodified = 0
+        var hasSegment = false, movesFromStart = false
+        func finish(before end: Int) {
+            guard hasSegment && !movesFromStart else { return }
+            remaining.append(contentsOf: elements[unmodified..<subpath])
+            unmodified = end
+            guard paintsPoint else { return }
+            let x = start.x, y = start.y
+            // Use clockwise winding to union the square with other stroke ink.
+            caps.move(to: CGPoint(x: x - radius, y: y - radius))
+            caps.addLine(to: CGPoint(x: x - radius, y: y + radius))
+            caps.addLine(to: CGPoint(x: x + radius, y: y + radius))
+            caps.addLine(to: CGPoint(x: x + radius, y: y - radius))
+            caps.closeSubpath()
+        }
+        for (index, element) in elements.enumerated() {
+            if index.isMultiple(of: 512) { try Task.checkCancellation() }
+            switch element {
+            case .move(let p):
+                finish(before: index)
+                start = p
+                subpath = index
+                hasSegment = false
+                movesFromStart = false
+            case .line(let p):
+                hasSegment = true
+                movesFromStart = movesFromStart || p != start
+            case .quad(let a, let b):
+                hasSegment = true
+                movesFromStart = movesFromStart || a != start || b != start
+            case .cubic(let a, let b, let c):
+                hasSegment = true
+                movesFromStart = movesFromStart || a != start || b != start || c != start
+            case .close:
+                hasSegment = true
+            }
+        }
+        finish(before: elements.count)
+        guard unmodified > 0 else { return nil }
+        remaining.append(contentsOf: elements[unmodified...])
+        let centerline = try GraphicsCG.path(remaining)
+        let result = CGMutablePath()
+        if !centerline.isEmpty { result.addPath(try outlinedStroke(centerline, style: style, join: join, cap: .square)) }
+        result.addPath(caps)
+        return result
+    }
+
     /// Expand an SVG join into an outline. Dash cuts precede the join pass
     /// so dash endpoints keep their original caps.
     @_spi(Rendering) public static func outlinedStroke(
-        _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin, cap: CGLineCap, alreadyDashed: Bool = false
+        _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin?, cap: CGLineCap, alreadyDashed: Bool = false
     ) throws -> CGPath {
         let centerline: CGPath
         if alreadyDashed || style.dash.isEmpty {
@@ -366,6 +430,11 @@ extension GraphicsCG {
             guard (lengthBound / period + Double(subpaths)) * Double(style.dash.count) <= 500_000
             else { throw ResourceError.limitExceeded }
             centerline = path.copy(dashingWithPhase: style.phase, lengths: style.dash.map { CGFloat($0) })
+        }
+        guard let join else {
+            return centerline.copy(strokingWithWidth: style.width, lineCap: cap,
+                lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
+                miterLimit: style.miterLimit)
         }
         let elements = try GraphicsCG.path(centerline)
         guard elements.count <= 200_000 else { throw ResourceError.limitExceeded }

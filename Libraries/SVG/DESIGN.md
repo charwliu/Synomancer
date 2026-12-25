@@ -545,7 +545,7 @@ macOS 和 iPad 模拟器各完成 1,679 例固定参考图对照。场景构建�
 
 恢复后仍有三例像素差异。`painting/fill/icc-color.svg` 使用声明的 sRGB 备用色，
 固定 PNG 留空。`painting/stroke-linejoin/arcs.svg` 使用尖角连接近似。
-`painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 留空。
+`painting/stroke-width/negative.svg` 忽略非法线宽并按级联继续描边，固定 PNG 使用黑圆占位图。
 `miter-clip.svg` 当时的近似结果落在参考图阈值内，第一百零四阶段加入了独立几何回归。
 
 #### MVG 第六十一阶段文字与 marker 的上下文图案
@@ -1777,6 +1777,28 @@ SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边
 并检查斜切边与裁线之间的像素保持不透明、裁线外的像素保持透明。
 两端双后端的 Alpha 采样均为 255 和 0，系统和 Metal 相对固定图的平均每通道绝对误差
 由 0.116、0.141 分别降至 0.024、0.044。
+
+#### MVG 第一百零五阶段描边差异复核
+
+对第 104 阶段的 75 个 `painting/stroke*` 用例核查固定图。两个超差用例都是黑圆占位图。
+圆弧连接沿用第 103 阶段的显式圆弧对照。负线宽声明无效，继续按 CSS 级联求宽度。
+该用例无其他线宽声明，独立对照用 1 用户单位宽的红色矩形环，并检查轮廓内外的 Alpha。
+固定 PNG 与圆弧用例的占位图哈希相同。resvg 0.51.0 和 librsvg 原样重绘时省略了红色描边。
+[SVG 2 线宽与无效值](https://svgwg.org/svg2-draft/painting.html#StrokeWidthProperty)
+
+固定图阈值内另确认了两个几何差异。
+
+| 用例 | 独立几何对照与修复 |
+| --- | --- |
+| `stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg` | 水平线和竖直线分别对照 3 用户单位宽的绿色矩形。几何包围盒的一边为零时，对象框渐变无法绑定，绘制改用声明的备用色。有效的空渐变仍透明。 |
+| `stroke-linecap/zero-length-path-with-square.svg` | 用四个 20×20 的方形逐像素对照。系统描边原先在这些点绘制了旋转的方形。轮廓构建现在提取零长度子路径，按描边坐标生成方形，再与其余轮廓合并填充。混合路径另核对了重叠处的透明度和仅移动子路径。 |
+
+方形端帽在两端双后端均逐像素匹配显式方形，系统相对固定图的平均通道误差从 1.314212
+降至 0.000060。渐变备用色相对固定图的误差由 2.276124、2.280020 分别降至
+0.001636、0.003956，两后端分别通过独立矩形对照及 Alpha 采样。
+
+[SVG 2 对象包围盒](https://svgwg.org/svg2-draft/coords.html#ObjectBoundingBoxUnits) ·
+[SVG 2 线帽](https://svgwg.org/svg2-draft/painting.html#LineCap)
 
 ## 实施进展
 
