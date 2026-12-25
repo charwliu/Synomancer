@@ -77,6 +77,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     private var playingFile: NativeSpeechAudio?
     private var player: AVAudioPlayer?
     private var current: AVSpeechUtterance?
+    private var hasStartedStreaming = false
     private(set) var isPaused = false
     var isSpeaking: Bool { current != nil }
     var playbackSpeed: Float = 1 {
@@ -212,7 +213,13 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         streaming = pending
         do {
             if let error = pending.streamError { throw error }
-            for chunk in pending.buffered { try enqueueStream(chunk, for: pending) }
+            var buffered = pending.buffered
+#if os(macOS)
+            if backend == .kernStrideClone && hasStartedStreaming {
+                buffered = AudioChunk.trimmingLeadingSilence(in: buffered)
+            }
+#endif
+            for chunk in buffered { try enqueueStream(chunk, for: pending) }
             pending.buffered.removeAll()
             pending.bufferedFrames = 0
             if pending.streamFinished { pcmPlayback?.finishInput() }
@@ -233,6 +240,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         if !playback.hasPassage {
             playback.rate = playbackSpeed
             playback.begin(volume: pending.utterance.volume, onStart: { [weak self] in
+                self?.hasStartedStreaming = true
                 self?.notify(.started)
             }, onFinish: { [weak self] in
                 self?.notify(.finished)
@@ -278,6 +286,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         cancelPreparation()
         pcmPlayback?.stop()
         pcmPlayback = nil
+        hasStartedStreaming = false
         nextParagraph = 1
         if let streamSession {
             self.streamSession = nil
@@ -341,6 +350,35 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         case .started, .paused: break
         }
         (delegate as? SpeechEventsDelegate)?.onEvent?(ObjectIdentifier(current), kind)
+    }
+}
+
+extension AudioChunk {
+    static func trimmingLeadingSilence(in chunks: [Self]) -> [Self] {
+        guard let rate = chunks.first?.sampleRate else { return chunks }
+        var quiet = 0
+        var onsetBuffered = false
+        for chunk in chunks {
+            // A conservative peak threshold of about -54 dBFS preserves low-level onsets.
+            if let onset = chunk.samples.firstIndex(where: { abs($0) > 1.0 / 512 }) {
+                quiet += onset
+                onsetBuffered = true
+                break
+            }
+            quiet += chunk.samples.count
+        }
+        // Apply only when speech has already arrived. Preserve 150 ms of quiet
+        // so the next passage can start immediately with room for a soft onset.
+        guard onsetBuffered, quiet > rate / 4 else { return chunks }
+        var skip = quiet - rate * 3 / 20
+        let remaining = chunks.drop { chunk in
+            guard skip >= chunk.samples.count else { return false }
+            skip -= chunk.samples.count
+            return true
+        }
+        guard skip > 0, let first = remaining.first else { return Array(remaining) }
+        return [AudioChunk(samples: Array(first.samples.dropFirst(skip)), sampleRate: first.sampleRate,
+                           paragraph: first.paragraph)] + remaining.dropFirst()
     }
 }
 

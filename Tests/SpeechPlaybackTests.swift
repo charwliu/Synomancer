@@ -6,6 +6,7 @@ import AVFoundation
 struct SpeechPlaybackTests {
     static func main() async throws {
         setbuf(stdout, nil)
+        checkLeadingSilenceTrim()
         try await checkReaderInterruption()
         try await checkMixedReadingSequence()
         if CommandLine.arguments.contains("--reader-speech-control") { return }
@@ -102,6 +103,24 @@ struct SpeechPlaybackTests {
         print("PASS: complete multi-segment answer drains PCM playback continuously and finishes once")
         try await checkReaderAudioFocus(speaker)
         try await checkStreamingReaderAudio(speaker)
+    }
+
+    private static func checkLeadingSilenceTrim() {
+        let rate = 24_000
+        let quiet = AudioChunk(samples: Array(repeating: 0.001, count: 4_800), sampleRate: rate, paragraph: 2)
+        let onset: [Float] = [0.004, 0.06, -0.005, 0.0001]
+        let voice = AudioChunk(samples: Array(repeating: 0.0015, count: 2_400) + onset, sampleRate: rate, paragraph: 2)
+        let unchanged = AudioChunk.trimmingLeadingSilence(in: [voice])
+        precondition(unchanged.flatMap(\.samples) == voice.samples)
+
+        let stillWaiting = AudioChunk.trimmingLeadingSilence(in: [quiet, quiet])
+        precondition(stillWaiting.flatMap(\.samples) == quiet.samples + quiet.samples)
+
+        let trimmed = AudioChunk.trimmingLeadingSilence(in: [quiet, quiet, voice])
+        let expected = Array(quiet.samples.suffix(1_200)) + voice.samples
+        precondition(trimmed.flatMap(\.samples) == expected)
+        precondition(trimmed.allSatisfy { $0.sampleRate == rate && $0.paragraph == 2 })
+        print("PASS buffered voice-clone onset preserves 150 ms of silence and all voiced samples")
     }
 
     private static func checkQwenReaderParagraphs(model: String) async throws {
