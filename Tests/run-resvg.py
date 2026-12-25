@@ -1052,10 +1052,10 @@ def equivalent_cases(text_backend, profile):
     shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | REMAINING_FILTER_CONTROLS
     shared |= FILTER_REGION_CONTROLS | {HUGE_GAUSSIAN_BLUR, INTEGER_RGB_FILL}
     shared.add(NESTED_PATTERN)
+    if text_backend == "harfbuzz" and profile in {"suite-default", "apple-cjk"}:
+        shared.add(JAPANESE_FALLBACK)
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
-    if text_backend == "harfbuzz" and profile == "apple-cjk":
-        return shared | {JAPANESE_FALLBACK}
     if text_backend == "harfbuzz" and profile == "noto-bold-italic":
         return shared | {FONT_SHORTHAND}
     return shared

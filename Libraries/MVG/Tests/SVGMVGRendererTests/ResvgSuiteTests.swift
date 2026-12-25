@@ -1,7 +1,7 @@
 import CoreText
 import Foundation
 import GraphicsCore
-import GraphicsCoreHB
+@_spi(FontTables) import GraphicsCoreHB
 import ImageIO
 import Metal
 import MVG
@@ -640,11 +640,6 @@ final class ResvgSuiteTests: XCTestCase {
                 ? #"font-size="64" font-family="NotoSans-BoldItalic""#
                 : #"font-size="64" font-weight="bold" font-style="italic" font-family="Noto Sans""#
             replacements = [(#"font="bold italic 64 Noto Sans""#, face)]
-        case Self.japaneseFallback:
-            // Explicit faces serve as the control for language-driven fallback.
-            replacements = [(#"id="text1" x="100""#, #"id="text1" font-family="PingFang SC" x="100""#),
-                            (#"id="text2" x="100""#, #"id="text2" font-family="Hiragino Sans" x="100""#),
-                            (#"id="text3" x="100""#, #"id="text3" font-family="PingFang TC" x="100""#)]
         case "text/font-size-adjust/simple-case.svg":
             // Noto Sans Regular has 536 design units of x-height per 1,000 em.
             let usedSize = 64 * 0.3 / 0.536
@@ -872,6 +867,62 @@ final class ResvgSuiteTests: XCTestCase {
             }
         }
         return ink
+    }
+
+    private func japaneseFallbackReference(_ actual: SVGScene, suiteFont: URL, appleFonts: [URL]?) throws -> Data {
+        let fonts = try HarfBuzzFonts(files: appleFonts ?? [suiteFont])
+        let faces = appleFonts == nil ? Array(repeating: "Mplus1p-Regular", count: 3)
+            : ["PingFangSC-Regular", "HiraginoSans-W3", "PingFangTC-Regular"]
+        let text = "刃直海角骨入"
+        let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
+        let glyphCount = text.count
+        let baselines = [48.0, 98.0, 148.0]
+        let languages: [String?] = [nil, "ja", "zh-HANT"]
+        let glyphs = actual.commands.flatMap { command -> [(GlyphRun, PositionedGlyph, any FontResources)] in
+            guard case .glyphs(let layout, _) = command else { return [] }
+            return layout.text.runs.flatMap { run in run.glyphs.map { (run, $0, layout.text.fonts) } }
+        }
+        XCTAssertEqual(glyphs.count, baselines.count * glyphCount, Self.japaneseFallback)
+        var paths = ""
+        for (row, baseline) in baselines.enumerated() {
+            // With a single explicit PostScript name, the control cannot
+            // enter the SVG or HarfBuzz language-based fallback path.
+            let request = try FontRequest(descriptor: FontDescriptor(families: [faces[row]]),
+                                          size: 26, style: .normal, language: languages[row], script: nil,
+                                          features: FontFeatures([:]), orientation: .horizontal)
+            let explicit = try XCTUnwrap(fonts.shapeFromPrimaryFamily(input, request: request), faces[row])
+            let source = try XCTUnwrap(explicit.runs.first, faces[row])
+            XCTAssertEqual(explicit.runs.count, 1, faces[row])
+            XCTAssertEqual(source.glyphs.count, glyphCount, faces[row])
+            let positioned = source.glyphs.enumerated().map { index, glyph in
+                // These six glyphs are full-width at 26 units. Their 156-unit
+                // row begins at x = 100 - 78, with the original baselines.
+                XCTAssertEqual(glyph.advance.x, 26, accuracy: 1e-7, faces[row])
+                return PositionedGlyph(id: glyph.id, position: Point2D(x: 22 + 26 * Double(index), y: baseline),
+                                       advance: glyph.advance)
+            }
+            let actualRow = glyphs.dropFirst(row * glyphCount).prefix(glyphCount)
+            for ((run, glyph, resources), expected) in zip(actualRow, positioned) {
+                XCTAssertEqual(glyph.id, expected.id, faces[row])
+                let outline = try XCTUnwrap(fonts.outline(expected.id, in: source.font), faces[row])
+                XCTAssertFalse(outline.isEmpty, faces[row])
+                XCTAssertEqual(try resources.outline(glyph.id, in: run.font), outline, faces[row])
+                let origin = map(run.runToUser, glyph.position)
+                XCTAssertEqual(origin.x, expected.position.x, accuracy: 1e-7, faces[row])
+                XCTAssertEqual(origin.y, expected.position.y, accuracy: 1e-7, faces[row])
+            }
+            let run = try GlyphRun(font: source.font, fontSize: 26, glyphs: positioned,
+                                   orientation: .horizontal, runToUser: .identity)
+            let ink = try outlineSVG(run, fonts: fonts, name: faces[row]) { $0 }
+            paths += "<path d=\"\(ink)\"/>"
+        }
+        return Data("""
+        <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+          <path d="M20 100L180 100 M100 20L100 180" stroke="gray" stroke-width="0.5"/>
+          \(paths)
+          <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+        </svg>
+        """.utf8)
     }
 
     private func leadingEdge(_ cell: TextSelectionGeometry, name: String) throws -> Point2D {
@@ -1391,6 +1442,7 @@ final class ResvgSuiteTests: XCTestCase {
     private func check(_ name: String, root: URL, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
                        checkEquivalence: Bool, usingCoreText: Bool, explicitBoldItalic: Bool,
+                       appleCJKFonts: [URL]?,
                        filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
@@ -1430,6 +1482,9 @@ final class ResvgSuiteTests: XCTestCase {
             let control: Data
             if ConvolutionReference.includes(name) || ResvgPixelReference(rawValue: name) != nil {
                 control = ResvgPixelReference.frame
+            } else if name == Self.japaneseFallback {
+                let suiteFont = root.appendingPathComponent("fonts/MPLUS1p-Regular.ttf")
+                control = try japaneseFallbackReference(scene, suiteFont: suiteFont, appleFonts: appleCJKFonts)
             } else if Self.rotatedVerticalCases.contains(name) {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
             } else if name == Self.circularText {
@@ -1628,7 +1683,9 @@ final class ResvgSuiteTests: XCTestCase {
         let formats: Set<String> = ["ttf", "otf", "ttc", "otc"]
         let suiteFonts = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
             .filter { formats.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        let files = suiteFonts + (selection.fontFiles ?? []).map { URL(fileURLWithPath: $0) }
+        let supplementalFonts = (selection.fontFiles ?? []).map { URL(fileURLWithPath: $0) }
+        let files = suiteFonts + supplementalFonts
+        let appleCJKFonts = selection.fontProfile == "apple-cjk" ? supplementalFonts : nil
         let explicitBoldItalic = selection.textBackend == "harfbuzz" && selection.fontProfile == "noto-bold-italic"
         let renderer = try MVGRenderer()
         let text: any SVGTextProvider
@@ -1637,7 +1694,7 @@ final class ResvgSuiteTests: XCTestCase {
                explicitBoldItalic || selection.fontFiles?.isEmpty != false {
                 try checkHarfBuzzBoldItalic(files, hasRealFace: explicitBoldItalic)
             }
-            if selection.equivalentCases?.contains(Self.japaneseFallback) == true {
+            if appleCJKFonts != nil, selection.equivalentCases?.contains(Self.japaneseFallback) == true {
                 try checkHarfBuzzJapaneseFallback(files)
             }
             text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [
@@ -1670,6 +1727,7 @@ final class ResvgSuiteTests: XCTestCase {
             let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
                                        checkEquivalence: checkEquivalence, usingCoreText: selection.textBackend != "harfbuzz",
                                        explicitBoldItalic: explicitBoldItalic,
+                                       appleCJKFonts: appleCJKFonts,
                                        filterAlphaProbes: alphaProbes)
             for row in rows {
                 let json = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)

@@ -2067,6 +2067,26 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 [Filter Effects 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
 [CSS Color 4 rgb()](https://www.w3.org/TR/css-color-4/#rgb-functions)
 
+#### MVG 第一百一十七阶段日文地区字面的独立整图对照
+
+`text/text/xml-lang=ja.svg` 用同一组六个汉字测试无语言、日文和繁体中文三行文字。
+回归按 PostScript 名直接选定字面，逐字核对字形编号、轮廓和绘制原点。整图对照将
+轮廓画成 SVG 路径，六个全宽字的横坐标为 22、48、74、100、126、152，三行基线
+分别为 48、98、148。十字线和外框也按显式坐标绘制。
+
+| HarfBuzz 字体配置 | 三行字面 | 独立整图对照 | 固定 PNG |
+| --- | --- | --- | --- |
+| 套件默认 | 均为 `Mplus1p-Regular` | 两端系统和 Metal 均逐字节一致 | 平均通道误差分别为 3.404453 和 3.411123，保留原差异判定 |
+| 补充 Apple 地区字面 | `PingFangSC-Regular`、`HiraginoSans-W3`、`PingFangTC-Regular` | 两端平均通道误差最多为 0.000001 | 平均通道误差分别约为 0.750 和 0.744，均通过原阈值 |
+
+套件内 Noto Sans 缺少这六个汉字。日文优先匹配 Mplus，缺少简繁地区字面时，另外
+两行也通过通用回退使用 Mplus。用 `hb-shape` 直接核对套件的 Mplus 文件，六个字形
+编号为 3405、5975、5442、7063、7954、3338，每字推进 1,000 字体单位。补充字体的
+对照从调用方提供的字体文件生成。两种配置都执行原 PNG 比较及独立整图验收。
+
+[字面与独立轮廓测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[回归用例配置](../../Tests/run-resvg.py)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
