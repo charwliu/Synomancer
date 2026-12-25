@@ -19,6 +19,10 @@ HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。�
 长音符和共用标点。未标语言或标为 `und` 的片段含假名时，可用假名确定日文回退。
 [HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HarfBuzzFonts.swift)
 
+SVGSystemRenderer 可经包间 SPI 将本地补充字体关联到现有资源作用域。
+共享作用域中的实例 ID 独立分配，字体资源仍由实际塑形后端持有。
+受限塑形入口只接受首选字族，并在覆盖不足或输出缺字时返回空结果，让调用方保留原有回退链。
+
 GraphicsCoreHB 根据 `FontRequest` 将字重、字宽、斜体和倾斜角映射到字面支持的
 `wght`、`wdth`、`ital`、`slnt`。`FontDescriptor.face` 可以指定命名实例的
 PostScript 名称，或按请求的字体族顺序查找实例的子族名称。命名实例提供初始坐标，

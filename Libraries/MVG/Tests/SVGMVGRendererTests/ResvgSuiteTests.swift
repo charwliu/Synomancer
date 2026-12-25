@@ -6,7 +6,7 @@ import ImageIO
 import Metal
 import MVG
 @_spi(Testing) import SVG
-import SVGSystemRenderer
+@_spi(AdditionalFonts) import SVGSystemRenderer
 import SVGMVGRenderer
 import XCTest
 
@@ -24,6 +24,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let negativeWordSpacing = "text/word-spacing/large-negative.svg"
     private static let fontShorthand = "text/font/simple-case.svg"
     private static let japaneseFallback = "text/text/xml-lang=ja.svg"
+    private static let emojis = "text/text/emojis.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -273,6 +274,11 @@ final class ResvgSuiteTests: XCTestCase {
                             (#"writing-mode="tb""#, "")]
         case "text/text/complex-grapheme-split-by-tspan.svg":
             replacements = [(#"и<tspan id="tspan1" fill="green">̆ </tspan>"#, "й")]
+        case Self.emojis:
+            // Noto Color Emoji has 2,550 design units of advance per 2,048 em units.
+            // Four 32-unit glyphs centered at x=100 start at x=20.3125.
+            replacements = [(#"x="100" y="100" text-anchor="middle""#,
+                             #"x="20.3125 60.15625 100 139.84375" y="100""#)]
         case "text/text/compound-emojis-and-coordinates-list.svg":
             replacements = [(#"y="90 111 130 150">😁🦀🏳️‍🌈"#,
                              #"y="90">😁<tspan y="111">🦀</tspan><tspan y="130">🏳️‍🌈</tspan>"#)]
@@ -826,6 +832,52 @@ final class ResvgSuiteTests: XCTestCase {
         XCTAssertNotEqual(requested.runs.first?.font, face)
     }
 
+    private func checkSupplementaryColorFont(_ text: SVGCoreTextProvider, renderer: MVGRenderer) async throws {
+        let width = 220, height = 80
+        let xml = """
+        <svg width="\(width)" height="\(height)" font-size="20">
+            <text x="4" y="30" font-family="Noto Color Emoji">🏳️‍🌈</text>
+            <text x="44" y="30" font-family="Noto Sans">Z</text>
+            <text x="84" y="30" font-family="Noto Sans, Noto Color Emoji">Z</text>
+            <text x="124" y="30" font-family="Noto Color Emoji, Noto Sans">Z</text>
+        </svg>
+        """
+        let document = try SVGDocument(data: Data(xml.utf8), source: "mixed-fonts.svg", limits: SVGLimits())
+        let scene = try document.scene(text: text)
+        let blobs = scene.commands.compactMap { command -> TextBlob? in
+            guard case .glyphs(let layout, _) = command else { return nil }
+            return layout.text
+        }
+        XCTAssertEqual(blobs.count, 4)
+        let emoji = try XCTUnwrap(blobs.first)
+        XCTAssertEqual(emoji.mapping?.clusters.count, 1)
+        let run = try XCTUnwrap(emoji.runs.first)
+        XCTAssertEqual(run.glyphs.count, 1)
+        let glyph = try XCTUnwrap(run.glyphs.first?.id)
+        XCTAssertNil(try emoji.fonts.outline(glyph, in: run.font))
+        XCTAssertEqual(try emoji.fonts.bitmap(glyph, in: run.font, pixelsPerEm: 20).format, .premultipliedSRGBA8)
+        let nativeFont = try XCTUnwrap(blobs.dropFirst().first?.runs.first?.font)
+        XCTAssertEqual(nativeFont.scope, run.font.scope)
+        XCTAssertNotEqual(nativeFont, run.font)
+        for latin in blobs.dropFirst() {
+            let latinRun = try XCTUnwrap(latin.runs.first)
+            XCTAssertEqual(latinRun.font, nativeFont)
+            let glyph = try XCTUnwrap(latinRun.glyphs.first?.id)
+            XCTAssertFalse(try XCTUnwrap(latin.fonts.outline(glyph, in: latinRun.font)).isEmpty)
+        }
+        var stage = "record"
+        let system = try systemPixels(scene, width: width, height: height)
+        let metal = try await metalPixels(scene, width: width, height: height, renderer: renderer, stage: &stage)
+        for pixels in [system, metal] {
+            func hasInk(startingAt start: Int) -> Bool {
+                (0..<height).contains { y in
+                    (start..<(start + 36)).contains { x in pixels[(y * width + x) * 4 + 3] > 128 }
+                }
+            }
+            XCTAssertTrue([4, 44, 84, 124].allSatisfy(hasInk(startingAt:)))
+        }
+    }
+
     func testReferenceImages() async throws {
         guard let path = ProcessInfo.processInfo.environment["MVG_RESVG_MANIFEST"] else {
             throw XCTSkip("External resvg suite requires Tests/run-resvg.py")
@@ -845,6 +897,7 @@ final class ResvgSuiteTests: XCTestCase {
             .filter { formats.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         let files = suiteFonts + (selection.fontFiles ?? []).map { URL(fileURLWithPath: $0) }
         let explicitBoldItalic = selection.textBackend == "harfbuzz" && selection.fontProfile == "noto-bold-italic"
+        let renderer = try MVGRenderer()
         let text: any SVGTextProvider
         if selection.textBackend == "harfbuzz" {
             if selection.cases.contains(Self.fontShorthand),
@@ -859,13 +912,21 @@ final class ResvgSuiteTests: XCTestCase {
                 "system-ui": "Noto Sans"
             ])
         } else {
+            var supplementary = [URL]()
             for font in files {
                 if CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) { registered.append(font) }
-                else { print("RESVG_FONT_UNAVAILABLE " + font.lastPathComponent) }
+                else {
+                    supplementary.append(font)
+                    print("RESVG_FONT_UNAVAILABLE " + font.lastPathComponent)
+                }
             }
-            text = SVGCoreTextProvider()
+            let provider = try SVGCoreTextProvider(supplementaryFontFiles: supplementary)
+            if selection.equivalentCases?.contains(Self.emojis) == true,
+               supplementary.contains(where: { $0.lastPathComponent == "NotoColorEmoji.ttf" }) {
+                try await checkSupplementaryColorFont(provider, renderer: renderer)
+            }
+            text = provider
         }
-        let renderer = try MVGRenderer()
         for name in selection.cases {
             try Task.checkCancellation()
             let checkEquivalence = selection.equivalentCases?.contains(name) == true

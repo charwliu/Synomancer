@@ -32,6 +32,7 @@ ZERO_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=0.svg"
 HIGH_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=256.svg"
 BACKENDS = ("system", "metal")
 TEXT_EQUIVALENCE_CASES = {
+    EMOJIS,
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
     "text/alignment-baseline/ideographic.svg",
@@ -553,6 +554,7 @@ SMOKE = [
     "structure/image/external-png.svg",
     "text/text/simple-case.svg",
     EMOJIS,
+    "text/text/compound-emojis.svg",
     JAPANESE_FALLBACK,
     "text/alignment-baseline/two-textPath-with-middle-on-first.svg",
     "text/lengthAdjust/spacingAndGlyphs.svg",
@@ -843,14 +845,12 @@ WHITE_MATTE_CASES = {
 
 def expected_pixel_status(case, backend, text_backend, profile):
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
-        if case == FONT_SHORTHAND and text_backend == "coretext":
+        if case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
             return "match"
         return "difference"
     if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:
         return "difference"
     if case == COLOR_DODGE and backend == "system":
-        return "difference"
-    if case == EMOJIS and text_backend == "coretext" and profile in {"suite-default", "apple-cjk"}:
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"

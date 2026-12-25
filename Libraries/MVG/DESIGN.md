@@ -1688,3 +1688,18 @@ Core Text 的系统与 Metal 分别匹配 1,554 和 1,555 例，HarfBuzz 分别�
 
 包级对照中的可变字面、显式轴和静态回退测试两端均通过。`testExpansionLimits` 的大半径模糊
 容量断言在两端仍失败，macOS 上用第八十八阶段提交 `e34c1ca2` 的隔离构建重现。
+
+### 第九十阶段 · 文字差异归因与彩色字体补充
+
+系统和 Metal 共用补充字面的字形、原始位图和放置坐标。Core Text 无法注册套件中的
+Noto Color Emoji 时，显式请求该字体且受支持的片段使用 HarfBuzz 塑形，并在同一场景中
+保留其他 Core Text 字面的资源。独立参考以字体推进量定位普通 emoji，以显式基线定位复合
+emoji，验证历史 PNG 差异及实际选面。
+[差异分组与独立对照](../SVG/DESIGN.md#mvg-第九十阶段文字差异归因与补充彩色字体)
+
+macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 完成 729 例严格回归及
+1,679 例全量对照。Core Text 的系统与 Metal 匹配数各增加一例，分别为 1,555 和 1,556。
+HarfBuzz 分别为 1,553 和 1,554。逐例对照第八十九阶段，已有匹配无回退。
+
+SVG 包在两端各通过 177 项测试。跨包接口检查在 macOS 的 GraphicsCore 符号图中报告
+`localizedDescription` 附加声明，隔离的第八十九阶段提交 `a4af66c3` 重现同一报告。

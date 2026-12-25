@@ -1433,6 +1433,41 @@ python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=j
 两条命令都可加 `--ipad <Simulator-UDID>`。默认字体配置下，两平台以 Core Text、HarfBuzz
 各通过 728 例严格回归并完成 1,679 例全量对照。逐例对比第八十八阶段，既有匹配判定无回退。
 
+#### MVG 第九十阶段文字差异归因与补充彩色字体
+
+第八十九阶段有 28 个唯一文字用例仍与固定 PNG 超差，Core Text 涉及 26 例，
+HarfBuzz 涉及 27 例。按各例主要差异归类，复合 emoji 的额外字面问题另用显式选面核查。
+
+| 主要原因 | 用例数 | 核查依据 |
+| --- | ---: | --- |
+| UB 占位图 | 15 | 固定 PNG 的 SHA-256 相同。已有显式坐标、基线、排版变换或路径几何对照。 |
+| 固定图的透明度或白底 | 6 | 包括四例 `textPath`、`font-size-adjust/simple-case.svg` 和 `text-anchor/coordinates-list.svg`。白底合成后平均通道差为 0.17–1.74，定位和透明度另有对照。 |
+| 历史文字定位或度量 | 4 | 复合 emoji 的坐标列表、百分比 `kerning`、竖排 `lengthAdjust` 和 `em/ex`。逐例保留原图差异，用显式坐标、间距、变换或字体度量验证现行布局。 |
+| 字体文件或参考字面 | 3 | 普通彩色 emoji、Noto Sans 粗斜体和日文地区字面。后两例沿用第八十九阶段的同版本字体与地区回退对照。 |
+
+优先处理两个尚有差异的 Core Text emoji 用例。套件的 Noto Color Emoji 含
+`CBDT`/`CBLC` 表，当前两端的 Core Text 注册均失败，原先由系统 emoji 字体接替。
+调用方可经 SVGSystemRenderer 的 `AdditionalFonts` SPI 显式提供这类本地文件。
+请求首选字族与文件内字族匹配、整个塑形片段可覆盖时才用 HarfBuzz；显式字面请求或字形
+覆盖不足的片段仍走 Core Text。补充字面在文档使用的注册表作用域中获得独立 FontID，
+由场景分别保留实际的字体资源。混排回归在同一场景绘制彩色旗帜与普通轮廓字形，
+核对首选字族顺序、缺字回退以及两个后端的画布输出。
+
+`emojis.svg` 的独立对照从固定字体的 `hmtx`、`head` 表得到每个笑脸的推进量
+`32 × 2550 / 2048 = 39.84375`。以 x=100 居中的四个字形可直接定位到
+x=20.3125、60.15625、100、139.84375。复合坐标列表另用三个独立的绝对 y，
+验证笑脸、螃蟹与彩虹旗在 90、111、130 上定位。固定 PNG 使用旧坐标
+90、130、150，所以仍记录原图差异。原图和独立对照沿用各自的像素判定。
+[SVG 2 文字布局算法](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm)
+
+另用 resvg 0.51.0 从上述显式坐标生成透明参考图。普通 emoji 与复合坐标列表在两个
+绘制后端均匹配重绘参考图，平均通道差至多 0.357。
+
+普通 emoji 的 Core Text 原图判定从超差变为匹配，系统和 Metal 平均通道差分别为
+0.460、0.403。单个复合彩色旗帜原已匹配，本阶段也改用指定字面并加入严格集。
+补充字体后的三个彩色 emoji 用例分别与全 HarfBuzz 的同后端结果一致。
+剩余文字原图差异为 Core Text 25 例、HarfBuzz 27 例。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -11,7 +11,13 @@ public struct HarfBuzzFonts: FontResources {
     private let ordered: [OpenTypeFace]
 
     public init(files: [URL]) throws {
-        let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+        try self.init(files: files, sharedScope: nil)
+    }
+
+    /// Attach supplementary faces to a resource scope owned by a different font provider.
+    @_spi(FontTables)
+    public init(files: [URL], sharedScope: SIMD2<UInt64>?) throws {
+        let scope = sharedScope ?? SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
         self.scope = scope
         ordered = try files.enumerated().flatMap { fileIndex, file in
             guard let blob = hb_blob_create_from_file_or_fail(file.path) else {
@@ -21,7 +27,9 @@ public struct HarfBuzzFonts: FontResources {
             let count = hb_face_count(blob)
             guard count > 0 else { throw FontError.invalidResource }
             return try (0..<count).map { faceIndex in
-                let id = FontID(scope: scope, instance: SIMD2(UInt64(fileIndex), UInt64(faceIndex)))
+                let instance = sharedScope == nil ? SIMD2(UInt64(fileIndex), UInt64(faceIndex))
+                    : SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+                let id = FontID(scope: scope, instance: instance)
                 return try OpenTypeFace(blob: blob, index: faceIndex, id: id)
             }
         }
@@ -342,6 +350,26 @@ private enum CJKFallback {
 extension HarfBuzzFonts {
     /// Shapes a text range with the supplied faces, selecting fallback at grapheme boundaries.
     public func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
+        guard let blob = try shape(input, request: request, primaryFamilyOnly: false) else {
+            throw FontError.missingGlyph
+        }
+        return blob
+    }
+
+    /// Use the supplied primary family only when it covers the entire shaping range.
+    @_spi(FontTables)
+    public func shapeFromPrimaryFamily(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob? {
+        guard request.descriptor.face == nil else { return nil }
+        return try shape(input, request: request, primaryFamilyOnly: true)
+    }
+
+    private func shape(_ input: GraphicsCore.TextRange, request: FontRequest, primaryFamilyOnly: Bool) throws -> TextBlob? {
+        let familyNames = request.descriptor.families.map { $0.lowercased() }
+        let families = primaryFamilyOnly ? familyNames.prefix(1) : familyNames[...]
+        let candidates = primaryFamilyOnly
+            ? ordered.filter { face in families.contains(where: face.names.contains) }
+            : ordered
+        if primaryFamilyOnly && candidates.isEmpty { return nil }
         let source = input.source
         let bounds = try source.convert(input, to: .utf8).bounds
         let text = String(decoding: Array(source.text.utf8).dropFirst(bounds.lowerBound).prefix(bounds.count), as: UTF8.self)
@@ -380,8 +408,7 @@ extension HarfBuzzFonts {
         var named: [FontID: UInt32] = [:]
         var requested: [OpenTypeFace] = []
         var seen: Set<FontID> = []
-        let fallback = ranked(ordered)
-        let families = request.descriptor.families.map { $0.lowercased() }
+        let fallback = ranked(candidates)
         func append(_ face: OpenTypeFace, named index: UInt32?) {
             guard seen.insert(face.id).inserted else { return }
             requested.append(face)
@@ -430,7 +457,9 @@ extension HarfBuzzFonts {
         var offset = 0
         for character in text {
             let end = offset + String(character).utf8.count
-            let face = requested.first { $0.covers(character) }
+            let requestedFace = requested.first { $0.covers(character) }
+            if primaryFamilyOnly && requestedFace == nil { return nil }
+            let face = requestedFace
                 ?? (CJKFallback.usesLocalizedFace(character, japanese: japanese)
                     ? localized.first { $0.covers(character) } : nil)
                 ?? fallback.first { $0.covers(character) }
@@ -491,6 +520,7 @@ extension HarfBuzzFonts {
                 let first = index
                 let start = Int(info[index].cluster)
                 repeat {
+                    if primaryFamilyOnly && info[index].codepoint == 0 { return nil }
                     let position = positions[index]
                     let shift = Point2D(x: Double(position.x_offset) * scale, y: -Double(position.y_offset) * scale)
                     let advance = Point2D(x: Double(position.x_advance) * scale, y: -Double(position.y_advance) * scale)

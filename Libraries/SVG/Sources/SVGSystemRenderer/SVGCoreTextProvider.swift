@@ -6,6 +6,10 @@
 import GraphicsCore
 import GraphicsCoreCT
 import SVG
+#if canImport(GraphicsCoreHB)
+import Foundation
+@_spi(FontTables) import GraphicsCoreHB
+#endif
 
 /**
  * @brief 基于 CoreText 的 SVG 文本排版与字形塑形提供者。
@@ -15,6 +19,9 @@ import SVG
 public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
     /// @brief 管理字体查找、回退及字形提取的 CoreText 字体注册表。
     let registry: any CoreTextFontRegistry
+#if canImport(GraphicsCoreHB)
+    private let supplementaryFonts: HarfBuzzFonts?
+#endif
 
     /**
      * @brief 使用指定的 CoreText 字体注册表创建 SVG 文本提供者。
@@ -23,7 +30,22 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
      */
     public init(registry: any CoreTextFontRegistry = CoreTextFonts.makeRegistry()) {
         self.registry = registry
+#if canImport(GraphicsCoreHB)
+        supplementaryFonts = nil
+#endif
     }
+
+#if canImport(GraphicsCoreHB)
+    /// Supply local OpenType files that Core Text cannot use, such as CBDT color fonts.
+    /// The files are used only for fully covered ranges that explicitly request their family first.
+    @_spi(AdditionalFonts)
+    public init(registry: any CoreTextFontRegistry = CoreTextFonts.makeRegistry(),
+                supplementaryFontFiles: [URL]) throws {
+        self.registry = registry
+        supplementaryFonts = supplementaryFontFiles.isEmpty ? nil
+            : try HarfBuzzFonts(files: supplementaryFontFiles, sharedScope: registry.scope)
+    }
+#endif
 
     /**
      * @brief 对 SVG 文本请求执行字形塑形并计算定位后的文本布局。
@@ -45,6 +67,12 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
      * @throws 当字体描述符、字体请求构造或 CoreText 塑形失败时抛出相应错误。
      */
     package func shape(_ input: GraphicsCore.TextRange, font spec: FontRequest) throws -> TextBlob {
+#if canImport(GraphicsCoreHB)
+        if let supplementaryFonts,
+           let blob = try supplementaryFonts.shapeFromPrimaryFamily(input, request: spec) {
+            return blob
+        }
+#endif
         let base = spec.descriptor
         let generic = ["serif": "Times New Roman", "sans-serif": "Helvetica",
                        "monospace": "Courier New", "system-ui": "Helvetica"]
