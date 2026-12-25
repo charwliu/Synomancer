@@ -264,7 +264,8 @@ extension RasterPlan {
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
         func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil,
-                  intermediate: Bool = false, turbulence: LayerTurbulence? = nil, scanAxis: Int? = nil) throws {
+                  intermediate: Bool = false, turbulence: LayerTurbulence? = nil, scanAxis: Int? = nil,
+                  compensatedScan: Bool = false) throws {
             try Task.checkCancellation()
             guard values.allSatisfy(\.isFinite) else { throw MVGError.invalidGeometry }
             let id = plan.surfaces.count
@@ -273,7 +274,7 @@ extension RasterPlan {
                                          halfPrecision: intermediate && !plan.wide && scanAxis == nil))
             plan.effects[plan.batches.count, default: []].append(
                 EffectPass(input: output, other: other ?? output, target: id, values: values,
-                           turbulence: turbulence, scanAxis: scanAxis))
+                           turbulence: turbulence, scanAxis: scanAxis, compensatedScan: compensatedScan))
             output = id
         }
         // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
@@ -476,10 +477,16 @@ extension RasterPlan {
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
                         try step(&self, params + weights, intermediate: !last)
                     case .summedBoxes(let boxes):
-                        try step(&self, [18, Float(axis)], scanAxis: axis)
-                        let params: [Float] = [19, Float(axis), Float(boxes.count), restoreColor]
+                        var residual: Int?
+                        if wide && layer.stableSampling {
+                            residual = surfaces.count
+                            surfaces.append(Surface(width: rect.width, height: rect.height, floating: true))
+                        }
+                        try step(&self, [18, Float(axis)], other: residual, scanAxis: axis,
+                                 compensatedScan: residual != nil)
+                        let params: [Float] = [residual == nil ? 19 : 20, Float(axis), Float(boxes.count), restoreColor]
                         try step(&self, params + boxes.flatMap { [Float($0.radius), $0.weight] },
-                                 intermediate: !last)
+                                 other: residual, intermediate: !last)
                     }
                 }
             }

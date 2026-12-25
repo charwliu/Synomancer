@@ -1379,6 +1379,13 @@ extension ComparisonTests {
         try await checkOversizedPatternInsideAffineMask(.wideBlur)
     }
 
+    func testWideSummedBoxAffineMaskReplay() async throws {
+        for output in [ColorSpace.linearSRGB, .displayP3] {
+            try await checkOversizedPatternInsideAffineMask(.bandedBlur, output: output)
+            try await checkOversizedPatternInsideAffineMask(.wideBlur, output: output)
+        }
+    }
+
     func testLocalGaussianUsesReferenceKernelWithinWorkBudget() throws {
         let reference = 4_000_000
         XCTAssertNil(GaussianKernel(sigma: 320, length: 128, pixels: reference))
@@ -1390,8 +1397,10 @@ extension ComparisonTests {
         XCTAssertNil(GaussianKernel(sigma: 320, length: 128, referencePixels: reference, workPixels: 3_000_000))
     }
 
-    private func checkOversizedPatternInsideAffineMask(_ input: AffineMaskInput) async throws {
+    private func checkOversizedPatternInsideAffineMask(_ input: AffineMaskInput,
+                                                      output: ColorSpace = .sRGB) async throws {
         let filtered = input != .plain
+        let floating = output != .sRGB
         let shifted = input == .shiftedBlur
         let summed = input == .bandedBlur || input == .wideBlur
         let width = summed ? 19_600 : 20_000
@@ -1419,12 +1428,15 @@ extension ComparisonTests {
         for (name, placement, sampleWidth, sampleHeight, costs) in cases.dropFirst(filtered ? 1 : 0) {
             let label = summed ? "summed-\(Int(deviation)) \(name)" : (shifted ? "shifted \(name)" : (filtered ? "filtered \(name)" : name))
             let filter = filtered ? #"filter="url(#soft)""# : ""
+            let lowerColor = floating ? "color(display-p3 1 0 0)" : "blue"
+            let upperColor = floating ? "color(display-p3 0 1 0)" : "lime"
+            let filterSpace = floating ? "linearRGB" : "sRGB"
             let drawing = try scene("""
             <svg width="\(width)" height="144">
               <defs>
                 <pattern id="ink" patternUnits="userSpaceOnUse" width="\(width)" height="8">
-                  <rect width="\(width)" height="8" fill="blue"/>
-                  <rect width="\(width)" height="4" fill="lime"/>
+                  <rect width="\(width)" height="8" fill="\(lowerColor)"/>
+                  <rect width="\(width)" height="4" fill="\(upperColor)"/>
                 </pattern>
                 <pattern id="veil" patternUnits="userSpaceOnUse" width="\(width)" height="12">
                   <rect width="\(width)" height="4" fill="white"/>
@@ -1434,7 +1446,7 @@ extension ComparisonTests {
                 <mask id="m" mask-type="luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="\(width)" height="144">
                   <rect width="\(width)" height="144" fill="url(#veil)"/>
                 </mask>
-                <filter id="soft" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"
+                <filter id="soft" color-interpolation-filters="\(filterSpace)" filterUnits="userSpaceOnUse"
                         x="0" y="\(filterY)" width="\(width)" height="\(filterHeight)">
                   \(primitives)
                 </filter>
@@ -1474,10 +1486,10 @@ extension ComparisonTests {
             func userRow(_ row: Int) -> Int {
                 Int(floor((Double(row) + 0.5) / texelsPerY + sourceBox.minY))
             }
-            func texel(_ row: Int) -> [UInt8] {
+            func bands(_ row: Int) -> (green: Double, covered: Double, mask: Double) {
                 let y = userRow(row)
                 let veilRow = (y % 12 + 12) % 12
-                let alpha: Double = veilRow < 4 ? 255 : (veilRow < 8 ? 0 : 128)
+                let alpha: Double = veilRow < 4 ? 1 : (veilRow < 8 ? 0 : (floating ? 0.5 : 128.0 / 255))
                 var green = 0.0, covered = 0.0
                 for (i, weight) in weights.enumerated() {
                     let tap = row + i - radius - offset
@@ -1486,6 +1498,26 @@ extension ComparisonTests {
                     covered += weight
                     if (sourceRow % 8 + 8) % 8 < 4 { green += weight }
                 }
+                return (green, covered, alpha)
+            }
+            if floating {
+                let texels = (0..<sourceHeight).map { row -> SIMD4<Double> in
+                    let (coverage, covered, mask) = bands(row)
+                    let alpha = covered * mask
+                    let green = coverage * mask
+                    let red = alpha - green
+                    // D65 Display P3 primaries expressed in extended linear sRGB.
+                    let rgb = red * SIMD3(1.22494, -0.042057, -0.019638)
+                        + green * SIMD3(-0.22494, 1.042057, -0.078636)
+                    return .init(rgb.x, rgb.y, rgb.z, alpha)
+                }
+                try await checkWideAffineMask(drawing, label: label, output: output, transform: transform,
+                    regions: [viewport] + regions, texelsPerY: texelsPerY, texels: texels, radius: radius)
+                continue
+            }
+            func texel(_ row: Int) -> [UInt8] {
+                let (green, covered, mask) = bands(row)
+                let alpha = mask * 255
                 func channel(_ value: Double) -> UInt8 {
                     let premultiplied = (255 * min(1, max(0, value))).rounded()
                     return UInt8((premultiplied * alpha / 255).rounded())
@@ -1582,6 +1614,81 @@ extension ComparisonTests {
             XCTAssertThrowsError(try short.record(plan), label) {
                 guard case MVGError.capacityExceeded = $0 else { return XCTFail("\($0)") }
             }
+        }
+    }
+
+    private func checkWideAffineMask(_ drawing: SVGScene, label: String, output: ColorSpace,
+                                     transform: CGAffineTransform, regions: [PixelRegion],
+                                     texelsPerY: Double, texels: [SIMD4<Double>], radius: Int) async throws {
+        let renderer = try MVGRenderer()
+        let page = try await renderer.compile(SVGRecorder.record(drawing))
+        let mapping = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
+                               tx: transform.tx, ty: transform.ty)
+        let inverse = transform.inverted()
+        let viewport = try XCTUnwrap(regions.first)
+        var full = [SIMD4<Float16>]()
+        var boxParameters: [Float]?
+        for region in regions {
+            let request = try RenderRequest(pageToPixels: mapping, region: region, output: output)
+            let prepared = try await renderer.prepare(page, request: request)
+            let passes = prepared.work.plan.effects.values.flatMap { $0 }
+            let box = try XCTUnwrap(passes.first { $0.values.first == 20 })
+            let scan = try XCTUnwrap(passes.first { $0.compensatedScan })
+            XCTAssertEqual(scan.other, box.other)
+            XCTAssertEqual(prepared.work.plan.surfaces[scan.other].descriptor.pixelFormat, .rgba32Float)
+            XCTAssertEqual(box.values[4], Float(radius))
+            if let boxParameters { XCTAssertEqual(box.values, boxParameters) }
+            else { boxParameters = box.values }
+            let tile = try await renderer.submit(prepared).result()
+            XCTAssertEqual(tile.texture.pixelFormat, .rgba16Float)
+            var pixels = [SIMD4<Float16>](repeating: .zero, count: region.width * region.height)
+            pixels.withUnsafeMutableBytes {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 8,
+                    from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
+            }
+            var referenceError = 0.0, cropError = 0.0, differences = 0
+            var extended = false
+            for y in 0..<region.height {
+                for x in 0..<region.width {
+                    let pageX = x + region.x, pageY = y + region.y
+                    let source = CGPoint(x: Double(pageX) + 0.5, y: Double(pageY) + 0.5).applying(inverse)
+                    let coordinate = source.y * texelsPerY - 0.5
+                    let row = Int(floor(coordinate)), weight = coordinate - Double(row)
+                    let linear = texels[row] * (1 - weight) + texels[row + 1] * weight
+                    let reference: SIMD4<Double>
+                    if output == .displayP3, linear.w > 0 {
+                        let rgb = SIMD3(linear.x, linear.y, linear.z) / linear.w
+                        let p3 = SIMD3(0.822462 * rgb.x + 0.177538 * rgb.y,
+                                       0.033194 * rgb.x + 0.966806 * rgb.y,
+                                       0.017083 * rgb.x + 0.072397 * rgb.y + 0.910520 * rgb.z)
+                        func encode(_ value: Double) -> Double {
+                            let v = min(1, max(0, value))
+                            return (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055) * linear.w
+                        }
+                        reference = .init(encode(p3.x), encode(p3.y), encode(p3.z), linear.w)
+                    } else {
+                        reference = linear
+                    }
+                    let pixel = pixels[y * region.width + x]
+                    extended = extended || pixel.x < 0 || pixel.y < 0 || pixel.z < 0
+                    for channel in 0..<4 {
+                        let value = Double(pixel[channel])
+                        referenceError = max(referenceError, abs(value - reference[channel]))
+                        if !full.isEmpty {
+                            let original = full[pageY * viewport.width + pageX][channel]
+                            if pixel[channel].bitPattern != original.bitPattern {
+                                differences += 1
+                                cropError = max(cropError, abs(value - Double(original)))
+                            }
+                        }
+                    }
+                }
+            }
+            if output == .linearSRGB && region == viewport { XCTAssertTrue(extended, label) }
+            print("Wide affine mask \(label) \(output) \(region) referenceError=\(referenceError) cropError=\(cropError) differences=\(differences)")
+            XCTAssertLessThanOrEqual(referenceError, 0.0006, label)
+            XCTAssertEqual(differences, 0, "\(label) \(output) \(region)")
+            if full.isEmpty { full = pixels }
         }
     }
 

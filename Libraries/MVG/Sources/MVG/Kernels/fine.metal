@@ -476,7 +476,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         if (image.quality == IMAGE_QUALITY_MEDIUM || image.quality == IMAGE_QUALITY_STABLE) {
                             // Keep sample weights on the same grid when local replay
                             // rebases the affine transform around a different origin.
-                            uv_frac = floor(uv_frac * 256.0f + 0.5f) / 256.0f;
+                            float steps = image.quality == IMAGE_QUALITY_STABLE && wide ? 4096.0f : 256.0f;
+                            uv_frac = floor(uv_frac * steps + 0.5f) / steps;
                         }
 
                         float4 a = maybe_premul_alpha(image.source == IMAGE_SOURCE_EXTERNAL

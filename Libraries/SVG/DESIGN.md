@@ -2435,6 +2435,21 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 盒式参数、离屏尺寸和预算边界。
 [舍入与独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百三十五阶段宽色域浮点仿射盒式高斯
+
+在旋转和斜切的白色亮度蒙版下，扩展线性 sRGB 与 Display P3 均使用 RGBA16Float
+输出。局部重放改变离屏坐标原点与累计盒式高斯的前缀扫描起点。仿射插值会因此产生
+亚纹素权重差异，前缀和相减也会丢失低位。后者在转换到 Display P3 时可使接近零的
+通道跨过半精度舍入边界。Metal 用 1/4096 的双线性插值权重和补偿前缀累加处理这两个
+误差来源。每个盒式扫描轴的残差表面与原有滤镜表面共用内存预算。
+
+独立像素对照使用 Display P3 原色的条纹输入，以双精度按分带中点计算盒式核系数，
+将图层外的纹素视为透明，然后应用白色蒙版的 Alpha 覆盖、逆变换和双线性插值。对 Display P3
+输出还独立计算色彩矩阵、传递函数和预乘。两种模糊范围、两种仿射变换及两种色彩空间
+形成 8 个整图和 24 个局部区域。测试分别核对半精度通道逐位一致性、独立像素误差
+及扩展线性 sRGB 对负分量的保留。
+[浮点输出与局部重放回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

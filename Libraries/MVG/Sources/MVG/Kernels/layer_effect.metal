@@ -183,6 +183,35 @@ inline float4 convolve(texture2d<float, access::sample> src, uint2 xy, float cen
     return float4(saturate(filter_transfer(straight, p[1])) * alpha, alpha) * (coverage.x * coverage.y);
 }
 
+inline float4 add_with_error(float4 a, float4 b, thread float4 &error) {
+    #pragma clang fp reassociate(off)
+    float4 sum = a + b;
+    float4 back = sum - a;
+    error = (a - (sum - back)) + (b - back);
+    return sum;
+}
+
+kernel void compensated_prefix(texture2d<float, access::read> src [[texture(0)]],
+                               texture2d<float, access::write> residual [[texture(1)]],
+                               texture2d<float, access::write> prefix [[texture(2)]],
+                               constant float *p [[buffer(0)]], uint line [[thread_position_in_grid]]) {
+    uint axis = uint(p[1]);
+    uint length = axis == 0 ? src.get_width() : src.get_height();
+    uint2 at = axis == 0 ? uint2(0, line) : uint2(line, 0);
+    float4 sum = float4(0);
+    float4 tail = float4(0);
+    // Retain the residual so a box interval does not inherit the rounding
+    // contributed by a different number of preceding texels in a crop.
+    for (uint i = 0; i < length; ++i) {
+        at[axis] = i;
+        float4 error;
+        sum = add_with_error(sum, src.read(at), error);
+        sum = add_with_error(sum, tail + error, tail);
+        prefix.write(sum, at);
+        residual.write(tail, at);
+    }
+}
+
 kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                          texture2d<float, access::read> other [[texture(1)]],
                          texture2d<float, access::write> dst [[texture(2)]],
@@ -332,7 +361,9 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             if (p[3] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[3]) * a.a;
             break;
         }
-        case 19: {
+        case 19:
+        case 20: {
+            bool compensated = operation == 20;
             uint axis = uint(p[1]);
             uint length = axis == 0 ? src.get_width() : src.get_height();
             uint position = xy[axis];
@@ -342,12 +373,24 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                 uint radius = uint(p[4 + 2 * i]);
                 at[axis] = min(position + radius, length - 1);
                 float4 upper = src.read(at);
+                float4 upperTail = compensated ? other.read(at) : float4(0);
                 float4 lower = float4(0);
+                float4 lowerTail = float4(0);
                 if (position > radius) {
                     at[axis] = position - radius - 1;
                     lower = src.read(at);
+                    if (compensated) lowerTail = other.read(at);
                 }
-                a += (upper - lower) * p[5 + 2 * i];
+                float4 interval = upper - lower;
+                if (compensated) {
+                    float4 error, tailError, carry;
+                    float4 head = add_with_error(upper, -lower, error);
+                    float4 tail = add_with_error(upperTail, -lowerTail, tailError);
+                    float4 correction = add_with_error(error, tail, carry);
+                    head = add_with_error(head, correction, error);
+                    interval = head + (error + (carry + tailError));
+                }
+                a += interval * p[5 + 2 * i];
             }
             if (p[3] != 0 && a.a > 0) a.rgb = filter_transfer(a.rgb / a.a, p[3]) * a.a;
             break;

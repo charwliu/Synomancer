@@ -202,6 +202,7 @@ struct EffectRaster: Sendable {
     let scale: SIMD2<Double>
     var origin: SIMD2<Double> = .zero
     var gaussianReferenceSize: SIMD2<Int>?
+    var stableSampling = false
 }
 
 extension PageReplay {
@@ -263,11 +264,12 @@ extension PageReplay {
         for (slot, list) in layer.inputs {
             inputs[slot] = try raster(list, clipToBounds: !layer.inputsWithDeferredCrop.contains(slot))
         }
+        let stableSampling = border?.usesSummedBoxes == true && localMask && !axisAligned
         let source = EffectRaster(content: content, clip: clip, mask: mask, mode: layer.mode, filters: layer.filters,
                                   filterInputs: inputs, width: size.width, height: size.height,
                                   scale: .init(sx, sy),
                                   origin: .init(box.minX + sample.minX / sx, box.minY + sample.minY / sy),
-                                  gaussianReferenceSize: referenceSize)
+                                  gaussianReferenceSize: referenceSize, stableSampling: stableSampling)
         let mapping = try placement.compose(toPixels.inverted()).checked()
         if !layer.outputIsCropped {
             scene.beginClip(try RecordedPath(region.mvgPath).vectorPath(placement, canvas: canvas))
@@ -281,7 +283,7 @@ extension PageReplay {
             transform: Transform(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d),
                                  Float(mapping.tx), Float(mapping.ty)),
             rule: .nonZero, stroke: nil, operation: .paint(.image(textures.count, opacity: layer.opacity)),
-            stableImage: border?.usesSummedBoxes == true && localMask && !axisAligned))
+            stableImage: stableSampling))
         if !layer.outputIsCropped || layer.blend != .normal { scene.endClip() }
         textures.append(.effect(source))
     }
@@ -292,10 +294,15 @@ struct EffectPass: Sendable {
     let values: [Float]
     var turbulence: LayerTurbulence?
     var scanAxis: Int?
+    var compensatedScan = false
 
     func encode(_ command: any MTLCommandBuffer, _ textures: [any MTLTexture],
                 _ pipelines: inout Pipelines) throws {
-        let state = try pipelines.state(for: turbulence == nil ? "layer_effect" : "turbulence_effect")
+        let kernel: String
+        if compensatedScan { kernel = "compensated_prefix" }
+        else if turbulence != nil { kernel = "turbulence_effect" }
+        else { kernel = "layer_effect" }
+        let state = try pipelines.state(for: kernel)
         guard let encoder = command.makeComputeCommandEncoder() else { throw MVGError.gpuFailure }
         defer { encoder.endEncoding() }
         encoder.setComputePipelineState(state)

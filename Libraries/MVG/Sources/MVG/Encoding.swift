@@ -400,7 +400,7 @@ struct Encoding {
             let quality: UInt32
             if periodic { quality = 1 }
             else if aligned || nearest { quality = 0 }
-            else if stable && !wide { quality = 3 }
+            else if stable { quality = 3 }
             else { quality = 2 }
             let sampling = 0x8000_4000 | quality << 12 | UInt32(index) << 16 | mode.rawValue << 10 | mode.rawValue << 8
             draws.append(652)
