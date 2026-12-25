@@ -58,6 +58,39 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testSVGGradientPadAndConcentricCircleBoundaries() async throws {
+        let cases = [
+            (#"<linearGradient id="g" x1=".25" x2=".75"><stop offset="0" stop-color="black"/><stop offset="0" stop-color="red"/><stop offset="0" stop-color="gray"/><stop offset="1" stop-color="white"/></linearGradient>"#,
+             [(10, 50, 0, 255), (35, 50, 155, 255), (90, 50, 255, 255)]),
+            (#"<radialGradient id="g" fr=".5"><stop stop-color="black"/><stop offset="1" stop-color="white"/></radialGradient>"#,
+             [(4, 4, 0, 0), (50, 50, 0, 0)]),
+            (#"<radialGradient id="g" fr=".5"><stop stop-color="gray"/></radialGradient>"#,
+             [(4, 4, 128, 255), (50, 50, 128, 255)]),
+            (#"<radialGradient id="g" fr=".7"><stop stop-color="black"/><stop offset="1" stop-color="white"/></radialGradient>"#,
+             [(0, 0, 0, 255), (4, 4, 72, 255), (17, 4, 180, 255), (50, 50, 255, 255)]),
+        ]
+        for (gradient, samples) in cases {
+            let xml = """
+            <svg width="100" height="100">\(gradient)
+              <rect width="100" height="100" fill="url(#g) red"/>
+            </svg>
+            """
+            let scene = try SVGDocument(data: Data(xml.utf8), source: "gradient-boundaries.svg",
+                                        limits: SVGLimits()).scene()
+            let system = try renderSystemSVG(scene, width: 100, height: 100)
+            let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+            for (backend, bytes) in [("system", system), ("metal", metal)] {
+                for (x, y, gray, alpha) in samples {
+                    let i = (y * 100 + x) * 4
+                    XCTAssertEqual(Int(bytes[i + 3]), alpha, "\(backend), (\(x),\(y))")
+                    for channel in bytes[i..<(i + 3)] {
+                        XCTAssertEqual(Double(channel), Double(gray), accuracy: 3, "\(backend), (\(x),\(y))")
+                    }
+                }
+            }
+        }
+    }
+
     func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
                                                    subdirectory: "Fixtures"))

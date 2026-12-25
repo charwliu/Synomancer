@@ -39,7 +39,8 @@ TEXT_ALPHA_POINTS = {
     "text/font-size-adjust/simple-case.svg": (315, 218),
     "text/text-anchor/coordinates-list.svg": (285, 285),
 }
-TEXT_PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2"
+PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2"
+COINCIDENT_RADIAL = "paint-servers/radialGradient/fr=0.5.svg"
 TEXT_PLACEHOLDER_CASES = {
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
@@ -672,6 +673,7 @@ SMOKE = [
     "paint-servers/linearGradient/stops-via-xlink-href-from-rect.svg",
     "paint-servers/linearGradient/unresolved-xlink-href.svg",
     "paint-servers/radialGradient/attributes-via-xlink-href-from-rect.svg",
+    "paint-servers/radialGradient/fr=0.7.svg",
     "paint-servers/radialGradient/invalid-spreadMethod.svg",
     "paint-servers/radialGradient/recursive-xlink-href.svg",
     "paint-servers/radialGradient/self-recursive-xlink-href.svg",
@@ -682,6 +684,8 @@ SMOKE = [
     "paint-servers/stop/hsla-color.svg",
     "paint-servers/stop/invalid-offset-1.svg",
     "paint-servers/stop/invalid-offset-2.svg",
+    "paint-servers/stop/stops-with-equal-offset-5.svg",
+    "paint-servers/stop/stops-with-equal-offset-6.svg",
     # SVG paint declaration recovery and local paint-server fallback.
     "painting/fill/funcIRI-to-an-unsupported-element.svg",
     "painting/fill/invalid-#RRGGBB-1.svg",
@@ -857,7 +861,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
             return "match"
         return "difference"
-    if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:
+    if case in WHITE_MATTE_CASES or case in {HSLA_SPECULAR, COINCIDENT_RADIAL}:
         return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
@@ -869,13 +873,14 @@ def expected_pixel_status(case, backend, text_backend, profile):
 
 
 def equivalent_cases(text_backend, profile):
+    shared = LIGHTING_EQUIVALENCE_CASES | {COINCIDENT_RADIAL}
     if profile == "suite-default":
-        return LIGHTING_EQUIVALENCE_CASES | TEXT_EQUIVALENCE_CASES
+        return shared | TEXT_EQUIVALENCE_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
-        return LIGHTING_EQUIVALENCE_CASES | {JAPANESE_FALLBACK}
+        return shared | {JAPANESE_FALLBACK}
     if text_backend == "harfbuzz" and profile == "noto-bold-italic":
-        return LIGHTING_EQUIVALENCE_CASES | {FONT_SHORTHAND}
-    return LIGHTING_EQUIVALENCE_CASES
+        return shared | {FONT_SHORTHAND}
+    return shared
 
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
@@ -884,7 +889,7 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
-        if name in TEXT_PLACEHOLDER_CASES:
+        if name in TEXT_PLACEHOLDER_CASES or name == COINCIDENT_RADIAL:
             row["referenceKind"] = "placeholder"
         if name not in selected or backend not in BACKENDS:
             verdict = "unexpected"
@@ -941,10 +946,10 @@ def main():
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
         raise SystemExit("Empty or invalid case selection")
-    for case in sorted(TEXT_PLACEHOLDER_CASES.intersection(selected)):
+    for case in sorted((TEXT_PLACEHOLDER_CASES | {COINCIDENT_RADIAL}).intersection(selected)):
         png = (SUITE / "tests" / case).with_suffix(".png")
-        if hashlib.sha256(png.read_bytes()).hexdigest() != TEXT_PLACEHOLDER_SHA256:
-            raise SystemExit(f"Text placeholder reference changed: {case}")
+        if hashlib.sha256(png.read_bytes()).hexdigest() != PLACEHOLDER_SHA256:
+            raise SystemExit(f"Placeholder reference changed: {case}")
 
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))

@@ -60,7 +60,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
                     self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
                                      "difference" if backend == "system" else "match")
                     self.assertEqual(expected(self.rules["EMOJIS"], backend, text_backend, "suite-default"),
-                                     "difference" if text_backend == "coretext" else "match")
+                                     "match")
                     self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, "suite-default"),
                                      "difference" if text_backend == "harfbuzz" else "match")
                     for profile in ("apple-cjk", "custom"):
@@ -82,12 +82,20 @@ class ResvgAcceptanceTests(unittest.TestCase):
     def test_survey_classifies_named_cases_and_leaves_other_cases_unclassified(self):
         annotate = self.rules["annotate_acceptance"]
         case = self.rules["JAPANESE_FALLBACK"]
-        rows = [{"name": case, "backend": "metal", "status": "match"},
+        rows = [{"name": case, "backend": "metal", "status": "match", "equivalentPixels": True},
                 {"name": "untracked.svg", "backend": "metal", "status": "difference"}]
         totals = annotate(rows, {case, "untracked.svg"}, "harfbuzz", "apple-cjk", True)
         self.assertEqual(totals, {"match": 1, "unclassified": 1})
         self.assertEqual(rows[0]["expectedStatus"], "match")
         self.assertNotIn("expectedStatus", rows[1])
+
+    def test_coincident_radial_requires_frame_equivalence(self):
+        annotate = self.rules["annotate_acceptance"]
+        case = self.rules["COINCIDENT_RADIAL"]
+        for equivalent, verdict in ((True, "knownDifference"), (False, "unexpected")):
+            rows = [{"name": case, "backend": "metal", "status": "difference", "equivalentPixels": equivalent}]
+            self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", True), {verdict: 1})
+            self.assertEqual(rows[0]["referenceKind"], "placeholder")
 
 
 if __name__ == "__main__":

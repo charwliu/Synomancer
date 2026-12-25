@@ -1582,6 +1582,44 @@ HarfBuzz 的地区回退同时识别 Noto CJK 命名和独立地区命名，例�
 `zh-Hant` 和调用方显式指定字族时的选择，两种绘制后端均比较实际像素。
 [Noto Sans JP 字族元数据](https://github.com/google/fonts/blob/main/ofl/notosansjp/METADATA.pb)
 
+#### MVG 第九十六阶段非文字像素差异与渐变边界
+
+取第九十五阶段 Core Text、HarfBuzz 在 macOS 和 iPad 模拟器的差异并集，排除文字用例后有
+99 个 SVG。保持原尺寸、字体目录和资源，使用 resvg 0.51.0 逐例重新生成透明参考图。
+修复前有 58 例双后端匹配，39 例双后端均有差异，2 例为单后端差异。41 张固定 PNG
+共用黑圆占位图，其中 26 例已匹配重绘。卷积的非法核大小、目标坐标和零除数共 10 例也已
+匹配重绘，非法核透传其输入，零除数按核系数求和。固定 PNG 和重绘都保留各自的误差数据。
+[滤镜规范的卷积规则](https://www.w3.org/TR/filter-effects-1/#feConvolveMatrixElement)
+
+| 重绘后仍有差异的诊断分组 | 用例 | 本阶段核查 |
+| --- | ---: | --- |
+| 渐变起点延展、重合圆与收缩圆 | 4 | 两例重复零偏移、一例重合圆、一例收缩圆。使用 librsvg 与显式像素对照确认后修复。 |
+| 滤镜的画刷输入域 | 6 | `FillPaint` / `StrokePaint` 的固定图均为占位图。对照用覆盖滤镜区域的 `SourceGraphic`，把对象包围盒渐变换算成显式用户坐标，6 例均通过独立对照。 |
+| 无效引用、循环引用及非法绘制服务的回退 | 13 | 滤镜 3 例、蒙版 3 例、绘制服务参数 5 例、填色后备值 2 例。每组的无效处理规则不同，例如有效但无色标的渐变与无效引用须分别验收。 |
+| 裁剪、图块、噪声、标记与 `symbol` 的坐标映射 | 6 | 分别保留坐标、引用框和变换的差异记录。 |
+| 长度、视口及 CSS 几何属性 | 8 | 包括字体度量、逻辑视口单位、根尺寸和样式来源。按实际使用值分别建立对照。 |
+| 其他单例 | 4 | 背景隔离、ICC、系统 `color-dodge` 和外部 `<use>` 各一例。 |
+
+画刷输入对照按滤镜区域裁剪画刷。默认滤镜区域从对象包围盒的 −10% 开始，宽高为 120%。
+原圆形包围盒为 `[40, 160]²`，对照矩形为 `[28, 172]²`，渐变起止仍按原包围盒显式定位。
+无子节点且使用 `userSpaceOnUse` 的组直接使用其声明的滤镜区域。
+[滤镜输入和滤镜区域规则](https://www.w3.org/TR/filter-effects-1/#element-attrdef-filter-primitive-in)
+
+对 `spreadMethod="pad"` 的线性渐变，起点外使用第一个色标，起点上的重合色标按文档顺序
+覆盖。把起点外的常色段加入共享渐变定义，系统和 Metal 使用同一组几何与色标。对有多个
+色标的同心同半径渐变，共享场景给出透明画刷，URL 仍有效。对于同心收缩的 `pad` 渐变，
+交换起止半径并反转色标，复用两后端的扩张圆绘制。单色标和 `r=0` 使用最后一个色标的纯色。
+[SVG 2 渐变和色标](https://www.w3.org/TR/SVG2/pservers.html)
+[Canvas 的双圆渐变几何](https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-createradialgradient)
+
+`stops-with-equal-offset-5.svg`、`stops-with-equal-offset-6.svg` 和 `fr=0.7.svg` 纳入固定图严格
+回归。`fr=0.5.svg` 保留占位图差异，两后端都必须逐像素匹配只画外框的 SVG 对照。该用例原样交给
+resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg 透明结果和显式外框验证。
+修复后 99 个用例中有 62 例双后端匹配重绘或外框对照，另外 6 例匹配画刷输入对照。余下
+31 例至少一个后端仍有差异，按表中分组继续核查。固定图的非文字差异并集从 99 例降至 96 例。
+[像素采样测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
+[固定套件对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

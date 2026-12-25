@@ -45,11 +45,22 @@ private struct GradientDefinition {
             try svgLength(coordinates[key], basis: base, viewport: space.user, fallback: fallback)
         }
         let geometry: GraphicsCore.Gradient.Geometry
+        var resolvedStops = stops
         if linear {
             let start = try Point2D(length("x1", basis.width), length("y1", basis.height))
             let end = try Point2D(length("x2", basis.width, basis.width), length("y2", basis.height))
             guard start != end else { return .color(last.color) }
-            geometry = .linear(start: start, end: end)
+            if spread == .pad, stops.count > 1, stops[1].offset == 0 {
+                // Pad uses the first stop before the line. At its start the last
+                // coincident stop wins. Make the outside color explicit in the ramp.
+                let extended = Point2D(start.x + (start.x - end.x), start.y + (start.y - end.y))
+                geometry = .linear(start: extended, end: end)
+                resolvedStops = [stops[0]] + (try stops.map {
+                    try ColorStop(offset: 0.5 + 0.5 * $0.offset, color: $0.color)
+                })
+            } else {
+                geometry = .linear(start: start, end: end)
+            }
         } else {
             let center = try Point2D(length("cx", basis.width, basis.width / 2),
                                      length("cy", basis.height, basis.height / 2))
@@ -57,11 +68,25 @@ private struct GradientDefinition {
             let radius = try length("r", basis.diagonal, basis.diagonal / 2)
             let fr = try length("fr", basis.diagonal)
             guard radius >= 0, fr >= 0 else { return nil }
-            guard radius > 0 else { return .color(last.color) }
-            geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: min(fr, radius))
+            guard radius > 0, stops.count > 1 else { return .color(last.color) }
+            if focus == center, fr == radius {
+                // Coincident circles sweep no area. Resolve the URL to a transparent paint.
+                return .color(try last.color.scaledAlpha(0))
+            }
+            if focus == center, fr > radius, spread == .pad {
+                // Reversing a concentric shrinking ramp keeps both pad colors and
+                // lets both backends draw it as an expanding ramp.
+                geometry = .radial(center: center, radius: fr, focus: focus, focalRadius: radius)
+                resolvedStops = try stops.reversed().map {
+                    try ColorStop(offset: 1 - $0.offset, color: $0.color)
+                }
+            } else {
+                geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: min(fr, radius))
+            }
         }
         guard stops.count > 1 else { return .color(last.color) }
-        return .gradient(.init(geometry: geometry, stops: stops, interpolation: interpolation, spread: spread, toUser: toUser))
+        return .gradient(.init(geometry: geometry, stops: resolvedStops, interpolation: interpolation,
+                               spread: spread, toUser: toUser))
     }
 }
 
