@@ -693,19 +693,33 @@ final class SceneBuilder {
             $0.outputID == ObjectIdentifier(output) ? $0.referenceViewport : nil
         } ?? userBox
         var viewportClip: Rect2D?
-        if node.name == "use" || (node.name == "svg" && id != 0) {
-            local = try Geometry64.compose(local, .init(translationX: shapes.x("x"), y: shapes.y("y")))
+        let nestedSVG = node.name == "svg" && id != 0
+        let viewportFontContext: ((Set<String>, Double) throws -> CSSLengthContext)?
+        if nestedSVG {
+            var lengths: ShapeFontLengths?
+            viewportFontContext = { units, basis in
+                try self.shapeLengthContext(shapes, id: id, usingSceneAncestry: true,
+                                            units: units, basis: basis, lengths: &lengths)
+            }
+        } else {
+            viewportFontContext = nil
+        }
+        if node.name == "use" || nestedSVG {
+            let x = try shapes.x("x", fontContext: viewportFontContext)
+            let y = try shapes.y("y", fontContext: viewportFontContext)
+            local = try Geometry64.compose(local, .init(translationX: x, y: y))
         }
         if node.name == "svg" || node.name == "symbol" {
             // A use instance can override either dimension independently. Resolve
             // both against the parent viewport before applying the target viewBox.
             func dimension(_ key: String, basis: Double) throws -> Double {
                 if id == 0 { return basis }
-                let specified: CSSComputedStyle
-                if id == root, let parent, let override = parent[key]?.tokens, override != "auto" { specified = parent }
-                else { specified = style }
+                let override = id == root ? parent?[key]?.tokens : nil
+                let host = override != nil && override != "auto" ? parent : nil
+                let specified = host ?? style
                 return try svgLength(specified[key]?.tokens, basis: basis, viewport: viewport.size, fallback: basis,
-                                     verticalInlineAxis: specified.verticalViewportInlineAxis)
+                                     verticalInlineAxis: specified.verticalViewportInlineAxis,
+                                     fontContext: host == nil ? viewportFontContext : nil)
             }
             let width = try dimension("width", basis: user.width)
             let height = try dimension("height", basis: user.height)
@@ -871,13 +885,20 @@ final class SceneBuilder {
     func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {
         var lengths: ShapeFontLengths?
         return try shape.path { units, basis in
-            let resolved = try lengths ?? ShapeFontLengths(
-                styles: fontStyles(id, style: shape.style, usingSceneAncestry: usingSceneAncestry),
-                viewport: shape.viewport, shaper: text as? any SVGTextShaper)
-            lengths = resolved
-            return try resolved.context(for: units, basis: basis, viewport: shape.viewport,
-                                        verticalInlineAxis: shape.style.verticalViewportInlineAxis)
+            try shapeLengthContext(shape, id: id, usingSceneAncestry: usingSceneAncestry,
+                                   units: units, basis: basis, lengths: &lengths)
         }
+    }
+
+    private func shapeLengthContext(_ shape: Shapes, id: Int, usingSceneAncestry: Bool,
+                                    units: Set<String>, basis: Double,
+                                    lengths: inout ShapeFontLengths?) throws -> CSSLengthContext {
+        let resolved = try lengths ?? ShapeFontLengths(
+            styles: fontStyles(id, style: shape.style, usingSceneAncestry: usingSceneAncestry),
+            viewport: shape.viewport, shaper: text as? any SVGTextShaper)
+        lengths = resolved
+        return try resolved.context(for: units, basis: basis, viewport: shape.viewport,
+                                    verticalInlineAxis: shape.style.verticalViewportInlineAxis)
     }
 
     private func fontStyles(_ id: Int, style: CSSComputedStyle, usingSceneAncestry: Bool,

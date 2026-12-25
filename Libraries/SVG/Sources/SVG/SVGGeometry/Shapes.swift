@@ -70,12 +70,14 @@ struct Shapes {
      *
      * @param key 属性或样式名称（如 `"x"`、`"width"`、`"cx"`）。
      * @param fallback 属性缺失或为 `"auto"` 时的回退值，默认 `0`。
+     * @param fontContext 字体相对单位的求值环境。
      * @return 求值后的用户坐标数值。
      * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
      */
-    func x(_ key: String, fallback: Double = 0) throws -> Double {
+    func x(_ key: String, fallback: Double = 0,
+           fontContext: ((Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> Double {
         try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.width, viewport: viewport, fallback: fallback,
-                      verticalInlineAxis: style.verticalViewportInlineAxis)
+                      verticalInlineAxis: style.verticalViewportInlineAxis, fontContext: fontContext)
     }
 
     /**
@@ -83,12 +85,14 @@ struct Shapes {
      *
      * @param key 属性或样式名称（如 `"y"`、`"height"`、`"cy"`）。
      * @param fallback 属性缺失或为 `"auto"` 时的回退值，默认 `0`。
+     * @param fontContext 字体相对单位的求值环境。
      * @return 求值后的用户坐标数值。
      * @throws SVGError.invalidGeometry 当属性值无法解析为合法长度时抛出。
      */
-    func y(_ key: String, fallback: Double = 0) throws -> Double {
+    func y(_ key: String, fallback: Double = 0,
+           fontContext: ((Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> Double {
         try svgLength(style[key]?.tokens ?? node.attributes[key], basis: user.height, viewport: viewport, fallback: fallback,
-                      verticalInlineAxis: style.verticalViewportInlineAxis)
+                      verticalInlineAxis: style.verticalViewportInlineAxis, fontContext: fontContext)
     }
 
     /**

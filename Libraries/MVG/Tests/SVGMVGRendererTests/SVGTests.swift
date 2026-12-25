@@ -1710,6 +1710,40 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(relative.hitTest(.init(x: 86, y: 58)))
     }
 
+    func testNestedSVGPositionAndSizeResolveFontRelativeLengths() async throws {
+        func scene(_ body: String) throws -> SVGScene {
+            let xml = """
+            <svg width="200" height="120" viewBox="0 0 100 60" font-size="10" xmlns="http://www.w3.org/2000/svg">
+              \(body)
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "svg-viewport-font-lengths.svg", limits: SVGLimits()).scene()
+        }
+        let relative = try scene("""
+        <g font-size="12">
+          <svg x="calc(1em + 5%)" y="2ex" width="calc(2em + 10%)" height="calc(1rem + 10vh)"
+               viewBox="0 0 34 22" overflow="hidden">
+            <rect id="clipped" x="-5" y="-5" width="50" height="36" fill="green"/>
+            <rect id="local" x="50%" y="50%" width="3" height="4" fill="blue"/>
+          </svg>
+        </g>
+        """)
+        // In root user coordinates the viewport is (17, 12, 34, 22).
+        // The child percentages use that viewport, and the outer viewBox doubles both axes.
+        let explicit = try scene("""
+        <rect x="17" y="12" width="34" height="22" fill="green"/>
+        <rect x="34" y="23" width="3" height="4" fill="blue"/>
+        """)
+        let system = try renderSystemSVG(relative, width: 200, height: 120)
+        let metal = try await renderSVG(SVGMVGDocument(scene: relative))
+        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 200, height: 120)))
+        let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == metalReference)
+        XCTAssertEqual(relative.hitTest(.init(x: 36, y: 26))?.instance.node, "clipped")
+        XCTAssertEqual(relative.hitTest(.init(x: 70, y: 48))?.instance.node, "local")
+        XCTAssertNil(relative.hitTest(.init(x: 32, y: 26)))
+    }
+
     func testSVGGeometryInheritanceUsesApplicablePresentationAttributes() async throws {
         let xml = """
         <svg width="100" height="80">

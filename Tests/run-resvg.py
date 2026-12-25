@@ -162,6 +162,8 @@ GEOMETRY_REFERENCE_DIFFERENCES = FONT_METRIC_GEOMETRY_CASES | {
 COORDINATE_REFERENCE_DIFFERENCES = {
     TRANSFORMED_TILE,
     "filters/feTurbulence/primitiveUnits=objectBoundingBox.svg",
+    "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-1.svg",
+    "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-2.svg",
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/transform-on-clipPath.svg",
     "structure/symbol/with-transform.svg",

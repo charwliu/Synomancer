@@ -501,6 +501,16 @@ final class ResvgSuiteTests: XCTestCase {
             replacements = [(#"<filter id="filter1">"#, tile + #"<filter id="filter1">"#),
                             (#"x="40" y="30" width="90" height="75""#, #"x="31" y="22.5" width="108" height="90""#),
                             (#"filter="url(#filter1)""#, #"fill="url(#equivalent)""#)]
+        case "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-1.svg",
+             "filters/filter/subregion-and-primitiveUnits=objectBoundingBox-2.svg":
+            // The target spans [20,180] on both axes. The default filter
+            // region begins at (4,4). The omitted primitive origin inherits
+            // that point, while 0.5 and 50% both give an 80-unit extent.
+            let relativeSize = name.hasSuffix("-1.svg") ? "0.5" : "50%"
+            let relativeBlur = "stdDeviation=\"0.01\" width=\"\(relativeSize)\" height=\"\(relativeSize)\""
+            replacements = [(#"primitiveUnits="objectBoundingBox""#,
+                             #"filterUnits="userSpaceOnUse" x="4" y="4" width="192" height="192""#),
+                            (relativeBlur, #"stdDeviation="1.6" x="4" y="4" width="80" height="80""#)]
         case "filters/feTurbulence/primitiveUnits=objectBoundingBox.svg":
             // A 100 × 100 box scales .05 cycles per box unit to .0005 per user unit.
             // Translate the local origin with the object to preserve the noise phase.

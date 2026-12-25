@@ -1995,6 +1995,30 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 [SVG 2 ID 处理](https://www.w3.org/TR/SVG2/struct.html#IDAttribute) ·
 [CSS Syntax URL 标记](https://www.w3.org/TR/css-syntax-3/#consume-url-token)
 
+#### MVG 第一百一十四阶段形状与视口长度对照
+
+形状目录剩余的 5 个固定参考图差异已有显式坐标对照。`ex-values.svg` 和
+`ic-values.svg` 按套件字体度量核对，`vi-and-vb-values.svg`、`vmin-and-vmax-values.svg`
+及 `vw-and-vh-values.svg` 按 200 × 200 的初始视口展开。既有对照继续参与严格回归。
+
+`subregion-and-primitiveUnits=objectBoundingBox-1.svg` 和 `-2.svg` 增加显式用户坐标对照。
+目标矩形为 `(20, 20, 160, 160)`，默认滤镜范围为 `(4, 4, 192, 192)`。原语省略的
+`x`、`y` 取滤镜输入子区域的原点 `(4, 4)`。包围盒长度 `0.5` 和 `50%` 都得出
+80 单位的子区域宽高，模糊标准差 `0.01` 映射为 1.6 用户单位。两例继续与固定 PNG
+做原始像素、白底合成和 Alpha 样点比较，区域内固定图 Alpha 为 209，显式对照为 255。
+
+嵌套 `<svg>` 的 `x`、`y` 及自身宽高现在复用形状的字体长度环境。字体度量在用到时
+求值，同一视口的四个属性共用结果。百分比仍取最近父视口的用户坐标，视口单位使用
+文档初始视口。回归用例混用 `em`、`ex`、`rem`、`vh` 和百分比。父字号为 12、根字号为
+10 且 `ex` 按无字形度量时的半字号回退，嵌套视口的显式对照为 `(17, 12, 34, 22)`。
+像素与命中测试同时核对内层百分比、根 `viewBox` 缩放和裁剪边界。
+
+[视口长度像素与命中测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift) ·
+[包围盒长度整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[SVG 2 视口单位](https://www.w3.org/TR/SVG2/coords.html#Units) ·
+[CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
+[滤镜原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
