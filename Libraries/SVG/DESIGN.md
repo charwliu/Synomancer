@@ -1971,6 +1971,30 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 [CSS Masking 1 蒙版图像](https://www.w3.org/TR/css-masking-1/#the-mask-image) ·
 [CSS Masking 1 蒙版计算](https://www.w3.org/TR/css-masking-1/#MaskValues)
 
+#### MVG 第一百一十三阶段结构与变换的几何对照
+
+为结构目录中尚无独立对照的 10 例补齐整图验收。8 张固定 PNG 与通用 UB 占位图
+哈希一致。另两张固定图包含网络图片，离线绘制只使用宿主提供的资源。
+
+| 用例 | 独立几何对照 |
+| --- | --- |
+| `image/float-size.svg` | 64 × 64 的 JPEG 在 64.5 × 63.5 的放置框内等比居中。直接把原图放在 `(8.5, 8)`，尺寸为 63.5 × 63.5。 |
+| `image/no-height-on-svg.svg`、`no-width-on-svg.svg`、`no-width-and-height-on-svg.svg` | 内联原资源的矢量图形，在 `(8, 8)` 建立显式视口。省略一轴的两例使用 64 × 64。两轴都省略时，本库以资源的 100 × 100 `viewBox` 补齐尺寸。 |
+| `image/url-to-png.svg`、`url-to-svg.svg` | 仅保留原位置和尺寸的外框，核对离线资源不足时的透明主体。 |
+| `svg/funcIRI-parsing.svg`、`funcIRI-with-invalid-characters.svg` | 用规范片段名和从 x = 20 到 x = 180 的绝对用户坐标绘制等价渐变，分别核对 URL 空白处理和数字开头的 ID 引用。 |
+| `svg/invalid-id-attribute-1.svg`、`invalid-id-attribute-2.svg` | 直接绘制 `(20, 20)` 到 `(180, 180)` 的绿矩形，核对 `<use>` 对数字开头和西里尔字母 ID 的解析。 |
+
+外层 `<image>` 先按资源固有比例和自身的 `preserveAspectRatio` 计算图片范围。
+嵌入 SVG 的根 `viewBox` 分别沿两轴映射到资源视口，避免再次等比缩放。宽高属性为
+40 × 20、`viewBox` 为 20 × 20 的专项用例用显式矩形验证默认 `meet` 和 `none`。
+SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
+
+[结构整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[嵌入图片双后端测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[SVG 2 图片尺寸与宽高比](https://www.w3.org/TR/SVG2/embedded.html#ImageElement) ·
+[SVG 2 ID 处理](https://www.w3.org/TR/SVG2/struct.html#IDAttribute) ·
+[CSS Syntax URL 标记](https://www.w3.org/TR/css-syntax-3/#consume-url-token)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

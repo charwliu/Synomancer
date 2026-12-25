@@ -337,6 +337,42 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(output[4 * (24 * 64 + 40) + 3], 0)
     }
 
+    func testEmbeddedSVGUsesImageAspectRatio() async throws {
+        let source = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="10 20 20 20">
+          <rect x="10" y="20" width="10" height="20" fill="red"/>
+          <rect x="20" y="20" width="10" height="20" fill="blue"/>
+        </svg>
+        """
+        let uri = "data:image/svg+xml;base64," + Data(source.utf8).base64EncodedString()
+        let actual = try scene("""
+        <svg width="96" height="48" xmlns="http://www.w3.org/2000/svg">
+          <image x="4" y="4" width="40" height="40" href="\(uri)"/>
+          <image x="52" y="4" width="40" height="40" href="\(uri)" preserveAspectRatio="none"/>
+        </svg>
+        """)
+        // The image's default meet fits the intrinsic 40 × 20 shape at y = 14.
+        // With none the 20 × 20 viewBox fills the entire 40 × 40 image.
+        let expected = try scene("""
+        <svg width="96" height="48" xmlns="http://www.w3.org/2000/svg">
+          <rect x="4" y="14" width="20" height="20" fill="red"/>
+          <rect x="24" y="14" width="20" height="20" fill="blue"/>
+          <rect x="52" y="4" width="20" height="40" fill="red"/>
+          <rect x="72" y="4" width="20" height="40" fill="blue"/>
+        </svg>
+        """)
+        let systemActual = try system(actual, 96, 48)
+        let systemExpected = try system(expected, 96, 48)
+        XCTAssertTrue(systemActual == systemExpected)
+        let metalActual = try await compare(actual, label: "embedded-svg-aspect-ratio")
+        let metalExpected = try await compare(expected, label: "embedded-svg-explicit-rectangles")
+        XCTAssertTrue(metalActual == metalExpected)
+
+        let standalone = try system(scene(source), 40, 20)
+        XCTAssertEqual(standalone[4 * (10 * 40 + 5) + 3], 0)
+        XCTAssertEqual(standalone[4 * (10 * 40 + 15)], 255)
+    }
+
     func testTiger() async throws {
         let url = ProcessInfo.processInfo.environment["MVG_TIGER"].map { URL(fileURLWithPath: $0) }
             ?? Bundle.module.url(forResource: "tiger", withExtension: "svg", subdirectory: "Fixtures")

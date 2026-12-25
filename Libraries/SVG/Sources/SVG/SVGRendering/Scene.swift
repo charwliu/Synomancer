@@ -376,11 +376,13 @@ final class SceneBuilder {
     /**
      * @brief 从根节点遍历整个文档并生成完整的 `SVGScene`。
      *
+     * @param asImage 根节点作为图像绘制时，由外层 `<image>` 控制宽高比。
      * @return 构建完成的不可变 `SVGScene`。
      * @throws 当任务取消、样式/几何非法、资源缺失或任何安全预算超限时抛出错误。
      */
-    func build() throws -> SVGScene {
-        try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity, chain: [], link: nil)
+    func build(asImage: Bool = false) throws -> SVGScene {
+        try visit(0, root: 0, parent: gradients.inherited, user: viewport.size, transform: .identity,
+                  chain: [], link: nil, asImage: asImage)
         try drain(until: 0)
         try Task.checkCancellation()
         let scope = fonts.scope ?? images.values.first?.id.scope ?? .zero
@@ -610,11 +612,12 @@ final class SceneBuilder {
      * @param link 父级传递的超链接地址。
      * @param definition 非 `nil` 时表示正在展开定义节点，并作为前置映射复合到局部变换中。
      * @param clipViewport 裁剪定义根节点的参照视口。
+     * @param asImage 是否以嵌入图像的规则处理当前文档根节点。
      * @throws 当超过深度/预算限制、检测到循环引用、资源缺失或几何/样式解析失败时抛出错误。
      */
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?, definition: Affine2D? = nil,
-                       clipViewport: Rect2D? = nil) throws {
+                       clipViewport: Rect2D? = nil, asImage: Bool = false) throws {
         if id == 0, rootIsEmpty { return }
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
@@ -710,7 +713,9 @@ final class SceneBuilder {
             if width == 0 || height == 0 { return }
             let size = try Size2D(width: width, height: height).checked()
             let box = try svgViewBox(node.attributes["viewBox"])
-            let mapping = try box.map { try svgMapping($0, size, node.attributes["preserveAspectRatio"]) } ?? .identity
+            // The referencing image already fitted its viewport to the intrinsic size.
+            let aspectRatio = id == 0 && asImage ? "none" : node.attributes["preserveAspectRatio"]
+            let mapping = try box.map { try svgMapping($0, size, aspectRatio) } ?? .identity
             referenceViewport = box ?? .init(origin: .zero, size: size)
             childSize = referenceViewport.size
             if node.name == "symbol" {

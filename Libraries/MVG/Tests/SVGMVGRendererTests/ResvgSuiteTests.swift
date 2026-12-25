@@ -44,6 +44,10 @@ final class ResvgSuiteTests: XCTestCase {
     private static let rootFilter = "filters/filter/on-the-root-svg.svg"
     private static let viewBoxCircleClip = "masking/clipPath/circle-shorthand-with-view-box.svg"
     private static let rootViewBoxClip = "masking/clipPath/on-the-root-svg-without-size.svg"
+    private static let autoSizeVectorImages: Set<String> = [
+        "structure/image/no-height-on-svg.svg", "structure/image/no-width-on-svg.svg",
+        "structure/image/no-width-and-height-on-svg.svg",
+    ]
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -240,7 +244,16 @@ final class ResvgSuiteTests: XCTestCase {
         return result
     }
 
-    private func equivalentSVG(_ data: Data, name: String, usingCoreText: Bool,
+    private func framedSVG(size: Int, content: String = "") -> Data {
+        Data("""
+        <svg viewBox="0 0 \(size) \(size)" xmlns="http://www.w3.org/2000/svg">
+          \(content)
+          <rect x="1" y="1" width="\(size - 2)" height="\(size - 2)" fill="none" stroke="black"/>
+        </svg>
+        """.utf8)
+    }
+
+    private func equivalentSVG(_ data: Data, name: String, resources: [String: SVGResource], usingCoreText: Bool,
                                explicitBoldItalic: Bool) throws -> Data {
         if name.hasPrefix("painting/marker/"), Self.markerOutlines.contains(URL(fileURLWithPath: name).lastPathComponent) {
             return try explicitMarkerSVG(data, caseName: URL(fileURLWithPath: name).lastPathComponent)
@@ -359,6 +372,41 @@ final class ResvgSuiteTests: XCTestCase {
                             ("<!-- image frame -->", join)]
         case "structure/style/external-CSS.svg":
             replacements = [(#"@import "../../../resources/green.css""#, "#rect1 { fill: green; }")]
+        case "structure/image/float-size.svg":
+            // The square JPEG fits the 64.5 × 63.5 box at 63.5 × 63.5,
+            // leaving half a unit of padding on each horizontal side.
+            return framedSVG(size: 80, content: """
+            <image href="../../../resources/image.jpg" x="8.5" y="8" width="63.5" height="63.5"
+                   preserveAspectRatio="none"/>
+            """)
+        case let value where Self.autoSizeVectorImages.contains(value):
+            // Inline the child paths with an explicit map from its 100 × 100 viewBox.
+            // The single-axis cases resolve to a 64 × 64 square. With neither
+            // axis set, this renderer uses the viewBox dimensions.
+            let size = name.hasSuffix("no-width-and-height-on-svg.svg") ? 100 : 64
+            let resource = try XCTUnwrap(resources["resources/image.svg"], name)
+            let image = String(decoding: resource.bytes, as: UTF8.self)
+            let start = try XCTUnwrap(image.firstIndex(of: ">"), name)
+            let end = try XCTUnwrap(image.range(of: "</svg>", options: .backwards), name).lowerBound
+            return framedSVG(size: 80, content: """
+            <svg x="8" y="8" width="\(size)" height="\(size)" viewBox="0 0 100 100" overflow="hidden">
+              \(image[image.index(after: start)..<end])
+            </svg>
+            """)
+        case "structure/image/url-to-png.svg", "structure/image/url-to-svg.svg":
+            // Remote URLs are outside the fixture's supplied resource set.
+            return framedSVG(size: 80)
+        case "structure/svg/funcIRI-parsing.svg", "structure/svg/funcIRI-with-invalid-characters.svg":
+            // Replace the test URI with a simple fragment and the default unit-box
+            // gradient with its absolute coordinates on the 160-unit rectangle.
+            return framedSVG(size: 200, content: """
+            <linearGradient id="ramp" gradientUnits="userSpaceOnUse" x1="20" x2="180" y1="20" y2="20">
+              <stop stop-color="white"/><stop offset="1" stop-color="black"/>
+            </linearGradient>
+            <rect x="20" y="20" width="160" height="160" fill="url(#ramp)"/>
+            """)
+        case "structure/svg/invalid-id-attribute-1.svg", "structure/svg/invalid-id-attribute-2.svg":
+            return framedSVG(size: 200, content: #"<rect x="20" y="20" width="160" height="160" fill="green"/>"#)
         case "filters/filter/in=FillPaint-on-g-without-children.svg":
             replacements = [(#"in="FillPaint""#, #"in="SourceGraphic""#),
                             (##"<g id="g1" fill="url(#patt1)" filter="url(#filter1)"/>"##,
@@ -1147,11 +1195,12 @@ final class ResvgSuiteTests: XCTestCase {
         let filterList = result.name == Self.repeatFilterURL || result.name == Self.grayscaleAfterURL
         let rootFilter = result.name == Self.rootFilter
         let explicitClipOutline = result.name == Self.viewBoxCircleClip || result.name == Self.rootViewBoxClip
+        let explicitImageGeometry = Self.autoSizeVectorImages.contains(result.name)
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
-                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline,
+                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline || explicitImageGeometry,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
         var saturationOutliersInRange = true
@@ -1193,6 +1242,7 @@ final class ResvgSuiteTests: XCTestCase {
             return
         }
         if rootFilter { return } // Keep byte equality with the explicitly filtered group.
+        if explicitImageGeometry { return } // Report differences between the vector image and inline geometry.
         if explicitClipOutline {
             if result.name == Self.viewBoxCircleClip {
                 // The circle shorthand and the explicit intersection arcs differ at a few edge samples.
@@ -1338,7 +1388,7 @@ final class ResvgSuiteTests: XCTestCase {
             } else if [Self.coordinateAnchor, Self.negativeLetterSpacing, Self.negativeWordSpacing].contains(name) {
                 control = try positionedTextReference(data, name: name, resources: resources, text: text, actual: scene)
             } else {
-                control = try equivalentSVG(data, name: name, usingCoreText: usingCoreText,
+                control = try equivalentSVG(data, name: name, resources: resources, usingCoreText: usingCoreText,
                                             explicitBoldItalic: explicitBoldItalic)
             }
             let document = try SVGDocument(data: control,

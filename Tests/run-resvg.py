@@ -82,6 +82,12 @@ LEGACY_IMAGE_CLIP = "masking/clip/simple-case.svg"
 VIEW_BOX_CIRCLE_CLIP = "masking/clipPath/circle-shorthand-with-view-box.svg"
 ROOT_VIEW_BOX_CLIP = "masking/clipPath/on-the-root-svg-without-size.svg"
 CLIP_GEOMETRY_CONTROLS = {LEGACY_IMAGE_CLIP, VIEW_BOX_CIRCLE_CLIP, ROOT_VIEW_BOX_CLIP}
+STRUCTURE_PLACEHOLDERS = {"structure/image/" + name + ".svg" for name in (
+    "float-size", "no-height-on-svg", "no-width-on-svg", "no-width-and-height-on-svg",
+)} | {"structure/svg/" + name + ".svg" for name in (
+    "funcIRI-parsing", "funcIRI-with-invalid-characters", "invalid-id-attribute-1", "invalid-id-attribute-2",
+)}
+STRUCTURE_CONTROLS = STRUCTURE_PLACEHOLDERS | {"structure/image/url-to-png.svg", "structure/image/url-to-svg.svg"}
 REMAINING_FILTER_CONTROLS = {
     "filters/enable-background/with-mask.svg",
     "filters/feColorMatrix/type=saturate-with-a-large-coefficient.svg",
@@ -132,6 +138,7 @@ PLACEHOLDER_CASES |= CONVOLUTION_PLACEHOLDERS
 PLACEHOLDER_CASES.add(REPEATED_FILTER_URL)
 PLACEHOLDER_CASES |= REMAINING_FILTER_CONTROLS
 PLACEHOLDER_CASES.add(ROOT_VIEW_BOX_CLIP)
+PLACEHOLDER_CASES |= STRUCTURE_PLACEHOLDERS
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -1008,7 +1015,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
             or case in PAINT_SERVER_CONTROLS or case in CONVOLUTION_CONTROLS or case in FILTER_LIST_CONTROLS
-            or case in REMAINING_FILTER_CONTROLS or case in CLIP_GEOMETRY_CONTROLS
+            or case in REMAINING_FILTER_CONTROLS or case in CLIP_GEOMETRY_CONTROLS or case in STRUCTURE_CONTROLS
             or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -1023,6 +1030,7 @@ def equivalent_cases(text_backend, profile):
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
     shared |= CLIP_GEOMETRY_CONTROLS
+    shared |= STRUCTURE_CONTROLS
     shared |= PAINT_INPUT_PLACEHOLDERS
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()

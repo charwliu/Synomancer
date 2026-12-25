@@ -260,7 +260,7 @@ extension SceneBuilder {
             guard !activeExternalDocuments.contains(doc.source) else { return ([], visible) }
             let child = try externalBuilder(doc, viewport: size)
             child.output = Output(target: child.viewport, toScene: try Geometry64.compose(output.toScene, Geometry64.compose(world, local)))
-            let scene = try child.build()
+            let scene = try child.build(asImage: true)
             try adoptExternal(child)
             commands = [.push(key("image"), local)] + scene.commands + [.pop]
         }
