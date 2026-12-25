@@ -174,7 +174,7 @@ final class Planner {
                     draw = { ctx in for fill in ink { fill(ctx) } }
                     break
                 }
-                let path = try GraphicsCG.path(elements)
+                let path = try systemPath(elements)
                 let mapping = try GraphicsCG.transform(placement)
                 let tileDevice = mapping.concatenating(scale)
                 let content = try definition(id, device: tileDevice, viewport: mapping.concatenating(world), depth: depth)
@@ -246,20 +246,23 @@ final class Planner {
     }
 }
 
-// SVG permits empty subpaths. CGPath coalesces consecutive moves and
-// closes, which the lossless GraphicsCG bridge deliberately rejects.
 private func systemPath(_ path: [PathElement2D]) throws -> CGPath {
-    do { return try GraphicsCG.path(path) }
-    catch ResourceError.unsupported {
-        var compact = [PathElement2D]()
-        for element in path {
-            switch (compact.last, element) {
-            case (.move?, .move): compact.removeLast()
-            case (.close?, .close): continue
-            default: break
+    var elements: [PathElement2D] = []
+    var subpathStart: Point2D?
+    for element in path {
+        switch element {
+        case .move(let point):
+            if case .move? = elements.last { elements.removeLast() }
+            subpathStart = point
+        case .close:
+            if case .close? = elements.last { continue }
+        case .line, .quad, .cubic:
+            // Quartz fill needs an explicit subpath start after a close.
+            if case .close? = elements.last, let subpathStart {
+                elements.append(.move(subpathStart))
             }
-            compact.append(element)
         }
-        return try GraphicsCG.path(compact)
+        elements.append(element)
     }
+    return try GraphicsCG.path(elements)
 }

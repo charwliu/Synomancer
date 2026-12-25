@@ -2503,6 +2503,19 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 整图裁切核查普通输出。
 [前缀复用与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十一阶段闭合路径填充与图片最近邻采样
+
+`M-L-Z-L-L.svg` 在闭合命令之后继续绘制时，下一子路径应从前一子路径的起点开始。
+Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相对线段复现问题，以显式
+起点和绝对坐标对照填充，并检查两个内部 Alpha 样点。
+[SVG 2 闭合命令](https://www.w3.org/TR/SVG2/paths.html#PathDataClosePathCommand)
+
+图片测试以九个已知的 RGBA 纹素计算参考图。目标像素中心分别以原尺寸、整数倍和
+非整数倍映射到该网格。原非整数用例的三个边界 Alpha 为 192、255、0，按最近邻
+采样应为 255、64、32。普通 `image` 和滤镜 `feImage` 均检查 Alpha 样点、整图 RGBA
+以及 Metal 局部重放与整图裁切的一致性。
+[几何和 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

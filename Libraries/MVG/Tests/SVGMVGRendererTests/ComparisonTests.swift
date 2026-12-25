@@ -343,6 +343,75 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(output[4 * (24 * 64 + 40) + 3], 0)
     }
 
+    func testFillContinuesFromClosedSubpathOrigin() async throws {
+        let actual = try scene("""
+        <svg width="200" height="200">
+          <path fill="green" d="M10 10 L10 20 L20 10 z l90 90 l20 0"/>
+        </svg>
+        """)
+        let expected = try scene("""
+        <svg width="200" height="200">
+          <path fill="green" d="M10 10 L10 20 L20 10 Z M10 10 L100 100 L120 100"/>
+        </svg>
+        """)
+        let systemActual = try system(actual, 200, 200)
+        let systemExpected = try system(expected, 200, 200)
+        XCTAssertEqual(systemActual[(10 * 200 + 12) * 4 + 3], 255)
+        XCTAssertEqual(systemActual[(11 * 200 + 19) * 4 + 3], 0)
+        XCTAssertTrue(systemActual == systemExpected)
+        let metalActual = try await compare(actual, label: "fill-after-close")
+        let metalExpected = try await compare(expected, label: "fill-explicit-subpaths")
+        XCTAssertTrue(metalActual == metalExpected)
+    }
+
+    func testNearestImagesSamplePixelCenters() async throws {
+        // A 3 × 3 synthetic PNG with distinct colors and alpha in both axes.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAJklEQVR4nGP4z8DQwPCf4QADw///YMQABEAqASTg8P///wVAEQUARaMRkj+lnKUAAAAASUVORK5CYII="
+        let texels: [[UInt8]] = [
+            [128, 0, 0, 128], [0, 192, 0, 192], [0, 0, 255, 255],
+            [255, 255, 0, 255], [0, 0, 0, 0], [96, 0, 96, 96],
+            [0, 64, 64, 64], [160, 160, 160, 160], [32, 0, 0, 32],
+        ]
+        let clear: [UInt8] = [0, 0, 0, 0]
+        let axisOrigin = 8
+        for extent in [3, 12, 23] {
+            let frame = "x=\"8\" y=\"8\" width=\"\(extent)\" height=\"\(extent)\""
+            let sampling = """
+            image-rendering="optimizeSpeed" href="data:image/png;base64,\(png)"
+            """
+            let expected = (0..<40 * 40).flatMap { pixel in
+                let x = pixel % 40 - axisOrigin, y = pixel / 40 - axisOrigin
+                guard (0..<extent).contains(x), (0..<extent).contains(y) else { return clear }
+                // Map (x + 0.5, y + 0.5) to the 3 × 3 source grid.
+                let column = (2 * x + 1) * 3 / (2 * extent)
+                let row = (2 * y + 1) * 3 / (2 * extent)
+                return texels[row * 3 + column]
+            }
+            let image = "<image \(frame) \(sampling)/>"
+            let filter = """
+            <defs>
+              <filter id="f" filterUnits="userSpaceOnUse" \(frame)>
+                <feImage \(frame) \(sampling)/>
+              </filter>
+            </defs>
+            <rect \(frame) filter="url(#f)"/>
+            """
+            for (name, content) in [("image", image), ("feImage", filter)] {
+                let label = "nearest-\(name)-\(extent)"
+                let imageScene = try scene("<svg width=\"40\" height=\"40\">\(content)</svg>")
+                let systemActual = try system(imageScene, 40, 40)
+                XCTAssertTrue(systemActual == expected, label)
+                let region = try PixelRegion(x: 13, y: 11, width: 15, height: 17)
+                let metalActual = try await compare(imageScene, label: label, replayRegions: [region])
+                if extent == 23 {
+                    let samples = [(23, 12), (12, 23), (23, 23)]
+                    XCTAssertEqual(samples.map { metalActual[($0.1 * 40 + $0.0) * 4 + 3] }, [255, 64, 32], label)
+                }
+                XCTAssertTrue(metalActual == expected, label)
+            }
+        }
+    }
+
     func testEmbeddedSVGUsesImageAspectRatio() async throws {
         let source = """
         <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="10 20 20 20">

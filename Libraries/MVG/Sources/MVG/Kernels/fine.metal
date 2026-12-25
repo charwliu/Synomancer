@@ -436,8 +436,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                     if (area[i] != 0.0) {
-                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y);
-                        // 将像素坐标变换到图像的 UV 坐标。
+                        // 将目标像素中心变换到源图像的纹素坐标。
+                        float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
                         float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
                         atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
                         atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
