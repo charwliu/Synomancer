@@ -2516,6 +2516,20 @@ Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相�
 以及 Metal 局部重放与整图裁切的一致性。
 [几何和 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百四十二阶段 SVG 图片采样模式的样式继承
+
+`image-rendering` 表现属性、样式表和内联声明参与同一层叠。普通图片读取场景中的
+计算样式，`feImage` 沿滤镜定义的祖先继承。计算值为 `optimizeSpeed` 的位图使用
+最近邻。自动模式及其他绘制提示沿用默认插值。节点缓存区分采样模式，同一个图片
+节点可分别由采用最近邻和默认插值的 `use` 实例引用。
+
+独立对照按目标像素中心读取已知 RGBA 纹素。修复前，声明在内联 CSS 或祖先上的
+`optimizeSpeed` 产生相同的错误插值。两个 Alpha 样点在系统后端为 224 和 48，
+在 Metal 后端为 226 和 51，独立参考为 255 和 96。修复后，两类图像的三种声明方式
+均与独立参考逐字节一致。专项回归还覆盖无效声明、优先级及 `use` 中的 `initial`。
+[像素和样式回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[SVG 图片绘制提示](https://www.w3.org/TR/SVG11/painting.html#ImageRenderingProperty)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

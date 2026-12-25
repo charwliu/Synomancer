@@ -62,6 +62,11 @@ enum ImageContent {
     }
 }
 
+struct ImageNodeKey: Hashable {
+    let node: Int
+    let nearest: Bool
+}
+
 // Accept one complete gzip member. Account for actual output, never trust ISIZE.
 private func inflateSVG(_ bytes: Data, limit: Int) throws -> Data {
     guard let count = UInt32(exactly: bytes.count) else { throw SVGError.limitExceeded }
@@ -95,11 +100,11 @@ extension SceneBuilder {
      * @brief 按 `href` 解析、缓存并解码 SVG 引用的内联或外部供给图像资源。
      *
      * @param href 图像引用地址（支持内联 Base64 `data:` URI 或已供给的本地相对资源键）。
+     * @param nearest 是否使用最近邻采样。
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    private func resource(_ href: String, node: Element) throws -> ImageContent {
-        let nearest = node.attributes["image-rendering"]?.lowercased() == "optimizespeed"
+    private func resource(_ href: String, nearest: Bool) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
         let payload: String?
@@ -160,6 +165,15 @@ extension SceneBuilder {
         return .raster(result)
     }
 
+    private func imageResource(_ href: String, at node: Int, style: CSSComputedStyle) throws -> ImageContent {
+        let nearest = style["image-rendering"]?.tokens.lowercased() == "optimizespeed"
+        let key = ImageNodeKey(node: node, nearest: nearest)
+        if let cached = nodeImages[key] { return cached }
+        let content = try resource(href, nearest: nearest)
+        nodeImages[key] = content
+        return content
+    }
+
     /**
      * @brief 解析并绘制 `<image>` 元素，生成图像命令、必要时的裁剪组、命中区域与无障碍标签。
      *
@@ -194,12 +208,11 @@ extension SceneBuilder {
         }
         if !visible, let w, let h { return try targetRect(width: w, height: h) }
         let image: ImageContent
-        do { image = try nodeImages[id] ?? resource(href, node: node) }
+        do { image = try imageResource(href, at: id, style: shapes.style) }
         catch SVGError.missingResource where !visible || !activeExternalDocuments.isEmpty { return nil }
         catch SVGError.unsupported where !visible { return nil }
         catch SVGError.invalidDocument where !visible { return nil }
         if case .vector(let child) = image, activeExternalDocuments.contains(child.source) { return nil }
-        nodeImages[id] = image
         let size = image.size
         let ratio = size.width / size.height
         let width = w ?? h.map { $0 * ratio } ?? size.width
@@ -235,8 +248,7 @@ extension SceneBuilder {
             try reserve(visible, in: world)
             return try cropped(content.commands, to: visible)
         }
-        let content = try nodeImages[id] ?? resource(href, node: node)
-        nodeImages[id] = content
+        let content = try imageResource(href, at: id, style: gradients.style(id))
         return try imageCommands(content, target: target, node: node, world: world).0
     }
 

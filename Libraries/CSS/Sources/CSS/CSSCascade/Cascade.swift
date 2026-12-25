@@ -328,7 +328,7 @@ private enum Properties {
         "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "font-size-adjust",
         "text-underline-offset", "line-height", "letter-spacing", "kerning", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "visibility",
-        "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events",
+        "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events", "image-rendering",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
         "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor", "dominant-baseline",
         "marker-start", "marker-mid", "marker-end", "paint-order", "lighting-color", "color-interpolation", "color-interpolation-filters", "clip-rule"
@@ -341,7 +341,7 @@ private enum Properties {
         "font-size": "medium", "font-family": "serif", "font-weight": "normal", "font-style": "normal",
         "font-stretch": "normal", "font-variant": "normal", "line-height": "normal", "white-space": "normal",
         "letter-spacing": "normal", "kerning": "auto", "word-spacing": "normal", "text-align": "start", "text-indent": "0px",
-        "background-color": "transparent", "background-image": "none", "overflow-x": "visible",
+        "background-color": "transparent", "background-image": "none", "image-rendering": "auto", "overflow-x": "visible",
         "overflow-y": "visible", "width": "auto", "height": "auto", "min-width": "auto", "min-height": "auto",
         "max-width": "none", "max-height": "none", "top": "auto", "left": "auto", "right": "auto", "bottom": "auto"
     ]
@@ -402,6 +402,10 @@ private enum Properties {
         case "mask-type":
             let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return keyword != "alpha" && keyword != "luminance" && !CSSSyntax.wide(keyword)
+        case "image-rendering":
+            let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !CSSSyntax.wide(keyword) &&
+                !["auto", "optimizespeed", "optimizequality", "smooth", "high-quality", "crisp-edges", "pixelated"].contains(keyword)
         case "font-stretch", "font-variation-settings":
             let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if CSSSyntax.wide(tokens) { return false }

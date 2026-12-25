@@ -152,8 +152,8 @@ final class SceneBuilder {
     let supplied: [String: SVGResource]
     /// @brief 按资源键缓存的已解码图像资源映射。
     var images: [String: ImageResource] = [:]
-    /// @brief 按 `<image>` 节点索引缓存的已解析图像资源映射。
-    var nodeImages: [Int: ImageContent] = [:]
+    /// @brief 按图像节点和采样模式缓存已解析的资源。
+    var nodeImages: [ImageNodeKey: ImageContent] = [:]
     var nearestImages = Set<ImageID>()
     var embeddedDocuments: [String: SVGDocument] = [:]
     var textReferenceDocuments: [String: SVGDocument] = [:]

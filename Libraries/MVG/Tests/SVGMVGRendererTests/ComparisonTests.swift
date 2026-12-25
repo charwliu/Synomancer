@@ -13,6 +13,9 @@ import XCTest
 
 @MainActor
 final class ComparisonTests: XCTestCase {
+    // A 3 × 3 synthetic PNG with distinct colors and alpha in both axes.
+    private static let samplingPNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAJklEQVR4nGP4z8DQwPCf4QADw///YMQABEAqASTg8P///wVAEQUARaMRkj+lnKUAAAAASUVORK5CYII="
+
     private func scene(_ xml: String, limits: SVGLimits? = nil) throws -> SVGScene {
         let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: limits ?? SVGLimits())
         return try doc.scene(text: SVGCoreTextProvider())
@@ -365,8 +368,6 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testNearestImagesSamplePixelCenters() async throws {
-        // A 3 × 3 synthetic PNG with distinct colors and alpha in both axes.
-        let png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAJklEQVR4nGP4z8DQwPCf4QADw///YMQABEAqASTg8P///wVAEQUARaMRkj+lnKUAAAAASUVORK5CYII="
         let texels: [[UInt8]] = [
             [128, 0, 0, 128], [0, 192, 0, 192], [0, 0, 255, 255],
             [255, 255, 0, 255], [0, 0, 0, 0], [96, 0, 96, 96],
@@ -377,7 +378,7 @@ final class ComparisonTests: XCTestCase {
         for extent in [3, 12, 23] {
             let frame = "x=\"8\" y=\"8\" width=\"\(extent)\" height=\"\(extent)\""
             let sampling = """
-            image-rendering="optimizeSpeed" href="data:image/png;base64,\(png)"
+            image-rendering="optimizeSpeed" href="data:image/png;base64,\(Self.samplingPNG)"
             """
             let expected = (0..<40 * 40).flatMap { pixel in
                 let x = pixel % 40 - axisOrigin, y = pixel / 40 - axisOrigin
@@ -410,6 +411,57 @@ final class ComparisonTests: XCTestCase {
                 XCTAssertTrue(metalActual == expected, label)
             }
         }
+    }
+
+    func testImageRenderingUsesCascadeAndInstanceStyle() async throws {
+        let frame = #"x="8" y="8" width="23" height="23""#
+        let asset = #"\#(frame) href="data:image/png;base64,\#(Self.samplingPNG)""#
+        let actual = try scene("""
+        <svg width="120" height="80">
+          <style>.nearest { image-rendering: OpTiMiZeSpEeD; image-rendering: invalid }</style>
+          <defs>
+            <image id="shared" \(asset)/>
+            <filter id="f" filterUnits="userSpaceOnUse" class="nearest" \(frame)>
+              <feImage style="image-rendering: inherit" \(asset)/>
+            </filter>
+          </defs>
+          <g class="nearest"><image \(asset)/></g>
+          <g transform="translate(40 0)"><rect \(frame) filter="url(#f)"/></g>
+          <g transform="translate(80 0)">
+            <image image-rendering="optimizeQuality" style="image-rendering: optimizeSpeed" \(asset)/>
+          </g>
+          <g class="nearest" transform="translate(0 40)">
+            <use href="#shared"/>
+            <use href="#shared" x="40" style="image-rendering: initial"/>
+            <use href="#shared" x="80"/>
+          </g>
+        </svg>
+        """)
+        let nearest = #"<image image-rendering="optimizeSpeed" \#(asset)/>"#
+        let expected = try scene("""
+        <svg width="120" height="80">
+          \(nearest)
+          <g transform="translate(40 0)">\(nearest)</g>
+          <g transform="translate(80 0)">\(nearest)</g>
+          <g transform="translate(0 40)">\(nearest)</g>
+          <g transform="translate(40 40)"><image \(asset)/></g>
+          <g transform="translate(80 40)">\(nearest)</g>
+        </svg>
+        """)
+        let systemActual = try system(actual, 120, 80)
+        let systemExpected = try system(expected, 120, 80)
+        XCTAssertTrue(systemActual == systemExpected)
+        let metalActual = try await compare(actual, label: "image-rendering-css")
+        let metalExpected = try await compare(expected, label: "image-rendering-attributes")
+        XCTAssertTrue(metalActual == metalExpected)
+        let nearestX = [23, 63, 103]
+        for x in nearestX {
+            XCTAssertEqual(systemActual[(12 * 120 + x) * 4 + 3], 255)
+            XCTAssertEqual(metalActual[(12 * 120 + x) * 4 + 3], 255)
+        }
+        XCTAssertEqual(metalActual[(52 * 120 + 23) * 4 + 3], 255)
+        XCTAssertLessThan(metalActual[(52 * 120 + 63) * 4 + 3], 255)
+        XCTAssertEqual(metalActual[(52 * 120 + 103) * 4 + 3], 255)
     }
 
     func testEmbeddedSVGUsesImageAspectRatio() async throws {
