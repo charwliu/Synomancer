@@ -289,6 +289,60 @@ struct SpeechPlaybackTests {
         let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
         precondition(english.count == 1 && english[0].voice?.language == "en-US")
         precondition(english.map { SpeechReadingVoice.spokenText($0, usesQwen: false) } == ["A book that I read."])
+        let inches = "+ 1/512 inch\n+ 1/1,024 inch + 1/2,048 inch + 1/4,096 inch + 1/8,192 inch + 1/16,384 inch"
+            + " + 1/32,768 inch + 1/65,536 inch + 1/131,072 inch + 1/262,144 inch …"
+        let inchRun = SpeechReadingVoice.runs(text: inches, language: nil, available: [], usesQwen: true)[0]
+        precondition(inchRun.text == inches && inchRun.voice?.language == "en-US")
+        let inchPassages = SpeechReadingVoice.spokenPassages(inchRun, usesQwen: true)
+        let expectedInches = [
+            "Plus a five hundred twelfth of an inch",
+            "Plus a one thousand twenty-fourth of an inch.",
+            "Plus a two thousand forty-eighth of an inch.",
+            "Plus a four thousand ninety-sixth of an inch.",
+            "Plus an eight thousand one hundred ninety-second of an inch.",
+            "Plus a sixteen thousand three hundred eighty-fourth of an inch.",
+            "Plus a thirty-two thousand seven hundred sixty-eighth of an inch.",
+            "Plus a sixty-five thousand five hundred thirty-sixth of an inch.",
+            "Plus a one hundred thirty-one thousand seventy-second of an inch.",
+            "Plus a two hundred sixty-two thousand one hundred forty-fourth of an inch",
+        ]
+        precondition(inchPassages == expectedInches, "Unexpected inch narration: \(inchPassages)")
+        precondition(SpeechReadingVoice.spokenPassages(inchRun, usesQwen: false) == [String(inches.dropLast(2))])
+        let mixedNumerators = SpeechReadingVoice.runs(text: "3/8 inches + 1/2 inch", language: "en-US", available: [])[0]
+        precondition(SpeechReadingVoice.spokenPassages(mixedNumerators, usesQwen: true)
+                     == ["three eighths of an inch.", "Plus a half of an inch"])
+        let fractionCases: [(String, [String])] = [
+            ("1/2", ["one half"]),
+            ("3/4 cup", ["three quarters of a cup"]),
+            ("1/2hour", ["a half of an hour"]),
+            ("1/2 hour", ["a half of an hour"]),
+            ("1/2 hr", ["a half of an hour"]),
+            ("1/2 L + 2/3 kg + 7/8", ["a half of a liter.", "Plus two thirds of a kilogram.", "Plus seven eighths"]),
+            ("Use 3⁄4 sample plus 1／2.", ["Use three quarters sample plus one half."]),
+            ("Work on 1/2 of the batch.", ["Work on one half of the batch."]),
+            ("3/1 ft", ["three feet"]),
+            ("Add 1/2 cup.\nThen stir.", ["Add a half of a cup.\nThen stir."]),
+        ]
+        for (source, expected) in fractionCases {
+            let run = SpeechReadingVoice.runs(text: source, language: "en-US", available: [], usesQwen: true)[0]
+            precondition(run.text == source)
+            let passages = SpeechReadingVoice.spokenPassages(run, usesQwen: true)
+            precondition(passages == expected, "Unexpected fraction narration for \(source): \(passages)")
+        }
+        let untaggedFraction = SpeechReadingVoice.runs(text: "1/2", language: nil, available: [], usesQwen: true)[0]
+        precondition(untaggedFraction.voice?.language == "en-US")
+        precondition(SpeechReadingVoice.spokenPassages(untaggedFraction, usesQwen: false) == ["1/2"])
+        for source in [
+            "Date: 12/25", "on 12/25", "12/25/2026", "2026/12/25", "12 / 25 / 2026",
+            "version 1/2", "v1/2", "1.2/3.4", "build 1/2", "version 1/2.0",
+            "/tmp/1/2", "docs/1/2.pdf", "1/2.txt", #"C:\tmp\1/2"#, "https://example.test/1/2",
+            "1/0", "0/0", "01/02", "1/2 + 2/0", "1/2/3", "3/4/2026 + 1/0",
+        ] {
+            let run = SpeechReadingVoice.runs(text: source, language: "en-US", available: [])[0]
+            let unchanged = SpeechReadingVoice.spokenPassages(run, usesQwen: false)
+            precondition(SpeechReadingVoice.spokenPassages(run, usesQwen: true) == unchanged,
+                         "Treated as a fraction: \(source)")
+        }
         for (source, language) in [
             ("嘎！", "zh-CN"), ("“嘎！”", "zh-CN"), ("嘿！", "zh-CN"), ("“嘿！”", "zh-CN"),
             ("Help!", "en-US"), ("“Help!”", "en-US"), ("“嘿！”劳莉追着那只鸟跑。", "zh-CN"),

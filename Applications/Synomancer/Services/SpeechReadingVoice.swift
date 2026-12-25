@@ -19,10 +19,36 @@ enum SpeechReadingVoice {
         pattern: #"(?<=\p{Han})\h+(?=\p{Latin})|(?<=\p{Latin})\h+(?=\p{Han})"#)
     private static let fractionQuantityPattern = #"([0-9]+)\h*[/⁄／]\h*([0-9]+)\h*(英寸|英尺|毫米|厘米|公分|分米|千米|公里|公尺|米|千克|公斤|毫克|克|毫升|公升|升|毫秒|分钟|小時|小时|秒)"#
     private static let fractionQuantity = try! NSRegularExpression(pattern: fractionQuantityPattern)
-    private static let fractionSum = {
-        let added = #"[+＋]\h*\#(fractionQuantityPattern)"#
-        return try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}/⁄／.−-])(?:\#(added)(?:\h*\#(added))*|\#(fractionQuantityPattern)(?:\h*\#(added))+)"#)
+    private static let fractionSum = fractionSumPattern(for: fractionQuantityPattern)
+    private static let englishMeasurePlurals = ["foot": "feet", "inch": "inches"]
+    private static let englishMeasureNames: [String: String] = {
+        var units = [
+            "ft": "foot", "yd": "yard", "mi": "mile", "mm": "millimeter", "cm": "centimeter", "m": "meter",
+            "km": "kilometer", "mg": "milligram", "g": "gram", "kg": "kilogram", "oz": "ounce", "lb": "pound",
+            "lbs": "pound", "ml": "milliliter", "l": "liter", "tsp": "teaspoon", "tbsp": "tablespoon",
+            "pt": "pint", "qt": "quart", "gal": "gallon", "ms": "millisecond", "s": "second",
+            "sec": "second", "min": "minute", "hr": "hour", "inch": "inch", "cup": "cup", "day": "day",
+        ]
+        for name in Set(units.values) {
+            units[name] = name
+            units[englishMeasurePlurals[name] ?? name + "s"] = name
+        }
+        return units
     }()
+    private static let englishFractionTerm = {
+        let integer = #"(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|0|[1-9][0-9]*)"#
+        // Expand common abbreviations. Ordinary unit words can follow the fraction in the source.
+        let units = englishMeasureNames.keys.sorted().joined(separator: "|")
+        return #"(?<![\p{L}\p{N}/⁄／\\._:=%−-])(?<![0-9],)(\#(integer))\h*[/⁄／]\h*(\#(integer))(?:\h*((?i:\#(units))))?(?![\p{L}\p{N}/⁄／\\_:=%-]|[.,][\p{L}\p{N}]|\h*[/⁄／\\])"#
+    }()
+    private static let englishFractionQuantity = try! NSRegularExpression(pattern: englishFractionTerm)
+    private static let englishFractions = try! NSRegularExpression(
+        pattern: #"(?:[+＋]\s*)?\#(englishFractionTerm)(?:\s*[+＋]\s*\#(englishFractionTerm))*"#)
+    private static let nonFractionPrefix = try! NSRegularExpression(
+        pattern: #"(?i)(?:[/⁄／\\]\h*|\b(?:date|version|ver\.?|v|build|path|release)\h*[:=]?\h+)\z"#)
+    private static let datePrefix = try! NSRegularExpression(pattern: #"(?i)\b(?:on|dated|until|since)\h+\z"#)
+    private static let fractionOfSuffix = try! NSRegularExpression(pattern: #"(?i)\A\h+of\b"#)
+    private static let fractionPassageBreak = "\u{1e}"
     private static let letterNames = [
         "ay", "bee", "see", "dee", "ee", "eff", "gee", "aitch", "eye", "jay", "kay", "ell", "em",
         "en", "oh", "pee", "cue", "ar", "ess", "tee", "you", "vee", "double you", "ex", "why", "zee"
@@ -42,7 +68,8 @@ enum SpeechReadingVoice {
         return selected.languageCode == requested.languageCode && selected.script == requested.script ? preferred : resolved
     }
 
-    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice]) -> [Run] {
+    static func runs(text: String, language: String?, available: [AVSpeechSynthesisVoice],
+                     usesQwen: Bool = false) -> [Run] {
         let code = language.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
         let voice: AVSpeechSynthesisVoice?
         if let context = chineseContextLanguage(for: text, preferredLanguage: language) {
@@ -51,12 +78,18 @@ enum SpeechReadingVoice {
             let containsHan = text.unicodeScalars.contains { $0.properties.isIdeographic }
             let looksEnglish = NLLanguageRecognizer.dominantLanguage(for: text) == .english
                 || identifier.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+                || (usesQwen && hasEnglishFraction(text))
             voice = !containsHan && looksEnglish
                 ? resolve("en-US", available: available) : resolve(text: text, language: language, available: available)
         } else {
             voice = resolve(text: text, language: language, available: available)
         }
         return [.init(text: text, voice: voice)]
+    }
+
+    static func spokenPassages(_ run: Run, usesQwen: Bool) -> [String] {
+        spokenText(run, usesQwen: usesQwen, fractionBreak: fractionPassageBreak)
+            .components(separatedBy: fractionPassageBreak)
     }
 
     static func chineseContextLanguage(for text: String, preferredLanguage: String?) -> String? {
@@ -68,11 +101,16 @@ enum SpeechReadingVoice {
     }
 
     /// Normalize synthesis input while keeping cursor positions and highlights on the original text.
-    static func spokenText(_ run: Run, usesQwen: Bool) -> String {
+    static func spokenText(_ run: Run, usesQwen: Bool, fractionBreak: String = "\n") -> String {
         let code = run.voice.flatMap { Locale.Language(identifier: $0.language).languageCode?.identifier }
         let cleaned = replacing(bulletPrefix, in: readableText(run.text)) { _, _ in "" }
         let paused = ellipsisPauses(in: cleaned, chinese: code == "zh")
-        let text = code == "zh" ? chineseFractionSums(in: paused) : paused
+        let text: String
+        switch code {
+        case "zh": text = chineseFractionSums(in: paused)
+        case "en" where usesQwen: text = englishFractionSpeech(in: paused, passageBreak: fractionBreak)
+        default: text = paused
+        }
         guard code == "en" || (code == "zh" && usesQwen) else { return text }
         let mandarin = code == "zh"
         let input = mandarin ? replacing(hanLatinSpacing, in: text) { _, _ in "" } : englishLetterNames(in: text, run: run)
@@ -121,6 +159,15 @@ enum SpeechReadingVoice {
         }
     }
 
+    private static func fractionSumPattern(for term: String) -> NSRegularExpression {
+        let added = #"[+＋]\h*\#(term)"#
+        return try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}/⁄／.−-])(?:\#(added)(?:\h*\#(added))*|\#(term)(?:\h*\#(added))+)"#)
+    }
+
+    private static func hasEnglishFraction(_ text: String) -> Bool {
+        englishFractions.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     private static func chineseFractionSums(in text: String) -> String {
         guard text.contains("+") || text.contains("＋") else { return text }
         let formatter = NumberFormatter()
@@ -141,6 +188,79 @@ enum SpeechReadingVoice {
             let prefix = expression.hasPrefix("+") || expression.hasPrefix("＋") ? "加" : ""
             return (prefix + terms.joined(separator: "，加")).replacingOccurrences(of: "〇", with: "零")
         }
+    }
+
+    private static func englishFractionSpeech(in text: String, passageBreak: String) -> String {
+        guard hasEnglishFraction(text) else { return text }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en-US")
+        formatter.numberStyle = .spellOut
+        let source = text as NSString
+        return replacing(englishFractions, in: text) { expression, range in
+            let prefix = source.substring(to: range.location)
+            if nonFractionPrefix.firstMatch(in: prefix, range: NSRange(location: 0, length: range.location)) != nil {
+                return expression
+            }
+
+            let raw = expression as NSString
+            let leadingPlus = expression.hasPrefix("+") || expression.hasPrefix("＋")
+            let matches = englishFractionQuantity.matches(in: expression, range: NSRange(location: 0, length: raw.length))
+            var terms: [String] = []
+            for match in matches {
+                func integer(_ capture: Int) -> Int64? {
+                    Int64(raw.substring(with: match.range(at: capture)).replacingOccurrences(of: ",", with: ""))
+                }
+                guard let numerator = integer(1), let denominator = integer(2), denominator > 0,
+                      let top = formatter.string(from: NSNumber(value: numerator)),
+                      let bottom = formatter.string(from: NSNumber(value: denominator)) else { return expression }
+                let unitRange = match.range(at: 3)
+                let unit = unitRange.location == NSNotFound ? nil
+                    : englishMeasureNames[raw.substring(with: unitRange).lowercased()]
+                if !leadingPlus, matches.count == 1, unit == nil, (1...31).contains(numerator),
+                   (1...31).contains(denominator), min(numerator, denominator) <= 12,
+                   datePrefix.firstMatch(in: prefix, range: NSRange(location: 0, length: range.location)) != nil {
+                    let suffix = source.substring(from: NSMaxRange(range))
+                    if fractionOfSuffix.firstMatch(in: suffix, range: NSRange(suffix.startIndex..., in: suffix)) == nil {
+                        return expression
+                    }
+                }
+                if denominator == 1 {
+                    terms.append(unit.map {
+                        top + " " + (numerator == 1 ? $0 : englishMeasurePlurals[$0] ?? $0 + "s")
+                    } ?? top)
+                    continue
+                }
+                let part: String
+                switch denominator {
+                case 2: part = numerator == 1 ? "half" : "halves"
+                case 4: part = numerator == 1 ? "quarter" : "quarters"
+                default: part = englishOrdinal(bottom) + (numerator == 1 ? "" : "s")
+                }
+                let article = part.hasPrefix("eight") || part.hasPrefix("eleven") ? "an" : "a"
+                let fraction = "\(numerator == 1 && unit != nil ? article : top) \(part)"
+                let unitArticle = unit == "inch" || unit == "ounce" || unit == "hour" ? "an" : "a"
+                terms.append(unit.map { fraction + " of \(unitArticle) \($0)" } ?? fraction)
+            }
+            // The utterance boundary supplies the pause across an original line break.
+            // Keep a sentence pause when splitting several terms on the same line.
+            var spoken = (leadingPlus ? "Plus " : "") + (terms.first ?? "")
+            for index in terms.indices.dropFirst() {
+                let previousEnd = NSMaxRange(matches[index - 1].range)
+                let between = raw.substring(with: NSRange(location: previousEnd,
+                                                          length: matches[index].range.location - previousEnd))
+                if !between.contains(where: \.isNewline) { spoken += "." }
+                spoken += passageBreak + "Plus " + terms[index]
+            }
+            return spoken
+        }
+    }
+
+    private static func englishOrdinal(_ cardinal: String) -> String {
+        guard let last = cardinal.split(whereSeparator: { $0 == " " || $0 == "-" }).last else { return cardinal }
+        let irregular: [Substring: String] = ["one": "first", "two": "second", "three": "third", "five": "fifth",
+                                               "eight": "eighth", "nine": "ninth", "twelve": "twelfth"]
+        let ordinal = irregular[last] ?? (last.hasSuffix("y") ? last.dropLast() + "ieth" : String(last) + "th")
+        return cardinal.dropLast(last.count) + ordinal
     }
 
     private static func readableText(_ text: String) -> String {
