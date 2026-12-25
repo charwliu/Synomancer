@@ -153,6 +153,45 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testRectangularPatternRespectsCellAndTargetBounds() throws {
+        let source = try scene("""
+            <pattern id="p" x="1.25" y="2.5" width="5.5" height="4" patternUnits="userSpaceOnUse">
+              <rect x="3" y="1" width="4" height="2" fill="red"/>
+            </pattern>
+            <rect x="5" y="4" width="6" height="3" fill="url(#p)"/>
+            """)
+        func fills(_ scene: SVGScene, budget: inout Int) throws -> [[PathElement2D]]? {
+            for command in scene.commands {
+                if case .pattern(let path, _, let id, let tile, let mapping) = command {
+                    return try scene.rectangularPattern(path, content: id, tile: tile, toUser: mapping, budget: &budget)?
+                        .map { $0.0 }
+                }
+            }
+            XCTFail("Expected pattern command")
+            return nil
+        }
+        var budget = 100
+        let rectangles = try XCTUnwrap(fills(source, budget: &budget))
+        XCTAssertEqual(rectangles, [
+            [.move(.init(x: 5, y: 4)), .line(.init(x: 6.75, y: 4)), .line(.init(x: 6.75, y: 5.5)),
+             .line(.init(x: 5, y: 5.5)), .close],
+            [.move(.init(x: 9.75, y: 4)), .line(.init(x: 11, y: 4)), .line(.init(x: 11, y: 5.5)),
+             .line(.init(x: 9.75, y: 5.5)), .close]
+        ])
+        XCTAssertLessThan(budget, 100)
+        budget = 1
+        XCTAssertNil(try fills(source, budget: &budget))
+        let overlapping = try scene("""
+            <pattern id="p" width="5.5" height="4" patternUnits="userSpaceOnUse">
+              <rect width="6" height="3" fill="red"/>
+              <rect x="3" y="1" width="4" height="2" fill="green"/>
+            </pattern>
+            <rect x="5" y="4" width="6" height="3" fill="url(#p)"/>
+            """)
+        budget = 100
+        XCTAssertNil(try fills(overlapping, budget: &budget))
+    }
+
     func testPatternTemplateAndPerObjectBinding() throws {
         let result = try scene("""
         <pattern id="base" width="25%" height="50%" viewBox="0 0 10 10" preserveAspectRatio="none">

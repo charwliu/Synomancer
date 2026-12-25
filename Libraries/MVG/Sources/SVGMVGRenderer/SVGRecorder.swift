@@ -47,6 +47,7 @@ private final class Builder {
         let linear: Affine2D
     }
     var remaining = 100_000
+    private var remainingPatternGeometry = 100_000
     private var tiles: [TileKey: (list: DisplayList, cost: Int)] = [:]
 
     init(_ scene: SVGScene) {
@@ -118,6 +119,13 @@ private final class Builder {
             case .glyphs(let layout, let paint):
                 try r.draw(text: layout.text, paint: paint)
             case .pattern(let elements, let fillRule, let id, let area, let t):
+                if let fills = try scene.rectangularPattern(elements, content: id, tile: area,
+                                                            toUser: t, budget: &remainingPatternGeometry),
+                   fills.count <= remaining {
+                    remaining -= fills.count
+                    for (path, paint) in fills { try r.draw(path: path, paint: paint) }
+                    continue
+                }
                 try r.save()
                 try r.clip(elements, rule: fillRule)
                 try r.concat(t)

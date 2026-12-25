@@ -37,6 +37,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let gradientUnitsFallback = "paint-servers/radialGradient/invalid-gradientUnits.svg"
     private static let patternOverflow = "paint-servers/pattern/overflow=visible.svg"
     private static let usePatternBounds = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
+    private static let nestedPattern = "paint-servers/pattern/out-of-order-referencing.svg"
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -264,6 +265,8 @@ final class ResvgSuiteTests: XCTestCase {
             """.utf8)
         case Self.usePatternBounds:
             return Self.explicitUsePatternBounds()
+        case Self.nestedPattern:
+            return Self.explicitNestedPattern()
         case Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth:
             // Compare explicit fill geometry, including the fixture's frame.
             let shape: String
@@ -574,6 +577,50 @@ final class ResvgSuiteTests: XCTestCase {
             source.replaceSubrange(range, with: to)
         }
         return Data(source.utf8)
+    }
+
+    private static func explicitNestedPattern() -> Data {
+        // Expand both grids in document coordinates. In the lower panel,
+        // the inner pattern's bounding box is the 10 × 10 corner rectangle.
+        let upper = CGRect(x: 20, y: 20, width: 160, height: 70)
+        let lower = CGRect(x: 20, y: 110, width: 160, height: 70)
+        var gray = "", green = ""
+        func rectangle(_ rect: CGRect, clippedTo clip: CGRect) -> String {
+            let bounds = rect.intersection(clip)
+            guard !bounds.isEmpty else { return "" }
+            return "M\(bounds.minX) \(bounds.minY)H\(bounds.maxX)V\(bounds.maxY)H\(bounds.minX)Z "
+        }
+        for row in 0..<4 {
+            for column in 0..<7 {
+                let x = CGFloat(20 + column * 24), y = CGFloat(20 + row * 21)
+                gray += rectangle(CGRect(x: x, y: y, width: 16, height: 7), clippedTo: upper)
+                green += rectangle(CGRect(x: x + 16, y: y + 7, width: 8, height: 7), clippedTo: upper)
+            }
+        }
+        for row in 5..<9 {
+            for column in 1..<9 {
+                let x = CGFloat(column * 20), y = CGFloat(row * 20)
+                gray += rectangle(CGRect(x: x, y: y, width: 10, height: 10), clippedTo: lower)
+                let corner = CGRect(x: x + 10, y: y + 10, width: 10, height: 10).intersection(lower)
+                for innerRow in 0..<4 {
+                    for innerColumn in 0..<7 {
+                        let innerX = x + 10 + CGFloat(innerColumn) * 1.5
+                        let innerY = y + 10 + CGFloat(innerRow) * 3
+                        gray += rectangle(CGRect(x: innerX, y: innerY, width: 1, height: 1), clippedTo: corner)
+                        green += rectangle(CGRect(x: innerX + 1, y: innerY + 1, width: 0.5, height: 1), clippedTo: corner)
+                    }
+                }
+            }
+        }
+        return Data("""
+        <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+          <path fill="grey" d="\(gray)"/>
+          <path fill="green" d="\(green)"/>
+          <rect x="20" y="20" width="160" height="70" fill="none" stroke="darkblue"/>
+          <rect x="20" y="110" width="160" height="70" fill="none" stroke="darkblue"/>
+          <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+        </svg>
+        """.utf8)
     }
 
     private static func explicitUsePatternBounds() -> Data {
@@ -1010,10 +1057,11 @@ final class ResvgSuiteTests: XCTestCase {
         let explicitMarker = result.name.hasPrefix("painting/marker/")
             && Self.markerOutlines.contains(URL(fileURLWithPath: result.name).lastPathComponent)
         let explicitPaintServer = [Self.gradientUnitsFallback, Self.patternOverflow, Self.usePatternBounds].contains(result.name)
+        let nestedPattern = result.name == Self.nestedPattern
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
-                || explicitStroke || explicitMarker || explicitPaintServer,
+                || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -1029,6 +1077,12 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if nestedPattern {
+            // Separate rectangle draws can round shared subpixel edges
+            // differently from the control's compound paths.
+            result.equivalentPixels = mean <= 0.055 && outliers == 0
+            return
+        }
         if transformedTile {
             // The offscreen tile pass samples the transformed edges on a
             // different raster grid from the explicit vector pattern.

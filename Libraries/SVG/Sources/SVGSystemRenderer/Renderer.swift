@@ -53,6 +53,7 @@ final class Planner {
     var remainingStops = 500_000
     // Bound the additional Core Graphics calls for subpixel pattern placement.
     var remainingPatternBlits = 100_000
+    private var remainingPatternGeometry = 100_000
     /// @brief 按 `ImageID` 缓存已光栅化的 `CGImage` 实例，避免同一图像重复构造。
     private var images: [ImageID: CGImage] = [:]
 
@@ -165,6 +166,14 @@ final class Planner {
             case .glyphs(let layout, let paint):
                 draw = try glyphs(layout.text, paint, device: scale)
             case .pattern(let elements, let rule, let id, let tile, let placement):
+                if let fills = try scene.rectangularPattern(elements, content: id, tile: tile,
+                                                            toUser: placement, budget: &remainingPatternGeometry) {
+                    let ink = try fills.map { path, paint in
+                        try painted(GraphicsCG.path(path), paint, device: scale)
+                    }
+                    draw = { ctx in for fill in ink { fill(ctx) } }
+                    break
+                }
                 let path = try GraphicsCG.path(elements)
                 let mapping = try GraphicsCG.transform(placement)
                 let tileDevice = mapping.concatenating(scale)

@@ -67,6 +67,7 @@ PATTERN_OVERFLOW = "paint-servers/pattern/overflow=visible.svg"
 USE_PATTERN_BOUNDS = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
 PAINT_SERVER_PLACEHOLDERS = {GRADIENT_UNITS_FALLBACK, PATTERN_OVERFLOW}
 PAINT_SERVER_CONTROLS = PAINT_SERVER_PLACEHOLDERS | {USE_PATTERN_BOUNDS}
+NESTED_PATTERN = "paint-servers/pattern/out-of-order-referencing.svg"
 PAINT_INPUT_PLACEHOLDERS = {
     "filters/filter/in=FillPaint-on-g-without-children.svg",
     "filters/filter/in=FillPaint-with-gradient.svg",
@@ -976,7 +977,7 @@ def equivalent_cases(text_backend, profile):
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()
     shared |= MARKER_OUTLINES
-    shared |= PAINT_SERVER_CONTROLS
+    shared |= PAINT_SERVER_CONTROLS | {NESTED_PATTERN}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
