@@ -1,5 +1,5 @@
 import XCTest
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 private func p(_ x: Double, _ y: Double) -> Point2D { Point2D(x: x, y: y) }
 private func size(_ x: Double, _ y: Double) -> Size2D { Size2D(width: x, height: y) }
@@ -75,6 +75,16 @@ final class GeometryTests: XCTestCase {
         XCTAssertThrowsError(try PathMeasure(path, tolerance: 1e-40))
         let stroke = try curve.strokeBounds(StrokeStyle(width: 2, join: .round))
         XCTAssertEqual(stroke, Rect2D(origin: p(-1, -1), size: size(6, 5)))
+    }
+
+    func testTransformedCurveBounds() throws {
+        let path: [PathElement2D] = [.move(p(0, 0)), .quad(p(4, 6), p(8, 0))]
+        let transform = Affine2D(a: 1, b: 0.5, c: 1, d: 1, tx: 10, ty: -3)
+        let bounds = try PathMeasure.bounds(of: path, transformedBy: transform)
+        // The transformed axes peak at t=5/6 and t=2/3 respectively.
+        XCTAssertEqual(bounds.origin, p(10, -3))
+        XCTAssertEqual(bounds.size.width, 25.0 / 3, accuracy: 1e-12)
+        XCTAssertEqual(bounds.size.height, 16.0 / 3, accuracy: 1e-12)
     }
 
     func testClosedCurveAndStrokeExtent() throws {

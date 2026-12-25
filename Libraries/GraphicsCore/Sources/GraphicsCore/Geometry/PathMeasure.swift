@@ -101,7 +101,7 @@ private struct PathBuilder {
      * @throws GraphicsValueError.nonFinite 当控制点或导数系数非有限时抛出。
      * @throws ResourceError.limitExceeded 当展平细分深度或总工作量超过配额时抛出。
      */
-    mutating func curve(_ points: [Point2D], tolerance: Double) throws {
+    mutating func curve(_ points: [Point2D], tolerance: Double?) throws {
         for p in points { try p.validate() }
         for axis in [\Point2D.x, \Point2D.y] {
             let v = points.map { $0[keyPath: axis] }
@@ -129,7 +129,7 @@ private struct PathBuilder {
                 try include(points.count == 3 ? r : r.mix(q.mix(points[2].mix(points[3], t), t), t))
             }
         }
-        try flatten(points, tolerance: tolerance, depth: 0)
+        if let tolerance { try flatten(points, tolerance: tolerance, depth: 0) }
     }
 
     /**
@@ -182,18 +182,24 @@ private struct PathBuilder {
      * @throws GraphicsValueError.outOfRange 当绘制指令前缺少 `.move` 起点或尺寸非法时抛出。
      * @throws GraphicsValueError.nonFinite 当坐标或包围盒尺寸非有限时抛出。
      */
-    mutating func build(_ path: [PathElement2D], tolerance: Double) throws -> Rect2D {
+    mutating func build(_ path: [PathElement2D], tolerance: Double?, transform: Affine2D? = nil) throws -> Rect2D {
         guard path.count <= work else { throw ResourceError.limitExceeded }
         work -= path.count
         var first: Point2D?, current: Point2D?
+        func map(_ point: Point2D) -> Point2D {
+            guard let t = transform else { return point }
+            return Point2D(x: t.a * point.x + t.c * point.y + t.tx,
+                           y: t.b * point.x + t.d * point.y + t.ty)
+        }
         func closeFill() {
-            if let current, let first, current != first {
+            if tolerance != nil, let current, let first, current != first {
                 closures.append(Edge(from: current, to: first, start: 0, end: 0))
             }
         }
         for element in path {
-            if case let .move(p) = element {
+            if case let .move(point) = element {
                 closeFill()
+                let p = map(point)
                 try p.validate()
                 first = p
                 current = p
@@ -207,20 +213,22 @@ private struct PathBuilder {
                 end = first
                 // Relative SVG curves can return to the start within a few ulps.
                 // Keep the fill edge even if its length cannot advance the arc table.
-                if start != first, try length + start.distance(first) == length {
-                    closeFill()
-                } else {
-                    try append(start, end)
+                if tolerance != nil {
+                    if start != first, try length + start.distance(first) == length {
+                        closeFill()
+                    } else {
+                        try append(start, end)
+                    }
                 }
             case let .line(p):
-                end = p
-                try append(start, p)
+                end = map(p)
+                if tolerance != nil { try append(start, end) }
             case let .quad(c, p):
-                end = p
-                try curve([start, c, p], tolerance: tolerance)
+                end = map(p)
+                try curve([start, map(c), end], tolerance: tolerance)
             case let .cubic(c, d, p):
-                end = p
-                try curve([start, c, d, p], tolerance: tolerance)
+                end = map(p)
+                try curve([start, map(c), map(d), end], tolerance: tolerance)
             }
             try include(start)
             try include(end)
@@ -263,6 +271,13 @@ public struct PathMeasure: Sendable {
         length = builder.length
         edges = builder.edges
         closures = builder.closures
+    }
+
+    /// Evaluate the curve extrema in the destination space without flattening.
+    @_spi(Rendering) public static func bounds(of path: [PathElement2D],
+                                               transformedBy transform: Affine2D) throws -> Rect2D {
+        var builder = PathBuilder()
+        return try builder.build(path, tolerance: nil, transform: transform.checked())
     }
 
     /**

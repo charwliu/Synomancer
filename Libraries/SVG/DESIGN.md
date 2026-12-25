@@ -1824,6 +1824,30 @@ SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边
 [SVG 2 基础图形等价路径](https://svgwg.org/svg2-draft/shapes.html) ·
 [SVG 2 表现属性索引](https://svgwg.org/svg2-draft/attindex.html#PresentationAttributes)
 
+#### MVG 第一百零七阶段渐变与图案包围盒
+
+检查第 106 阶段四份全量报告中 187 个渐变、图案和上下文画刷用例。9 个用例超过固定图
+阈值，其中 6 个沿用已建立的独立对照。本阶段补齐余下 3 个用例的严格验证。
+
+| 用例 | 独立几何和判定 |
+| --- | --- |
+| `invalid-gradientUnits.svg` | 对象框为 `[20,180]²`。默认径向渐变显式写为中心 `(100,100)`、半径 80 的用户空间渐变。固定 PNG 是 UB 占位图。 |
+| `overflow=visible.svg` | 图案内容均在单元内。把图案展开为按 20 单位步长放置的灰绿矩形，再按圆角矩形裁切。固定 PNG 是 UB 占位图。 |
+| `with-pattern-objectBoundingBox-in-use.svg` | 直接投影矩形与两个星形的顶点，在宿主空间求得 `[75,305] × [-105,125] / √2`。对照把三个路径铺在同一用户空间图案上，图案周期为 `23 / √2`，保留经缩放后的描边宽度。固定图继续单独比较。 |
+
+`<use>` 测量先把叶子路径变换到宿主空间，再求紧包围盒。旋转和错切下，在中间容器
+提前取轴对齐外接矩形会扩大最终对象框。二次和三次贝塞尔曲线直接在目标坐标求导数极值，
+测量不生成弧长或展平边。上下文填色和描边复用宿主范围，嵌套转发保留原始绑定。
+独立测试用两级相反的旋转，核对矩形图案周期、渐变分界和嵌套 `context-stroke` 转发。
+
+上下文图案用例修复后，系统与 Metal 相对绝对几何对照的平均通道误差分别为 0.112 和
+0.126。较大的固定图周期与紧包围盒不同，两后端相对固定图的误差仍约为 21.74。
+resvg 0.51.0 原样重绘与显式几何也有约 21.92 的误差。非法渐变单位用例逐像素匹配
+显式渐变，图案溢出用例相对显式矩形的误差最多为 0.0013。
+
+[SVG 2 紧包围盒](https://svgwg.org/svg2-draft/coords.html#BoundingBoxes) ·
+[SVG 2 上下文画刷](https://svgwg.org/svg2-draft/painting.html#SpecifyingPaint)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

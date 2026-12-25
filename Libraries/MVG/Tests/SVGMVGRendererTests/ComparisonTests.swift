@@ -693,6 +693,52 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testUsePaintBoundsFromTransformedGeometry() async throws {
+        let painted = try scene("""
+        <svg width="160" height="92">
+          <defs>
+            <pattern id="tile" width=".25" height=".5" patternContentUnits="objectBoundingBox">
+              <rect width=".125" height=".25" fill="green"/>
+              <rect x=".125" y=".25" width=".125" height=".25" fill="blue"/>
+            </pattern>
+            <linearGradient id="ramp">
+              <stop offset=".65" stop-color="red"/><stop offset=".65" stop-color="lime"/>
+            </linearGradient>
+            <rect id="right" x="80" y="20" width="60" height="40" fill="context-fill" stroke="none"/>
+            <g id="host" transform="rotate(-45)">
+              <g transform="rotate(45)">
+                <rect x="20" y="20" width="60" height="40" fill="context-fill" stroke="none"/>
+                <use href="#right" fill="context-stroke"/>
+              </g>
+            </g>
+          </defs>
+          <use href="#host" x="8" y="12" fill="url(#tile)" stroke="url(#ramp)"/>
+        </svg>
+        """)
+        // The rotations cancel. Before the use translation, the union is
+        // [20, 140] × [20, 60]. The tile is 30 × 20 and the ramp splits at x=98.
+        let explicit = try scene("""
+        <svg width="160" height="92">
+          <path fill="green" d="M28 32h15v10h-15z M58 32h15v10h-15z
+            M28 52h15v10h-15z M58 52h15v10h-15z"/>
+          <path fill="blue" d="M43 42h15v10h-15z M73 42h15v10h-15z
+            M43 62h15v10h-15z M73 62h15v10h-15z"/>
+          <rect x="88" y="32" width="18" height="40" fill="red"/>
+          <rect x="106" y="32" width="42" height="40" fill="lime"/>
+        </svg>
+        """)
+        let metal = try await compare(painted, label: "transformed-use-paints", tolerance: 0.15)
+        let expectedMetal = try await compare(explicit, label: "explicit-use-paints", tolerance: 0.05)
+        for (actual, expected) in [(metal, expectedMetal), (try system(painted, 160, 92), try system(explicit, 160, 92))] {
+            let error = zip(actual, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            XCTAssertLessThan(Double(error) / Double(actual.count), 0.08)
+            for (x, y) in [(35, 35), (51, 46), (62, 35), (95, 50), (108, 50), (130, 50)] {
+                let offset = (160 * y + x) * 4
+                XCTAssertEqual(actual[offset..<offset + 4], expected[offset..<offset + 4])
+            }
+        }
+    }
+
     func testMarkerPlacementAgainstExplicitGeometry() async throws {
         let actual = try scene("""
         <svg width="160" height="112">

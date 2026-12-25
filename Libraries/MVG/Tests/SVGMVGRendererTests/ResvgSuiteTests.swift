@@ -34,6 +34,9 @@ final class ResvgSuiteTests: XCTestCase {
     private static let squarePointCaps = "painting/stroke-linecap/zero-length-path-with-square.svg"
     private static let lineGradientFallback = "painting/stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg"
     private static let negativeStrokeWidth = "painting/stroke-width/negative.svg"
+    private static let gradientUnitsFallback = "paint-servers/radialGradient/invalid-gradientUnits.svg"
+    private static let patternOverflow = "paint-servers/pattern/overflow=visible.svg"
+    private static let usePatternBounds = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -238,6 +241,29 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case Self.gradientUnitsFallback:
+            // The target is [20,180] squared. Map the default center and
+            // radius from the unit box into explicit user-space lengths.
+            replacements = [(#"gradientUnits="qwe""#, #"gradientUnits="userSpaceOnUse" cx="100" cy="100" r="80""#)]
+        case Self.patternOverflow:
+            let tiles = stride(from: 20, to: 180, by: 20).flatMap { y in
+                stride(from: 20, to: 180, by: 20).map { x in
+                    """
+                    <rect x="\(x)" y="\(y)" width="10" height="10" fill="grey"/>
+                    <rect x="\(x + 10)" y="\(y + 10)" width="10" height="10" fill="green"/>
+                    """
+                }
+            }.joined()
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <clipPath id="rounded"><rect x="20" y="20" width="160" height="160" rx="20"/></clipPath>
+              <g clip-path="url(#rounded)">\(tiles)</g>
+              <rect x="20" y="20" width="160" height="160" rx="20" fill="none" stroke="darkblue"/>
+              <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+            </svg>
+            """.utf8)
+        case Self.usePatternBounds:
+            return Self.explicitUsePatternBounds()
         case Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth:
             // Compare explicit fill geometry, including the fixture's frame.
             let shape: String
@@ -548,6 +574,33 @@ final class ResvgSuiteTests: XCTestCase {
             source.replaceSubrange(range, with: to)
         }
         return Data(source.utf8)
+    }
+
+    private static func explicitUsePatternBounds() -> Data {
+        // Project the rectangle and both sets of star vertices into the use
+        // host. Their union is [75,305] × [-105,125], divided by sqrt(2).
+        let scale = sqrt(2.0)
+        let period = 23 / scale, half = period / 2
+        let star = [(100, 15), (150, 175), (20, 75), (180, 75), (50, 175)]
+        func vertices(_ points: [(Double, Double)]) -> String {
+            "M" + points.map { x, y in "\((x + y) / scale) \((y - x) / scale)" }.joined(separator: "L") + "Z"
+        }
+        let rect = vertices([(50, 50), (150, 50), (150, 150), (50, 150)])
+        let rotated = vertices(star.map { (Double(200 - $0.1), Double($0.0)) })
+        let scaled = vertices(star.map { (20 + 0.8 * Double($0.0), 20 + 0.8 * Double($0.1)) })
+        return Data("""
+        <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+          <pattern id="p" patternUnits="userSpaceOnUse" x="\(75 / scale)" y="\(-105 / scale)"
+                   width="\(period)" height="\(period)">
+            <rect width="\(half)" height="\(half)" fill="grey"/>
+            <rect x="\(half)" y="\(half)" width="\(half)" height="\(half)" fill="green"/>
+          </pattern>
+          <g transform="rotate(45)" fill="url(#p)" stroke="url(#p)">
+            <path d="\(rect)"/><path d="\(rotated)"/><path d="\(scaled)" stroke-width=".8"/>
+          </g>
+          <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+        </svg>
+        """.utf8)
     }
 
     private func explicitMarkerSVG(_ data: Data, caseName: String) throws -> Data {
@@ -956,10 +1009,11 @@ final class ResvgSuiteTests: XCTestCase {
         let explicitStroke = [Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth].contains(result.name)
         let explicitMarker = result.name.hasPrefix("painting/marker/")
             && Self.markerOutlines.contains(URL(fileURLWithPath: result.name).lastPathComponent)
+        let explicitPaintServer = [Self.gradientUnitsFallback, Self.patternOverflow, Self.usePatternBounds].contains(result.name)
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
-                || explicitStroke || explicitMarker,
+                || explicitStroke || explicitMarker || explicitPaintServer,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -1013,6 +1067,11 @@ final class ResvgSuiteTests: XCTestCase {
             } else {
                 result.equivalentPixels = mean <= 0.07 && fraction <= 0.0012
             }
+            return
+        }
+        if explicitPaintServer {
+            // The absolute control can use a different pattern raster grid.
+            result.equivalentPixels = mean <= 0.6 && fraction <= 0.012
             return
         }
         if result.name == Self.percentageKerning {

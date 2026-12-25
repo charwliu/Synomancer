@@ -5,7 +5,7 @@
 
 import Foundation
 @_spi(Parsing) @_spi(Values) import CSS
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 /**
  * @brief 场景中可参与指针命中测试与文本选区查询的单个交互区域。
@@ -222,7 +222,20 @@ final class SceneBuilder {
     // Measure the rendered geometry of a shadow tree in host coordinates,
     // without emitting paint, effects, hits or accessibility entries.
     final class UseGeometry {
-        var bounds: Rect2D?
+        private(set) var bounds: Rect2D?
+
+        func include(_ rect: Rect2D) throws {
+            bounds = try bounds.map { try $0.union(rect) } ?? rect
+        }
+
+        func include(_ path: [PathElement2D], cachedBounds: Rect2D?, in host: Affine2D) throws {
+            // Reuse local bounds only when the axes remain aligned or exchanged.
+            if let cachedBounds, (host.b == 0 && host.c == 0) || (host.a == 0 && host.d == 0) {
+                try include(host.enclosing(cachedBounds))
+            } else {
+                try include(PathMeasure.bounds(of: path, transformedBy: host))
+            }
+        }
     }
 
     /// @brief 按节点索引缓存的静态路径几何度量表（供 `<use>` 复用）。
@@ -406,17 +419,19 @@ final class SceneBuilder {
                     try gradients.charge(output.regions.count - frame.regionStart)
                     for i in frame.regionStart..<output.regions.count { output.regions[i].clips.append(clip) }
                 }
-                if stack.count > depth, let bounds = frame.bounds {
-                    let rect = try frame.local.enclosing(bounds)
-                    let i = stack.count - 1
-                    stack[i].bounds = try stack[i].bounds.map { try $0.union(rect) } ?? rect
-                } else if let bounds = frame.bounds {
-                    let rect = try frame.local.enclosing(bounds)
-                    output.useGeometry?.bounds = rect
-                    output.bounds = rect
+                if output.useGeometry == nil {
+                    if let bounds = frame.bounds {
+                        let rect = try frame.local.enclosing(bounds)
+                        if stack.count > depth {
+                            let i = stack.count - 1
+                            stack[i].bounds = try stack[i].bounds.map { try $0.union(rect) } ?? rect
+                        } else {
+                            output.bounds = rect
+                        }
+                    }
+                    output.commands.append(.pop)
                 }
                 ancestors.remove(frame.id)
-                if output.useGeometry == nil { output.commands.append(.pop) }
             }
         }
     }
@@ -486,7 +501,7 @@ final class SceneBuilder {
         child.activeExternalDocuments.insert(document.source)
         child.output = Output(target: output.target, toScene: output.toScene)
         child.output.clipping = output.clipping
-        if output.useGeometry != nil { child.output.useGeometry = UseGeometry() }
+        child.output.useGeometry = output.useGeometry
         try child.visit(target, root: target, parent: style, user: user, transform: world,
                         chain: chain, link: link)
         try child.drain(until: 0)
@@ -749,6 +764,7 @@ final class SceneBuilder {
             }
         case "image":
             bounds = try image(id, shapes, world: world, instance: instance, link: link, visible: visible)
+            if let bounds { try geometry?.include(world.enclosing(bounds)) }
         case "text":
             let inheritedLanguage = inheritedTextLanguage(for: id)
             // Inline filter groups need the already painted text prefix as well
@@ -761,6 +777,7 @@ final class SceneBuilder {
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
             let textBounds = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                           instance: instance, link: link, inheritedLanguage: inheritedLanguage)
+            if let textBounds { try geometry?.include(world.enclosing(textBounds)) }
             stack[index].bounds = textBounds
             // A hidden text root can still have visible inline descendants.
             if !visible, let group, output.commands.count == contentsStart {
@@ -782,6 +799,10 @@ final class SceneBuilder {
             guard path.count <= segments else { throw SVGError.limitExceeded }
             segments -= path.count
             guard !path.isEmpty else { break }
+            if let geometry {
+                try geometry.include(path, cachedBounds: measures[id]?.bounds, in: world)
+                break
+            }
             let measure: PathMeasure
             if let existing = measures[id] { measure = existing }
             else {
@@ -789,7 +810,7 @@ final class SceneBuilder {
                 if node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds
-            guard visible, geometry == nil else { break }
+            guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
             if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {

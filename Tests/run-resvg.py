@@ -62,6 +62,11 @@ MITER_CLIP = "painting/stroke-linejoin/miter-clip.svg"
 SQUARE_POINT_CAPS = "painting/stroke-linecap/zero-length-path-with-square.svg"
 LINE_GRADIENT_FALLBACK = "painting/stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg"
 NEGATIVE_STROKE_WIDTH = "painting/stroke-width/negative.svg"
+GRADIENT_UNITS_FALLBACK = "paint-servers/radialGradient/invalid-gradientUnits.svg"
+PATTERN_OVERFLOW = "paint-servers/pattern/overflow=visible.svg"
+USE_PATTERN_BOUNDS = "painting/context/with-pattern-objectBoundingBox-in-use.svg"
+PAINT_SERVER_PLACEHOLDERS = {GRADIENT_UNITS_FALLBACK, PATTERN_OVERFLOW}
+PAINT_SERVER_CONTROLS = PAINT_SERVER_PLACEHOLDERS | {USE_PATTERN_BOUNDS}
 PAINT_INPUT_PLACEHOLDERS = {
     "filters/filter/in=FillPaint-on-g-without-children.svg",
     "filters/filter/in=FillPaint-with-gradient.svg",
@@ -99,6 +104,7 @@ FALLBACK_PLACEHOLDER_CASES = {
 PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE, ICC_FALLBACK}
 PLACEHOLDER_CASES |= PAINT_INPUT_PLACEHOLDERS | {ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}
 PLACEHOLDER_CASES |= MARKER_PLACEHOLDERS
+PLACEHOLDER_CASES |= PAINT_SERVER_PLACEHOLDERS
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -953,7 +959,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
     if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
-            or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
+            or case in PAINT_SERVER_CONTROLS or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
@@ -970,6 +976,7 @@ def equivalent_cases(text_backend, profile):
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()
     shared |= MARKER_OUTLINES
+    shared |= PAINT_SERVER_CONTROLS
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":
