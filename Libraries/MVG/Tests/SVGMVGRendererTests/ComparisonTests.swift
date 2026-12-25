@@ -693,6 +693,55 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testArcLineJoinsAgainstExplicitCircularGeometry() async throws {
+        let cases = [
+            ("line-and-curve", "M44 74 Q54 64 64 64 V104", 4.0,
+             "M64 64 V56 A28 28 0 0 1 72 57.167184270003 V64 Z", ""),
+            ("intersecting-circles", "M44 74 Q54 64 64 64 Q64 74 54 84", 4.0,
+             "M64 64 V56 A28 28 0 0 1 71.088007490635 56.911992509365 A28 28 0 0 1 72 64 Z", ""),
+            ("adjusted-circles", "M44 54 Q54 64 64 64 Q64 74 74 84", 4.0,
+             "M64 64 V56 A19.313708498985 19.313708498985 0 0 0 77.656854249492 50.343145750508"
+                + " A19.313708498985 19.313708498985 0 0 0 72 64 Z", ""),
+            ("contained-circle", "M40 76 Q52 64 64 64 Q64 74 84 84", 4.0,
+             "M64 64 V56 A29.420577856662 29.420577856662 0 0 1 78.898415872068 60.051155200188"
+                + " A4.579422143338 4.579422143338 0 0 0 72 64 Z", ""),
+            ("clipped-circles", "M44 54 Q54 64 64 64 Q64 74 74 84", 1.25,
+             "M64 64 V56 A19.313708498985 19.313708498985 0 0 0 77.656854249492 50.343145750508"
+                + " A19.313708498985 19.313708498985 0 0 0 72 64 Z", "url(#limit)"),
+            ("clipped-lines", "M28 64 H64 V100", 1.25,
+             "M64 64 V56 H70.142135623731 L72 57.857864376269 V64 Z", ""),
+        ]
+        for (label, path, limit, patch, clip) in cases {
+            let common = """
+            <clipPath id="limit"><path d="M0 0 H14.142135623731 L128 113.857864376269 V128 H0 Z"/></clipPath>
+            """
+            func svg(_ join: String, _ extra: String = "") throws -> SVGScene {
+                try scene("""
+                <svg width="256" height="256" viewBox="0 0 128 128">\(common)
+                  <g opacity=".5">
+                    <path d="\(path)" fill="none" stroke="green" stroke-width="16"
+                          stroke-linejoin="\(join)" stroke-miterlimit="\(limit)"/>
+                    \(extra)
+                  </g>
+                </svg>
+                """)
+            }
+            let actual = try svg("arcs")
+            let reference = try svg("bevel", "<path fill='green' d='\(patch)' clip-path='\(clip.isEmpty ? "none" : clip)'/>")
+            let metal = try await compare(actual, label: label, tolerance: 0.15)
+            let expectedMetal = try await compare(reference, label: label + "-control", tolerance: 0.15)
+            for (rendered, expected) in [(metal, expectedMetal), (try system(actual, 256, 256), try system(reference, 256, 256))] {
+                let differences = zip(rendered, expected).map { abs(Int($0.0) - Int($0.1)) }
+                XCTAssertLessThan(Double(differences.reduce(0, +)) / Double(rendered.count), 0.02, label)
+                XCTAssertLessThan(differences.filter { $0 > 32 }.count, 120, label)
+                if label == "adjusted-circles" || label == "clipped-circles" {
+                    let alpha = Int(rendered[(110 * 256 + 146) * 4 + 3])
+                    XCTAssertEqual(alpha, label == "adjusted-circles" ? 128 : 0, accuracy: 1, label)
+                }
+            }
+        }
+    }
+
     func testBlendingBackdropAndIsolation() async throws {
         let s = try scene("""
           <svg width="96" height="64">

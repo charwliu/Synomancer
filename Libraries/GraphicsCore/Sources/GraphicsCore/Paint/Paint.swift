@@ -125,6 +125,8 @@ public struct StrokeStyle: Sendable {
     public let startCap, endCap: LineCap
     /// @brief 虚线交替实/空段长度数组；若输入长度为奇数则自动翻倍拼接为偶数长度。
     public let dash: [Double]
+    /// SVG curvature-continuous joins are expanded into a fill before rasterization.
+    @_spi(Rendering) public private(set) var usesArcJoin = false
 
     /**
      * @brief 初始化描边样式并规范化虚线序列与相位偏移。
@@ -163,6 +165,13 @@ public struct StrokeStyle: Sendable {
         self.startCap = startCap
         self.endCap = endCap
         self.miterLimit = miterLimit
+    }
+
+    @_spi(Rendering) public init(width: Double, arcJoin: Bool, join: LineJoin = .miter, startCap: LineCap = .butt,
+        endCap: LineCap = .butt, miterLimit: Double = 4, dash: [Double] = [], phase: Double = 0) throws {
+        try self.init(width: width, join: join, startCap: startCap, endCap: endCap,
+                      miterLimit: miterLimit, dash: dash, phase: phase)
+        usesArcJoin = arcJoin
     }
 }
 

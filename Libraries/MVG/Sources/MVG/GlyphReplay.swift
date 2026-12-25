@@ -1,4 +1,4 @@
-import struct GraphicsCore.StrokeStyle
+@_spi(Rendering) import struct GraphicsCore.StrokeStyle
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
@@ -26,7 +26,7 @@ extension PageReplay {
             if path?.path.isEmpty == true { continue }
             if options.textRasterization != .nativeBitmap, let outline = path {
                 let shape = try outline.applying(toUser)
-                if let stroke = run.stroke, !stroke.dash.isEmpty || brush.isImage {
+                if let stroke = run.stroke, stroke.usesArcJoin || !stroke.dash.isEmpty || brush.isImage {
                     var fill = state
                     fill.fill = state.stroke
                     try paint(shape.stroked(stroke), brush: brush, rule: .nonZero, stroke: nil,

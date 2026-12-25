@@ -5,8 +5,8 @@
 
 import Foundation
 import CoreGraphics
-import GraphicsCore
-import GraphicsCoreCG
+@_spi(Rendering) import GraphicsCore
+@_spi(Rendering) import GraphicsCoreCG
 import SVG
 
 /**
@@ -58,8 +58,20 @@ extension Planner {
         for (optional, stroke) in [(paint.fill, false), (paint.stroke, true)] {
             guard let brush = optional else { continue }
             let style = stroke ? paint.style : nil
-            var bounds = path.boundingBoxOfPath
-            if let style {
+            let outline = try style.flatMap { style -> CGPath? in
+                guard style.usesArcJoin else { return nil }
+                var pen = fixed ?? .identity
+                guard let centerline = path.copy(using: &pen) else { throw SVGError.invalidGeometry }
+                let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
+                let ink: CGPath
+                do { ink = try GraphicsCG.arcJoinedStroke(centerline, style: style, cap: cap) }
+                catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
+                var user = pen.inverted()
+                guard let mapped = ink.copy(using: &user) else { throw SVGError.invalidGeometry }
+                return mapped
+            }
+            var bounds = (outline ?? path).boundingBoxOfPath
+            if let style, outline == nil {
                 let margin = style.width * style.miterLimit
                 bounds = bounds.insetBy(dx: -margin, dy: -margin)
             }
@@ -88,8 +100,8 @@ extension Planner {
             }
             ops.append { ctx in
                 ctx.saveGState()
-                ctx.addPath(path)
-                if let style {
+                ctx.addPath(outline ?? path)
+                if let style, outline == nil {
                     if let fixed { ctx.concatenate(fixed.inverted()) }
                     ctx.setLineWidth(style.width)
                     ctx.setMiterLimit(style.miterLimit)

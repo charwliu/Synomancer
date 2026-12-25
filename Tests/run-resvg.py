@@ -47,6 +47,7 @@ BACKGROUND_INHERIT = "filters/enable-background/inherit.svg"
 ICC_FALLBACK = "painting/fill/icc-color.svg"
 EXTERNAL_USE = "structure/use/xlink-to-an-external-file.svg"
 EXTERNAL_CSS = "structure/style/external-CSS.svg"
+ARC_LINE_JOIN = "painting/stroke-linejoin/arcs.svg"
 PAINT_INPUT_PLACEHOLDERS = {
     "filters/filter/in=FillPaint-on-g-without-children.svg",
     "filters/filter/in=FillPaint-with-gradient.svg",
@@ -82,7 +83,7 @@ FALLBACK_PLACEHOLDER_CASES = {
     "paint-servers/radialGradient/negative-r.svg",
 }
 PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE, ICC_FALLBACK}
-PLACEHOLDER_CASES |= PAINT_INPUT_PLACEHOLDERS
+PLACEHOLDER_CASES |= PAINT_INPUT_PLACEHOLDERS | {ARC_LINE_JOIN}
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -885,6 +886,8 @@ def font_profile(fonts):
 # the raw verdict for the historical PNG.
 # Each probe is (x, y, minimum alpha, maximum alpha) in the 500 × 500 image.
 FILTER_ALPHA_PROBES = {
+    # Interior of the arc join, then a sample painted only by the old miter.
+    ARC_LINE_JOIN: [(346, 130, 250, 255), (346, 128, 0, 1)],
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
@@ -905,7 +908,7 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     EXTERNAL_USE,
-} | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
+} | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR, ARC_LINE_JOIN})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -917,7 +920,8 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
-    if case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in {BACKGROUND_INHERIT, ICC_FALLBACK}:
+    if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS
+            or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
@@ -931,7 +935,7 @@ def equivalent_cases(text_backend, profile):
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
     shared |= PAINT_INPUT_PLACEHOLDERS
-    shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
+    shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE, ARC_LINE_JOIN}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":

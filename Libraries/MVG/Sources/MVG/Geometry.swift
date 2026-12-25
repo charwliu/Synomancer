@@ -1,10 +1,11 @@
-import struct GraphicsCore.StrokeStyle
+@_spi(Rendering) import struct GraphicsCore.StrokeStyle
 import enum GraphicsCore.LineCap
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
+import enum GraphicsCore.ResourceError
 import struct GraphicsCore.Point2D
-import GraphicsCoreCG
+@_spi(Rendering) import GraphicsCoreCG
 import CoreGraphics
 import Foundation
 
@@ -215,9 +216,18 @@ extension RecordedPath {
         let symmetric = style.startCap == style.endCap && !(style.startCap == .square && centerline.hasPointContour)
         let cap: CGLineCap = symmetric && style.startCap == .round ? .round :
             symmetric && style.startCap == .square ? .square : .butt
-        let outline = centerline.cgPath.copy(strokingWithWidth: style.width, lineCap: cap,
-            lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
-            miterLimit: style.miterLimit)
+        let outline: CGPath
+        if style.usesArcJoin {
+            do {
+                outline = try GraphicsCG.arcJoinedStroke(centerline.cgPath, style: style, cap: cap, alreadyDashed: true)
+            } catch ResourceError.limitExceeded {
+                throw MVGError.capacityExceeded
+            }
+        } else {
+            outline = centerline.cgPath.copy(strokingWithWidth: style.width, lineCap: cap,
+                lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
+                miterLimit: style.miterLimit)
+        }
         if symmetric { return try Self.convert(outline) }
         // CGPath has only one cap setting. Add outward half-caps to the butt
         // outline of each open dash, with the same winding as the stroked path.

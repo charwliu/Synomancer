@@ -29,6 +29,7 @@ final class ResvgSuiteTests: XCTestCase {
     private static let kerningOrigins = [21.76, 68.448, 115.52, 160.912]
     private static let verticalLength = "text/lengthAdjust/vertical.svg"
     private static let colorDodge = "painting/mix-blend-mode/color-dodge.svg"
+    private static let arcLineJoin = "painting/stroke-linejoin/arcs.svg"
 
     private struct Selection: Decodable {
         let root: String
@@ -226,6 +227,16 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case Self.arcLineJoin:
+            // The two endpoint circles have radii 111.142857 and 127.011688.
+            // Their near intersection is (139.959456, 52.011348), inside the limit.
+            let join = """
+            <path fill="green" d="M125 55 L125 51
+              A111.142857142857 111.142857142857 0 0 1 139.959455921761 52.011347698909
+              A127.011688409851 127.011688409851 0 0 0 126.984555753427 58.472972568498 Z"/>
+            """
+            replacements = [(#"stroke-linejoin="arcs""#, #"stroke-linejoin="bevel""#),
+                            ("<!-- image frame -->", join)]
         case "structure/style/external-CSS.svg":
             replacements = [(#"@import "../../../resources/green.css""#, "#rect1 { fill: green; }")]
         case "filters/filter/in=FillPaint-on-g-without-children.svg":
@@ -852,9 +863,10 @@ final class ResvgSuiteTests: XCTestCase {
         result.equivalentPixels = actual == control
         let transformedTile = result.name == "filters/feTile/complex-transform.svg"
         let colorDodge = result.name == Self.colorDodge
+        let arcLineJoin = result.name == Self.arcLineJoin
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning || transformedTile || colorDodge,
+                || result.name == Self.percentageKerning || transformedTile || colorDodge || arcLineJoin,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -880,6 +892,12 @@ final class ResvgSuiteTests: XCTestCase {
             // The source ramp is quantized before blending. The explicit ramp
             // also splits the geometry along two edges of the overlap.
             result.equivalentPixels = mean <= 0.2 && fraction <= 0.00002
+            return
+        }
+        if arcLineJoin {
+            // Quartz expands the actual stroke before transforming it. The
+            // control strokes the body at render scale, changing its edge coverage.
+            result.equivalentPixels = mean <= 0.05 && fraction <= 0.0006
             return
         }
         if result.name == Self.percentageKerning {

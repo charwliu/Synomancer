@@ -7,7 +7,7 @@ import struct GraphicsCore.ResourceTable
 import enum GraphicsCore.Brush
 import struct GraphicsCore.Paint
 import struct GraphicsCore.ImageID
-import struct GraphicsCore.StrokeStyle
+@_spi(Rendering) import struct GraphicsCore.StrokeStyle
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
@@ -215,7 +215,7 @@ public final class MVGRecorder: MVGContext {
         try style.validate()
         try paint.validate()
         let geometry = try RecordedPath(path)
-        if style.dash.isEmpty {
+        if style.dash.isEmpty && !style.usesArcJoin {
             commands.append(.shape(geometry, paint, .nonZero, style, state))
         } else {
             var fill = state
