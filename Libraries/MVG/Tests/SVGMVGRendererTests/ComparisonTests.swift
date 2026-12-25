@@ -782,6 +782,47 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testBackgroundInputUsesValidContainerScopes() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="48">
+          <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+            <feOffset in="BackgroundImage" dx="40"/>
+          </filter>
+          <filter id="alpha" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+            <feOffset in="BackgroundAlpha" dx="40"/>
+          </filter>
+          <g style="enable-background: NeW 8 4 8 12">
+            <rect x="4" y="4" width="16" height="12" fill="lime"/>
+            <g filter="url(#image)"/>
+          </g>
+          <g enable-background="new">
+            <rect x="8" y="28" width="8" height="12" fill="blue" fill-opacity=".5"/>
+            <rect x="76" y="28" width="8" height="12" fill="red" enable-background="new" filter="url(#alpha)"/>
+            <g enable-background="new" filter="url(#image)"/>
+          </g>
+        </svg>
+        """)
+        let control = try scene("""
+        <svg width="96" height="48">
+          <rect x="4" y="4" width="16" height="12" fill="lime"/>
+          <rect x="48" y="4" width="8" height="12" fill="lime"/>
+          <rect x="8" y="28" width="8" height="12" fill="blue" fill-opacity=".5"/>
+          <rect x="48" y="28" width="8" height="12" fill="black" fill-opacity=".5"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "background-container-scopes", tolerance: 1)
+        let expected = try system(control, 96, 48)
+        for (backend, actual) in [("system", try system(drawing, 96, 48)), ("Metal", metal)] {
+            func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+                let offset = (y * 96 + x) * 4
+                return actual[offset..<offset + 4]
+            }
+            XCTAssertEqual(pixel(50, 10), [0, 255, 0, 255], backend)
+            XCTAssertEqual(pixel(50, 34), [0, 0, 0, 128], backend)
+            XCTAssertTrue(actual == expected, backend)
+        }
+    }
+
     func testBackdropInsideMaskIsCapturedBeforeMasking() async throws {
         let mask = """
           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="36" mask-type="alpha">

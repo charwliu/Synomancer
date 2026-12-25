@@ -139,6 +139,7 @@ public struct SVGScene: Sendable {
 final class SceneBuilder {
     private static let shapeElements: Set<String> = ["circle", "ellipse", "line", "path", "polygon", "polyline", "rect"]
     static let renderableElements = shapeElements.union(["a", "g", "image", "svg", "switch", "text", "use"])
+    private static let backgroundContainers: Set<String> = ["a", "g", "marker", "mask", "pattern", "svg", "switch", "symbol"]
 
     /// @brief 待构建的源 SVG 文档。
     let document: SVGDocument
@@ -330,21 +331,28 @@ final class SceneBuilder {
         return frame.usePaints
     }
 
+    private func newBackgroundRegion(_ id: Int, style: CSSComputedStyle) -> Substring? {
+        guard Self.backgroundContainers.contains(document.nodes[id].name),
+              let tokens = style["enable-background"]?.tokens,
+              let keyword = tokens.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+              keyword.lowercased() == "new" else { return nil }
+        return tokens[keyword.endIndex...]
+    }
+
     /// Replay only completed siblings in the nearest background scope. Open
     /// ancestor effects are excluded, since their output includes this filter.
-    func filterBackdrop(before target: Int, style: CSSComputedStyle, world: Affine2D) throws -> [SVGCommand] {
-        func startsCanvas(_ style: CSSComputedStyle) -> Bool {
-            style["enable-background"]?.tokens.split(whereSeparator: { $0.isWhitespace }).first == "new"
-        }
-        if startsCanvas(style) { return [] }
+    func filterBackdrop(before target: Int, element: Int?, style: CSSComputedStyle, world: Affine2D) throws -> [SVGCommand] {
+        if let element, newBackgroundRegion(element, style: style) != nil { return [] }
         let frames = Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed())
-        guard let start = frames.lastIndex(where: { startsCanvas($0.style) || $0.style["isolation"]?.tokens == "isolate" })
+        guard let start = frames.lastIndex(where: {
+            newBackgroundRegion($0.id, style: $0.style) != nil || $0.style["isolation"]?.tokens == "isolate"
+        })
         else { return [] }
         let root = frames[start]
         var bounds: Rect2D?
-        if startsCanvas(root.style), let token = root.style["enable-background"]?.tokens {
+        if let region = newBackgroundRegion(root.id, style: root.style) {
             let values: [Double]
-            do { values = try svgNumbers(String(token.dropFirst(3)), limit: 4) }
+            do { values = try svgNumbers(String(region), limit: 4) }
             catch is SVGError { return [] }
             if !values.isEmpty {
                 guard values.count == 4, values[2] > 0, values[3] > 0,
@@ -413,7 +421,8 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
-                                    strokeBounds: frame.strokeBounds, maskDefinition: document.nodes[frame.id].name == "mask")
+                                    strokeBounds: frame.strokeBounds, maskDefinition: document.nodes[frame.id].name == "mask",
+                                    element: frame.id)
                 }
                 if let rect = frame.viewportClip {
                     output.commands.append(.endGroup)

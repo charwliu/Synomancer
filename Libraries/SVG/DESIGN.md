@@ -2140,6 +2140,41 @@ Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平
 [CSS 视口相对长度](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths) ·
 [CSS 变换原点](https://www.w3.org/TR/css-transforms-1/#transform-origin-property)
 
+#### MVG 第一百二十阶段背景滤镜作用域与重绘对照
+
+复核第 119 阶段全集重绘中新增的 57 例差异。这些用例在固定 PNG 阈值内，至少一个绘制
+配置与 resvg 0.51.0 原样重绘有差异。固定 PNG、原样重绘及独立对照分别记录。
+
+| 滤镜用例 | 例数 | 独立对照 |
+| --- | ---: | --- |
+| `BackgroundImage` 与 `BackgroundAlpha` | 17 | resvg 分别报告 15 例及 2 例输入未支持。以按坐标平移的已绘制图形或黑色 Alpha 轮廓替代背景输入，保留祖先裁剪、透明度、变换及后续模糊。 |
+| 漫反射与镜面反射 | 20 | 沿用 16 例显式法线尺度、2 例用户空间灯位和 2 例指数边界对照。 |
+| `feImage` 循环引用 | 3 | 显式绘制循环恢复后保留的边框与轮廓，核对透明区域。 |
+| `feMorphology` 单轴腐蚀 | 1 | `radius="10 0"` 沿 X 轴取样，Y 轴保持原范围。用两个径向边区和中央线性渐变构造预期结果，系统与 Metal 的整图平均通道误差分别为 0.115467 和 0.033774。 |
+| `feTurbulence` 负八度数 | 1 | `numOctaves="-1"` 的对照仅绘制外框，内部透明。 |
+
+新回归用两个显式平移矩形定位背景读取错误。CSS `enable-background: NeW 8 4 8 12`
+应建立受限背景，普通 `rect` 上的 `enable-background="new"` 应继续读取父容器背景。
+共享场景按元素是否适用该属性选择作用域，并以 ASCII 大小写无关的关键字判定开启背景。
+滤镜与开启背景的容器在同一元素时，初始背景为空。修复前两个后端的样点均为透明。
+修复后两点的预乘 RGBA 分别为 `[0,255,0,255]` 和 `[0,0,0,128]`，整图与显式绘制
+逐字节匹配，Metal 局部重放也通过。
+
+其余 15 例中，7 例有 `circle()`、百分比 Alpha、带 ICC 备用色的渐变、`ch/rem/Q`
+或 `@import` 的解析诊断。以显式几何、颜色、尺寸和内联样式对照，从百分比求出的分数像素
+图案也以显式平铺对照。8 例的系统与 Metal 均匹配对照，其中图案的平均通道误差分别为
+1.625665 和 0.652523。两个 `with-filter.svg` 文字用例从源文件单独移除 `textPath`
+或 `tspan` 的滤镜后，resvg 重新绘制与原样重绘的 RGBA 逐字节一致。另 5 例为旧式
+竖排列定位，500 × 500 下新重绘的黑色字形边界左移 15–19 像素，纵向范围一致，
+保持既有的旧式列基线。这 7 个文字用例保留固定 PNG 和诊断记录。
+
+macOS 和 iPad 模拟器的 Core Text、HarfBuzz 各配置均通过 42 个滤镜及 8 个其他
+独立整图对照。57 例的原样重绘结果与第 119 阶段逐例一致。固定 PNG 回归见 MVG 设计。
+
+[背景作用域回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
+[CSS 值与单位](https://www.w3.org/TR/css-values-4/)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
