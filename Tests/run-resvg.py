@@ -78,6 +78,8 @@ CONVOLUTION_CONTROLS = CONVOLUTION_PLACEHOLDERS | {"filters/feConvolveMatrix/" +
 REPEATED_FILTER_URL = "filters/filter-functions/two-exact-urls.svg"
 FILTER_LIST_CONTROLS = {REPEATED_FILTER_URL, "filters/filter-functions/url-and-grayscale.svg"}
 ROOT_FILTER = "filters/filter/on-the-root-svg.svg"
+HUGE_GAUSSIAN_BLUR = "filters/feGaussianBlur/huge-stdDeviation.svg"
+INTEGER_RGB_FILL = "painting/fill/rgb-int-int-int.svg"
 FILTER_REGION_CONTROLS = {"filters/filter/" + name + ".svg" for name in (
     "complex-order-and-xlink-href", "everything-via-xlink-href", "negative-subregion",
     "some-attributes-via-xlink-href", "with-region-and-subregion", "with-subregion-1", "with-subregion-2",
@@ -143,6 +145,7 @@ PLACEHOLDER_CASES.add(REPEATED_FILTER_URL)
 PLACEHOLDER_CASES |= REMAINING_FILTER_CONTROLS
 PLACEHOLDER_CASES.add(ROOT_VIEW_BOX_CLIP)
 PLACEHOLDER_CASES |= STRUCTURE_PLACEHOLDERS
+PLACEHOLDER_CASES.add(INTEGER_RGB_FILL)
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -986,6 +989,8 @@ FILTER_ALPHA_PROBES = {
     **MARKER_ALPHA_PROBES,
     **ROOT_FILTER_ALPHA_PROBES,
     **CLIP_MASK_ALPHA_PROBES,
+    INTEGER_RGB_FILL: [(49, 250, 0, 0), (50, 250, 255, 255), (250, 250, 255, 255),
+                       (449, 250, 255, 255), (450, 250, 0, 0)],
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
@@ -1009,7 +1014,7 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     EXTERNAL_USE,
 } | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - MARKER_ALPHA_PROBES.keys()
-     - ROOT_FILTER_ALPHA_PROBES.keys() - CLIP_MASK_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
+     - ROOT_FILTER_ALPHA_PROBES.keys() - CLIP_MASK_ALPHA_PROBES.keys() - {HSLA_SPECULAR, INTEGER_RGB_FILL})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -1024,7 +1029,8 @@ def expected_pixel_status(case, backend, text_backend, profile):
     if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
             or case in PAINT_SERVER_CONTROLS or case in CONVOLUTION_CONTROLS or case in FILTER_LIST_CONTROLS
             or case in REMAINING_FILTER_CONTROLS or case in CLIP_GEOMETRY_CONTROLS or case in STRUCTURE_CONTROLS
-            or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
+            or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH,
+                        HUGE_GAUSSIAN_BLUR, INTEGER_RGB_FILL}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
         return "difference"
@@ -1044,7 +1050,7 @@ def equivalent_cases(text_backend, profile):
     shared |= STROKE_ALPHA_PROBES.keys()
     shared |= MARKER_OUTLINES
     shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | REMAINING_FILTER_CONTROLS
-    shared |= FILTER_REGION_CONTROLS
+    shared |= FILTER_REGION_CONTROLS | {HUGE_GAUSSIAN_BLUR, INTEGER_RGB_FILL}
     shared.add(NESTED_PATTERN)
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES

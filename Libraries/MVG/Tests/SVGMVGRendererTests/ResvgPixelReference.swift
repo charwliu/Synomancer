@@ -2,11 +2,13 @@ import Foundation
 
 /// Analytic pixels for the fixed 500 × 500 fixtures. Only the frame is
 /// drawn by the renderer being tested.
-enum FilterPixelReference: String {
+enum ResvgPixelReference: String {
     case maskedBackdrop = "filters/enable-background/with-mask.svg"
     case largeSaturation = "filters/feColorMatrix/type=saturate-with-a-large-coefficient.svg"
     case negativeSaturation = "filters/feColorMatrix/type=saturate-with-negative-coefficient.svg"
     case stitchedNoise = "filters/feTurbulence/stitchTiles=stitch.svg"
+    case hugeGaussianBlur = "filters/feGaussianBlur/huge-stdDeviation.svg"
+    case integerRGBFill = "painting/fill/rgb-int-int-int.svg"
 
     static let frame = Data("""
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
@@ -14,6 +16,20 @@ enum FilterPixelReference: String {
     </svg>
     """.utf8)
     private static let side = 500
+    private static let rectangle = 50..<450
+    private static let hugeBlurRegion = 10..<490
+    private static let hugeBlurMass: [Double] = {
+        // The fixture's sigma is 1,000 user units at 2.5 pixels per unit.
+        // Normalize the whole finite kernel, including its transparent input.
+        let sigma = 2500.0
+        let radius = Int(3 * sigma)
+        let weights = (0...radius).map { offset in
+            let distance = Double(offset) / sigma
+            return exp(-0.5 * distance * distance)
+        }
+        let total = weights[0] + 2 * weights.dropFirst().reduce(0, +)
+        return (0..<side).map { pixel in rectangle.reduce(0) { $0 + weights[abs($1 - pixel)] } / total }
+    }()
     private static let saturationWeights = SIMD3(0.213, 0.715, 0.072)
     private static let largeCoefficient = 99_999.0
 
@@ -63,8 +79,36 @@ enum FilterPixelReference: String {
                     pixels[i + 3] = Self.byte(noise.w)
                 }
             }
+        case .hugeGaussianBlur:
+            for y in Self.hugeBlurRegion {
+                for x in Self.hugeBlurRegion {
+                    let alpha = Self.hugeGaussianAlpha(x: x, y: y)
+                    let i = (Self.side * y + x) * 4
+                    // A constant seagreen source keeps its straight sRGB color.
+                    // The Gaussian scales its premultiplied channels by alpha.
+                    pixels[i] = UInt8((46 * alpha).rounded())
+                    pixels[i + 1] = UInt8((139 * alpha).rounded())
+                    pixels[i + 2] = UInt8((87 * alpha).rounded())
+                    pixels[i + 3] = Self.byte(alpha)
+                }
+            }
+        case .integerRGBFill:
+            for y in Self.rectangle {
+                for x in Self.rectangle {
+                    let i = (Self.side * y + x) * 4
+                    pixels[i] = 0
+                    pixels[i + 1] = 128
+                    pixels[i + 2] = 0
+                    pixels[i + 3] = 255
+                }
+            }
         }
         return pixels
+    }
+
+    static func hugeGaussianAlpha(x: Int, y: Int) -> Double {
+        guard hugeBlurRegion.contains(x), hugeBlurRegion.contains(y) else { return 0 }
+        return hugeBlurMass[x] * hugeBlurMass[y]
     }
 
     // At extreme saturation, a one-byte change in the quantized gradient

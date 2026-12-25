@@ -13,7 +13,7 @@ import XCTest
 /// External fixtures only. Tests/run-resvg.py pins, validates and selects the inputs.
 @MainActor
 final class ResvgSuiteTests: XCTestCase {
-    private static let hugeGaussianBlur = "filters/feGaussianBlur/huge-stdDeviation.svg"
+    private static let hugeGaussianBlur = ResvgPixelReference.hugeGaussianBlur.rawValue
     private static let rotatedVerticalCases: Set<String> = [
         "text/writing-mode/tb-with-rotate.svg", "text/writing-mode/tb-with-rotate-and-underline.svg",
     ]
@@ -175,21 +175,10 @@ final class ResvgSuiteTests: XCTestCase {
         // The pinned fixture projects its 200-unit viewBox onto 500 pixels.
         // Its solid rectangle covers 50..<450, and the default filter region
         // clips to 10..<490. The frame lies outside every probe below.
-        let sigma = 2500.0
-        let radius = Int(3 * sigma)
-        let weights = (0...radius).map { offset in
-            let distance = Double(offset) / sigma
-            return exp(-0.5 * distance * distance)
-        }
-        let total = weights[0] + 2 * weights.dropFirst().reduce(0, +)
-        func mass(at pixel: Int) -> Double {
-            (50..<450).reduce(0) { $0 + weights[abs($1 - pixel)] } / total
-        }
         return [(8, 8), (10, 10), (50, 50), (125, 125), (10, 250),
                 (125, 250), (250, 250), (489, 489), (491, 491)].map { x, y in
             let offset = (y * width + x) * 4 + 3
-            let inside = (10..<490).contains(x) && (10..<490).contains(y)
-            let alpha = inside ? 255 * mass(at: x) * mass(at: y) : 0
+            let alpha = 255 * ResvgPixelReference.hugeGaussianAlpha(x: x, y: y)
             return AlphaSample(x: x, y: y, reference: Int(expected[offset]),
                                rendered: Int(bytes[offset]), gaussian: Int(alpha.rounded()))
         }
@@ -1210,7 +1199,7 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         let convolution = ConvolutionReference.includes(result.name)
-        let filterPixels = FilterPixelReference(rawValue: result.name)
+        let pixelReference = ResvgPixelReference(rawValue: result.name)
         let expected: [UInt8]
         if convolution {
             guard let pixels = ConvolutionReference.pixels(result.name, over: control) else {
@@ -1218,8 +1207,8 @@ final class ResvgSuiteTests: XCTestCase {
                 return
             }
             expected = pixels
-        } else if let filterPixels {
-            guard let pixels = filterPixels.pixels(over: control) else {
+        } else if let pixelReference {
+            guard let pixels = pixelReference.pixels(over: control) else {
                 result.equivalentPixels = false
                 return
             }
@@ -1247,7 +1236,7 @@ final class ResvgSuiteTests: XCTestCase {
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
-                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline || explicitImageGeometry
+                || convolution || filterList || pixelReference != nil || rootFilter || explicitClipOutline || explicitImageGeometry
                 || blurCrop,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
@@ -1269,7 +1258,7 @@ final class ResvgSuiteTests: XCTestCase {
             }
             if maxDelta > 32 {
                 outliers += 1
-                if filterPixels == .largeSaturation && !FilterPixelReference.allowsSaturationRounding(actual, at: index) {
+                if pixelReference == .largeSaturation && !ResvgPixelReference.allowsSaturationRounding(actual, at: index) {
                     saturationOutliersInRange = false
                 }
             }
@@ -1288,8 +1277,8 @@ final class ResvgSuiteTests: XCTestCase {
             }
             return
         }
-        if let filterPixels {
-            switch filterPixels {
+        if let pixelReference {
+            switch pixelReference {
             case .maskedBackdrop:
                 result.equivalentPixels = mean <= 0.025 && outliers == 0
             case .negativeSaturation:
@@ -1298,6 +1287,8 @@ final class ResvgSuiteTests: XCTestCase {
                 result.equivalentPixels = mean <= 0.0001 && outliers == 0
             case .largeSaturation:
                 result.equivalentPixels = mean <= 0.15 && saturationOutliersInRange
+            case .hugeGaussianBlur, .integerRGBFill:
+                break // Keep byte equality with the analytic pixels.
             }
             return
         }
@@ -1437,8 +1428,8 @@ final class ResvgSuiteTests: XCTestCase {
                 }
             }
             let control: Data
-            if ConvolutionReference.includes(name) || FilterPixelReference(rawValue: name) != nil {
-                control = FilterPixelReference.frame
+            if ConvolutionReference.includes(name) || ResvgPixelReference(rawValue: name) != nil {
+                control = ResvgPixelReference.frame
             } else if Self.rotatedVerticalCases.contains(name) {
                 control = try rotatedVerticalReference(data, name: name, resources: resources, text: text)
             } else if name == Self.circularText {

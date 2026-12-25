@@ -1938,7 +1938,7 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 | `feTurbulence/stitchTiles=stitch.svg` | 120 用户单位的原语子区域将 0.03 调整到每 30 单位一个周期，横向和纵向各四个周期。根据 SVG 的种子递推与排列预先推导 4 × 4 格点的 RGBA 梯度，在 500 × 500 输出的像素中心计算拼接噪声。系统和 Metal 的平均通道误差分别为 0.000009 和 0.000006。 |
 | `filter/on-the-root-svg.svg` | 将同一模糊显式应用到包含主体矩形和外框的组，滤镜范围取 `[-18.8, 218.8]²`。两个后端均逐字节匹配。独立 Alpha 采样显示外框中心、主体上边界外一像素及主体中心分别为 25、122 和 255。 |
 
-[数值对照](../MVG/Tests/SVGMVGRendererTests/FilterPixelReference.swift)覆盖蒙版、饱和度和拼接噪声。
+[数值对照](../MVG/Tests/SVGMVGRendererTests/ResvgPixelReference.swift)覆盖蒙版、饱和度和拼接噪声。
 [扩大蒙版专项用例](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)比较整页和 Metal 局部重放。
 [SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
 [CSS Masking 1 蒙版像素](https://www.w3.org/TR/css-masking-1/#MaskValues) ·
@@ -2047,6 +2047,25 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 [子区域整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
 [模糊输入的像素回归](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift) ·
 [Filter Effects 1 原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+
+#### MVG 第一百一十六阶段非文字像素对照
+
+两个尚无整图对照的非文字用例各增加一份 500 × 500 的预乘 RGBA 对照。无关的外框
+由对应后端单独绘制，外框内的主体与透明像素按用例坐标和公式直接计算。
+两例均要求整图逐字节相等，固定 PNG 的差异判定也继续执行。
+
+| 用例 | 独立像素对照与固定图差异 |
+| --- | --- |
+| `feGaussianBlur/huge-stdDeviation.svg` | 200 × 200 视口按 2.5 倍输出。输入矩形覆盖设备像素 `[50, 450)²`，滤镜范围为 `[10, 490)²`，设备标准差为 2500。每轴按当前离散近似的三倍标准差截断，对完整高斯核归一化后计算落入输入矩形的权重，两轴相乘得到 Alpha。滤镜内的预乘 RGBA 量化为 `[0, 1, 0, 1]`。两后端的滤镜内外 Alpha 与数值对照一致，中心均为 1，历史 PNG 的中心为 197。 |
+| `fill/rgb-int-int-int.svg` | CSS 的空格分隔 `rgb(0 128 0)` 在 `[50, 450)²` 内输出 `[0, 128, 0, 255]`。左右边界内外及中心的五个 Alpha 样点为 `[0, 255, 255, 255, 0]`。固定 PNG 的五点均为 0，文件哈希与 UB 占位图一致。 |
+
+用未截断的连续高斯积分交叉核对，滤镜内的 Alpha 为 1.027 至 1.037（以 255 为满值），
+量化后的 RGBA 与离散核逐字节一致。
+
+[整图数值对照](../MVG/Tests/SVGMVGRendererTests/ResvgPixelReference.swift) ·
+[Alpha 与固定图验收](../../Tests/run-resvg.py) ·
+[Filter Effects 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
+[CSS Color 4 rgb()](https://www.w3.org/TR/css-color-4/#rgb-functions)
 
 ## 实施进展
 
