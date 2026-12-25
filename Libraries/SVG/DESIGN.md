@@ -2484,6 +2484,16 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 旋转和斜切沿用双轴独立权重与两种色彩空间的像素参考，逐位比较局部重放与整图裁切。
 [表面复用与像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百三十九阶段混合高斯残差表面复用
+
+先补偿盒式滤波、后直接卷积的回归用例检查卷积以盒式结果为源、以上一轴的残差为目标。
+目标与卷积输入及前缀表面各自独立。该混合滤镜使用六张离屏表面，并在旋转和斜切下
+分别验证实际提交的精确预算及少 1 字节的拒绝边界。
+
+沿用双轴独立卷积权重、扩展线性 sRGB 和 Display P3 像素参考，逐位比较局部重放和
+整图裁切。两种轴顺序均参与回归。
+[混合高斯预算和像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

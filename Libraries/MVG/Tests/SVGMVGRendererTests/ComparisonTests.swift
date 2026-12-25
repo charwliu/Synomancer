@@ -1756,7 +1756,16 @@ extension ComparisonTests {
             for convolution in direct {
                 XCTAssertEqual(Int(convolution.values[2]), directRadii[Int(convolution.values[1])], label)
                 XCTAssertEqual(plan.surfaces[convolution.target].descriptor.pixelFormat, .rgba32Float, label)
-                XCTAssertFalse(residuals.contains(convolution.target), label)
+                if convolution.values[1] == 1, radii[0] != nil {
+                    let box = try XCTUnwrap(boxes.first)
+                    XCTAssertEqual(convolution.input, box.target, label)
+                    XCTAssertEqual(convolution.target, box.other, label)
+                    XCTAssertNotEqual(convolution.target, convolution.input, label)
+                    XCTAssertNotEqual(convolution.target, box.input, label)
+                    XCTAssertEqual(plan.surfaces.count, 6, label)
+                } else {
+                    XCTAssertFalse(residuals.contains(convolution.target), label)
+                }
             }
             let gaussian = passes.filter { $0.values.first == 4 || $0.values.first == 20 }
             XCTAssertEqual(gaussian.map { Int($0.values[1]) }, (Array(radii.keys) + directRadii.keys).sorted(), label)

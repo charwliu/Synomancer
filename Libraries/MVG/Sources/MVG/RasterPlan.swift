@@ -481,7 +481,10 @@ extension RasterPlan {
                     switch kernel {
                     case .direct(let weights):
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
-                        try step(&self, params + weights, intermediate: !last)
+                        // The preceding box pass consumed its RGBA32Float
+                        // residual. This axis only reads the box output.
+                        try step(&self, params + weights, intermediate: !last,
+                                 reusing: last ? residual : nil)
                         if !last { directIntermediate = output }
                     case .summedBoxes(let boxes):
                         // Each scan is consumed by its box pass before the
