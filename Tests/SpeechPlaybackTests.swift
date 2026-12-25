@@ -268,6 +268,18 @@ struct SpeechPlaybackTests {
         precondition(SpeechReadingVoice.spokenText(chineseRun(list), usesQwen: false) == systemList)
         precondition(SpeechReadingVoice.spokenText(chineseRun(list), usesQwen: true) == qwenList)
         precondition(SpeechReadingVoice.spokenText(chineseRun("  •1L3 中枢；正文中的 A • B。"), usesQwen: true) == "一 L3 中枢；正文中的A • B。")
+        let fractionSource = "+1/512英寸+1/1024英寸+1/2048英寸+1/4096英寸+1/8192英寸+1/16384英寸+1/32768英寸+1/65536英寸+1/131072英寸+1/262144英寸..."
+        let fractionSpeech = "加五百一十二分之一英寸，加一千零二十四分之一英寸，加二千零四十八分之一英寸，"
+            + "加四千零九十六分之一英寸，加八千一百九十二分之一英寸，加一万六千三百八十四分之一英寸，"
+            + "加三万二千七百六十八分之一英寸，加六万五千五百三十六分之一英寸，"
+            + "加十三万一千零七十二分之一英寸，加二十六万二千一百四十四分之一英寸..."
+        for usesQwen in [false, true] {
+            precondition(SpeechReadingVoice.spokenText(chineseRun(fractionSource), usesQwen: usesQwen) == fractionSpeech)
+            precondition(SpeechReadingVoice.spokenText(chineseRun("长度2／3 英尺 ＋ 3⁄4厘米。"), usesQwen: usesQwen)
+                         == "长度三分之二英尺，加四分之三厘米。")
+            let undecoded = "日期2026/1/2，路径/1/2米，先记1/2英寸；另有1/2英寸+1/0英寸。"
+            precondition(SpeechReadingVoice.spokenText(chineseRun(undecoded), usesQwen: usesQwen) == undecoded)
+        }
         let english = SpeechReadingVoice.runs(text: "A book that I read.", language: "en-US", available: [])
         precondition(english.count == 1 && english[0].voice?.language == "en-US")
         precondition(english.map { SpeechReadingVoice.spokenText($0, usesQwen: false) } == ["A book that I read."])
@@ -281,15 +293,16 @@ struct SpeechPlaybackTests {
         let speech = SpeechSynthesizer(preferences: preferences, playbackVolume: 0, reader: probe)
         let session = UUID()
         let decorative = "🔖\u{FFFD}\u{E000}"
+        let source = list + "\n" + fractionSource
         let start = SpeechReadingStream.Position(section: 0, offset: 0)
         let firstReadable = SpeechReadingStream.Position(section: 0, offset: decorative.utf16.count)
-        let end = SpeechReadingStream.Position(section: 0, offset: firstReadable.offset + list.utf16.count)
+        let end = SpeechReadingStream.Position(section: 0, offset: firstReadable.offset + source.utf16.count)
         var requests: [SpeechReadingStream.Position] = []
         var playbackStarts: [SpeechReadingStream.Position] = []
         try speech.read(.init(start: start) { position in
             requests.append(position)
             if position == start { return .init(text: decorative, language: nil, start: start, end: firstReadable) }
-            return position == firstReadable ? .init(text: list, language: nil, start: firstReadable, end: end) : nil
+            return position == firstReadable ? .init(text: source, language: nil, start: firstReadable, end: end) : nil
         }, for: session, onSegmentStarted: { playbackStarts.append($0) },
         onEmpty: { preconditionFailure("The fixture has text") },
         onInterrupted: { _ in preconditionFailure("Mixed reading was interrupted") })
@@ -300,7 +313,7 @@ struct SpeechPlaybackTests {
         precondition(probe.utterances.count == 1)
         let utterance = probe.utterances[0]
         precondition(utterance.voice?.language.hasPrefix("zh-") == true)
-        precondition(utterance.speechString == systemList)
+        precondition(utterance.speechString == systemList + "\n" + fractionSpeech)
         precondition(requests == [start, firstReadable], "A graphic-only segment must be skipped before synthesis")
         probe.emit(.started, utterance)
         for _ in 0..<250 where playbackStarts.isEmpty {

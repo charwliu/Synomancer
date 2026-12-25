@@ -3428,6 +3428,7 @@ struct ReaderLibraryTests {
 
         let arithmeticURL = directory.appending(path: "Arithmetic narration.pdf")
         let arithmetic = CGContext(arithmeticURL as CFURL, mediaBox: &mediaBox, nil)!
+        let fractionSource = "+1/512英寸+1/1024英寸"
         let lines = [
             ("7 towns: 2 × 3 ÷ 2 = 3", "7 towns: 2 times 3 divided by 2 equals 3"),
             ("8 towns: 2 × 3 × 4 × 5 × 6 × 7 ÷ 2 = 2,520",
@@ -3436,6 +3437,7 @@ struct ReaderLibraryTests {
              "9 towns: 2 times 3 times 4 times 5 times 6 times 7 times 8 divided by 2 equals 20,160"),
             ("3 个城镇：2 ÷ 2 = 1", "3 个城镇：2除以2等于1"),
             ("We know that 2 × 3 = 6 from the example.", "We know that 2 × 3 = 6 from the example."),
+            (fractionSource, fractionSource),
         ]
         arithmetic.beginPDFPage(nil)
         for (index, line) in lines.enumerated() {
@@ -3449,15 +3451,26 @@ struct ReaderLibraryTests {
 
         let arithmeticDocument = PDFDocument(url: arithmeticURL)!
         let arithmeticPage = arithmeticDocument.page(at: 0)!
+        let originalText = arithmeticPage.string!
         let arithmeticReader = ReaderPDFSpeech(document: arithmeticDocument, recognition: [:], selection: nil,
                                                origin: .viewport([.init(index: 0, region: mediaBox)]))!
         var positionAfterRow = arithmeticReader.stream().position
         for (sourceRow, spokenRow) in lines {
             let segment = try arithmeticReader.segment(after: positionAfterRow)!
             precondition(segment.text == spokenRow, segment.text)
-            let sourceRange = (arithmeticPage.string! as NSString).range(of: sourceRow)
+            let sourceRange = (originalText as NSString).range(of: sourceRow)
             let sourceBounds = arithmeticPage.selection(for: sourceRange)!.bounds(for: arithmeticPage)
             precondition(segment.pageRegions.count == 1 && segment.pageRegions[0].intersects(sourceBounds))
+            if sourceRow == fractionSource {
+                let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: [])
+                precondition(runs.count == 1 && runs[0].text == fractionSource)
+                let expected = "加五百一十二分之一英寸，加一千零二十四分之一英寸"
+                for usesQwen in [false, true] {
+                    precondition(SpeechReadingVoice.spokenText(runs[0], usesQwen: usesQwen) == expected)
+                }
+                let resumed = try arithmeticReader.segment(after: segment.start)
+                precondition(resumed == segment && arithmeticPage.string == originalText)
+            }
             positionAfterRow = segment.end
         }
         let afterArithmetic = try arithmeticReader.segment(after: positionAfterRow)

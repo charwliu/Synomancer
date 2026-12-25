@@ -16,6 +16,12 @@ enum SpeechReadingVoice {
     private static let bulletPrefix = try! NSRegularExpression(pattern: #"(?m)^\h*[•‣◦▪▫●○∙]\h*"#)
     private static let hanLatinSpacing = try! NSRegularExpression(
         pattern: #"(?<=\p{Han})\h+(?=\p{Latin})|(?<=\p{Latin})\h+(?=\p{Han})"#)
+    private static let fractionQuantityPattern = #"([0-9]+)\h*[/⁄／]\h*([0-9]+)\h*(英寸|英尺|毫米|厘米|公分|分米|千米|公里|公尺|米|千克|公斤|毫克|克|毫升|公升|升|毫秒|分钟|小時|小时|秒)"#
+    private static let fractionQuantity = try! NSRegularExpression(pattern: fractionQuantityPattern)
+    private static let fractionSum = {
+        let added = #"[+＋]\h*\#(fractionQuantityPattern)"#
+        return try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}/⁄／.−-])(?:\#(added)(?:\h*\#(added))*|\#(fractionQuantityPattern)(?:\h*\#(added))+)"#)
+    }()
     private static let letterNames = [
         "ay", "bee", "see", "dee", "ee", "eff", "gee", "aitch", "eye", "jay", "kay", "ell", "em",
         "en", "oh", "pee", "cue", "ar", "ess", "tee", "you", "vee", "double you", "ex", "why", "zee"
@@ -63,7 +69,8 @@ enum SpeechReadingVoice {
     /// Normalize synthesis input while keeping cursor positions and highlights on the original text.
     static func spokenText(_ run: Run, usesQwen: Bool) -> String {
         let code = run.voice.flatMap { Locale.Language(identifier: $0.language).languageCode?.identifier }
-        let text = replacing(bulletPrefix, in: readableText(run.text)) { _, _ in "" }
+        let cleaned = replacing(bulletPrefix, in: readableText(run.text)) { _, _ in "" }
+        let text = code == "zh" ? chineseFractionSums(in: cleaned) : cleaned
         guard code == "en" || (code == "zh" && usesQwen) else { return text }
         let mandarin = code == "zh"
         let input = mandarin ? replacing(hanLatinSpacing, in: text) { _, _ in "" } : englishLetterNames(in: text, run: run)
@@ -93,6 +100,28 @@ enum SpeechReadingVoice {
                 }
                 return part
             }.joined(separator: separator)
+        }
+    }
+
+    private static func chineseFractionSums(in text: String) -> String {
+        guard text.contains("+") || text.contains("＋") else { return text }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "zh-CN")
+        formatter.numberStyle = .spellOut
+        return replacing(fractionSum, in: text) { expression, _ in
+            let source = expression as NSString
+            let matches = fractionQuantity.matches(in: expression, range: NSRange(expression.startIndex..., in: expression))
+            var terms: [String] = []
+            for match in matches {
+                guard let numerator = Int64(source.substring(with: match.range(at: 1))),
+                      let denominator = Int64(source.substring(with: match.range(at: 2))), denominator > 0,
+                      let top = formatter.string(from: NSNumber(value: numerator)),
+                      let bottom = formatter.string(from: NSNumber(value: denominator)) else { return expression }
+                terms.append(bottom + "分之" + top + source.substring(with: match.range(at: 3)))
+            }
+            // A leading plus carries through from the preceding item, even when pagination splits the sum.
+            let prefix = expression.hasPrefix("+") || expression.hasPrefix("＋") ? "加" : ""
+            return (prefix + terms.joined(separator: "，加")).replacingOccurrences(of: "〇", with: "零")
         }
     }
 
