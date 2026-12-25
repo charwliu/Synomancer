@@ -5,7 +5,7 @@
 
 import Foundation
 import GraphicsCore
-@_spi(Parsing) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 
 /**
  * @brief 按 SVG 数值列表语法（空白或可选逗号分隔）解析浮点数数组。
@@ -93,7 +93,8 @@ func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
 }
 
 func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: Rect2D,
-                             viewport: Size2D) throws -> Affine2D {
+                             viewport: Size2D, verticalInlineAxis: Bool = false,
+                             fontContext: ((Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> Affine2D {
     guard let raw, transform.a != 1 || transform.b != 0 || transform.c != 0 || transform.d != 1 else {
         return transform
     }
@@ -107,14 +108,17 @@ func svgApplyTransformOrigin(_ transform: Affine2D, _ raw: String?, reference: R
         case "center": return size / 2
         case end: return size
         case "auto": throw SVGError.invalidGeometry
-        default: return try svgLength(token, basis: size, viewport: viewport)
+        default:
+            return try svgLength(token, basis: size, viewport: viewport,
+                                 verticalInlineAxis: verticalInlineAxis, fontContext: fontContext)
         }
     }
     let origin: Point2D
     do {
         if values.count == 3 {
             guard values[2] != "auto", !values[2].contains("%") else { return transform }
-            _ = try svgLength(values[2], basis: 0, viewport: viewport)
+            _ = try svgLength(values[2], basis: 0, viewport: viewport,
+                              verticalInlineAxis: verticalInlineAxis, fontContext: fontContext)
         }
         origin = try reference.origin + Point2D(offset(x, from: "left", to: "right", relativeTo: reference.size.width),
                                                  offset(y, from: "top", to: "bottom", relativeTo: reference.size.height))

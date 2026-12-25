@@ -2113,6 +2113,33 @@ Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平
 [Filter Effects 1 偏移](https://www.w3.org/TR/filter-effects-1/#feOffsetElement) ·
 [Filter Effects 1 平铺](https://www.w3.org/TR/filter-effects-1/#feTileElement)
 
+#### MVG 第一百一十九阶段现行重绘复核与变换原点长度
+
+第 118 阶段发现的 42 例来自当时重绘的 119 个固定 PNG 差异。用例的原始 SVG、
+固定 PNG、resvg 0.51.0 原样重绘和显式对照分别保留判定。
+
+| 用例组 | 例数 | 复核结果 |
+| --- | ---: | --- |
+| 有独立对照的重点用例 | 24 | 将等价场景的显式坐标、裁剪、画刷或字体度量转为 SVG，再由 resvg 重绘。两端的 Core Text、HarfBuzz、系统与 Metal 均通过 24 个对照。 |
+| 固定 UB 占位图 | 16 | 继续核对占位图哈希与独立对照，涵盖背景与画刷滤镜输入、循环蒙版、渐变与图案回退、变换后的平铺及竖排文字。 |
+| 字体配置 | 2 | 补充 Apple 地区字面后日文回退匹配固定图。补充同版 Noto Sans Bold Italic 后，粗斜体与显式字面对照一致，固定图仍有历史位置差异。 |
+
+将原样重绘扩大到 1,679 例后，resvg 为 1,676 例生成同尺寸 PNG。负尺寸、零尺寸和
+非 UTF-8 编码各有一例未生成图像。在可比较的 1,676 例中，两平台的逐例判定一致，
+任一配置超出阈值的并集为 99 例。除原先的 42 例外，还有 57 例通过固定 PNG 阈值，
+但与新版重绘有差异。新增差异中有 42 个滤镜用例，17 例的重绘日志报告未支持
+`BackgroundImage` 或 `BackgroundAlpha` 输入。
+
+复核长度单位时，以显式矩形和命中位置复现了 `transform-origin` 的坐标偏差：
+`<use>` 内部的原点应按实例继承的字号求值，`vi/vb` 则使用元素书写模式对应的
+内联轴和块轴。SVG 场景构建为视口参考框的变换原点复用图形长度求值环境，百分比
+按参考框求值，视口单位按文档视口求值。专项测试以两个矩形的显式位置核对整图、命中测试
+和 Metal 局部重放。修复前两后端都未命中预期位置，修复后像素与显式位置逐字节一致。
+
+[长度与回退专项测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[CSS 视口相对长度](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths) ·
+[CSS 变换原点](https://www.w3.org/TR/css-transforms-1/#transform-origin-property)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

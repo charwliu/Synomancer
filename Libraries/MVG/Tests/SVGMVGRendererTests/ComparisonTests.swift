@@ -516,6 +516,36 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testTransformOriginUsesFontAndLogicalViewportUnits() async throws {
+        let drawing = try scene("""
+        <svg width="120" height="80">
+          <defs>
+            <symbol id="glyph" width="120" height="80">
+              <rect x="40" y="20" width="8" height="6" fill="green" transform="rotate(180)"
+                    transform-origin="calc(1em + 10vw) 1em"/>
+            </symbol>
+          </defs>
+          <use href="#glyph" font-size="24"/>
+          <rect x="14" y="24" width="4" height="4" fill="blue" transform="rotate(180)"
+                writing-mode="vertical-rl" transform-origin="25vi 25vb"/>
+        </svg>
+        """)
+        // The origins are (36, 24) in the use instance and (20, 30)
+        // for the vertical element in the 120 × 80 viewport.
+        let control = try scene("""
+        <svg width="120" height="80">
+          <rect x="24" y="22" width="8" height="6" fill="green"/>
+          <rect x="22" y="32" width="4" height="4" fill="blue"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "transform-origin-relative-units", tolerance: 1)
+        let expected = try system(control, 120, 80)
+        XCTAssertTrue(try system(drawing, 120, 80) == expected, "system")
+        XCTAssertTrue(metal == expected, "Metal")
+        XCTAssertNotNil(drawing.hitTest(.init(x: 28, y: 25)))
+        XCTAssertNotNil(drawing.hitTest(.init(x: 24, y: 34)))
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

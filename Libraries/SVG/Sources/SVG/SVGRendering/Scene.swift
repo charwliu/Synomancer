@@ -680,12 +680,19 @@ final class SceneBuilder {
         let uniqueID = node.attributes["id"].flatMap { document.ids[$0] == id ? $0 : nil }
         let instance = SVGInstance(source: document.source, node: uniqueID ?? node.key, useChain: chain)
         let shapes = Shapes(user: user, viewport: viewport.size, style: style, node: node)
+        var lengths: ShapeFontLengths?
+        func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
+            try shapeLengthContext(shapes, id: id, usingSceneAncestry: true,
+                                   units: units, basis: basis, lengths: &lengths)
+        }
         let geometry = output.useGeometry
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
         if (definition == nil || clipViewport != nil), (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
             local = try svgApplyTransformOrigin(local, style["transform-origin"]?.tokens,
-                                                reference: clipViewport ?? userBox, viewport: user)
+                                                reference: clipViewport ?? userBox, viewport: shapes.viewport,
+                                                verticalInlineAxis: style.verticalViewportInlineAxis,
+                                                fontContext: fontContext)
         }
         if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
@@ -694,16 +701,7 @@ final class SceneBuilder {
         } ?? userBox
         var viewportClip: Rect2D?
         let nestedSVG = node.name == "svg" && id != 0
-        let viewportFontContext: ((Set<String>, Double) throws -> CSSLengthContext)?
-        if nestedSVG {
-            var lengths: ShapeFontLengths?
-            viewportFontContext = { units, basis in
-                try self.shapeLengthContext(shapes, id: id, usingSceneAncestry: true,
-                                            units: units, basis: basis, lengths: &lengths)
-            }
-        } else {
-            viewportFontContext = nil
-        }
+        let viewportFontContext = nestedSVG ? fontContext : nil
         if node.name == "use" || nestedSVG {
             let x = try shapes.x("x", fontContext: viewportFontContext)
             let y = try shapes.y("y", fontContext: viewportFontContext)
