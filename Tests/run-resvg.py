@@ -41,6 +41,8 @@ TEXT_ALPHA_POINTS = {
 }
 PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2"
 COINCIDENT_RADIAL = "paint-servers/radialGradient/fr=0.5.svg"
+TRANSFORMED_TILE = "filters/feTile/complex-transform.svg"
+MARKER_PERCENTAGES = "painting/marker/percent-values.svg"
 TEXT_PLACEHOLDER_CASES = {
     "text/alignment-baseline/after-edge.svg",
     "text/alignment-baseline/baseline.svg",
@@ -67,7 +69,7 @@ FALLBACK_PLACEHOLDER_CASES = {
     "paint-servers/radialGradient/invalid-gradientTransform.svg",
     "paint-servers/radialGradient/negative-r.svg",
 }
-PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL}
+PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE}
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -87,6 +89,13 @@ GEOMETRY_REFERENCE_DIFFERENCES = FONT_METRIC_GEOMETRY_CASES | {
     "structure/style-attribute/non-presentational-attribute.svg",
     "structure/style/non-presentational-attribute.svg",
     "structure/svg/no-size.svg",
+}
+COORDINATE_REFERENCE_DIFFERENCES = {
+    TRANSFORMED_TILE,
+    "filters/feTurbulence/primitiveUnits=objectBoundingBox.svg",
+    "masking/clipPath/circle-shorthand-with-stroke-box.svg",
+    "masking/clipPath/transform-on-clipPath.svg",
+    "structure/symbol/with-transform.svg",
 }
 TEXT_PATH_CONTINUATION_CASES = {
     "text/textPath/mixed-children-1.svg",
@@ -895,6 +904,8 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
+    if case in COORDINATE_REFERENCE_DIFFERENCES:
+        return "difference"
     if case == COLOR_DODGE and backend == "system":
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -907,6 +918,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
 def equivalent_cases(text_backend, profile):
     shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
+    shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":

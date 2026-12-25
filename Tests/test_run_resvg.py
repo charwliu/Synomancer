@@ -120,6 +120,18 @@ class ResvgAcceptanceTests(unittest.TestCase):
             self.assertEqual(annotate(rows, cases, "coretext", "suite-default", False),
                              {"knownDifference" if equivalent else "unexpected": len(cases)})
 
+    def test_coordinate_cases_require_controls_even_when_fixed_reference_matches(self):
+        annotate = self.rules["annotate_acceptance"]
+        marker = self.rules["MARKER_PERCENTAGES"]
+        tile = self.rules["TRANSFORMED_TILE"]
+        for equivalent in (True, False):
+            rows = [
+                {"name": marker, "backend": "metal", "status": "match", "equivalentPixels": equivalent},
+                {"name": tile, "backend": "metal", "status": "difference", "equivalentPixels": equivalent},
+            ]
+            self.assertEqual(annotate(rows, {marker, tile}, "harfbuzz", "suite-default", False),
+                             {"match": 1, "knownDifference": 1} if equivalent else {"unexpected": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

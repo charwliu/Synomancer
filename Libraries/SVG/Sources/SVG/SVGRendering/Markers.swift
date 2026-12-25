@@ -129,8 +129,11 @@ extension SceneBuilder {
         let box = try svgViewBox(a["viewBox"])
         let basis = box?.size ?? size
         let map = try box.map { try svgMapping($0, size, a["preserveAspectRatio"]) } ?? .identity
-        let ref = try map.map(Point2D(svgLength(a["refX"], basis: basis.width, viewport: basis),
-                                      svgLength(a["refY"], basis: basis.height, viewport: basis)))
+        // With no viewBox, reference percentages use the referencing viewport,
+        // while marker content still uses the marker's own viewport.
+        let referenceBasis = box?.size ?? user
+        let ref = try map.map(Point2D(svgLength(a["refX"], basis: referenceBasis.width, viewport: basis),
+                                      svgLength(a["refY"], basis: referenceBasis.height, viewport: basis)))
         let c = cos(angle) * scale, s = sin(angle) * scale
         let local = Affine2D(a: c, b: s, c: -s, d: c, tx: v.point.x - c * ref.x + s * ref.y,
                              ty: v.point.y - s * ref.x - c * ref.y)

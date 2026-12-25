@@ -160,6 +160,40 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try logical.scene().bounds.size, .init(width: 75, height: 150))
     }
 
+    func testMarkerReferencePercentagesUseTheReferencingViewportOrViewBox() async throws {
+        func scene(_ viewportReference: String, _ viewBoxReference: String) throws -> SVGScene {
+            let xml = """
+            <svg width="160" height="100">
+              <svg x="8" y="4" width="100" height="60">
+                <marker id="m" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="16" \(viewportReference)>
+                  <rect width="50%" height="50%" fill="blue"/>
+                </marker>
+                <marker id="v" markerUnits="strokeWidth" markerWidth="16" markerHeight="12"
+                        viewBox="0 0 8 6" \(viewBoxReference)>
+                  <rect width="50%" height="50%" fill="green"/>
+                </marker>
+                <path d="M35 20H55" marker-start="url(#m)"/>
+                <path d="M65 40H85" stroke-width="2" marker-start="url(#v)"/>
+              </svg>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "marker-reference.svg", limits: SVGLimits()).scene()
+        }
+        let actual = try scene(#"refX="10%" refY="10%""#, #"refX="25%" refY="50%""#)
+        let explicit = try scene(#"refX="10" refY="6""#, #"refX="2" refY="3""#)
+        let system = try renderSystemSVG(actual, width: 160, height: 100)
+        XCTAssertTrue(try system == renderSystemSVG(explicit, width: 160, height: 100))
+        let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+        let expectedMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
+        XCTAssertTrue(metal == expectedMetal)
+        for pixels in [system, metal] {
+            let blue = (22 * 160 + 37) * 4
+            let green = (36 * 160 + 70) * 4
+            XCTAssertEqual(Array(pixels[blue..<(blue + 4)]), [0, 0, 255, 255])
+            XCTAssertEqual(Array(pixels[green..<(green + 4)]), [0, 128, 0, 255])
+        }
+    }
+
     func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
                                                    subdirectory: "Fixtures"))

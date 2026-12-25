@@ -1675,6 +1675,33 @@ resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg �
 尺寸提示求值一次，子元素再使用已建立的视口。
 [长度对照与根尺寸测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
 
+#### MVG 第九十九阶段裁剪、滤镜和实例的坐标映射
+
+复核第九十八阶段余下 10 例中的 6 个坐标映射用例，保持原尺寸和背景，分别比较固定 PNG 和
+显式坐标对照。显式参考使用 resvg 0.51.0 绘制，另外用 WebKit 核对 marker 的参考点。
+
+| 用例 | 独立对照与结论 |
+| --- | --- |
+| `circle-shorthand-with-stroke-box` | 120 单位矩形和 20 单位描边形成 140 单位描边框，等价裁剪圆的圆心为 `(100, 100)`、半径为 70。固定图使用白底。 |
+| `transform-on-clipPath` | 把平移与旋转移到裁剪矩形上，保留 `objectBoundingBox` 映射。裁剪几何完全移出目标，只保留外框。 |
+| `feTile/complex-transform` | 滤镜区域为 `(31, 22.5, 108, 90)`。偏移和裁剪后的色块为 `[36, 38] × [33, 38]`，在原 10×10 子区域内重复。用显式图案保留原剪切与旋转。固定图为占位图。 |
+| `feTurbulence/primitiveUnits=objectBoundingBox` | 100×100 对象框将频率从 `0.05` 换算为用户空间的 `0.0005`。以对象原点为平移量，使用用户空间滤镜，保留噪声相位。固定图的噪声频率与单位空间不同。 |
+| `marker/percent-values` | 以 200×100 的引用方视口换算，marker 宽高为 `20×20`，参考点为 `(10, 10)`。固定图与 WebKit 都与这组显式数值一致。 |
+| `symbol/with-transform` | 改用带显式剪切矩阵的嵌套视口，内容和视口裁剪一起变换。固定图按其 SVG 1.1 预期省略剪切。 |
+
+marker 没有 `viewBox` 时，参考点的百分比使用引用方视口。marker 内图形的百分比仍按 marker
+自身视口求值。有 `viewBox` 时按其宽高换算参考点，再应用 `preserveAspectRatio` 和放置矩阵。
+回归覆盖嵌套视口、两种百分比基准、内部百分比和 `strokeWidth` 缩放。
+[SVG 2 marker 参考点](https://www.w3.org/TR/SVG2/painting.html#MarkerElement)
+[SVG 单位](https://www.w3.org/TR/SVG11/coords.html#Units)
+[滤镜子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
+[SVG 2 symbol](https://www.w3.org/TR/SVG2/struct.html#SymbolElement)
+
+严格回归同时验证固定 PNG 和等价图。变换后的 `feTile` 以显式图案核对周期和裁剪，并单独
+检查离屏采样导致的边缘误差。描边框圆形裁剪同时核对透明输出和固定图的白底合成。六张独立
+参考图的最大平均 RGBA 通道误差为 0.497，单位为 8 位通道值。marker 固定图误差在系统后端
+从 4.416 降至 0.049，在 Metal 从 4.437 降至 0.043。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -225,6 +225,38 @@ final class ResvgSuiteTests: XCTestCase {
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
+        case "masking/clipPath/circle-shorthand-with-stroke-box.svg":
+            // The 120-unit rectangle has a 20-unit stroke and a 140-unit stroke box.
+            let clip = #"<clipPath id="equivalent"><circle cx="100" cy="100" r="70"/></clipPath>"#
+            replacements = [(#"<rect id="rect1""#, clip + #"<rect id="rect1""#),
+                            (#"clip-path="circle() stroke-box""#, #"clip-path="url(#equivalent)""#)]
+        case "masking/clipPath/transform-on-clipPath.svg":
+            replacements = [(#"transform="translate(100 -40) rotate(45)""#, ""),
+                            (#"id="rect1""#, #"id="rect1" transform="translate(100 -40) rotate(45)""#)]
+        case "filters/feTile/complex-transform.svg":
+            // Local filter region: (31, 22.5, 108, 90). After offset and clipping,
+            // [36,38] × [33,38] repeats in the original 10 × 10 input subregion.
+            let tile = #"<pattern id="equivalent" patternUnits="userSpaceOnUse" x="28" y="28" width="10" height="10"><rect x="8" y="5" width="2" height="5" fill="seagreen"/></pattern>"#
+            replacements = [(#"<filter id="filter1">"#, tile + #"<filter id="filter1">"#),
+                            (#"x="40" y="30" width="90" height="75""#, #"x="31" y="22.5" width="108" height="90""#),
+                            (#"filter="url(#filter1)""#, #"fill="url(#equivalent)""#)]
+        case "filters/feTurbulence/primitiveUnits=objectBoundingBox.svg":
+            // A 100 × 100 box scales .05 cycles per box unit to .0005 per user unit.
+            // Translate the local origin with the object to preserve the noise phase.
+            replacements = [(userUnits.0, #"filterUnits="userSpaceOnUse" x="-10" y="-10" width="120" height="120""#),
+                            (#"baseFrequency="0.05""#, #"baseFrequency="0.0005""#),
+                            (#"x="50" y="50" width="100" height="100""#,
+                             #"x="0" y="0" width="100" height="100" transform="translate(50 50)""#)]
+        case "painting/marker/percent-values.svg":
+            // The referencing viewport is 200 × 100. Resolve both the marker
+            // dimensions and the reference point before placing the marker.
+            replacements = [(#"refX="5%" refY="10%" markerWidth="10%" markerHeight="20%""#,
+                             #"refX="10" refY="10" markerWidth="20" markerHeight="20""#)]
+        case "structure/symbol/with-transform.svg":
+            // Place the rectangle in an explicit viewport whose clip shares the shear.
+            replacements = [(#"<symbol id="symbol1" transform="skewX(30)">"#,
+                             #"<svg width="200" height="200" transform="matrix(1 0 0.5773502691896257 1 0 0)">"#),
+                            ("</symbol>", "</svg>"), (##"<use id="use1" xlink:href="#symbol1"/>"##, "")]
         case "shapes/rect/ex-values.svg":
             // Noto Sans Regular has an x-height of 536 per 1,000 font units.
             replacements = [(#"x="1ex" y="1ex" width="8ex" height="8ex" rx="2ex""#,
@@ -756,9 +788,10 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func checkEquivalent(_ actual: [UInt8], _ control: [UInt8], result: inout Result) {
         result.equivalentPixels = actual == control
+        let transformedTile = result.name == "filters/feTile/complex-transform.svg"
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning,
+                || result.name == Self.percentageKerning || transformedTile,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -774,6 +807,12 @@ final class ResvgSuiteTests: XCTestCase {
         let fraction = Double(outliers * 4) / Double(actual.count)
         result.equivalentMean = mean
         result.equivalentOutliers = fraction
+        if transformedTile {
+            // The offscreen tile pass samples the transformed edges on a
+            // different raster grid from the explicit vector pattern.
+            result.equivalentPixels = mean <= 0.8 && fraction <= 0.015
+            return
+        }
         if result.name == Self.percentageKerning {
             // Absolute positioning and accumulated advances can round on
             // opposite sides of a Core Graphics antialiasing boundary.
