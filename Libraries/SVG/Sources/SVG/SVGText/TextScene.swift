@@ -160,7 +160,8 @@ extension SceneBuilder {
         var objectBounds: [Int: Rect2D] = [:]
         var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
-        if !content.lengths.isEmpty || shaper != nil && content.parts.contains(where: { $0.letterSpacing != 0 }) {
+        if !content.lengths.isEmpty ||
+            shaper != nil && content.parts.contains(where: { $0.letterSpacing != 0 || ($0.kerning ?? 0) != 0 }) {
             guard let shaper else { throw SVGError.unsupported("textLength shaper") }
             for (index, part) in content.parts.enumerated() {
                 try Task.checkCancellation()
@@ -190,13 +191,16 @@ extension SceneBuilder {
                         let input = try map.range(item.range, in: .unicodeScalar)
                         let blob = try prepared[index] ?? shaper.shape(input, font: item.shapingFont())
                         prepared[index] = blob
+                        let fontScales = try blob.sizeAdjustScales(item.fontSizeAdjust)
                         if !lengthAdjustments.isEmpty, let mapping = blob.mapping {
                             for (cluster, adjustment) in zip(mapping.clusters, lengthAdjustments[index]) {
-                                advance += adjustment.advance(cluster.inlineWidth(in: mapping))
+                                let width = cluster.inlineWidth(in: mapping) * (fontScales?[cluster.runIndex] ?? 1)
+                                advance += adjustment.advance(width)
                             }
                         } else {
-                            for run in blob.runs {
-                                advance += run.glyphs.reduce(0.0) { $0 + run.inlineAdvance(of: $1) }
+                            for (runIndex, run) in blob.runs.enumerated() {
+                                let width = run.glyphs.reduce(0.0) { $0 + run.inlineAdvance(of: $1) }
+                                advance += width * (fontScales?[runIndex] ?? 1)
                             }
                         }
                         advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
@@ -228,7 +232,7 @@ extension SceneBuilder {
                 return SVGTextPlacement(point: point, x: x, y: y, dx: p.dx, dy: p.dy, radians: p.radians)
             }
             let anchor = textAnchor(part)
-            var request = SVGTextRequest(font: part.font, input: input, style: part.style, positions: placements,
+            var request = SVGTextRequest(font: try part.layoutFont(), input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,
                                          path: line?.measure, startOffset: line?.offset ?? 0)
             request.legacyVerticalBaseline = legacyVertical
@@ -236,6 +240,7 @@ extension SceneBuilder {
             request.usesPathChord = line?.singleContour == true
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             request.baselineShift = part.baselineShift
+            request.fontSizeAdjust = part.fontSizeAdjust
             request.baselineTable = content.resolvedBaseline(part.baselineTable)
             let layout: SVGTextLayout
             let warp = line?.warp

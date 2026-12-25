@@ -26,7 +26,8 @@ extension CSSSyntax {
     /// @brief `font` 简写重置的所有字体相关长写属性及其初始值映射表。
     static let fontInitial = ["font-size": "medium", "font-family": "serif", "font-style": "normal",
         "font-weight": "normal", "font-stretch": "normal", "font-variant": "normal", "line-height": "normal",
-        "font-feature-settings": "normal", "font-variation-settings": "normal", "font-variant-ligatures": "normal"]
+        "font-feature-settings": "normal", "font-variation-settings": "normal", "font-variant-ligatures": "normal",
+        "font-size-adjust": "none"]
     /// @brief `font-stretch` 关键字到字宽比例系数的映射表。
     static let widths = ["ultra-condensed": 0.5, "extra-condensed": 0.625, "condensed": 0.75,
         "semi-condensed": 0.875, "normal": 1, "semi-expanded": 1.125, "expanded": 1.25,
@@ -51,13 +52,31 @@ extension CSSSyntax {
      * @param value `font` 简写属性值字符串。
      * @return 展开后的长写属性键值字典；语法无效时返回空字典。
      */
-    static func fontDeclarations(_ value: String) -> [String: String] {
+    static func fontDeclarations(_ value: String, svg: Bool = false) -> [String: String] {
         let parts = components(value[...], separatedBy: "/")
         guard (1...2).contains(parts.count) else { return [:] }
         var result = fontInitial
         var head = words(in: parts[0])[...]
+        func isSize(_ token: String) -> Bool {
+            let token = token.lowercased()
+            if svg, let number = Double(token) { return number.isFinite && number >= 0 }
+            return sizes[token] != nil || token == "larger" || token == "smaller" ||
+                CSSNumeric(token, nonnegative: true, allowsViewportUnits: true) != nil
+        }
         var modifiers = 0
         while let token = head.first?.lowercased() {
+            if svg, Double(token) != nil, isSize(token) {
+                // SVG also uses unitless sizes. Keep a leading number as
+                // weight only when there is a separate size before the family.
+                let following = head.dropFirst().drop(while: {
+                    ["italic", "oblique", "small-caps", "normal"].contains($0.lowercased()) ||
+                        widths[$0.lowercased()] != nil
+                })
+                if result["font-weight"] != "normal" || following.isEmpty ||
+                    !isSize(String(following[following.startIndex])) || (parts.count == 1 && following.count == 1) {
+                    break
+                }
+            }
             let key: String?
             if token == "italic" || token == "oblique" { key = "font-style" }
             else if token == "small-caps" { key = "font-variant" }
@@ -74,9 +93,7 @@ extension CSSSyntax {
             }
             head = head.dropFirst()
         }
-        guard let size = head.popFirst(), sizes[size.lowercased()] != nil ||
-                ["larger", "smaller"].contains(size.lowercased()) ||
-                CSSNumeric(String(size), nonnegative: true, allowsViewportUnits: true) != nil else { return [:] }
+        guard let size = head.popFirst(), isSize(String(size)) else { return [:] }
         result["font-size"] = String(size)
         if parts.count == 2 {
             guard head.isEmpty else { return [:] }

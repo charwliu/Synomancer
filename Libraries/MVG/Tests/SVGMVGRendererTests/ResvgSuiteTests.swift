@@ -238,6 +238,16 @@ final class ResvgSuiteTests: XCTestCase {
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/font-size/negative-size.svg":
             replacements = [(#"font-size="-50""#, #"font-size="16""#)]
+        case "text/font/simple-case.svg":
+            replacements = [(#"font="bold italic 64 Noto Sans""#,
+                             #"font-size="64" font-weight="bold" font-style="italic" font-family="Noto Sans""#)]
+        case "text/font-size-adjust/simple-case.svg":
+            // Noto Sans Regular has 536 design units of x-height per 1,000 em.
+            let usedSize = 64 * 0.3 / 0.536
+            replacements = [(#"font-size="64""#, "font-size=\"\(usedSize)\""), (#"font-size-adjust="0.3""#, "")]
+        case "text/kerning/10percent.svg":
+            // A 200-square viewBox has a normalized diagonal of 200.
+            replacements = [(#"kerning="10%""#, #"letter-spacing="20" style="font-feature-settings: 'kern' 0""#)]
         case "text/lengthAdjust/vertical.svg":
             // The legacy column uses Noto Sans Regular's 536/1000 x-height.
             // Lay out the same advance horizontally then rotate the result

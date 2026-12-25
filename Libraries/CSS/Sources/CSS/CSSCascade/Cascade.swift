@@ -110,7 +110,7 @@ public struct CSSCascade: Sendable {
                 if CSSSyntax.shorthandKeys[declaration.name] != nil,
                    !CSSSyntax.mayUseVariables(declaration.value), !CSSSyntax.wide(declaration.value) {
                     // Invalid literal shorthands must not erase an earlier valid declaration.
-                    for (key, value) in CSSSyntax.longhands(declaration.name, declaration.value) {
+                    for (key, value) in CSSSyntax.longhands(declaration.name, declaration.value, svg: profile == .svg) {
                         offer(key, .init(name: key, value: value, important: declaration.important, offset: declaration.offset))
                     }
                 } else {
@@ -325,7 +325,8 @@ private enum Properties {
     /// @brief 默认从父元素继承的 CSS 属性名称集合。
     static let inherited: Set<String> = [
         "color", "font-family", "font-style", "font-size", "font-weight", "font-stretch", "font-variant",
-        "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "text-underline-offset", "line-height", "letter-spacing", "word-spacing",
+        "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "font-size-adjust",
+        "text-underline-offset", "line-height", "letter-spacing", "kerning", "word-spacing",
         "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "visibility",
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
@@ -339,7 +340,7 @@ private enum Properties {
         "visibility": "visible", "display": "inline", "position": "static", "direction": "ltr",
         "font-size": "medium", "font-family": "serif", "font-weight": "normal", "font-style": "normal",
         "font-stretch": "normal", "font-variant": "normal", "line-height": "normal", "white-space": "normal",
-        "letter-spacing": "normal", "word-spacing": "normal", "text-align": "start", "text-indent": "0px",
+        "letter-spacing": "normal", "kerning": "auto", "word-spacing": "normal", "text-align": "start", "text-indent": "0px",
         "background-color": "transparent", "background-image": "none", "overflow-x": "visible",
         "overflow-y": "visible", "width": "auto", "height": "auto", "min-width": "auto", "min-height": "auto",
         "max-width": "none", "max-height": "none", "top": "auto", "left": "auto", "right": "auto", "bottom": "auto"
@@ -406,6 +407,12 @@ private enum Properties {
             if CSSSyntax.wide(tokens) { return false }
             return name == "font-stretch" ? CSSSyntax.fontWidth(tokens) == nil
                 : (try? CSSSyntax.variations(tokens)) == nil
+        case "font-size-adjust", "kerning":
+            let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if CSSSyntax.wide(token) || token == (name == "kerning" ? "auto" : "none") { return false }
+            if let number = Double(token) { return !number.isFinite || (name == "font-size-adjust" && number < 0) }
+            return name == "font-size-adjust" ||
+                CSSNumeric(token, allowsViewportUnits: true, allowsFontMetrics: true) == nil
         case "font-size", "font-weight", "text-anchor":
             let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if CSSSyntax.wide(token) { return false }
@@ -505,7 +512,7 @@ private enum Properties {
                     let value = CSSSyntax.expandVariables(raw.value) { variables[$0] } ?? "unset"
                     let parts = CSSSyntax.wide(value)
                         ? Dictionary(uniqueKeysWithValues: targets.map { ($0, value) })
-                        : CSSSyntax.longhands(raw.name, value)
+                        : CSSSyntax.longhands(raw.name, value, svg: svg)
                     expanded[raw.name, default: [:]][raw.value] = parts
                 }
                 tokens = expanded[raw.name]?[raw.value]?[key] ?? "unset"

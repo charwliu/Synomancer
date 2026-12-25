@@ -193,6 +193,7 @@ public struct SVGTextRequest: Sendable {
     var baselineTable: TextBaselineTable? = nil
     var closedPathAnchor: SVGTextAnchor? = nil
     var usesPathChord = false
+    var fontSizeAdjust: Double?
     var lengthAdjustments: ArraySlice<TextLengthAdjustment>? = nil
 }
 

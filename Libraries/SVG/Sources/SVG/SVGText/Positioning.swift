@@ -180,6 +180,7 @@ extension SVGTextRequest {
 
     func positioned(_ shaped: TextBlob, warp: TextWarp?, remaining: inout Int) throws -> SVGTextLayout {
         guard let original = shaped.mapping, original.coverage == input else { throw SVGError.invalidGeometry }
+        let fontScales = try shaped.sizeAdjustScales(fontSizeAdjust)
         let vertical = font.orientation != .horizontal
         var pen = 0.0
         var nativeVerticalPens = vertical ? original.runs.map { run -> Double? in
@@ -207,7 +208,7 @@ extension SVGTextRequest {
         for (index, cluster) in original.clusters.enumerated() {
             let width = cluster.inlineWidth(in: original)
             widths.append(width)
-            total += adjustment(at: index).advance(width)
+            total += adjustment(at: index).advance(width * (fontScales?[cluster.runIndex] ?? 1))
             let end = cluster.source.bounds.upperBound
             guard end < input.bounds.upperBound else { continue }
             for offset in cluster.source.bounds.dropFirst() {
@@ -238,7 +239,10 @@ extension SVGTextRequest {
             let lo = c.source.bounds.lowerBound, hi = c.source.bounds.upperBound
             let p = placement[lo]
             let adjust = adjustment(at: i)
-            let naturalWidth = widths[i]
+            let fontScale = fontScales?[c.runIndex] ?? 1
+            let fontSize = run.fontSize * fontScale
+            let unadjustedWidth = widths[i]
+            let naturalWidth = unadjustedWidth * fontScale
             let width = naturalWidth * adjust.scale
             let advance = width + adjust.spacing
             let absolute = lo == input.bounds.lowerBound ? nil : p
@@ -262,18 +266,18 @@ extension SVGTextRequest {
                       let row = face.baselines?.coordinates(script: script, vertical: true),
                       let center = TextBaseline.central.coordinate(in: row, units: metrics.unitsPerEm,
                                                                    vertical: true, upright: upright, usesScriptDefault: false) {
-                shift = center * run.fontSize
+                shift = center * fontSize
             } else if vertical && !upright {
                 let extent = metrics.ascent - metrics.descent
                 let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
-                shift = (height ?? extent) * run.fontSize / 2
+                shift = (height ?? extent) * fontSize / 2
             }
             let cross = (vertical ? -x : y) + shift - normalShift
             let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil
             let base = nativePen ?? pen
-            if nativePen != nil { nativeVerticalPens[c.runIndex] = base + naturalWidth }
-            pen += naturalWidth
-            guard adjust.scale > 0 else { continue }
+            if nativePen != nil { nativeVerticalPens[c.runIndex] = base + unadjustedWidth }
+            pen += unadjustedWidth
+            guard adjust.scale > 0, fontSize > 0 else { continue }
             let rotation = p?.radians ?? 0
             var inlineAngle = 0.0
             var origin = vertical ? Point2D(-cross, start) : Point2D(start, cross)
@@ -319,21 +323,29 @@ extension SVGTextRequest {
             // Express Core Text vertical coordinates in the inline/normal
             // frame. Carets lie on the baseline, independent of glyph bearings.
             let offset = upright
-                ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: 0)
-                : Affine2D(translationX: -first.position.x, y: 0)
+                ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: 0)
+                : Affine2D(translationX: -first.position.x * fontScale, y: 0)
             var placement = offset
             if upright && nativePen == nil && first.position.x == 0 {
                 // Faces lacking a horizontal vertical-origin inset.
-                placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base, ty: run.fontSize / 2)
+                placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: fontSize / 2)
             }
             if upright { baselines.append(glyphFrame) }
             if lengthAdjustments != nil { decorationSpacing.append(adjust.spacing) }
-            let transform = try Geometry64.compose(glyphFrame, Geometry64.compose(placement, run.runToUser))
+            func scale(_ point: Point2D) -> Point2D { Point2D(point.x * fontScale, point.y * fontScale) }
+            func scaleTranslation(_ t: Affine2D) -> Affine2D {
+                Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx * fontScale, ty: t.ty * fontScale)
+            }
+            let transform = try Geometry64.compose(glyphFrame, Geometry64.compose(placement, scaleTranslation(run.runToUser)))
+            let positionedGlyphs = fontScale == 1 ? Array(glyphs) : glyphs.map { glyph in
+                PositionedGlyph(id: glyph.id, position: scale(glyph.position), advance: scale(glyph.advance),
+                                transform: glyph.transform.map(scaleTranslation))
+            }
             clusters.append(GlyphCluster(source: c.source, runIndex: runs.count, glyphRange: 0..<glyphs.count))
-            runs.append(try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: Array(glyphs),
+            runs.append(try GlyphRun(font: run.font, fontSize: fontSize, glyphs: positionedGlyphs,
                                      orientation: run.orientation, runToUser: transform))
-            let top = upright ? -run.fontSize / 2 : -metrics.ascent * run.fontSize
-            let bottom = upright ? run.fontSize / 2 : metrics.descent * run.fontSize
+            let top = upright ? -fontSize / 2 : -metrics.ascent * fontSize
+            let bottom = upright ? fontSize / 2 : metrics.descent * fontSize
             let corners = [Point2D(0, top), Point2D(naturalWidth, top),
                            Point2D(naturalWidth, bottom), Point2D(0, bottom)]
             let graphemes = try input.source.graphemes(overlapping: c.source)
@@ -343,7 +355,7 @@ extension SVGTextRequest {
             for index in lo...hi {
                 for caret in edges[index] ?? [] {
                     if index == lo && caret.affinity == .upstream || index == hi && caret.affinity == .downstream { continue }
-                    let pos = glyphFrame.map(offset.map(caret.position))
+                    let pos = glyphFrame.map(offset.map(scale(caret.position)))
                     stops.append(TextCaret(point: caret.point, affinity: caret.affinity, position: pos))
                 }
             }

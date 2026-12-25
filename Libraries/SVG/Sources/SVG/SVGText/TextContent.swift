@@ -25,12 +25,25 @@ struct TextPart {
     /// @brief 若位于 `<textPath>` 内部则为该 `<textPath>` 节点索引，否则为 `nil`。
     let pathID: Int?
     let letterSpacing: Double
+    let kerning: Double?
+    let fontSizeAdjust: Double?
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
     let link: String?
     var sideways = false
 
     func shapingFont() throws -> FontRequest {
-        try sideways ? font.oriented(.horizontal) : font
+        let request = try layoutFont()
+        return try sideways ? request.oriented(.horizontal) : request
+    }
+
+    func layoutFont() throws -> FontRequest {
+        guard kerning != nil else { return font }
+        var features = font.features.values
+        features["kern"] = 0
+        features["vkrn"] = 0
+        return try FontRequest(descriptor: font.descriptor, size: font.size, style: font.style,
+                               language: font.language, script: font.script, features: FontFeatures(features),
+                               orientation: font.orientation)
     }
 }
 
@@ -207,7 +220,7 @@ final class TextContent {
                                            ex: parentSize / 2, ch: parentSize / 2, viewport: builder.viewport.size,
                                            verticalInlineAxis: style.verticalViewportInlineAxis)
         var values: [String: (String, String)] = [:]
-        for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch",
+        for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant",
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {
             if let item = style[name] { values[name] = item }
         }
@@ -225,11 +238,22 @@ final class TextContent {
         let pathID = node.name == "textPath" ? id : path
         let target = node.name == "a" ? node.href ?? link : link
         let start = positions.count
+        let fontSizeAdjust = style["font-size-adjust"].flatMap { Double($0.tokens) }
         var metrics: ShapeFontLengths?
         func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
-            let lengths = metrics ?? ShapeFontLengths(textFont: font, shaper: builder.text as? any SVGTextShaper)
+            let lengths = metrics ?? ShapeFontLengths(textFont: font, sizeAdjust: fontSizeAdjust,
+                                                      shaper: builder.text as? any SVGTextShaper)
             metrics = lengths
             return try lengths.context(for: units, basis: basis, viewport: user)
+        }
+        var kerning: Double?
+        if let raw = style["kerning"]?.tokens {
+            if let number = Double(raw), number.isFinite {
+                kerning = number
+            } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
+                do { kerning = try length.resolve(in: fontContext(length.fontUnits, user.diagonal)) }
+                catch CSSError.invalidEnvironment { }
+            }
         }
         var letterSpacing = 0.0
         if let raw = style["letter-spacing"]?.tokens {
@@ -300,7 +324,8 @@ final class TextContent {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
                 parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
                                       font: font, baselineShift: baselineShift, baselineTable: baselineTable,
-                                      pathID: pathID, letterSpacing: letterSpacing, link: target))
+                                      pathID: pathID, letterSpacing: letterSpacing, kerning: kerning,
+                                      fontSizeAdjust: fontSizeAdjust, link: target))
             }
         }
         if let referenceText {

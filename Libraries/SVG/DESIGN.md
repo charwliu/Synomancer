@@ -124,8 +124,10 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、tref、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
 - [文字引用](Sources/SVG/SVGText/TextReference.swift) 按文档顺序复制目标 SVG 元素子树的字符数据。引用位置的样式、定位属性、空白处理和可见性决定排版。目标端的样式及链接不参与布局，引用端的直接文字与子节点不参与绘制。展开只读取原始字符片段，目标子树中的 `tref` 不触发下一次引用。缺失、无效或无文字的目标不占用字符位置。跨文档引用只接受宿主已供给的相对 `.svg` 资源，预取清单列出文件部分，查找采用资源自身的 ID 索引。解析和展开计入场景资源字节及访问配额。[SVG 1.1 tref](https://www.w3.org/TR/SVG11/text.html#TRefElement)
 - [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset。沿路径采样簇中心，中心在路径外的簇不绘制、不命中。外部路径暂不支持。
+- SVG 的 `font` 表现属性按简写展开。字号接受用户单位，字体长写和样式表继续参与层叠。数值型 `font-size-adjust` 按实际塑形字面的 x 高比例调节字号、推进量、插入符和选区。回退字面独立计算，缺少有效 x 高时使用原字号，零值保留文字位置和后代的重置能力。计算字号与 `em` 保持原值，字体度量单位使用调整后的度量。[SVG 字体属性](https://www.w3.org/TR/SVG11/text.html#FontPropertiesUsedBySVG) · [CSS 字号调整](https://www.w3.org/TR/css-fonts-4/#font-size-adjust-prop)
 - [文字长度](Sources/SVG/SVGText/TextLength.swift)在塑形后解析 `text`、`tspan` 和 `textPath` 的长度约束。`spacing` 调整视觉字形簇之间的推进量，单簇保持自然宽度。`spacingAndGlyphs` 同时缩放推进量与行内方向的字形、光标和选区。绝对定位与路径切换保留已有分块，间距不跨块。先处理内层长度，再将其调整后的度量计入外层，不重复拉伸内层字形。锚定、竖排、路径位置和文字装饰沿用调整后的推进量。百分比按当前视口的行内轴计算。负值和无法解析的长度按自然推进量处理，零长度保留两种调整模式各自的语义。[SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute)
 - 常规文字与路径文字共用逐簇字距计算。相邻簇各贡献一半字距，样式片段间继续推进，绝对定位或路径切换产生的分块边界不加字距，首尾保留自然字形宽度。常规文字检测包含连写字符的塑形运行，保留这些运行的连接。[CSS 字距](https://www.w3.org/TR/css-text-3/#letter-spacing-property)
+- 旧式 `kerning` 接受 `auto`、数值和长度。定值关闭塑形器字体字偶调整，再将给定值与 `letter-spacing` 叠加到簇间推进。百分比按当前 SVG 视口的归一化对角线计算。[SVG 1.1 字距属性](https://www.w3.org/TR/SVG11/text.html#SpacingProperties) · [SVG 1.1 长度单位](https://www.w3.org/TR/SVG11/coords.html#Units)
 - 文字对象框由已定位字形单元的推进宽度和字体度量合并得到，供对象坐标滤镜及其祖先组使用；可见文字标签沿用墨迹边界，命中沿用字形几何。隐藏字形仍参与对象框计算。定位阶段保存对象框，供对象坐标图案复用。[SVG 2 包围盒](https://www.w3.org/TR/SVG/coords.html#BoundingBoxes)
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
 - 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
@@ -1371,6 +1373,22 @@ macOS 与 iPad 模拟器的 Core Text 和 HarfBuzz 四组结果一致。目标�
 带字距的滤镜用例的最高平均通道误差由 12.626 降至 0.177，普通文字滤镜由 12.431 降至 0.256。
 数值和长度字距进入簇间推进，百分比仍沿用现有回退。
 两端用两种塑形器调查的文字原图差异均由 29 例降到 27 例，既有匹配无回退。两端 SVG 包各通过 172 项测试。
+
+#### MVG 第八十七阶段字体简写、字号调整与旧式字偶距
+
+从第八十六阶段的 27 例剩余文字原图差异中优先处理三个字体用例。各用例保留固定 PNG，
+以固定字体和源 XML 构造独立对照。参考图判定和对照判定分别记录。
+
+| 用例 | 固定图核查与实现 |
+| --- | --- |
+| `font/simple-case.svg` | 修复 SVG 字体简写未进入层叠和无单位字号被误读为字重的问题。以 `64px`、粗体和斜体长写验证。固定字体目录有 Noto Sans 粗体和斜体字面，缺少对应的粗斜体字面。Core Text 匹配固定图，HarfBuzz 的选面结果仍有像素差异。 |
+| `font-size-adjust/simple-case.svg` | 从 Noto Sans Regular 的 OpenType 度量读取每千单位 x 高 536，原 64 号按目标 0.3 得到 35.8208955 的显式字号。使用现有塑形结果按实际字面等比调整字形与几何。固定图白底对照的平均通道误差约 1.74，原图的 Alpha 仍有明显差异。 |
+| `kerning/10percent.svg` | 200×200 视口的 10% 换算为 20 个用户单位。独立 SVG 显式关闭字偶调整并设置 20 单位字距，验证首尾没有额外间距。固定图与等价间距重绘的文字位置有偏移，原图差异继续记录。另将 `kerning/0.svg` 加入严格回归。 |
+
+三个显式 SVG 对照在系统与 Metal 像素一致。SVG 包回归还核对同元素长写优先级、计算字号与 `em`
+的保留、调整后的 `ex`、跨片段锚定，以及零字号调整后恢复显示的子片段。
+全量文字原图差异在 Core Text 降为 26 例，HarfBuzz 为 27 例。严格集之外仍有两例极端负间距
+占位图和 `text-anchor/coordinates-list.svg` 的透明度差异，沿用第八十六阶段的核查记录。
 
 ## 实施进展
 

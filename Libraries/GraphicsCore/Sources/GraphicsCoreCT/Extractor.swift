@@ -95,6 +95,9 @@ struct Extractor: CoreTextGlyphExtractor {
         let string = (source.text as NSString).substring(with: NSRange(bounds))
         let font = try registry.font(for: request)
         var attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font as Any]
+        if request.features.values["kern"] == 0 {
+            attributes[NSAttributedString.Key(kCTKernAttributeName as String)] = 0
+        }
         if let language = request.language ?? request.script.map({ "und-" + $0 }) {
             attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = language
         }

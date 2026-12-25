@@ -64,6 +64,60 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(start.y, 3.1 * 48 * (metrics.xHeight ?? 0.5), accuracy: 0.01)
     }
 
+    func testSVGFontShorthandUsesUnitlessSizeAndLonghandPrecedence() throws {
+        struct FontCheck: SVGTextProvider {
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                XCTAssertEqual(request.font.descriptor.weight, 700)
+                XCTAssertEqual(request.font.descriptor.families, ["Noto Sans"])
+                guard case .italic = request.font.style else { throw SVGError.invalidGeometry }
+                return try NativeVerticalText().layout(request)
+            }
+        }
+        let drawing = try scene("""
+        <text x="20" y="60" font="bold italic 64 Noto Sans">A</text>
+        <text x="20" y="120" font="700 italic 64 Noto Sans" font-size="45">B</text>
+        """, provider: FontCheck())
+        XCTAssertEqual(layouts(drawing).flatMap { $0.text.runs.map(\.fontSize) }, [64, 45])
+    }
+
+    func testFontSizeAdjustUsesTheFaceMetricsAndPreservesComputedEm() throws {
+        let drawing = try scene("""
+        <text x="5em" y="2ex" font-size="20" font-size-adjust=".3" text-anchor="middle">A<tspan>B</tspan><tspan font-size-adjust="none">C</tspan></text>
+        <text x="30" y="70" font-size="20" font-size-adjust="0">D<tspan font-size-adjust="none">E</tspan></text>
+        """, provider: NativeVerticalText())
+        let parts = layouts(drawing)
+        XCTAssertEqual(parts.flatMap { $0.text.runs.map(\.fontSize) }, [10, 10, 20, 20])
+        let origins = try parts.map { try XCTUnwrap($0.geometry.mapping.carets.first?.position) }
+        for (point, x) in zip(origins, [90.0, 95, 100, 30]) { XCTAssertEqual(point.x, x, accuracy: 1e-8) }
+        for point in origins.prefix(3) { XCTAssertEqual(point.y, 12, accuracy: 1e-8) }
+    }
+
+    func testLegacyKerningPercentAndZeroControlNativeKerning() throws {
+        struct KerningCheck: SVGTextProvider, SVGTextShaper {
+            func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+                XCTAssertEqual(font.features.values["kern"], 0)
+                return try NativeVerticalText().shape(input, font: font)
+            }
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                try request.positioned(shape(request.input, font: request.font))
+            }
+        }
+        let drawing = try scene("""
+        <text x="100" y="50" text-anchor="middle" kerning="10%">AB</text>
+        <text x="20" y="90" kerning="0" letter-spacing="2">CD</text>
+        """, provider: KerningCheck())
+        let parts = layouts(drawing)
+        XCTAssertEqual(parts.count, 2)
+        let first = try XCTUnwrap(parts.first)
+        let gap = hypot(400.0, 240.0) / sqrt(2.0) / 10
+        XCTAssertEqual(first.text.runs[0].runToUser.tx, 90 - gap / 2, accuracy: 1e-8)
+        // Compare placed origins, which include the run's original positions.
+        let run = first.text.runs[1]
+        XCTAssertEqual(run.runToUser.tx + run.glyphs[0].position.x, 100 + gap / 2, accuracy: 1e-8)
+        let last = try XCTUnwrap(parts.last?.text.runs.last)
+        XCTAssertEqual(last.runToUser.tx + last.glyphs[0].position.x, 32, accuracy: 1e-8)
+    }
+
     func testTextPatternObjectBoundsFollowTheDeclaringTextElement() throws {
         let drawing = try scene("""
           <defs><pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">

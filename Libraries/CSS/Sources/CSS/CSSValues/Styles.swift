@@ -270,12 +270,12 @@ extension CSSSyntax {
      * @param value 简写属性值字符串。
      * @return 展开后的长写属性映射表；不受支持或语法非法时返回空字典。
      */
-    static func longhands(_ key: String, _ value: String) -> [String: String] {
+    static func longhands(_ key: String, _ value: String, svg: Bool = false) -> [String: String] {
         switch key {
         case "border-radius": return radiusDeclarations(value)
         case "background":
             return backgroundDeclarations(value, acceptsPosition: { BackgroundPosition($0) != nil }, image: isImage)
-        case "font": return fontDeclarations(value)
+        case "font": return fontDeclarations(value, svg: svg)
         case "text-decoration": return decorationDeclarations(value)
         default: return borderDeclarations(key, value: value) ?? [:]
         }

@@ -36,7 +36,10 @@ TEXT_EQUIVALENCE_CASES = {
     "text/direction/rtl-with-vertical-writing-mode.svg",
     "text/dominant-baseline/reset-size.svg",
     "text/dominant-baseline/use-script.svg",
+    "text/font/simple-case.svg",
+    "text/font-size-adjust/simple-case.svg",
     "text/font-size/negative-size.svg",
+    "text/kerning/10percent.svg",
     "text/lengthAdjust/vertical.svg",
     "text/text/complex-grapheme-split-by-tspan.svg",
     "text/text/compound-emojis-and-coordinates-list.svg",
@@ -686,6 +689,7 @@ SMOKE = [
     "text/font-size/zero-size-on-parent-1.svg",
     "text/font-size/zero-size.svg",
     "text/font-weight/invalid-number-1.svg",
+    "text/kerning/0.svg",
     "text/letter-spacing/filter-bbox.svg",
     "text/letter-spacing/mixed-scripts.svg",
     "text/letter-spacing/on-Arabic.svg",
@@ -825,6 +829,8 @@ WHITE_MATTE_CASES = {
 
 def expected_pixel_status(case, backend, text_backend, profile):
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
+        if case == "text/font/simple-case.svg" and text_backend == "coretext":
+            return "match"
         return "difference"
     if case in WHITE_MATTE_CASES or case == HSLA_SPECULAR:
         return "difference"

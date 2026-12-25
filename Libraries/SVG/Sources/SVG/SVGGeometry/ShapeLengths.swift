@@ -50,12 +50,14 @@ final class ShapeFontLengths {
     private let root: Measurements
     private let current: Measurements
     private let shaper: (any SVGTextShaper)?
+    private let sizeAdjust: Double?
 
-    init(textFont: FontRequest, shaper: (any SVGTextShaper)?) {
+    init(textFont: FontRequest, sizeAdjust: Double? = nil, shaper: (any SVGTextShaper)?) {
         let metrics = Measurements(textFont, lineHeight: nil)
         root = metrics
         current = metrics
         self.shaper = shaper
+        self.sizeAdjust = sizeAdjust
     }
 
     init(styles: [CSSComputedStyle], viewport: Size2D, shaper: (any SVGTextShaper)?) throws {
@@ -78,19 +80,26 @@ final class ShapeFontLengths {
         self.root = Measurements(rootFont.request, lineHeight: rootFont.lineHeight)
         current = Measurements(font.request, lineHeight: font.lineHeight)
         self.shaper = shaper
+        sizeAdjust = styles.last?["font-size-adjust"].flatMap { Double($0.tokens) }
     }
 
     func context(for units: Set<String>, basis: Double, viewport: Size2D,
                  verticalInlineAxis: Bool = false) throws -> CSSLengthContext {
         let size = current.request.size
         let zero = units.isDisjoint(with: ["ex", "ch", "cap"]) ? Sample() : try current.sample("0", using: shaper)
-        let cap = zero.metrics.map { ($0.capHeight ?? $0.ascent) * size }
-        let ic = units.contains("ic") ? try current.sample("水", using: shaper).advance : nil
+        let scale = zero.metrics?.sizeAdjustScale(sizeAdjust) ?? 1
+        let cap = zero.metrics.map { ($0.capHeight ?? $0.ascent) * size * scale }
+        var ic: Double?
+        if units.contains("ic") {
+            let sample = try current.sample("水", using: shaper)
+            ic = sample.advance.map { $0 * (sample.metrics?.sizeAdjustScale(sizeAdjust) ?? 1) }
+        }
         let lh = units.contains("lh") ? try current.lineHeight(using: shaper) : nil
         let rlh = units.contains("rlh") ? try root.lineHeight(using: shaper) : nil
         let chFallback = current.request.orientation == .horizontal ? size / 2 : size
         return try CSSLengthContext(basis: basis, em: size, rem: root.request.size,
-            ex: zero.metrics?.xHeight.map { $0 * size } ?? size / 2, ch: zero.advance ?? chFallback,
+            ex: zero.metrics?.xHeight.map { $0 * size * scale } ?? size / 2,
+            ch: zero.advance.map { $0 * scale } ?? chFallback,
             viewport: viewport, cap: cap, ic: ic, lh: lh, rlh: rlh, verticalInlineAxis: verticalInlineAxis)
     }
 }

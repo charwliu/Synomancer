@@ -29,11 +29,35 @@ extension GlyphRun {
     }
 }
 
+extension TextBlob {
+    func sizeAdjustScales(_ aspect: Double?) throws -> [Double]? {
+        guard let aspect else { return nil }
+        var scales: [FontID: Double] = [:]
+        return try runs.map { run in
+            if let scale = scales[run.font] { return scale }
+            let metrics = try fonts.face(run.font).metrics
+            let scale = metrics.sizeAdjustScale(aspect)
+            guard scale.isFinite, scale >= 0 else { throw SVGError.invalidGeometry }
+            scales[run.font] = scale
+            return scale
+        }
+    }
+}
+
+extension FontMetrics {
+    func sizeAdjustScale(_ aspect: Double?) -> Double {
+        if aspect == 0 { return 0 }
+        guard let aspect, let xHeight, xHeight > 0 else { return 1 }
+        return aspect / xHeight
+    }
+}
+
 private struct InlineCluster {
     let width: Double
     let offset: Double
     let chunk: Int
     let cursive: Bool
+    let kerning: Double
     var adjustment = TextLengthAdjustment()
     var resolved = false
 }
@@ -64,8 +88,9 @@ extension TextContent {
         var partRanges: [Range<Int>] = []
         var chunk = 0
         for (index, part) in parts.enumerated() {
-            guard let mapping = shaped[index]?.mapping, mapping.coverage.unit == .unicodeScalar,
+            guard let blob = shaped[index], let mapping = blob.mapping, mapping.coverage.unit == .unicodeScalar,
                   mapping.coverage.bounds == part.range else { throw SVGError.invalidGeometry }
+            let fontScales = try blob.sizeAdjustScales(part.fontSizeAdjust)
             let start = clusters.count
             let first = positions[part.range.lowerBound]
             if index > 0, part.pathID != parts[index - 1].pathID || first.x != nil || first.y != nil {
@@ -81,8 +106,10 @@ extension TextContent {
             for cluster in mapping.clusters {
                 let position = positions[cluster.source.bounds.lowerBound]
                 let offset = (part.font.orientation == .horizontal ? position.dx : position.dy) ?? 0
-                clusters.append(InlineCluster(width: cluster.inlineWidth(in: mapping), offset: offset, chunk: chunk,
+                let width = cluster.inlineWidth(in: mapping) * (fontScales?[cluster.runIndex] ?? 1)
+                clusters.append(InlineCluster(width: width, offset: offset, chunk: chunk,
                                               cursive: cursiveRuns.contains(cluster.runIndex),
+                                              kerning: part.kerning ?? 0,
                                               adjustment: TextLengthAdjustment(spacing: part.letterSpacing)))
             }
             boundaries[part.range.lowerBound] = start
@@ -94,12 +121,12 @@ extension TextContent {
         // Without a cursive elongation pass, keep joined shaped runs intact.
         for i in clusters.indices {
             let next = i + 1
-            if next == clusters.endIndex || clusters[i].chunk != clusters[next].chunk ||
-                clusters[i].cursive || clusters[next].cursive {
+            if next == clusters.endIndex || clusters[i].chunk != clusters[next].chunk {
                 clusters[i].adjustment.spacing = 0
             } else {
-                let gap = clusters[i].adjustment.spacing / 2 + clusters[next].adjustment.spacing / 2
-                clusters[i].adjustment.spacing = gap
+                let tracking = clusters[i].cursive || clusters[next].cursive
+                    ? 0 : clusters[i].adjustment.spacing / 2 + clusters[next].adjustment.spacing / 2
+                clusters[i].adjustment.spacing = tracking + clusters[i].kerning / 2 + clusters[next].kerning / 2
             }
         }
 
