@@ -42,9 +42,11 @@ extension SceneBuilder {
      * @throws 当任务取消、标记属性非法或展开标记子树失败时抛出错误。
      */
     func drawMarkers(_ path: [PathElement2D], ignored: Set<Int>, ids: [Int?], width: Double,
-                     context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D) throws {
+                     context: Paint?, patterns: [String: PaintBinding], user: Size2D, world: Affine2D,
+                     generatedShape: Bool) throws {
         var vertices: [Vertex] = []
-        func flush() throws {
+        var firstSubpath = true
+        func flush(finalSubpath: Bool = false) throws {
             guard !vertices.isEmpty else { return }
             var direction: Double?
             for i in vertices.indices.reversed() {
@@ -57,14 +59,16 @@ extension SceneBuilder {
                 vertices[i].incoming = direction
                 let v = vertices[i]
                 if v.synthetic { continue }
-                let last = i == vertices.count - 1
-                if let id = ids[i == 0 ? 0 : last ? 2 : 1] {
-                    try marker(id, at: v, start: i == 0, width: width, context: context, patterns: patterns, user: user, world: world)
+                let start = firstSubpath && i == 0
+                let end = finalSubpath && i == vertices.count - 1
+                if let id = ids[start ? 0 : end ? 2 : 1] {
+                    try marker(id, at: v, start: start, width: width, context: context, patterns: patterns, user: user, world: world)
                 }
-                if last && i == 0, let end = ids[2] {
-                    try marker(end, at: v, start: false, width: width, context: context, patterns: patterns, user: user, world: world)
+                if start && end, let id = ids[2] {
+                    try marker(id, at: v, start: false, width: width, context: context, patterns: patterns, user: user, world: world)
                 }
             }
+            firstSubpath = false
             vertices.removeAll(keepingCapacity: true)
         }
         for (i, element) in path.enumerated() {
@@ -81,7 +85,12 @@ extension SceneBuilder {
             case .line(let p): end = p; controls = []
             case .quad(let c, let p): end = p; controls = [c]
             case .cubic(let a, let b, let p): end = p; controls = [a, b]
-            case .close: end = first.point; controls = []
+            case .close:
+                // The last Bézier on a rounded basic shape already closes
+                // its equivalent path. The bookkeeping close adds no vertex.
+                if generatedShape && start == first.point { continue }
+                end = first.point
+                controls = []
             }
             if let q = (controls + [end]).first(where: { $0 != start }) {
                 vertices[vertices.count - 1].outgoing = atan2(q.y - start.y, q.x - start.x)
@@ -90,7 +99,7 @@ extension SceneBuilder {
             vertices.append(Vertex(point: end, incoming: q.map { atan2(end.y - $0.y, end.x - $0.x) },
                                    synthetic: ignored.contains(i)))
         }
-        try flush()
+        try flush(finalSubpath: true)
     }
 
     /**
@@ -98,7 +107,7 @@ extension SceneBuilder {
      *
      * @param id `<marker>` 元素在文档中的节点索引。
      * @param v 目标顶点及其切向角信息。
-     * @param start 是否为子路径起点（用于 `auto-start-reverse` 方向翻转）。
+     * @param start 是否放置整条路径的起点标记（用于 `auto-start-reverse` 方向翻转）。
      * @param width 宿主路径的描边宽度。
      * @param context 宿主路径的解析画笔。
      * @param patterns 宿主路径的图案映射。
@@ -132,8 +141,10 @@ extension SceneBuilder {
         // With no viewBox, reference percentages use the referencing viewport,
         // while marker content still uses the marker's own viewport.
         let referenceBasis = box?.size ?? user
-        let ref = try map.map(Point2D(svgLength(a["refX"], basis: referenceBasis.width, viewport: basis),
-                                      svgLength(a["refY"], basis: referenceBasis.height, viewport: basis)))
+        let ref = try map.map(Point2D(
+            svgReferenceLength(a["refX"], near: "left", far: "right", basis: referenceBasis.width, viewport: basis),
+            svgReferenceLength(a["refY"], near: "top", far: "bottom", basis: referenceBasis.height, viewport: basis)
+        ))
         let c = cos(angle) * scale, s = sin(angle) * scale
         let local = Affine2D(a: c, b: s, c: -s, d: c, tx: v.point.x - c * ref.x + s * ref.y,
                              ty: v.point.y - s * ref.x - c * ref.y)

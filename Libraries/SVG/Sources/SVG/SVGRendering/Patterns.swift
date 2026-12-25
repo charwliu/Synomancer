@@ -121,7 +121,7 @@ extension SceneBuilder {
                                        dashFontContext: dashFontContext(id, style: style, user: user))
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
-        let marked = markers.contains { $0 != nil } && ["path", "polyline", "polygon", "line"].contains(node.name)
+        let marked = markers.contains { $0 != nil }
         let tiled = patterns.values.contains {
             if case .tile = $0 { return true }
             return false
@@ -142,7 +142,8 @@ extension SceneBuilder {
                     if marked {
                         let width = try svgLength(style["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
                         try drawMarkers(path, ignored: node.arcInteriors, ids: markers, width: width,
-                                        context: paint, patterns: patterns, user: user, world: world)
+                                        context: paint, patterns: patterns, user: user, world: world,
+                                        generatedShape: ["rect", "circle", "ellipse"].contains(node.name))
                     }
                     continue
                 }

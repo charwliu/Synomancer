@@ -204,6 +204,17 @@ func svgMapping(_ box: Rect2D, _ size: Size2D, _ raw: String?) throws -> Affine2
     return Affine2D(a: x, b: 0, c: 0, d: y, tx: tx - x * box.origin.x, ty: ty - y * box.origin.y)
 }
 
+func svgReferenceLength(_ raw: String?, near: String, far: String,
+                        basis: Double, viewport: Size2D) throws -> Double {
+    let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch value {
+    case near: return 0
+    case "center": return basis / 2
+    case far: return basis
+    default: return try svgLength(value, basis: basis, viewport: viewport)
+    }
+}
+
 // Reference coordinates are given in the symbol's content space. An omitted
 // axis is anchored at the corresponding viewport edge, even for a nonzero viewBox.
 func svgSymbolReference(_ attributes: [String: String], mapping: Affine2D, user: Size2D) throws -> Point2D {
@@ -211,17 +222,11 @@ func svgSymbolReference(_ attributes: [String: String], mapping: Affine2D, user:
                     scale: Double, translation: Double) throws -> Double {
         guard let raw else { return 0 }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty || value == "auto" { return 0 }
         let position: Double
-        switch value {
-        case near: position = 0
-        case "center": position = basis / 2
-        case far: position = basis
-        case "", "auto": return 0
-        default:
-            do { position = try svgLength(value, basis: basis, viewport: user) }
-            catch SVGError.invalidGeometry { return 0 }
-            catch CSSError.invalidEnvironment { return 0 }
-        }
+        do { position = try svgReferenceLength(value, near: near, far: far, basis: basis, viewport: user) }
+        catch SVGError.invalidGeometry { return 0 }
+        catch CSSError.invalidEnvironment { return 0 }
         return position * scale + translation
     }
     return try Point2D(coordinate(attributes["refX"], near: "left", far: "right", basis: user.width,

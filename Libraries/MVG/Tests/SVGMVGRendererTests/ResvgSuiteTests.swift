@@ -34,6 +34,10 @@ final class ResvgSuiteTests: XCTestCase {
     private static let squarePointCaps = "painting/stroke-linecap/zero-length-path-with-square.svg"
     private static let lineGradientFallback = "painting/stroke/gradient-with-objectBoundingBox-and-fallback-on-lines.svg"
     private static let negativeStrokeWidth = "painting/stroke-width/negative.svg"
+    private static let markerOutlines: Set<String> = [
+        "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
+        "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
+    ]
 
     private struct Selection: Decodable {
         let root: String
@@ -228,6 +232,9 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func equivalentSVG(_ data: Data, name: String, usingCoreText: Bool,
                                explicitBoldItalic: Bool) throws -> Data {
+        if name.hasPrefix("painting/marker/"), Self.markerOutlines.contains(URL(fileURLWithPath: name).lastPathComponent) {
+            return try explicitMarkerSVG(data, caseName: URL(fileURLWithPath: name).lastPathComponent)
+        }
         let replacements: [(from: String, to: String)]
         let userUnits = (#"primitiveUnits="objectBoundingBox""#, #"primitiveUnits="userSpaceOnUse""#)
         switch name {
@@ -541,6 +548,52 @@ final class ResvgSuiteTests: XCTestCase {
             source.replaceSubrange(range, with: to)
         }
         return Data(source.utf8)
+    }
+
+    private func explicitMarkerSVG(_ data: Data, caseName: String) throws -> Data {
+        let placement: String
+        let triangle = "M0 -10L6 10H-6Z"
+        func triangles(_ positions: [(Int, Int)], coloredEndpoints: Bool = false) -> String {
+            positions.enumerated().map { index, position in
+                let color = !coloredEndpoints || index == 0 ? "blue" :
+                    index == positions.count - 1 ? "coral" : "lightskyblue"
+                return """
+                <path d="\(triangle)" fill="\(color)" opacity=".75"
+                  transform="translate(\(position.0) \(position.1))"/>
+                """
+            }.joined()
+        }
+        switch caseName {
+        case "target-with-subpaths-1.svg", "target-with-subpaths-2.svg":
+            let first = [(140, 55), (165, 135), (100, 85), (180, 85), (115, 135)]
+            let closure = caseName == "target-with-subpaths-2.svg" ? [(140, 55)] : []
+            let second = [(60, 55), (85, 135), (20, 85), (100, 85), (35, 135)]
+            placement = triangles(first + closure + second, coloredEndpoints: true)
+        case "with-viewBox-1.svg":
+            // The 20x10 content is vertically centered in the 20x20 marker.
+            // Its viewport clips the triangle at y=20 after placing the reference point.
+            placement = #"<path d="M100 5L104.5 20H95.5Z" fill="blue" opacity=".75"/>"#
+        case "with-viewBox-2.svg":
+            // Nonuniform scaling is 20/14 by 1 and the clipped y-range is 11...25.
+            placement = """
+            <path d="M97.428571428571 11H102.571428571429L108.571428571429 25H91.428571428571Z"
+              fill="blue" opacity=".75"/>
+            """
+        case "marker-on-rect.svg":
+            placement = triangles([(20, 20), (180, 20), (180, 180), (20, 180), (20, 20)])
+        case "marker-on-rounded-rect.svg":
+            placement = triangles([(35, 20), (165, 20), (180, 35), (180, 165), (165, 180),
+                                   (35, 180), (20, 165), (20, 35), (35, 20)])
+        default:
+            placement = triangles([(180, 100), (100, 180), (20, 100), (100, 20), (180, 100)])
+        }
+        let original = String(decoding: data, as: UTF8.self)
+        let markers = #"\smarker-(?:start|mid|end)="url\(#[^)]*\)""#
+        let stripped = original.replacingOccurrences(of: markers, with: "", options: .regularExpression)
+        guard stripped != original, stripped.contains("<!-- image frame -->") else {
+            throw SVGError.unsupported("Marker fixture changed: \(caseName)")
+        }
+        return Data(stripped.replacingOccurrences(of: "<!-- image frame -->", with: placement).utf8)
     }
 
     private func coordinates(_ p: Point2D) -> String { "\(p.x) \(p.y)" }
@@ -901,9 +954,12 @@ final class ResvgSuiteTests: XCTestCase {
         let colorDodge = result.name == Self.colorDodge
         let expandedLineJoin = result.name == Self.arcLineJoin || result.name == Self.clippedMiterJoin
         let explicitStroke = [Self.squarePointCaps, Self.lineGradientFallback, Self.negativeStrokeWidth].contains(result.name)
+        let explicitMarker = result.name.hasPrefix("painting/marker/")
+            && Self.markerOutlines.contains(URL(fileURLWithPath: result.name).lastPathComponent)
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
-                || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin || explicitStroke,
+                || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
+                || explicitStroke || explicitMarker,
               actual.count == control.count else { return }
         var sum = 0, outliers = 0
         for index in stride(from: 0, to: actual.count, by: 4) {
@@ -939,6 +995,24 @@ final class ResvgSuiteTests: XCTestCase {
         }
         if explicitStroke {
             result.equivalentPixels = mean <= 0.03 && fraction <= 0.0004
+            return
+        }
+        if explicitMarker {
+            // Clipped marker surfaces round their triangle edges differently
+            // from vector fills, especially where two markers overlap.
+            if result.name.hasPrefix("painting/marker/target-with-subpaths-") {
+                // Interior samples at the first, internal and last endpoints
+                // still have to agree in color and alpha, including the close.
+                let positions = [(350, 130), (150, 130), (287, 329), (87, 329)]
+                let interiorsMatch = positions.allSatisfy { x, y in
+                    let offset = (y * 500 + x) * 4
+                    guard offset + 4 <= actual.count else { return false }
+                    return (offset..<(offset + 4)).allSatisfy { abs(Int(actual[$0]) - Int(control[$0])) <= 2 }
+                }
+                result.equivalentPixels = interiorsMatch && mean <= 0.14 && fraction <= 0.0016
+            } else {
+                result.equivalentPixels = mean <= 0.07 && fraction <= 0.0012
+            }
             return
         }
         if result.name == Self.percentageKerning {

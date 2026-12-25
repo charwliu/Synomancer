@@ -43,6 +43,16 @@ PLACEHOLDER_SHA256 = "131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2ced
 COINCIDENT_RADIAL = "paint-servers/radialGradient/fr=0.5.svg"
 TRANSFORMED_TILE = "filters/feTile/complex-transform.svg"
 MARKER_PERCENTAGES = "painting/marker/percent-values.svg"
+MARKER_VIEWBOX_MEET = "painting/marker/with-viewBox-1.svg"
+MARKER_VIEWBOX_STRETCH = "painting/marker/with-viewBox-2.svg"
+MARKER_PLACEHOLDERS = {"painting/marker/target-with-subpaths-2.svg", MARKER_VIEWBOX_MEET}
+MARKER_OUTLINES = MARKER_PLACEHOLDERS | {
+    "painting/marker/target-with-subpaths-1.svg",
+    MARKER_VIEWBOX_STRETCH,
+    "painting/marker/marker-on-circle.svg",
+    "painting/marker/marker-on-rect.svg",
+    "painting/marker/marker-on-rounded-rect.svg",
+}
 BACKGROUND_INHERIT = "filters/enable-background/inherit.svg"
 ICC_FALLBACK = "painting/fill/icc-color.svg"
 EXTERNAL_USE = "structure/use/xlink-to-an-external-file.svg"
@@ -88,6 +98,7 @@ FALLBACK_PLACEHOLDER_CASES = {
 }
 PLACEHOLDER_CASES = TEXT_PLACEHOLDER_CASES | FALLBACK_PLACEHOLDER_CASES | {COINCIDENT_RADIAL, TRANSFORMED_TILE, ICC_FALLBACK}
 PLACEHOLDER_CASES |= PAINT_INPUT_PLACEHOLDERS | {ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}
+PLACEHOLDER_CASES |= MARKER_PLACEHOLDERS
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -502,6 +513,8 @@ SMOKE = [
     "painting/marker/recursive-3.svg",
     "painting/marker/recursive-4.svg",
     "painting/marker/recursive-5.svg",
+    "painting/marker/the-marker-property.svg",
+    "painting/marker/the-marker-property-in-CSS.svg",
     "painting/marker/with-an-image-child.svg",
     "painting/marker/with-invalid-markerUnits.svg",
     "painting/visibility/bbox-impact-1.svg",
@@ -897,8 +910,16 @@ STROKE_ALPHA_PROBES = {
     LINE_GRADIENT_FALLBACK: [(250, 100, 255, 255), (150, 250, 255, 255), (240, 100, 0, 0)],
     NEGATIVE_STROKE_WIDTH: [(100, 150, 255, 255), (105, 150, 0, 0)],
 }
+MARKER_ALPHA_PROBES = {
+    MARKER_VIEWBOX_MEET: [(250, 20, 190, 192), (250, 10, 0, 0)],
+    MARKER_VIEWBOX_STRETCH: [(250, 28, 190, 192), (250, 24, 0, 0)],
+    "painting/marker/marker-on-circle.svg": [(453, 252, 238, 240)],
+    "painting/marker/marker-on-rect.svg": [(50, 40, 238, 240)],
+    "painting/marker/marker-on-rounded-rect.svg": [(88, 40, 238, 240)],
+}
 FILTER_ALPHA_PROBES = {
     **STROKE_ALPHA_PROBES,
+    **MARKER_ALPHA_PROBES,
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
@@ -919,7 +940,7 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     EXTERNAL_USE,
-} | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
+} | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - MARKER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -931,7 +952,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if case in GEOMETRY_REFERENCE_DIFFERENCES and (profile == "suite-default" or case not in FONT_METRIC_GEOMETRY_CASES):
         return "difference"
-    if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS
+    if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
             or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -948,6 +969,7 @@ def equivalent_cases(text_backend, profile):
     shared |= PAINT_INPUT_PLACEHOLDERS
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()
+    shared |= MARKER_OUTLINES
     if profile == "suite-default":
         return shared | TEXT_EQUIVALENCE_CASES | FONT_METRIC_GEOMETRY_CASES
     if text_backend == "harfbuzz" and profile == "apple-cjk":

@@ -126,7 +126,7 @@ struct Tree: CSSElementTree {
         "alignment-baseline", "dominant-baseline", "baseline-shift",
         "text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "mask", "filter", "clip-path", "marker-start", "marker-mid",
-        "marker", "clip-rule", "mask-type", "overflow", "flood-color", "flood-opacity", "lighting-color", "stop-color", "stop-opacity", "offset", "color-interpolation", "color-interpolation-filters",
+        "clip-rule", "mask-type", "overflow", "flood-color", "flood-opacity", "lighting-color", "stop-color", "stop-opacity", "offset", "color-interpolation", "color-interpolation-filters",
         "marker-end", "paint-order", "enable-background"
     ]
 }

@@ -557,7 +557,8 @@ final class EffectTests: XCTestCase {
         <marker id="arrow" orient="auto-start-reverse" markerWidth="4" markerHeight="4">
           <path d="M0 0L2 1L0 2Z" fill="context-stroke"/>
         </marker>
-        <path marker="url(#arrow)" d="M10 10 L30 10 L30 30 Z" stroke="blue" stroke-width="2" paint-order="markers"/>
+        <path style="marker:url(#arrow)" d="M10 10 L30 10 L30 30 Z" stroke="blue" stroke-width="2" paint-order="markers"/>
+        <path marker="url(#arrow)" d="M10 50H30" stroke="blue"/>
         <path marker-mid="url(#arrow)" d="M60 10 A20 20 0 0 1 100 10 L120 10" stroke="red"/>
         """)
         let maps = result.commands.compactMap { op -> Affine2D? in

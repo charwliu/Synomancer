@@ -693,6 +693,63 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testMarkerPlacementAgainstExplicitGeometry() async throws {
+        let actual = try scene("""
+        <svg width="160" height="112">
+          <marker id="start" orient="auto-start-reverse" overflow="visible">
+            <rect x="1" y="-2" width="6" height="4" fill="blue"/>
+          </marker>
+          <marker id="mid" orient="auto-start-reverse" overflow="visible">
+            <rect x="1" y="-2" width="6" height="4" fill="green"/>
+          </marker>
+          <marker id="end" orient="auto-start-reverse" overflow="visible">
+            <rect x="1" y="-2" width="6" height="4" fill="red"/>
+          </marker>
+          <path d="M30 35H60 M80 35V65" fill="none"
+             marker-start="url(#start)" marker-mid="url(#mid)" marker-end="url(#end)"/>
+          <marker id="stretch" viewBox="3 6 14 20" refX="center" refY="center"
+            markerUnits="userSpaceOnUse" markerWidth="28" markerHeight="20" preserveAspectRatio="none">
+            <rect x="3" y="6" width="14" height="20" fill="red"/>
+            <rect x="7" y="10" width="2" height="2" fill="lime"/>
+          </marker>
+          <path d="M40 85H73" fill="none" marker-start="url(#stretch)"/>
+          <marker id="slice" viewBox="0 0 20 10" refX="right" refY="bottom" orient="90"
+            markerWidth="20" markerHeight="20" preserveAspectRatio="xMaxYMin slice">
+            <rect width="20" height="10" fill="blue"/>
+            <rect x="8" y="3" width="3" height="3" fill="lime"/>
+          </marker>
+          <path d="M120 100H140" fill="none" marker-start="url(#slice)"/>
+        </svg>
+        """)
+        let explicit = try scene("""
+        <svg width="160" height="112">
+          <rect x="23" y="33" width="6" height="4" fill="blue"/>
+          <rect x="61" y="33" width="6" height="4" fill="green"/>
+          <rect x="78" y="36" width="4" height="6" fill="green"/>
+          <rect x="78" y="66" width="4" height="6" fill="red"/>
+          <rect x="32" y="81" width="28" height="20" fill="red"/>
+          <rect x="40" y="85" width="4" height="2" fill="lime"/>
+          <rect x="120" y="80" width="20" height="20" fill="blue"/>
+          <rect x="128" y="80" width="6" height="2" fill="lime"/>
+        </svg>
+        """)
+        let actualMetal = try await compare(actual, label: "marker-vertices-and-viewboxes", tolerance: 0.05)
+        let expectedMetal = try await compare(explicit, label: "marker-placement-polygons", tolerance: 0.05)
+        for (rendered, expected) in [(actualMetal, expectedMetal), (try system(actual, 160, 112), try system(explicit, 160, 112))] {
+            let sum = zip(rendered, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            XCTAssertLessThan(Double(sum) / Double(rendered.count), 0.01)
+            func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+                let offset = (160 * y + x) * 4
+                return rendered[offset..<offset + 4]
+            }
+            XCTAssertEqual(Array(pixel(63, 34)), [0, 128, 0, 255])
+            XCTAssertEqual(Array(pixel(80, 39)), [0, 128, 0, 255])
+            XCTAssertEqual(Array(pixel(40, 85)), [0, 255, 0, 255])
+            XCTAssertEqual(Array(pixel(130, 80)), [0, 255, 0, 255])
+            XCTAssertEqual(pixel(130, 79).last, 0)
+        }
+    }
+
     func testSquarePointCapsAndStrokePaintFallback() async throws {
         let drawing = try scene("""
         <svg width="128" height="96">

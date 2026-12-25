@@ -1800,6 +1800,30 @@ SVG 层叠通过内部描边标志传递此样式。系统和 Metal 都在描边
 [SVG 2 对象包围盒](https://svgwg.org/svg2-draft/coords.html#ObjectBoundingBoxUnits) ·
 [SVG 2 线帽](https://svgwg.org/svg2-draft/painting.html#LineCap)
 
+#### MVG 第一百零六阶段 marker 顶点和视口复核
+
+第 105 阶段的 63 个 `painting/marker/` 用例中，两张固定图超出阈值。
+`target-with-subpaths-2.svg` 和 `with-viewBox-1.svg` 的 PNG 均与套件 UB 占位图的哈希相同，
+严格回归分别检查显式顶点放置和裁切后的三角形。
+
+| 独立对照 | 处理 |
+| --- | --- |
+| `target-with-subpaths-1.svg`、`target-with-subpaths-2.svg` | 把每个顶点的标记改写为指定位置、颜色和透明度的三角形。整条路径仅第一、最后顶点使用 start、end，中途的子路径端点与闭合点使用 mid。各子路径单独求入射与出射切向。 |
+| `with-viewBox-1.svg`、`with-viewBox-2.svg` | 在文档空间写出裁切后三角形。分别验收居中等比映射与带非零原点的非等比映射，保留原固定图判定。 |
+| 圆形、直角矩形和圆角矩形 | 基础图形按等价路径的顶点绘制标记。圆和圆角矩形的末段曲线已经回到起点，内部补写的关闭命令不再额外增加标记。 |
+| `the-marker-property.svg` 与 CSS 对照 | 表现属性接受 `marker-start`、`marker-mid` 和 `marker-end`。CSS 声明中的 `marker` 简写继续展开为这三项。 |
+
+`refX`、`refY` 定位关键字先换算为内容坐标，再应用 `viewBox` 映射。另用显式矩形覆盖
+`none` 和 `slice`、旋转后的视口裁剪，以及 `auto-start-reverse` 只翻转整条路径的起点
+标记。两个使用固定占位图的案例保留原始差异状态，独立对照单独验收。
+`with-viewBox-1.svg` 在两端双后端均逐像素匹配显式三角形，标记内外的 Alpha 为
+191 和 0。`target-with-subpaths-1.svg` 相对固定图的平均每通道误差在系统后端
+从 0.515 降至 0.123，在 Metal 从 0.479 降至 0.087。
+
+[SVG 2 marker 定位与典型处理](https://svgwg.org/svg2-draft/painting.html#Markers) ·
+[SVG 2 基础图形等价路径](https://svgwg.org/svg2-draft/shapes.html) ·
+[SVG 2 表现属性索引](https://svgwg.org/svg2-draft/attindex.html#PresentationAttributes)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
