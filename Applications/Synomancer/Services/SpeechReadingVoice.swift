@@ -75,7 +75,7 @@ enum SpeechReadingVoice {
             ? QwenSpeechText.passages(run.text, mode: .englishReading) : [run.text]
         let passages = rawPassages.flatMap { raw -> [String] in
             let cleaned = replacing(bulletPrefix, in: readableText(raw)) { _, _ in "" }
-            let paused = ellipsisPauses(in: cleaned, chinese: code == "zh")
+            let paused = ellipsisPauses(in: cleaned, chinese: code == "zh", deferChineseEllipsis: code == "zh" && usesQwen)
             return code == "zh" ? QwenSpeechText.passages(paused, mode: .chineseReading) : [paused]
         }
         guard code == "en" || (code == "zh" && usesQwen) else { return passages }
@@ -113,10 +113,11 @@ enum SpeechReadingVoice {
         }
     }
 
-    private static func ellipsisPauses(in text: String, chinese: Bool) -> String {
+    private static func ellipsisPauses(in text: String, chinese: Bool, deferChineseEllipsis: Bool) -> String {
         if text.allSatisfy({ $0.isWhitespace || ".．…⋯".contains($0) }) { return "" }
         let existingPauses = "，。；、：！？,.!?;:"
         return replacing(ellipsis, in: text) { match, range in
+            if deferChineseEllipsis, match.contains(where: { "…⋯".contains($0) }) { return match }
             guard let span = Range(range, in: text) else { return match }
             // The utterance boundary or neighboring punctuation already supplies a pause.
             guard let before = text[..<span.lowerBound].last,
