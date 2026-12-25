@@ -3428,7 +3428,9 @@ struct ReaderLibraryTests {
 
         let arithmeticURL = directory.appending(path: "Arithmetic narration.pdf")
         let arithmetic = CGContext(arithmeticURL as CFURL, mediaBox: &mediaBox, nil)!
-        let fractionSource = "+1/512英寸+1/1024英寸"
+        let fractionSource = "+1/512英寸+1/1024英寸 . . ."
+        let dialogue = "“这应该够他忙一阵子了。”"
+        let fractionWithDialogue = "\(fractionSource) \(dialogue)"
         let lines = [
             ("7 towns: 2 × 3 ÷ 2 = 3", "7 towns: 2 times 3 divided by 2 equals 3"),
             ("8 towns: 2 × 3 × 4 × 5 × 6 × 7 ÷ 2 = 2,520",
@@ -3437,7 +3439,7 @@ struct ReaderLibraryTests {
              "9 towns: 2 times 3 times 4 times 5 times 6 times 7 times 8 divided by 2 equals 20,160"),
             ("3 个城镇：2 ÷ 2 = 1", "3 个城镇：2除以2等于1"),
             ("We know that 2 × 3 = 6 from the example.", "We know that 2 × 3 = 6 from the example."),
-            (fractionSource, fractionSource),
+            (fractionWithDialogue, fractionWithDialogue),
         ]
         arithmetic.beginPDFPage(nil)
         for (index, line) in lines.enumerated() {
@@ -3461,15 +3463,29 @@ struct ReaderLibraryTests {
             let sourceRange = (originalText as NSString).range(of: sourceRow)
             let sourceBounds = arithmeticPage.selection(for: sourceRange)!.bounds(for: arithmeticPage)
             precondition(segment.pageRegions.count == 1 && segment.pageRegions[0].intersects(sourceBounds))
-            if sourceRow == fractionSource {
+            if sourceRow == fractionWithDialogue {
                 let runs = SpeechReadingVoice.runs(text: segment.text, language: segment.language, available: [])
-                precondition(runs.count == 1 && runs[0].text == fractionSource)
+                precondition(runs.count == 1 && runs[0].text == fractionWithDialogue)
                 let expected = "加五百一十二分之一英寸，加一千零二十四分之一英寸"
                 for usesQwen in [false, true] {
-                    precondition(SpeechReadingVoice.spokenText(runs[0], usesQwen: usesQwen) == expected)
+                    precondition(SpeechReadingVoice.spokenText(runs[0], usesQwen: usesQwen) == "\(expected)，\(dialogue)")
                 }
                 let resumed = try arithmeticReader.segment(after: segment.start)
                 precondition(resumed == segment && arithmeticPage.string == originalText)
+
+                let selection = arithmeticPage.selection(for: sourceRange)!
+                let bySentence = ReaderPDFSpeech(document: arithmeticDocument, recognition: [:], selection: selection,
+                                                  origin: .selection, bySentence: true)!
+                let firstSentence = try bySentence.segment(after: bySentence.stream().position)!
+                precondition(firstSentence.text == fractionSource)
+                let quotes = arithmeticPage.selection(for: (originalText as NSString).range(of: dialogue))!.bounds(for: arithmeticPage)
+                precondition(!firstSentence.pageRegions.isEmpty && firstSentence.pageRegions.allSatisfy { $0.maxX < quotes.midX })
+                let firstRun = SpeechReadingVoice.runs(text: firstSentence.text, language: firstSentence.language, available: [])[0]
+                for usesQwen in [false, true] {
+                    precondition(SpeechReadingVoice.spokenText(firstRun, usesQwen: usesQwen) == expected)
+                }
+                let nextSentence = try bySentence.segment(after: firstSentence.end)!
+                precondition(nextSentence.text.hasPrefix("“这应该够他忙一阵子了。"))
             }
             positionAfterRow = segment.end
         }

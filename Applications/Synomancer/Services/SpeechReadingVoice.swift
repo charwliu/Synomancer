@@ -14,6 +14,7 @@ enum SpeechReadingVoice {
     private static let standaloneLetter = try! NSRegularExpression(pattern: #"(?<![\p{Latin}\p{N}])[A-Za-z](?![\p{Latin}\p{N}])"#)
     private static let englishPhrase = try! NSRegularExpression(pattern: #"\p{Latin}+(?:[ \t]+\p{Latin}+)+"#)
     private static let bulletPrefix = try! NSRegularExpression(pattern: #"(?m)^\h*[•‣◦▪▫●○∙]\h*"#)
+    private static let ellipsis = try! NSRegularExpression(pattern: #"\h*(?:[.．](?:\h*[.．]){2,}|[…⋯]+)\h*"#)
     private static let hanLatinSpacing = try! NSRegularExpression(
         pattern: #"(?<=\p{Han})\h+(?=\p{Latin})|(?<=\p{Latin})\h+(?=\p{Han})"#)
     private static let fractionQuantityPattern = #"([0-9]+)\h*[/⁄／]\h*([0-9]+)\h*(英寸|英尺|毫米|厘米|公分|分米|千米|公里|公尺|米|千克|公斤|毫克|克|毫升|公升|升|毫秒|分钟|小時|小时|秒)"#
@@ -70,7 +71,8 @@ enum SpeechReadingVoice {
     static func spokenText(_ run: Run, usesQwen: Bool) -> String {
         let code = run.voice.flatMap { Locale.Language(identifier: $0.language).languageCode?.identifier }
         let cleaned = replacing(bulletPrefix, in: readableText(run.text)) { _, _ in "" }
-        let text = code == "zh" ? chineseFractionSums(in: cleaned) : cleaned
+        let paused = ellipsisPauses(in: cleaned, chinese: code == "zh")
+        let text = code == "zh" ? chineseFractionSums(in: paused) : paused
         guard code == "en" || (code == "zh" && usesQwen) else { return text }
         let mandarin = code == "zh"
         let input = mandarin ? replacing(hanLatinSpacing, in: text) { _, _ in "" } : englishLetterNames(in: text, run: run)
@@ -100,6 +102,22 @@ enum SpeechReadingVoice {
                 }
                 return part
             }.joined(separator: separator)
+        }
+    }
+
+    private static func ellipsisPauses(in text: String, chinese: Bool) -> String {
+        if text.allSatisfy({ $0.isWhitespace || ".．…⋯".contains($0) }) { return "" }
+        let existingPauses = "，。；、：！？,.!?;:"
+        return replacing(ellipsis, in: text) { match, range in
+            guard let span = Range(range, in: text) else { return match }
+            // The utterance boundary or neighboring punctuation already supplies a pause.
+            guard let before = text[..<span.lowerBound].last,
+                  let after = text[span.upperBound...].first,
+                  !before.isWhitespace, !after.isWhitespace,
+                  !existingPauses.contains(before), !existingPauses.contains(after),
+                  !"“‘「『《〈（(".contains(before), !"”’」』》〉）)".contains(after) else { return "" }
+            if before.isNumber, after.isNumber, match == "..." { return match }
+            return chinese ? "，" : ", "
         }
     }
 

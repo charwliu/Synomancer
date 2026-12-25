@@ -272,9 +272,15 @@ struct SpeechPlaybackTests {
         let fractionSpeech = "加五百一十二分之一英寸，加一千零二十四分之一英寸，加二千零四十八分之一英寸，"
             + "加四千零九十六分之一英寸，加八千一百九十二分之一英寸，加一万六千三百八十四分之一英寸，"
             + "加三万二千七百六十八分之一英寸，加六万五千五百三十六分之一英寸，"
-            + "加十三万一千零七十二分之一英寸，加二十六万二千一百四十四分之一英寸..."
+            + "加十三万一千零七十二分之一英寸，加二十六万二千一百四十四分之一英寸"
         for usesQwen in [false, true] {
             precondition(SpeechReadingVoice.spokenText(chineseRun(fractionSource), usesQwen: usesQwen) == fractionSpeech)
+            let quoted = "+1/262144英寸 . . . “这应该够他忙一阵子了。”"
+            precondition(SpeechReadingVoice.spokenText(chineseRun(quoted), usesQwen: usesQwen)
+                         == "加二十六万二千一百四十四分之一英寸，“这应该够他忙一阵子了。”")
+            precondition(SpeechReadingVoice.spokenText(chineseRun("先等……再读3.14。"), usesQwen: usesQwen) == "先等，再读3.14。")
+            precondition(SpeechReadingVoice.spokenText(chineseRun("区间1...3。"), usesQwen: usesQwen) == "区间1...3。")
+            precondition(SpeechReadingVoice.spokenText(chineseRun(" . . . ", language: "zh-CN"), usesQwen: usesQwen).isEmpty)
             precondition(SpeechReadingVoice.spokenText(chineseRun("长度2／3 英尺 ＋ 3⁄4厘米。"), usesQwen: usesQwen)
                          == "长度三分之二英尺，加四分之三厘米。")
             let undecoded = "日期2026/1/2，路径/1/2米，先记1/2英寸；另有1/2英寸+1/0英寸。"
