@@ -15,8 +15,10 @@ struct LocalTTSSettings: View {
     @AppStorage("localTTSLanguage") private var language = "auto"
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
     #if os(macOS) || os(iOS)
+    @AppStorage(VoiceCloneReference.audioBookmarkKey) private var referenceBookmark: Data?
     @AppStorage(VoiceCloneReference.audioNameKey) private var referenceName = ""
     @AppStorage(VoiceCloneReference.transcriptKey) private var referenceTranscript = ""
+    @AppStorage(VoiceCloneReference.builtInModeKey) private var builtInReferenceMode = VoiceCloneReference.BuiltInMode.automatic
     private enum ImportKind { case reference, model, cloneModel }
     @State private var importKind = ImportKind.reference
     @State private var isImporting = false
@@ -145,10 +147,33 @@ struct LocalTTSSettings: View {
     }
 
     @ViewBuilder private var cloneSettings: some View {
-        LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
+        let modes = VoiceCloneReference.BuiltInMode.allCases.filter { VoiceCloneReference.builtIn($0) != nil }
+        let selection = Binding(
+            get: { modes.contains(builtInReferenceMode) ? builtInReferenceMode : .automatic },
+            set: { builtInReferenceMode = $0 })
+        let builtIn = VoiceCloneReference.builtIn(selection.wrappedValue)
+        let usesBuiltIn = referenceBookmark == nil && builtIn != nil
+        if usesBuiltIn {
+            Picker("参考音频", selection: selection) {
+                ForEach(modes, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+        } else {
+            LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
+        }
         Button("选择参考音频…") { beginImport(.reference) }
-        TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
-            .lineLimit(3...6)
+        if usesBuiltIn, let transcript = builtIn?.transcript {
+            LabeledContent("参考音频逐字稿") {
+                Text(verbatim: transcript).foregroundStyle(.secondary)
+            }
+        } else {
+            TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
+                .lineLimit(3...6)
+            if builtIn != nil {
+                Button("使用内置参考音色") { VoiceCloneReference.useBuiltIn() }
+            }
+        }
         #if os(macOS)
         Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时尝试离线转写。")
             .font(.caption).foregroundStyle(.secondary)

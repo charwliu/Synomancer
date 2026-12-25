@@ -9,6 +9,7 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
     private let configuration: SpeechCacheAccess.Configuration
     private let reference: VoiceCloneReference?
     private var cloneAudio: CloneAudio?
+    private var englishCloneAudio: CloneAudio?
     private var closed = false
 
     init(configuration: SpeechCacheAccess.Configuration, reference: VoiceCloneReference? = nil) {
@@ -19,12 +20,17 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         guard !closed else { throw CancellationError() }
-        if cloneAudio == nil, let reference {
-            cloneAudio = try CloneAudio(reference)
+        let audio: CloneAudio?
+        if let alternate = reference?.alternate(for: language) {
+            if englishCloneAudio == nil { englishCloneAudio = try CloneAudio(alternate) }
+            audio = englishCloneAudio
+        } else {
+            if cloneAudio == nil, let reference { cloneAudio = try CloneAudio(reference) }
+            audio = cloneAudio
         }
         try await OnDeviceQwenSpeech.shared.speak(owner: id, configuration: configuration,
                                                   text: text, language: language, speaker: speaker, paragraph: paragraph,
-                                                  cloneAudio: cloneAudio,
+                                                  cloneAudio: audio,
                                                   consume: consume)
     }
 
@@ -137,7 +143,7 @@ private struct CloneAudio: Sendable {
     let transcript: String?
 
     init(_ reference: VoiceCloneReference) throws {
-        let url = try SpeechCacheAccess.resolveBookmark(reference.bookmark)
+        let url = try reference.audioURL()
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let metadata = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])

@@ -55,19 +55,73 @@ struct VoiceCloneReference: Sendable {
     static let audioBookmarkKey = "qwenVoiceCloneAudioBookmark"
     static let audioNameKey = "qwenVoiceCloneAudioName"
     static let transcriptKey = "qwenVoiceCloneTranscript"
+    static let builtInModeKey = "qwenVoiceCloneBuiltInMode"
 
-    let bookmark: Data
+    enum BuiltInMode: String, CaseIterable {
+        case automatic, chinese, english
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .automatic: "按朗读语言选择内置音色"
+            case .chinese: "内置中文参考音色"
+            case .english: "内置英文参考音色"
+            }
+        }
+    }
+
+    private enum Audio: Sendable {
+        case bookmark(Data)
+        case bundled(URL)
+    }
+
+    private let audio: Audio
     let transcript: String?
+    private var alternateEnglish: (audio: URL, transcript: String)? = nil
 
-    @MainActor static func selected(in preferences: UserDefaults) throws -> Self {
+    static func builtIn(_ mode: BuiltInMode = .chinese, bundle: Bundle = .main) -> Self? {
+        let english = bundle.url(forResource: "seedtts_ref_en_1", withExtension: "wav")
+        let englishTranscript = "Some call me nature. Others call me Mother Nature. I've been here for over 4.5 billion years—22,500 times longer than you."
+        let chinese = bundle.url(forResource: "DefaultVoiceClone", withExtension: "wav")
+        if mode == .english || (mode == .automatic && chinese == nil) {
+            return english.map { .init(audio: .bundled($0), transcript: englishTranscript) }
+        }
+        guard let url = chinese else { return nil }
+        let transcript = "今天为大家带来一部高分经典悬疑电影。我给大家深度解说《禁闭岛》。1954年，在重重迷雾中，一艘渡轮缓缓驶来。Ted有些晕船，他看到大量的水，他无法抑制的感到恶心。"
+        let alternative = mode == .automatic ? english.map { ($0, englishTranscript) } : nil
+        return .init(audio: .bundled(url), transcript: transcript, alternateEnglish: alternative)
+    }
+
+    func alternate(for language: String) -> Self? {
+        guard language == "english", let alternateEnglish else { return nil }
+        return .init(audio: .bundled(alternateEnglish.audio), transcript: alternateEnglish.transcript)
+    }
+
+    @MainActor static func selected(in preferences: UserDefaults, bundle: Bundle = .main) throws -> Self {
         guard let bookmark = preferences.data(forKey: audioBookmarkKey) else {
-            throw LocalTTSService.TTSError.cloneReferenceMissing
+            let mode = preferences.string(forKey: builtInModeKey).flatMap(BuiltInMode.init(rawValue:)) ?? .automatic
+            guard let reference = builtIn(mode, bundle: bundle) ?? builtIn(.automatic, bundle: bundle) else {
+                throw LocalTTSService.TTSError.cloneReferenceMissing
+            }
+            return reference
         }
         let text = (preferences.string(forKey: transcriptKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 8_192, !text.contains("\0") else {
             throw LocalTTSService.TTSError.invalidReferenceTranscript
         }
-        return .init(bookmark: bookmark, transcript: text.isEmpty ? nil : text)
+        return .init(audio: .bookmark(bookmark), transcript: text.isEmpty ? nil : text)
+    }
+
+    func audioURL() throws -> URL {
+        switch audio {
+        case .bookmark(let data): try SpeechCacheAccess.resolveBookmark(data)
+        case .bundled(let url): url
+        }
+    }
+
+    @MainActor static func useBuiltIn(in preferences: UserDefaults = .standard) {
+        preferences.removeObject(forKey: audioBookmarkKey)
+        preferences.removeObject(forKey: audioNameKey)
+        preferences.removeObject(forKey: transcriptKey)
     }
 
     #if os(macOS) || os(iOS)
@@ -91,8 +145,8 @@ struct VoiceCloneReference: Sendable {
     #endif
 
     #if os(macOS)
-    func copyAudio(to directory: URL) throws -> URL {
-        let scoped = try SpeechCacheAccess.resolveBookmark(bookmark)
+    func copyAudio(to directory: URL, name: String = "reference") throws -> URL {
+        let scoped = try audioURL()
         let accessing = scoped.startAccessingSecurityScopedResource()
         defer { if accessing { scoped.stopAccessingSecurityScopedResource() } }
         let source = scoped.resolvingSymlinksInPath()
@@ -100,7 +154,7 @@ struct VoiceCloneReference: Sendable {
         guard metadata.isRegularFile == true, let size = metadata.fileSize, (1...(128 << 20)).contains(size) else {
             throw LocalTTSService.TTSError.invalidReferenceAudio
         }
-        let copy = directory.appendingPathComponent("reference").appendingPathExtension(source.pathExtension)
+        let copy = directory.appendingPathComponent(name).appendingPathExtension(source.pathExtension)
         try FileManager.default.copyItem(at: source, to: copy)
         return copy
     }
@@ -266,8 +320,8 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
     private let folder: URL
     private let scopedRoot: URL?
     private let usesSystemVoice: Bool
-    private let referenceAudio: String?
-    private let referenceTranscript: String?
+    private let referenceAudio: (path: String, transcript: String?)?
+    private let englishReferenceAudio: (path: String, transcript: String?)?
     private var buffered = Data()
     private var closed = false
     private var busy = false
@@ -275,7 +329,10 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
     init(model: URL? = nil, scopedRoot: URL? = nil, reference: VoiceCloneReference? = nil) throws {
         let folder = try KernStride.temporaryDirectory()
         do {
-            let referenceAudio = try reference?.copyAudio(to: folder).path
+            let referenceAudio = try reference.map { (try $0.copyAudio(to: folder).path, $0.transcript) }
+            let englishReferenceAudio = try reference?.alternate(for: "english").map {
+                (try $0.copyAudio(to: folder, name: "reference-en").path, $0.transcript)
+            }
             let process = Process()
             let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
             if let model {
@@ -306,7 +363,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
             self.scopedRoot = scopedRoot
             self.usesSystemVoice = model == nil
             self.referenceAudio = referenceAudio
-            self.referenceTranscript = reference?.transcript
+            self.englishReferenceAudio = englishReferenceAudio
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
@@ -329,9 +386,10 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
                        "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
                        "russian": "ru-RU", "portuguese": "pt-PT"]
         let locale = locales[language] ?? language
-        if let referenceAudio {
+        let reference = language == "english" ? (englishReferenceAudio ?? referenceAudio) : referenceAudio
+        if let reference {
             try await speak(.init(task: nil, text: text, locale: locale, voice: "",
-                                  reference_audio: referenceAudio, reference_text: referenceTranscript), consume: consume)
+                                  reference_audio: reference.path, reference_text: reference.transcript), consume: consume)
         } else {
             let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
             try await speak(.init(task: nil, text: text, locale: locale, voice: voice, paragraph: paragraph,
