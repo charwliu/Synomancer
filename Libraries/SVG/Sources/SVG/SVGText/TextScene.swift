@@ -24,6 +24,14 @@ private struct TextInk {
     let warp: TextWarp?
 }
 
+private struct TextOpacityGroup {
+    let node: Int
+    let index: Int
+    let regionStart: Int
+    let commandStart: Int
+    var bounds: Rect2D?
+}
+
 extension SceneBuilder {
     /// Resolve before collecting characters so a missing guide cannot move
     /// the cursor, split an anchor chunk or enter the accessibility text.
@@ -161,6 +169,49 @@ extension SceneBuilder {
         var objectBounds: [Int: Rect2D] = [:]
         var pendingInk: [TextInk] = []
         var lengthAdjustments: [ArraySlice<TextLengthAdjustment>] = []
+        let opacityStyles = try output.clipping || output.useGeometry != nil ? [:] :
+            content.styles.filter { node, style in
+                guard node != id, style["opacity"] != nil else { return false }
+                return try style.opacity("opacity") < 1
+            }
+        var opacityGroups: [TextOpacityGroup] = []
+        func updateOpacityGroups(for node: Int?) throws {
+            guard !opacityStyles.isEmpty else { return }
+            var owners: [Int] = []
+            var ancestor = node
+            while let current = ancestor, current != id {
+                try gradients.charge()
+                if opacityStyles[current] != nil { owners.append(current) }
+                ancestor = document.nodes[current].parent
+            }
+            owners.reverse()
+            let shared = zip(opacityGroups, owners).prefix { $0.node == $1 }.count
+            while opacityGroups.count > shared {
+                let group = opacityGroups.removeLast()
+                guard let style = opacityStyles[group.node] else { throw SVGError.invalidDocument }
+                try finishGroup(group.index, style: style, bounds: group.bounds, user: user, world: world,
+                                start: group.regionStart, commandStart: group.commandStart, referenceViewport: viewport)
+            }
+            for owner in owners.dropFirst(shared) {
+                let commandStart = output.commands.count
+                guard let style = opacityStyles[owner], let index = try reserveGroup(style) else {
+                    throw SVGError.invalidDocument
+                }
+                opacityGroups.append(.init(node: owner, index: index, regionStart: output.regions.count,
+                                           commandStart: commandStart))
+            }
+        }
+        func emit(_ ink: TextInk) throws {
+            // Absolute coordinates and nested spans can split one element
+            // into several layouts. Apply its opacity after painting them all.
+            try updateOpacityGroups(for: ink.part.node)
+            for index in opacityGroups.indices {
+                opacityGroups[index].bounds = try opacityGroups[index].bounds.map { try $0.union(ink.objectBounds) }
+                    ?? ink.objectBounds
+            }
+            try emitTextInk(ink, content: content, root: id, viewport: viewport, world: world, instance: instance,
+                            objectBounds: objectBounds, insideOwnOpacityGroup: opacityGroups.last?.node == ink.part.node)
+        }
         if !content.lengths.isEmpty ||
             shaper != nil && content.parts.contains(where: {
                 $0.letterSpacing != 0 || $0.wordSpacing != 0 || ($0.kerning ?? 0) != 0
@@ -303,8 +354,7 @@ extension SceneBuilder {
             let drawing = TextInk(part: part, layout: layout, path: path, measure: measure,
                                   objectBounds: cells ?? measure.bounds, warp: warp)
             if patternOwners.isEmpty {
-                try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
-                                objectBounds: [:])
+                try emit(drawing)
             } else {
                 pendingInk.append(drawing)
             }
@@ -312,9 +362,9 @@ extension SceneBuilder {
         // Object-box paint spans scope the entire element, even if a child
         // changes its paint or glyphs are placed in several anchored chunks.
         for drawing in pendingInk {
-            try emitTextInk(drawing, content: content, root: id, viewport: viewport, world: world, instance: instance,
-                            objectBounds: objectBounds)
+            try emit(drawing)
         }
+        try updateOpacityGroups(for: nil)
         if let visibleInkBounds {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(visibleInkBounds)))
@@ -338,7 +388,7 @@ extension SceneBuilder {
     }
 
     private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,
-                             instance: SVGInstance, objectBounds: [Int: Rect2D]) throws {
+                             instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnOpacityGroup: Bool) throws {
         try Task.checkCancellation()
         let part = ink.part
         let inverse = try Geometry64.inverse(world)
@@ -364,7 +414,7 @@ extension SceneBuilder {
                                                   dashFontContext: dashFontContext(part.node, style: part.style, user: user,
                                                                                   inlineStyles: content.styles)) else { return }
         let commandStart = output.commands.count
-        let groupIndex = try part.node == root ? nil : reserveGroup(part.style)
+        let groupIndex = try part.node == root || insideOwnOpacityGroup ? nil : reserveGroup(part.style)
         let start = output.regions.count
         let decorations = try part.style.decorations()
         var decorationPaints: [Int: (paint: PaintBinding, opacity: Double)] = [:]

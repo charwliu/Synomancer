@@ -31,6 +31,14 @@ NEGATIVE_SPOT_FOCUS = "filters/feSpotLight/specularExponent=-10.svg"
 ZERO_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=0.svg"
 HIGH_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=256.svg"
 BACKENDS = ("system", "metal")
+TEXT_ALPHA_POINTS = {
+    "text/textPath/link-to-rect.svg": (197, 95),
+    "text/textPath/with-invalid-path-and-xlink-href.svg": (108, 282),
+    "text/textPath/with-path-and-xlink-href.svg": (108, 282),
+    "text/textPath/with-path.svg": (108, 282),
+    "text/font-size-adjust/simple-case.svg": (315, 218),
+    "text/text-anchor/coordinates-list.svg": (285, 285),
+}
 TEXT_EQUIVALENCE_CASES = {
     EMOJIS,
     "text/alignment-baseline/after-edge.svg",
@@ -55,7 +63,7 @@ TEXT_EQUIVALENCE_CASES = {
     "text/word-spacing/large-negative.svg",
     "text/writing-mode/tb-with-rotate.svg",
     "text/writing-mode/tb-with-rotate-and-underline.svg",
-}
+} | TEXT_ALPHA_POINTS.keys()
 LIGHTING_EQUIVALENCE_CASES = {
     POINT_SPECULAR, HSLA_SPECULAR, SPOT_SPECULAR, SPOT_SPECULAR_EXPONENT, SPOT_SPECULAR_CONSTANT,
     POINT_BOUNDING_BOX, SPOT_BOUNDING_BOX,
@@ -830,16 +838,12 @@ FILTER_ALPHA_PROBES = {
     "filters/filter/with-region-and-subregion.svg": [(250, 250, 255, 255), (110, 110, 0, 0), (126, 126, 151, 155)],
     "filters/filter/with-subregion-1.svg": [(150, 150, 255, 255), (250, 250, 0, 0)],
     "filters/filter/with-subregion-2.svg": [(150, 150, 255, 255), (400, 400, 0, 0)],
-    "text/text-anchor/coordinates-list.svg": [(10, 10, 0, 0)],
+    **{name: [(10, 10, 0, 0), (x, y, 255, 255)] for name, (x, y) in TEXT_ALPHA_POINTS.items()},
 }
 WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-stroke-box.svg",
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     "structure/use/xlink-to-an-external-file.svg",
-    "text/textPath/link-to-rect.svg",
-    "text/textPath/with-invalid-path-and-xlink-href.svg",
-    "text/textPath/with-path-and-xlink-href.svg",
-    "text/textPath/with-path.svg",
 } | (FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
@@ -890,6 +894,8 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
             alpha_mismatch = len(alpha) != len(probes) or any(
                 not minimum <= value <= maximum for (_, _, minimum, maximum), value in zip(probes, alpha)
             )
+            if name in TEXT_ALPHA_POINTS:
+                alpha_mismatch |= row.get("referenceAlphaSamples") != [255] * len(probes)
             equivalent_mismatch = name in equivalents and row.get("equivalentPixels") is not True
             if row["status"] != expected or matte_mismatch or alpha_mismatch or equivalent_mismatch:
                 verdict = "unexpected"

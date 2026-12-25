@@ -1490,6 +1490,30 @@ x=20.3125、60.15625、100、139.84375。复合坐标列表另用三个独立的
 [SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute) ·
 [CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths)
 
+#### MVG 第九十二阶段文字透明度与白底合成
+
+六张 500×500 固定 PNG 的所有像素 Alpha 都是 255。四张 `textPath` 和
+`font-size-adjust/simple-case.svg` 使用无透明度的灰度 PNG，
+`text-anchor/coordinates-list.svg` 使用没有 `tRNS` 的索引 PNG。独立透明重绘在空白点
+(10, 10) 的 Alpha 为 0，在各自字形实心点为 255。两种字形后端、两种绘制后端都检查这两个
+样点，并分别保留原始 RGBA 与白底合成判定。
+
+| 用例 | 独立对照 | 与固定图在白底上的平均通道差 |
+| --- | --- | ---: |
+| `textPath/link-to-rect.svg` | 保留原有矩形描边，使用由四条边构成的闭合导向路径。 | 0.622–0.636 |
+| 三例内联 `textPath` | 用显式 `href="#path1"` 复用同一条曲线，验证有效内联路径的优先级及非法路径的回退。 | 0.484–0.517 |
+| `font-size-adjust/simple-case.svg` | 用 Noto Sans 的 x 高 0.536em 算出使用字号 35.8208955，显式排版相同的文字。 | 1.722–1.737 |
+| `text-anchor/coordinates-list.svg` | 用未锚定的字形推进量计算两个文字块的显式坐标，分别保留红、黑两层。 | 0.174–0.191 |
+
+六例均通过显式 SVG 对照及 resvg 0.51.0 的独立透明重绘。与透明重绘的原始 RGBA 平均
+通道差至多 0.224，固定图继续使用原来的 RGBA 阈值和差异判定。
+
+另有一处可独立复现的渲染问题。一个 `tspan` 或 `textPath` 被绝对坐标或子样式拆分成
+多个布局片段时，元素的 `opacity` 应作用于这些片段合成后的结果。内联文字按元素作用域
+开启和关闭合成层，保留嵌套透明度及其后兄弟节点的绘制顺序。回归用显式 `g` 组对照
+重叠字形、路径文字、嵌套片段及嵌套透明度，并在透明画布和白底上检查 50% 不透明度的像素。
+[SVG 2 合成组](https://www.w3.org/TR/SVG2/render.html#Groups)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

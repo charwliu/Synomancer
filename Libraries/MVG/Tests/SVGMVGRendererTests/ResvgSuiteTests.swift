@@ -56,6 +56,7 @@ final class ResvgSuiteTests: XCTestCase {
         var equivalentOutliers: Double?
         var alphaSamples: [AlphaSample]?
         var filterAlphaSamples: [Int]?
+        var referenceAlphaSamples: [Int]?
     }
 
     private struct AlphaSample: Encodable {
@@ -207,12 +208,14 @@ final class ResvgSuiteTests: XCTestCase {
             result.alphaSamples = hugeGaussianBlurSamples(bytes, reference: reference)
         }
         if !filterAlphaProbes.isEmpty {
-            result.filterAlphaSamples = try filterAlphaProbes.map { probe in
+            let offsets = try filterAlphaProbes.map { probe in
                 guard (0..<reference.width).contains(probe.x), (0..<reference.height).contains(probe.y) else {
-                    throw SVGError.unsupported("Filter Alpha sample outside \(name)")
+                    throw SVGError.unsupported("Alpha sample outside \(name)")
                 }
-                return Int(bytes[(probe.y * reference.width + probe.x) * 4 + 3])
+                return (probe.y * reference.width + probe.x) * 4 + 3
             }
+            result.filterAlphaSamples = offsets.map { Int(bytes[$0]) }
+            result.referenceAlphaSamples = offsets.map { Int(expected[$0]) }
         }
         return result
     }
@@ -292,6 +295,17 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/text/em-and-ex-coordinates.svg":
             // The pinned Noto Sans Regular face has sxHeight 536 and 1,000 units/em.
             replacements = [(#"x="0.5em" y="3.1ex""#, #"x="32" y="106.3424""#)]
+        case "text/textPath/link-to-rect.svg":
+            replacements = [(#"<text id="text1""#,
+                             #"<defs><path id="rect-guide" d="M40 40H160V160H40Z"/></defs><text id="text1""#),
+                            (##"xlink:href="#rectForText1""##, ##"href="#rect-guide""##)]
+        case "text/textPath/with-path.svg",
+             "text/textPath/with-path-and-xlink-href.svg",
+             "text/textPath/with-invalid-path-and-xlink-href.svg":
+            let source = try XCTUnwrap(String(data: data, encoding: .utf8), name)
+            let start = try XCTUnwrap(source.range(of: #"<textPath id="textPath1""#)?.lowerBound, name)
+            let end = try XCTUnwrap(source.range(of: ">", range: start..<source.endIndex)?.upperBound, name)
+            replacements = [(String(source[start..<end]), ##"<textPath id="textPath1" href="#path1">"##)]
         case "filters/fePointLight/primitiveUnits=objectBoundingBox.svg":
             // Both fixtures use the geometric box (20, 20, 160, 160).
             replacements = [userUnits, (#"x="0.5" y="0.8" z="0.2""#, #"x="100" y="148" z="32""#)]

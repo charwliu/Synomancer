@@ -57,6 +57,58 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
 }
 
 final class SVGTests: XCTestCase, @unchecked Sendable {
+    func testInlineTextOpacityCompositesOnceAcrossPositionedChunks() async throws {
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
+                                                   subdirectory: "Fixtures"))
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil))
+        defer { CTFontManagerUnregisterFontsForURL(file as CFURL, .process, nil) }
+        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [file])]
+        let cases = [
+            (#"<text y="52"><tspan x="20 20" opacity=".5">AA</tspan></text>"#,
+             #"<g opacity=".5"><text x="20 20" y="52">AA</text></g>"#),
+            (#"<text><textPath path="M20 52H120" opacity=".5">A<tspan x="0">A</tspan></textPath></text>"#,
+             #"<g opacity=".5"><text><textPath path="M20 52H120">A<tspan x="0">A</tspan></textPath></text></g>"#),
+            (#"<text y="52"><tspan x="20" opacity=".5">A<tspan x="64">A</tspan></tspan></text>"#,
+             #"<g opacity=".5"><text x="20 64" y="52">AA</text></g>"#),
+            (#"<text y="52"><tspan x="20" opacity=".5">A<tspan x="64" opacity=".5">A</tspan></tspan></text>"#,
+             #"<g opacity=".5"><text x="20" y="52">A</text><text x="64" y="52" opacity=".5">A</text></g>"#),
+        ]
+        let width = 160, height = 80
+        for provider in providers {
+            func scene(_ body: String, white: Bool = false) throws -> SVGScene {
+                let background = white ? #"<rect width="160" height="80" fill="white"/>"# : ""
+                let xml = """
+                <svg width="\(width)" height="\(height)" font-family="GC Baseline Test" font-size="40">
+                    \(background)\(body)<text x="110" y="52">A</text>
+                </svg>
+                """
+                return try SVGDocument(data: Data(xml.utf8), source: "text-opacity.svg", limits: SVGLimits())
+                    .scene(text: provider)
+            }
+            for (body, control) in cases {
+                let actual = try scene(body)
+                let expected = try scene(control)
+                let white = try scene(body, white: true)
+                let system = try renderSystemSVG(actual, width: width, height: height)
+                let metal = try await renderSVG(SVGMVGDocument(scene: actual))
+                XCTAssertTrue(try system == renderSystemSVG(expected, width: width, height: height), body)
+                let expectedMetal = try await renderSVG(SVGMVGDocument(scene: expected))
+                XCTAssertTrue(metal == expectedMetal, body)
+                let systemWhite = try renderSystemSVG(white, width: width, height: height)
+                let metalWhite = try await renderSVG(SVGMVGDocument(scene: white))
+                for (rgba, matte) in [(system, systemWhite), (metal, metalWhite)] {
+                    let mark = try XCTUnwrap((0..<height).flatMap { y in
+                        (0..<100).map { x in (y * width + x) * 4 }
+                    }.max(by: { rgba[$0 + 3] < rgba[$1 + 3] }))
+                    XCTAssertTrue((127...128).contains(rgba[mark + 3]), body)
+                    XCTAssertTrue((127...128).contains(matte[mark]), body)
+                    XCTAssertEqual(rgba[3], 0)
+                    XCTAssertEqual(matte[3], 255)
+                }
+            }
+        }
+    }
+
     func testOpenTypeBASEMatchesExplicitHorizontalAndVerticalPositions() async throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
