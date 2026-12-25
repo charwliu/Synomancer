@@ -54,6 +54,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     private lazy var nativeRenderer = AVSpeechSynthesizer()
     @MainActor private final class Preparation {
         let utterance: AVSpeechUtterance
+        let paragraph: UInt32?
         var nativeAudio: NativeSpeechAudio?
         var rendering: Task<Void, Never>?
         var result: Result<AVAudioPlayer?, any Error>?
@@ -62,12 +63,16 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         var streamFinished = false
         var streamError: (any Error)?
 
-        init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
+        init(_ utterance: AVSpeechUtterance, paragraph: UInt32?) {
+            self.utterance = utterance
+            self.paragraph = paragraph
+        }
     }
 
     private var preparation: Preparation?
     private var streaming: Preparation?
     private var streamSession: (any SpeechSynthesisSession)?
+    private var nextParagraph: UInt32 = 1
     private var pcmPlayback: ReaderPCMPlayback?
     private var playingFile: NativeSpeechAudio?
     private var player: AVAudioPlayer?
@@ -101,7 +106,8 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     func prepare(_ utterance: AVSpeechUtterance) {
         guard preparation?.utterance !== utterance else { return }
         cancelPreparation()
-        let pending = Preparation(utterance)
+        let pending = Preparation(utterance, paragraph: backend.usesQwen ? nextParagraph : nil)
+        if backend.usesQwen { nextParagraph += 1 }
         preparation = pending
         switch backend {
         case .native: renderNative(pending)
@@ -141,6 +147,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
                         voiceLanguage: utterance.voice?.language, respectChineseVoice: true, in: preferences)
                     try await session.speakReaderPassage(
                         text: utterance.speechString, language: profile.language, speaker: profile.speaker,
+                        paragraph: pending.paragraph,
                         expandedStandaloneLetters: (utterance as? ReaderUtterance)?.expandedStandaloneLetters == true,
                         consume: consume)
                 } else {
@@ -177,6 +184,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     }
 
     private func acceptStream(_ chunk: AudioChunk, for pending: Preparation) async throws {
+        guard chunk.paragraph == pending.paragraph else { throw LocalTTSService.TTSError.invalidAudio }
         while true {
             try Task.checkCancellation()
             if streaming === pending {
@@ -269,6 +277,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         cancelPreparation()
         pcmPlayback?.stop()
         pcmPlayback = nil
+        nextParagraph = 1
         if let streamSession {
             self.streamSession = nil
             Task { await streamSession.close() }
@@ -755,7 +764,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                         let profile = LocalTTSService.profile(text: chunk.text, voiceLanguage: chunk.voice?.language,
                                                              in: settings)
                         try await session.speak(
-                            text: chunk.text, language: profile.language, speaker: profile.speaker,
+                            text: chunk.text, language: profile.language, speaker: profile.speaker, paragraph: UInt32(index + 1),
                             consume: { [weak self] chunk in
                                 try await self?.enqueue(chunk, request: request)
                             })

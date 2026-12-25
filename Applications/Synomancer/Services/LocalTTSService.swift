@@ -47,26 +47,34 @@ enum SpeechVoiceBackend: Equatable {
 struct AudioChunk: Sendable {
     let samples: [Float]
     let sampleRate: Int
+    var paragraph: UInt32? = nil
 }
 
 protocol SpeechSynthesisSession: Actor {
-    func speak(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws
     func close() async
 }
 
 extension SpeechSynthesisSession {
-    func speakReaderPassage(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        try await speak(text: text, language: language, speaker: speaker, paragraph: nil, consume: consume)
+    }
+}
+
+extension SpeechSynthesisSession {
+    func speakReaderPassage(text: String, language: String, speaker: String, paragraph: UInt32?,
                             expandedStandaloneLetters: Bool,
                             consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         #if os(macOS)
         if expandedStandaloneLetters, let helper = self as? KernStrideSpeechSession {
-            try await helper.speak(text: text, language: language, speaker: speaker,
+            try await helper.speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
                                    expandedStandaloneLetters: true, consume: consume)
             return
         }
         #endif
-        try await speak(text: text, language: language, speaker: speaker, consume: consume)
+        try await speak(text: text, language: language, speaker: speaker, paragraph: paragraph, consume: consume)
     }
 }
 
@@ -150,6 +158,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         let text: String
         let locale: String
         let voice: String
+        var paragraph: UInt32? = nil
         var expanded_standalone_letters: Bool? = nil
     }
 
@@ -162,6 +171,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         let format: String?
         let audio: String?
         let message: String?
+        let paragraph: UInt32?
     }
 
     private let process: Process
@@ -213,13 +223,13 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         }
     }
 
-    func speak(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
-        try await speak(text: text, language: language, speaker: speaker,
+        try await speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
                         expandedStandaloneLetters: false, consume: consume)
     }
 
-    func speak(text: String, language: String, speaker: String, expandedStandaloneLetters: Bool,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?, expandedStandaloneLetters: Bool,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         if usesSystemVoice {
             try await speakSystem(text: text, locale: language, voice: speaker, consume: consume)
@@ -230,7 +240,8 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
                        "russian": "ru-RU", "portuguese": "pt-PT"]
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
         try await speak(.init(task: nil, text: text, locale: locales[language] ?? language, voice: voice,
-                              expanded_standalone_letters: expandedStandaloneLetters ? true : nil), consume: consume)
+                              paragraph: paragraph, expanded_standalone_letters: expandedStandaloneLetters ? true : nil),
+                        consume: consume)
     }
 
     func speakSystem(text: String, locale: String, voice: String,
@@ -259,6 +270,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
                     throw KernStrideError(event.message ?? "KernStride speech synthesis failed.")
                 }
                 guard let count = event.frames, let sampleRate = event.sample_rate, event.channels == 1,
+                      event.paragraph == request.paragraph,
                       (8000...96000).contains(sampleRate), rate == nil || rate == sampleRate,
                       request.task != nil || sampleRate == 24000 else { throw LocalTTSService.TTSError.invalidAudio }
                 rate = sampleRate
@@ -277,7 +289,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
                     }
                 }
                 frames += count
-                try await consume(.init(samples: samples, sampleRate: sampleRate))
+                try await consume(.init(samples: samples, sampleRate: sampleRate, paragraph: event.paragraph))
                 try Task.checkCancellation()
             }
         } catch {
@@ -327,7 +339,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
         throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
     }
 
-    func speak(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         throw KernStrideError("KernStride requires Apple Silicon macOS 27.2+")
     }

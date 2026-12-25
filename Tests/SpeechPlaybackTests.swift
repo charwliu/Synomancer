@@ -13,6 +13,10 @@ struct SpeechPlaybackTests {
             try await checkReaderEngines()
             return
         }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--qwen-paragraphs" {
+            try await checkQwenReaderParagraphs(model: CommandLine.arguments[2])
+            return
+        }
         let domain = "Synomancer.PlaybackTests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: domain)!
         defer { preferences.removePersistentDomain(forName: domain) }
@@ -98,6 +102,53 @@ struct SpeechPlaybackTests {
         print("PASS: complete multi-segment answer drains PCM playback continuously and finishes once")
         try await checkReaderAudioFocus(speaker)
         try await checkStreamingReaderAudio(speaker)
+    }
+
+    private static func checkQwenReaderParagraphs(model: String) async throws {
+        let domain = "Synomancer.ParagraphSpeechTests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+        preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
+        preferences.set(model, forKey: SpeechCacheAccess.homeKey)
+        let speech = SpeechSynthesizer(preferences: preferences, playbackVolume: 0)
+        speech.setReadingSpeed(.double)
+        let owner = UUID()
+        // A wide gap forces the next request to reserve a fresh context without generating minutes of speech.
+        let rollover = "第三天中午，兄妹在河边找到一把红色雨伞。" + String(repeating: " ", count: 2300)
+            + "他们把雨伞交给了车站。"
+        let paragraphs = ["第一天早晨，邮差骑着蓝色自行车经过广场。", "第二天傍晚，图书管理员把三本新书放回架子。",
+                          rollover, "第四天晚上，村民们在广场观看露天电影。"]
+        let positions = (0...paragraphs.count).map { SpeechReadingStream.Position(section: 0, offset: $0) }
+        var starts: [SpeechReadingStream.Position] = []
+        var interrupted: String?
+        func start(at position: SpeechReadingStream.Position) throws {
+            let stream = SpeechReadingStream(start: position) { cursor in
+                guard paragraphs.indices.contains(cursor.offset) else { return nil }
+                return .init(text: paragraphs[cursor.offset], language: "zh-CN", start: cursor,
+                             end: positions[cursor.offset + 1])
+            }
+            try speech.read(stream, for: owner, onSegmentStarted: { current in
+                precondition(speech.readingHighlight(for: owner)?.start == current)
+                starts.append(current)
+            }, onEmpty: { preconditionFailure("The test document has text") },
+            onInterrupted: { interrupted = $0 ?? "Reader was interrupted" })
+        }
+
+        try start(at: positions[0])
+        let startDeadline = Date().addingTimeInterval(40)
+        while starts.count < 3, speech.isReading(for: owner), Date() < startDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(starts == Array(positions.prefix(3)), interrupted ?? "Paragraphs did not play in order through rollover")
+        let resume = speech.readingHighlight(for: owner)!.start
+        speech.stopReading(for: owner)
+        starts.removeAll()
+        try start(at: resume)
+        let endDeadline = Date().addingTimeInterval(40)
+        while speech.isReading(for: owner), Date() < endDeadline { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(!speech.isReading(for: owner) && interrupted == nil && starts == Array(positions[2...3]),
+                     interrupted ?? "Qwen did not resume from the highlighted paragraph")
+        print("PASS: real Qwen PCM played paragraphs in order through rollover and resumed from the highlighted source position")
     }
 
     private static func checkReaderAudioFocus(_ speaker: SpeechSynthesizer) async throws {

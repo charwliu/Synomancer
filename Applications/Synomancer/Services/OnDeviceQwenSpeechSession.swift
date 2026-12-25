@@ -12,11 +12,12 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
         self.configuration = configuration
     }
 
-    func speak(text: String, language: String, speaker: String,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         guard !closed else { throw CancellationError() }
         try await OnDeviceQwenSpeech.shared.speak(owner: id, configuration: configuration,
-                                                  text: text, language: language, speaker: speaker, consume: consume)
+                                                  text: text, language: language, speaker: speaker, paragraph: paragraph,
+                                                  consume: consume)
     }
 
     func close() async {
@@ -31,6 +32,7 @@ private actor OnDeviceQwenSpeech {
     static let shared = OnDeviceQwenSpeech()
 
     private var resident: (configuration: SpeechCacheAccess.Configuration, bf16: Bool, model: SpeechModel)?
+    private var contextOwner: UUID?
     private var active: (owner: UUID, output: SpeechModel.Output)?
     private var idleTask: Task<Void, Never>?
     private var expiry: ContinuousClock.Instant?
@@ -70,7 +72,7 @@ private actor OnDeviceQwenSpeech {
     }
 
     func speak(owner: UUID, configuration: SpeechCacheAccess.Configuration,
-               text: String, language: String, speaker: String,
+               text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         while active != nil { try await Task.sleep(for: .milliseconds(20)) }
         try Task.checkCancellation()
@@ -103,13 +105,21 @@ private actor OnDeviceQwenSpeech {
         }
 
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
-        try await model.speak(text: text, language: language, speaker: voice, output: output, consume: consume)
+        if contextOwner != owner { model.resetContext() }
+        contextOwner = paragraph == nil ? nil : owner
+        try await model.speak(text: text, language: language, speaker: voice, paragraph: paragraph,
+                              output: output, consume: consume)
     }
 
     func stop(_ owner: UUID) {
-        guard let active, active.owner == owner else { return }
-        active.output.cancel()
-        resident?.model.cancel()
+        if let active, active.owner == owner {
+            active.output.cancel()
+            resident?.model.cancel()
+        }
+        if contextOwner == owner {
+            contextOwner = nil
+            resident?.model.resetContext()
+        }
     }
 }
 
@@ -161,6 +171,8 @@ private final class SpeechModel: @unchecked Sendable {
 
     func cancel() { ks_tts_cancel(handle) }
 
+    func resetContext() { Self.worker.async { [self] in ks_tts_reset_context(handle) } }
+
     final class Output: @unchecked Sendable {
         let channel = AsyncThrowingStream<AudioChunk, Error>.makeStream()
         // Only the GCD producer waits. Cancellation discards queued chunks, so
@@ -168,6 +180,22 @@ private final class SpeechModel: @unchecked Sendable {
         private let condition = NSCondition()
         private var pending = 0
         private var cancelled = false
+        // Only the serial synthesis callback updates the paragraph's frame offset.
+        private var frames: UInt64 = 0
+
+        func receive(_ data: UnsafePointer<Float>, count: Int, paragraph: UInt32? = nil,
+                     startFrame: UInt64? = nil) -> Int32 {
+            guard count > 0, reserve() else { return 1 }
+            let sink = channel.continuation
+            let samples = Array(UnsafeBufferPointer(start: data, count: count))
+            guard samples.allSatisfy(\.isFinite), startFrame == nil || startFrame == frames else {
+                sink.finish(throwing: LocalTTSService.TTSError.invalidAudio)
+                return 1
+            }
+            frames += UInt64(count)
+            if case .terminated = sink.yield(.init(samples: samples, sampleRate: 24000, paragraph: paragraph)) { return 1 }
+            return 0
+        }
 
         func reserve() -> Bool {
             condition.lock()
@@ -194,25 +222,24 @@ private final class SpeechModel: @unchecked Sendable {
         }
     }
 
-    func speak(text: String, language: String, speaker: String, output: Output,
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?, output: Output,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         try Task.checkCancellation()
         Self.worker.async { [self] in
             var error = [CChar](repeating: 0, count: 1024)
             let result = withExtendedLifetime(output) {
-                ks_tts_speak(handle, text, language, speaker, { context, data, count in
-                    guard let context, let data, count > 0 else { return 1 }
-                    let output = Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()
-                    guard output.reserve() else { return 1 }
-                    let sink = output.channel.continuation
-                    let samples = Array(UnsafeBufferPointer(start: data, count: count))
-                    guard samples.allSatisfy(\.isFinite) else {
-                        sink.finish(throwing: LocalTTSService.TTSError.invalidAudio)
-                        return 1
-                    }
-                    if case .terminated = sink.yield(AudioChunk(samples: samples, sampleRate: 24000)) { return 1 }
-                    return 0
-                }, Unmanaged.passUnretained(output).toOpaque(), &error, error.count)
+                let context = Unmanaged.passUnretained(output).toOpaque()
+                if let paragraph {
+                    return ks_tts_speak_paragraph(handle, text, language, speaker, paragraph, { context, id, start, data, count in
+                        guard let context, let data else { return 1 }
+                        return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()
+                            .receive(data, count: count, paragraph: id, startFrame: start)
+                    }, context, &error, error.count)
+                }
+                return ks_tts_speak(handle, text, language, speaker, { context, data, count in
+                    guard let context, let data else { return 1 }
+                    return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue().receive(data, count: count)
+                }, context, &error, error.count)
             }
             switch result {
             case 0: output.channel.continuation.finish()
@@ -227,6 +254,7 @@ private final class SpeechModel: @unchecked Sendable {
                 var received = false
                 for try await chunk in output.channel.stream {
                     try Task.checkCancellation()
+                    guard chunk.paragraph == paragraph else { throw LocalTTSService.TTSError.invalidAudio }
                     try await consume(chunk)
                     output.consumed()
                     received = true
