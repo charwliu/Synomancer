@@ -78,6 +78,10 @@ CONVOLUTION_CONTROLS = CONVOLUTION_PLACEHOLDERS | {"filters/feConvolveMatrix/" +
 REPEATED_FILTER_URL = "filters/filter-functions/two-exact-urls.svg"
 FILTER_LIST_CONTROLS = {REPEATED_FILTER_URL, "filters/filter-functions/url-and-grayscale.svg"}
 ROOT_FILTER = "filters/filter/on-the-root-svg.svg"
+LEGACY_IMAGE_CLIP = "masking/clip/simple-case.svg"
+VIEW_BOX_CIRCLE_CLIP = "masking/clipPath/circle-shorthand-with-view-box.svg"
+ROOT_VIEW_BOX_CLIP = "masking/clipPath/on-the-root-svg-without-size.svg"
+CLIP_GEOMETRY_CONTROLS = {LEGACY_IMAGE_CLIP, VIEW_BOX_CIRCLE_CLIP, ROOT_VIEW_BOX_CLIP}
 REMAINING_FILTER_CONTROLS = {
     "filters/enable-background/with-mask.svg",
     "filters/feColorMatrix/type=saturate-with-a-large-coefficient.svg",
@@ -127,6 +131,7 @@ PLACEHOLDER_CASES |= PAINT_SERVER_PLACEHOLDERS
 PLACEHOLDER_CASES |= CONVOLUTION_PLACEHOLDERS
 PLACEHOLDER_CASES.add(REPEATED_FILTER_URL)
 PLACEHOLDER_CASES |= REMAINING_FILTER_CONTROLS
+PLACEHOLDER_CASES.add(ROOT_VIEW_BOX_CLIP)
 FALLBACK_REFERENCE_DIFFERENCES = FALLBACK_PLACEHOLDER_CASES | {
     "filters/filter-functions/one-invalid-url-in-list.svg",
     "filters/filter/invalid-FuncIRI.svg",
@@ -949,10 +954,25 @@ ROOT_FILTER_ALPHA_PROBES = {
     # A 2.5 px stroke and a half-plane blurred with a 10 px standard deviation.
     ROOT_FILTER: [(250, 2, 24, 26), (250, 49, 121, 124), (250, 250, 255, 255)],
 }
+CLIP_MASK_ALPHA_PROBES = {
+    # The PNG spans [50, 450) on each device axis.
+    LEGACY_IMAGE_CLIP: [(60, 60, 255, 255), (446, 250, 255, 255), (460, 250, 0, 0)],
+    VIEW_BOX_CIRCLE_CLIP: [(250, 250, 255, 255), (65, 95, 255, 255), (52, 52, 0, 0)],
+    ROOT_VIEW_BOX_CLIP: [(250, 250, 255, 255), (250, 50, 255, 255), (250, 2, 0, 0), (250, 450, 0, 0)],
+    # These samples fall inside the stroked rim and just beyond the clip.
+    "masking/clipPath/circle-shorthand-with-stroke-box.svg": [(420, 250, 255, 255), (430, 250, 0, 0)],
+    "masking/clipPath/transform-on-clipPath.svg": [(250, 250, 0, 0), (250, 2, 255, 255)],
+    "masking/mask/invalid-FuncIRI.svg": [(250, 250, 0, 0), (150, 150, 0, 0), (250, 2, 255, 255)],
+    # At a normalized gradient position t, luminance times opacity is t(1-t).
+    # The child cycle multiplies two horizontal masks. The self cycle uses one of each axis.
+    "masking/mask/recursive-on-child.svg": [(250, 180, 15, 17), (250, 320, 15, 17), (150, 180, 8, 10), (250, 250, 0, 0)],
+    "masking/mask/recursive-on-self.svg": [(250, 250, 15, 17), (110, 250, 7, 9), (250, 110, 7, 9), (250, 60, 1, 3)],
+}
 FILTER_ALPHA_PROBES = {
     **STROKE_ALPHA_PROBES,
     **MARKER_ALPHA_PROBES,
     **ROOT_FILTER_ALPHA_PROBES,
+    **CLIP_MASK_ALPHA_PROBES,
     "filters/feConvolveMatrix/edgeMode=none.svg": [(126, 126, 218, 222), (250, 250, 189, 193)],
     POINT_SPECULAR: [(250, 250, 255, 255), (220, 210, 188, 202), (150, 150, 38, 55), (7, 250, 0, 0)],
     HSLA_SPECULAR: [(250, 250, 255, 255), (220, 210, 176, 185), (150, 150, 36, 51), (7, 250, 0, 0)],
@@ -974,7 +994,7 @@ WHITE_MATTE_CASES = {
     "masking/clipPath/circle-shorthand-with-view-box.svg",
     EXTERNAL_USE,
 } | (FILTER_ALPHA_PROBES.keys() - STROKE_ALPHA_PROBES.keys() - MARKER_ALPHA_PROBES.keys()
-     - ROOT_FILTER_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
+     - ROOT_FILTER_ALPHA_PROBES.keys() - CLIP_MASK_ALPHA_PROBES.keys() - {HSLA_SPECULAR})
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
@@ -988,7 +1008,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
         return "difference"
     if (case in COORDINATE_REFERENCE_DIFFERENCES or case in PAINT_INPUT_PLACEHOLDERS or case in MARKER_PLACEHOLDERS
             or case in PAINT_SERVER_CONTROLS or case in CONVOLUTION_CONTROLS or case in FILTER_LIST_CONTROLS
-            or case in REMAINING_FILTER_CONTROLS
+            or case in REMAINING_FILTER_CONTROLS or case in CLIP_GEOMETRY_CONTROLS
             or case in {BACKGROUND_INHERIT, ICC_FALLBACK, ARC_LINE_JOIN, NEGATIVE_STROKE_WIDTH}):
         return "difference"
     if case == JAPANESE_FALLBACK and text_backend == "harfbuzz" and profile == "suite-default":
@@ -1002,6 +1022,7 @@ def equivalent_cases(text_backend, profile):
     shared = LIGHTING_EQUIVALENCE_CASES | FALLBACK_REFERENCE_DIFFERENCES | {COINCIDENT_RADIAL, EMPTY_FILTER}
     shared |= GEOMETRY_REFERENCE_DIFFERENCES - FONT_METRIC_GEOMETRY_CASES
     shared |= COORDINATE_REFERENCE_DIFFERENCES | {MARKER_PERCENTAGES}
+    shared |= CLIP_GEOMETRY_CONTROLS
     shared |= PAINT_INPUT_PLACEHOLDERS
     shared |= {BACKGROUND_INHERIT, ICC_FALLBACK, EXTERNAL_USE, EXTERNAL_CSS, COLOR_DODGE}
     shared |= STROKE_ALPHA_PROBES.keys()

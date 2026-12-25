@@ -42,6 +42,8 @@ final class ResvgSuiteTests: XCTestCase {
     private static let repeatFilterURL = "filters/filter-functions/two-exact-urls.svg"
     private static let grayscaleAfterURL = "filters/filter-functions/url-and-grayscale.svg"
     private static let rootFilter = "filters/filter/on-the-root-svg.svg"
+    private static let viewBoxCircleClip = "masking/clipPath/circle-shorthand-with-view-box.svg"
+    private static let rootViewBoxClip = "masking/clipPath/on-the-root-svg-without-size.svg"
     private static let markerOutlines: Set<String> = [
         "target-with-subpaths-1.svg", "target-with-subpaths-2.svg", "with-viewBox-1.svg", "with-viewBox-2.svg",
         "marker-on-rect.svg", "marker-on-rounded-rect.svg", "marker-on-circle.svg",
@@ -416,6 +418,26 @@ final class ResvgSuiteTests: XCTestCase {
             let inline = #"<text x="40" y="120" fill="green" font-family="Noto Sans" font-size="64">Text</text>"#
             replacements = [(##"<use id="use1" xlink:href="../../../resources/simple-text.svg#text1" fill="green""##
                              + "\n" + #"         font-family="Noto Sans" font-size="64"/>"#, inline)]
+        case "masking/clip/simple-case.svg":
+            // A raster image does not establish a viewport for the legacy clip property.
+            replacements = [(#" clip="rect(10,10,10,10)""#, "")]
+        case Self.viewBoxCircleClip:
+            // Intersect the [20,180] square with the viewport's circle (100,100,r=100).
+            // At an offset of 80 on either axis the other coordinate is 60 from the center.
+            return Data("""
+            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <path fill="green" d="M40 20H160A100 100 0 0 1 180 40V160A100 100 0 0 1 160 180H40A100 100 0 0 1 20 160V40A100 100 0 0 1 40 20Z"/>
+              <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+            </svg>
+            """.utf8)
+        case Self.rootViewBoxClip:
+            // The star sits within the full green rectangle and misses the frame.
+            // Fill its nonzero outline directly in an explicitly sized viewport.
+            return Data("""
+            <svg width="200" height="200" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+              <path fill="green" d="M100 15L150 175L20 75L180 75L50 175Z"/>
+            </svg>
+            """.utf8)
         case "masking/clipPath/circle-shorthand-with-stroke-box.svg":
             // The 120-unit rectangle has a 20-unit stroke and a 140-unit stroke box.
             let clip = #"<clipPath id="equivalent"><circle cx="100" cy="100" r="70"/></clipPath>"#
@@ -1124,11 +1146,12 @@ final class ResvgSuiteTests: XCTestCase {
         let nestedPattern = result.name == Self.nestedPattern
         let filterList = result.name == Self.repeatFilterURL || result.name == Self.grayscaleAfterURL
         let rootFilter = result.name == Self.rootFilter
+        let explicitClipOutline = result.name == Self.viewBoxCircleClip || result.name == Self.rootViewBoxClip
         guard Self.rotatedVerticalCases.contains(result.name) || result.name == Self.circularText
                 || result.name == Self.shiftedRotatedText || result.name == Self.japaneseFallback
                 || result.name == Self.percentageKerning || transformedTile || colorDodge || expandedLineJoin
                 || explicitStroke || explicitMarker || explicitPaintServer || nestedPattern || singularPattern || patternOverflow
-                || convolution || filterList || filterPixels != nil || rootFilter,
+                || convolution || filterList || filterPixels != nil || rootFilter || explicitClipOutline,
               actual.count == expected.count else { return }
         var sum = 0, outliers = 0
         var saturationOutliersInRange = true
@@ -1170,6 +1193,16 @@ final class ResvgSuiteTests: XCTestCase {
             return
         }
         if rootFilter { return } // Keep byte equality with the explicitly filtered group.
+        if explicitClipOutline {
+            if result.name == Self.viewBoxCircleClip {
+                // The circle shorthand and the explicit intersection arcs differ at a few edge samples.
+                result.equivalentPixels = mean <= 0.012 && fraction <= 0.00012
+            } else {
+                // Quartz can round the coverage of the clipped star differently from a direct fill.
+                result.equivalentPixels = mean <= 0.001 && outliers == 0
+            }
+            return
+        }
         if filterList {
             if result.name == Self.grayscaleAfterURL {
                 result.equivalentPixels = mean <= 0.15 && outliers == 0

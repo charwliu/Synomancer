@@ -1946,6 +1946,31 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 [Filter Effects 1 拼接噪声](https://www.w3.org/TR/filter-effects-1/#element-attrdef-feturbulence-stitchtiles) ·
 [Filter Effects 1 滤镜适用元素](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
 
+#### MVG 第一百一十二阶段裁剪与蒙版的几何和 Alpha 对照
+
+裁剪与蒙版目录的 8 个固定参考图差异均纳入严格回归。沿用 5 个已有的整图对照，
+增加 3 个独立几何对照。全部 8 个用例同时检查独立推导的 Alpha 样点，两个圆形
+裁剪仍与固定 PNG 进行白底合成比较。
+
+| 用例 | 对照依据与验证结果 |
+| --- | --- |
+| `clip/simple-case.svg` | PNG `<image>` 不建立子视口，旧式 `clip` 不适用。保留原 PNG 与图片位置，移除 `clip` 后两个后端均逐字节一致。图片左右内侧样点的 Alpha 均为 255，固定图均为 0。 |
+| `clipPath/circle-shorthand-with-view-box.svg` | 以 `(100, 100)` 为圆心、100 为半径，将圆和 `[20, 180]²` 的交集直接画成长边与圆弧组成的路径。系统和 Metal 的平均通道误差分别为 0.002372 和 0.008744，最大通道误差超过 32 的像素分别为 0 和 24 个。圆外角落 Alpha 为 0，白底 PNG 的同一点为 255。 |
+| `clipPath/on-the-root-svg-without-size.svg` | 根视口按 200 × 200 的 `viewBox` 求尺寸。在显式定尺寸的文档里直接填充星形，排除星形之外的外框。系统的平均通道误差为 0.000473，Metal 逐字节一致。固定 PNG 经哈希核实为通用 UB 占位图。 |
+| `clipPath/circle-shorthand-with-stroke-box.svg` | 半径为 70。Alpha 样点验证超出填色边界的描边仍可见，超过圆形剪裁半径的区域透明。 |
+| `clipPath/transform-on-clipPath.svg` | 在归一化对象框坐标中应用变换后，裁剪区域完全移出视口。目标中心透明，独立绘制的外框保留。 |
+| `mask/invalid-FuncIRI.svg` | 缺失蒙版图像按透明黑处理。被蒙版矩形的样点均透明，外框保持不透明。 |
+| `mask/recursive-on-child.svg` | 沿每条活动引用链截断重复引用，两个矩形各保留两层蒙版。灰度渐变的蒙版系数为 `g(t) = t × (1 − t)`。按 `g(tx)²` 计算，两矩形的横向中点 Alpha 均为 16，中间空隙为 0。 |
+| `mask/recursive-on-self.svg` | 第二层蒙版旋转 90°，其 Alpha 按 `g(tx) × g(ty)` 计算。中心以及分别沿水平方向和垂直方向偏移后的样点为 16、8、8，固定图为 64、64、33。 |
+
+[整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[Alpha 验收](../../Tests/run-resvg.py) ·
+[CSS Masking 1 旧式 clip](https://www.w3.org/TR/css-masking-1/#clip-property) ·
+[SVG 1.1 视口建立规则](https://www.w3.org/TR/SVG11/coords.html#EstablishingANewViewport) ·
+[CSS Masking 1 裁剪参照框](https://www.w3.org/TR/css-masking-1/#valdef-clip-path-view-box) ·
+[CSS Masking 1 蒙版图像](https://www.w3.org/TR/css-masking-1/#the-mask-image) ·
+[CSS Masking 1 蒙版计算](https://www.w3.org/TR/css-masking-1/#MaskValues)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
