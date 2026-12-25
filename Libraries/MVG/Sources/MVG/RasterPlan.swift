@@ -458,11 +458,11 @@ extension RasterPlan {
                 }
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
-                let sizes = [rect.width, rect.height]
+                let sizes = layer.gaussianReferenceSize ?? .init(rect.width, rect.height)
                 let direction = transfer(linear)
                 for (axis, sigma) in axes {
                     guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis],
-                                                       pixels: rect.width * rect.height) else {
+                            referencePixels: sizes.x * sizes.y, workPixels: rect.width * rect.height) else {
                         throw MVGError.capacityExceeded
                     }
                     // Convert once per pixel, never once per convolution sample.

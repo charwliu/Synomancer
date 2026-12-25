@@ -3,6 +3,7 @@ import CoreText
 import Metal
 import ImageIO
 import GraphicsCore
+@_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import GraphicsCoreHB
 import SVG
 import SVGSystemRenderer
@@ -1361,7 +1362,7 @@ extension ComparisonTests {
     }
 
     private enum AffineMaskInput {
-        case plain, paintBlur, shiftedBlur
+        case plain, paintBlur, shiftedBlur, bandedBlur, wideBlur
     }
 
     func testOversizedPatternInsideAffineMask() async throws {
@@ -1373,14 +1374,39 @@ extension ComparisonTests {
         try await checkOversizedPatternInsideAffineMask(.shiftedBlur)
     }
 
+    func testOversizedPatternInsideSummedBoxAffineMask() async throws {
+        try await checkOversizedPatternInsideAffineMask(.bandedBlur)
+        try await checkOversizedPatternInsideAffineMask(.wideBlur)
+    }
+
+    func testLocalGaussianUsesReferenceKernelWithinWorkBudget() throws {
+        let reference = 4_000_000
+        XCTAssertNil(GaussianKernel(sigma: 320, length: 128, pixels: reference))
+        guard case .summedBoxes(let boxes)? = GaussianKernel(sigma: 320, length: 128,
+                    referencePixels: reference, workPixels: 20_000) else {
+            return XCTFail("Expected a reference box kernel for the smaller dispatch")
+        }
+        XCTAssertEqual(boxes.first?.radius, 127)
+        XCTAssertNil(GaussianKernel(sigma: 320, length: 128, referencePixels: reference, workPixels: 3_000_000))
+    }
+
     private func checkOversizedPatternInsideAffineMask(_ input: AffineMaskInput) async throws {
         let filtered = input != .plain
         let shifted = input == .shiftedBlur
-        let filterY = shifted ? 4 : 9
-        let filterHeight = shifted ? 136 : 126
-        let primitives = shifted
-            ? #"<feGaussianBlur in="SourceGraphic" stdDeviation="0 .8" result="blur"/><feOffset in="blur" dy="4"/>"#
-            : #"<feGaussianBlur in="FillPaint" stdDeviation="0 .8"/>"#
+        let summed = input == .bandedBlur || input == .wideBlur
+        let width = summed ? 19_600 : 20_000
+        let filterY = summed ? 0 : (shifted ? 4 : 9)
+        let filterHeight = summed ? 128 : (shifted ? 136 : 126)
+        let deviation = input == .wideBlur ? 320.0 : (summed ? 18.0 : 0.8)
+        let primitives: String
+        switch input {
+        case .plain, .paintBlur:
+            primitives = #"<feGaussianBlur in="FillPaint" stdDeviation="0 .8"/>"#
+        case .shiftedBlur:
+            primitives = #"<feGaussianBlur in="SourceGraphic" stdDeviation="0 .8" result="blur"/><feOffset in="blur" dy="4"/>"#
+        case .bandedBlur, .wideBlur:
+            primitives = #"<feGaussianBlur in="SourceGraphic" stdDeviation="0 \#(deviation)"/>"#
+        }
         let cases: [(String, CGAffineTransform, Int, Int, (plain: Int, paint: Int, shifted: Int))] = [
             ("quarter-turn", .init(a: 0, b: 1, c: -1, d: 0, tx: 39.125, ty: 34.375), 16, 17, (16, 0, 0)),
             ("rotation", .init(a: 0.6, b: 0.8, c: -0.8, d: 0.6, tx: 39.125, ty: 34.375), 21, 22, (21, 35, 30)),
@@ -1391,42 +1417,60 @@ extension ComparisonTests {
         let regions = [crop, try PixelRegion(x: 7, y: 45, width: 17, height: 18),
                        try PixelRegion(x: 63, y: 52, width: 15, height: 16)]
         for (name, placement, sampleWidth, sampleHeight, costs) in cases.dropFirst(filtered ? 1 : 0) {
-            let label = shifted ? "shifted \(name)" : (filtered ? "filtered \(name)" : name)
+            let label = summed ? "summed-\(Int(deviation)) \(name)" : (shifted ? "shifted \(name)" : (filtered ? "filtered \(name)" : name))
             let filter = filtered ? #"filter="url(#soft)""# : ""
             let drawing = try scene("""
-            <svg width="20000" height="144">
+            <svg width="\(width)" height="144">
               <defs>
-                <pattern id="ink" patternUnits="userSpaceOnUse" width="20000" height="8">
-                  <rect width="20000" height="8" fill="blue"/>
-                  <rect width="20000" height="4" fill="lime"/>
+                <pattern id="ink" patternUnits="userSpaceOnUse" width="\(width)" height="8">
+                  <rect width="\(width)" height="8" fill="blue"/>
+                  <rect width="\(width)" height="4" fill="lime"/>
                 </pattern>
-                <pattern id="veil" patternUnits="userSpaceOnUse" width="20000" height="12">
-                  <rect width="20000" height="4" fill="white"/>
-                  <rect y="4" width="20000" height="4" fill="black"/>
-                  <rect y="8" width="20000" height="4" fill="white" opacity=".5"/>
+                <pattern id="veil" patternUnits="userSpaceOnUse" width="\(width)" height="12">
+                  <rect width="\(width)" height="4" fill="white"/>
+                  <rect y="4" width="\(width)" height="4" fill="black"/>
+                  <rect y="8" width="\(width)" height="4" fill="white" opacity=".5"/>
                 </pattern>
-                <mask id="m" mask-type="luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="20000" height="144">
-                  <rect width="20000" height="144" fill="url(#veil)"/>
+                <mask id="m" mask-type="luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="\(width)" height="144">
+                  <rect width="\(width)" height="144" fill="url(#veil)"/>
                 </mask>
                 <filter id="soft" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"
-                        x="0" y="\(filterY)" width="20000" height="\(filterHeight)">
+                        x="0" y="\(filterY)" width="\(width)" height="\(filterHeight)">
                   \(primitives)
                 </filter>
               </defs>
-              <rect width="20000" height="144" fill="url(#ink)" mask="url(#m)" \(filter)/>
+              <rect width="\(width)" height="144" fill="url(#ink)" mask="url(#m)" \(filter)/>
             </svg>
             """, limits: SVGLimits(surfaceBytes: 192 << 20))
-            let transform = placement.translatedBy(x: -9_000, y: -72)
+            let transform = placement.translatedBy(x: -9_000, y: summed ? -64 : -72)
             let inverse = transform.inverted()
             let texelsPerY = (name == "shear") ? 1.25 : 1.0
             let offset = shifted ? Int(4 * texelsPerY) : 0
             // The standalone FillPaint blur adds ceil(3 × .8) + 2 rows
             // to either side in user space, before scaling the texel grid.
-            let sourceBox = CGRect(x: 0, y: filtered ? 4 : 0, width: 20_000, height: filtered ? 136 : 144)
-            let sigma = 0.8 * texelsPerY
-            let radius = Int(ceil(3 * sigma))
-            let weights = filtered ? (-radius...radius).map { exp(-0.5 * pow(Double($0) / sigma, 2)) } : [1]
-            let sum = weights.reduce(0, +)
+            let sourceBox = CGRect(x: 0, y: filtered && !summed ? 4 : 0, width: width,
+                                   height: summed ? 128 : (filtered ? 136 : 144))
+            let sourceHeight = Int(sourceBox.height * texelsPerY)
+            let sigma = deviation * texelsPerY
+            let support = Int(ceil(3 * sigma))
+            let radius = summed ? min(support, sourceHeight - 1) : (filtered ? support : 0)
+            let weights: [Double]
+            if summed {
+                // Independently evaluate each coefficient at its band's
+                // midpoint. The normalization covers the unclipped support.
+                let stride = radius / 48 + 1
+                let normalization = sqrt(2 * Double.pi) * sigma * erf((Double(support) + 0.5) / (sqrt(2) * sigma))
+                weights = (-radius...radius).map { offset in
+                    let low = abs(offset) / stride * stride
+                    let high = min(low + stride - 1, radius)
+                    let center = Double(low + high) / 2
+                    return exp(-0.5 * pow(center / sigma, 2)) / normalization
+                }
+            } else {
+                let raw = (-radius...radius).map { exp(-0.5 * pow(Double($0) / sigma, 2)) }
+                let sum = raw.reduce(0, +)
+                weights = raw.map { $0 / sum }
+            }
             func userRow(_ row: Int) -> Int {
                 Int(floor((Double(row) + 0.5) / texelsPerY + sourceBox.minY))
             }
@@ -1434,17 +1478,22 @@ extension ComparisonTests {
                 let y = userRow(row)
                 let veilRow = (y % 12 + 12) % 12
                 let alpha: Double = veilRow < 4 ? 255 : (veilRow < 8 ? 0 : 128)
-                var green = 0.0
+                var green = 0.0, covered = 0.0
                 for (i, weight) in weights.enumerated() {
-                    let sourceRow = userRow(row + i - (filtered ? radius : 0) - offset)
+                    let tap = row + i - radius - offset
+                    guard (0..<sourceHeight).contains(tap) else { continue }
+                    let sourceRow = userRow(tap)
+                    covered += weight
                     if (sourceRow % 8 + 8) % 8 < 4 { green += weight }
                 }
-                let fraction = green / sum
-                return [0, UInt8(((255 * fraction).rounded() * alpha / 255).rounded()),
-                        UInt8(((255 * (1 - fraction)).rounded() * alpha / 255).rounded()), UInt8(alpha)]
+                func channel(_ value: Double) -> UInt8 {
+                    let premultiplied = (255 * min(1, max(0, value))).rounded()
+                    return UInt8((premultiplied * alpha / 255).rounded())
+                }
+                return [0, channel(green), channel(covered - green), channel(covered)]
             }
             let expectedSystem = try systemAffineStripeReference(transform: transform, viewport: viewport,
-                sourceBox: sourceBox, sourceHeight: Int(sourceBox.height * texelsPerY), texel: texel)
+                sourceBox: sourceBox, sourceHeight: sourceHeight, texel: texel)
             let native = try system(drawing, viewport.width, viewport.height, transform: transform)
             let systemError = zip(native, expectedSystem).map { abs(Int($0) - Int($1)) }.max() ?? 0
             print("Affine mask \(label) systemError=\(systemError)")
@@ -1455,14 +1504,25 @@ extension ComparisonTests {
             let mapping = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                                    tx: transform.tx, ty: transform.ty)
             var full = [UInt8]()
+            var boxParameters: [Float]?
             for region in [viewport] + regions {
                 let request = try RenderRequest(pageToPixels: mapping, region: region)
                 let prepared = try await renderer.prepare(page, request: request)
                 if region == crop {
                     let surfaces = prepared.work.plan.surfaces
-                    XCTAssertEqual(surfaces.count, shifted ? 5 : (filtered ? 6 : 3), label)
-                    let expectedHeight = sampleHeight + (filtered ? 2 * (radius + offset) : 0)
+                    XCTAssertEqual(surfaces.count, shifted || summed ? 5 : (filtered ? 6 : 3), label)
+                    let expectedHeight = summed
+                        ? (input == .wideBlur ? sourceHeight : (name == "shear" ? 138 : 110))
+                        : sampleHeight + 2 * (radius + offset)
                     XCTAssertTrue(surfaces.allSatisfy { $0.width == sampleWidth && $0.height == expectedHeight }, label)
+                }
+                if summed {
+                    let passes = prepared.work.plan.effects.values.flatMap { $0 }
+                    let box = try XCTUnwrap(passes.first { $0.values.first == 19 }, label)
+                    XCTAssertEqual(passes.count { $0.values.first == 18 }, 1, label)
+                    XCTAssertEqual(box.values[4], Float(radius), label)
+                    if let boxParameters { XCTAssertEqual(box.values, boxParameters, label) }
+                    else { boxParameters = box.values }
                 }
                 let tile = try await renderer.submit(prepared).result()
                 var bytes = [UInt8](repeating: 0, count: region.width * region.height * 4)
@@ -1470,29 +1530,41 @@ extension ComparisonTests {
                     tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 4,
                         from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
                 }
-                var metalError = 0, cropError = 0
+                var metalError = 0, cropError = 0, tieDistance = 0.0
                 for y in 0..<region.height {
                     for x in 0..<region.width {
                         let pageX = x + region.x, pageY = y + region.y
                         let source = CGPoint(x: Double(pageX) + 0.5, y: Double(pageY) + 0.5).applying(inverse)
                         let coordinate = (source.y - sourceBox.minY) * texelsPerY - 0.5
                         let row = Int(floor(coordinate)), weight = coordinate - Double(row)
-                        let reference = zip(texel(row), texel(row + 1)).map {
-                            Int((Double($0) * (1 - weight) + Double($1) * weight).rounded())
+                        let interpolated = zip(texel(row), texel(row + 1)).map {
+                            Double($0) * (1 - weight) + Double($1) * weight
                         }
                         let offset = 4 * (y * region.width + x)
                         let fullOffset = 4 * (pageY * viewport.width + pageX)
                         bytes.swapAt(offset, offset + 2)
                         for channel in 0..<4 {
                             let actual = Int(bytes[offset + channel])
-                            metalError = max(metalError, abs(actual - reference[channel]))
-                            if !full.isEmpty { cropError = max(cropError, abs(actual - Int(full[fullOffset + channel]))) }
+                            let reference = interpolated[channel]
+                            metalError = max(metalError, abs(actual - Int(reference.rounded())))
+                            if !full.isEmpty {
+                                let delta = abs(actual - Int(full[fullOffset + channel]))
+                                cropError = max(cropError, delta)
+                                if delta > 0 {
+                                    tieDistance = max(tieDistance, abs(reference - floor(reference) - 0.5))
+                                }
+                            }
                         }
                     }
                 }
-                print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError)")
+                print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError) tieDistance=\(tieDistance)")
                 XCTAssertLessThanOrEqual(metalError, 1, label)
-                XCTAssertEqual(cropError, 0, label)
+                if summed {
+                    XCTAssertLessThanOrEqual(cropError, 1, label)
+                    XCTAssertLessThanOrEqual(tieDistance, 0.001, label)
+                } else {
+                    XCTAssertEqual(cropError, 0, label)
+                }
                 if full.isEmpty { full = bytes }
             }
 
@@ -1504,6 +1576,8 @@ extension ComparisonTests {
             case .plain: cost = costs.plain
             case .paintBlur: cost = costs.paint
             case .shiftedBlur: cost = costs.shifted
+            case .bandedBlur: cost = 78
+            case .wideBlur: cost = 87
             }
             let budget = PatternFallbackBudget(limit: cost)
             try PageReplay(options: options, indexed: true, atlas: atlas, patternFallbackBudget: budget).record(plan)

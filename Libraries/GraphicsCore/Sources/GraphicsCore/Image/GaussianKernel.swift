@@ -15,9 +15,16 @@ import func Darwin.exp
     case summedBoxes([Box])
 
     public init?(sigma: Double, length: Int, pixels: Int) {
-        guard sigma.isFinite, sigma > 0, length > 0, pixels >= length else { return nil }
+        self.init(sigma: sigma, length: length, referencePixels: pixels, workPixels: pixels)
+    }
+
+    /// Select the kernel on the uncropped grid and bound the actual dispatch.
+    /// With no work size, return the reference kernel for extent planning.
+    public init?(sigma: Double, length: Int, referencePixels: Int, workPixels: Int?) {
+        guard sigma.isFinite, sigma > 0, length > 0, referencePixels >= length else { return nil }
+        if let workPixels, !(1...referencePixels).contains(workPixels) { return nil }
         let support = (3 * sigma).rounded(.up)
-        if sigma <= 256, pixels <= Self.sampleLimit / (2 * Int(support) + 1) {
+        if sigma <= 256, referencePixels <= Self.sampleLimit / (2 * Int(support) + 1) {
             let weights = (0...Int(support)).map { offset in
                 let distance = Double(offset) / sigma
                 return Float((8192 * exp(-0.5 * distance * distance)).rounded())
@@ -32,7 +39,7 @@ import func Darwin.exp
         let radius = support < Double(length - 1) ? Int(support) : length - 1
         let width = radius / Self.bandLimit + 1
         let bands = radius / width + 1
-        guard pixels <= Self.sampleLimit / (2 * bands + 1) else { return nil }
+        if let workPixels, workPixels > Self.sampleLimit / (2 * bands + 1) { return nil }
         let normalizedEdge = support.isFinite ? (support + 0.5) / sigma : 3
         let amplitude = (1 / ((2 * Double.pi).squareRoot() * erf(normalizedEdge / 2.0.squareRoot()))) / sigma
         var boxes: [Box] = []
