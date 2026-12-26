@@ -2884,6 +2884,22 @@ Alpha 的矩阵和传递函数继续裁剪自己的输出。独立对照中，�
 默认输入和选择器、零位移及非法参数。保留原固定 PNG 和像素阈值。
 [独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十五阶段 Alpha 滤镜的子区域交集
+
+第 164 阶段的 `feColorMatrix` 共 16 例，两例饱和度用例仍与固定 PNG 存在已记录的差异，
+16 例均匹配 resvg 0.51.0 重绘。`feComponentTransfer` 的 22 例均匹配固定 PNG 和新版重绘。
+额外的独立几何对照复现了子区域只部分包含输入时的覆盖率错误。共用半像素边缘的 Alpha
+由参考值 32 降为 16。若两个矩形只在同一像素内接触，旧实现还会留下 Alpha 8 的像素。
+
+当透明像素经过颜色矩阵或分量传递后仍然透明，场景构建用已裁剪输入和当前子区域的交集
+作为输出范围。两个后端先计算交集在当前像素中的覆盖率，再除以输入中已经应用的覆盖率，
+只乘上仍然保留的比例。完全包含旧区域时直接沿用已应用的覆盖率。原语会生成新 Alpha
+或输入区域未知时，沿用原裁剪规则。命名结果携带交集范围，供后续滤镜继续使用。
+
+十组独立 RGBA 与 Alpha 对照覆盖共边、同像素内缩、部分重叠、连续命名裁剪和同像素内
+相接的空交集。参考值由显式矩形交集、各像素面积和 Alpha 系数计算。
+[独立子区域交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

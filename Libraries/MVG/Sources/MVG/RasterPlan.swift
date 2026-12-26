@@ -430,9 +430,14 @@ extension RasterPlan {
                 let box = pass.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
                 let k = pass.coefficients
                 output = results[pass.source]
-                try step(&self, [12, Float(pass.operation.rawValue), transfer(linear),
-                                 pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
-                                 k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w], other: results[pass.backdrop])
+                var values: [Float] = [12, Float(pass.operation.rawValue), transfer(linear),
+                    pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
+                    k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w, pass.inputCrop == nil ? 0 : 1]
+                if let inputCrop = pass.inputCrop {
+                    let prior = pixelBounds(inputCrop)
+                    values.append(contentsOf: [prior.x, prior.y, prior.z, prior.w])
+                }
+                try step(&self, values, other: results[pass.backdrop])
             case .displace(let pass, let linear):
                 guard results.indices.contains(pass.source), results.indices.contains(pass.map),
                       (0...3).contains(pass.channels.x), (0...3).contains(pass.channels.y) else {

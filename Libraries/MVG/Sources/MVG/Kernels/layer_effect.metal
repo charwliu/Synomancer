@@ -363,7 +363,15 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
                     break;
             }
             a.rgb = a.a > 0 ? filter_transfer(a.rgb / a.a, -p[2]) * a.a : float3(0);
-            a *= coverage.x * coverage.y;
+            float factor = coverage.x * coverage.y;
+            if (p[13] != 0 && factor > 0) {
+                float2 oldLo = max(float2(xy), float2(p[14], p[15]));
+                float2 oldHi = min(float2(xy) + 1, float2(p[16], p[17]));
+                float2 oldCoverage = saturate(oldHi - oldLo);
+                float prior = oldCoverage.x * oldCoverage.y;
+                factor = prior > 0 ? min(1.0f, factor / prior) : 0.0f;
+            }
+            a *= factor;
             break;
         }
         case 11:

@@ -20,9 +20,10 @@ package struct LayerComposite: Sendable {
     let area: Rect2D?
     let operation: Operation
     let coefficients: SIMD4<Float>
+    let inputCrop: Rect2D?
 
     package init(source: Int, backdrop: Int, sourceAlpha: Bool, backdropAlpha: Bool,
-                 area: Rect2D?, operation: Operation, coefficients: SIMD4<Float>) {
+                 area: Rect2D?, operation: Operation, coefficients: SIMD4<Float>, inputCrop: Rect2D? = nil) {
         self.source = source
         self.backdrop = backdrop
         self.sourceAlpha = sourceAlpha
@@ -30,6 +31,7 @@ package struct LayerComposite: Sendable {
         self.area = area
         self.operation = operation
         self.coefficients = coefficients
+        self.inputCrop = inputCrop
     }
 }
 

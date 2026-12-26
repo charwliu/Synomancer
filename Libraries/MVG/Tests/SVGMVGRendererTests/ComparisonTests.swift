@@ -1630,6 +1630,54 @@ extension ComparisonTests {
         }
     }
 
+    func testAlphaFiltersIntersectExistingFractionalCrop() async throws {
+        let input = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let sharedEdge = CGRect(x: 8.5, y: 12.5, width: 12, height: 6)
+        let fractionalInset = CGRect(x: 8.75, y: 10.75, width: 11.5, height: 9.5)
+        let overlap = CGRect(x: 8.75, y: 9.5, width: 7.75, height: 16)
+        let secondCrop = CGRect(x: 7.5, y: 12.5, width: 6.25, height: 12)
+        let sliver = CGRect(x: 10.25, y: 10.5, width: 0.25, height: 10)
+        let adjacent = CGRect(x: 10.5, y: 10.5, width: 8, height: 10)
+        func area(_ box: CGRect) -> String {
+            #"x="\#(box.minX)" y="\#(box.minY)" width="\#(box.width)" height="\#(box.height)""#
+        }
+        func flood(_ box: CGRect) -> String {
+            #"<feFlood \#(area(box)) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        }
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for kind in ["matrix", "transfer"] {
+            func halve(_ region: CGRect, _ attributes: String = "") -> String {
+                if kind == "matrix" {
+                    return #"<feColorMatrix \#(area(region)) \#(attributes) values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.5 0"/>"#
+                }
+                return #"<feComponentTransfer \#(area(region)) \#(attributes)><feFuncA type="linear" slope="0.5"/></feComponentTransfer>"#
+            }
+            let cases: [(String, String, CGRect, Double)] = [
+                ("shared-edge", flood(input) + halve(sharedEdge), input.intersection(sharedEdge), 0.25),
+                ("inset-in-same-pixel", flood(input) + halve(fractionalInset), input.intersection(fractionalInset), 0.25),
+                ("overlap", flood(input) + halve(overlap), input.intersection(overlap), 0.25),
+                ("named-chain", flood(input) + halve(overlap, #"result="half""#) + #"<feFlood flood-color="lime"/>"# +
+                    halve(secondCrop, #"in="half""#), input.intersection(overlap).intersection(secondCrop), 0.125),
+                ("touching-in-same-pixel", flood(sliver) + halve(adjacent), .zero, 0.25),
+            ]
+            for (label, primitives, box, opacity) in cases {
+                let drawing = try scene("""
+                <svg width="44" height="40">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                    \(primitives)
+                  </filter>
+                  <rect width="44" height="40" filter="url(#f)"/>
+                </svg>
+                """)
+                try await checkReferencePixels(drawing, label: "alpha-crop-intersection-\(kind)-\(label)", regions: crops) { x, y in
+                    let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: box)).rounded())
+                    return [alpha, alpha, alpha, alpha]
+                }
+            }
+        }
+    }
+
     func testDisplacementMapMatchesIndependentPixelGeometry() async throws {
         typealias Coverage = (Int, Int) -> Double
         let source = CGRect(x: 12, y: 12, width: 16, height: 8)

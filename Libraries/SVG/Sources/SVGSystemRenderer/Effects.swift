@@ -99,16 +99,27 @@ private func compositePixel(_ s: UnsafePointer<UInt8>, _ d: UnsafePointer<UInt8>
 private func filterComposite(_ source: CGContext, _ backdrop: CGContext, _ out: CGContext,
                              info: SVGComposite, linear: Bool) throws {
     // The bitmap context has a flipped user space. Byte rows start at the top.
-    var bounds = CGRect(x: 0, y: 0, width: out.width, height: out.height)
-    if let area = info.area {
+    func pixelBounds(_ area: Rect2D) throws -> CGRect {
         let box = try GraphicsCG.rect(area).applying(out.ctm)
-        bounds = CGRect(x: box.minX, y: CGFloat(out.height) - box.maxY, width: box.width, height: box.height)
+        return CGRect(x: box.minX, y: CGFloat(out.height) - box.maxY, width: box.width, height: box.height)
     }
-    try binaryPixels(source, backdrop, out) { s, d, q, x, y in
+    let bounds = try info.area.map(pixelBounds) ?? CGRect(x: 0, y: 0, width: out.width, height: out.height)
+    let inputBounds = try info.inputCrop.map(pixelBounds)
+    func coverage(_ bounds: CGRect, x: CGFloat, y: CGFloat) -> CGFloat {
         let w = max(0, min(x + 1, bounds.maxX) - max(x, bounds.minX))
         let h = max(0, min(y + 1, bounds.maxY) - max(y, bounds.minY))
+        return w * h
+    }
+    try binaryPixels(source, backdrop, out) { s, d, q, x, y in
+        var factor = coverage(bounds, x: x, y: y)
+        if let inputBounds, factor > 0 {
+            let prior = coverage(inputBounds, x: x, y: y)
+            // The input already contains the old footprint. Apply only the
+            // fraction that survives the intersection of the two crops.
+            factor = prior > 0 ? min(1, factor / prior) : 0
+        }
         // k4 may generate color even when both inputs are transparent.
-        compositePixel(s, d, q, info, linear: linear, coverage: w * h)
+        compositePixel(s, d, q, info, linear: linear, coverage: factor)
     }
 }
 

@@ -274,6 +274,8 @@ public enum SVGMaskMode: Sendable {
     public let area: Rect2D?
     public let operation: SVGCompositeOperator
     public let coefficients: SIMD4<Double>
+    // A coverage-preserving filter copy may already include this crop.
+    public internal(set) var inputCrop: Rect2D? = nil
 }
 
 @_spi(MVG) public struct SVGLighting: Sendable {

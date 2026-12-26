@@ -941,11 +941,15 @@ extension SceneBuilder {
             if needsClip, !cropped,
                ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
                let result = steps.indices.last {
-                guard remaining > 0 else { throw SVGError.limitExceeded }
-                remaining -= 1
-                outputCropRegions[steps.count] = visible
+                try chargePass()
+                // Intersect pixel footprints for a pointwise operation that
+                // retains input coverage, even when its new crop is stricter.
+                let inputCrop = keepsZeroAlpha ? inheritedOutputCrop(at: start - 1) : nil
+                let area = inputCrop.map { intersection($0, visible) } ?? visible
+                outputCropRegions[steps.count] = area
                 options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
-                    backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                    backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0),
+                    inputCrop: inputCrop)
                 options.sRGBSteps.insert(steps.count)
                 steps.append(.blend(input: result, mode: "arithmetic"))
                 cropped = true

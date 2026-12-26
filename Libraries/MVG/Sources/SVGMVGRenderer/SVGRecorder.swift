@@ -227,7 +227,8 @@ private final class Builder {
                 }
                 let pass = LayerComposite(source: info.source, backdrop: input,
                                           sourceAlpha: info.sourceAlpha, backdropAlpha: info.backdropAlpha,
-                                          area: info.area, operation: operation, coefficients: SIMD4<Float>(info.coefficients))
+                                          area: info.area, operation: operation, coefficients: SIMD4<Float>(info.coefficients),
+                                          inputCrop: info.inputCrop)
                 return .composite(pass, linear: !options.sRGBSteps.contains(index))
             }
             guard let blend = SVGGroupBlend(rawValue: mode) else { throw MVGError.unsupportedFeature }
