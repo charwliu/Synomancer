@@ -563,7 +563,7 @@ extension SceneBuilder {
             options.references[steps.count] = slot
             steps.append(.offset(.zero))
         }
-        func inheritedOutputCrop(at index: Int) -> Rect2D? {
+        func inheritedOutputCrop(at index: Int, within region: Rect2D? = nil) -> Rect2D? {
             var source = index
             while source > 0, outputCropRegions[source] == nil, options.inputDefinitions[source] == nil {
                 switch steps[source] {
@@ -573,14 +573,13 @@ extension SceneBuilder {
                     return nil
                 }
             }
-            return outputCropRegions[source]
-        }
-        func cropContainsInput(_ region: Rect2D, at index: Int) -> Bool {
-            guard let input = inheritedOutputCrop(at: index) else { return false }
+            guard let input = outputCropRegions[source] else { return nil }
+            guard let region else { return input }
             let origin = input.origin, size = input.size
-            return origin.x >= region.origin.x && origin.y >= region.origin.y
-                && origin.x + size.width <= region.origin.x + region.size.width
-                && origin.y + size.height <= region.origin.y + region.size.height
+            guard origin.x >= region.origin.x, origin.y >= region.origin.y,
+                  origin.x + size.width <= region.origin.x + region.size.width,
+                  origin.y + size.height <= region.origin.y + region.size.height else { return nil }
+            return input
         }
         func saveResult(_ name: String?, area: Rect2D) throws {
             // Untouched results and standard inputs already default to the filter region.
@@ -698,7 +697,7 @@ extension SceneBuilder {
                 options.morphologyDilates[start] = a["operator"] == "dilate"
                 steps.append(.blur(x: radius.x, y: radius.y))
                 // With both axes inactive, keep the input's existing edge coverage.
-                cropped = needsClip && radius == .zero && cropContainsInput(visible, at: start - 1)
+                cropped = needsClip && radius == .zero && inheritedOutputCrop(at: start - 1, within: visible) != nil
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let blur = SVGFilter.blur(x: sigma.x, y: sigma.y)
@@ -721,7 +720,7 @@ extension SceneBuilder {
                 }
                 // A zero blur preserves its input's coverage. Only a new
                 // boundary requires another crop.
-                if sigma == .zero, hasArea, cropContainsInput(visible, at: start - 1) {
+                if sigma == .zero, hasArea, inheritedOutputCrop(at: start - 1, within: visible) != nil {
                     cropped = true
                 } else if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
                           let result = steps.indices.last {
@@ -778,7 +777,14 @@ extension SceneBuilder {
                 options.transfers[start] = try componentTransfer(child)
                 steps.append(.colorMatrix(identityRGBA))
             case "feColorMatrix":
-                steps.append(.colorMatrix(try colorMatrix(a)))
+                let matrix = try colorMatrix(a)
+                steps.append(.colorMatrix(matrix))
+                // An unchanged alpha row preserves coverage, even when RGB changes.
+                if matrix.suffix(5).elementsEqual(identityRGBA.suffix(5)),
+                   let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                    outputCropRegions[start] = inputCrop
+                    cropped = true
+                }
             case "feMerge":
                 var operands: [FilterOperand] = []
                 for id in node.children {

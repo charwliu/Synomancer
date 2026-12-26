@@ -2722,6 +2722,22 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 未裁剪输入、两个方向的单轴膨胀及 Metal 局部重放。
 [独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十五阶段 颜色矩阵保留输入覆盖率
+
+第 154 阶段的 16 个 `feColorMatrix` 用例均匹配 resvg 0.51.0 重绘。固定 PNG 中两例
+越界饱和度仍与已记录的占位图有差异。用半透明红色填充和只修改 RGB 的颜色矩阵组合，
+可独立复现另一个问题。同一分数像素边缘再次参与原语裁剪或最终合成，Alpha 从应有的 64
+降到 32。
+
+当矩阵的 Alpha 行与单位矩阵相同，且已有裁剪范围包含在当前可见子区域内，场景构建沿用
+输入的裁剪范围。RGB 照常变换，结果仍可通过命名引用传给后续滤镜。更窄的子区域、
+尚未裁剪的输入以及可以改变 Alpha 的矩阵仍按各自子区域处理。
+
+独立 RGBA 对照以像素和矩形的交集计算半透明绿色，覆盖相同、包含及默认子区域、
+命名结果传给零半径高斯模糊、更窄裁剪、未裁剪输入和由 Alpha 偏置生成的新覆盖率。
+同组对照检查 Metal 局部重放与整图裁切。
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -1440,6 +1440,47 @@ extension ComparisonTests {
         }
     }
 
+    func testAlphaPreservingColorMatrixKeepsFractionalCoverage() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let enclosing = #"x="7" y="9.5" width="26" height="20""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        let flood = #"<feFlood \#(area) flood-color="red" flood-opacity="0.5" result="paint"/>"#
+        let redToGreen = #"values="0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 0""#
+        let opaqueGreen = #"values="0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 1""#
+        let matrix = #"<feColorMatrix \#(area) \#(redToGreen)/>"#
+        let variants = [
+            ("same", flood + matrix, painted, 0.5),
+            ("enclosing", flood + #"<feColorMatrix \#(enclosing) \#(redToGreen)/>"#, painted, 0.5),
+            ("implicit", flood + #"<feColorMatrix \#(redToGreen)/>"#, painted, 0.5),
+            ("named", flood + #"<feFlood flood-color="blue"/>"#
+             + #"<feColorMatrix in="paint" \#(area) \#(redToGreen) result="tint"/>"#
+             + #"<feFlood flood-color="red"/><feGaussianBlur in="tint" \#(area) stdDeviation="0"/>"#, painted, 0.5),
+            ("narrower", flood + #"<feColorMatrix \#(narrower) \#(redToGreen)/>"#, inner, 0.5),
+            ("unclipped-input", #"<feComposite operator="arithmetic" k4="1"/>"# + matrix, painted, 1.0),
+            ("new-alpha", flood + #"<feColorMatrix \#(area) \#(opaqueGreen)/>"#, painted, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "color-matrix-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [0, alpha, 0, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

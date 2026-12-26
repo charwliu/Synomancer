@@ -2570,3 +2570,15 @@ macOS 和 iPad 模拟器各通过 56 项定向测试和 183 项 SVG 包测试。
 HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
 resvg 0.51.0 重绘图的匹配判定与像素统计均与第 153 阶段一致。macOS 完整 MVG 测试仍
 复现 `testInvalidOrUnsupportedContent` 中两条已有的 `use` 断言失败。
+
+### 第一百五十五阶段 · Alpha 保持型颜色矩阵的子区域裁剪
+
+`feColorMatrix` 的 Alpha 行保持原值，且当前子区域包含已裁剪输入时，共享 SVG 场景
+复用输入的覆盖率。RGB 变换仍照常执行，命名结果可继续将该覆盖率传给后续滤镜。
+[颜色矩阵差异核查与独立 RGBA 对照](../SVG/DESIGN.md#mvg-第一百五十五阶段-颜色矩阵保留输入覆盖率)
+
+macOS 和 iPad 模拟器各通过 57 项定向测试和 183 项 SVG 包测试。七组独立 RGBA 对照的
+误差不超过 1 LSB，14 次 Metal 局部重放与整图裁切逐字节一致。两端的 Core Text 和
+HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
+resvg 0.51.0 重绘图的匹配判定与像素统计均与第 154 阶段一致。macOS 完整 MVG 测试仍
+复现 `testInvalidOrUnsupportedContent` 中两条已有的 `use` 断言失败。
