@@ -2753,6 +2753,22 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 未裁剪输入、新 Alpha 和离散 Alpha，并检查 Metal 局部重放是否与整图裁切一致。
 [独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十七阶段 零位移保留输入覆盖率
+
+第 156 阶段的 9 个 `feOffset` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。
+`feFlood/partial-subregion.svg` 也匹配两组参考。`feTile/complex-transform.svg` 的差异已有
+显式平铺对照。独立 Alpha 测试在零位移和分数像素子区域组合中复现了另一个问题，
+相同或包含输入区域的裁剪会把半像素边缘的 Alpha 从参考值 64 降到 32。
+
+当 `dx` 和 `dy` 均为零且当前子区域包含已裁剪输入，`feOffset` 记录并复用输入覆盖率。
+有效位移、收紧子区域和未裁剪输入仍走原有处理。省略多余裁剪后，如果后面还有位移，
+仍逐步处理滤镜。只有全部继承 `feFlood` 子区域的位移链才折叠为矩形，避免缩小后续位移
+应绘制的范围。
+
+八组独立 RGBA 对照覆盖相同和包含区域、命名结果、必要裁剪、显式位移、零位移后的非零位移，
+以及继承 `feFlood` 子区域的位移链，并检查 Metal 局部重放与整图裁切。
+[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

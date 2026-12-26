@@ -1538,6 +1538,46 @@ extension ComparisonTests {
         }
     }
 
+    func testZeroOffsetKeepsExistingFractionalCoverage() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let moved = CGRect(x: 16.5, y: 13, width: 7, height: 10)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let offset = #"<feOffset \#(area) dx="0" dy="0"/>"#
+        let integralFlood = #"<feFlood x="12" y="12" width="12" height="10" flood-color="white" flood-opacity="0.5"/>"#
+        let variants = [
+            ("same", flood + offset, painted, 0.5),
+            ("enclosing", flood + #"<feOffset x="7" y="9.5" width="26" height="20"/>"#, painted, 0.5),
+            ("named", flood + #"<feFlood flood-color="blue"/><feOffset in="paint" \#(area) result="stationary"/>"#
+             + #"<feFlood flood-color="red"/><feGaussianBlur in="stationary" \#(area) stdDeviation="0"/>"#, painted, 0.5),
+            ("narrower", flood + #"<feOffset x="10.5" y="12.5" width="7" height="5"/>"#, inner, 0.5),
+            ("unclipped-input", #"<feComposite operator="arithmetic" k4="1"/>"# + offset, painted, 1.0),
+            ("explicit-movement", integralFlood + #"<feOffset dx="3" dy="1" x="16.5" y="11" width="7" height="13"/>"#,
+             moved, 0.5),
+            ("later-movement", flood + offset + #"<feOffset dx="2"/>"#, painted.offsetBy(dx: 2, dy: 0), 0.5),
+            ("folded-movement", flood + #"<feOffset dx="2"/>"#, painted.intersection(painted.offsetBy(dx: 2, dy: 0)), 0.5),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "zero-offset-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

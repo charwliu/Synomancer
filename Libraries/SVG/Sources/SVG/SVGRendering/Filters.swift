@@ -746,7 +746,12 @@ extension SceneBuilder {
                 }
             case "feOffset":
                 if alignsTileOffsets { options.pixelAlignedOffsets.insert(start) }
-                steps.append(.offset(try primitiveOffset(a, map: map, fallback: 0)))
+                let offset = try primitiveOffset(a, map: map, fallback: 0)
+                steps.append(.offset(offset))
+                if needsClip, offset == .zero, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                    outputCropRegions[start] = inputCrop
+                    cropped = true
+                }
             case "feDropShadow":
                 let offset = try primitiveOffset(a, map: map, fallback: 2)
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 2)
@@ -868,9 +873,11 @@ extension SceneBuilder {
         }
         guard let flood else { return (imageSource, steps, options) }
         var rect = flood.area
-        // A chain of offsets inherits its input subregion. Intersect after
+        // Fold offsets that all inherit the flood's subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.
-        if options.references.isEmpty && options.inputDefinitions.isEmpty &&
+        // An offset with its own subregion stays in the filter chain, even
+        // when its crop was redundant.
+        if outputCropRegions.count == 1 && options.references.isEmpty && options.inputDefinitions.isEmpty &&
             steps.allSatisfy({ if case .offset = $0 { return true }; return false }) {
             for case .offset(let delta) in steps.dropFirst() {
                 let origin = rect.origin + delta
