@@ -264,6 +264,34 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(instance.size.width, 20 * hypot(2.0 / 3, 4.0 / 3), accuracy: 1e-10)
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantEllipses() throws {
+        let drawing = try scene("""
+        <defs><ellipse id="target" rx="20" ry="10" stroke="blue" stroke-width="10"
+                       vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle()">
+          <ellipse rx="30" ry="10" stroke="blue" stroke-width="10" transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        <g clip-path="circle() stroke-box">
+          <g transform="translate(10 5)"><use href="#target" transform="matrix(-1 0 1.5 3 54 45)"/></g>
+        </g>
+        <g clip-path="circle()"><circle r="12" transform="matrix(.6 0 .8 2 64 50)"/></g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // Projected ellipse radii along X are sqrt(18² + 8²) and 25.
+        // The projected strokes add 5 to each, and the unstroked circle projects to radius 12 along X.
+        let radii = [sqrt(388.0) + 5, 30, 12]
+        XCTAssertEqual(circles.count, radii.count)
+        for (bounds, radius) in zip(circles, radii) {
+            XCTAssertEqual(bounds.origin.x, 64 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.origin.y, 50 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

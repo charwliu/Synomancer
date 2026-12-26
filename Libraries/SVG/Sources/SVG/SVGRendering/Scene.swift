@@ -791,7 +791,7 @@ final class SceneBuilder {
             CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
-        var segmentStroke: SegmentStroke?
+        var strokeProjection: StrokeProjection?
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
         switch node.name {
@@ -858,11 +858,14 @@ final class SceneBuilder {
                 if node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds
+            if strokeAncestor != nil, node.name == "circle" || node.name == "ellipse" {
+                strokeProjection = .ellipse(bounds: measure.bounds, halfWidth: 0, penToLocal: .identity)
+            }
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
             if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
-                (strokeBounds, segmentStroke) = try clipStrokeBounds(path, shape: node.name, measure: measure,
+                (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
                     stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
@@ -876,7 +879,7 @@ final class SceneBuilder {
             }
         }
         if let bounds, let strokeAncestor {
-            try includeStrokeBounds(strokeBounds ?? bounds, in: strokeAncestor, segments: segmentStroke)
+            try includeStrokeBounds(strokeBounds ?? bounds, in: strokeAncestor, projection: strokeProjection)
         }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
                            usePaints: usePaints,
@@ -892,19 +895,29 @@ final class SceneBuilder {
         }
     }
 
+    private enum StrokeProjection {
+        case segments(SegmentStroke)
+        case ellipse(bounds: Rect2D, halfWidth: Double, penToLocal: Affine2D)
+    }
+
     private func includeStrokeBounds(_ bounds: Rect2D, in ancestor: StrokeReference,
-                                     segments: SegmentStroke? = nil) throws {
+                                     projection: StrokeProjection? = nil) throws {
         var target = ancestor
         while true {
             try gradients.charge()
             let transform = target.transform
+            let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
             let rect: Rect2D
-            if let segments, (transform.b != 0 || transform.c != 0), (transform.a != 0 || transform.d != 0) {
+            switch mixesAxes ? projection : nil {
+            case .segments(let segments)?:
                 // The transformed local box includes empty corners around a round
                 // cap or an oblique line. Project the segments before boxing them.
                 try gradients.charge(segments.path.count / 2)
                 rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
-            } else {
+            case .ellipse(let ellipse, let halfWidth, let penToLocal)?:
+                rect = try projectedEllipseBounds(ellipse, halfWidth: halfWidth, penToLocal: penToLocal,
+                                                  toReference: transform)
+            case nil:
                 rect = try transform.enclosing(bounds)
             }
             stack[target.index].strokeBounds = try stack[target.index].strokeBounds.map { try $0.union(rect) } ?? rect
@@ -914,19 +927,34 @@ final class SceneBuilder {
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure,
-                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> (Rect2D, SegmentStroke?) {
+                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> (Rect2D, StrokeProjection?) {
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
             // A rectangle's corner joins stay within those side offsets.
-            let toUser = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
-            let bounds = try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(stroke.width / 2, toUser: toUser))
-            return (bounds, nil)
+            let halfWidth = stroke.width / 2
+            let penToLocal = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
+            let bounds = try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(halfWidth, toUser: penToLocal))
+            let projection: StrokeProjection? = shape == "rect" ? nil :
+                .ellipse(bounds: measure.bounds, halfWidth: halfWidth, penToLocal: penToLocal)
+            return (bounds, projection)
         default:
             let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
             let bounds = try segments.flatMap { try disconnectedStrokeBounds($0) } ?? measure.strokeBounds(stroke)
-            return (bounds, segments)
+            return (bounds, segments.map(StrokeProjection.segments))
         }
+    }
+
+    private func projectedEllipseBounds(_ ellipse: Rect2D, halfWidth: Double, penToLocal: Affine2D,
+                                        toReference: Affine2D) throws -> Rect2D {
+        let rx = ellipse.size.width / 2, ry = ellipse.size.height / 2
+        let center = toReference.map(ellipse.origin + Point2D(rx, ry))
+        guard center.x.isFinite, center.y.isFinite else { throw SVGError.invalidGeometry }
+        let penToReference = try Geometry64.compose(toReference, penToLocal)
+        // The ellipse and its stroke pen contribute separate projected extents.
+        let radii = Point2D(hypot(toReference.a * rx, toReference.c * ry), hypot(toReference.b * rx, toReference.d * ry))
+        let extent = radii + roundPenPadding(halfWidth, toUser: penToReference)
+        return try expandedStrokeBounds(.init(origin: center, size: .init(width: 0, height: 0)), padding: extent)
     }
 
     private struct SegmentStroke {
