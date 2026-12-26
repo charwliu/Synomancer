@@ -542,9 +542,11 @@ private final class ReaderPCMPlayback: @unchecked Sendable {
 
     private func minimumFrames(_ sampleRate: Int) -> Int {
         #if os(macOS)
-        // Give slow synthesis time to get ahead without delaying ordinary playback.
-        let seconds = reserveMoreAudio ? 3.0 : 0.5
-        return Int((Double(sampleRate) * Double(playbackRate) * seconds).rounded(.up))
+        let playbackSeconds = reserveMoreAudio ? 3.0 : 0.5
+        // Desktop BF16 emits up to eight 80 ms frames per batch. Keep one
+        // batch ahead of the ordinary reserve so a late batch can still arrive in time.
+        let batchSeconds = adaptiveBuffering && !reserveMoreAudio ? 0.64 : 0
+        return Int((Double(sampleRate) * (Double(playbackRate) * playbackSeconds + batchSeconds)).rounded(.up))
         #else
         return sampleRate * 3 / 20
         #endif
