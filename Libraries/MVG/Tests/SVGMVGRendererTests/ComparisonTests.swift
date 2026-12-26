@@ -1793,6 +1793,57 @@ extension ComparisonTests {
         }
     }
 
+    func testZeroSpatialFiltersIntersectExistingFractionalCrop() async throws {
+        let input = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let sharedEdge = CGRect(x: 8.5, y: 12.5, width: 12, height: 6)
+        let inset = CGRect(x: 8.75, y: 10.75, width: 11.5, height: 9.5)
+        let narrow = CGRect(x: 8.75, y: 13.25, width: 8, height: 4)
+        let sliver = CGRect(x: 10.25, y: 10.5, width: 0.25, height: 10)
+        let adjacent = CGRect(x: 10.5, y: 10.5, width: 8, height: 10)
+        let interior = CGRect(x: 11.5, y: 13.5, width: 6, height: 4)
+
+        func area(_ box: CGRect) -> String {
+            #"x="\#(box.minX)" y="\#(box.minY)" width="\#(box.width)" height="\#(box.height)""#
+        }
+        func flood(_ box: CGRect) -> String {
+            #"<feFlood \#(area(box)) flood-color="white" flood-opacity="0.5"/>"#
+        }
+        let filters = [
+            ("feOffset", #"dx="0" dy="0""#),
+            ("feGaussianBlur", #"stdDeviation="0""#),
+            ("feMorphology", #"operator="dilate" radius="0""#),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (name, parameters) in filters {
+            func apply(_ box: CGRect, _ attributes: String = "") -> String {
+                "<\(name) \(parameters) \(area(box)) \(attributes)/>"
+            }
+            let cases: [(String, String, CGRect)] = [
+                ("shared-edge", flood(input) + apply(sharedEdge), input.intersection(sharedEdge)),
+                ("inset-in-same-pixel", flood(input) + apply(inset), input.intersection(inset)),
+                ("touching-in-same-pixel", flood(sliver) + apply(adjacent), .zero),
+                ("named-chain", flood(input) + apply(sharedEdge, #"result="first""#) + #"<feFlood flood-color="lime"/>"# +
+                    apply(narrow, #"in="first""#), input.intersection(sharedEdge).intersection(narrow)),
+                ("required-clip", apply(interior), interior),
+            ]
+            for (label, primitives, box) in cases {
+                let drawing = try scene("""
+                <svg width="44" height="40">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                    \(primitives)
+                  </filter>
+                  <rect width="44" height="40" fill="white" fill-opacity="0.5" filter="url(#f)"/>
+                </svg>
+                """)
+                try await checkReferencePixels(drawing, label: "zero-spatial-intersection-\(name)-\(label)", regions: crops) { x, y in
+                    let alpha = UInt8((255 * 0.5 * self.pixelCoverage(x, y, in: box)).rounded())
+                    return [alpha, alpha, alpha, alpha]
+                }
+            }
+        }
+    }
+
     func testMergeKeepsCoverageOfAlreadyClippedInputs() async throws {
         let region = CGRect(x: 8.5, y: 8.5, width: 24, height: 24)
         let first = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)

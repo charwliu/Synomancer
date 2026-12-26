@@ -750,10 +750,11 @@ extension SceneBuilder {
                 let dilate = a["operator"] == "dilate"
                 options.morphologyDilates[start] = dilate
                 steps.append(.blur(x: radius.x, y: radius.y))
-                // Erosion includes the center sample in its minimum, so its
-                // alpha cannot extend outside the input's existing coverage.
-                if !dilate || radius == .zero,
-                   let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                if radius == .zero {
+                    keepsZeroAlpha = true
+                } else if !dilate, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                    // Erosion includes the center sample and cannot extend
+                    // outside the input's coverage, but can change its edge.
                     outputCropRegions[start] = inputCrop
                     cropped = true
                 }
@@ -777,11 +778,8 @@ extension SceneBuilder {
                 } else {
                     steps.append(blur)
                 }
-                // A zero blur preserves its input's coverage. Only a new
-                // boundary requires another crop.
-                if sigma == .zero, hasArea, inheritedOutputCrop(at: start - 1, within: visible) != nil {
-                    cropped = true
-                } else if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
+                keepsZeroAlpha = sigma == .zero && hasArea
+                if sigma != .zero, needsClip || surfaceRegion != region || isolatedPaint != nil,
                           let result = steps.indices.last {
                     try chargePass()
                     outputCropRegions[steps.count] = visible
@@ -794,10 +792,8 @@ extension SceneBuilder {
                 if alignsTileOffsets { options.pixelAlignedOffsets.insert(start) }
                 let offset = try primitiveOffset(a, map: map, fallback: 0)
                 steps.append(.offset(offset))
-                if needsClip, offset == .zero, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
-                    outputCropRegions[start] = inputCrop
-                    cropped = true
-                }
+                // An implicit zero offset remains eligible for flood folding.
+                keepsZeroAlpha = offset == .zero && needsClip
             case "feDropShadow":
                 let offset = try primitiveOffset(a, map: map, fallback: 2)
                 let sigma = try deviation(a["stdDeviation"], map: map, fallback: 2)
@@ -966,7 +962,8 @@ extension SceneBuilder {
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
-            // Changing alpha in place cannot expand coverage if zero remains zero.
+            // A pointwise operation or a stationary pass can reuse coverage
+            // when transparent input stays transparent.
             let copyClip = keepsZeroAlpha
                 ? filterCopyCrop(inheritedOutputCrop(at: start - 1), within: visible, needsClip: needsClip) : nil
             if let copyClip, copyClip.area == nil, let output = copyClip.output {
@@ -974,7 +971,7 @@ extension SceneBuilder {
                 cropped = true
             }
             if needsClip, !cropped,
-               ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
+               keepsZeroAlpha || ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
                let result = steps.indices.last {
                 try chargePass()
                 let area = copyClip?.area ?? visible

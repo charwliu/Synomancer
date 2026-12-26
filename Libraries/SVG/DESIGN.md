@@ -2916,6 +2916,24 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 常数生成 Alpha 和两路输入。两端沿用原参考图和像素阈值。
 [独立单输入滤镜交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十七阶段 零位移与零半径的裁剪交集
+
+第 166 阶段的 9 个 `feOffset` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。13 个
+`feGaussianBlur` 用例的固定图差异仍只有已有对照的 `huge-stdDeviation.svg`，14 个
+`feMorphology` 用例的新版重绘差异仍只有已验证单轴采样的 `radius=10-0.svg`。
+
+独立几何对照在零位移 `feOffset`、零半径 `feGaussianBlur` 和零半径 `feMorphology` 上
+复现了分数像素子区域的重复裁剪。共边像素的 Alpha 从 64 降到 32，同一像素内相接的
+空交集留下 Alpha 16，连续命名裁剪把应为 32 的边缘降到 8。
+
+三种零值透传共用输入裁剪和子区域交集。新子区域完整包含旧范围时复用覆盖率，部分
+重叠时只应用交集相对旧范围的覆盖比例。名义半径非零的腐蚀仍沿用已有的包含判断，
+有效位移、模糊和膨胀继续按各自的规则采样及裁剪。隐式零位移保留现有的填色折叠条件。
+
+十五组独立 RGBA 与 Alpha 对照覆盖共边、同像素内缩、同像素内相接的空交集、命名结果链，
+以及在输入裁剪范围未知时必须应用的子区域裁剪。
+[零位移与零半径的独立交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
