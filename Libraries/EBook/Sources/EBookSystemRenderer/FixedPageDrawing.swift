@@ -23,6 +23,24 @@ import SVGSystemRenderer
         }
     }
 
+    public func render(_ snapshot: EBookTextViewportSnapshot) throws -> CGImage {
+        try render(viewport: snapshot.viewport) { canvas in
+            for fragment in snapshot.fragments {
+                try Task.checkCancellation()
+                let origin = fragment.originInViewport
+                canvas.saveGState()
+                defer { canvas.restoreGState() }
+                canvas.translateBy(x: origin.x, y: origin.y)
+                try paint(fragment.placement.page.surface, in: canvas)
+            }
+        }
+    }
+
+    /// Draw an entire scroll row into its native backing view after rasterization succeeds.
+    public func draw(_ page: EBookTextPageSnapshot, in context: CGContext) throws {
+        try blit(render(page), scale: page.pixelsPerPoint, at: .zero, in: context)
+    }
+
     private func render(_ snapshot: EBookArtworkSurface) throws -> CGImage {
         try render(viewport: snapshot.viewport) { canvas in try paint(snapshot, in: canvas) }
     }
@@ -90,20 +108,26 @@ import SVGSystemRenderer
             }
         }
     }
+
+    private func blit(_ image: CGImage, scale: CGFloat, at origin: CGPoint,
+                      in context: CGContext) throws {
+        try Task.checkCancellation()
+        let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: origin.x, y: origin.y + size.height)
+        context.scaleBy(x: 1, y: -1)
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+    }
 }
 
 @_spi(Reader) extension SystemPageRenderer: EBookNativeSpreadDrawing {
     public func draw(_ spread: EBookTextSpreadSnapshot, at origin: CGPoint, in context: CGContext) throws {
         let image = try render(spread)
-        try Task.checkCancellation()
-        let size = CGSize(width: CGFloat(image.width) / spread.pixelsPerPoint,
-                          height: CGFloat(image.height) / spread.pixelsPerPoint)
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: CGRect(origin: origin, size: spread.crop.size))
-        context.translateBy(x: origin.x, y: origin.y + size.height)
-        context.scaleBy(x: 1, y: -1)
-        context.interpolationQuality = .none
-        context.draw(image, in: CGRect(origin: .zero, size: size))
+        try blit(image, scale: spread.pixelsPerPoint, at: origin, in: context)
     }
 }

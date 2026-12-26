@@ -6,7 +6,21 @@ import EBookStyles
 import SwiftUI
 
 enum ReaderPageRenderer {
-    static let display = EBookDisplayRenderer(system: SystemPageRenderer())
+    private static let system = SystemPageRenderer()
+    static let display = EBookDisplayRenderer(system: system)
+
+    static func drawContinuous(_ page: EBookNativePage, crop: CGRect, in context: CGContext) -> Bool {
+        let transform = context.ctm
+        guard transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) else { return false }
+        do {
+            guard let snapshot = try EBookTextPageSnapshot(continuous: page, pixelsPerPoint: transform.a),
+                  snapshot.crop == crop else { return false }
+            try system.draw(snapshot, in: context)
+            return true
+        } catch {
+            return false
+        }
+    }
 }
 
 extension EBookLayout {
@@ -55,6 +69,7 @@ struct EBookPageView: View {
     var viewportCrop: CGRect?
     var spreadCompanion: SpreadCompanion?
     var artworkDrawnBySpread = false
+    var usesContinuousArtwork = false
     var selection: Range<Int>?
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
@@ -118,6 +133,7 @@ struct EBookPageView: View {
         // A new presentation also needs a paint acknowledgement on macOS.
         if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnBySpread != artworkDrawnBySpread
+            || previous.usesContinuousArtwork != usesContinuousArtwork
             || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
@@ -384,9 +400,15 @@ struct EBookPageView: View {
             ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
                                              EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
         } else if !artworkDrawnBySpread {
-            layout.draw(page: index, in: context, selection: selection, highlights: highlights,
-                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil,
-                        origin: crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero)
+            let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
+                                       rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)
+            let painted = usesContinuousArtwork && crop.map {
+                ReaderPageRenderer.drawContinuous(page, crop: $0, in: context)
+            } == true
+            if !painted {
+                let origin = crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero
+                ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, origin: origin), in: context)
+            }
         }
         if let readingCaret {
             context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))

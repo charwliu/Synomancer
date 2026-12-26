@@ -9,6 +9,7 @@ import enum GraphicsCore.TextIndexError
     public var crop: CGRect { surface.crop }
     public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
     public let spineIndex: Int
+    public let pageIndex: Int
     public let pageStartCFI: String?
     public let selectionRange: Range<Int>?
     public let selectionCFI: String?
@@ -19,6 +20,15 @@ import enum GraphicsCore.TextIndexError
     /// Returns nil for content that requires the existing native drawing path.
     public init?(_ page: EBookNativePage, crop: CGRect? = nil, pixelsPerPoint: CGFloat = 1) throws {
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint, pairedChapter: false)
+    }
+
+    /// Captures the page at its natural height in the horizontal scroll stack.
+    public init?(continuous page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
+        guard page.isValid else { throw EBookError.invalidIndex }
+        guard page.layout.configuration.appearance.flow == .scrolled,
+              page.layout.writingMode == .horizontal else { return nil }
+        let crop = page.layout.continuousFrame(onPage: page.index, mode: .horizontal)
+        try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
     init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
@@ -43,6 +53,7 @@ import enum GraphicsCore.TextIndexError
         try Task.checkCancellation()
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
         spineIndex = layout.chapter.spineIndex
+        pageIndex = page.index
         pageStartCFI = layout.logicalRange(onPage: page.index).flatMap {
             layout.chapter.pointSelector(at: $0.lowerBound, affinity: .after)
         }

@@ -509,6 +509,210 @@ extension LayoutTests {
         guard case .fallback(.unsupported) = result.path else { return XCTFail("Expected a whole-spread fallback") }
         XCTAssertEqual(try rgba(result.output), expected)
     }
+
+    private func scrollLayouts(_ fixture: String, paths: [String]) throws -> [EBookLayout] {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: fixture, withExtension: "epub",
+                                                  subdirectory: "Fixtures"))
+        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: paths)
+        var appearance = LayoutAppearance()
+        appearance.flow = .scrolled
+        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 390, height: 138), appearance: appearance)
+        return try book.spine.indices.map { index in
+            try EBookLayout(package: book, chapter: book.chapter(at: index), configuration: configuration)
+        }
+    }
+
+    @MainActor
+    func testContinuousTextViewportSnapshots() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let system = SystemPageRenderer()
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let coordinator = EBookTextViewportRenderer(system: { try system.render($0) }, mvg: metal.render)
+        for acrossChapter in [false, true] {
+            let layouts = try acrossChapter
+                ? scrollLayouts("cross-chapter-spread", paths: ["dusk.xhtml", "dawn.xhtml"])
+                : scrollLayouts("horizontal-text", paths: ["chapter.xhtml"])
+            let first = layouts[0]
+            let last = try XCTUnwrap(first.pages.indices.last)
+            let lowerPage = acrossChapter ? last : 0
+            let upperPage = acrossChapter ? 0 : 1
+            let following = acrossChapter ? layouts[1] : first
+            let firstRange = try XCTUnwrap(first.logicalRange(onPage: lowerPage))
+            let nextRange = try XCTUnwrap(following.logicalRange(onPage: upperPage))
+            let lowerSelection = max(firstRange.lowerBound, firstRange.upperBound - 30)..<firstRange.upperBound
+            let upperSelection = nextRange.lowerBound..<min(nextRange.upperBound, nextRange.lowerBound + 30)
+
+            func pages(speaking chapter: Int?) throws -> [EBookNativePage] {
+                try [(first, lowerPage, lowerSelection), (following, upperPage, upperSelection)].enumerated().map { side, entry in
+                    let (layout, index, selection) = entry
+                    let text = layout.chapter.text.string as NSString
+                    let range = try XCTUnwrap(Range(text.rangeOfComposedCharacterSequence(at: selection.lowerBound)))
+                    let highlights: [EBookLayout.Highlight] = chapter == side
+                        ? [.init(markID: nil, range: range, color: .blue)] : []
+                    return EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights)
+                }
+            }
+            func placements(_ pages: [EBookNativePage]) throws -> [EBookTextViewportSnapshot.Placement] {
+                var y: CGFloat = 0
+                return try pages.map { input in
+                    let page = try XCTUnwrap(EBookTextPageSnapshot(continuous: input))
+                    let placement = EBookTextViewportSnapshot.Placement(page: page, origin: CGPoint(x: 8, y: y))
+                    y += page.crop.height
+                    return placement
+                }
+            }
+
+            let native = try pages(speaking: 0)
+            let before = try placements(native)
+            let after = try placements(pages(speaking: 1))
+            let silent = try placements(pages(speaking: nil))
+            let seam = before[1].origin.y
+            let viewport = CGRect(x: 3, y: seam - 80, width: 400, height: 156)
+            let direction = acrossChapter ? "across chapters" : "within chapter"
+            let initial = try EBookTextViewportSnapshot(placements: before, viewport: viewport)
+            XCTAssertEqual(initial.fragments.count, 2)
+            XCTAssertEqual(initial.fragments.map(\.placement.page.spineIndex), acrossChapter ? [0, 1] : [0, 0])
+            XCTAssertEqual(initial.fragments.map(\.placement.page.pageIndex), [lowerPage, upperPage])
+            XCTAssertNil(initial.locate(CGPoint(x: 2, y: 90)))
+            XCTAssertThrowsError(try EBookTextViewportSnapshot(placements: Array(before.reversed()), viewport: viewport))
+            for (fragment, original) in zip(initial.fragments, native) {
+                let page = fragment.placement.page
+                let chapter = original.layout.chapter
+                XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(page.selectionCFI)), original.selection)
+                let offset = try XCTUnwrap(original.layout.continuousAnchorOffset(onPage: page.pageIndex,
+                                                                                in: fragment.visiblePageRect))
+                let anchor = try XCTUnwrap(chapter.pointSelector(at: offset, affinity: .after))
+                XCTAssertEqual(chapter.logicalPoint(for: anchor, affinity: .after), offset)
+                let pageStart = try XCTUnwrap(original.layout.logicalRange(onPage: page.pageIndex)).lowerBound
+                let restore = original.layout.continuousLeadingOffset(forLogicalOffset: offset,
+                                                                      onPage: page.pageIndex, mode: .horizontal)
+                if offset == pageStart {
+                    XCTAssertNil(restore, "A page-start CFI restores to the start of the scroll row")
+                } else {
+                    let inset = try XCTUnwrap(restore)
+                    let row = page.crop
+                    XCTAssertGreaterThanOrEqual(inset, 0)
+                    XCTAssertLessThan(inset, row.height)
+                }
+                let rect = try XCTUnwrap(fragment.selectionRects.first)
+                let point = try XCTUnwrap(initial.locate(CGPoint(x: rect.midX, y: rect.midY)))
+                XCTAssertEqual(point.page.pageIndex, page.pageIndex)
+                XCTAssertEqual(point.page.spineIndex, page.spineIndex)
+                let hit = try XCTUnwrap(original.layout.hit(at: point.pagePoint, onPage: page.pageIndex))
+                XCTAssertTrue(try XCTUnwrap(original.selection).contains(hit.logicalOffset))
+            }
+
+            let advancedRect = viewport.offsetBy(dx: 0, dy: 80.5)
+            let advanced = try EBookTextViewportSnapshot(placements: after, viewport: advancedRect, pixelsPerPoint: 2)
+            XCTAssertEqual(advanced.fragments.count, 1)
+            XCTAssertEqual(advanced.fragments[0].placement.page.pageStartCFI, initial.fragments[1].placement.page.pageStartCFI)
+            XCTAssertEqual(advanced.fragments[0].placement.page.selectionCFI, initial.fragments[1].placement.page.selectionCFI)
+            XCTAssertEqual(advanced.fragments[0].visiblePageRect.minY, 0.5, accuracy: 0.001)
+
+            let defaultOutput = try await EBookTextViewportRenderer(system: { try system.render($0) }).render(initial)
+            guard case .system = defaultOutput.path else { return XCTFail("Expected the default system renderer") }
+            let initialBytes = try rgba(defaultOutput.output)
+            let width = defaultOutput.output.width, height = defaultOutput.output.height
+            let legacy = try rgba(width, height) { context in
+                context.translateBy(x: -viewport.minX, y: CGFloat(height) + viewport.minY)
+                context.scaleBy(x: 1, y: -1)
+                for (input, placement) in zip(native, before) {
+                    context.saveGState()
+                    defer { context.restoreGState() }
+                    context.translateBy(x: placement.origin.x, y: placement.origin.y)
+                    context.clip(to: placement.page.crop)
+                    system.draw(input, in: context)
+                }
+            }
+            assertFixedPixels(legacy, initialBytes, label: "continuous \(direction) native")
+            let row = before[0].page
+            let rowImage = try system.render(row)
+            let nativeRow = try rgba(rowImage.width, rowImage.height) { context in
+                context.translateBy(x: 0, y: CGFloat(rowImage.height))
+                context.scaleBy(x: 1, y: -1)
+                try system.draw(row, in: context)
+            }
+            XCTAssertTrue(try rgba(rowImage) == nativeRow, "Native scroll row should preserve the rendered bitmap")
+
+            let partial = try EBookTextViewportSnapshot(placements: before,
+                                                        viewport: viewport.offsetBy(dx: 0.5, dy: 9.5), pixelsPerPoint: 2)
+            let noSpeech = try EBookTextViewportSnapshot(placements: silent, viewport: viewport)
+            let nextSpeech = try EBookTextViewportSnapshot(placements: after, viewport: viewport)
+            let silentGPU = try await coordinator.render(noSpeech)
+            guard case .mvg = silentGPU.path else { return XCTFail("Expected a complete Metal viewport") }
+            let baseline = try rgba(system.render(noSpeech))
+            let gpuBaseline = try rgba(silentGPU.output)
+            for snapshot in [initial, nextSpeech, partial, advanced] {
+                let result = try await coordinator.render(snapshot)
+                guard case .mvg = result.path else { return XCTFail("Unexpected scroll viewport fallback") }
+                let systemBytes = try rgba(system.render(snapshot)), metalBytes = try rgba(result.output)
+                assertFixedPixels(systemBytes, metalBytes, label: "continuous \(direction) \(snapshot.pixelsPerPoint)×")
+                if snapshot.crop == viewport {
+                    let high = snapshot.fragments.flatMap { $0.highlightRects.flatMap { $0 } }
+                    XCTAssertEqual(snapshot.fragments.filter { !$0.highlightRects.isEmpty }.count, 1)
+                    for (rendered, unchanged) in [(systemBytes, baseline), (metalBytes, gpuBaseline)] {
+                        let changed = stride(from: 0, to: rendered.count, by: 4).filter {
+                            rendered[$0..<($0 + 4)] != unchanged[$0..<($0 + 4)]
+                        }
+                        XCTAssertFalse(changed.isEmpty)
+                        XCTAssertTrue(changed.allSatisfy { offset in
+                            let point = CGPoint(x: Double((offset / 4) % width) + 0.5,
+                                                y: Double((offset / 4) / width) + 0.5)
+                            return high.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+                        })
+                    }
+                }
+            }
+
+            if !acrossChapter {
+                // Mounted rows far into a long chapter retain viewport-local device coordinates.
+                let distance: CGFloat = 1_048_576
+                let distantPages = before.map {
+                    EBookTextViewportSnapshot.Placement(page: $0.page, origin: CGPoint(x: $0.origin.x, y: $0.origin.y + distance))
+                }
+                let distant = try EBookTextViewportSnapshot(placements: distantPages,
+                                                            viewport: viewport.offsetBy(dx: 0, dy: distance))
+                let nearbyGPU = try await coordinator.render(initial)
+                let distantGPU = try await coordinator.render(distant)
+                guard case .mvg = nearbyGPU.path, case .mvg = distantGPU.path
+                else { return XCTFail("Expected the shifted viewport to use Metal") }
+                XCTAssertTrue(try rgba(nearbyGPU.output) == rgba(distantGPU.output))
+                XCTAssertTrue(try initialBytes == rgba(system.render(distant)))
+            }
+        }
+    }
+
+    @MainActor
+    func testContinuousTextViewportFallsBackAsAWhole() async throws {
+        let layouts = try scrollLayouts("cross-chapter-spread", paths: ["dusk.xhtml", "dawn.xhtml"])
+        let first = try XCTUnwrap(layouts[0].pages.indices.last)
+        let a = try XCTUnwrap(EBookTextPageSnapshot(continuous: EBookNativePage(layout: layouts[0], index: first)))
+        let b = try XCTUnwrap(EBookTextPageSnapshot(continuous: EBookNativePage(layout: layouts[1], index: 0)))
+        let placements: [EBookTextViewportSnapshot.Placement] = [
+            .init(page: a, origin: .zero),
+            .init(page: b, origin: CGPoint(x: 0, y: a.crop.height))
+        ]
+        let viewport = CGRect(x: 0, y: a.crop.height - 30, width: a.crop.width, height: 100)
+        let snapshot = try EBookTextViewportSnapshot(placements: placements, viewport: viewport, pixelsPerPoint: 2)
+        XCTAssertEqual(snapshot.fragments.count, 2)
+        let system = SystemPageRenderer()
+        let expected = try rgba(system.render(snapshot))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let smallBudget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: smallBudget))
+        let fallback = try await EBookTextViewportRenderer(system: { try system.render($0) },
+                                                         mvg: limited.render).render(snapshot)
+        guard case .fallback(.budget) = fallback.path else { return XCTFail("Expected a real viewport budget failure") }
+        XCTAssertEqual(try rgba(fallback.output), expected)
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let lateFailure = EBookTextViewportRenderer(system: { try system.render($0) }, mvg: { _ in
+            _ = try await metal.render(a)
+            throw EBookFallbackReason.missingResource
+        })
+        let recovered = try await lateFailure.render(snapshot)
+        guard case .fallback(.missingResource) = recovered.path else { return XCTFail("Expected the whole viewport fallback") }
+        XCTAssertEqual(try rgba(recovered.output), expected)
+    }
 }
 
 final class LayoutTests: XCTestCase {

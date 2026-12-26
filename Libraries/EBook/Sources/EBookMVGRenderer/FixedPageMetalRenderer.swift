@@ -28,13 +28,32 @@ import EBookRenderer
     public func render(_ snapshot: EBookTextSpreadSnapshot) async throws -> CGImage {
         try await render(viewport: snapshot.viewport, nativeCoreText: true) {
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
-            let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
-            let root = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.crop), resources: resources)
+            let root = try viewportRecorder(crop: snapshot.crop)
             let identity = try GraphicsCG.transform(CGAffineTransform.identity)
             try root.draw(list: record(snapshot.leading.surface), transform: identity, opacity: 1)
             try root.draw(list: record(snapshot.following.surface), transform: identity, opacity: 1)
             return try root.finish()
         }
+    }
+
+    public func render(_ snapshot: EBookTextViewportSnapshot) async throws -> CGImage {
+        try await render(viewport: snapshot.viewport, nativeCoreText: true) {
+            let root = try viewportRecorder(crop: snapshot.viewport.crop)
+            for fragment in snapshot.fragments {
+                let origin = fragment.originInViewport
+                let translation = CGAffineTransform(translationX: origin.x, y: origin.y)
+                try root.draw(list: record(fragment.placement.page.surface),
+                              transform: GraphicsCG.transform(translation), opacity: 1)
+            }
+            return try root.finish()
+        }
+    }
+
+    private func viewportRecorder(crop: CGRect) throws -> MVGRecorder {
+        let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+        let root = try MVGRecorder(bounds: GraphicsCG.rect(crop), resources: resources)
+        try root.clip(GraphicsCG.path(CGPath(rect: crop, transform: nil)), rule: .nonZero)
+        return root
     }
 
     private func record(_ snapshot: EBookArtworkSurface) throws -> DisplayList {
