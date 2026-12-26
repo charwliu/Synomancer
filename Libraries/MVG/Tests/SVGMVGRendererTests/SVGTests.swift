@@ -1837,9 +1837,29 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(bytes.allSatisfy { $0 == 0 })
     }
 
+    func testInvalidLocalUseReferencesLeaveSiblingVisible() async throws {
+        let svg = ##"""
+        <svg width="100" height="80">
+          <use href="#missing"/>
+          <use id="self" href="#self"/>
+          <rect x="40" y="8" width="12" height="10" fill="lime"/>
+        </svg>
+        """##
+        let scene = try SVGDocument(data: Data(svg.utf8), source: "invalid-use.svg", limits: SVGLimits()).scene()
+        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+        let expected: [UInt8] = (0..<80).flatMap { y in
+            (0..<100).flatMap { x in
+                (40..<52).contains(x) && (8..<18).contains(y) ? [0, 255, 0, 255] : [0, 0, 0, 0]
+            }
+        }
+        XCTAssertEqual(system, expected)
+        XCTAssertEqual(metal, expected)
+    }
+
     func testInvalidOrUnsupportedContent() {
-        for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='file:///a'/>", "<use href='#missing'/>",
-                     "<use id='a' href='#a'/>", "<g id=''/>", "<rect filter='url(https://example.org/f.svg#f)'/>",
+        for body in ["<script/>", "<defs><script/></defs>", "<g onclick='x()'/>", "<image href='file:///a'/>",
+                     "<g id=''/>", "<rect filter='url(https://example.org/f.svg#f)'/>",
                      "<g xmlns='urn:other' onclick='x()'/>", "<g>", "<foreignObject/>"] {
             XCTAssertThrowsError(try document(body), body)
         }
