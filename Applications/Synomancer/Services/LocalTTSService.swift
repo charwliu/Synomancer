@@ -185,6 +185,13 @@ extension SpeechSynthesisSession {
                             expandedStandaloneLetters: Bool,
                             consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         #if os(macOS)
+        #if os(macOS) && canImport(KernStrideTTS)
+        if expandedStandaloneLetters, let local = self as? OnDeviceQwenSpeechSession {
+            try await local.speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
+                                  expandedStandaloneLetters: true, consume: consume)
+            return
+        }
+        #endif
         if expandedStandaloneLetters, let helper = self as? KernStrideSpeechSession {
             try await helper.speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
                                    expandedStandaloneLetters: true, consume: consume)
@@ -211,6 +218,13 @@ actor LocalTTSService {
         return (followsVoice ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
     }
 
+    nonisolated static func localeIdentifier(for language: String) -> String {
+        let locales = ["chinese": "zh-CN", "english": "en-US", "japanese": "ja-JP", "korean": "ko-KR",
+                       "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
+                       "russian": "ru-RU", "portuguese": "pt-PT"]
+        return locales[language] ?? language
+    }
+
     static func snapshot(_ root: URL, prequantized: Bool = false, voiceClone: Bool = false) -> URL? {
         let repo = voiceClone ? "models--Qwen--Qwen3-TTS-12Hz-1.7B-Base" : "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
         var candidates = [root]
@@ -235,7 +249,7 @@ actor LocalTTSService {
 
     func openSession(cache: SpeechCacheAccess.Configuration,
                      reference: VoiceCloneReference? = nil) throws -> any SpeechSynthesisSession {
-        #if os(iOS) && !targetEnvironment(simulator)
+        #if (os(iOS) && !targetEnvironment(simulator)) || (os(macOS) && canImport(KernStrideTTS))
         return OnDeviceQwenSpeechSession(configuration: cache, reference: reference)
         #else
         let root = try cache.resolve()
@@ -382,10 +396,7 @@ actor KernStrideSpeechSession: SpeechSynthesisSession {
             try await speakSystem(text: text, locale: language, voice: speaker, consume: consume)
             return
         }
-        let locales = ["chinese": "zh-CN", "english": "en-US", "japanese": "ja-JP", "korean": "ko-KR",
-                       "french": "fr-FR", "german": "de-DE", "spanish": "es-ES", "italian": "it-IT",
-                       "russian": "ru-RU", "portuguese": "pt-PT"]
-        let locale = locales[language] ?? language
+        let locale = LocalTTSService.localeIdentifier(for: language)
         let reference = language == "english" ? (englishReferenceAudio ?? referenceAudio) : referenceAudio
         if let reference {
             try await speak(.init(task: nil, text: text, locale: locale, voice: "",

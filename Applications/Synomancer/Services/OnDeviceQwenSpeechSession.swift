@@ -1,8 +1,11 @@
-#if os(iOS) && !targetEnvironment(simulator)
+#if (os(iOS) && !targetEnvironment(simulator)) || (os(macOS) && canImport(KernStrideTTS))
 import AVFoundation
 import Foundation
 import KernStrideTTS
 import os
+#if os(macOS)
+import Speech
+#endif
 
 actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
     private let id = UUID()
@@ -10,7 +13,7 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
     private let reference: VoiceCloneReference?
     private var cloneAudio: CloneAudio?
     private var englishCloneAudio: CloneAudio?
-    private var closed = false
+    private let closed = OSAllocatedUnfairLock(initialState: false)
 
     init(configuration: SpeechCacheAccess.Configuration, reference: VoiceCloneReference? = nil) {
         self.configuration = configuration
@@ -19,24 +22,41 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
 
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
-        guard !closed else { throw CancellationError() }
-        let audio: CloneAudio?
-        if let alternate = reference?.alternate(for: language) {
+        try await speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
+                        expandedStandaloneLetters: false, consume: consume)
+    }
+
+    func speak(text: String, language: String, speaker: String, paragraph: UInt32?, expandedStandaloneLetters: Bool,
+               consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
+        guard !closed.withLock({ $0 }) else { throw CancellationError() }
+        var audio: CloneAudio?
+        let alternate = reference?.alternate(for: language)
+        if let alternate {
             if englishCloneAudio == nil { englishCloneAudio = try CloneAudio(alternate) }
             audio = englishCloneAudio
         } else {
             if cloneAudio == nil, let reference { cloneAudio = try CloneAudio(reference) }
             audio = cloneAudio
         }
+        #if os(macOS)
+        if let decoded = audio, decoded.transcript == nil, let selected = alternate ?? reference {
+            audio = try await decoded.transcribing(selected, language: language)
+        }
+        #endif
         try await OnDeviceQwenSpeech.shared.speak(owner: id, configuration: configuration,
                                                   text: text, language: language, speaker: speaker, paragraph: paragraph,
-                                                  cloneAudio: audio,
+                                                  cloneAudio: audio, expandedStandaloneLetters: expandedStandaloneLetters,
+                                                  closed: closed,
                                                   consume: consume)
     }
 
     func close() async {
-        guard !closed else { return }
-        closed = true
+        let wasClosed = closed.withLock { value in
+            let previous = value
+            value = true
+            return previous
+        }
+        guard !wasClosed else { return }
         await OnDeviceQwenSpeech.shared.stop(id)
     }
 }
@@ -48,29 +68,50 @@ private actor OnDeviceQwenSpeech {
     private var resident: (configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool, model: SpeechModel)?
     private var contextOwner: UUID?
     private var active: (owner: UUID, output: SpeechModel.Output)?
+    private var waiting = [CheckedContinuation<Void, Never>]()
+    #if os(iOS)
     private var idleTask: Task<Void, Never>?
     private var expiry: ContinuousClock.Instant?
+    #endif
     private var discardAfterSynthesis = false
+    #if os(iOS)
+    private var recheckCloneMemory = false
+    #endif
     private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical])
 
     private init() {
-        pressure.setEventHandler {
-            Task { await OnDeviceQwenSpeech.shared.memoryWarning() }
+        let pressure = self.pressure
+        pressure.setEventHandler { [weak pressure] in
+            guard let pressure else { return }
+            let critical = pressure.data.contains(.critical)
+            Task { await OnDeviceQwenSpeech.shared.memoryWarning(critical: critical) }
         }
         pressure.activate()
     }
 
-    private func memoryWarning() {
+    private func memoryWarning(critical: Bool) {
         if active != nil {
+            #if os(iOS)
+            if !critical, resident?.clone == true {
+                // The embedded worker releases scratch and the mutable suffix before it completes.
+                recheckCloneMemory = true
+            } else {
+                discardAfterSynthesis = true
+            }
+            #else
             discardAfterSynthesis = true
+            #endif
         } else {
+            #if os(iOS)
             idleTask?.cancel()
             idleTask = nil
             expiry = nil
+            #endif
             resident = nil
         }
     }
 
+    #if os(iOS)
     private func startIdleTimer() {
         guard resident != nil else { return }
         let deadline = ContinuousClock.now.advanced(by: .seconds(600))
@@ -85,51 +126,72 @@ private actor OnDeviceQwenSpeech {
         }
     }
 
+    #endif
+
     func speak(owner: UUID, configuration: SpeechCacheAccess.Configuration,
                text: String, language: String, speaker: String, paragraph: UInt32?, cloneAudio: CloneAudio?,
+               expandedStandaloneLetters: Bool, closed: OSAllocatedUnfairLock<Bool>,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
-        while active != nil { try await Task.sleep(for: .milliseconds(20)) }
+        while active != nil {
+            try Task.checkCancellation()
+            guard !closed.withLock({ $0 }) else { throw CancellationError() }
+            await withCheckedContinuation { waiting.append($0) }
+        }
         try Task.checkCancellation()
+        guard !closed.withLock({ $0 }) else { throw CancellationError() }
+        #if os(iOS)
         idleTask?.cancel()
         idleTask = nil
         // A suspended app may resume before the expiry task gets to run.
         if let expiry, expiry <= .now { resident = nil }
         expiry = nil
+        #endif
         let output = SpeechModel.Output()
         active = (owner, output)
         defer {
             active = nil
-            if discardAfterSynthesis {
-                resident = nil
-                discardAfterSynthesis = false
-            } else {
-                startIdleTimer()
-            }
+            #if os(iOS)
+            let littleMemory = recheckCloneMemory && os_proc_available_memory() <= SpeechModel.minimumAvailableMemory
+            if discardAfterSynthesis || littleMemory { resident = nil }
+            else { startIdleTimer() }
+            recheckCloneMemory = false
+            #else
+            if discardAfterSynthesis { resident = nil }
+            #endif
+            discardAfterSynthesis = false
+            let ready = waiting
+            waiting.removeAll()
+            for request in ready { request.resume() }
         }
 
         let clone = cloneAudio != nil
+        #if os(macOS)
+        let bf16 = true
+        #else
         let bf16 = clone || UserDefaults.standard.integer(forKey: "kernStrideSpeechPrecision") == 16
+        #endif
         let model: SpeechModel
         if let resident, resident.configuration == configuration, resident.bf16 == bf16, resident.clone == clone {
             model = resident.model
         } else {
             resident = nil
-            model = try SpeechModel(configuration, bf16: bf16, clone: clone)
-            try Task.checkCancellation()
+            model = try await SpeechModel.load(configuration, bf16: bf16, clone: clone)
             resident = (configuration, bf16, clone, model)
         }
 
+        try Task.checkCancellation()
+        guard !closed.withLock({ $0 }) else { throw CancellationError() }
         let voice = speaker == "auto" ? (language == "chinese" ? "vivian" : "ryan") : speaker
         if contextOwner != owner { model.resetContext() }
         contextOwner = paragraph == nil ? nil : owner
         try await model.speak(text: text, language: language, speaker: voice, paragraph: paragraph,
-                              cloneAudio: cloneAudio, output: output, consume: consume)
+                              cloneAudio: cloneAudio, expandedStandaloneLetters: expandedStandaloneLetters,
+                              output: output, consume: consume)
     }
 
     func stop(_ owner: UUID) {
         if let active, active.owner == owner {
-            active.output.cancel()
-            resident?.model.cancel()
+            active.output.cancel { resident?.model.cancel() }
         }
         if contextOwner == owner {
             contextOwner = nil
@@ -152,6 +214,12 @@ private struct CloneAudio: Sendable {
         }
         let file = try AVAudioFile(forReading: url)
         let duration = Double(file.length) / file.processingFormat.sampleRate
+        #if os(macOS)
+        guard let rate = Int(exactly: file.processingFormat.sampleRate), (8_000...96_000).contains(rate),
+              (1...2).contains(file.processingFormat.channelCount) else {
+            throw LocalTTSService.TTSError.invalidReferenceAudio
+        }
+        #endif
         guard (1...30).contains(duration),
               let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
               let converter = AVAudioConverter(from: file.processingFormat, to: format),
@@ -189,10 +257,74 @@ private struct CloneAudio: Sendable {
         self.samples = samples
         self.transcript = reference.transcript
     }
+
+    #if os(macOS)
+    private init(samples: [Float], transcript: String) {
+        self.samples = samples
+        self.transcript = transcript
+    }
+
+    // Match the Mac worker's offline transcription choice when no transcript is supplied.
+    func transcribing(_ reference: VoiceCloneReference, language: String) async throws -> Self {
+        let identifier = LocalTTSService.localeIdentifier(for: language)
+        let requested = Locale(identifier: identifier).language
+        guard let code = requested.languageCode else { return self }
+        func rank(_ locale: Locale) -> Int {
+            let tag = locale.identifier.replacingOccurrences(of: "_", with: "-")
+            if tag.caseInsensitiveCompare(identifier) == .orderedSame { return 0 }
+            if locale.language.maximalIdentifier == requested.maximalIdentifier { return 1 }
+            if locale.language.script == requested.script { return 2 }
+            return 3
+        }
+        let installed = await SpeechTranscriber.installedLocales
+        guard let locale = installed.filter({ $0.language.languageCode == code }).min(by: {
+            (rank($0), $0.identifier) < (rank($1), $1.identifier)
+        }) else { return self }
+
+        try Task.checkCancellation()
+        let url = try reference.audioURL()
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let file = try AVAudioFile(forReading: url)
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [],
+                                            attributeOptions: [.audioTimeRange])
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let transcript = try await withTaskCancellationHandler {
+            async let analysis: Void = startAnalysis(analyzer, file: file)
+            var text = ""
+            for try await result in transcriber.results where result.isFinal {
+                let start = result.range.start.seconds
+                let end = result.range.end.seconds
+                guard start.isFinite, end.isFinite, start >= 0, end >= start else {
+                    await analyzer.cancelAndFinishNow()
+                    throw LocalTTSService.TTSError.invalidReferenceAudio
+                }
+                text += String(result.text.characters)
+            }
+            try await analysis
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } onCancel: {
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+        guard !transcript.isEmpty, transcript.utf8.count <= 8192, !transcript.contains("\0") else {
+            throw OnDeviceSpeechError.referenceNotRecognized
+        }
+        return Self(samples: samples, transcript: transcript)
+    }
+
+    private func startAnalysis(_ analyzer: SpeechAnalyzer, file: AVAudioFile) async throws {
+        do {
+            try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+    }
+    #endif
 }
 
 private enum OnDeviceSpeechError: LocalizedError {
-    case missingModel, missingCloneModel, invalidReferenceDuration, insufficientMemory
+    case missingModel, missingCloneModel, invalidReferenceDuration, insufficientMemory, referenceNotRecognized
 
     var errorDescription: String? {
         switch self {
@@ -204,6 +336,8 @@ private enum OnDeviceSpeechError: LocalizedError {
             String(localized: "参考音频需要包含 1–30 秒的语音。")
         case .insufficientMemory:
             String(localized: "Not enough memory for Qwen3-TTS. Close other apps or use Native.")
+        case .referenceNotRecognized:
+            String(localized: "Reference speech was not recognized. Supply its exact transcript.")
         }
     }
 }
@@ -211,11 +345,20 @@ private enum OnDeviceSpeechError: LocalizedError {
 // OnDeviceQwenSpeech serializes calls. Only ks_tts_cancel may race with synthesis.
 // The producer retains the handle and its security scope until Metal has stopped.
 private final class SpeechModel: @unchecked Sendable {
+    static let minimumAvailableMemory = 3_000_000_000
     private let handle: OpaquePointer
     private let scopedRoot: URL?
     private static let worker = DispatchQueue(label: "com.synomancer.speech.kernstride", qos: .userInitiated)
 
-    init(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool) throws {
+    static func load(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool) async throws -> SpeechModel {
+        try await withCheckedThrowingContinuation { result in
+            worker.async {
+                result.resume(with: Result { try SpeechModel(configuration, bf16: bf16, clone: clone) })
+            }
+        }
+    }
+
+    private init(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool) throws {
         let root = try configuration.resolve()
         let scoped = root.startAccessingSecurityScopedResource()
         do {
@@ -223,7 +366,9 @@ private final class SpeechModel: @unchecked Sendable {
             guard let folder = LocalTTSService.snapshot(root, prequantized: precision == KS_TTS_INT8, voiceClone: clone) else {
                 throw clone ? OnDeviceSpeechError.missingCloneModel : OnDeviceSpeechError.missingModel
             }
-            guard os_proc_available_memory() > 3_000_000_000 else { throw OnDeviceSpeechError.insufficientMemory }
+            #if os(iOS)
+            guard os_proc_available_memory() > Self.minimumAvailableMemory else { throw OnDeviceSpeechError.insufficientMemory }
+            #endif
             var error = [CChar](repeating: 0, count: 1024)
             let model = clone ? ks_tts_open_clone(folder.path, &error, error.count)
                               : ks_tts_open(folder.path, precision, &error, error.count)
@@ -254,21 +399,62 @@ private final class SpeechModel: @unchecked Sendable {
         private let condition = NSCondition()
         private var pending = 0
         private var cancelled = false
+        private var running = false
         // Only the serial synthesis callback updates the paragraph's frame offset.
         private var frames: UInt64 = 0
 
         func receive(_ data: UnsafePointer<Float>, count: Int, paragraph: UInt32? = nil,
                      startFrame: UInt64? = nil) -> Int32 {
+            #if os(macOS)
+            // Match the desktop worker's packet boundaries and s16le playback values.
+            if count > 4096 {
+                for offset in stride(from: 0, to: count, by: 4096) {
+                    let result = receive(data + offset, count: min(4096, count - offset), paragraph: paragraph,
+                                         startFrame: startFrame.map { $0 + UInt64(offset) })
+                    if result != 0 { return result }
+                }
+                return 0
+            }
+            #endif
             guard count > 0, reserve() else { return 1 }
             let sink = channel.continuation
-            let samples = Array(UnsafeBufferPointer(start: data, count: count))
-            guard samples.allSatisfy(\.isFinite), startFrame == nil || startFrame == frames else {
+            let raw = UnsafeBufferPointer(start: data, count: count)
+            guard raw.allSatisfy(\.isFinite), startFrame == nil || startFrame == frames else {
                 sink.finish(throwing: LocalTTSService.TTSError.invalidAudio)
                 return 1
             }
+            #if os(macOS)
+            let samples = raw.map { sample in
+                let encoded = Int((min(1, max(-1, sample)) * 32768).rounded())
+                return Float(Int16(clamping: encoded)) / 32768
+            }
+            #else
+            let samples = Array(raw)
+            #endif
             frames += UInt64(count)
             if case .terminated = sink.yield(.init(samples: samples, sampleRate: 24000, paragraph: paragraph)) { return 1 }
             return 0
+        }
+
+        func beginRequest(_ prepare: () -> Void) -> Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            guard !cancelled else { return false }
+            prepare()
+            running = true
+            return true
+        }
+
+        func endRequest() {
+            condition.lock()
+            running = false
+            condition.unlock()
+        }
+
+        func checkCancellation() throws {
+            condition.lock()
+            defer { condition.unlock() }
+            if cancelled { throw CancellationError() }
         }
 
         func reserve() -> Bool {
@@ -287,9 +473,11 @@ private final class SpeechModel: @unchecked Sendable {
             condition.unlock()
         }
 
-        func cancel() {
+        func cancel(_ interrupt: () -> Void) {
             condition.lock()
             cancelled = true
+            // A cancellation from a finished stream cannot interrupt the next caller of the resident model.
+            if running { interrupt() }
             condition.broadcast()
             condition.unlock()
             channel.continuation.finish(throwing: CancellationError())
@@ -297,13 +485,36 @@ private final class SpeechModel: @unchecked Sendable {
     }
 
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?, cloneAudio: CloneAudio?,
-               output: Output,
+               expandedStandaloneLetters: Bool, output: Output,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         try Task.checkCancellation()
         Self.worker.async { [self] in
             var error = [CChar](repeating: 0, count: 1024)
-            let result = withExtendedLifetime(output) {
+            let result = withExtendedLifetime(output) { () -> Int32 in
+                let started = output.beginRequest {
+                    #if os(macOS)
+                    ks_tts_arm_request(handle)
+                    #endif
+                }
+                guard started else { return 1 }
+                defer { output.endRequest() }
                 let context = Unmanaged.passUnretained(output).toOpaque()
+                #if os(macOS)
+                let receive: ks_tts_paragraph_pcm = { context, id, start, data, count in
+                    guard let context, let data else { return 1 }
+                    return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()
+                        .receive(data, count: count, paragraph: id == 0 ? nil : id, startFrame: start)
+                }
+                let samples = cloneAudio?.samples ?? []
+                let transcript = cloneAudio?.transcript ?? ""
+                let errorCapacity = error.count
+                return samples.withUnsafeBufferPointer { samples in
+                    ks_tts_speak_reader(handle, text, language, speaker, paragraph ?? 0,
+                                        expandedStandaloneLetters ? 1 : 0,
+                                        cloneAudio == nil ? nil : samples.baseAddress, samples.count,
+                                        transcript, receive, context, &error, errorCapacity)
+                }
+                #else
                 if let cloneAudio {
                     return cloneAudio.samples.withUnsafeBufferPointer { samples in
                         ks_tts_speak_clone(handle, text, language, samples.baseAddress, samples.count, cloneAudio.transcript ?? "",
@@ -325,6 +536,7 @@ private final class SpeechModel: @unchecked Sendable {
                     guard let context, let data else { return 1 }
                     return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue().receive(data, count: count)
                 }, context, &error, error.count)
+                #endif
             }
             switch result {
             case 0: output.channel.continuation.finish()
@@ -339,6 +551,7 @@ private final class SpeechModel: @unchecked Sendable {
                 var received = false
                 for try await chunk in output.channel.stream {
                     try Task.checkCancellation()
+                    try output.checkCancellation()
                     guard chunk.paragraph == paragraph else { throw LocalTTSService.TTSError.invalidAudio }
                     try await consume(chunk)
                     output.consumed()
@@ -347,14 +560,12 @@ private final class SpeechModel: @unchecked Sendable {
                 try Task.checkCancellation()
                 guard received else { throw LocalTTSService.TTSError.invalidAudio }
             } catch {
-                cancel()
-                output.cancel()
+                output.cancel { cancel() }
                 await withCheckedContinuation { done in Self.worker.async { done.resume() } }
                 throw error
             }
         } onCancel: {
-            self.cancel()
-            output.cancel()
+            output.cancel { self.cancel() }
         }
     }
 }
