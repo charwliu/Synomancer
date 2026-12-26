@@ -870,13 +870,19 @@ final class SceneBuilder {
                                   stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> Rect2D {
         let halfWidth = stroke.width / 2
         let pad: Point2D
-        if ["rect", "circle", "ellipse"].contains(shape) {
+        switch shape {
+        case "rect":
             pad = .init(halfWidth, halfWidth)
-        } else if path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] {
-            let toPen = nonScaling ? try Geometry64.compose(output.toScene, world) : .identity
+        case "circle", "ellipse":
+            // A smooth oval's outer stroke is the oval expanded by the viewport pen.
+            let toUser = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
+            pad = roundStrokePadding(halfWidth, toUser: toUser)
+        default:
+            guard path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] else {
+                return try measure.strokeBounds(stroke)
+            }
+            let toPen = try strokePen(world, nonScaling: nonScaling)
             pad = try segmentStrokePadding(end - start, cap: stroke.startCap, halfWidth: halfWidth, toPen: toPen)
-        } else {
-            return try measure.strokeBounds(stroke)
         }
         let box = measure.bounds
         let size = Size2D(width: box.size.width + 2 * pad.x, height: box.size.height + 2 * pad.y)
@@ -884,17 +890,26 @@ final class SceneBuilder {
         return Rect2D(origin: box.origin - pad, size: size)
     }
 
+    private func strokePen(_ world: Affine2D, nonScaling: Bool) throws -> Affine2D {
+        guard nonScaling else { return .identity }
+        let pen = try Geometry64.compose(output.toScene, world)
+        return .init(a: pen.a, b: pen.b, c: pen.c, d: pen.d, tx: 0, ty: 0)
+    }
+
+    private func roundStrokePadding(_ halfWidth: Double, toUser: Affine2D) -> Point2D {
+        // The pen disk becomes an ellipse with axis extents given by the row norms.
+        .init(halfWidth * hypot(toUser.a, toUser.c), halfWidth * hypot(toUser.b, toUser.d))
+    }
+
     private func segmentStrokePadding(_ segment: Point2D, cap: LineCap, halfWidth: Double,
                                       toPen: Affine2D) throws -> Point2D {
         // The undashed stroke has caps and no joins. Project its extent from
         // the stroking coordinate space to user space without translation.
-        let linear = Affine2D(a: toPen.a, b: toPen.b, c: toPen.c, d: toPen.d, tx: 0, ty: 0)
-        let toUser = try Geometry64.inverse(linear)
+        let toUser = try Geometry64.inverse(toPen)
         if cap == .round {
-            // A round cap becomes an ellipse whose axis extents are the row norms.
-            return .init(halfWidth * hypot(toUser.a, toUser.c), halfWidth * hypot(toUser.b, toUser.d))
+            return roundStrokePadding(halfWidth, toUser: toUser)
         }
-        let delta = linear.map(segment)
+        let delta = toPen.map(segment)
         let length = hypot(delta.x, delta.y)
         guard length.isFinite else { throw SVGError.invalidGeometry }
         if length == 0, cap == .butt { return .zero }

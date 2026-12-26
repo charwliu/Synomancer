@@ -941,6 +941,43 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnNonScalingEllipseMatchesExplicitPixels() async throws {
+        let width = 220, height = 160
+        for (name, shape, transform, x, y, strokeWidth, radius) in [
+            ("scaled-circle", "circle r='12'", "scale(2 4)", 30, 25, 20, 14.5),
+            ("sheared-ellipse", "ellipse rx='8' ry='18'", "matrix(2 -1 1 1 2 46)", 50, 36, 24, 8 + 4 * sqrt(2.0)),
+            ("reflected-ellipse", "ellipse rx='18' ry='7'", "translate(220 0) scale(-1 1) matrix(2 -1 1 1 2 46)",
+             50, 36, 24, 7 + 4 * sqrt(5.0)),
+        ] {
+            func drawing(clip: String, definitions: String = "") throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  \(definitions)
+                  <g transform="\(transform)">
+                    <\(shape) cx="\(x)" cy="\(y)" stroke="blue" stroke-width="\(strokeWidth)"
+                         vector-effect="non-scaling-stroke" clip-path="\(clip)"/>
+                  </g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#clip)", definitions: """
+            <clipPath id="clip"><circle cx="\(x)" cy="\(y)" r="\(radius)"/></clipPath>
+            """)
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "non-scaling-ellipse-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "non-scaling-ellipse-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            if name == "scaled-circle" {
+                for pixels in [systemPixels, metalPixels] {
+                    XCTAssertEqual(pixels[4 * (100 * width + 92) + 3], 0)
+                    XCTAssertEqual(pixels[4 * (100 * width + 85) + 3], 255)
+                }
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

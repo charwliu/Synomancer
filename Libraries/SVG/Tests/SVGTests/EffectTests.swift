@@ -131,6 +131,34 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxMapsNonScalingEllipseStrokeFromViewport() throws {
+        for (shape, transform, x, y, radius) in [
+            ("circle r='12'", "scale(2 4)", 30.0, 25.0, 14.5),
+            ("ellipse rx='8' ry='18'", "matrix(2 -1 1 1 2 46)", 50.0, 36.0, 8 + 4 * sqrt(2.0)),
+            ("ellipse rx='18' ry='7'", "matrix(2 -1 1 1 2 46)", 50.0, 36.0, 7 + 4 * sqrt(5.0)),
+        ] {
+            let width = shape.hasPrefix("circle") ? 20 : 24
+            let drawing = try scene("""
+            <g transform="\(transform)">
+              <\(shape) cx="\(x)" cy="\(y)" stroke="blue" stroke-width="\(width)"
+                   vector-effect="non-scaling-stroke" clip-path="circle() stroke-box"/>
+            </g>
+            """)
+            let clip = try XCTUnwrap(groups(drawing).first?.clip, shape)
+            guard case .path(let path, _, _)? = drawing.definitions[clip]?.first else {
+                XCTFail("Missing circle for \(shape)")
+                continue
+            }
+            // Inverse shear rows are (1/3, -1/3) and (1/3, 2/3).
+            // The viewport's 12-unit pen projects to 4√2 and 4√5 respectively.
+            let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+            XCTAssertEqual(bounds.origin.x, x - radius, accuracy: 1e-10, shape)
+            XCTAssertEqual(bounds.origin.y, y - radius, accuracy: 1e-10, shape)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10, shape)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10, shape)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

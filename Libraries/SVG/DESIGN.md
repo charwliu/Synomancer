@@ -3286,6 +3286,25 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十七阶段 非缩放圆与椭圆的圆形裁剪
+
+复核圆形裁剪的参考盒。`circle-shorthand.svg` 和 `circle-shorthand-with-stroke-box.svg`
+仍记录 resvg 的圆形裁剪语法差异。独立样本将半径 12、描边宽 20 的圆设为
+`non-scaling-stroke`，再施加 `scale(2 4)`。旧实现直接把半线宽 10 加到局部半径，
+得出半径 22 的裁剪圆，使像素 `(92,100)` 在系统和 Metal 中均不透明。
+
+圆与椭圆的外描边框按图元轮廓加上视口画笔的轴向半径求得。画笔经逆线性变换映回
+图元坐标，两个轴向半径分别使用逆矩阵对应行的欧氏范数。圆形线帽与封闭椭圆共用
+这个计算。缩放样本的局部半线宽为 `(5, 2.5)`，裁剪圆半径为 14.5。
+[SVG 2 非缩放描边](https://www.w3.org/TR/SVG2/painting.html#VectorEffectProperty) ·
+[SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+几何对照使用逆斜切矩阵的两行分别验证短轴在 X 或 Y 方向的椭圆。像素对照以显式圆
+逐字节比较非等比缩放、斜切和镜像样本，并检查 `(92,100)` 透明、相邻描边采样点
+`(85,100)` 不透明。
+[圆与椭圆几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
