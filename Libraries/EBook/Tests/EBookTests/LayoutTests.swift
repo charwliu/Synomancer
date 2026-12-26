@@ -1,6 +1,9 @@
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookSystemRenderer
+@_spi(Reader) import EBookMVGRenderer
 @testable import EBookLayout
+import Metal
+import MVG
 import SVG
 import SVGSystemRenderer
 import EBookStyles
@@ -58,6 +61,7 @@ private struct FileLayoutBook: ChapterFlowPublication {
     }
     let source: Source
     let paths: [String]
+    var fixed: CGSize? = nil
     let chapterOpenings = EBookChapterOpenings()
     let decodedImages = EBookDecodedImages()
     let language: String? = "en"
@@ -72,8 +76,10 @@ private struct FileLayoutBook: ChapterFlowPublication {
         let path = paths[index]
         let bytes = try XCTUnwrap(data(for: .init(path: path), limit: LayoutResourceLimit.bytes))
         var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: path))
-        try builder.read(Markup.read(bytes), publicationLanguage: language, stylesheetPublication: self)
-        return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil)
+        try builder.read(Markup.read(bytes), publicationLanguage: language, fixedMarkup: fixed != nil,
+                         stylesheetPublication: self, fixedPageSize: fixed)
+        return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
+                              fixedMarkup: fixed != nil, fixedPageSize: fixed)
     }
 
     func isSVGImage(_ reference: EBookReference) -> Bool { reference.path.hasSuffix(".svg") }
@@ -90,6 +96,139 @@ private struct FileLayoutBook: ChapterFlowPublication {
     func styleResource(_ href: String, from source: String) -> EBookReference? { .init(href: href, from: source) }
     func stylesheet(for reference: EBookReference, limit: Int) throws -> String? {
         try data(for: reference, limit: limit).flatMap { String(data: $0, encoding: .utf8) }
+    }
+}
+
+extension LayoutTests {
+    private func fixedFixture(_ name: String, page: String) throws -> EBookLayout {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "epub", subdirectory: "Fixtures"))
+        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: [page],
+                                      fixed: CGSize(width: 120, height: 80))
+        var appearance = LayoutAppearance()
+        appearance.fixedZoom = .actualSize
+        return try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                               configuration: .init(viewport: CGSize(width: 140, height: 100), appearance: appearance))
+    }
+
+    private func rgba(_ width: Int, _ height: Int, draw: (CGContext) throws -> Void) throws -> [UInt8] {
+        let color = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                             bytesPerRow: width * 4, space: color, bitmapInfo: info))
+        try draw(context)
+        let data = try XCTUnwrap(context.data)
+        return Array(UnsafeRawBufferPointer(start: data, count: width * height * 4))
+    }
+
+    private func rgba(_ image: CGImage) throws -> [UInt8] {
+        try rgba(image.width, image.height) {
+            $0.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+    }
+
+    private func assertFixedPixels(_ first: [UInt8], _ second: [UInt8], label: String) {
+        guard first.count == second.count, !first.isEmpty else { return XCTFail(label) }
+        var total = 0
+        var outliers = 0
+        for offset in stride(from: 0, to: first.count, by: 4) {
+            var peak = 0
+            for channel in 0..<4 {
+                let error = abs(Int(first[offset + channel]) - Int(second[offset + channel]))
+                total += error
+                peak = max(peak, error)
+            }
+            if peak > 32 { outliers += 1 }
+        }
+        let mean = Double(total) / Double(first.count)
+        let fraction = Double(outliers) / Double(first.count / 4)
+        print("EBook fixed page \(label) mean=\(mean) outliers=\(fraction)")
+        XCTAssertLessThan(mean, 3, label)
+        XCTAssertLessThan(fraction, 0.055, label)
+    }
+
+    @MainActor
+    func testFixedPageSharedSnapshots() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = FixedPageMetalRenderer(renderer: try MVGRenderer(device: device))
+        let system = SystemPageRenderer()
+        let samples = [
+            ("static-svg", "page.svg", CGPoint(x: 37, y: 33), [32, 64, 192, 255]),
+            ("raster-image", "page.xhtml", CGPoint(x: 37, y: 33), [16, 160, 80, 255])
+        ]
+        for (name, page, probe, color) in samples {
+            // Nothing from the publication or live layout is required after this block.
+            let (full, cropped, native): (EBookFixedPageSnapshot, EBookFixedPageSnapshot, [UInt8]) = try {
+                let layout = try fixedFixture(name, page: page)
+                let nativePage = EBookNativePage(layout: layout, index: 0)
+                let full = try XCTUnwrap(EBookFixedPageSnapshot(nativePage), name)
+                let crop = CGRect(x: 20, y: 15, width: 90, height: 65)
+                let cropped = try XCTUnwrap(EBookFixedPageSnapshot(nativePage, crop: crop, pixelsPerPoint: 2), name)
+                let local = CGPoint(x: probe.x - crop.minX, y: probe.y - crop.minY)
+                let destination = EBookChapter.Link.web(try XCTUnwrap(URL(
+                    string: name == "static-svg" ? "https://example.invalid/svg" : "https://example.invalid/image")))
+                XCTAssertEqual(full.link(at: probe), destination, name)
+                XCTAssertEqual(cropped.link(at: local), destination, name)
+                XCTAssertNil(cropped.link(at: CGPoint(x: -1, y: 1)), name)
+                XCTAssertEqual(full.imagePoint(at: probe), layout.imagePoint(at: probe, onPage: 0), name)
+                XCTAssertEqual(cropped.imagePoint(at: local), full.imagePoint(at: probe), name)
+                let empty = CGPoint(x: 4, y: 4)
+                XCTAssertNil(full.imagePoint(at: empty), name)
+                if name == "static-svg" {
+                    for point in [CGPoint(x: 16, y: 16), CGPoint(x: 65, y: 50), CGPoint(x: 40, y: 69)] {
+                        XCTAssertNil(full.link(at: point), "clip, even-odd hole or top-level occlusion")
+                        XCTAssertNil(layout.graphicalLink(at: point, onPage: 0))
+                    }
+                }
+                XCTAssertEqual(full.link(at: probe), layout.graphicalLink(at: probe, onPage: 0), name)
+                let native = try rgba(140, 100) { context in
+                    context.translateBy(x: 0, y: 100)
+                    context.scaleBy(x: 1, y: -1)
+                    system.draw(nativePage, in: context)
+                }
+                return (full, cropped, native)
+            }()
+            for snapshot in [full, cropped] {
+                let direct = try await EBookFixedPageRenderer(system: { try system.render($0) }).render(snapshot)
+                guard case .system = direct.path else { return XCTFail("Default path changed") }
+                let systemBytes = try rgba(direct.output)
+                if snapshot.pixelsPerPoint == 1 { assertFixedPixels(systemBytes, native, label: "\(name) native") }
+                let accelerated = try await EBookFixedPageRenderer(system: { try system.render($0) },
+                                                                     mvg: metal.render).render(snapshot)
+                guard case .mvg = accelerated.path else { return XCTFail("Unexpected fallback for \(name)") }
+                let metalBytes = try rgba(accelerated.output)
+                let scale = snapshot.pixelsPerPoint
+                let offset = (Int((probe.y - snapshot.crop.minY) * scale) * direct.output.width +
+                              Int((probe.x - snapshot.crop.minX) * scale)) * 4
+                for result in [systemBytes, metalBytes] {
+                    for channel in 0..<4 { XCTAssertEqual(Int(result[offset + channel]), color[channel], accuracy: 1, name) }
+                }
+                assertFixedPixels(systemBytes, metalBytes, label: "\(name) \(scale)× system/Metal")
+            }
+        }
+    }
+
+    @MainActor
+    func testFixedPageBudgetFallbackRepaintsWholeSnapshot() async throws {
+        let layout = try fixedFixture("raster-image", page: "page.xhtml")
+        let snapshot = try XCTUnwrap(EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0)))
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let metal = FixedPageMetalRenderer(renderer: try MVGRenderer(device: XCTUnwrap(MTLCreateSystemDefaultDevice()),
+                                                                     budget: budget))
+        let system = SystemPageRenderer()
+        let renderer = EBookFixedPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let result = try await renderer.render(snapshot)
+        guard case .fallback(.budget) = result.path else { return XCTFail("Expected an actual MVG budget failure") }
+        XCTAssertEqual(try rgba(result.output), try rgba(system.render(snapshot)))
+    }
+
+    func testFixedPageSnapshotRejectsTextAndMissingImages() throws {
+        let viewport = CGSize(width: 120, height: 80)
+        for markup in ["<p>Native text remains readable.</p>", "<img alt=\"Missing\" src=\"absent.png\"/>"] {
+            let book = try LayoutBook([markup], fixed: viewport)
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                         configuration: .init(viewport: viewport, appearance: .init()))
+            XCTAssertNil(try EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0)))
+        }
     }
 }
 

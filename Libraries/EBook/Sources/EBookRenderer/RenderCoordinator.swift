@@ -3,7 +3,8 @@
  * @brief 定义异步页面渲染路径协调器、绘制操作别名及回退原因。
  */
 
-import EBook
+import CoreGraphics
+@_spi(Reader) import EBook
 
 /**
  * @brief 描述矢量/GPU 渲染路径无法完成绘制而回退到系统渲染器的原因。
@@ -70,20 +71,42 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
      */
     public func render(_ snapshot: any EBookPageSnapshot) async throws
         -> (output: Output, path: EBookRenderPath) {
-        try Task.checkCancellation()
-        var path = EBookRenderPath.system
-        if let mvg {
-            do {
-                let result = try await mvg(snapshot)
-                try Task.checkCancellation()
-                return (result, .mvg)
-            } catch let reason as EBookFallbackReason {
-                try Task.checkCancellation()
-                path = .fallback(reason)
-            }
-        }
-        let result = try await system(snapshot)
-        try Task.checkCancellation()
-        return (result, path)
+        try await renderPage(snapshot, system: system, mvg: mvg)
     }
+}
+
+@_spi(Reader) public struct EBookFixedPageRenderer: Sendable {
+    public typealias Draw = @Sendable (EBookFixedPageSnapshot) async throws -> CGImage
+    private let system: Draw
+    private let mvg: Draw?
+
+    public init(system: @escaping Draw, mvg: Draw? = nil) {
+        self.system = system
+        self.mvg = mvg
+    }
+
+    public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> (output: CGImage, path: EBookRenderPath) {
+        try await renderPage(snapshot, system: system, mvg: mvg)
+    }
+}
+
+private func renderPage<Snapshot: Sendable, Output: Sendable>(
+    _ snapshot: Snapshot, system: @Sendable (Snapshot) async throws -> Output,
+    mvg: (@Sendable (Snapshot) async throws -> Output)?
+) async throws -> (output: Output, path: EBookRenderPath) {
+    try Task.checkCancellation()
+    var path = EBookRenderPath.system
+    if let mvg {
+        do {
+            let result = try await mvg(snapshot)
+            try Task.checkCancellation()
+            return (result, .mvg)
+        } catch let reason as EBookFallbackReason {
+            try Task.checkCancellation()
+            path = .fallback(reason)
+        }
+    }
+    let result = try await system(snapshot)
+    try Task.checkCancellation()
+    return (result, path)
 }

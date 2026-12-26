@@ -183,18 +183,9 @@ public final class EBookSVGImages {
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
-        if EBookSVGReplay.draw != nil, !svgImageElement, reference.fragment == nil, document.view == nil,
-           let source = document.artwork {
-            let key = "\(rect.width):\(rect.height):\(reference.imageCacheKey)" as NSString
-            let entry: Artwork
-            if let cached = artwork.object(forKey: key) {
-                entry = cached
-            } else {
-                entry = Artwork(try? source.scene(viewport: .init(width: rect.width, height: rect.height)))
-                guard !Task.isCancelled else { return false }
-                artwork.setObject(entry, forKey: key)
-            }
-            if EBookSVGReplay.replay(entry.scene, in: context) { return true }
+        if EBookSVGReplay.draw != nil, !svgImageElement,
+           EBookSVGReplay.replay(sharedArtwork(for: reference, viewport: rect.size), in: context) {
+            return true
         }
         guard let layout = layout(for: document, reference: reference, viewport: rect.size,
                                   svgImageElement: svgImageElement) else { return false }
@@ -211,6 +202,18 @@ public final class EBookSVGImages {
             }
         }
         return true
+    }
+
+    func sharedArtwork(for reference: EBookReference, viewport: CGSize) -> SVGScene? {
+        guard !Task.isCancelled, reference.fragment == nil,
+              case .document(let document, _) = resources.image(for: reference), document.view == nil,
+              let source = document.artwork else { return nil }
+        let key = "\(viewport.width):\(viewport.height):\(reference.imageCacheKey)" as NSString
+        if let cached = artwork.object(forKey: key) { return cached.scene }
+        let entry = Artwork(try? source.scene(viewport: .init(width: viewport.width, height: viewport.height)))
+        guard !Task.isCancelled else { return nil }
+        artwork.setObject(entry, forKey: key)
+        return entry.scene
     }
 
     /**

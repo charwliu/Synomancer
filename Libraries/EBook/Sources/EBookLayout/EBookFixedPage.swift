@@ -1367,6 +1367,124 @@ public struct EBookFixedPage {
         context.restoreGState()
     }
 
+    /// Captures the static subset of the same ordered layers used by native drawing.
+    func appendArtwork(to builder: inout EBookFixedArtwork.Builder, pageTransform: CGAffineTransform,
+                       image: (EBookReference, CGRect, Bool, CGFloat?, inout EBookFixedArtwork.Builder) throws -> Void) throws {
+        typealias ArtworkError = EBookFixedArtwork.ArtworkError
+        func append(_ layers: [Layer], in range: Range<Int>, scale: CGFloat, skipping firstGroups: Int = 0,
+                    to builder: inout EBookFixedArtwork.Builder) throws {
+            var index = range.lowerBound
+            while index < range.upperBound {
+                try Task.checkCancellation()
+                let layer = layers[index]
+                let groupIndex = index == range.lowerBound ? firstGroups : 0
+                if layer.groupsStarting.indices.contains(groupIndex) {
+                    let group = layer.groupsStarting[groupIndex]
+                    guard group.mask == nil, group.filter == nil, !group.isolated,
+                          group.blendMode == .normal, group.opacity == 1 else { throw ArtworkError.unsupported }
+                    let members = index..<(index + group.layers)
+                    builder.commands.append(.save)
+                    if let clip = group.clip { try builder.clip(clip) }
+                    try append(layers, in: members, scale: scale, skipping: groupIndex + 1, to: &builder)
+                    builder.commands.append(.restore)
+                    index = members.upperBound
+                    continue
+                }
+                index += 1
+                guard layer.svgVisible, !layer.skipsPainting, !layer.clip.isEmpty else { continue }
+                builder.commands.append(.save)
+                if !layer.clip.isInfinite { try builder.clip(CGPath(rect: layer.clip, transform: nil)) }
+                if let clip = layer.paintClip { try builder.clip(clip) }
+                switch layer.content {
+                case let .fill(color, rect): try builder.fill(color, in: rect)
+                case .vector:
+                    guard let scene = layer.svgArtwork else { throw ArtworkError.unsupported }
+                    builder.commands.append(.svg(scene))
+                case let .image(reference, rect):
+                    try image(reference, rect, false, nil, &builder)
+                case .positionedImage(let placement):
+                    guard placement.sampling == .auto else { throw ArtworkError.unsupported }
+                    let transform = placement.transform
+                    builder.commands.append(.transform(transform))
+                    if let clip = placement.clip { try builder.clip(CGPath(rect: clip, transform: nil)) }
+                    let width = placement.rect.width * hypot(transform.a, transform.b)
+                    let height = placement.rect.height * hypot(transform.c, transform.d)
+                    try image(placement.reference, placement.rect, true, max(width, height) * scale, &builder)
+                case .embedded(let embedded):
+                    let transform = embedded.transform
+                    builder.commands.append(.transform(transform))
+                    let density = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
+                    try append(embedded.layers, in: embedded.layers.indices, scale: scale * density, to: &builder)
+                default: throw ArtworkError.unsupported
+                }
+                builder.commands.append(.restore)
+            }
+        }
+        guard !usesBlending else { throw ArtworkError.unsupported }
+        try append(layers, in: layers.indices, scale: pageTransform.a, to: &builder)
+        let paper = CGRect(origin: .zero, size: size).applying(pageTransform)
+        builder.hits = try Self.staticHits(layers, parentClip: { paper.contains($0) },
+                                            inverse: pageTransform.inverted())
+    }
+
+    private static func staticHits(_ layers: [Layer], parentClip: @escaping @Sendable (CGPoint) -> Bool,
+                                   inverse: CGAffineTransform) throws -> [EBookFixedArtwork.Hit] {
+        var hits: [EBookFixedArtwork.Hit] = []
+        for layer in layers where !layer.excludesPointer {
+            try Task.checkCancellation()
+            let clip = layer.clip, pathClip = layer.pathClip.map(FrozenHitPath.init)
+            let admitted: @Sendable (CGPoint) -> Bool = {
+                let point = $0.applying(inverse)
+                return parentClip($0) && clip.contains(point) && pathClip?.path.contains(point) != false
+            }
+            if layer.svgVisible, case .embedded(let embedded) = layer.content {
+                let childInverse = inverse.concatenating(embedded.transform.inverted())
+                // A nested hit takes precedence over its container's own pointer region.
+                if let contains = staticPointer(for: layer) {
+                    hits.append(.init(link: layer.link, contains: { admitted($0) && contains($0.applying(inverse)) }))
+                }
+                hits += try staticHits(embedded.layers, parentClip: admitted, inverse: childInverse)
+            } else if let contains = staticPointer(for: layer) {
+                hits.append(.init(link: layer.link, contains: { admitted($0) && contains($0.applying(inverse)) }))
+            }
+        }
+        return hits
+    }
+
+    private static func staticPointer(for layer: Layer) -> (@Sendable (CGPoint) -> Bool)? {
+        switch layer.pointerRegion {
+        case .excluded: return nil
+        case let .paths(fill, rule, stroke):
+            return pathHit(fill: fill, rule: rule, stroke: stroke)
+        case .content, nil:
+            switch layer.content {
+            case .vector(let vector):
+                return pathHit(fill: vector.fill?.path, rule: vector.fillRule, stroke: vector.stroke?.path)
+            case .image(_, let rect): return { rect.contains($0) }
+            case .positionedImage(let image):
+                let inverse = image.transform.inverted(), rect = image.rect, clip = image.clip
+                return {
+                    let local = $0.applying(inverse)
+                    return rect.contains(local) && clip?.contains(local) != false
+                }
+            default: return nil
+            }
+        }
+    }
+
+    private static func pathHit(fill: CGPath?, rule: CGPathFillRule, stroke: CGPath?)
+        -> @Sendable (CGPoint) -> Bool {
+        let fill = fill.map(FrozenHitPath.init), stroke = stroke.map(FrozenHitPath.init)
+        let evenOdd = rule == .evenOdd
+        return { fill?.path.contains($0, using: evenOdd ? .evenOdd : .winding) == true || stroke?.path.contains($0) == true }
+    }
+
+    // CGPath has no Sendable declaration. An immutable copy captures no mutable paths or layout state.
+    private struct FrozenHitPath: @unchecked Sendable {
+        let path: CGPath
+        init(_ path: CGPath) { self.path = path.copy() ?? CGPath(rect: .zero, transform: nil) }
+    }
+
     /**
      * @brief 将整张固定版面页面绘制到目标图形上下文中。
      *

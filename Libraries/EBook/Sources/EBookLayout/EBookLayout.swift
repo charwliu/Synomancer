@@ -29,7 +29,7 @@ public final class EBookDecodedImages: Sendable {
     /**
      * @brief 描述单次插图解码请求的参数。
      */
-    public struct Request: Sendable {
+    public struct Request: Sendable, Hashable {
         /// @brief 目标插图在出版物中的资源引用。
         let reference: EBookReference
         /// @brief 解码缩略图允许的最大像素边长。
@@ -3172,6 +3172,57 @@ public final class EBookLayout {
         return true
     }
 
+    package func fixedArtwork(onPage index: Int, fillsPaper: Bool) throws -> EBookFixedArtwork {
+        typealias ArtworkError = EBookFixedArtwork.ArtworkError
+        guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
+        let page = pages[index]
+        guard page.columns.isEmpty, page.table == nil, page.inlineTables.isEmpty,
+              page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
+              page.continuation == nil else { throw ArtworkError.unsupported }
+        let bounds = CGRect(origin: .zero, size: page.size)
+        var builder = EBookFixedArtwork.Builder()
+        if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
+        func appendImage(_ reference: EBookReference, _ rect: CGRect, _ svgElement: Bool, _ decodeSize: CGFloat?,
+                         _ builder: inout EBookFixedArtwork.Builder) throws {
+            try Task.checkCancellation()
+            guard !rect.isEmpty, imageDimensions[reference] != .pending else { throw ArtworkError.unsupported }
+            if package.isSVGImage(reference) {
+                guard !svgElement, let scene = svgImages.sharedArtwork(for: reference, viewport: rect.size) else {
+                    try Task.checkCancellation()
+                    throw ArtworkError.unsupported
+                }
+                builder.commands.append(.save)
+                try builder.clip(CGPath(rect: rect, transform: nil))
+                builder.commands += [.transform(.init(translationX: rect.minX, y: rect.minY)), .svg(scene), .restore]
+                return
+            }
+            let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: true, sampling: .auto)
+            guard let image = imageCache.image(request, in: package) else {
+                try Task.checkCancellation()
+                throw EBookError.missingResource
+            }
+            let id = try builder.image(image, request: request)
+            builder.commands.append(.image(id, rect))
+        }
+        let paper: CGRect
+        if let fixed = page.fixedDrawing {
+            guard fixed.textLayers.isEmpty else { throw ArtworkError.unsupported }
+            paper = fixed.rect
+            builder.commands.append(.save)
+            try builder.clip(CGPath(rect: paper, transform: nil))
+            builder.commands.append(.transform(fixed.transform))
+            try builder.fill(CGColor(gray: 1, alpha: 1), in: CGRect(origin: .zero, size: fixed.page.size))
+            try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, image: appendImage)
+            builder.commands.append(.restore)
+        } else if let image = page.image, chapter.isFixedPage {
+            paper = image.rect
+            try appendImage(image.reference, paper, false, nil, &builder)
+        } else {
+            throw ArtworkError.unsupported
+        }
+        return try builder.finish(bounds: bounds, paper: paper)
+    }
+
     /**
      * @brief 绘制纯图页主图像或页面尾栏吸纳的后续独立插图。
      *
@@ -3677,12 +3728,18 @@ public final class EBookLayout {
             svgImages.draw(placement.reference, in: placement.rect, context: context, svgImageElement: svgImageElement)
             return
         }
-        let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
-        let maxSize = sampling.preservesSourcePixels ? 4096 : Int(min(4096, max(1, (length * 3).rounded(.up))))
-        let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
-        let request = EBookDecodedImages.Request(reference: placement.reference, maxSize: maxSize, removesWhite: removesWhite)
+        let request = imageRequest(for: placement.reference, in: placement.rect, decodeSize: decodeSize,
+                                   followsTheme: followsTheme, sampling: sampling)
         guard let image = imageCache.image(request, in: package) else { return }
         sampling.draw(image, in: placement.rect, context: context)
+    }
+
+    private func imageRequest(for reference: EBookReference, in rect: CGRect, decodeSize: CGFloat?,
+                              followsTheme: Bool, sampling: EBookImageSampling) -> EBookDecodedImages.Request {
+        let length = decodeSize ?? max(rect.width, rect.height)
+        let maxSize = sampling.preservesSourcePixels ? 4096 : Int(min(4096, max(1, (length * 3).rounded(.up))))
+        let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
+        return EBookDecodedImages.Request(reference: reference, maxSize: maxSize, removesWhite: removesWhite)
     }
 
     /**

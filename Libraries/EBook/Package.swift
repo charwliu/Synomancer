@@ -8,10 +8,11 @@ let package = Package(
         .library(name: "EBook", targets: ["EBook"]),
         .library(name: "EBookSystemRenderer", targets: ["EBookSystemRenderer"]),
         .library(name: "EBookRenderer", targets: ["EBookRenderer"]),
+        .library(name: "EBookMVGRenderer", targets: ["EBookMVGRenderer"]),
         .library(name: "BookCompression", targets: ["BookCompression"])
     ],
     dependencies: [.package(path: "../SwiftMath"), .package(path: "../CSS"),
-                   .package(path: "../GraphicsCore"), .package(path: "../SVG")],
+                   .package(path: "../GraphicsCore"), .package(path: "../SVG"), .package(path: "../MVG")],
     targets: [
         .target(name: "BookCompression"),
         .target(name: "PublicationCore"),
@@ -28,11 +29,19 @@ let package = Package(
             "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
         ]),
         .target(name: "EBookSystemRenderer", dependencies: [
-            "EBook", "EBookLayout", "EBookStyles", "PublicationCore", .product(name: "SVGSystemRenderer", package: "SVG")
+            "EBook", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "SVGSystemRenderer", package: "SVG")
         ]),
         .target(name: "EBookRenderer", dependencies: ["EBook"]),
+        .target(name: "EBookMVGRenderer", dependencies: [
+            "EBook", "EBookLayout", "EBookRenderer", "GraphicsCore",
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore"), "MVG", .product(name: "SVGMVGRenderer", package: "MVG")
+        ]),
         .testTarget(name: "EBookTests",
                     dependencies: ["EBook", "BookCompression", "EBookStyles", "EBookLayout",
-                                   "EBookSystemRenderer", "EBookRenderer", "SVG", .product(name: "SVGSystemRenderer", package: "SVG")])
+                                   "EBookSystemRenderer", "EBookRenderer", "EBookMVGRenderer", "MVG",
+                                   "SVG", .product(name: "SVGSystemRenderer", package: "SVG")],
+                    resources: [.copy("Fixtures")])
     ]
 )
