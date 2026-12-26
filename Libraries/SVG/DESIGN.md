@@ -439,12 +439,21 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 | `filters/feTurbulence/primitiveUnits=objectBoundingBox.svg` | 重绘 | MVG 用 100×100 包围盒将 0.05 换算到用户空间的 0.0005，并保留相位。原样重绘的噪声频率不同。 | 独立等价断言通过。 |
 | `filters/filter-functions/one-invalid-url-in-list.svg` | 重绘 | 缺失引用使 MVG 取消整条 CSS 滤镜链。resvg 仅略去该 URL，保留灰阶和透明度，已用两种删法复验。 | 独立等价断言通过。 |
 | `filters/filter/invalid-FuncIRI.svg` | 重绘 | 缺失滤镜引用时 MVG 绘制未滤镜化对象。resvg 隐藏对象，与显式删除目标矩形逐字节相同。 | 独立等价断言通过。 |
-| `masking/clipPath/circle-shorthand-with-stroke-box.svg` | 重绘 | resvg 拒绝 circle() stroke-box。MVG 采用 140 单位的描边框，显式半径 70 的整图和 Alpha 探针对照通过。 | 等价整图与 Alpha 断言通过。 |
-| `masking/clipPath/circle-shorthand.svg` | 重绘 | resvg 解析不了 CSS circle()。MVG 的圆形裁剪匹配显式 SVG 圆。 | 显式参考匹配，均差最高 0.0753。 |
-| `masking/clipPath/transform-on-clipPath.svg` | 重绘 | MVG 在 objectBoundingBox 的归一化坐标中应用矩阵，裁剪移出目标。resvg 中心仍为不透明绿色。 | 等价整图与 Alpha 断言通过。 |
-| `masking/mask/invalid-FuncIRI.svg` | 重绘 | MVG 将缺失蒙版视为透明黑。resvg 忽略蒙版，和删去属性后的输出逐字节相同。 | 等价整图与 Alpha 断言通过。 |
-| `masking/mask/recursive-on-child.svg` | 重绘 | 循环引用截断位置不同。MVG 对每条活动链保留两层可展开蒙版，显式无环叶子对照通过。 | 等价整图与 Alpha 断言通过。 |
-| `masking/mask/recursive-on-self.svg` | 重绘 | 循环引用截断位置不同。MVG 保留两层相互旋转的亮度蒙版，按两个轴的透明度乘积验收。 | 等价整图与 Alpha 断言通过。 |
+| `masking/clipPath/circle-shorthand-with-stroke-box.svg` | 重绘 | MVG 用 120 单位的矩形加 20 单位描边得出 140 单位的描边框。resvg 忽略 `circle() stroke-box`，删除该 `clip-path` 属性后得到逐字节相同的 PNG。 | MVG 与圆心 `(100,100)`、半径 70 的显式 SVG 圆对照通过。Alpha 样点 `(420,250)`、`(430,250)`、`(90,90)` 分别为 MVG `[255,0,0]`、resvg `[255,0,255]`，最后一点检出未裁掉的描边角部。 |
+| `masking/clipPath/circle-shorthand.svg` | 重绘 | 无描边的 160×160 矩形上，填充框与描边框重合。resvg 忽略 `circle()`，删除该 `clip-path` 属性后得到逐字节相同的 PNG。 | MVG 与圆心 `(100,100)`、半径 80 的显式 SVG 圆匹配，均差最高 0.0753。中心 `(250,250)` 和角部 `(65,65)` 的 Alpha 为 MVG `[255,0]`、resvg `[255,255]`。 |
+| `masking/clipPath/transform-on-clipPath.svg` | 重绘 | MVG 在 `objectBoundingBox` 的归一化坐标中应用 `translate(100 -40) rotate(45)`，裁剪区域移出目标，只留下外框。把 resvg 变体的单位改为 `userSpaceOnUse`，将矩形的坐标、宽高和圆角半径均乘以 200 并保留原变换，结果与原样重绘近乎一致，归一化像素 MAE 约为 `6.48×10⁻⁷`。 | 保留 `objectBoundingBox` 并将同一变换移到子矩形，MVG 等价对照通过。中心 `(250,250)` 和外框 `(250,2)` 的 Alpha 为 MVG `[0,255]`、resvg `[255,255]`。 |
+| `masking/mask/invalid-FuncIRI.svg` | 重绘 | `mask="url(#mask1)"` 指向不存在的蒙版。MVG 按透明黑处理，目标矩形不可见。resvg 绘制原矩形，与删除该 `mask` 属性的变体逐字节一致。 | 用 `display="none"` 显式隐藏目标矩形，MVG 等价对照通过。`(250,250)`、`(150,150)`、`(250,2)` 的 Alpha 为 MVG `[0,0,255]`、resvg `[255,255,255]`。 |
+| `masking/mask/recursive-on-child.svg` | 重绘 | 两个蒙版的子矩形相互引用，原用例允许不同的截断顺序。MVG 按各自的活动引用链截断，两个目标都叠加两层水平亮度蒙版。删除 `rect2` 的 `mask="url(#mask1)"` 后，第一块仍叠两层、第二块只剩一层，resvg 变体与原样重绘逐字节一致。 | MVG 与两个子矩形各引用同一个显式无环叶子蒙版的对照等价。`(250,180)`、`(250,320)`、`(150,180)`、`(250,250)` 的 Alpha 为 MVG `[16,16,9,0]`、resvg `[16,64,10,0]`。两个目标的水平中点分别验证两层叠加与单层的差异。 |
+| `masking/mask/recursive-on-self.svg` | 重绘 | 两个 `mask` 元素相互引用，目标从 `mask2` 进入。MVG 保留 `mask2 → mask1` 并截断回到 `mask2` 的引用，两层正交亮度相乘。移除 `mask2` 对 `mask1` 的引用后，resvg 只保留旋转后的 `mask2`，变体与原样重绘逐字节一致。 | 移除 `mask1` 对 `mask2` 的回边作为显式无环对照，MVG 等价对照通过。`(250,250)`、`(110,250)`、`(250,110)`、`(250,60)` 的 Alpha 为 MVG `[16,8,8,2]`、resvg `[64,64,33,7]`。 |
+
+以上六例的 Alpha 样点是 500×500 输出上的像素坐标，数值范围为 0–255。
+macOS 上 MVG 系统与 Metal 后端在所列样点的读数一致，resvg 的读数取自 0.51.0 原样重绘。
+
+**`circle()` 默认参考盒已在 `fbce500d` 修复。** 对没有 CSS 布局盒的 SVG 图形，
+默认 `border-box` 的使用值为 `stroke-box`。带描边的独立回归用例在 macOS 与 iPad
+的系统和 Metal 后端均通过，像素 `(60,23)` 的 Alpha 在省略参考盒时为 `255`，
+显式使用 `fill-box` 时为 `0`。套件的无描边用例中两个参考盒重合，因此该用例仍记录
+resvg 忽略圆形裁剪造成的超差。[默认参考盒与回归验证](#mvg-第一百七十三阶段-圆形裁剪的默认参考盒)
 
 </details>
 
