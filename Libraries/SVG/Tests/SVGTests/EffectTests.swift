@@ -292,6 +292,37 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantRoundedRectangles() throws {
+        let drawing = try scene("""
+        <defs><rect id="target" x="-20" y="-10" width="40" height="20" rx="8" ry="6"
+                    stroke="blue" stroke-width="10" vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle()">
+          <rect x="-30" y="-10" width="60" height="20" rx="8" ry="6" stroke="blue" stroke-width="10"
+                transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        <g clip-path="circle() stroke-box">
+          <g transform="translate(10 5)"><use href="#target" transform="matrix(-1 0 1 3 54 45)"/></g>
+        </g>
+        <g clip-path="circle()">
+          <rect x="-20" y="-10" width="40" height="20" rx="100" ry="6" transform="matrix(.6 0 .8 2 64 50)"/>
+        </g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // The X extents are 16.4 + sqrt(4.8² + 4.8²) + 5, 16 + 10 + 5,
+        // and 3.2 + sqrt(12² + 4.8²). The last corner uses the clamped rx of 20.
+        let radii = [21.4 + sqrt(46.08), 31.0, 3.2 + sqrt(167.04)]
+        XCTAssertEqual(circles.count, radii.count)
+        for (bounds, radius) in zip(circles, radii) {
+            XCTAssertEqual(bounds.origin.x, 64 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.origin.y, 50 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

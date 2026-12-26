@@ -761,11 +761,11 @@ final class SceneBuilder {
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
         let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
-        let sizedShape: [PathElement2D]?
+        let sizedShape: Shapes.Outline?
         if node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
-            let path = try shapePath(shapes, id: id, usingSceneAncestry: true)
-            guard !path.isEmpty else { return }
-            sizedShape = path
+            let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
+            guard !outline.path.isEmpty else { return }
+            sizedShape = outline
         } else { sizedShape = nil }
         ancestors.insert(id)
         let commandStart = output.commands.count
@@ -843,7 +843,7 @@ final class SceneBuilder {
                                          chain: chain + [node.key], link: link)
             }
         default:
-            let path = try sizedShape ?? shapePath(shapes, id: id, usingSceneAncestry: true)
+            let path = try sizedShape?.path ?? shapePath(shapes, id: id, usingSceneAncestry: true)
             guard path.count <= segments else { throw SVGError.limitExceeded }
             segments -= path.count
             guard !path.isEmpty else { break }
@@ -858,14 +858,23 @@ final class SceneBuilder {
                 if node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds
-            if strokeAncestor != nil, node.name == "circle" || node.name == "ellipse" {
-                strokeProjection = .ellipse(bounds: measure.bounds, halfWidth: 0, penToLocal: .identity)
+            var cornerRadii: Size2D?
+            if strokeAncestor != nil {
+                if node.name == "circle" || node.name == "ellipse" {
+                    cornerRadii = .init(width: measure.bounds.size.width / 2, height: measure.bounds.size.height / 2)
+                } else {
+                    cornerRadii = sizedShape?.cornerRadii
+                }
+            }
+            if let cornerRadii {
+                strokeProjection = .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
+                                               halfWidth: 0, penToLocal: .identity)
             }
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
             if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
-                (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
+                (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure, cornerRadii: cornerRadii,
                     stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
@@ -897,7 +906,7 @@ final class SceneBuilder {
 
     private enum StrokeProjection {
         case segments(SegmentStroke)
-        case ellipse(bounds: Rect2D, halfWidth: Double, penToLocal: Affine2D)
+        case roundedBox(bounds: Rect2D, cornerRadii: Size2D, halfWidth: Double, penToLocal: Affine2D)
     }
 
     private func includeStrokeBounds(_ bounds: Rect2D, in ancestor: StrokeReference,
@@ -914,9 +923,9 @@ final class SceneBuilder {
                 // cap or an oblique line. Project the segments before boxing them.
                 try gradients.charge(segments.path.count / 2)
                 rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
-            case .ellipse(let ellipse, let halfWidth, let penToLocal)?:
-                rect = try projectedEllipseBounds(ellipse, halfWidth: halfWidth, penToLocal: penToLocal,
-                                                  toReference: transform)
+            case .roundedBox(let box, let cornerRadii, let halfWidth, let penToLocal)?:
+                rect = try projectedRoundedBoxBounds(box, cornerRadii: cornerRadii, halfWidth: halfWidth,
+                                                     penToLocal: penToLocal, toReference: transform)
             case nil:
                 rect = try transform.enclosing(bounds)
             }
@@ -926,7 +935,7 @@ final class SceneBuilder {
         }
     }
 
-    private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure,
+    private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
                                   stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> (Rect2D, StrokeProjection?) {
         switch shape {
         case "rect", "circle", "ellipse":
@@ -935,8 +944,9 @@ final class SceneBuilder {
             let halfWidth = stroke.width / 2
             let penToLocal = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
             let bounds = try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(halfWidth, toUser: penToLocal))
-            let projection: StrokeProjection? = shape == "rect" ? nil :
-                .ellipse(bounds: measure.bounds, halfWidth: halfWidth, penToLocal: penToLocal)
+            let projection = cornerRadii.map {
+                StrokeProjection.roundedBox(bounds: measure.bounds, cornerRadii: $0, halfWidth: halfWidth, penToLocal: penToLocal)
+            }
             return (bounds, projection)
         default:
             let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
@@ -945,14 +955,18 @@ final class SceneBuilder {
         }
     }
 
-    private func projectedEllipseBounds(_ ellipse: Rect2D, halfWidth: Double, penToLocal: Affine2D,
-                                        toReference: Affine2D) throws -> Rect2D {
-        let rx = ellipse.size.width / 2, ry = ellipse.size.height / 2
-        let center = toReference.map(ellipse.origin + Point2D(rx, ry))
+    private func projectedRoundedBoxBounds(_ box: Rect2D, cornerRadii: Size2D, halfWidth: Double,
+                                           penToLocal: Affine2D, toReference: Affine2D) throws -> Rect2D {
+        let halfSize = Point2D(box.size.width / 2, box.size.height / 2)
+        let center = toReference.map(box.origin + halfSize)
         guard center.x.isFinite, center.y.isFinite else { throw SVGError.invalidGeometry }
+        let rx = min(cornerRadii.width, halfSize.x), ry = min(cornerRadii.height, halfSize.y)
+        let innerX = halfSize.x - rx, innerY = halfSize.y - ry
+        // The inner rectangle and elliptical corners contribute independent extents.
+        let radii = Point2D(
+            abs(toReference.a) * innerX + abs(toReference.c) * innerY + hypot(toReference.a * rx, toReference.c * ry),
+            abs(toReference.b) * innerX + abs(toReference.d) * innerY + hypot(toReference.b * rx, toReference.d * ry))
         let penToReference = try Geometry64.compose(toReference, penToLocal)
-        // The ellipse and its stroke pen contribute separate projected extents.
-        let radii = Point2D(hypot(toReference.a * rx, toReference.c * ry), hypot(toReference.b * rx, toReference.d * ry))
         let extent = radii + roundPenPadding(halfWidth, toUser: penToReference)
         return try expandedStrokeBounds(.init(origin: center, size: .init(width: 0, height: 0)), padding: extent)
     }
@@ -1051,8 +1065,12 @@ final class SceneBuilder {
     }
 
     func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {
+        try shapeOutline(shape, id: id, usingSceneAncestry: usingSceneAncestry).path
+    }
+
+    private func shapeOutline(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> Shapes.Outline {
         var lengths: ShapeFontLengths?
-        return try shape.path { units, basis in
+        return try shape.outline { units, basis in
             try shapeLengthContext(shape, id: id, usingSceneAncestry: usingSceneAncestry,
                                    units: units, basis: basis, lengths: &lengths)
         }

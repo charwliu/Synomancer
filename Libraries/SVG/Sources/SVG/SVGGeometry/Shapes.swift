@@ -95,16 +95,21 @@ struct Shapes {
                       verticalInlineAxis: style.verticalViewportInlineAxis, fontContext: fontContext)
     }
 
+    struct Outline {
+        let path: [PathElement2D]
+        var cornerRadii: Size2D? = nil
+    }
+
     /**
-     * @brief 生成当前元素对应的矢量路径元素数组。
+     * @brief 生成当前元素的矢量路径和已钳制的矩形圆角半径。
      * @param fontContext 图形属性使用字体相对单位时的求值环境。
      *
-     * @return 若元素已存在预解析几何则直接返回，否则根据元素类型（`rect`/`circle`/`ellipse`/`line`）构造路径。
+     * @return 预解析或按元素类型生成的路径，以及圆角矩形所用的半径。
      * @throws SVGError.invalidGeometry 当路径边界溢出或线段坐标无效时抛出。
      * @throws SVGError.unsupported 当元素标签不是受支持的图形类型时抛出。
      */
-    func path(fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> [PathElement2D] {
-        if let path = node.geometry { return path }
+    func outline(fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> Outline {
+        if let path = node.geometry { return .init(path: path) }
         func length(_ key: String, _ basis: Double) throws -> Double? {
             guard let token = style[key]?.tokens ?? node.attributes[key] else { return nil }
             let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -125,17 +130,20 @@ struct Shapes {
         switch node.name {
         case "rect":
             guard let w = try length("width", user.width), w > 0,
-                  let h = try length("height", user.height), h > 0 else { return [] }
+                  let h = try length("height", user.height), h > 0 else { return .init(path: []) }
             let (rx, ry) = try radii()
-            return try Self.rounded(length("x", user.width) ?? 0, length("y", user.height) ?? 0, w, h, rx, ry)
+            let x = try length("x", user.width) ?? 0, y = try length("y", user.height) ?? 0
+            let corners = Size2D(width: min(rx, w / 2), height: min(ry, h / 2))
+            let path = try Self.rounded(x, y, w, h, rx, ry)
+            return .init(path: path, cornerRadii: corners.width > 0 && corners.height > 0 ? corners : nil)
         case "circle", "ellipse":
             let rx, ry: Double
             if node.name == "circle" {
-                guard let r = try length("r", user.diagonal), r > 0 else { return [] }
+                guard let r = try length("r", user.diagonal), r > 0 else { return .init(path: []) }
                 (rx, ry) = (r, r)
             } else {
                 (rx, ry) = try radii()
-                guard rx > 0, ry > 0 else { return [] }
+                guard rx > 0, ry > 0 else { return .init(path: []) }
             }
             let outline = try Self.rounded((length("cx", user.width) ?? 0) - rx,
                                            (length("cy", user.height) ?? 0) - ry,
@@ -145,10 +153,10 @@ struct Shapes {
             guard outline.count == 6, case .cubic(_, _, let right) = outline[1] else {
                 throw SVGError.invalidGeometry
             }
-            return [.move(right), outline[2], outline[3], outline[4], outline[1], .close]
+            return .init(path: [.move(right), outline[2], outline[3], outline[4], outline[1], .close])
         case "line":
-            return try [.move(Point2D(length("x1", user.width) ?? 0, length("y1", user.height) ?? 0)),
-                        .line(Point2D(length("x2", user.width) ?? 0, length("y2", user.height) ?? 0))]
+            return try .init(path: [.move(Point2D(length("x1", user.width) ?? 0, length("y1", user.height) ?? 0)),
+                                    .line(Point2D(length("x2", user.width) ?? 0, length("y2", user.height) ?? 0))])
         default: throw SVGError.unsupported(node.name)
         }
     }

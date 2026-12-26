@@ -1154,6 +1154,46 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantRoundedRectanglesMatchesExplicitPixels() async throws {
+        let width = 128, height = 100
+        let cases = [
+            ("rotated", """
+            <rect id="shape" x="-30" y="-10" width="60" height="20" rx="8" ry="6"
+                  fill="none" stroke="blue" stroke-width="10"/>
+            """, "matrix(.6 .8 -.8 .6 64 50)", 21.4 + sqrt(46.08), 72, 44, 82, 74),
+            ("reflected-non-scaling", """
+            <rect id="shape" x="-20" y="-10" width="40" height="20" rx="8" ry="6"
+                  fill="none" stroke="blue" stroke-width="10" vector-effect="non-scaling-stroke"/>
+            """, "matrix(-1 0 1 3 64 50)", 31.0, 44, 50, 74, 80),
+            ("clamped-fill", "<rect id='shape' x='-20' y='-10' width='40' height='20' rx='100' ry='6' fill='blue'/>",
+             "matrix(.6 0 .8 2 64 50)", 3.2 + sqrt(167.04), 64, 50, 70, 67),
+        ]
+        for (name, shape, transform, radius, insideX, insideY, outsideX, outsideY) in cases {
+            func drawing(clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  <defs>
+                    \(shape)
+                    <clipPath id="circle"><circle cx="64" cy="50" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#shape" transform="\(transform)"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#circle)")
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "affine-rounded-rect-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "affine-rounded-rect-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            for pixels in [systemPixels, metalPixels] {
+                XCTAssertEqual(pixels[4 * (insideY * width + insideX) + 3], 255, name)
+                XCTAssertEqual(pixels[4 * (outsideY * width + outsideX) + 3], 0, name)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

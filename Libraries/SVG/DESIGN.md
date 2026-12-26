@@ -3387,6 +3387,22 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [圆与椭圆几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十三阶段 仿射后代圆角矩形的圆形裁剪
+
+继续复核 `circle-shorthand-with-stroke-box.svg` 的描边参考盒。路径生成保留圆角矩形
+实际使用的半径，包括自动回退和半边长钳制。求裁剪容器坐标系的描边框时，场景把圆角
+矩形分解为内矩形与椭圆圆角，分别投影它们的轴向范围，再合入同坐标系的描边画笔。
+圆与椭圆的内矩形退化为一点，可复用同一计算。直角矩形沿用已有的描边盒估算。
+[SVG 2 圆角矩形](https://www.w3.org/TR/SVG2/shapes.html#RectElement) ·
+[SVG 2 包围盒的目标坐标系](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+独立对照覆盖旋转描边、镜像斜切下的非缩放描边，以及圆角半径钳制后的填充矩形。三例
+裁剪圆的圆心均为 `(64,50)`，半径分别为 `21.4 + sqrt(46.08)`、31 和 `3.2 + sqrt(167.04)`。
+修复前半径分别为 33、35、20。在系统与 Metal 后端分别使用显式裁剪圆核对整图 RGBA，
+三个圆外样点的 Alpha 由 255 变为 0，圆内样点保持 255。
+[圆角矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
