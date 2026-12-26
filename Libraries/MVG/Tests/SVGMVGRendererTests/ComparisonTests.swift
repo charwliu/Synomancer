@@ -1246,6 +1246,73 @@ extension ComparisonTests {
         }
     }
 
+    func testTurbulencePreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
+        let area = #"x="6.5" y="10.5" width="14" height="8""#
+        let flat = #"type="fractalNoise" numOctaves="0" baseFrequency="0.08""#
+        let variants = [
+            ("explicit", flat, area, "", clipped, 0.5),
+            ("implicit", #"type="fractalNoise" numOctaves="2" baseFrequency="0""#, "", "", region, 0.5),
+            ("named", flat, area,
+             #"<feFlood flood-color="red"/><feOffset in="noise"/><feGaussianBlur stdDeviation="0"/>"#, clipped, 0.5),
+            ("negative-octaves", #"type="fractalNoise" numOctaves="-1""#, area, "", clipped, 0.0),
+            ("zero-turbulence", #"numOctaves="0" baseFrequency="0.08""#, area, "", clipped, 0.0),
+            ("new-coverage", flat, area, #"<feComposite operator="arithmetic" k4="1"/>"#, region, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 9, height: 9),
+                     try PixelRegion(x: 16, y: 14, width: 10, height: 10)]
+        for (label, noise, placement, after, expected, value) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16"
+                        color-interpolation-filters="sRGB">
+                  <feTurbulence \(noise) \(placement) result="noise"/>
+                  \(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "noise-coverage-\(label)", regions: crops) { x, y in
+                let coverage = self.pixelCoverage(x, y, in: expected)
+                let channel = UInt8((255 * value * value * coverage).rounded())
+                let alpha = UInt8((255 * value * coverage).rounded())
+                return [channel, channel, channel, alpha]
+            }
+        }
+    }
+
+    func testStitchedTurbulencePreservesFractionalOutputCoverage() async throws {
+        // 120 user units at the adjusted frequency 1/30 give four cells.
+        // The fractional origin still selects lattice cell (1, 1).
+        let area = CGRect(x: 40.5, y: 40.5, width: 120, height: 120)
+        let drawing = try scene("""
+        <svg width="176" height="176">
+          <defs>
+            <filter id="f" filterUnits="userSpaceOnUse" x="40.5" y="40.5" width="132" height="132"
+                    color-interpolation-filters="sRGB">
+              <feTurbulence baseFrequency="0.03" stitchTiles="stitch" x="40.5" y="40.5" width="120" height="120"/>
+            </filter>
+          </defs>
+          <rect width="176" height="176" filter="url(#f)"/>
+        </svg>
+        """)
+        let crops = [try PixelRegion(x: 38, y: 38, width: 25, height: 27),
+                     try PixelRegion(x: 144, y: 145, width: 23, height: 24)]
+        try await checkReferencePixels(drawing, label: "noise-coverage-stitched", regions: crops) { x, y in
+            let coverage = self.pixelCoverage(x, y, in: area)
+            guard coverage > 0 else { return [0, 0, 0, 0] }
+            let centerX = (max(Double(x), area.minX) + min(Double(x + 1), area.maxX)) * 0.5
+            let centerY = (max(Double(y), area.minY) + min(Double(y + 1), area.maxY)) * 0.5
+            let color = StitchedNoise.sample(latticeX: centerX / 30, latticeY: centerY / 30)
+            let alpha = min(1, color.w) * coverage
+            return (0..<3).map { UInt8((255 * min(1, color[$0]) * alpha).rounded()) }
+                + [UInt8((255 * alpha).rounded())]
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

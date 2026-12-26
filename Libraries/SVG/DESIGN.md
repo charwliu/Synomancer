@@ -2658,6 +2658,22 @@ Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六
 结果与零半径模糊、隐式区域、无效指数、后续新覆盖率和 Metal 局部重放。
 [独立光照 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十一阶段 feTurbulence 输出裁剪
+
+第 150 阶段的 19 个噪声用例中，固定 PNG 的包围盒频率及拼接占位图两个差异都通过已有
+独立对照。resvg 0.51.0 原样重绘中，包围盒频率和负八度数两个差异继续按显式用户坐标
+和透明输出对照核查。
+
+有效的 `feTurbulence` 在生成像素时应用可见子区域的覆盖率。省略子区域时，生成器仍使用
+滤镜域计算覆盖率。最终合成直接使用已经裁剪的像素，命名结果、零偏移和零半径模糊透传
+该覆盖率。无效值生成透明结果，后续重新生成像素的原语按自身输出裁剪。
+
+恒定分形噪声的直通颜色和 Alpha 均为 0.5，独立对照先按像素与矩形的交集计算覆盖率，
+再求预乘 RGBA。修复前，共用半像素边界的 Alpha 为 32，参考为 64。非恒定拼接噪声
+复用独立的四周期格点，在每个像素与子区域交集的中心取样，再乘交集面积。系统和 Metal
+分别以该参考核对整图，Metal 另核对跨边界的局部重放。
+[独立 Alpha 与拼接噪声对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

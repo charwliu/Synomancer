@@ -731,6 +731,7 @@ extension SceneBuilder {
                 }
             case "feTurbulence":
                 if let info = try turbulence(a, map: map, tile: declaredArea, visible: visible) {
+                    resultsWithOutputCrop.insert(start)
                     options.turbulence[start] = info
                     steps.append(.colorMatrix(identityRGBA))
                 } else {

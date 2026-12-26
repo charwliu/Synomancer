@@ -158,7 +158,7 @@ enum ResvgPixelReference: String {
     private static func byte(_ v: Double) -> UInt8 { UInt8((255 * min(1, max(0, v))).rounded()) }
 }
 
-private enum StitchedNoise {
+enum StitchedNoise {
     // SVG seed 0 initializes Park–Miller to 1. These are the unnormalized
     // RGBA vector pairs for lattice indices x,y in 1...4, after permutation.
     // The 120-unit tile fits four periods at the adjusted frequency 1/30.
@@ -182,7 +182,10 @@ private enum StitchedNoise {
     static func sample(x: Int, y: Int) -> SIMD4<Double> {
         // 2.5 device pixels per user unit. Evaluate the four corner basis
         // terms and wrap the corner indices on the opposite edges of the tile.
-        let u = (Double(x) + 0.5) / 75, v = (Double(y) + 0.5) / 75
+        sample(latticeX: (Double(x) + 0.5) / 75, latticeY: (Double(y) + 0.5) / 75)
+    }
+
+    static func sample(latticeX u: Double, latticeY v: Double) -> SIMD4<Double> {
         let ix = Int(u), iy = Int(v)
         let f = u - Double(ix), g = v - Double(iy)
         let wx = f * f * (3 - 2 * f), wy = g * g * (3 - 2 * g)
