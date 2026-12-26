@@ -120,10 +120,30 @@ package struct LayerTurbulence: Sendable {
     }
 }
 
+package struct LayerDisplacement: Sendable {
+    let source, map: Int
+    let sourceAlpha, mapAlpha: Bool
+    let scale: SIMD2<Double>
+    let channels: SIMD2<Int>
+    let area: Rect2D
+
+    package init(source: Int, map: Int, sourceAlpha: Bool, mapAlpha: Bool,
+                 scale: SIMD2<Double>, channels: SIMD2<Int>, area: Rect2D) {
+        self.source = source
+        self.map = map
+        self.sourceAlpha = sourceAlpha
+        self.mapAlpha = mapAlpha
+        self.scale = scale
+        self.channels = channels
+        self.area = area
+    }
+}
+
 package enum LayerFilter: Sendable {
     case tile(input: Rect2D, output: Rect2D)
     case turbulence(LayerTurbulence, linear: Bool)
     case convolve(LayerConvolution, linear: Bool)
+    case displace(LayerDisplacement, linear: Bool)
     case lighting(LayerLighting, linear: Bool)
     case componentTransfer([LayerChannelFunction], linear: Bool)
     case composite(LayerComposite, linear: Bool)
@@ -177,6 +197,11 @@ struct EffectLayer: Sendable {
                 let dx = x * scale.x, dy = y * scale.y
                 border += .init(aligned ? abs(dx.rounded()) : ceil(abs(dx)),
                                 aligned ? abs(dy.rounded()) : ceil(abs(dy)))
+            case .displace(let pass, _):
+                // The map is read at the output pixel. The source can move
+                // by half the scale in either direction, plus interpolation.
+                let reach = pass.scale * scale * 0.5
+                border += .init(ceil(abs(reach.x)), ceil(abs(reach.y)))
             case .gaussian(let x, let y, _):
                 let sigma = SIMD2(x, y) * scale
                 for axis in 0..<2 where sigma[axis] != 0 {

@@ -211,6 +211,11 @@ private final class Builder {
             }
             return .matrix(values, linear: !options.sRGBSteps.contains(index), clamp: options.cssFunctions)
         case .blend(let input, let mode):
+            if let info = options.displacements[index] {
+                return .displace(.init(source: info.source, map: input, sourceAlpha: info.sourceAlpha,
+                    mapAlpha: info.mapAlpha, scale: info.scale, channels: info.channels, area: info.area),
+                    linear: !options.sRGBSteps.contains(index))
+            }
             if let info = options.composites[index] {
                 let operation: LayerComposite.Operation = switch info.operation {
                 case .over: .over

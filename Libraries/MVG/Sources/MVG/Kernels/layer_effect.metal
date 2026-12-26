@@ -279,6 +279,26 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
         case 16:
             a = convolve(src, xy, a.a, p);
             break;
+        case 21: {
+            float2 lo = max(float2(xy), float2(p[8], p[9]));
+            float2 hi = min(float2(xy) + 1, float2(p[10], p[11]));
+            float2 coverage = saturate(hi - lo);
+            float4 control = other.read(xy);
+            control.rgb = (control.a > 0 && p[7] == 0)
+                ? saturate(filter_transfer(control.rgb / control.a, p[5])) : float3(0);
+            float2 selected = float2(control[uint(p[3])], control[uint(p[4])]);
+            float2 delta = (selected - 0.5f) * float2(p[1], p[2]);
+            int2 extent = int2(src.get_width(), src.get_height());
+            a = float4(0);
+            if (all(coverage > 0) && all(delta > -float2(xy) - 1) && all(delta < float2(extent) - float2(xy))) {
+                // Separate the integer position from the fractional offset
+                // so replaying a tile does not change its interpolation.
+                int2 tap = int2(xy) + int2(floor(delta));
+                a = convolution_sample(src, tap, fract(delta), extent, 2, false) * (coverage.x * coverage.y);
+                if (p[6] != 0) a.rgb = 0;
+            }
+            break;
+        }
         case 17: {
             float2 lo = max(float2(xy), float2(p[5], p[6]));
             float2 hi = min(float2(xy) + 1, float2(p[7], p[8]));

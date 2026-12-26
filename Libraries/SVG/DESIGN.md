@@ -2865,6 +2865,25 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 模糊透传、较窄子区域、未裁剪输入，以及膨胀后的新边界。
 [形态滤镜的独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十四阶段 Alpha 变换与位移图
+
+`feColorMatrix` 和 `feComponentTransfer` 共用输入覆盖率判断。透明输入仍得到零 Alpha，且当前
+子区域完整包含已裁剪的输入时，场景构建把该范围传给后续引用与最终合成。会在透明像素上生成
+Alpha 的矩阵和传递函数继续裁剪自己的输出。独立对照中，半透明白色的半像素边缘在 Alpha
+减半后应为 32。修复前系统和 Metal 在相同区域、默认区域和命名引用三种路径上均输出 16。
+
+`feDisplacementMap` 分别解析 `in` 和 `in2`。`scale` 以 `primitiveUnits` 的坐标转换到各轴，
+通道默认 A。系统和 Metal 在当前像素读取地图，按 `color-interpolation-filters` 解码地图的直通
+通道，再按所得偏移对预乘源像素做双线性逆向采样。源像素保留原工作色彩空间，超出源表面的
+样本为透明黑。输出在原语子区域裁剪一次。零位移沿用共享的输入透传与裁剪，Metal 局部
+重放按各轴最大位移和插值范围扩张采样。
+[Filter Effects 规范的位移图定义](https://www.w3.org/TR/filter-effects-1/#feDisplacementMapElement)
+
+固定测试集的 `feDisplacementMap/simple-case.svg` 只有边框。实际位移由独立像素用例验证，
+覆盖直通地图、分数位移、分数子区域、包围盒单位、linearRGB、透明地图像素、SourceAlpha、
+默认输入和选择器、零位移及非法参数。保留原固定 PNG 和像素阈值。
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -433,6 +433,18 @@ extension RasterPlan {
                 try step(&self, [12, Float(pass.operation.rawValue), transfer(linear),
                                  pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
                                  k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w], other: results[pass.backdrop])
+            case .displace(let pass, let linear):
+                guard results.indices.contains(pass.source), results.indices.contains(pass.map),
+                      (0...3).contains(pass.channels.x), (0...3).contains(pass.channels.y) else {
+                    throw MVGError.invalidResource
+                }
+                guard rect.width * rect.height <= 64_000_000 else { throw MVGError.capacityExceeded }
+                let distance = pass.scale * layer.scale
+                let box = pixelBounds(pass.area)
+                output = results[pass.source]
+                try step(&self, [21, Float(distance.x), Float(distance.y), Float(pass.channels.x), Float(pass.channels.y),
+                                 transfer(linear), pass.sourceAlpha ? 1 : 0, pass.mapAlpha ? 1 : 0,
+                                 box.x, box.y, box.z, box.w], other: results[pass.map])
             case .blend(let i, let blend, let linear, let savedIsFront):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
                 let backdrop = savedIsFront ? output : results[i]

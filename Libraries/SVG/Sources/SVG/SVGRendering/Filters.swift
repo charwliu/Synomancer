@@ -321,15 +321,27 @@ extension SceneBuilder {
         return functions
     }
 
-    private func transferPreservesAlpha(_ function: SVGChannelFunction) -> Bool {
+    private func transferKeepsZeroAlpha(_ function: SVGChannelFunction) -> Bool {
         switch function {
-        case .identity, .linear(1, 0), .gamma(1, 1, 0):
-            return true
-        case .table(let values, false) where values.count > 1:
-            let intervals = Double(values.count - 1)
-            return values.enumerated().allSatisfy { index, value in value == Double(index) / intervals }
-        default:
-            return false
+        case .identity: return true
+        case .linear(_, let intercept): return intercept <= 0
+        case .table(let values, _): return (values.first ?? 0) <= 0
+        case .gamma(let amplitude, let exponent, let offset):
+            // Metal stores the exponent as Float. Zero and negative exponents
+            // can produce opacity at a transparent pixel.
+            return (amplitude == 0 || Float(exponent) > 0) && offset <= 0
+        }
+    }
+
+    private func appendFilterCopy(_ input: FilterOperand, area: Rect2D?,
+                                  steps: inout [SVGFilter], options: inout SVGFilterOptions) {
+        if !input.alpha && area == nil {
+            options.references[steps.count] = input.index
+            steps.append(.offset(.zero))
+        } else {
+            options.composites[steps.count] = SVGComposite(source: input.index, sourceAlpha: input.alpha,
+                backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+            steps.append(.blend(input: input.index, mode: "arithmetic"))
         }
     }
 
@@ -340,15 +352,7 @@ extension SceneBuilder {
             return
         }
         if inputs.count == 1 {
-            if !back.alpha && area == nil {
-                options.references[steps.count] = back.index
-                steps.append(.offset(.zero))
-            } else {
-                // Copy a single input with the same alpha and clip rules as feComposite.
-                options.composites[steps.count] = SVGComposite(source: back.index, sourceAlpha: back.alpha,
-                    backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
-                steps.append(.blend(input: back.index, mode: "arithmetic"))
-            }
+            appendFilterCopy(back, area: area, steps: &steps, options: &options)
             return
         }
         for i in 1..<inputs.count {
@@ -520,7 +524,7 @@ extension SceneBuilder {
         var standard: [String: Int] = [:]
         var alphaSurfaces: [Int: Int] = [:]
         let inputless: Set<String> = ["feFlood", "feImage", "feTurbulence"]
-        let multipleInputs: Set<String> = ["feBlend", "feComposite", "feMerge"]
+        let multipleInputs: Set<String> = ["feBlend", "feComposite", "feDisplacementMap", "feMerge"]
         let alignsTileOffsets = filter.children.contains { document.nodes[$0].name == "feTile" }
         var areas: [Int: Rect2D] = [:]
         var croppedResults: Set<Int> = []
@@ -541,7 +545,7 @@ extension SceneBuilder {
             if inputless.contains(node.name) { return false }
             if node.attributes["in"] == "SourceAlpha" ||
                 (!first && node.attributes["in"] == "SourceGraphic") { return true }
-            if node.name == "feBlend" {
+            if node.name == "feBlend" || node.name == "feDisplacementMap" {
                 return first || ["SourceGraphic", "SourceAlpha"].contains(node.attributes["in2"] ?? "")
             }
             return node.name == "feComposite" || node.name == "feMerge"
@@ -637,11 +641,11 @@ extension SceneBuilder {
             let input = inputArea(a["in"], previous)
             let hasArea = subregionKeys.contains { a[$0] != nil }
             var defaults = region
-            if !areas.isEmpty, alignsTileOffsets || hasIsolatedPaintBlur || node.name == "feGaussianBlur" {
+            if !areas.isEmpty, alignsTileOffsets || hasIsolatedPaintBlur || node.name == "feGaussianBlur" || node.name == "feDisplacementMap" {
                 switch node.name {
                 case "feTile", "feImage", "feFlood", "feTurbulence":
                     defaults = region
-                case "feBlend", "feComposite":
+                case "feBlend", "feComposite", "feDisplacementMap":
                     defaults = try input.union(inputArea(a["in2"], previous))
                 case "feMerge":
                     let inputs = try document.nodes[child].children.compactMap { id -> Rect2D? in
@@ -675,8 +679,8 @@ extension SceneBuilder {
             let start = steps.count
             var encoded = false
             var cropped = false
-            var preservesAlpha = false
-            if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
+            var keepsZeroAlpha = false
+            if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow", "feDisplacementMap"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
                 case "srgb": encoded = true
@@ -840,11 +844,33 @@ extension SceneBuilder {
                 let functions = try componentTransfer(child)
                 options.transfers[start] = functions
                 steps.append(.colorMatrix(identityRGBA))
-                preservesAlpha = transferPreservesAlpha(functions[3])
+                keepsZeroAlpha = transferKeepsZeroAlpha(functions[3])
             case "feColorMatrix":
                 let matrix = try colorMatrix(a)
                 steps.append(.colorMatrix(matrix))
-                preservesAlpha = matrix.suffix(5).elementsEqual(identityRGBA.suffix(5))
+                // Both backends read transparent input as straight RGBA zero.
+                keepsZeroAlpha = matrix[19] <= 0
+            case "feDisplacementMap":
+                let source = try resolve(a["in"], previous: previous)
+                let value = try filterNumbers(a["scale"], count: 1).first ?? 0
+                let scale = SIMD2(map.a, map.d) * value
+                guard scale.x.isFinite, scale.y.isFinite else { throw SVGError.invalidGeometry }
+                if scale == .zero {
+                    let inherited = inheritedOutputCrop(at: source.index, within: visible)
+                    let area = needsClip && inherited == nil ? visible : nil
+                    outputCropRegions[steps.count] = area ?? inherited
+                    appendFilterCopy(source, area: area, steps: &steps, options: &options)
+                } else {
+                    let control = try resolve(a["in2"], previous: previous)
+                    let channels = ["R", "G", "B", "A"]
+                    let x = a["xChannelSelector"].flatMap { channels.firstIndex(of: $0) } ?? 3
+                    let y = a["yChannelSelector"].flatMap { channels.firstIndex(of: $0) } ?? 3
+                    let slot = steps.count
+                    options.displacements[slot] = SVGDisplacement(source: source.index, sourceAlpha: source.alpha,
+                        mapAlpha: control.alpha, scale: scale, channels: .init(x, y), area: visible)
+                    outputCropRegions[slot] = visible
+                    steps.append(.blend(input: control.index, mode: "displacement"))
+                }
             case "feMerge":
                 var operands: [FilterOperand] = []
                 for id in node.children {
@@ -907,8 +933,8 @@ extension SceneBuilder {
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
-            // Color operations that leave alpha unchanged keep the input's edge coverage.
-            if preservesAlpha, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+            // Changing alpha in place cannot expand coverage if zero remains zero.
+            if keepsZeroAlpha, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
                 outputCropRegions[steps.count - 1] = inputCrop
                 cropped = true
             }

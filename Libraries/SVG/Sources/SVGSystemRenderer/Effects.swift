@@ -348,6 +348,9 @@ extension Planner {
                 if let info = group.filterOptions.composites[index] {
                     guard results.indices.contains(info.source) else { throw SVGError.invalidDocument }
                     try filterComposite(results[info.source], results[i], out, info: info, linear: linear)
+                } else if let info = group.filterOptions.displacements[index] {
+                    guard results.indices.contains(info.source) else { throw SVGError.invalidDocument }
+                    try displace(results[info.source], map: results[i], output: out, rect: rect, info: info, linear: linear)
                 } else {
                     let savedIsFront = group.filterOptions.foregroundInputs.contains(index)
                     try filterBlend(savedIsFront ? results[i] : layer, savedIsFront ? layer : results[i],

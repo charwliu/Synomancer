@@ -1585,6 +1585,126 @@ extension ComparisonTests {
         }
     }
 
+    func testHalfAlphaKeepsCoverageOfAlreadyClippedInput() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 11.5, y: 13.5, width: 6, height: 4)
+        let expanded = CGRect(x: 8.5, y: 9.5, width: 24, height: 16)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let narrower = #"x="11.5" y="13.5" width="6" height="4""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let selectInk = #"<feFlood flood-color="lime"/><feGaussianBlur in="ink" \#(enclosing) stdDeviation="0"/>"#
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for kind in ["matrix", "transfer"] {
+            func effect(_ attributes: String, gain: Double = 0.5, bias: Double = 0) -> String {
+                if kind == "matrix" {
+                    return #"<feColorMatrix \#(attributes) values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 \#(gain) \#(bias)"/>"#
+                }
+                return #"<feComponentTransfer \#(attributes)><feFuncA type="linear" slope="\#(gain)" intercept="\#(bias)"/></feComponentTransfer>"#
+            }
+            let cases: [(String, String, CGRect, Bool)] = [
+                ("same", flood + effect(area), painted, false),
+                ("implicit", flood + effect(""), painted, false),
+                ("named", flood + #"<feFlood flood-color="lime"/>"# +
+                    effect(#"in="paint" \#(enclosing) result="ink""#) + selectInk, painted, false),
+                ("narrower", flood + effect(narrower), inner, false),
+                ("unclipped", effect(narrower), inner, false),
+                ("generates-alpha", flood + effect(enclosing, gain: 0, bias: 0.25), expanded, true),
+            ]
+            for (label, primitives, bounds, generatesAlpha) in cases {
+                let drawing = try scene("""
+                <svg width="44" height="40">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                    \(primitives)
+                  </filter>
+                  <rect width="44" height="40" fill="white" fill-opacity="0.5" filter="url(#f)"/>
+                </svg>
+                """)
+                try await checkReferencePixels(drawing, label: "half-alpha-\(kind)-\(label)", regions: crops) { x, y in
+                    let alpha = UInt8((255 * 0.25 * self.pixelCoverage(x, y, in: bounds)).rounded())
+                    let rgb = generatesAlpha && self.pixelCoverage(x, y, in: painted) == 0 ? 0 : alpha
+                    return [rgb, rgb, rgb, alpha]
+                }
+            }
+        }
+    }
+
+    func testDisplacementMapMatchesIndependentPixelGeometry() async throws {
+        typealias Coverage = (Int, Int) -> Double
+        let source = CGRect(x: 12, y: 12, width: 16, height: 8)
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let cropped = CGRect(x: 12.5, y: 15.5, width: 7, height: 3)
+        let clamp = #"x="12.5" y="15.5" width="7" height="3""#
+        let redMap = #"<feFlood flood-color="red" flood-opacity="0.5" result="map"/>"#
+        let blueMap = #"<feFlood width="16" flood-color="blue" result="map"/>"#
+        let clippedFlood = #"<feFlood x="8.5" y="10.5" width="12" height="10" flood-color="red" flood-opacity="0.5" result="paint"/>"#
+        let selectMove = #"<feFlood flood-color="lime"/><feGaussianBlur in="moved" stdDeviation="0"/>"#
+        func displaced(dx: Double, dy: Double, clip: CGRect? = nil) -> Coverage {
+            let moved = source.offsetBy(dx: dx, dy: dy)
+            return { x, y in
+                let window = clip.map { self.pixelCoverage(x, y, in: $0) } ?? 1
+                return self.pixelCoverage(x, y, in: moved) * window
+            }
+        }
+        let linearGray = pow((128.0 / 255 + 0.055) / 1.055, 2.4)
+        let cases: [(String, String, String, Bool, Coverage)] = [
+            ("straight-map", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="4" xChannelSelector="R" yChannelSelector="G"/>"#,
+             false, displaced(dx: -2, dy: 2)),
+            ("bilinear-clip", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="3" xChannelSelector="R" yChannelSelector="G" \#(clamp) result="moved"/>"# + selectMove,
+             false, displaced(dx: -1.5, dy: 1.5, clip: cropped)),
+            ("bilinear-edge", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="3" xChannelSelector="R" yChannelSelector="G"/>"#,
+             false, displaced(dx: -1.5, dy: 1.5)),
+            ("box-units", "objectBoundingBox", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="0.25" xChannelSelector="R" yChannelSelector="G"/>"#,
+             false, displaced(dx: -2, dy: 1)),
+            ("linear-map", "userSpaceOnUse", ##"<feFlood flood-color="#808080" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="4" xChannelSelector="R" yChannelSelector="G" color-interpolation-filters="linearRGB"/>"##,
+             false, displaced(dx: 2 - 4 * linearGray, dy: 2 - 4 * linearGray)),
+            ("transparent-map-texels", "userSpaceOnUse", blueMap + #"<feDisplacementMap in="SourceAlpha" in2="map" scale="-4" xChannelSelector="B"/>"#,
+             true, { x, y in displaced(dx: x < 16 ? 2 : -2, dy: x < 16 ? 2 : -2)(x, y) }),
+            ("implicit-inputs", "userSpaceOnUse", #"<feDisplacementMap scale="4"/>"#, false, { x, y in
+                let direction = self.pixelCoverage(x, y, in: source) > 0 ? -2.0 : 2.0
+                return displaced(dx: direction, dy: direction)(x, y)
+            }),
+            ("zero-scale", "userSpaceOnUse", clippedFlood + #"<feDisplacementMap in="paint" scale="0" x="8.5" y="10.5" width="12" height="10" result="moved"/>"# + selectMove,
+             false, { x, y in 0.5 * self.pixelCoverage(x, y, in: painted) }),
+            ("invalid-scale", "userSpaceOnUse", #"<feDisplacementMap scale="4px"/>"#,
+             false, displaced(dx: 0, dy: 0)),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (name, units, primitives, alphaOnly, coverage) in cases {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <filter id="f" filterUnits="userSpaceOnUse" primitiveUnits="\(units)" x="0" y="0" width="44" height="40"
+                      color-interpolation-filters="sRGB">
+                \(primitives)
+              </filter>
+              <rect x="12" y="12" width="16" height="8" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "displacement-\(name)", regions: crops) { x, y in
+                let alpha = UInt8((255 * coverage(x, y)).rounded())
+                return [alphaOnly ? 0 : alpha, 0, 0, alpha]
+            }
+        }
+        let chained = try scene("""
+        <svg width="44" height="40">
+          <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8" width="24" height="24"
+                  color-interpolation-filters="sRGB">
+            <feFlood flood-color="red" result="map"/>
+            <feDisplacementMap in="SourceGraphic" in2="map" scale="8" xChannelSelector="R" yChannelSelector="G"/>
+            <feOffset dx="3"/>
+          </filter>
+          <rect x="12" y="12" width="16" height="8" fill="red" filter="url(#f)"/>
+        </svg>
+        """)
+        let moved = CGRect(x: 11.5, y: 16, width: 15.5, height: 8)
+        try await checkReferencePixels(chained, label: "displacement-default-clip-before-offset", regions: crops) { x, y in
+            let alpha = UInt8((255 * self.pixelCoverage(x, y, in: moved)).rounded())
+            return [alpha, 0, 0, alpha]
+        }
+    }
+
     func testZeroOffsetKeepsExistingFractionalCoverage() async throws {
         let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
         let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)

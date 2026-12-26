@@ -317,6 +317,15 @@ public enum SVGMaskMode: Sendable {
     public let input, output: Rect2D
 }
 
+@_spi(MVG) public struct SVGDisplacement: Sendable {
+    public let source: Int
+    public let sourceAlpha, mapAlpha: Bool
+    public let scale: SIMD2<Double>
+    // RGBA component indices for the x and y displacements.
+    public let channels: SIMD2<Int>
+    public let area: Rect2D
+}
+
 @_spi(MVG) public struct SVGTurbulence: Sendable {
     public let table: [UInt32]
     public let gradientX, gradientY: [SIMD4<Float>]
@@ -347,6 +356,7 @@ public enum SVGMaskMode: Sendable {
     // Authored offsets in a tile graph move raster cells before repetition.
     public internal(set) var pixelAlignedOffsets: Set<Int> = []
     public internal(set) var convolutions: [Int: SVGConvolution] = [:]
+    public internal(set) var displacements: [Int: SVGDisplacement] = [:]
     public internal(set) var lighting: [Int: SVGLighting] = [:]
     public internal(set) var transfers: [Int: [SVGChannelFunction]] = [:]
     public internal(set) var composites: [Int: SVGComposite] = [:]
