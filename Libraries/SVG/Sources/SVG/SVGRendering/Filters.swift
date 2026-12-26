@@ -811,17 +811,25 @@ extension SceneBuilder {
                     operands.append(try resolve(mergeNode.attributes["in"], previous: previous))
                 }
                 let inputsCropped = operands.allSatisfy { croppedResults.contains($0.index) }
+                var inheritedCrop: Rect2D?
+                for operand in operands {
+                    guard let crop = inheritedOutputCrop(at: operand.index, within: visible) else {
+                        inheritedCrop = nil
+                        break
+                    }
+                    inheritedCrop = try inheritedCrop.map { try $0.union(crop) } ?? crop
+                }
                 // A merge rectangle that contains the cropped inputs adds no
                 // coverage of its own. Applying it would darken a shared edge.
-                let redundantCrop = hasIsolatedPaintBlur && inputsCropped
-                    && intersection(defaults, visible) == intersection(defaults, region)
+                let redundantCrop = inheritedCrop != nil || (hasIsolatedPaintBlur && inputsCropped
+                    && intersection(defaults, visible) == intersection(defaults, region))
                 let needsOutputCrop = needsClip && !redundantCrop
                 let area = needsOutputCrop ? visible : nil
                 appendMerge(operands, area: area, steps: &steps, options: &options)
                 if !operands.isEmpty {
-                    outputCropRegions[steps.count - 1] = area
+                    outputCropRegions[steps.count - 1] = area ?? inheritedCrop
                 }
-                cropped = inputsCropped || needsOutputCrop
+                cropped = inheritedCrop != nil || inputsCropped || needsOutputCrop
             case "feComposite":
                 let area = needsClip ? visible : nil
                 let source = try resolve(a["in"], previous: previous)

@@ -1578,6 +1578,59 @@ extension ComparisonTests {
         }
     }
 
+    func testMergeKeepsCoverageOfAlreadyClippedInputs() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 24, height: 24)
+        let first = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let second = CGRect(x: 14.5, y: 12.5, width: 10, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let canvas = CGRect(x: 0, y: 0, width: 44, height: 40)
+        let same = #"x="8.5" y="10.5" width="12" height="10""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        let back = #"<feMergeNode in="first"/>"#
+        let front = #"<feMergeNode in="second"/>"#
+        let singleLayer = [(first, 0.5)]
+        let twoLayers = singleLayer + [(second, 0.25)]
+        let open = #"<feComposite in="SourceGraphic" operator="arithmetic" k4="0.25" result="open"/>"#
+        let selectMerged = #"<feFlood flood-color="red"/><feGaussianBlur in="merged" \#(enclosing) stdDeviation="0"/>"#
+        let variants: [(String, String, [(CGRect, Double)], CGRect?)] = [
+            ("single", #"<feMerge \#(same)>\#(back)</feMerge>"#, singleLayer, nil),
+            ("multiple", #"<feMerge \#(enclosing)>\#(back)\#(front)</feMerge>"#, twoLayers, nil),
+            ("implicit-region", #"<feMerge>\#(back)\#(front)</feMerge>"#, twoLayers, nil),
+            ("named", #"<feMerge \#(enclosing) result="merged">\#(back)\#(front)</feMerge>"# + selectMerged, twoLayers, nil),
+            ("narrower", #"<feMerge \#(narrower)>\#(back)</feMerge>"#, singleLayer, inner),
+            ("unclipped-branch", open + #"<feMerge \#(narrower)>\#(back)<feMergeNode in="open"/></feMerge>"#,
+             singleLayer + [(canvas, 0.25)], inner),
+            ("new-coverage", #"<feMerge \#(enclosing)>\#(back)\#(front)</feMerge>"#
+             + #"<feComposite operator="arithmetic" k4="1"/>"#, [(canvas, 1)], region),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, layers, clip) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  <feFlood \(same) flood-color="white" flood-opacity="0.5" result="first"/>
+                  <feFlood x="14.5" y="12.5" width="10" height="10" flood-color="white" flood-opacity="0.25" result="second"/>
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "merge-input-coverage-\(label)", regions: crops) { x, y in
+                let opacity = layers.reduce(0.0) { backdrop, layer in
+                    let front = layer.1 * self.pixelCoverage(x, y, in: layer.0)
+                    return front + backdrop * (1 - front)
+                }
+                let coverage = clip.map { self.pixelCoverage(x, y, in: $0) } ?? 1
+                let alpha = UInt8((255 * opacity * coverage).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

@@ -2769,6 +2769,21 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 以及继承 `feFlood` 子区域的位移链，并检查 Metal 局部重放与整图裁切。
 [独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十八阶段 feMerge 保留各分支的输入覆盖率
+
+第 157 阶段的三个 `feMerge` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。第 148 阶段
+验证了原语裁剪后的最终合成。这次用两个各自包含分数像素边缘的填色分支，核查合并原语
+是否又裁剪了分支已经覆盖的像素。单分支、多分支、默认子区域和命名透传四组用例在
+系统与 Metal 后端都把应为 64 的边缘 Alpha 降到了 32。
+
+当当前可见子区域完整包含每个分支已知的裁剪范围时，`feMerge` 复用这些覆盖率，
+并记录各分支裁剪范围的并集。后续命名结果和零半径模糊可以继续继承该范围。
+任一输入的裁剪范围未知，或当前子区域收紧时，沿用原有裁剪规则。
+
+七组独立 RGBA 对照分别计算各分支与像素的交集，再按源上公式求合并 Alpha。
+对照也覆盖更窄裁剪、夹有未裁剪输入的分支、后续生成新覆盖率，以及 Metal 局部重放。
+[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
