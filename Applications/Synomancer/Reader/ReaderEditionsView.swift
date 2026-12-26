@@ -7,8 +7,11 @@ struct ReaderEditionsView: View {
     let changed: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editions: [ReaderDerivedEPUB] = []
+    @State private var editingEdition: ReaderDerivedEPUB?
     @State private var busy = false
     @State private var error: String?
+    @State private var account: UUID?
+    private let cloud = ReaderCloudController.shared
     #if os(macOS)
     @State private var converter = ""
     @State private var importing = false
@@ -20,7 +23,17 @@ struct ReaderEditionsView: View {
                 Section(book.title) {
                     editionButton(nil, title: String(appLocalized: "Original AZW3"))
                     ForEach(editions) { edition in
-                        editionButton(edition, title: edition.converter)
+                        VStack(alignment: .leading, spacing: 5) {
+                            editionButton(edition, title: edition.details?.customTitle ?? edition.converter)
+                            if edition.details?.customTitle != nil {
+                                Text(verbatim: edition.converter).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let note = edition.details?.note, !note.isEmpty {
+                                Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Button("编辑版本信息…") { editingEdition = edition }
+                                .buttonStyle(.borderless)
+                        }
                     }
                 }
                 #if os(macOS)
@@ -47,8 +60,19 @@ struct ReaderEditionsView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.epub], onCompletion: importEPUB)
         #endif
         .task {
+            account = cloud.libraryRevision
             do { editions = try await library.derivedEPUBs(for: book.generation) }
             catch { self.error = error.localizedDescription }
+        }
+        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .sheet(item: $editingEdition) { edition in
+            ReaderRevisionDetailsEditor(id: edition.id, details: edition.details) { details in
+                guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                try await library.updateRevisionDetails(details, editionID: edition.id, kind: .epubRevision,
+                                                        scope: book.generation, expected: edition.details)
+                cloud.requestSync()
+                editions = try await library.derivedEPUBs(for: book.generation)
+            }
         }
     }
 
@@ -107,6 +131,7 @@ struct ReaderPDFVersionsView: View {
     @State private var archived: ReaderLibrary.PDFVersionHistory?
     @State private var confirmation: Change?
     @State private var replacement: ReaderLibrary.PDFOriginalReplacement?
+    @State private var editingRevision: ReaderPDFRevision?
 
     private enum Change {
         case replace(ReaderPDFRevision)
@@ -217,6 +242,16 @@ struct ReaderPDFVersionsView: View {
         .sheet(isPresented: $checkingFiles, onDismiss: reload) {
             ReaderFileAvailabilityView(scope: book.generation, account: account, openOriginal: show)
         }
+        .sheet(item: $editingRevision) { revision in
+            ReaderRevisionDetailsEditor(id: revision.id, details: revision.details) { details in
+                guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+                try await library.updateRevisionDetails(details, editionID: revision.id, kind: .pdfRevision,
+                                                        scope: scope, expected: revision.details)
+                cloud.requestSync()
+                try await loadHistory()
+            }
+        }
     }
 
     private func revisionRow(_ revision: ReaderPDFRevision, in history: ReaderLibrary.PDFVersionHistory) -> some View {
@@ -226,7 +261,8 @@ struct ReaderPDFVersionsView: View {
             ReaderBookFolder.Availability.File(state: .verified, url: $0.url, cloudAsset: false)
         }
         return VStack(alignment: .leading, spacing: 5) {
-            versionRow("修订 \(revision.id.prefix(8))", file: file, current: current, preview: copy.map { item in
+            versionRow("修订 \(revision.id.prefix(8))", name: revision.details?.customTitle,
+                       file: file, current: current, preview: copy.map { item in
                 {
                     runPreview {
                         try await library.openOfflineEdition(item, report: history.report, includingSelected: true)
@@ -235,7 +271,13 @@ struct ReaderPDFVersionsView: View {
             })
             Text("\(revision.createdAt.formatted()) · \(revision.pages.count) 页")
                 .font(.caption).foregroundStyle(.secondary)
+            if let note = revision.details?.note, !note.isEmpty {
+                Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
+                if revision.retired != true {
+                    Button("编辑版本信息…") { editingRevision = revision }
+                }
                 if history.report.book.supersededByPDFOriginal == nil, revision.retired != true,
                    revision.file.fingerprint != history.report.book.id {
                     Button("替换原件…") { confirmation = .replace(revision) }
@@ -252,11 +294,12 @@ struct ReaderPDFVersionsView: View {
         }
     }
 
-    private func versionRow(_ title: LocalizedStringKey, file: ReaderBookFolder.Availability.File?, current: Bool,
+    private func versionRow(_ title: LocalizedStringKey, name: String? = nil,
+                            file: ReaderBookFolder.Availability.File?, current: Bool,
                             preview: (() -> Void)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(title)
+                if let name { Text(verbatim: name) } else { Text(title) }
                 if current { Text("当前版本").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if file?.state == .verified, let preview {
@@ -325,5 +368,64 @@ struct ReaderPDFVersionsView: View {
             catch is CancellationError {}
             catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+private struct ReaderRevisionDetailsEditor: View {
+    let id: String
+    let save: @MainActor (ReaderRevisionDetails) async throws -> Void
+    let initialDetails: ReaderRevisionDetails
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var note: String
+    @State private var saving = false
+    @State private var error: String?
+
+    init(id: String, details: ReaderRevisionDetails?, save: @escaping @MainActor (ReaderRevisionDetails) async throws -> Void) {
+        self.id = id
+        self.save = save
+        let initialDetails = details ?? ReaderRevisionDetails(title: "", note: "")
+        self.initialDetails = initialDetails
+        _title = State(initialValue: initialDetails.title)
+        _note = State(initialValue: initialDetails.note)
+    }
+
+    var body: some View {
+        let details = ReaderRevisionDetails(title: title, note: note)
+        NavigationStack {
+            Form {
+                TextField("版本名称", text: $title)
+                TextField("版本备注", text: $note, axis: .vertical).lineLimit(3...8)
+                LabeledContent("记录 ID") { Text(verbatim: id).textSelection(.enabled) }
+                if !details.isValid {
+                    Text("版本名称最多 256 字节，备注最多 2,048 字节。").foregroundStyle(.red)
+                }
+                if let error { Text(verbatim: error).foregroundStyle(.red) }
+            }
+            .formStyle(.grouped)
+            .disabled(saving)
+            .navigationTitle("编辑版本信息")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        saving = true
+                        error = nil
+                        Task {
+                            defer { saving = false }
+                            do {
+                                try await save(details)
+                                dismiss()
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    .disabled(saving || !details.isValid || details == initialDetails)
+                }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 300)
+        #endif
     }
 }

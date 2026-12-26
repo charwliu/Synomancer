@@ -19,6 +19,7 @@ struct ReaderCloudSettingsView: View {
     @State private var removingBookSource: ReaderBookFolder.Location?
     @State private var showMigration = false
     @State private var showDirectHistory = false
+    @State private var showsSyncRecords = false
     @State private var readOnlyShelf = false
     @State private var renewingShelf = false
     @State private var folderIssue: String?
@@ -67,6 +68,7 @@ struct ReaderCloudSettingsView: View {
             if cloud.enabled {
                 Button("Sync Now", action: cloud.syncNow).disabled(cloud.isSyncing)
             }
+            Button("查看同步记录…") { showsSyncRecords = true }
         }
         #if os(iOS)
         // The settings Form hosts this entire stack in a single row.
@@ -107,6 +109,9 @@ struct ReaderCloudSettingsView: View {
                 loadError = error.localizedDescription
             }
             loadedLibraryRevision = revision
+        }
+        .sheet(isPresented: $showsSyncRecords) {
+            ReaderCloudRecordsView(account: cloud.libraryRevision)
         }
     }
 
@@ -301,6 +306,143 @@ struct ReaderCloudSettingsView: View {
             guard !Task.isCancelled, revision == cloud.libraryRevision else { return }
             folderIssue = error.localizedDescription
         }
+    }
+}
+
+private struct ReaderCloudRecordsView: View {
+    let account: UUID
+    private let cloud = ReaderCloudController.shared
+    private let pageSize = 60
+    @Environment(\.dismiss) private var dismiss
+    @State private var stage = ReaderCloudRecordStage.upload
+    @State private var search = ""
+    @State private var page = 0
+    @State private var records: [ReaderCloudRecordSummary] = []
+    @State private var error: String?
+    @State private var loadedQuery: Query?
+
+    private struct Query: Equatable {
+        let stage: ReaderCloudRecordStage
+        let search: String
+        let page: Int
+        let progressRevision: UUID
+    }
+
+    var body: some View {
+        let query = Query(stage: stage, search: search.trimmingCharacters(in: .whitespacesAndNewlines),
+                          page: page, progressRevision: cloud.progressRevision)
+        NavigationStack {
+            List {
+                Picker("同步状态", selection: $stage) {
+                    ForEach(ReaderCloudRecordStage.allCases, id: \.self) { stage in
+                        Text(stageTitle(stage)).tag(stage)
+                    }
+                }
+                if !cloud.recordIssues.isEmpty {
+                    DisclosureGroup("本次会话的同步错误") {
+                        ForEach(cloud.recordIssues) { issue in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(issue.stage == .upload ? "上传记录" : "接收记录").font(.headline)
+                                Text(issue.date, format: .dateTime.month().day().hour().minute().second())
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: issue.message).foregroundStyle(.red)
+                                identifier("记录 ID", issue.recordName)
+                                if let version = issue.version { identifier("记录版本", version) }
+                            }
+                        }
+                    }
+                }
+                Section(stageTitle(stage)) {
+                    if loadedQuery != query {
+                        ProgressView()
+                    } else if let error {
+                        Text(verbatim: error).foregroundStyle(.red)
+                    } else if records.isEmpty {
+                        Text("没有匹配的同步记录").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(records.prefix(pageSize)) { record in
+                            DisclosureGroup {
+                                identifier("记录 ID", record.id.recordID)
+                                identifier("记录版本", record.id.version)
+                                if let cloudVersion = record.cloudVersion, stage != .known {
+                                    identifier("已知云端版本", cloudVersion)
+                                }
+                                if let bytes = record.bytes {
+                                    LabeledContent("记录大小", value: bytes.formatted(.byteCount(style: .file)))
+                                } else if stage != .known {
+                                    Text("删除记录").foregroundStyle(.secondary)
+                                }
+                                if let issue = record.validationError {
+                                    Text(verbatim: issue).foregroundStyle(.red)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: record.revisionTitle ?? record.bookTitle ?? record.id.recordID)
+                                        .lineLimit(1)
+                                    if let bookTitle = record.bookTitle, record.revisionTitle != nil {
+                                        Text(verbatim: bookTitle).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text(verbatim: record.id.kind.rawValue).font(.caption).foregroundStyle(.secondary)
+                                    if record.validationError != nil {
+                                        Text("本地校验失败").font(.caption).foregroundStyle(.red)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if loadedQuery == query, error == nil, page > 0 || records.count > pageSize {
+                        HStack {
+                            Button("上一页") { page -= 1 }.disabled(page == 0)
+                            Spacer()
+                            Button("下一页") { page += 1 }.disabled(records.count <= pageSize)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "搜索书名、类型或记录 ID")
+            .navigationTitle("iCloud 同步记录")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+        }
+        .onChange(of: search) { page = 0 }
+        .onChange(of: stage) { page = 0 }
+        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .task(id: query) { await load(query) }
+        #if os(macOS)
+        .frame(minWidth: 580, minHeight: 420)
+        #endif
+    }
+
+    private func stageTitle(_ stage: ReaderCloudRecordStage) -> LocalizedStringKey {
+        switch stage {
+        case .upload: "待上传"
+        case .incoming: "待合并"
+        case .known: "已知云端记录"
+        }
+    }
+
+    private func identifier(_ label: LocalizedStringKey, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value).font(.caption.monospaced()).textSelection(.enabled)
+        }
+    }
+
+    private func load(_ query: Query) async {
+        do {
+            let result = try await ReaderLibrary.shared.cloudRecordSummaries(stage: query.stage, search: query.search,
+                offset: query.page * pageSize, limit: pageSize + 1)
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            records = result
+            error = nil
+        } catch {
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            records = []
+            self.error = error.localizedDescription
+        }
+        loadedQuery = query
     }
 }
 

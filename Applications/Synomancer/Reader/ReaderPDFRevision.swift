@@ -14,6 +14,7 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     var folderBacked: Bool?
     // Keep the immutable file identity available for a reference from an offline device.
     var retired: Bool?
+    var details: ReaderRevisionDetails?
 
     static let maximumPages = 12_000
 }

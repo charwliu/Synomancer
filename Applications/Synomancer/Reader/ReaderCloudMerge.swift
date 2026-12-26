@@ -100,6 +100,7 @@ enum ReaderCloudMerge {
             let edition = try decoder.decode(ReaderDerivedEPUB.self, from: payload)
             guard UUID(uuidString: edition.id) != nil, edition.generation.isValid, edition.file.isValid,
                   ReaderRestoredBookSource.valid(edition.restoredCitationSources, original: false),
+                  edition.details?.isValid ?? true,
                   !edition.converter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   edition.converter.utf8.count <= 256 else { throw ReaderFailure.invalidCloudData }
             id = edition.id
@@ -107,6 +108,7 @@ enum ReaderCloudMerge {
             let revision = try decoder.decode(ReaderPDFRevision.self, from: payload)
             guard UUID(uuidString: revision.id) != nil, isFingerprint(revision.bookID), revision.file.isValid,
                   ReaderRestoredBookSource.valid(revision.restoredCitationSources, original: false),
+                  revision.details?.isValid ?? true,
                   revision.parentID.map({ UUID(uuidString: $0) != nil }) ?? true,
                   revision.parentID != revision.id, !revision.pages.isEmpty,
                   revision.pages.count <= ReaderPDFRevision.maximumPages,
@@ -602,7 +604,7 @@ enum ReaderCloudMerge {
         return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
     }
 
-    static func keepingRevisionCitationSources(in payload: Data?, from previous: Data?,
+    static func keepingRevisionDetails(in payload: Data?, from previous: Data?,
                                                kind: ReaderRecordKind) throws -> Data? {
         guard let payload, let previous else { return payload }
         let prior = try dictionary(previous)
@@ -616,6 +618,10 @@ enum ReaderCloudMerge {
         }
         if kind == .pdfRevision, prior["retired"] as? Bool == true {
             fields["retired"] = NSNumber(value: true)
+        }
+        // Older clients omit details. An empty details object explicitly clears them.
+        if fields["details"] == nil || fields["details"] is NSNull {
+            fields["details"] = prior["details"]
         }
         try retainCitationSources(in: &fields, from: prior)
         guard fields != incoming else { return payload }

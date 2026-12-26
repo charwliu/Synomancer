@@ -30,6 +30,7 @@ struct ReaderPendingChange: Equatable, Sendable {
 
 struct ReaderCloudUpload: Sendable {
     let systemFields: Data?
+    let publishedRevisionFile: ReaderFileIdentity?
 }
 
 final class ReaderDatabase {
@@ -1743,6 +1744,71 @@ final class ReaderDatabase {
         }
     }
 
+    func cloudRecordSummaries(stage: ReaderCloudRecordStage, search: String, offset: Int, limit: Int)
+        throws -> [ReaderCloudRecordSummary] {
+        let source = switch stage {
+        case .upload: """
+            SELECT o.kind, o.id, o.version, r.payload, o.rowid AS seq FROM reader_outbox o
+            LEFT JOIN reader_records r USING (kind, id)
+            """
+        case .incoming: """
+            SELECT kind, id, version, payload, sequence AS seq FROM reader_cloud_inbox
+            """
+        case .known: """
+            SELECT b.kind, b.id, b.version, v.payload, b.rowid AS seq FROM reader_cloud_base b
+            LEFT JOIN reader_cloud_values v USING (kind, id)
+            """
+        }
+        return try withStatement("""
+            WITH records AS (
+                SELECT s.*, CASE WHEN json_valid(CAST(s.payload AS TEXT)) THEN CAST(s.payload AS TEXT) END AS body
+                FROM (\(source)) s
+            ), named AS (
+                SELECT r.*, prior.version AS cloudVersion,
+                       r.kind || '.' || r.id || CASE WHEN r.kind = 'book'
+                           AND json_extract(r.body, '$.libraryGeneration') > 0
+                           THEN ':' || json_extract(r.body, '$.libraryGeneration') ELSE '' END AS recordName,
+                       coalesce(json_extract(CAST(book.payload AS TEXT), '$.title'),
+                           CASE WHEN r.kind = 'book' THEN json_extract(r.body, '$.title') END) AS bookTitle,
+                       CASE WHEN r.kind IN ('pdfRevision', 'epubRevision')
+                           THEN nullif(json_extract(r.body, '$.details.title'), '') END AS revisionTitle
+                FROM records r
+                LEFT JOIN reader_cloud_base prior USING (kind, id)
+                LEFT JOIN reader_records book ON book.kind = 'book' AND book.id =
+                    CASE WHEN r.kind = 'book' THEN r.id ELSE json_extract(r.body, '$.bookID') END
+                    AND json_valid(CAST(book.payload AS TEXT))
+            )
+            SELECT kind, id, version, payload, cloudVersion, bookTitle, revisionTitle FROM named
+            WHERE ?1 = '' OR instr(lower(recordName), lower(?1)) > 0
+                OR instr(lower(version), lower(?1)) > 0 OR instr(lower(bookTitle), lower(?1)) > 0
+                OR instr(lower(revisionTitle), lower(?1)) > 0
+            ORDER BY seq DESC LIMIT ?2 OFFSET ?3
+            """) { statement in
+            try bind(search, at: 1, statement)
+            guard sqlite3_bind_int64(statement, 2, Int64(limit)) == SQLITE_OK,
+                  sqlite3_bind_int64(statement, 3, Int64(offset)) == SQLITE_OK else { throw failure }
+            var records: [ReaderCloudRecordSummary] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return records
+                case SQLITE_ROW:
+                    guard let rawKind = text(statement, 0), let kind = ReaderRecordKind(rawValue: rawKind),
+                          let id = text(statement, 1), let version = text(statement, 2) else { throw failure }
+                    let payload = data(statement, 3)
+                    var issue: String?
+                    if stage == .upload {
+                        do { try ReaderCloudMerge.decode(.init(kind: kind, id: id, version: version, payload: payload)) }
+                        catch { issue = error.localizedDescription }
+                    }
+                    records.append(.init(id: .init(kind: kind, recordID: id, version: version),
+                                         bookTitle: text(statement, 5), revisionTitle: text(statement, 6),
+                                         cloudVersion: text(statement, 4), bytes: payload?.count, validationError: issue))
+                default: throw failure
+                }
+            }
+        }
+    }
+
     func hasPendingPersonalNoteChanges() throws -> Bool {
         try withStatement("""
             SELECT 1 FROM reader_outbox
@@ -1776,16 +1842,28 @@ final class ReaderDatabase {
                scope.number != current.generation.number { return nil }
         }
         return try withStatement("""
-            SELECT b.system_fields FROM reader_outbox o
+            SELECT b.system_fields, v.payload FROM reader_outbox o
             LEFT JOIN reader_cloud_base b ON o.kind = b.kind AND o.id = b.id
             LEFT JOIN reader_records r ON o.kind = r.kind AND o.id = r.id
+            LEFT JOIN reader_cloud_values v ON o.kind = v.kind AND o.id = v.id
             WHERE o.kind = ? AND o.id = ? AND o.version = ? AND \(Self.readyNoteBodyUpload)
             """) { statement in
             try bind(change.kind.rawValue, at: 1, statement)
             try bind(change.id, at: 2, statement)
             try bind(change.version, at: 3, statement)
             switch sqlite3_step(statement) {
-            case SQLITE_ROW: return ReaderCloudUpload(systemFields: data(statement, 0))
+            case SQLITE_ROW:
+                struct RevisionFile: Decodable {
+                    let file: ReaderFileIdentity
+                    let folderBacked: Bool?
+                }
+                let fields = data(statement, 0)
+                let publishedFile = if change.kind.isFileRevision, fields?.isEmpty == false, let payload = data(statement, 1) {
+                    if let saved = try? JSONDecoder().decode(RevisionFile.self, from: payload), saved.folderBacked != true {
+                        saved.file
+                    } else { nil as ReaderFileIdentity? }
+                } else { nil as ReaderFileIdentity? }
+                return ReaderCloudUpload(systemFields: fields, publishedRevisionFile: publishedFile)
             case SQLITE_DONE: return nil
             default: throw failure
             }
@@ -2107,8 +2185,8 @@ final class ReaderDatabase {
                     payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: local.payload)
                     payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: change.payload)
                 } else if kind.isFileRevision {
-                    payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: local.payload, kind: kind)
-                    payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: change.payload, kind: kind)
+                    payload = try ReaderCloudMerge.keepingRevisionDetails(in: payload, from: local.payload, kind: kind)
+                    payload = try ReaderCloudMerge.keepingRevisionDetails(in: payload, from: change.payload, kind: kind)
                 }
                 if kind.tracksCollectionLifecycle {
                     let newerLifecycle = ReaderCollectionVersion.epoch(of: local) > ReaderCollectionVersion.epoch(of: change)
@@ -2150,7 +2228,7 @@ final class ReaderDatabase {
                 payload = try ReaderCloudMerge.reconcilingReadingState(in: payload, with: previous)
             } else if kind.isFileRevision {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
-                payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: previous, kind: kind)
+                payload = try ReaderCloudMerge.keepingRevisionDetails(in: payload, from: previous, kind: kind)
             } else if kind == .membership {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
                 payload = try ReaderCloudMerge.keepingCollectionOrderKey(in: payload, from: previous)

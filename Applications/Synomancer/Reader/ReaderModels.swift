@@ -296,7 +296,21 @@ struct ReaderDerivedEPUB: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Date
     let libraryGeneration: Int?
     var restoredCitationSources: [ReaderRestoredBookSource]? = nil
+    var details: ReaderRevisionDetails?
     var generation: ReaderBookGeneration { .init(bookID: bookID, number: libraryGeneration ?? 0) }
+}
+
+struct ReaderRevisionDetails: Codable, Equatable, Sendable {
+    let title: String
+    let note: String
+
+    init(title: String, note: String) {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isValid: Bool { title.utf8.count <= 256 && note.utf8.count <= 2_048 }
+    var customTitle: String? { title.isEmpty ? nil : title }
 }
 
 struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
@@ -1255,6 +1269,34 @@ struct ReaderCloudProgress: Equatable, Sendable {
     let pendingFiles: Int
     let cleanupPending: Bool
     let lastSuccess: Date?
+}
+
+enum ReaderCloudRecordStage: String, CaseIterable, Sendable {
+    case upload, incoming, known
+}
+
+struct ReaderCloudRecordSummary: Identifiable, Sendable {
+    struct Key: Hashable, Sendable {
+        let kind: ReaderRecordKind
+        let recordID: String
+        let version: String
+    }
+
+    let id: Key
+    let bookTitle: String?
+    let revisionTitle: String?
+    let cloudVersion: String?
+    let bytes: Int?
+    let validationError: String?
+}
+
+struct ReaderCloudRecordIssue: Identifiable, Sendable {
+    let id = UUID()
+    let date = Date()
+    let stage: ReaderCloudRecordStage
+    let recordName: String
+    let version: String?
+    let message: String
 }
 
 enum ReaderFailure: LocalizedError {

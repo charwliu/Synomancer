@@ -987,7 +987,7 @@ actor ReaderLibrary {
                             if replace { selected = try ReaderCloudMerge.restoringReadingStatus(in: selected, over: current) }
                         }
                     } else if record.kind.isFileRevision {
-                        selected = try ReaderCloudMerge.keepingRevisionCitationSources(in: selected, from: record.payload,
+                        selected = try ReaderCloudMerge.keepingRevisionDetails(in: selected, from: record.payload,
                                                                                        kind: record.kind)
                     } else if record.kind == .membership {
                         selected = try ReaderCloudMerge.keepingCollectionOrderKey(in: selected, from: replace ? current : record.payload)
@@ -1090,6 +1090,32 @@ actor ReaderLibrary {
             .filter { $0.generation == scope }.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
     }
 
+    func updateRevisionDetails(_ details: ReaderRevisionDetails, editionID: String, kind: ReaderRecordKind,
+                               scope: ReaderBookGeneration, expected: ReaderRevisionDetails?) throws {
+        let database = try store()
+        try database.transaction {
+            let book = try offlineBook(scope, partition: partitionRevision)
+            let payload: Data
+            switch kind {
+            case .pdfRevision:
+                guard book.format == .pdf, var revision = try pdfRevision(editionID, for: book.id),
+                      revision.retired != true, revision.details == expected else { throw ReaderFailure.editionChanged }
+                guard revision.details != details else { return }
+                revision.details = details
+                payload = try JSONEncoder().encode(revision)
+            case .epubRevision:
+                guard book.format == .azw3, var edition = try derivedEPUB(editionID, for: scope),
+                      edition.details == expected else { throw ReaderFailure.editionChanged }
+                guard edition.details != details else { return }
+                edition.details = details
+                payload = try JSONEncoder().encode(edition)
+            default: throw ReaderFailure.invalidEdition
+            }
+            try ReaderCloudMerge.decode(.init(kind: kind, id: editionID, version: "details", payload: payload))
+            try database.savePayload(payload, kind: kind, id: editionID)
+        }
+    }
+
     private func derivedDirectory() throws -> URL {
         let folder = try root().appending(path: ReaderDerivedEPUB.directory, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1172,13 +1198,19 @@ actor ReaderLibrary {
     }
 
     func file(for edition: ReaderDerivedEPUB) throws -> URL {
-        guard try !store().isClosed(edition.generation), try derivedEPUB(edition.id, for: edition.generation) == edition
+        guard try !store().isClosed(edition.generation), try matchesStoredEdition(edition)
         else { throw ReaderFailure.missingBook }
         if let migrated = try migratedRevision(edition.id, file: edition.file, scope: edition.generation) { return migrated }
         let url = try derivedFile(edition.file)
         guard FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderFailure.missingBook }
         try Self.verifyBookFile(url, edition.file)
         return url
+    }
+
+    private func matchesStoredEdition(_ edition: ReaderDerivedEPUB) throws -> Bool {
+        guard var current = try derivedEPUB(edition.id, for: edition.generation) else { return false }
+        current.details = edition.details
+        return current == edition
     }
 
     func installCloudEdition(_ source: URL, for edition: ReaderDerivedEPUB) throws -> URL {
@@ -1191,7 +1223,7 @@ actor ReaderLibrary {
               try Self.detectFormat(stage, size: bytes) == .epub else { throw ReaderFailure.invalidEdition }
         try Task.checkCancellation()
         return try store().transaction {
-            guard try canDownload(edition.generation), try derivedEPUB(edition.id, for: edition.generation) == edition
+            guard try canDownload(edition.generation), try matchesStoredEdition(edition)
             else { throw ReaderFailure.missingBook }
             if !FileManager.default.fileExists(atPath: target.path) {
                 try FileManager.default.moveItem(at: stage, to: target)
@@ -2981,6 +3013,12 @@ actor ReaderLibrary {
         let originals = try localOriginalUploads(includeUnpublished: true)
         return try ReaderCloudProgress(pendingRecords: counts.records, pendingFiles: counts.files + originals.count,
                                        cleanupPending: counts.cleanup, lastSuccess: database.lastSuccessfulCloudSync())
+    }
+
+    func cloudRecordSummaries(stage: ReaderCloudRecordStage, search: String, offset: Int, limit: Int)
+        throws -> [ReaderCloudRecordSummary] {
+        try Task.checkCancellation()
+        return try store().cloudRecordSummaries(stage: stage, search: search, offset: offset, limit: limit)
     }
 
     func finishCloudSyncIfDrained(at date: Date = Date()) throws -> Bool {

@@ -9,6 +9,7 @@ enum ReaderCloudEvent: Sendable {
     case catalogRetryNeeded(any Error)
     case accountChanged
     case report(String)
+    case recordIssue(ReaderCloudRecordIssue)
 }
 
 actor ReaderCloudSession: CKSyncEngineDelegate {
@@ -313,9 +314,17 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             let changes = try await database.recordZoneChanges(inZoneWith: Self.catalogZone, since: token, desiredKeys: fields)
             try await assets.validateAccount()
             try check(engine)
-            let updates = try changes.modificationResultsByID.values.compactMap { result -> ReaderRemoteRecord? in
-                let record = try result.get().record
-                return Self.isCatalogRecord(record) ? try Self.decode(record) : nil
+            var updates: [ReaderRemoteRecord] = []
+            for (id, result) in changes.modificationResultsByID {
+                var version: String?
+                do {
+                    let record = try result.get().record
+                    version = record["operationVersion"] as? String
+                    if Self.isCatalogRecord(record) { updates.append(try Self.decode(record)) }
+                } catch {
+                    await reportRecordIssue(.incoming, name: id.recordName, version: version, error: error, using: engine)
+                    throw error
+                }
             }
             let deletions = Self.makeDeletions(changes.deletions.map(\.recordID))
             token = changes.changeToken
@@ -528,7 +537,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 }
                 if change.kind == .epubRevision, let bytes = change.payload {
                     let edition = try JSONDecoder().decode(ReaderDerivedEPUB.self, from: bytes)
-                    if edition.folderBacked != true {
+                    if edition.folderBacked != true, original.publishedRevisionFile != edition.file {
                         let source = try await library.file(for: edition)
                         try await upload(edition.file, for: edition.generation, from: source, using: engine)
                     }
@@ -536,7 +545,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 if change.kind == .pdfRevision, let bytes = change.payload {
                     let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: bytes)
                     if let parent = revision.parentID, try await !library.isPDFRevisionOnCloud(parent) { continue }
-                    if revision.folderBacked != true {
+                    if revision.folderBacked != true, original.publishedRevisionFile != revision.file {
                         let source: URL?
                         if revision.retired == true {
                             // Publishing a retirement never requires re-downloading discarded bytes.
@@ -579,6 +588,8 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 try check(engine)
                 if error is CancellationError { throw error }
                 if case ReaderFailure.cloudAccountChanged = error { throw error }
+                await reportRecordIssue(.upload, name: "\(change.kind.rawValue).\(change.id)",
+                                        version: change.version, error: error, using: engine)
                 if ReaderCloudRetry.delay(for: error, minimum: 0) != nil { throw error }
                 transferError = error
             }
@@ -645,6 +656,8 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 payloadBytes += bytes
                 if records.count >= 50 { break }
             } catch {
+                await reportRecordIssue(.upload, name: id.recordName, version: change.version,
+                                        error: error, using: syncEngine)
                 await recordDelegateFailure(error, using: syncEngine)
                 return nil
             }
@@ -700,6 +713,9 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                             let previous = activeSend?.failure.flatMap { ReaderCloudRetry.delay(for: $0, minimum: 0) }
                             if wait > (previous ?? -1) { activeSend?.failure = failed.error }
                         }
+                        await reportRecordIssue(.upload, name: failed.record.recordID.recordName,
+                                                version: failed.record["operationVersion"] as? String,
+                                                error: failed.error, using: syncEngine)
                         await notify(.report(failed.error.localizedDescription))
                     }
                 }
@@ -710,6 +726,12 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         } catch {
             await recordDelegateFailure(error, using: syncEngine)
         }
+    }
+
+    private func reportRecordIssue(_ stage: ReaderCloudRecordStage, name: String, version: String?,
+                                   error: any Error, using instance: CKSyncEngine) async {
+        guard !stopped, engine === instance, !Task.isCancelled, !(error is CancellationError) else { return }
+        await notify(.recordIssue(.init(stage: stage, recordName: name, version: version, message: error.localizedDescription)))
     }
 
     private func recordDelegateFailure(_ error: any Error, using instance: CKSyncEngine) async {

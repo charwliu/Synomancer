@@ -704,6 +704,7 @@ struct ReaderLibraryTests {
         }
         try checkSyncJournal(temporary.appending(path: "sync.sqlite"))
         try checkCloudMerge(temporary.appending(path: "merge.sqlite"), book: one, other: two, collection: collection)
+        try await checkRevisionDetailsAndCloudRecords(in: temporary.appending(path: "Revision Details"))
         try await checkEbookMarkConflicts(temporary.appending(path: "Ebook Annotation Conflicts"))
         try checkReadingPositionCompatibility(temporary.appending(path: "position-locator.sqlite"), id: one.id)
         try checkTextAnchorCompatibility(temporary.appending(path: "locator.sqlite"), book: one)
@@ -38996,6 +38997,69 @@ struct ReaderLibraryTests {
         precondition(membershipChanges.count == 1 && membershipChanges.first?.payload == nil)
     }
 
+    private static func checkRevisionDetailsAndCloudRecords(in root: URL) async throws {
+        for format in [ReaderFormat.pdf, .azw3] {
+            let book = ReaderBook(id: String(repeating: "a", count: 64), format: format,
+                                  bytes: 432, addedAt: Date(), title: "Sync Test Book", author: "")
+            let id = UUID().uuidString
+            let file = ReaderFileIdentity(fingerprint: String(repeating: "b", count: 64), bytes: 321)
+            let kind: ReaderRecordKind = format == .pdf ? .pdfRevision : .epubRevision
+            let old: ReaderRemoteRecord
+            if format == .pdf {
+                old = try remote(ReaderPDFRevision(id: id, bookID: book.id, parentID: nil, file: file,
+                                                   pages: ReaderPDFAnchor.originalPages(count: 1), createdAt: Date()),
+                                 kind: kind, id: id, version: "legacy")
+            } else {
+                old = try remote(ReaderDerivedEPUB(id: id, bookID: book.id, file: file, converter: "Fixture",
+                                                  createdAt: Date(), libraryGeneration: nil),
+                                 kind: kind, id: id, version: "legacy")
+            }
+            let path = root.appending(path: format.rawValue, directoryHint: .isDirectory)
+            let library = ReaderLibrary(root: path)
+            let original = try remote(book, kind: .book, id: book.id, version: "original")
+            _ = try await library.applyCloudCatalogPage([original, old], account: "test", checkpoint: Data([1]))
+
+            let description = ReaderRevisionDetails(title: "New name", note: "Proofread this chapter.")
+            try await library.updateRevisionDetails(description, editionID: id, kind: kind,
+                                                    scope: book.generation, expected: nil)
+            do {
+                try await library.updateRevisionDetails(.init(title: "Stale edit", note: ""), editionID: id, kind: kind,
+                                                        scope: book.generation, expected: nil)
+                preconditionFailure("A stale editor replaced the latest revision description")
+            } catch ReaderFailure.editionChanged {}
+            let pending = try await library.cloudRecordSummaries(stage: .upload, search: "sync test", offset: 0, limit: 10)
+            precondition(pending.count == 1 && pending[0].id.recordID == id && pending[0].id.kind == kind)
+            precondition(pending[0].bookTitle == book.title && pending[0].revisionTitle == description.title)
+            precondition(pending[0].cloudVersion == "legacy" && pending[0].validationError == nil)
+            let byName = try await library.cloudRecordSummaries(stage: .upload, search: "\(kind.rawValue).\(id)",
+                                                                offset: 0, limit: 10)
+            precondition(byName.map(\.id) == pending.map(\.id))
+            let outgoing = try await library.pendingCloudChanges()
+            let change = outgoing.first { $0.kind == kind && $0.id == id }!
+            let prepared = try await library.prepareCloudUpload(for: change)
+            precondition(prepared?.publishedRevisionFile == file, "Metadata refresh required a second file upload")
+            try await library.acknowledgeCloudChange(change, systemFields: Data([2]))
+
+            let legacy = ReaderRemoteRecord(change: .init(kind: kind, id: id, version: "legacy-later", payload: old.change.payload),
+                                            systemFields: Data([3]))
+            try await library.stageCloudChanges([legacy])
+            let staged = try await library.cloudRecordSummaries(stage: .incoming, search: id, offset: 0, limit: 10)
+            precondition(staged.count == 1 && staged[0].id.version == "legacy-later")
+            let known = try await library.cloudRecordSummaries(stage: .known, search: id, offset: 0, limit: 10)
+            precondition(known.count == 1 && known[0].id.version == change.version)
+            let offset = try await library.cloudRecordSummaries(stage: .known, search: id, offset: 1, limit: 10)
+            precondition(offset.isEmpty)
+            _ = try await library.advanceCloudCheckpoint("test", to: Data([2]))
+            let reopened = ReaderLibrary(root: path)
+            let result = if format == .pdf {
+                try await reopened.pdfRevision(id, for: book.id)?.details
+            } else {
+                try await reopened.derivedEPUB(id, for: book.generation)?.details
+            }
+            precondition(result == description, "A record from an older app erased revision details")
+        }
+    }
+
     private static func checkEbookMarkConflicts(_ root: URL) async throws {
         let file = try makeEPUB(in: root, name: "Concurrent Highlights")
         let mac = ReaderLibrary(root: root.appending(path: "Mac"))
@@ -40351,7 +40415,7 @@ struct ReaderLibraryTests {
         let marker = try JSONEncoder().encode(result.revision)
         var legacy = result.revision
         legacy.folderBacked = nil
-        let merged = try ReaderCloudMerge.keepingRevisionCitationSources(in: JSONEncoder().encode(legacy),
+        let merged = try ReaderCloudMerge.keepingRevisionDetails(in: JSONEncoder().encode(legacy),
                                                                        from: marker, kind: .pdfRevision)!
         let decoded = try JSONDecoder().decode(ReaderPDFRevision.self, from: merged)
         precondition(decoded.folderBacked == true)

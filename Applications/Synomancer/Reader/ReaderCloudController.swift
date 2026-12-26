@@ -19,6 +19,7 @@ final class ReaderCloudController {
     private(set) var enabled = UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     private(set) var isSyncing = false
     private(set) var status: String?
+    private(set) var recordIssues: [ReaderCloudRecordIssue] = []
     private(set) var bookStorageError: String?
     private(set) var bookStorageRevision = UUID()
     private(set) var pendingBookSources = [String]()
@@ -469,6 +470,10 @@ final class ReaderCloudController {
             requestSync()
         case .report(let description):
             status = description
+        case .recordIssue(let issue):
+            recordIssues.removeAll { $0.stage == issue.stage && $0.recordName == issue.recordName }
+            recordIssues.insert(issue, at: 0)
+            if recordIssues.count > 20 { recordIssues.removeLast() }
         case .accountChanged:
             Task { await accountChanged() }
         }
@@ -486,6 +491,7 @@ final class ReaderCloudController {
 
     private func disconnect() {
         generation = UUID()
+        recordIssues = []
         bookStorageReady = false
         bookStorageError = nil
         scheduled?.cancel()
