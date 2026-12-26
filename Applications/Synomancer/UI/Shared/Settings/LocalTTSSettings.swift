@@ -19,6 +19,8 @@ struct LocalTTSSettings: View {
     @AppStorage(VoiceCloneReference.transcriptKey) private var referenceTranscript = ""
     @AppStorage(VoiceCloneReference.savedVoicesKey) private var savedVoiceData: Data?
     @State private var customVoiceName = ""
+    @State private var editingVoice: VoiceCloneReference.SavedVoice?
+    @State private var deletingVoice: VoiceCloneReference.SavedVoice?
     @State private var isImporting = false
     @State private var importError: String?
     @StateObject private var referenceAudio = VoiceCloneAudioControls()
@@ -115,6 +117,9 @@ struct LocalTTSSettings: View {
             }
         }
         #if os(macOS) || os(iOS)
+        .sheet(item: $editingVoice) { voice in
+            SavedVoiceEditor(voice: voice)
+        }
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
             do {
                 try VoiceCloneReference.saveAudio(result.get())
@@ -180,6 +185,19 @@ struct LocalTTSSettings: View {
                 if let transcript = voice.transcript {
                     referenceTranscriptLabel(transcript)
                 }
+                Button("编辑音色…") {
+                    referenceAudio.stopPreview()
+                    editingVoice = voice
+                }
+                Button("删除音色…", role: .destructive) { deletingVoice = voice }
+                    .alert("删除自定义音色？",
+                           isPresented: Binding(get: { deletingVoice != nil }, set: { if !$0 { deletingVoice = nil } }),
+                           presenting: deletingVoice) { voice in
+                        Button("删除", role: .destructive) { deleteSavedVoice(voice) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { voice in
+                        Text("将从音色列表中移除「\(voice.name)」。参考音频文件会保留。")
+                    }
             }
         default:
             EmptyView()
@@ -261,6 +279,15 @@ struct LocalTTSSettings: View {
                       customVoiceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    private func deleteSavedVoice(_ voice: VoiceCloneReference.SavedVoice) {
+        referenceAudio.stopPreview()
+        do {
+            try VoiceCloneReference.deleteVoice(id: voice.id)
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
     private func saveCustomVoice() {
         do {
             let voice = try VoiceCloneReference.saveVoice(named: customVoiceName)
@@ -272,3 +299,71 @@ struct LocalTTSSettings: View {
     }
     #endif
 }
+
+#if os(macOS) || os(iOS)
+private struct SavedVoiceEditor: View {
+    let voice: VoiceCloneReference.SavedVoice
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var transcript: String
+    @State private var replacement: VoiceCloneReference.ReplacementAudio?
+    @State private var isImporting = false
+    @State private var errorMessage: String?
+
+    init(voice: VoiceCloneReference.SavedVoice) {
+        self.voice = voice
+        _name = State(initialValue: voice.name)
+        _transcript = State(initialValue: voice.transcript ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("音色名称", text: $name)
+                TextField("参考音频逐字稿", text: $transcript, axis: .vertical)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3...6)
+                if let replacement {
+                    LabeledContent("参考音频", value: replacement.name)
+                }
+                Button("替换参考音频…") { isImporting = true }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("编辑音色")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 260)
+        #endif
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
+            do {
+                replacement = try VoiceCloneReference.ReplacementAudio(result.get())
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        .alert("编辑音色", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: errorMessage ?? "")
+        }
+    }
+
+    private func save() {
+        do {
+            _ = try VoiceCloneReference.updateVoice(id: voice.id, name: name, transcript: transcript, replacement: replacement)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+#endif

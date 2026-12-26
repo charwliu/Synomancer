@@ -229,27 +229,89 @@ struct VoiceCloneReference: Sendable {
     }
 
     #if os(macOS) || os(iOS)
+    struct ReplacementAudio: Sendable {
+        let name: String
+        fileprivate let bookmark: Data
+
+        init(_ url: URL) throws {
+            name = url.lastPathComponent
+            bookmark = try VoiceCloneReference.makeAudioBookmark(url)
+        }
+    }
+
+    private static let savedVoiceDirectory = URL.applicationSupportDirectory
+        .appending(path: "Synomancer/VoiceCloneReferences", directoryHint: .isDirectory)
+
     @MainActor static func saveVoice(named name: String, in preferences: UserDefaults = .standard,
-                                    directory: URL = URL.applicationSupportDirectory.appending(path: "Synomancer/VoiceCloneReferences",
-                                                                                               directoryHint: .isDirectory)) throws -> SavedVoice {
+                                    directory: URL = savedVoiceDirectory) throws -> SavedVoice {
+        let reference = try custom(in: preferences)
+        return try writeVoice(id: nil, name: name, transcript: reference.transcript, reference: reference,
+                              in: preferences, directory: directory)
+    }
+
+    @MainActor static func updateVoice(id: UUID, name: String, transcript: String, replacement: ReplacementAudio? = nil,
+                                      in preferences: UserDefaults = .standard,
+                                      directory: URL = savedVoiceDirectory) throws -> SavedVoice {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 8_192, !text.contains("\0") else {
+            throw LocalTTSService.TTSError.invalidReferenceTranscript
+        }
+        let reference = replacement.map { VoiceCloneReference(audio: .bookmark($0.bookmark), transcript: nil) }
+        return try writeVoice(id: id, name: name, transcript: text.isEmpty ? nil : text, reference: reference,
+                              in: preferences, directory: directory)
+    }
+
+    @MainActor static func deleteVoice(id: UUID, in preferences: UserDefaults = .standard) throws {
+        var voices = try loadSavedVoices(in: preferences)
+        guard let index = voices.firstIndex(where: { $0.id == id }) else { return }
+        voices.remove(at: index)
+        let data = try JSONEncoder().encode(voices)
+        if KernStrideVoiceSelection.stored(in: preferences) == .saved(id) {
+            preferences.set(KernStrideVoiceSelection.speaker("auto").identifier,
+                            forKey: KernStrideVoiceSelection.preferenceKey)
+        }
+        preferences.set(data, forKey: savedVoicesKey)
+    }
+
+    private static func loadSavedVoices(in preferences: UserDefaults) throws -> [SavedVoice] {
+        guard let data = preferences.data(forKey: savedVoicesKey) else { return [] }
+        return try JSONDecoder().decode([SavedVoice].self, from: data)
+    }
+
+    @MainActor private static func writeVoice(id: UUID?, name: String, transcript: String?,
+                                             reference: VoiceCloneReference?, in preferences: UserDefaults,
+                                             directory: URL) throws -> SavedVoice {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw LocalTTSService.TTSError.cloneVoiceNameMissing }
-        let reference = try custom(in: preferences)
-        var voices: [SavedVoice] = []
-        if let data = preferences.data(forKey: savedVoicesKey) {
-            voices = try JSONDecoder().decode([SavedVoice].self, from: data)
+        var voices = try loadSavedVoices(in: preferences)
+        let index = id.flatMap { selectedID in voices.firstIndex(where: { $0.id == selectedID }) }
+        if id != nil && index == nil { throw LocalTTSService.TTSError.savedCloneVoiceMissing }
+        let voiceID = id ?? UUID()
+
+        // Keep the previous reference available to speech sessions already using it.
+        let copied = try reference.map { reference in
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try reference.copyAudio(to: directory, name: "Voice-\(UUID().uuidString)")
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let id = UUID()
-        let copied = try reference.copyAudio(to: directory, name: "Voice-\(id.uuidString)")
         do {
-            let voice = SavedVoice(id: id, name: name, audioBookmark: try makeAudioBookmark(copied),
-                                   transcript: reference.transcript)
-            voices.append(voice)
+            let bookmark: Data
+            if let copied {
+                bookmark = try makeAudioBookmark(copied)
+            } else if let index {
+                bookmark = voices[index].audioBookmark
+            } else {
+                throw LocalTTSService.TTSError.cloneReferenceMissing
+            }
+            let voice = SavedVoice(id: voiceID, name: name, audioBookmark: bookmark, transcript: transcript)
+            if let index {
+                voices[index] = voice
+            } else {
+                voices.append(voice)
+            }
             preferences.set(try JSONEncoder().encode(voices), forKey: savedVoicesKey)
             return voice
         } catch {
-            try? FileManager.default.removeItem(at: copied)
+            if let copied { try? FileManager.default.removeItem(at: copied) }
             throw error
         }
     }
@@ -434,7 +496,7 @@ actor LocalTTSService {
 
     enum TTSError: LocalizedError {
         case cacheMissing(String), cloneModelMissing(String), cloneReferenceMissing
-        case invalidReferenceAudio, invalidReferenceTranscript, cloneVoiceNameMissing, invalidAudio
+        case invalidReferenceAudio, invalidReferenceTranscript, cloneVoiceNameMissing, savedCloneVoiceMissing, invalidAudio
         var errorDescription: String? {
             switch self {
             case .cacheMissing(let path): return "No complete Qwen3-TTS 1.7B CustomVoice model and speech tokenizer found in HF_HOME: \(path). Choose the huggingface/hub root in Settings."
@@ -444,6 +506,8 @@ actor LocalTTSService {
                 return String(localized: "请在朗读设置中选择声音克隆的参考音频。")
             case .cloneVoiceNameMissing:
                 return String(localized: "请输入自定义音色的名称。")
+            case .savedCloneVoiceMissing:
+                return String(localized: "找不到该自定义音色。")
             case .invalidReferenceAudio:
                 return String(localized: "参考音频必须是可读取的音频文件，大小不能超过 128 MiB。")
             case .invalidReferenceTranscript:

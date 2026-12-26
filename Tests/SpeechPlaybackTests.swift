@@ -168,6 +168,39 @@ struct SpeechPlaybackTests {
             precondition(contents == expected)
         }
         print("PASS: preset, built-in, and named voices select their own backend and preserve saved references when switching")
+
+        let original = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+        let originalAudio = try original.audioURL()
+        let renamed = try VoiceCloneReference.updateVoice(id: second.id, name: " 对话新版 ", transcript: "保留的文本。",
+                                                         in: reloaded, directory: savedDirectory)
+        precondition(renamed.id == second.id && renamed.name == "对话新版")
+        let sameAudio = try VoiceCloneReference.selected(in: reloaded, bundle: bundle).audioURL()
+        precondition(sameAudio.standardizedFileURL == originalAudio.standardizedFileURL)
+        try Data([4]).write(to: sample)
+        let replacement = try VoiceCloneReference.ReplacementAudio(sample)
+        _ = try VoiceCloneReference.updateVoice(id: second.id, name: renamed.name, transcript: "替换后的文本。",
+                                                replacement: replacement, in: reloaded, directory: savedDirectory)
+        let updated = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+        precondition(updated.transcript == "替换后的文本。")
+        let updatedAudio = try updated.audioURL()
+        let updatedBytes = try Data(contentsOf: updatedAudio)
+        precondition(updatedBytes == Data([4]))
+        precondition(FileManager.default.fileExists(atPath: originalAudio.path))
+        try VoiceCloneReference.deleteVoice(id: second.id, in: reloaded)
+        precondition(KernStrideVoiceSelection.selection(in: reloaded) == .speaker("auto"))
+        let remaining = VoiceCloneReference.SavedVoice.decode(reloaded.data(forKey: VoiceCloneReference.savedVoicesKey))
+        precondition(remaining.map(\.id) == [first.id])
+        let retainedAudio = try Data(contentsOf: updatedAudio)
+        let retainedOriginal = try Data(contentsOf: originalAudio)
+        let retainedSource = try Data(contentsOf: sample)
+        precondition(retainedAudio == updatedBytes && retainedOriginal == Data([3]) && retainedSource == Data([4]))
+        print("PASS: deleting a voice leaves both saved audio copies and the input file byte-identical")
+        reloaded.set(KernStrideVoiceSelection.saved(first.id).identifier, forKey: KernStrideVoiceSelection.preferenceKey)
+        let unrelated = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+        precondition(unrelated.transcript == "第一个逐字稿。")
+        let unrelatedBytes = try Data(contentsOf: unrelated.audioURL())
+        precondition(unrelatedBytes == Data([2]))
+        print("PASS: editing keeps profile identity, audio replacement is independent, and deletion falls back without changing other profiles")
     }
 
     private static func checkLeadingSilenceTrim() {
