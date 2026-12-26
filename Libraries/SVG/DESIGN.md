@@ -3241,6 +3241,24 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 向上的法线响应和与垂直角度等价的整周旋转也纳入像素对照。
 [光照解析像素对照](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
 
+#### MVG 第一百七十五阶段 圆形裁剪的单线段描边框
+
+复核 `circle-shorthand.svg` 与 `circle-shorthand-with-stroke-box.svg`。两例原样重绘仍
+体现 resvg 的 `circle()` 支持差异。独立样本复现了 SVG 场景对单线段用尖角上限
+估算描边包围盒的问题。一条宽 20 的水平线在默认尖角上限下得到直径 80 的裁剪圆，
+两个绘制后端都在 `(37, 60)` 得到不透明像素。水平线的实际描边框高 20，圆的
+直径应为 20，该采样点应透明。
+
+`<line>` 和等价的单线段开放路径在正常缩放描边下，根据半线宽与线段方向计算
+`butt`、`round`、`square` 线帽的外接框。参考盒按实线计算。零长度的平端线段对应
+空裁剪，圆端和方端线段使用线宽为边长的包围盒。
+[SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+用斜率 3:4 的线段核对三种线帽对应的裁剪圆直径 52、56 和 64。另用显式 SVG 圆比较
+水平线、斜线和零长度方端线段的整图像素，并核对水平线内外的 Alpha。
+[线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -74,6 +74,40 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxUsesSegmentCapGeometry() throws {
+        for (cap, diameter) in [("butt", 52.0), ("round", 56.0), ("square", 64.0)] {
+            for shape in ["line x1='36' y1='36' x2='84' y2='72'", "path d='M36 36 L84 72'"] {
+                let drawing = try scene("""
+                <\(shape) clip-path="circle() stroke-box" stroke="blue" stroke-width="20"
+                    stroke-linecap="\(cap)" stroke-miterlimit="10" stroke-dasharray="5 10"/>
+                """)
+                let clip = try XCTUnwrap(groups(drawing).first?.clip, cap)
+                guard case .path(let path, _, _)? = drawing.definitions[clip]?.first else {
+                    XCTFail("Missing circle for \(cap)")
+                    continue
+                }
+                let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+                // The 48 by 36 segment has unit tangent (0.8, 0.6).
+                XCTAssertEqual(bounds.origin, .init(x: 60 - diameter / 2, y: 54 - diameter / 2), cap)
+                XCTAssertEqual(bounds.size, .init(width: diameter, height: diameter), cap)
+            }
+            let point = try scene("""
+            <path d="M60 54 L60 54" stroke="blue" stroke-width="20" stroke-linecap="\(cap)"
+                  clip-path="circle() stroke-box"/>
+            """)
+            let key = try XCTUnwrap(groups(point).first?.clip, cap)
+            let commands = try XCTUnwrap(point.definitions[key], cap)
+            if cap == "butt" {
+                XCTAssertTrue(commands.isEmpty)
+            } else if case .path(let path, _, _)? = commands.first {
+                let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+                XCTAssertEqual(bounds, .init(origin: .init(x: 50, y: 44), size: .init(width: 20, height: 20)), cap)
+            } else {
+                XCTFail("Missing circle for zero-length \(cap) segment")
+            }
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

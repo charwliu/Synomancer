@@ -868,6 +868,40 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnStrokedSegmentMatchesExplicitPixels() async throws {
+        for (shape, cap, centerY, radius) in [
+            ("line x1='20' y1='60' x2='100' y2='60'", "butt", 60, 10),
+            ("path d='M36 36 L84 72'", "round", 54, 28),
+            ("path d='M36 36 L84 72'", "square", 54, 32),
+            ("path d='M60 54 L60 54'", "square", 54, 10),
+        ] {
+            func drawing(clip: String, definitions: String = "") throws -> SVGScene {
+                try scene("""
+                <svg width="120" height="120">
+                  \(definitions)
+                  <\(shape) stroke="blue" stroke-width="20" stroke-linecap="\(cap)"
+                         clip-path="\(clip)"/>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#clip)", definitions: """
+            <clipPath id="clip"><circle cx="60" cy="\(centerY)" r="\(radius)"/></clipPath>
+            """)
+            let systemPixels = try system(actual, 120, 120)
+            XCTAssertTrue(systemPixels == (try system(expected, 120, 120)), cap)
+            let metalPixels = try await compare(actual, label: cap)
+            let expectedMetal = try await compare(expected, label: "segment-reference-\(cap)")
+            XCTAssertTrue(metalPixels == expectedMetal, cap)
+            if cap == "butt" {
+                for pixels in [systemPixels, metalPixels] {
+                    XCTAssertEqual(pixels[4 * (60 * 120 + 37) + 3], 0)
+                    XCTAssertEqual(pixels[4 * (60 * 120 + 60) + 3], 255)
+                }
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">
