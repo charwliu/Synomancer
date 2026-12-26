@@ -20,13 +20,11 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
         self.reference = reference
     }
 
-    #if os(macOS)
     static func designSample(configuration: SpeechCacheAccess.Configuration, text: String, language: String,
                              instruction: String) async throws -> [Float] {
         try await OnDeviceQwenSpeech.shared.designSample(configuration: configuration, text: text,
                                                           language: language, instruction: instruction)
     }
-    #endif
 
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
@@ -199,7 +197,6 @@ private actor OnDeviceQwenSpeech {
         for request in ready { request.resume() }
     }
 
-    #if os(macOS)
     func designSample(configuration: SpeechCacheAccess.Configuration, text: String, language: String,
                       instruction: String) async throws -> [Float] {
         while active != nil {
@@ -232,7 +229,6 @@ private actor OnDeviceQwenSpeech {
         }
         return result
     }
-    #endif
 
     func stop(_ owner: UUID) {
         if let active, active.owner == owner {
@@ -398,9 +394,7 @@ private final class SpeechModel: @unchecked Sendable {
     enum Mode: Sendable {
         case customVoice(bf16: Bool)
         case clone
-        #if os(macOS)
         case design
-        #endif
     }
 
     static func load(_ configuration: SpeechCacheAccess.Configuration, mode: Mode) async throws -> SpeechModel {
@@ -431,13 +425,11 @@ private final class SpeechModel: @unchecked Sendable {
                     throw OnDeviceSpeechError.missingCloneModel
                 }
                 model = ks_tts_open_clone(folder.path, &error, error.count)
-            #if os(macOS)
             case .design:
                 guard let folder = LocalTTSService.voiceDesignSnapshot(root) else {
                     throw VoiceDesignError.missingModel
                 }
                 model = ks_tts_open_design(folder.path, &error, error.count)
-            #endif
             }
             guard let model else {
                 throw KernStrideError(String(decoding: error.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
@@ -561,18 +553,20 @@ private final class SpeechModel: @unchecked Sendable {
                 let started = output.beginRequest {
                     #if os(macOS)
                     ks_tts_arm_request(handle)
+                    #else
+                    if instruction != nil { ks_tts_arm_request(handle) }
                     #endif
                 }
                 guard started else { return 1 }
                 defer { output.endRequest() }
                 let context = Unmanaged.passUnretained(output).toOpaque()
-                #if os(macOS)
                 if let instruction {
                     return ks_tts_speak_design(handle, text, language, instruction, { context, data, count in
                         guard let context, let data else { return 1 }
                         return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue().receive(data, count: count)
                     }, context, &error, error.count)
                 }
+                #if os(macOS)
                 let receive: ks_tts_paragraph_pcm = { context, id, start, data, count in
                     guard let context, let data else { return 1 }
                     return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()

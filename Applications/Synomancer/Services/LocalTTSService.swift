@@ -236,11 +236,9 @@ actor LocalTTSService {
                  expectedType: voiceClone ? "base" : nil)
     }
 
-    #if os(macOS)
     static func voiceDesignSnapshot(_ root: URL) -> URL? {
         snapshot(root, variant: "VoiceDesign", prequantized: false, expectedType: "voice_design")
     }
-    #endif
 
     private static func snapshot(_ root: URL, variant: String, prequantized: Bool, expectedType: String?) -> URL? {
         let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-\(variant)"

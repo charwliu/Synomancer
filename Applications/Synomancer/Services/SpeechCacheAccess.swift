@@ -65,12 +65,15 @@ enum SpeechCacheAccess {
         .appendingPathComponent("Synomancer/Local Speech Models", isDirectory: true)
     static let onDeviceCloneDirectory = URL.applicationSupportDirectory
         .appendingPathComponent("Synomancer/Local Voice Clone Model", isDirectory: true)
+    static let onDeviceVoiceDesignDirectory = URL.applicationSupportDirectory
+        .appendingPathComponent("Synomancer/Local Voice Design Model", isDirectory: true)
     private static let onDeviceSpeechBookmarkKey = "onDeviceSpeechModelBookmark"
     private static let onDeviceCloneBookmarkKey = "onDeviceCloneModelBookmark"
+    private static let onDeviceVoiceDesignBookmarkKey = "onDeviceVoiceDesignModelBookmark"
     private static let logger = Logger(subsystem: "com.synomancer.notebook", category: "LocalSpeechModels")
 
     static func excludeManagedSpeechModelsFromBackup() {
-        for var directory in [onDeviceSpeechDirectory, onDeviceCloneDirectory]
+        for var directory in [onDeviceSpeechDirectory, onDeviceCloneDirectory, onDeviceVoiceDesignDirectory]
         where FileManager.default.fileExists(atPath: directory.path) {
             do {
                 var values = URLResourceValues()
@@ -99,6 +102,22 @@ enum SpeechCacheAccess {
                                         voiceClone: Bool = false) throws {
         let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
         defaults.set(bookmark, forKey: voiceClone ? onDeviceCloneBookmarkKey : onDeviceSpeechBookmarkKey)
+    }
+
+    static func onDeviceVoiceDesignConfiguration(in defaults: UserDefaults = .standard) -> Configuration {
+        if let bookmark = defaults.data(forKey: onDeviceVoiceDesignBookmarkKey),
+           let folder = try? resolveBookmark(bookmark) {
+            return Configuration(path: folder.path, bookmark: bookmark)
+        }
+        if FileManager.default.fileExists(atPath: onDeviceVoiceDesignDirectory.path) {
+            return Configuration(path: onDeviceVoiceDesignDirectory.path, bookmark: nil)
+        }
+        return configuration(in: defaults)
+    }
+
+    static func saveOnDeviceVoiceDesignFolder(_ folder: URL, in defaults: UserDefaults = .standard) throws {
+        let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        defaults.set(bookmark, forKey: onDeviceVoiceDesignBookmarkKey)
     }
     #endif
 

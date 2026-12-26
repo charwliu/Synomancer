@@ -167,7 +167,19 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    func preview(_ sample: URL? = nil) {
+    func preview() {
+        startPreview {
+            let url = try VoiceCloneReference.selected(in: .standard).audioURL()
+            if url.startAccessingSecurityScopedResource() { previewScope = url }
+            return (url, try AVAudioPlayer(contentsOf: url))
+        }
+    }
+
+    func preview(_ data: Data, identifiedBy url: URL) {
+        startPreview { (url, try AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)) }
+    }
+
+    private func startPreview(_ makePlayer: () throws -> (URL, AVAudioPlayer)) {
         guard phase == .idle else { return }
         guard !SpeechSynthesizer.shared.isSpeaking else {
             errorMessage = RecordingError.playbackActive.localizedDescription
@@ -176,9 +188,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         stopPreview()
         errorMessage = nil
         do {
-            let url = try sample ?? VoiceCloneReference.selected(in: .standard).audioURL()
-            if url.startAccessingSecurityScopedResource() { previewScope = url }
-            let player = try AVAudioPlayer(contentsOf: url)
+            let (url, player) = try makePlayer()
             player.delegate = self
             guard player.play() else { throw RecordingError.previewFailed }
             self.player = player
