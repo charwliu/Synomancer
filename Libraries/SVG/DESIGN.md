@@ -3182,6 +3182,24 @@ resvg 0.51.0 将原用例的 `direction` 改为 `ltr` 后仍输出逐字节相�
 [独立几何测试](Tests/SVGTests/TextTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十二阶段 异心收缩径向渐变
+
+复核径向渐变的焦点半径差异。原 `fr=0.5.svg` 的起止圆完全重合，透明填充仍与只画
+外框的独立对照一致。用不同圆心的收缩圆扩展核查时，发现 `pad` 画刷把起始半径
+从 30 截到了结束半径 10，导致过渡带的位置和色值错误。
+
+SVG 场景为异心的 `pad` 渐变保留两个作者圆，系统与 Metal 分别用现有的双圆算法
+绘制。完全重合圆的透明处理和同心收缩圆的换向沿用原规则。
+[SVG 2 径向渐变](https://www.w3.org/TR/SVG2/pservers.html#RadialGradients) ·
+[Canvas 双圆渐变](https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-createradialgradient)
+
+独立像素对照沿圆心轴解 `x = shift × t ± (30 − 20 × t)`，只选半径非负的最大参数。
+圆心偏移为 8、−8 和 36 时，覆盖向两侧偏移的内含圆和部分相交的圆。Metal 的中心线灰度
+与公式相差不超过 1 个通道值，两后端的端色和无解区域 Alpha 精确匹配。另一组对照
+将中点硬色标化为显式圆盘，核对边界两侧的纯色像素。用相同临时样本检查 librsvg
+和 resvg 0.51.0，选定的中心线探针与解析结果一致。
+[径向渐变像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

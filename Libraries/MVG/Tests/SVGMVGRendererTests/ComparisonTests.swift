@@ -780,6 +780,65 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testOffCenterShrinkingRadialGradientMatchesAnalyticPixels() async throws {
+        let width = 96, height = 96
+        let initialX = 40.5, row = 48
+        let startRadius = 30.0, endRadius = 10.0
+        let shrink = startRadius - endRadius
+        func drawing(shift: Double, stops: String) throws -> SVGScene {
+            try scene("""
+            <svg width="\(width)" height="\(height)">
+              <radialGradient id="g" gradientUnits="userSpaceOnUse" spreadMethod="pad"
+                fx="\(initialX)" fy="48.5" fr="\(startRadius)" cx="\(initialX + shift)" cy="48.5" r="\(endRadius)">
+                \(stops)
+              </radialGradient>
+              <rect width="\(width)" height="\(height)" fill="url(#g)"/>
+            </svg>
+            """)
+        }
+        for shift in [8.0, -8.0, 36.0] {
+            let smooth = try drawing(shift: shift, stops: #"<stop stop-color="black"/><stop offset="1" stop-color="white"/>"#)
+            let quartz = try system(smooth, width, height)
+            let metal = try await compare(smooth, label: "shrinking-radial-\(shift)")
+            for x in [5, 18, 24, 34, 42, 50, 53, 58, 62, 66, 76, 86, 95] {
+                let position = Double(x) + 0.5 - initialX
+                // At y=48.5 the two circle boundaries are
+                // shift*t ± (startRadius - shrink*t), in start-center coordinates.
+                let roots = [(position + startRadius) / (shift + shrink),
+                             (position - startRadius) / (shift - shrink)]
+                let t = roots.filter { startRadius - shrink * $0 >= 0 }.max()
+                let gray = UInt8((255 * min(1, max(0, t ?? 0))).rounded())
+                let alpha: UInt8 = t == nil ? 0 : 255
+                let offset = 4 * (row * width + x)
+                for channel in 0..<3 {
+                    XCTAssertEqual(Int(metal[offset + channel]), Int(gray), accuracy: 1, "shift \(shift), x \(x)")
+                }
+                XCTAssertEqual(metal[offset + 3], alpha, "shift \(shift), x \(x)")
+                if t.map({ $0 < 0 || $0 > 1 }) ?? true {
+                    XCTAssertEqual(Array(quartz[offset..<(offset + 4)]), [gray, gray, gray, alpha], "shift \(shift), x \(x)")
+                }
+            }
+        }
+        // At t=1/2 a nested shrinking family splits into a black exterior
+        // and an opaque white disk. Probe flat regions in both backends.
+        let stepped = try drawing(shift: 8, stops: """
+        <stop stop-color="black"/><stop offset="0.5" stop-color="black"/>
+        <stop offset="0.5" stop-color="white"/><stop offset="1" stop-color="white"/>
+        """)
+        let quartz = try system(stepped, width, height)
+        let metal = try await compare(stepped, label: "shrinking-radial-midpoint")
+        let midpointX = initialX + 4
+        let midpointRadius = (startRadius + endRadius) / 2
+        for (x, y) in [(18, 48), (22, 48), (27, 48), (44, 30), (44, 73), (62, 48), (71, 48)] {
+            let distance = hypot(Double(x) + 0.5 - midpointX, Double(y - row))
+            let gray: UInt8 = distance < midpointRadius ? 255 : 0
+            let offset = 4 * (y * width + x)
+            for pixels in [quartz, metal] {
+                XCTAssertEqual(Array(pixels[offset..<(offset + 4)]), [gray, gray, gray, 255], "\(x), \(y)")
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

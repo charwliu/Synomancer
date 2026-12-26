@@ -83,7 +83,10 @@ private struct GradientDefinition {
                     try ColorStop(offset: 1 - $0.offset, color: $0.color)
                 }
             } else {
-                geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: min(fr, radius))
+                // Padded gradients can shrink between distinct centers. Keep
+                // both authored circles so the backends solve the same cone.
+                let focalRadius = spread == .pad ? fr : min(fr, radius)
+                geometry = .radial(center: center, radius: radius, focus: focus, focalRadius: focalRadius)
             }
         }
         guard stops.count > 1 else { return .color(last.color) }
