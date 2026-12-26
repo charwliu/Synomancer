@@ -1754,6 +1754,71 @@ extension ComparisonTests {
         }
     }
 
+    func testDropShadowKeepsCoverageWhenItCannotExpandInput() async throws {
+        typealias Alpha = (Int, Int) -> Double
+        let canvas = CGRect(x: 0, y: 0, width: 44, height: 40)
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let integral = CGRect(x: 12, y: 12, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let constrained = CGRect(x: 11, y: 11, width: 13.5, height: 12)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let constraint = #"x="11" y="11" width="13.5" height="12""#
+        let flood = #"<feFlood \#(area) flood-color="red" flood-opacity="0.5" result="paint"/>"#
+        let integralFlood = #"<feFlood x="12" y="12" width="12" height="10" flood-color="red" flood-opacity="0.5"/>"#
+        func shadow(_ attributes: String, dx: Int = 0, dy: Int = 0, deviation: String = "0", opacity: String = "0.75") -> String {
+            #"<feDropShadow dx="\#(dx)" dy="\#(dy)" stdDeviation="\#(deviation)" flood-color="blue" flood-opacity="\#(opacity)" \#(attributes)/>"#
+        }
+        func alpha(_ bounds: CGRect, opacity: Double) -> Alpha {
+            { x, y in opacity * self.pixelCoverage(x, y, in: bounds) }
+        }
+        let foreground = alpha(painted, opacity: 0.5)
+        let mask = alpha(painted, opacity: 0.375)
+        let integralForeground = alpha(integral, opacity: 0.5)
+        let weights = (-3...3).map { exp(-0.5 * Double($0 * $0)) }
+        let totalWeight = weights.reduce(0, +)
+        let blurred: Alpha = { x, y in
+            zip(-3...3, weights).reduce(0.0) { sum, sample in
+                sum + 0.375 * self.pixelCoverage(x + sample.0, y, in: integral) * sample.1 / totalWeight
+            }
+        }
+        let selectInk = #"<feFlood flood-color="lime"/><feGaussianBlur in="ink" \#(enclosing) stdDeviation="0"/>"#
+        let variants: [(String, String, Alpha, Alpha, CGRect?)] = [
+            ("same", flood + shadow(area), foreground, mask, nil),
+            ("implicit-region", flood + shadow(""), foreground, mask, nil),
+            ("named", flood + #"<feFlood flood-color="lime"/>"# + shadow(#"in="paint" \#(enclosing) result="ink""#) + selectInk,
+             foreground, mask, nil),
+            ("transparent", flood + shadow(area, dx: 2, dy: -2, deviation: "1.5", opacity: "0"), foreground, { _, _ in 0 }, nil),
+            ("narrower", flood + shadow(narrower), foreground, mask, inner),
+            ("unclipped-input", shadow(narrower), alpha(canvas, opacity: 0.5), alpha(canvas, opacity: 0.375), inner),
+            ("offset", integralFlood + shadow(constraint, dx: 3),
+             integralForeground, alpha(integral.offsetBy(dx: 3, dy: 0), opacity: 0.375), constrained),
+            ("blur", integralFlood + shadow(constraint, deviation: "1 0"), integralForeground, blurred, constrained),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, sourceAlpha, shadowAlpha, clip) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24"
+                        color-interpolation-filters="sRGB">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" fill="red" fill-opacity="0.5" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "shadow-input-coverage-\(label)", regions: crops) { x, y in
+                let red = sourceAlpha(x, y)
+                let blue = shadowAlpha(x, y) * (1 - red)
+                let coverage = clip.map { self.pixelCoverage(x, y, in: $0) } ?? 1
+                return [red, 0, blue, red + blue].map { UInt8((255 * $0 * coverage).rounded()) }
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
