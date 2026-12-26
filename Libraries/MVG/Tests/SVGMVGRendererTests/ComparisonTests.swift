@@ -1243,6 +1243,51 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantPolylineAndPolygonMatchesExplicitPixels() async throws {
+        let width = 128, height = 100
+        let miterClip = 15.4 + 3.75 * sqrt(2.0)
+        let cases = [
+            ("bevel", "bevel", "butt", 4.0, 64.0, 57.7, 18.4),
+            ("round", "round", "round", 4.0, 64.0, 57.2, 19.4),
+            ("miter-square", "miter", "square", 4.0, 64.0, 57.2, 21.4),
+            ("miter-clip", "miter-clip", "butt", 1.25, 64 + (miterClip - 18.4) / 2, 57.7, (miterClip + 18.4) / 2),
+            ("polygon", "bevel", "square", 4.0, 70 + 5 / sqrt(5.0) - 5 / sqrt(13.0),
+             51.5 + 7.5 / sqrt(13.0), 14.5 + 7.5 / sqrt(13.0)),
+        ]
+        for (name, join, cap, limit, centerX, centerY, radius) in cases {
+            let closed = name == "polygon"
+            let transform = closed ? "matrix(-1 0 1 2 76 42)" : "matrix(.6 .8 -.8 .6 64 50)"
+            let tag = closed ? "polygon" : "polyline"
+            let points = closed ? "0,0 24,0 0,12 0,0" : "-24,0 24,0 24,24"
+            func drawing(clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  <defs>
+                    <\(tag) id="shape" points="\(points)" fill="none" stroke="blue" stroke-width="10"
+                            stroke-linejoin="\(join)" stroke-linecap="\(cap)" stroke-miterlimit="\(limit)"
+                            vector-effect="\(closed ? "non-scaling-stroke" : "none")"/>
+                    <clipPath id="circle"><circle cx="\(centerX)" cy="\(centerY)" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#shape" transform="\(transform)"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#circle)")
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "affine-straight-contour-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "affine-straight-contour-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            let inside = closed ? (70, 42) : (68, 55)
+            let outside = closed ? (55, 40) : (54, 36)
+            for pixels in [systemPixels, metalPixels] {
+                XCTAssertEqual(pixels[4 * (inside.1 * width + inside.0) + 3], 255, name)
+                XCTAssertEqual(pixels[4 * (outside.1 * width + outside.0) + 3], 0, name)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

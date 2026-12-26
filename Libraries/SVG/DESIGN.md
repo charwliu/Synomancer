@@ -3420,6 +3420,21 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [直角矩形连接几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十五阶段 仿射后代折线与多边形的圆形裁剪
+
+容器和同文档 `<use>` 的折线、多边形描边参考盒在目标坐标系内合并线段两侧、端帽与
+连接外缘。开放折线使用首尾端帽，多边形在首尾形成闭合连接。连续重复点与显式重复的
+闭合起点参与去重。圆弧仅在扫过的方向计入轴向极值，直线尖角复用直角矩形的限值和
+截切计算。非缩放描边在视口坐标中确定方向与宽度。参考盒按连续描边计算。
+[SVG 2 包围盒计算](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+独立几何对照使用旋转开放折线，覆盖斜角和平端、圆角和圆端、完整尖角和方端、截断尖角。
+预期半径依次为 18.4、19.4、21.4 和约 19.552。镜像斜切的非缩放三角形测试显式重复
+闭合点和方端样式，半径为 `14.5 + 7.5 / sqrt(13)`。系统与 Metal 分别用显式裁剪圆
+对照整图 RGBA，并核对圆外样点的 Alpha 从 255 降到 0，圆内样点保持 255。
+[折线与多边形几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

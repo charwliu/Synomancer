@@ -875,7 +875,8 @@ final class SceneBuilder {
                                  world: world, node: node, id: id, shared: shared)
             if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
                 (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure, cornerRadii: cornerRadii,
-                    stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
+                    stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke",
+                    projectsToAncestor: strokeAncestor != nil)
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
                 output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
@@ -906,6 +907,7 @@ final class SceneBuilder {
 
     private enum StrokeProjection {
         case segments(SegmentStroke)
+        case straightContour(StraightContourStroke)
         case roundedBox(bounds: Rect2D, cornerRadii: Size2D, halfWidth: Double, penToLocal: Affine2D)
         case rectangle(RectangleStroke)
     }
@@ -929,6 +931,9 @@ final class SceneBuilder {
                                                      penToLocal: penToLocal, toReference: transform)
             case .rectangle(let rectangle)?:
                 rect = try rectangle.bounds(in: transform) ?? transform.enclosing(bounds)
+            case .straightContour(let contour)?:
+                try gradients.charge(contour.vertexCount)
+                rect = try contour.bounds(in: transform)
             default:
                 rect = try transform.enclosing(bounds)
             }
@@ -939,7 +944,8 @@ final class SceneBuilder {
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
-                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> (Rect2D, StrokeProjection?) {
+                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool,
+                                  projectsToAncestor: Bool) throws -> (Rect2D, StrokeProjection?) {
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
@@ -961,6 +967,11 @@ final class SceneBuilder {
         default:
             let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
             let bounds = try segments.flatMap { try disconnectedStrokeBounds($0) } ?? measure.strokeBounds(stroke)
+            if projectsToAncestor, segments == nil, shape == "polyline" || shape == "polygon" {
+                let toPen = try strokePen(world, nonScaling: nonScaling)
+                let contour = try StraightContourStroke(path, style: stroke, toPen: toPen, penToLocal: Geometry64.inverse(toPen))
+                return (bounds, contour.map(StrokeProjection.straightContour))
+            }
             return (bounds, segments.map(StrokeProjection.segments))
         }
     }

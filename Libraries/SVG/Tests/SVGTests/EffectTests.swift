@@ -359,6 +359,43 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantPolylineAndPolygonStrokes() throws {
+        let miterClip = 15.4 + 3.75 * sqrt(2.0)
+        let cases = [("bevel", "butt", 4.0), ("round", "round", 4.0), ("miter", "square", 4.0), ("miter-clip", "butt", 1.25)]
+        let open = cases.map { join, cap, limit in """
+        <g clip-path="circle()">
+          <polyline points="-24,0 24,0 24,24" stroke="blue" stroke-width="10" stroke-linejoin="\(join)"
+                    stroke-linecap="\(cap)" stroke-miterlimit="\(limit)" transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        """ }.joined()
+        let drawing = try scene(open + """
+        <defs><polygon id="target" points="0,0 24,0 0,12 0,0" stroke="blue" stroke-width="10"
+                       stroke-linejoin="bevel" stroke-linecap="square" vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle() stroke-box">
+          <g transform="translate(10 5)"><use href="#target" transform="matrix(-1 0 1 2 66 37)"/></g>
+        </g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // The open strokes have X extrema of ±18.4, ±19.4, and ±21.4 before
+        // the clipped miter, whose right extent is reduced while its butt caps stay fixed.
+        // In the reflected polygon, Y runs from 37 to 66 + 15 / sqrt(13).
+        let expected = [
+            (64.0, 57.7, 18.4), (64.0, 57.2, 19.4), (64.0, 57.2, 21.4),
+            (64 + (miterClip - 18.4) / 2, 57.7, (miterClip + 18.4) / 2),
+            (70 + 5 / sqrt(5.0) - 5 / sqrt(13.0), 51.5 + 7.5 / sqrt(13.0), 14.5 + 7.5 / sqrt(13.0)),
+        ]
+        XCTAssertEqual(circles.count, expected.count)
+        for (bounds, (x, y, radius)) in zip(circles, expected) {
+            XCTAssertEqual(bounds.origin.x, x - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.origin.y, y - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

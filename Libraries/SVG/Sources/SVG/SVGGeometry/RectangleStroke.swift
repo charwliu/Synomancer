@@ -18,13 +18,7 @@ struct RectangleStroke {
         guard turn != 0 else { return nil }
         let outward = turn > 0 ? 1.0 : -1.0
 
-        let clipLimit: Double?
-        switch style.outlineJoin {
-        case .miterClip(let limit): clipLimit = limit
-        case .arcs: clipLimit = style.miterLimit // Both edges have zero curvature.
-        case nil: clipLimit = nil
-        }
-        let miterLimit: Double? = clipLimit ?? (style.join == .miter ? style.miterLimit : nil)
+        let join = StraightStrokeJoin(style)
         let radius = style.width / 2
         let penToReference = try Geometry64.compose(reference, penToLocal)
         let half = Vector(box.size.width / 2, box.size.height / 2)
@@ -43,21 +37,7 @@ struct RectangleStroke {
             let q = Vector(outgoing.y, -outgoing.x) * outward
             try include(p)
             try include(q)
-            guard let miterLimit else { return }
-
-            let sum = incoming + outgoing, difference = incoming - outgoing
-            let cosine = hypot(sum.x, sum.y) / 2, sine = hypot(difference.x, difference.y) / 2
-            guard sine > 0 else { return }
-            let ratio = 1 / cosine
-            if ratio <= miterLimit {
-                try include((difference / (2 * sine)) * ratio)
-            } else if let clipLimit, clipLimit > cosine {
-                // Intersect both outer edges with the limit plane. The bevel
-                // vertices still bound the ends of the two stroke strips.
-                let advance = (clipLimit - cosine) / sine
-                try include(p + incoming * advance)
-                try include(q - outgoing * advance)
-            }
+            try join.includeMiter(incoming: incoming, outgoing: outgoing, p: p, q: q, include: include)
         }
 
         // The other two joins are opposite by central symmetry.
