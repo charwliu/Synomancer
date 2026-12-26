@@ -1,4 +1,5 @@
 import GraphicsCoreCG
+@_spi(EBook) import GraphicsCoreCT
 import GraphicsCore
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
@@ -237,16 +238,22 @@ struct NativeGlyph {
 }
 
 extension RecordedRun {
-    var supportsNativeGlyphs: Bool { lease is FrozenFonts }
+    var supportsNativeGlyphs: Bool { lease is FrozenFonts || CoreTextFonts.hasNativeFaces(lease) }
 
     // Only the built-in bridge guarantees immutable font and bitmap
     // identities across recordings. An external scope can span revisions.
     var atlasDomain: UUID? { (lease as? FrozenFonts)?.domain }
 
     func nativeGlyph(_ key: GlyphKey) throws -> NativeGlyph {
-        guard let fonts = lease as? FrozenFonts,
-              var glyph = CGGlyph(exactly: key.glyph) else { throw MVGError.invalidResource }
-        let font = try fonts.instance(key.font).font
+        guard var glyph = CGGlyph(exactly: key.glyph) else { throw MVGError.invalidResource }
+        let font: CTFont
+        if let fonts = lease as? FrozenFonts {
+            font = try fonts.instance(key.font).font
+        } else if let native = try CoreTextFonts.nativeFont(key.font, in: lease) {
+            font = native
+        } else {
+            throw MVGError.invalidResource
+        }
         let scale = 1 / CTFontGetSize(font)
         let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
         return NativeGlyph(font: font, glyph: glyph,

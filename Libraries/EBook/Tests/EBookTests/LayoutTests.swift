@@ -230,6 +230,114 @@ extension LayoutTests {
             XCTAssertNil(try EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0)))
         }
     }
+
+    @MainActor
+    func testHorizontalTextPageSnapshots() async throws {
+        let size = CGSize(width: 420, height: 330)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "horizontal-text", withExtension: "epub",
+                                                  subdirectory: "Fixtures"))
+        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = FixedPageMetalRenderer(renderer: try MVGRenderer(device: device))
+        let render = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let source = chapter.text.string as NSString
+        func range(_ string: String) throws -> Range<Int> {
+            try XCTUnwrap(Range(source.range(of: string, options: .literal)))
+        }
+        let selection = try range("office opens at dawn. Cafe\u{301} lights")
+        let spoken = try range("Hear the harbor bells and watch the lanterns.")
+        let next = try range("The next sentence stays readable.")
+        let (full, cropped, unspoken, advanced, legacy): (EBookTextPageSnapshot, EBookTextPageSnapshot,
+            EBookTextPageSnapshot, EBookTextPageSnapshot, [UInt8]) = try {
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                                         configuration: .init(viewport: size, appearance: .init()))
+            func page(speaking range: Range<Int>?) -> EBookNativePage {
+                let highlights: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
+                return .init(layout: layout, index: 0, selection: selection, highlights: highlights)
+            }
+            let native = page(speaking: spoken)
+            let full = try XCTUnwrap(EBookTextPageSnapshot(native))
+            let crop = CGRect(x: 20, y: 20, width: 360, height: 260)
+            let cropped = try XCTUnwrap(EBookTextPageSnapshot(native, crop: crop, pixelsPerPoint: 2))
+            let unspoken = try XCTUnwrap(EBookTextPageSnapshot(page(speaking: nil)))
+            let advanced = try XCTUnwrap(EBookTextPageSnapshot(page(speaking: next)))
+            XCTAssertEqual(full.selectionRange, selection)
+            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0))
+            XCTAssertFalse(full.selectionRects.isEmpty)
+            XCTAssertEqual(full.selectionCFI, chapter.selector(for: selection))
+            let cfi = try XCTUnwrap(full.selectionCFI)
+            XCTAssertEqual(chapter.logicalRange(for: cfi), selection)
+            let startCFI = try XCTUnwrap(full.pageStartCFI)
+            XCTAssertEqual(chapter.logicalPoint(for: startCFI, affinity: .after),
+                           layout.logicalRange(onPage: 0)?.lowerBound)
+            XCTAssertEqual(cropped.pageStartCFI, startCFI)
+            XCTAssertEqual(cropped.selectionCFI, cfi)
+            XCTAssertEqual(cropped.selectionRects,
+                           full.selectionRects.map { $0.intersection(crop) }.filter { !$0.isEmpty }
+                               .map { $0.offsetBy(dx: -crop.minX, dy: -crop.minY) })
+            XCTAssertEqual(full.highlightRects, [layout.selectionRects(for: spoken, onPage: 0)])
+            XCTAssertEqual(advanced.highlightRects, [layout.selectionRects(for: next, onPage: 0)])
+            XCTAssertEqual(advanced.selectionCFI, cfi)
+            XCTAssertTrue(unspoken.highlightRects.isEmpty)
+            let narrower = try EBookLayout(package: book, chapter: chapter,
+                                           configuration: .init(viewport: CGSize(width: 290, height: 330),
+                                                                appearance: .init()))
+            let resolved = try XCTUnwrap(chapter.logicalRange(for: cfi))
+            let reflowed = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: narrower, index: 0, selection: resolved)))
+            XCTAssertEqual(reflowed.selectionCFI, cfi)
+            XCTAssertNotEqual(reflowed.selectionRects, full.selectionRects)
+            let legacy = try rgba(Int(size.width), Int(size.height)) { canvas in
+                canvas.translateBy(x: 0, y: size.height)
+                canvas.scaleBy(x: 1, y: -1)
+                system.draw(native, in: canvas)
+            }
+            return (full, cropped, unspoken, advanced, legacy)
+        }()
+
+        let defaultRenderer = EBookTextPageRenderer(system: { try system.render($0) })
+        let defaultResult = try await defaultRenderer.render(full)
+        guard case .system = defaultResult.path else { return XCTFail("System should be the default") }
+        let base = try rgba(defaultResult.output)
+        assertFixedPixels(base, legacy, label: "horizontal text native")
+        let width = Int(size.width), height = Int(size.height)
+        func editedPixels(_ first: [UInt8], _ second: [UInt8], in rects: [CGRect]) -> Int {
+            var count = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    let offset = (y * width + x) * 4
+                    guard first[offset..<(offset + 4)] != second[offset..<(offset + 4)] else { continue }
+                    XCTAssertTrue(rects.contains { $0.insetBy(dx: -1, dy: -1)
+                        .contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) })
+                    count += 1
+                }
+            }
+            return count
+        }
+        let unchanged = try rgba(system.render(unspoken))
+        let unspokenMetal = try await render.render(unspoken)
+        guard case .mvg = unspokenMetal.path else { return XCTFail("Unexpected horizontal text fallback") }
+        let unchangedMetal = try rgba(unspokenMetal.output)
+        for snapshot in [full, cropped, advanced] {
+            let comparison = try await render.render(snapshot)
+            guard case .mvg = comparison.path else { return XCTFail("Unexpected horizontal text fallback") }
+            let metalBytes = try rgba(comparison.output)
+            assertFixedPixels(try rgba(system.render(snapshot)), metalBytes,
+                              label: "horizontal text \(snapshot.pixelsPerPoint)× system/Metal")
+            if snapshot.crop == full.crop {
+                XCTAssertGreaterThan(editedPixels(metalBytes, unchangedMetal, in: snapshot.highlightRects.flatMap { $0 }), 0)
+            }
+        }
+        XCTAssertGreaterThan(editedPixels(base, unchanged, in: full.highlightRects.flatMap { $0 }), 0)
+        XCTAssertGreaterThan(editedPixels(try rgba(system.render(advanced)), unchanged,
+                                          in: advanced.highlightRects.flatMap { $0 }), 0)
+        let constrained = try MVGRenderer(device: device, budget: MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1))
+        let fallback = try await EBookTextPageRenderer(system: { try system.render($0) },
+                                                       mvg: FixedPageMetalRenderer(renderer: constrained).render).render(full)
+        guard case .fallback(.budget) = fallback.path else { return XCTFail("Expected full system fallback") }
+        XCTAssertEqual(try rgba(fallback.output), base)
+    }
 }
 
 final class LayoutTests: XCTestCase {

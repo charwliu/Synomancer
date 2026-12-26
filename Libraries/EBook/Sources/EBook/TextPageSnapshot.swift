@@ -1,0 +1,49 @@
+import CoreGraphics
+import EBookLayout
+import enum GraphicsCore.FontError
+import enum GraphicsCore.TextIndexError
+
+/// One horizontal text page, including its already positioned glyphs and active markup.
+@_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
+    package let surface: EBookArtworkSurface
+    public var crop: CGRect { surface.crop }
+    public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
+    public let spineIndex: Int
+    public let pageStartCFI: String?
+    public let selectionRange: Range<Int>?
+    public let selectionCFI: String?
+    /// Selection and highlight rectangles are in viewport points. Highlights retain input order.
+    public let selectionRects: [CGRect]
+    public let highlightRects: [[CGRect]]
+
+    /// Returns nil for content that requires the existing native drawing path.
+    public init?(_ page: EBookNativePage, crop: CGRect? = nil, pixelsPerPoint: CGFloat = 1) throws {
+        try Task.checkCancellation()
+        guard page.isValid else { throw EBookError.invalidIndex }
+        guard !page.tableOnly, page.rubyMatch == nil else { return nil }
+        let layout = page.layout
+        let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
+        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
+        let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
+        do {
+            capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
+                                             highlights: page.highlights, fillsPaper: page.fillsPaper)
+        } catch is EBookPageArtwork.ArtworkError {
+            return nil
+        } catch is TextIndexError {
+            return nil
+        } catch FontError.missingGlyph {
+            return nil
+        }
+        try Task.checkCancellation()
+        surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
+        spineIndex = layout.chapter.spineIndex
+        pageStartCFI = layout.logicalRange(onPage: page.index).flatMap {
+            layout.chapter.pointSelector(at: $0.lowerBound, affinity: .after)
+        }
+        selectionRange = capture.selectedRects.isEmpty ? nil : page.selection
+        selectionCFI = selectionRange.flatMap(layout.chapter.selector)
+        selectionRects = surface.viewportRects(capture.selectedRects)
+        highlightRects = capture.highlightRects.map(surface.viewportRects)
+    }
+}

@@ -11,7 +11,8 @@ let package = Package(
     dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
         .target(name: "MVG", dependencies: [
-            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore")
+            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreCT", package: "GraphicsCore")
         ], resources: [.copy("Kernels")]),
         .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore"]),
         .testTarget(name: "SVGMVGRendererTests", dependencies: [

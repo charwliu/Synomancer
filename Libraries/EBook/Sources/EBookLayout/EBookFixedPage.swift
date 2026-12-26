@@ -1368,11 +1368,11 @@ public struct EBookFixedPage {
     }
 
     /// Captures the static subset of the same ordered layers used by native drawing.
-    func appendArtwork(to builder: inout EBookFixedArtwork.Builder, pageTransform: CGAffineTransform,
-                       image: (EBookReference, CGRect, Bool, CGFloat?, inout EBookFixedArtwork.Builder) throws -> Void) throws {
-        typealias ArtworkError = EBookFixedArtwork.ArtworkError
+    func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: CGAffineTransform,
+                       image: (EBookReference, CGRect, Bool, CGFloat?, inout EBookPageArtwork.Builder) throws -> Void) throws {
+        typealias ArtworkError = EBookPageArtwork.ArtworkError
         func append(_ layers: [Layer], in range: Range<Int>, scale: CGFloat, skipping firstGroups: Int = 0,
-                    to builder: inout EBookFixedArtwork.Builder) throws {
+                    to builder: inout EBookPageArtwork.Builder) throws {
             var index = range.lowerBound
             while index < range.upperBound {
                 try Task.checkCancellation()
@@ -1428,8 +1428,8 @@ public struct EBookFixedPage {
     }
 
     private static func staticHits(_ layers: [Layer], parentClip: @escaping @Sendable (CGPoint) -> Bool,
-                                   inverse: CGAffineTransform) throws -> [EBookFixedArtwork.Hit] {
-        var hits: [EBookFixedArtwork.Hit] = []
+                                   inverse: CGAffineTransform) throws -> [EBookPageArtwork.Hit] {
+        var hits: [EBookPageArtwork.Hit] = []
         for layer in layers where !layer.excludesPointer {
             try Task.checkCancellation()
             let clip = layer.clip, pathClip = layer.pathClip.map(FrozenHitPath.init)

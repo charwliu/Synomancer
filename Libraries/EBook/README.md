@@ -7,7 +7,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 - `EBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
 - `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
 - `EBookRenderer` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
-- `EBookMVGRenderer` 提供静态固定单页的实验性 Metal 绘制入口，与系统后端消费同一份快照。阅读器默认使用系统绘制。
+- `EBookMVGRenderer` 提供静态固定单页和普通横排正文的实验性 Metal 绘制入口，与系统后端消费同一份快照。阅读器默认使用系统绘制。
 - `BookCompression` 提供共享的 zlib 和原始 DEFLATE 解压。整段解压要求输入完全消耗，前缀解压返回实际消耗的字节数，供 PDF 内联图像等使用。
 
 应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
@@ -24,6 +24,8 @@ xcodebuild -scheme EBook-Package -destination 'platform=iOS Simulator,name=iPad 
 固定页对照使用 `Tests/EBookTests/Fixtures` 中两本自制 EPUB。`LayoutTests/testFixedPageSharedSnapshots`
 对照现有系统输出、共享快照的系统与 Metal 输出，以及链接与归一化位置命中。
 `testFixedPageBudgetFallbackRepaintsWholeSnapshot` 使用实际的 MVG 预算不足验证整页回退。
+`LayoutTests/testHorizontalTextPageSnapshots` 使用 `horizontal-text.epub` 核对正文像素、选区、
+页首与选区 CFI、朗读高亮变化及整页回退。
 
 在 Synomancer 仓库根目录运行新版契约校验和阅读器集成测试。
 

@@ -23,7 +23,8 @@ let package = Package(
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
         .target(name: "EBookLayout", dependencies: [
             "PublicationCore", "EBookStyles", "SwiftMath", "CSS", "GraphicsCore",
-            .product(name: "GraphicsCoreCG", package: "GraphicsCore"), "SVG"
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreCT", package: "GraphicsCore"), "SVG"
         ]),
         .target(name: "EBook", dependencies: [
             "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
@@ -31,6 +32,7 @@ let package = Package(
         .target(name: "EBookSystemRenderer", dependencies: [
             "EBook", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreCT", package: "GraphicsCore"),
             .product(name: "SVGSystemRenderer", package: "SVG")
         ]),
         .target(name: "EBookRenderer", dependencies: ["EBook"]),

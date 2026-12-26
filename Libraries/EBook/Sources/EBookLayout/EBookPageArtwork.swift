@@ -5,12 +5,13 @@ import GraphicsCore
 import GraphicsCoreCG
 import SVG
 
-package struct EBookFixedArtwork: Sendable {
+package struct EBookPageArtwork: Sendable {
     package enum Command: Sendable {
         case save, restore
         case clip([PathElement2D])
         case transform(CGAffineTransform)
         case fill(SRGBA, CGRect)
+        case text(TextBlob, SRGBA)
         case svg(SVGScene)
         case image(ImageID, CGRect)
     }
@@ -33,11 +34,15 @@ package struct EBookFixedArtwork: Sendable {
 
     struct Builder {
         private static let maxImageBytes = 32 << 20
-        private let scope = withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
+        private let scope: SIMD2<UInt64>
         private var images: [EBookDecodedImages.Request: ImageResource] = [:]
         private var remainingImageBytes = Self.maxImageBytes
         var commands: [Command] = []
         var hits: [Hit] = []
+
+        init(scope: SIMD2<UInt64>? = nil) {
+            self.scope = scope ?? withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
+        }
 
         mutating func clip(_ path: CGPath) throws {
             commands.append(.clip(try GraphicsCG.path(path)))
@@ -45,12 +50,16 @@ package struct EBookFixedArtwork: Sendable {
 
         mutating func fill(_ color: CGColor, in rect: CGRect) throws {
             guard !rect.isEmpty else { return }
+            commands.append(.fill(try Self.ink(color), rect))
+        }
+
+        static func ink(_ color: CGColor) throws -> SRGBA {
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
                   let components = color.converted(to: space, intent: .defaultIntent, options: nil)?.components,
                   components.count == 4, components.allSatisfy(\.isFinite) else { throw ArtworkError.unsupported }
             // The snapshot targets bounded sRGB on both backends.
             let rgba = components.map { min(1, max(0, $0)) }
-            commands.append(.fill(try SRGBA(rgba[0], rgba[1], rgba[2], rgba[3]), rect))
+            return try SRGBA(rgba[0], rgba[1], rgba[2], rgba[3])
         }
 
         mutating func image(_ source: CGImage, request: EBookDecodedImages.Request) throws -> ImageID {
@@ -74,10 +83,10 @@ package struct EBookFixedArtwork: Sendable {
             return id
         }
 
-        func finish(bounds: CGRect, paper: CGRect) throws -> EBookFixedArtwork {
-            let resources = try ResourceTable(scope: scope, images: Array(images.values), fonts: nil,
+        func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil) throws -> EBookPageArtwork {
+            let resources = try ResourceTable(scope: scope, images: Array(images.values), fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookFixedArtwork(bounds: bounds, paper: paper, commands: commands, resources: resources, hits: hits)
+            return EBookPageArtwork(bounds: bounds, paper: paper, commands: commands, resources: resources, hits: hits)
         }
 
         private static let rgbaBitmapInfo =

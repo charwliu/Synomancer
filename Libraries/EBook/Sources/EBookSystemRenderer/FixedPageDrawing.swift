@@ -2,12 +2,21 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
+@_spi(EBook) import GraphicsCoreCT
 import SVGSystemRenderer
 @_spi(Reader) import EBook
 
 @_spi(Reader) extension SystemPageRenderer {
     /// Produces a complete image in a private context. The caller receives no partial surface on failure.
     public func render(_ snapshot: EBookFixedPageSnapshot) throws -> CGImage {
+        try render(snapshot.surface)
+    }
+
+    public func render(_ snapshot: EBookTextPageSnapshot) throws -> CGImage {
+        try render(snapshot.surface)
+    }
+
+    private func render(_ snapshot: EBookArtworkSurface) throws -> CGImage {
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
               let canvas = CGContext(data: nil, width: snapshot.pixelWidth, height: snapshot.pixelHeight,
@@ -30,6 +39,9 @@ import SVGSystemRenderer
             case .fill(let color, let rect):
                 canvas.setFillColor(try GraphicsCG.color(color))
                 canvas.fill(rect)
+            case .text(let text, let color):
+                canvas.setFillColor(try GraphicsCG.color(color))
+                try CoreTextFonts.drawHorizontal(text, in: canvas)
             case .svg(let scene): try SVGSystemRenderer.draw(scene, in: canvas)
             case .image(let id, let rect):
                 let image: CGImage

@@ -68,6 +68,10 @@ struct FrozenFonts: FontResources {
     func bitmap(_ glyph: GraphicsCore.GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
         try lookup(font).bitmap(glyph, size: pixelsPerEm)
     }
+
+    func nativeFont(_ id: FontID) throws -> CTFont {
+        try lookup(id).font
+    }
 }
 
 /**

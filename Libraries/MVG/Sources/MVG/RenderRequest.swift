@@ -44,13 +44,27 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
+    let nativeCoreText: Bool
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
                 text: MVGTextMode = .automatic, output: ColorSpace = .sRGB) throws {
+        try self.init(pageToPixels: pageToPixels, region: region, sampling: sampling, text: text,
+                      output: output, nativeCoreText: false)
+    }
+
+    /// Rasterize positioned Core Text glyphs at the final device phase, then composite them on Metal.
+    @_spi(EBook) public static func coreTextPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
+        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
+                          output: .sRGB, nativeCoreText: true)
+    }
+
+    private init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling,
+                 text: MVGTextMode, output: ColorSpace, nativeCoreText: Bool) throws {
         self.pageToPixels = try pageToPixels.checked()
         self.region = region
         self.sampling = sampling
         self.text = text
+        self.nativeCoreText = nativeCoreText
         if case .icc = output { throw MVGError.unsupportedFeature }
         self.output = output
     }
@@ -60,10 +74,15 @@ public struct RenderRequest: Sendable {
     func options() throws -> RenderOptions {
         let area = PixelRect(x: 0, y: 0, width: region.width, height: region.height)
         let shift = Affine2D(translationX: -Double(region.x), y: -Double(region.y))
-        let mode: TextRasterization = switch text {
-        case .automatic: .automatic
-        case .outlines: .outline
-        case .atlas: .glyphAtlas
+        let mode: TextRasterization
+        if nativeCoreText {
+            mode = .nativeBitmap
+        } else {
+            mode = switch text {
+            case .automatic: .automatic
+            case .outlines: .outline
+            case .atlas: .glyphAtlas
+            }
         }
         return try RenderOptions(canvas: area, pageToPixels: shift.compose(pageToPixels), region: area,
                                  antialiasing: sampling == .analytic ? .area : .msaa4, textRasterization: mode)

@@ -3,14 +3,14 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 import Metal
-import MVG
+@_spi(EBook) import MVG
 import SVGMVGRenderer
 import EBookRenderer
 @_spi(Reader) import EBook
 
-/// Opt-in renderer for the first fixed-page phase. Pixel readback is used for the same image
+/// Opt-in renderer for supported page snapshots. Pixel readback is used for the same image
 /// contract as the system path. No device is created by the default reading path.
-@_spi(Reader) public struct FixedPageMetalRenderer: Sendable {
+@_spi(Reader) public struct EBookMetalPageRenderer: Sendable {
     private let renderer: MVGRenderer
 
     public init(renderer: MVGRenderer) {
@@ -18,6 +18,14 @@ import EBookRenderer
     }
 
     public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> CGImage {
+        try await render(snapshot.surface, nativeCoreText: false)
+    }
+
+    public func render(_ snapshot: EBookTextPageSnapshot) async throws -> CGImage {
+        try await render(snapshot.surface, nativeCoreText: true)
+    }
+
+    private func render(_ snapshot: EBookArtworkSurface, nativeCoreText: Bool) async throws -> CGImage {
         do {
             let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
                                            resources: snapshot.artwork.resources)
@@ -32,6 +40,8 @@ import EBookRenderer
                 case .fill(let color, let rect):
                     try recorder.draw(path: GraphicsCG.path(CGPath(rect: rect, transform: nil)),
                                       paint: GraphicsCore.Paint(fill: .solid(color)))
+                case .text(let text, let color):
+                    try recorder.draw(text: text, paint: GraphicsCore.Paint(fill: .solid(color)))
                 case .svg(let scene):
                     try recorder.draw(list: SVGRecorder.record(scene),
                                       transform: GraphicsCG.transform(CGAffineTransform.identity), opacity: 1)
@@ -42,8 +52,10 @@ import EBookRenderer
             let scale = snapshot.pixelsPerPoint
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                               tx: -snapshot.crop.minX * scale, ty: -snapshot.crop.minY * scale)
-            let request = try RenderRequest(pageToPixels: GraphicsCG.transform(transform),
-                                            region: PixelRegion(x: 0, y: 0, width: width, height: height))
+            let matrix = try GraphicsCG.transform(transform)
+            let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
+            let request = nativeCoreText ? try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
+                : try RenderRequest(pageToPixels: matrix, region: region)
             let compiled = try await renderer.compile(recorder.finish())
             let tile = try await renderer.render(compiled, request: request)
             try Task.checkCancellation()
@@ -71,3 +83,5 @@ import EBookRenderer
         }
     }
 }
+
+@_spi(Reader) public typealias FixedPageMetalRenderer = EBookMetalPageRenderer

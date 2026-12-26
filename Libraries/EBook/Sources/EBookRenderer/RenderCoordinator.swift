@@ -75,8 +75,11 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
     }
 }
 
-@_spi(Reader) public struct EBookFixedPageRenderer: Sendable {
-    public typealias Draw = @Sendable (EBookFixedPageSnapshot) async throws -> CGImage
+@_spi(Reader) public typealias EBookFixedPageRenderer = EBookArtworkRenderer<EBookFixedPageSnapshot>
+@_spi(Reader) public typealias EBookTextPageRenderer = EBookArtworkRenderer<EBookTextPageSnapshot>
+
+@_spi(Reader) public struct EBookArtworkRenderer<Snapshot: Sendable>: Sendable {
+    public typealias Draw = @Sendable (Snapshot) async throws -> CGImage
     private let system: Draw
     private let mvg: Draw?
 
@@ -85,7 +88,7 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
         self.mvg = mvg
     }
 
-    public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> (output: CGImage, path: EBookRenderPath) {
+    public func render(_ snapshot: Snapshot) async throws -> (output: CGImage, path: EBookRenderPath) {
         try await renderPage(snapshot, system: system, mvg: mvg)
     }
 }

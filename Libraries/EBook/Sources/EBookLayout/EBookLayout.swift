@@ -9,6 +9,12 @@ import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 import Foundation
+import struct GraphicsCore.Affine2D
+import struct GraphicsCore.FontID
+import struct GraphicsCore.SRGBA
+import struct GraphicsCore.TextBlob
+import class GraphicsCore.TextIndexMap
+import GraphicsCoreCT
 import os
 #if os(macOS)
 import AppKit
@@ -629,6 +635,9 @@ public final class EBookLayout {
      * @brief 描述需叠加绘制在页面文本上的高亮或下划线标注。
      */
     public struct Highlight: Equatable {
+        package var ink: CGColor {
+            style == .underline ? LayoutDecoration.underlineInk : color.epubColor(alpha: 0.40)
+        }
         /**
          * @brief 创建一个文本高亮标注描述。
          *
@@ -929,6 +938,8 @@ public final class EBookLayout {
     private let continuesChapters: Bool
     /// @brief 经样式、占位符与索引映射构建后的章节排版文本对象。
     private let text: EBookLayoutText
+    private lazy var artworkTextIndex = TextIndexMap(text.attributed.string)
+    private lazy var artworkFonts = CoreTextFonts.makeRegistry()
     /// @brief 所属电子书出版物对象。
     private let package: any LayoutPublication
     /// @brief 跨布局共享的解码位图缓存。
@@ -3172,18 +3183,18 @@ public final class EBookLayout {
         return true
     }
 
-    package func fixedArtwork(onPage index: Int, fillsPaper: Bool) throws -> EBookFixedArtwork {
-        typealias ArtworkError = EBookFixedArtwork.ArtworkError
+    package func fixedArtwork(onPage index: Int, fillsPaper: Bool) throws -> EBookPageArtwork {
+        typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
         let page = pages[index]
         guard page.columns.isEmpty, page.table == nil, page.inlineTables.isEmpty,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               page.continuation == nil else { throw ArtworkError.unsupported }
         let bounds = CGRect(origin: .zero, size: page.size)
-        var builder = EBookFixedArtwork.Builder()
+        var builder = EBookPageArtwork.Builder()
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
         func appendImage(_ reference: EBookReference, _ rect: CGRect, _ svgElement: Bool, _ decodeSize: CGFloat?,
-                         _ builder: inout EBookFixedArtwork.Builder) throws {
+                         _ builder: inout EBookPageArtwork.Builder) throws {
             try Task.checkCancellation()
             guard !rect.isEmpty, imageDimensions[reference] != .pending else { throw ArtworkError.unsupported }
             if package.isSVGImage(reference) {
@@ -3221,6 +3232,93 @@ public final class EBookLayout {
             throw ArtworkError.unsupported
         }
         return try builder.finish(bounds: bounds, paper: paper)
+    }
+
+    package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
+                             fillsPaper: Bool) throws -> (artwork: EBookPageArtwork, selectedRects: [CGRect],
+                                                         highlightRects: [[CGRect]]) {
+        try Task.checkCancellation()
+        typealias ArtworkError = EBookPageArtwork.ArtworkError
+        guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
+        let page = pages[index]
+        guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil, page.table == nil,
+              page.inlineTables.isEmpty, page.floatingImages.isEmpty, page.spanningImages.isEmpty,
+              page.followingIllustration == nil, page.continuation == nil, !page.columns.isEmpty,
+              writingMode == .horizontal, flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
+        let bounds = CGRect(origin: .zero, size: page.size)
+        var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
+        if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
+        var highlightRects = [[CGRect]]()
+        for highlight in highlights {
+            let range = highlight.range
+            let rects = range.lowerBound >= 0 && range.upperBound <= chapter.text.length && !range.isEmpty
+                ? selectionRects(for: range, in: page.columns, underline: highlight.style == .underline) : []
+            for rect in rects { try builder.fill(highlight.ink, in: rect) }
+            highlightRects.append(rects)
+        }
+        let selectedRects = selection.map { selectionRects(for: $0, onPage: index) } ?? []
+        for rect in selectedRects { try builder.fill(LayoutDecoration.selectionInk, in: rect) }
+        let extractor = artworkFonts.makeExtractor()
+        var fontIDs = Set<FontID>()
+        for column in page.columns {
+            guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
+                  column.warp == nil else { throw ArtworkError.unsupported }
+            builder.commands.append(.save)
+            try builder.clip(CGPath(rect: column.bounds, transform: nil))
+            for line in column.lines {
+                try Task.checkCancellation()
+                guard line.mode == .horizontal, line.projection == nil, !line.isFloatingCaption else {
+                    throw ArtworkError.unsupported
+                }
+                if text.hasInlineDrawings {
+                    guard text.attachments(in: line.layoutRange).isEmpty,
+                          rubyPlacements(on: line).isEmpty, formulaPlacements(on: line).isEmpty,
+                          combinedPlacements(on: line).isEmpty else { throw ArtworkError.unsupported }
+                }
+                let paints = try Self.artworkRunInks(line.line)
+                guard !paints.isEmpty else { continue }
+                let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: line.baseline.x, ty: line.baseline.y)
+                let blob = try extractor.extract(line.line, lineToUser: transform, source: artworkTextIndex, unit: .utf16)
+                guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
+                fontIDs.formUnion(blob.runs.map(\.font))
+                if let first = paints.first, paints.allSatisfy({ $0 == first }) {
+                    builder.commands.append(.text(blob, first))
+                } else {
+                    for (run, ink) in zip(blob.runs, paints) {
+                        builder.commands.append(.text(try TextBlob(drawingOnly: [run], fonts: blob.fonts), ink))
+                    }
+                }
+            }
+            builder.commands.append(.restore)
+        }
+        guard !fontIDs.isEmpty else { throw ArtworkError.unsupported }
+        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: artworkFonts.freeze(fontIDs))
+        return (artwork, selectedRects, highlightRects)
+    }
+
+    private static func artworkRunInks(_ line: CTLine) throws -> [SRGBA] {
+        try (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { return nil }
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            guard attributes[kCTRunDelegateAttributeName] == nil else { throw EBookPageArtwork.ArtworkError.unsupported }
+            var ids = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(), &ids)
+            guard ids.contains(where: { $0 != .max }) else { return nil }
+            let underline = attributes[kCTUnderlineStyleAttributeName] as? NSNumber
+            let stroke = attributes[kCTStrokeWidthAttributeName] as? NSNumber
+            let font = attributes[kCTFontAttributeName]
+            guard !ids.contains(0), (underline?.intValue ?? 0) == 0, (stroke?.doubleValue ?? 0) == 0,
+                  attributes[kCTVerticalFormsAttributeName] as? Bool != true,
+                  let font, CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(),
+                  !CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
+            else { throw EBookPageArtwork.ArtworkError.unsupported }
+            if let color = attributes[kCTForegroundColorAttributeName],
+               CFGetTypeID(color as CFTypeRef) == CGColor.typeID {
+                return try EBookPageArtwork.Builder.ink(color as! CGColor)
+            }
+            return try EBookPageArtwork.Builder.ink(CGColor(gray: 0, alpha: 1))
+        }
     }
 
     /**
@@ -6726,6 +6824,10 @@ final class AttachmentMetrics {
 public extension LayoutDecoration {
     /// @brief 下划线标注默认使用的朱红色墨水 `CGColor`。
     static var underlineInk: CGColor { CGColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
+}
+
+extension LayoutDecoration {
+    package static var selectionInk: CGColor { CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42) }
 }
 
 /**

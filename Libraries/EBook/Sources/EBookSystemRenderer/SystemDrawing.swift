@@ -77,11 +77,11 @@ extension EBookLayout {
                                 table: Bool = false) {
         for highlight in highlights {
             let underline = highlight.style == .underline
-            context.setFillColor(underline ? LayoutDecoration.underlineInk : highlight.color.epubColor(alpha: 0.40))
+            context.setFillColor(highlight.ink)
             fillRange(highlight.range, onPage: index, table: table, underline: underline, in: context)
         }
         if let selection {
-            context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
+            context.setFillColor(LayoutDecoration.selectionInk)
             fillRange(selection, onPage: index, table: table, underline: false, in: context)
         }
     }

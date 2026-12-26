@@ -67,7 +67,7 @@ public actor MVGRenderer {
             let previous = entry.scene.request
             if previous.region == request.region, previous.pageToPixels == request.pageToPixels,
                previous.sampling == request.sampling, previous.output == request.output,
-               previous.text == request.text {
+               previous.text == request.text, previous.nativeCoreText == request.nativeCoreText {
                 return entry.scene
             }
         }
