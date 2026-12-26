@@ -186,6 +186,25 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxUnionsDisconnectedSegmentCaps() throws {
+        for (cap, centerX, radius) in [("butt", 70.0, 26.0), ("round", 68.0, 28.0), ("square", 66.0, 32.0)] {
+            let drawing = try scene("""
+            <path d="M36 36 L84 72 M100 40 L100 68" stroke="blue" stroke-width="20"
+                  stroke-linecap="\(cap)" stroke-miterlimit="10" stroke-dasharray="5 10"
+                  clip-path="circle() stroke-box"/>
+            """)
+            let key = try XCTUnwrap(groups(drawing).first?.clip, cap)
+            guard case .path(let path, _, _)? = drawing.definitions[key]?.first else {
+                XCTFail("Missing circle for \(cap) segments")
+                continue
+            }
+            let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+            // The oblique segment reaches farthest left; the vertical one reaches farthest right.
+            XCTAssertEqual(bounds.origin, .init(x: centerX - radius, y: 54 - radius), cap)
+            XCTAssertEqual(bounds.size, .init(width: 2 * radius, height: 2 * radius), cap)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

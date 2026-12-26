@@ -1016,6 +1016,40 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnDisconnectedSegmentsMatchesExplicitPixels() async throws {
+        let width = 224, height = 144
+        for (name, path, attributes, x, y, radius) in [
+            ("horizontal", "M30 40 H90 M45 60 H75", "stroke-width='20'", 60.0, 50.0, 20.0),
+            ("mixed-caps", "M36 36 L84 72 M100 40 V68", "stroke-width='20' stroke-linecap='square'", 66.0, 54.0, 32.0),
+            ("scaled", "M20 20 H100 M36 28 V40", "stroke-width='24' transform='scale(2 3)' vector-effect='non-scaling-stroke'",
+             60.0, 28.0, 12.0),
+        ] {
+            func drawing(clip: String, definitions: String = "") throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  \(definitions)
+                  <path d="\(path)" fill="none" stroke="blue" \(attributes) clip-path="\(clip)"/>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#clip)", definitions: """
+            <clipPath id="clip"><circle cx="\(x)" cy="\(y)" r="\(radius)"/></clipPath>
+            """)
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "disconnected-segments-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "disconnected-segments-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            if name == "horizontal" {
+                for pixels in [systemPixels, metalPixels] {
+                    XCTAssertEqual(pixels[4 * (39 * width + 32) + 3], 0)
+                    XCTAssertEqual(pixels[4 * (42 * width + 60) + 3], 255)
+                }
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

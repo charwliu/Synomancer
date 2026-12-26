@@ -3324,6 +3324,22 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十九阶段 独立线段子路径的圆形裁剪
+
+从 `circle-shorthand-with-stroke-box.svg` 的裁剪参考盒扩展到多条独立线段。几何对照使用
+`M30 40 H90 M45 60 H75` 与宽 20 的平端描边。此前的尖角保守包围盒给出半径 50，
+实际描边框为 `[30,90] × [30,70]`，裁剪圆的圆心为 `(60,50)`、半径为 20。
+系统和 Metal 在 `(32,39)` 的 Alpha 由 255 变为 0，`(60,42)` 保持 Alpha 255。
+
+每条子路径恰含一个开放直线段时，场景按各自的切向和线帽计算实线描边框，再对这些
+矩形取并集。非缩放描边共用一次视口画笔变换与逆变换。斜线加竖线的几何对照验证
+平端、圆端、方端对应直径 52、56、64，圆心的 X 坐标分别为 70、68、66。像素对照
+使用显式裁剪圆，覆盖水平线段、方向不同的方端线段和非等比变换下的非缩放线段。
+[SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+[独立线段几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

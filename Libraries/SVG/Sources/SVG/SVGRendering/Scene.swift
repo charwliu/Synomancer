@@ -868,22 +868,43 @@ final class SceneBuilder {
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure,
                                   stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> Rect2D {
-        let halfWidth = stroke.width / 2
-        let pad: Point2D
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
             // A rectangle's corner joins stay within those side offsets.
             let toUser = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
-            pad = roundPenPadding(halfWidth, toUser: toUser)
+            return try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(stroke.width / 2, toUser: toUser))
         default:
-            guard path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] else {
-                return try measure.strokeBounds(stroke)
-            }
-            let toPen = try strokePen(world, nonScaling: nonScaling)
-            pad = try segmentStrokePadding(end - start, cap: stroke.startCap, halfWidth: halfWidth, toPen: toPen)
+            return try disconnectedStrokeBounds(path, stroke: stroke, world: world, nonScaling: nonScaling)
+                ?? measure.strokeBounds(stroke)
         }
-        let box = measure.bounds
+    }
+
+    private func disconnectedStrokeBounds(_ path: [PathElement2D], stroke: StrokeStyle,
+                                          world: Affine2D, nonScaling: Bool) throws -> Rect2D? {
+        guard path.count.isMultiple(of: 2) else { return nil }
+        let pairs = stride(from: 0, to: path.count, by: 2).lazy.map { (path[$0], path[$0 + 1]) }
+        guard pairs.allSatisfy({ pair in
+            if case (.move, .line) = pair { return true }
+            return false
+        }) else { return nil }
+        let toPen = try strokePen(world, nonScaling: nonScaling)
+        let toUser = try Geometry64.inverse(toPen)
+        var bounds: Rect2D?
+        // Each open one-segment subpath has its own direction and caps.
+        for case (.move(let start), .line(let end)) in pairs {
+            let delta = end - start
+            let centerline = Rect2D(origin: .init(min(start.x, end.x), min(start.y, end.y)),
+                                    size: .init(width: abs(delta.x), height: abs(delta.y)))
+            let pad = try segmentStrokePadding(delta, cap: stroke.startCap, halfWidth: stroke.width / 2,
+                                               toPen: toPen, toUser: toUser)
+            let box = try expandedStrokeBounds(centerline, padding: pad)
+            bounds = try bounds.map { try $0.union(box) } ?? box
+        }
+        return bounds
+    }
+
+    private func expandedStrokeBounds(_ box: Rect2D, padding pad: Point2D) throws -> Rect2D {
         let size = Size2D(width: box.size.width + 2 * pad.x, height: box.size.height + 2 * pad.y)
         guard size.width.isFinite, size.height.isFinite else { throw SVGError.invalidGeometry }
         return Rect2D(origin: box.origin - pad, size: size)
@@ -901,10 +922,9 @@ final class SceneBuilder {
     }
 
     private func segmentStrokePadding(_ segment: Point2D, cap: LineCap, halfWidth: Double,
-                                      toPen: Affine2D) throws -> Point2D {
+                                      toPen: Affine2D, toUser: Affine2D) throws -> Point2D {
         // The undashed stroke has caps and no joins. Project its extent from
         // the stroking coordinate space to user space without translation.
-        let toUser = try Geometry64.inverse(toPen)
         if cap == .round {
             return roundPenPadding(halfWidth, toUser: toUser)
         }
