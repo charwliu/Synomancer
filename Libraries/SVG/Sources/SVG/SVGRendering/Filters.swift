@@ -321,6 +321,18 @@ extension SceneBuilder {
         return functions
     }
 
+    private func transferPreservesAlpha(_ function: SVGChannelFunction) -> Bool {
+        switch function {
+        case .identity, .linear(1, 0), .gamma(1, 1, 0):
+            return true
+        case .table(let values, false) where values.count > 1:
+            let intervals = Double(values.count - 1)
+            return values.enumerated().allSatisfy { index, value in value == Double(index) / intervals }
+        default:
+            return false
+        }
+    }
+
     private func appendMerge(_ inputs: [FilterOperand], area: Rect2D?,
                              steps: inout [SVGFilter], options: inout SVGFilterOptions) {
         guard var back = inputs.first else {
@@ -641,6 +653,7 @@ extension SceneBuilder {
             let start = steps.count
             var encoded = false
             var cropped = false
+            var preservesAlpha = false
             if isLighting || ["feColorMatrix", "feConvolveMatrix", "feTurbulence", "feMerge", "feMorphology", "feComponentTransfer", "feBlend", "feComposite", "feGaussianBlur", "feDropShadow"].contains(node.name) {
                 let style = try gradients.style(child)
                 switch style["color-interpolation-filters"]?.tokens.lowercased() ?? "linearrgb" {
@@ -774,17 +787,14 @@ extension SceneBuilder {
                     steps.append(.offset(.zero))
                 }
             case "feComponentTransfer":
-                options.transfers[start] = try componentTransfer(child)
+                let functions = try componentTransfer(child)
+                options.transfers[start] = functions
                 steps.append(.colorMatrix(identityRGBA))
+                preservesAlpha = transferPreservesAlpha(functions[3])
             case "feColorMatrix":
                 let matrix = try colorMatrix(a)
                 steps.append(.colorMatrix(matrix))
-                // An unchanged alpha row preserves coverage, even when RGB changes.
-                if matrix.suffix(5).elementsEqual(identityRGBA.suffix(5)),
-                   let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
-                    outputCropRegions[start] = inputCrop
-                    cropped = true
-                }
+                preservesAlpha = matrix.suffix(5).elementsEqual(identityRGBA.suffix(5))
             case "feMerge":
                 var operands: [FilterOperand] = []
                 for id in node.children {
@@ -826,6 +836,11 @@ extension SceneBuilder {
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
+            // Color operations that leave alpha unchanged keep the input's edge coverage.
+            if preservesAlpha, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                outputCropRegions[steps.count - 1] = inputCrop
+                cropped = true
+            }
             if needsClip, !cropped,
                ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
                let result = steps.indices.last {

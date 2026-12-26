@@ -2582,3 +2582,16 @@ macOS 和 iPad 模拟器各通过 57 项定向测试和 183 项 SVG 包测试。
 HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
 resvg 0.51.0 重绘图的匹配判定与像素统计均与第 154 阶段一致。macOS 完整 MVG 测试仍
 复现 `testInvalidOrUnsupportedContent` 中两条已有的 `use` 断言失败。
+
+### 第一百五十六阶段 · Alpha 保持型分量传递的子区域裁剪
+
+`feComponentTransfer` 的 Alpha 函数等价于恒等映射，且当前子区域包含已裁剪输入时，
+共享 SVG 场景复用已有覆盖率。颜色矩阵和分量传递经同一段逻辑传递裁剪范围，RGB 变换
+和会改变 Alpha 的函数沿用原有行为。
+[分量传递差异核查与独立 RGBA 对照](../SVG/DESIGN.md#mvg-第一百五十六阶段-分量传递保留输入覆盖率)
+
+macOS 和 iPad 模拟器各通过 58 项定向测试和 183 项 SVG 包测试。九组独立 RGBA 对照的
+误差不超过 1 LSB，18 次 Metal 局部重放与整图裁切逐字节一致。两端的 Core Text 和
+HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
+resvg 0.51.0 重绘图的匹配判定与像素统计均与第 155 阶段一致。macOS 完整 MVG 套件
+通过，0 失败，6 项外部素材测试按默认配置跳过。resvg 已按专用脚本另行验证。

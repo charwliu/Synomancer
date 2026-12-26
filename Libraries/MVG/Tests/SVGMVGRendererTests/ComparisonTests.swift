@@ -1481,6 +1481,63 @@ extension ComparisonTests {
         }
     }
 
+    func testAlphaPreservingComponentTransferKeepsFractionalCoverage() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let enclosing = #"x="7" y="9.5" width="26" height="20""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        let flood = #"<feFlood \#(area) flood-color="red" flood-opacity="0.5" result="paint"/>"#
+        let green = """
+        <feFuncR type="linear" slope="0"/>
+        <feFuncG type="linear" slope="0" intercept="1"/>
+        <feFuncB type="linear" slope="0"/>
+        """
+        func transfer(_ attributes: String, alpha: String = "") -> String {
+            "<feComponentTransfer \(attributes)>\(green)\(alpha)</feComponentTransfer>"
+        }
+        let identity = #"<feFuncA type="identity"/>"#
+        let linear = #"<feFuncA type="linear" slope="1" intercept="0"/>"#
+        let gamma = #"<feFuncA type="gamma" amplitude="1" exponent="1" offset="0"/>"#
+        let table = #"<feFuncA type="table" tableValues="0 .25 .5 .75 1"/>"#
+        let opaque = #"<feFuncA type="linear" slope="0" intercept="1"/>"#
+        let discrete = #"<feFuncA type="discrete" tableValues="0 1"/>"#
+        let selectPaint = #"in="paint" \#(area) result="tint""#
+        let selectTint = #"<feFlood flood-color="red"/><feGaussianBlur in="tint" \#(area) stdDeviation="0"/>"#
+        let variants = [
+            ("default-alpha", flood + transfer(area), painted, 0.5, false),
+            ("enclosing", flood + transfer(enclosing, alpha: identity), painted, 0.5, false),
+            ("implicit-region", flood + transfer("", alpha: linear), painted, 0.5, false),
+            ("named", flood + #"<feFlood flood-color="blue"/>"# + transfer(selectPaint, alpha: gamma) + selectTint,
+             painted, 0.5, false),
+            ("linear-table", flood + transfer(area, alpha: table), painted, 0.5, false),
+            ("narrower", flood + transfer(narrower), inner, 0.5, false),
+            ("unclipped-input", #"<feComposite operator="arithmetic" k4="1"/>"# + transfer(area), painted, 1.0, false),
+            ("new-alpha", flood + transfer(area, alpha: opaque), painted, 1.0, false),
+            ("discrete-alpha", flood + transfer(area, alpha: discrete), painted, 1.0, true),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, expected, opacity, thresholdsAlpha) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "component-transfer-coverage-\(label)", regions: crops) { x, y in
+                let coverage = self.pixelCoverage(x, y, in: expected)
+                if thresholdsAlpha, coverage < 1 { return [0, 0, 0, 0] }
+                let alpha = UInt8((255 * opacity * coverage).rounded())
+                return [0, alpha, 0, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

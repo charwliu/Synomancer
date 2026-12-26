@@ -2738,6 +2738,21 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 同组对照检查 Metal 局部重放与整图裁切。
 [独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十六阶段 分量传递保留输入覆盖率
+
+第 155 阶段的 22 个 `feComponentTransfer` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。
+在已裁剪的半透明填充后接分量传递，独立对照可复现另一处重复裁剪。RGB 如预期转为绿色，
+但五种保留 Alpha 的组合都将半像素边缘从参考值 64 压到 32。
+
+缺省或显式恒等 `feFuncA`、系数等价的 `linear` 和 `gamma`、以及节点精确落在 `y = x`
+上的插值表均保留 Alpha。当前可见子区域完整包含已有的裁剪范围时，分量传递与颜色矩阵
+共用覆盖率继承逻辑。RGB 通道仍各自变换，命名结果仍可传给后续滤镜。离散表、会改变
+Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁剪规则。
+
+九组独立 RGBA 对照覆盖相同、包含及默认子区域、命名结果、插值表、更窄裁剪、
+未裁剪输入、新 Alpha 和离散 Alpha，并检查 Metal 局部重放是否与整图裁切一致。
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
