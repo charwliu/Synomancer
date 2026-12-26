@@ -308,6 +308,7 @@ final class SceneBuilder {
         let regionStart: Int
         /// @brief 本节点及其子节点累加汇总的局部包围盒。
         var bounds: Rect2D?
+        var collectsStrokeBounds = false
         var strokeBounds: Rect2D? = nil
         /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
@@ -436,6 +437,11 @@ final class SceneBuilder {
                         if stack.count > depth {
                             let i = stack.count - 1
                             stack[i].bounds = try stack[i].bounds.map { try $0.union(rect) } ?? rect
+                            if stack[i].collectsStrokeBounds {
+                                let strokeRect = try frame.strokeBounds.map { try frame.local.enclosing($0) } ?? rect
+                                stack[i].strokeBounds = try stack[i].strokeBounds.map { try $0.union(strokeRect) }
+                                    ?? strokeRect
+                            }
                         } else {
                             output.bounds = rect
                         }
@@ -695,6 +701,7 @@ final class SceneBuilder {
                                    units: units, basis: basis, lengths: &lengths)
         }
         let geometry = output.useGeometry
+        let outputID = ObjectIdentifier(output)
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
         if (definition == nil || clipViewport != nil), (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
@@ -706,7 +713,7 @@ final class SceneBuilder {
         if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
         var referenceViewport = clipViewport ?? stack.last.flatMap {
-            $0.outputID == ObjectIdentifier(output) ? $0.referenceViewport : nil
+            $0.outputID == outputID ? $0.referenceViewport : nil
         } ?? userBox
         var viewportClip: Rect2D?
         let nestedSVG = node.name == "svg" && id != 0
@@ -771,6 +778,11 @@ final class SceneBuilder {
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
         let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
+        // Only stroke-box clips need stroke geometry. Isolated definitions must
+        // not inherit the caller's request to collect descendant bounds.
+        let parentCollects = stack.last.map { $0.outputID == outputID && $0.collectsStrokeBounds } ?? false
+        let collectsStrokeBounds = geometry == nil && !output.clipping && (parentCollects ||
+            (group != nil && CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke))
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
         var children: ArraySlice<Int> = []
@@ -798,7 +810,7 @@ final class SceneBuilder {
             let index = stack.count
             stack.append(Frame(usePaints: usePaints, id: id, root: root, style: style, user: user,
                                referenceViewport: referenceViewport, world: world,
-                               chain: chain, link: link, local: local, outputID: ObjectIdentifier(output),
+                               chain: chain, link: link, local: local, outputID: outputID,
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
             let textBounds = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
@@ -839,7 +851,7 @@ final class SceneBuilder {
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
-            if let stroke = paint?.style, CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke {
+            if collectsStrokeBounds, let stroke = paint?.style {
                 strokeBounds = try clipStrokeBounds(path, shape: node.name, measure: measure, stroke: stroke, world: world,
                                                      nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
             }
@@ -858,9 +870,10 @@ final class SceneBuilder {
                            id: id, root: scope, style: style, user: childSize,
                            referenceViewport: referenceViewport, world: world,
                            chain: instances, link: node.name == "a" ? node.href : link,
-                           local: local, outputID: ObjectIdentifier(output), commandStart: commandStart,
+                           local: local, outputID: outputID, commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
-                           regionStart: start, bounds: bounds, strokeBounds: strokeBounds, children: children))
+                           regionStart: start, bounds: bounds, collectsStrokeBounds: collectsStrokeBounds,
+                           strokeBounds: strokeBounds, children: children))
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePaints(useTarget, in: stack.count - 1)
         }

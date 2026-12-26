@@ -1050,6 +1050,40 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnContainerMatchesExplicitPixels() async throws {
+        let width = 224, height = 100
+        func drawing(groupClip: String, useClip: String, circleDefinitions: String = "") throws -> SVGScene {
+            try scene("""
+            <svg width="\(width)" height="\(height)">
+              <defs><g id="target">
+                <line x1="10" y1="35" x2="70" y2="35" stroke="blue" stroke-width="20"/>
+                <rect x="70" y="45" width="10" height="20"/>
+              </g>\(circleDefinitions)</defs>
+              <g clip-path="\(groupClip)"><g transform="translate(15 10)">
+                <line x1="15" y1="40" x2="75" y2="40" stroke="blue" stroke-width="20"/>
+              </g></g>
+              <use href="#target" x="100" y="15" clip-path="\(useClip)"/>
+            </svg>
+            """)
+        }
+        let actual = try drawing(groupClip: "circle()", useClip: "circle() stroke-box")
+        let expected = try drawing(groupClip: "url(#group)", useClip: "url(#instance)", circleDefinitions: """
+        <clipPath id="group"><circle cx="60" cy="50" r="10"/></clipPath>
+        <clipPath id="instance"><circle cx="45" cy="45" r="20"/></clipPath>
+        """)
+        let systemPixels = try system(actual, width, height)
+        let metalPixels = try await compare(actual, label: "container-circle-clip")
+        XCTAssertTrue(systemPixels == (try system(expected, width, height)))
+        let expectedMetal = try await compare(expected, label: "container-circle-clip-reference")
+        XCTAssertTrue(metalPixels == expectedMetal)
+        for pixels in [systemPixels, metalPixels] {
+            XCTAssertEqual(pixels[4 * (50 * width + 60) + 3], 255)
+            XCTAssertEqual(pixels[4 * (50 * width + 40) + 3], 0)
+            XCTAssertEqual(pixels[4 * (42 * width + 145) + 3], 255)
+            XCTAssertEqual(pixels[4 * (42 * width + 120) + 3], 0)
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

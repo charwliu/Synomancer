@@ -3340,6 +3340,22 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [独立线段几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十阶段 容器与 use 的圆形裁剪
+
+`circle()` 和 `circle() stroke-box` 用在容器或同文档 `<use>` 上时，共享场景按需收集
+后代形状的描边框。子帧将描边框映射到父坐标系，未描边图元并入其几何框。同一实例内
+的包围盒分别汇总，`fill-box` 继续读取几何框，定义展开保有自己的包围盒收集范围。
+子帧沿用逐层仿射包围盒映射。一般旋转和斜切后代的汇总是保守边界。
+[SVG 2 容器和 use 包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+独立算例将宽 20 的水平线嵌入平移子组，描边框为 `[30,90] × [40,60]`，裁剪圆
+圆心为 `(60,50)`、半径为 10。同文档 `<use>` 展开描边线和填充矩形，实例局部的
+裁剪圆圆心为 `(45,45)`、半径为 20。`fill-box` 对照的圆心为 `(45,50)`、半径为 15。
+两种描边盒场景均使用手写显式裁剪圆进行整图 RGBA 对照，并在圆内和圆外分别检查
+Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端均为 Alpha 0。
+[容器几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

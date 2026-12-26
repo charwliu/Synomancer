@@ -205,6 +205,33 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxIncludesDescendantStrokes() throws {
+        let drawing = try scene("""
+        <defs><g id="target">
+          <line x1="10" y1="35" x2="70" y2="35" stroke="blue" stroke-width="20"/>
+          <rect x="70" y="45" width="10" height="20"/>
+        </g></defs>
+        <g clip-path="circle()"><g transform="translate(15 10)">
+          <line x1="15" y1="40" x2="75" y2="40" stroke="blue" stroke-width="20"/>
+        </g></g>
+        <use href="#target" x="100" y="15" clip-path="circle() stroke-box"/>
+        <use href="#target" x="100" y="15" clip-path="circle() fill-box"/>
+        """)
+        let bounds = try groups(drawing).map { group -> Rect2D in
+            let key = try XCTUnwrap(group.clip)
+            guard case .path(let path, _, _)? = drawing.definitions[key]?.first else {
+                XCTFail("Missing circle for descendant geometry")
+                return .init(origin: .init(x: 0, y: 0), size: .init(width: 0, height: 0))
+            }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // The nested line contributes [30,90] × [40,60] to the first group.
+        // The use target includes both the stroke and the unstroked rectangle.
+        XCTAssertEqual(bounds.map(\.origin), [.init(x: 50, y: 40), .init(x: 25, y: 25), .init(x: 30, y: 35)])
+        XCTAssertEqual(bounds.map(\.size), [.init(width: 20, height: 20), .init(width: 40, height: 40),
+                                          .init(width: 30, height: 30)])
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""
