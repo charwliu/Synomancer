@@ -584,6 +584,41 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(relativeLayout.text.runs.map(\.runToUser), absoluteLayout.text.runs.map(\.runToUser))
     }
 
+    func testTextViewportUnitsUseInitialViewportAndComputedAxis() throws {
+        for (mode, x, length) in [("horizontal-tb", 44.8, 65.0), ("vertical-rl", 32, 39)] {
+            func carets(_ attributes: String) throws -> [Point2D] {
+                let drawing = try scene("""
+                <svg x="20" y="10" width="200" height="120" viewBox="0 0 100 60">
+                  <text writing-mode="\(mode)" font-size="12" lengthAdjust="spacingAndGlyphs" \(attributes)>水木</text>
+                </svg>
+                """, provider: NativeVerticalText())
+                return try XCTUnwrap(layouts(drawing).first).geometry.mapping.carets.map(\.position)
+            }
+            // Viewport units use 400 × 240, while percentages use 100 × 60.
+            let actual = try carets(#"x="10vi" y="25%" dx="2vb" dy="5vh" textLength="calc(25% + 10vi)""#)
+            let expected = try carets("x=\"\(x)\" y=\"27\" textLength=\"\(length)\"")
+            XCTAssertEqual(actual.count, expected.count, mode)
+            for (a, b) in zip(actual, expected) {
+                XCTAssertEqual(a.x, b.x, accuracy: 1e-8, mode)
+                XCTAssertEqual(a.y, b.y, accuracy: 1e-8, mode)
+            }
+        }
+    }
+
+    func testTextPathViewportOffsetUsesInitialViewportAndPathPercentage() throws {
+        for (mode, x) in [("horizontal-tb", 70.0), ("vertical-rl", 62)] {
+            let drawing = try scene("""
+            <svg width="200" height="120" viewBox="0 0 100 60">
+              <text writing-mode="\(mode)" font-size="12"><textPath path="M10 30H90"
+                startOffset="calc(50% + 5vi)">A</textPath></text>
+            </svg>
+            """, provider: NativeVerticalText())
+            // Half of the path is 40. The 5vi component is 20 or 12.
+            let first = try XCTUnwrap(layouts(drawing).first?.geometry.mapping.carets.first)
+            XCTAssertEqual(first.position.x, x, accuracy: 1e-8, mode)
+        }
+    }
+
     func testInvalidTextLengthAndSingleClusterSpacingKeepNaturalAdvance() throws {
         let natural = try scene("<text x='20' y='40' font-size='20'>A</text>")
         let carets = try XCTUnwrap(layouts(natural).first).geometry.mapping.carets.map(\.position)

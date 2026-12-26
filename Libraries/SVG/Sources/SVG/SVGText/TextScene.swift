@@ -54,7 +54,7 @@ extension SceneBuilder {
         }
     }
 
-    private func textPath(_ id: Int, user: Size2D, world: Affine2D) throws -> TextGuide {
+    private func textPath(_ id: Int, user: Size2D, world: Affine2D, verticalInlineAxis: Bool) throws -> TextGuide {
         let node = document.nodes[id]
         let side = node.attributes["side"] ?? "left"
         let method = node.attributes["method"] ?? "align"
@@ -92,7 +92,8 @@ extension SceneBuilder {
         }
         let measure = try PathMeasure(guide, tolerance: (stretch ? 0.001 : 0.05) / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
-        let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: user)
+        let offset = try svgLength(node.attributes["startOffset"], basis: measure.length, viewport: viewport.size,
+                                   verticalInlineAxis: verticalInlineAxis)
         return TextGuide(measure: measure, offset: closed ? measure.wrappedDistance(offset) : offset, closed: closed,
                          singleContour: singleContour,
                          warp: stretch ? TextWarp(guide: measure, scale: max(1, scale), closed: closed) : nil)
@@ -299,7 +300,10 @@ extension SceneBuilder {
                     cursor = .zero
                 }
                 pathID = part.pathID
-                line = try pathID.map { try textPath($0, user: user, world: world) }
+                line = try pathID.map {
+                    try textPath($0, user: user, world: world,
+                                 verticalInlineAxis: content.styles[$0]?.verticalViewportInlineAxis ?? false)
+                }
             }
             let input = try map.range(part.range, in: .unicodeScalar)
             let placements = try part.range.map { i -> SVGTextPlacement in

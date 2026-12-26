@@ -3165,6 +3165,23 @@ resvg 0.51.0 将原用例的 `direction` 改为 `ltr` 后仍输出逐字节相�
 [SVG 几何测试](Tests/SVGTests/TextTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十一阶段 文字视口单位与嵌套视口
+
+`shapes/rect/vi-and-vb-values.svg` 的矩形仍匹配显式坐标。原用例的正方形视口
+无法区分行内轴和块轴。用 400 × 240 初始视口和 100 × 60 内层 viewBox 扩展核查，
+复现了文字定位、`textLength` 与 `startOffset` 使用内层尺寸及水平轴求值的问题。
+
+文字定位列表和相对文字度量共用初始视口与当前元素的计算书写模式。`textLength`
+和路径的 `startOffset` 使用相同的视口单位规则。定位列表和 `textLength` 的百分比
+仍相对所在视口的用户单位，`startOffset` 的百分比仍相对路径长度。
+[CSS 视口相对单位](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths)
+
+独立几何测试用显式数值对照横排和竖排文字。竖排文字的起点为 (32, 27)，长度为 39。
+80 单位长的路径上，`calc(50% + 5vi)` 对应横排偏移 60、竖排偏移 52。双后端像素
+对照在同一嵌套视口绘制矩形、竖排文字及路径文字，与写明这些数值的 SVG 比较。
+[独立几何测试](Tests/SVGTests/TextTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

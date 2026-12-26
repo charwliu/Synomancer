@@ -4187,6 +4187,33 @@ extension ComparisonTests {
         let expectedMetal = try await compare(expected, label: "vertical-rtl-explicit")
         XCTAssertEqual(actualMetal, expectedMetal)
     }
+
+    func testTextViewportUnitsMatchExplicitPixelsInNestedSVG() async throws {
+        func drawing(_ body: String) throws -> SVGScene {
+            try scene("""
+            <svg width="400" height="240" font-family="Helvetica" font-size="12">
+              <svg x="20" y="10" width="200" height="120" viewBox="0 0 100 60">\(body)</svg>
+            </svg>
+            """)
+        }
+        let actual = try drawing("""
+        <rect writing-mode="vertical-rl" x="30vi" y="5vb" width="5vb" height="10vi" fill="green"/>
+        <text writing-mode="vertical-rl" x="10vi" y="25%" dx="2vb" dy="5vh"
+          textLength="calc(25% + 10vi)" lengthAdjust="spacingAndGlyphs">AB</text>
+        <text fill="blue"><textPath path="M10 50H90" startOffset="calc(50% + 5vi)">C</textPath></text>
+        """)
+        // Viewport units use 400 × 240. Percentages use the 100 × 60 viewBox
+        // for text placement and the 80-unit guide for the path offset.
+        let expected = try drawing("""
+        <rect x="72" y="20" width="20" height="24" fill="green"/>
+        <text writing-mode="vertical-rl" x="32" y="27" textLength="39" lengthAdjust="spacingAndGlyphs">AB</text>
+        <text fill="blue"><textPath path="M10 50H90" startOffset="60">C</textPath></text>
+        """)
+        XCTAssertEqual(try system(actual, 400, 240), try system(expected, 400, 240))
+        let actualMetal = try await compare(actual, label: "text-viewport-units")
+        let expectedMetal = try await compare(expected, label: "text-viewport-explicit")
+        XCTAssertEqual(actualMetal, expectedMetal)
+    }
 }
 
 extension ComparisonTests {

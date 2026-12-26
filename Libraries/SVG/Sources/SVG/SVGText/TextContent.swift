@@ -73,7 +73,7 @@ private struct PositionList {
      * @param start 该节点在全局文本序列中的起始标量偏移。
      * @throws SVGError 当属性列表长度超限或数值/长度语法非法时抛出。
      */
-    init(_ node: Element, user: Size2D, start: Int, em: Double,
+    init(_ node: Element, user: Size2D, start: Int,
          fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws {
         func lengths(_ key: String, _ basis: Double) throws -> [Double] {
             let tokens = (node.attributes[key] ?? "").split { $0.isWhitespace || $0 == "," }
@@ -85,10 +85,7 @@ private struct PositionList {
                     continue
                 }
                 guard let length = CSSNumeric(String(token), allowsViewportUnits: true) else { return [] }
-                let context = try length.fontUnits.isEmpty || em == 0
-                    ? CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
-                    : fontContext(length.fontUnits, basis)
-                result.append(try length.resolve(in: context))
+                result.append(try length.resolve(in: fontContext(length.fontUnits, basis)))
             }
             return result
         }
@@ -221,9 +218,11 @@ final class TextContent {
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
+        let viewport = builder.viewport.size
+        let verticalInlineAxis = style.verticalViewportInlineAxis
         let context = try CSSLengthContext(basis: parentSize, em: parentSize, rem: 16,
-                                           ex: parentSize / 2, ch: parentSize / 2, viewport: builder.viewport.size,
-                                           verticalInlineAxis: style.verticalViewportInlineAxis)
+                                           ex: parentSize / 2, ch: parentSize / 2, viewport: viewport,
+                                           verticalInlineAxis: verticalInlineAxis)
         var values: [String: (String, String)] = [:]
         for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant",
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {
@@ -246,13 +245,16 @@ final class TextContent {
         let fontSizeAdjust = style["font-size-adjust"].flatMap { Double($0.tokens) }
         var metrics: ShapeFontLengths?
         func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
-            if resolved.size == 0 {
-                return try CSSLengthContext(basis: basis, em: 0, rem: 16, ex: 0, ch: 0, viewport: user)
+            let em = resolved.size
+            if units.isEmpty || em == 0 {
+                return try CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2,
+                                            viewport: viewport, verticalInlineAxis: verticalInlineAxis)
             }
             let lengths = metrics ?? ShapeFontLengths(textFont: font, sizeAdjust: fontSizeAdjust,
                                                       shaper: builder.text as? any SVGTextShaper)
             metrics = lengths
-            return try lengths.context(for: units, basis: basis, viewport: user)
+            return try lengths.context(for: units, basis: basis, viewport: viewport,
+                                       verticalInlineAxis: verticalInlineAxis)
         }
         var kerning: Double?
         if !lists.isEmpty, style.inheritsProperty("kerning") {
@@ -305,7 +307,7 @@ final class TextContent {
         }
         let alignment = TextBaseline(keyword: style["alignment-baseline"]?.tokens.lowercased())
         let baselineTable = alignment.map { TextBaselineTable(baseline: $0, size: resolved.size) } ?? dominantBaseline
-        lists.append(try PositionList(node, user: user, start: start, em: resolved.size, fontContext: fontContext))
+        lists.append(try PositionList(node, user: user, start: start, fontContext: fontContext))
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
             guard positions.count < min(100_000, builder.document.limits.visits) else { throw SVGError.limitExceeded }
@@ -379,7 +381,8 @@ final class TextContent {
             }
         }
         if resolved.size > 0, start < positions.count,
-           let length = try textLength(node.attributes["textLength"], font: font, fontContext: fontContext) {
+           let length = try textLength(node.attributes["textLength"], font: font,
+                                       verticalInlineAxis: verticalInlineAxis, fontContext: fontContext) {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
@@ -439,7 +442,7 @@ final class TextContent {
         }
     }
 
-    private func textLength(_ raw: String?, font: FontRequest,
+    private func textLength(_ raw: String?, font: FontRequest, verticalInlineAxis: Bool,
                             fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> Double? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         let length: Double
@@ -452,7 +455,8 @@ final class TextContent {
             do {
                 let ex = try expression.fontUnits.contains("ex") ? fontContext(["ex"], basis).ex : em / 2
                 let context = try CSSLengthContext(basis: basis, em: em, rem: 16,
-                                                   ex: ex, ch: em / 2, viewport: user)
+                                                   ex: ex, ch: em / 2, viewport: builder.viewport.size,
+                                                   verticalInlineAxis: verticalInlineAxis)
                 length = try expression.resolve(in: context)
             } catch CSSError.invalidEnvironment { return nil }
         }
