@@ -394,9 +394,6 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
-#if os(iOS)
-    @State private var showingMyFiles = false
-#endif
     @State private var shelfDrafts = ReaderShelfDrafts()
     @State private var knowledgeID: UUID?
     @State private var creatingKnowledge = false
@@ -1007,9 +1004,6 @@ struct ReaderLibraryView: View {
     private var librarySheets: some View {
         readerContent.readerPresentationBoundary()
 #if os(iOS)
-        .sheet(isPresented: $showingMyFiles) {
-            NavigationStack { MyFilesView() }
-        }
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
         .sheet(item: $journalBook) { book in
@@ -1336,9 +1330,7 @@ struct ReaderLibraryView: View {
     private var libraryRows: some View {
 #if os(iOS)
         if ReaderLibrary.usesFixedIPadWorkDirectory {
-            ReaderWorkspaceSidebarRow(selected: showingMyFiles, action: { showingMyFiles = true }) {
-                Label("My Files", systemImage: "folder")
-            }
+            shelf("My Files", icon: "folder", tag: .myFiles)
             .accessibilityIdentifier("ReaderMyFiles")
         }
 #endif
@@ -1413,13 +1405,16 @@ struct ReaderLibraryView: View {
         .navigationTitle(shelfTitle)
         .toolbar { libraryToolbar }
         #else
-        Group {
-            if organizing {
-                catalogShelf
-            } else {
-                catalogShelf.searchable(text: $query, prompt: filter?.isBookFolder == true ? Text("Book filename") : Text("Title or author"))
+        if filter == .myFiles {
+            NavigationStack { MyFilesView() }
+        } else {
+            Group {
+                if organizing {
+                    catalogShelf
+                } else {
+                    catalogShelf.searchable(text: $query, prompt: filter?.isBookFolder == true ? Text("Book filename") : Text("Title or author"))
+                }
             }
-        }
             .navigationTitle(shelfTitle)
             // Folder headers sit above the scrolling list or grid. Keep the iPad
             // navigation bar at one height when switching shelves and layouts.
@@ -1429,6 +1424,7 @@ struct ReaderLibraryView: View {
                 bookInspector(visibleBooks.first { $0.id == inspectedBookID })
                     .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
             }
+        }
         #endif
     }
 
@@ -2215,6 +2211,7 @@ struct ReaderLibraryView: View {
         case .downloaded: String(appLocalized: "Downloaded")
         case .deleted: String(appLocalized: "Trash")
         case .notes: String(appLocalized: "Notes")
+        case .myFiles: String(appLocalized: "My Files")
         case .bookFolder(nil): String(appLocalized: "主目录")
         case .bookFolder(""): String(appLocalized: "本机书库")
         case .bookFolder: String(appLocalized: "书籍目录")

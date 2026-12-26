@@ -6800,6 +6800,22 @@
         }
       }
     },
+    "Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檔案"
+          }
+        }
+      }
+    },
     "Find" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10135,6 +10151,22 @@
         }
       }
     },
+    "My Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我的文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我的檔案"
+          }
+        }
+      }
+    },
     "Name" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10643,6 +10675,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无目标"
+          }
+        }
+      }
+    },
+    "No Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有檔案"
           }
         }
       }
@@ -12778,6 +12826,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "纯文本"
+          }
+        }
+      }
+    },
+    "Photo Albums" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相簿"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相簿"
           }
         }
       }
@@ -17280,6 +17344,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "思諾曼"
+          }
+        }
+      }
+    },
+    "Synomancer in iCloud" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 中的 Synomancer"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 中的 Synomancer"
           }
         }
       }

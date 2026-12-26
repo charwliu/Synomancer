@@ -1149,7 +1149,7 @@ struct ReaderLibrarySnapshot: Sendable {
 final class ReaderBookList {
     enum Shelf: Hashable {
         case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, knowledge, para, collection(String)
-        case bookFolder(String?)
+        case myFiles, bookFolder(String?)
         case syncFolder(ReaderBookFolder.ListingScope)
 
         var bookFolderSelection: (location: String?, scope: ReaderBookFolder.ListingScope)? {
@@ -1201,7 +1201,7 @@ final class ReaderBookList {
 
     func visible(in snapshot: ReaderLibrarySnapshot, filter: Shelf?, sort: Sort, query: String,
                  formatFilter: String, downloadedOnly: Bool) -> Result {
-        guard filter?.isBookFolder != true, filter != .knowledge, filter != .para else {
+        guard filter?.isBookFolder != true, filter != .knowledge, filter != .para, filter != .myFiles else {
             cached = nil
             return Result([])
         }
