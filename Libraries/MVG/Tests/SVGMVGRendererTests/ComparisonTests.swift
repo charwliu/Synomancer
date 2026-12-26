@@ -1440,6 +1440,53 @@ extension ComparisonTests {
         }
     }
 
+    func testErosionKeepsCoverageOfAlreadyClippedInput() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 11.5, y: 13.5, width: 6, height: 4)
+        let dilated = CGRect(x: 10.5, y: 12, width: 13, height: 10)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let narrower = #"x="11.5" y="13.5" width="6" height="4""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let integralFlood = #"<feFlood x="12" y="12" width="12" height="10" flood-color="white" flood-opacity="0.5"/>"#
+        func erode(_ radius: String, _ attributes: String = "") -> String {
+            #"<feMorphology radius="\#(radius)" \#(attributes)/>"#
+        }
+        let selectInk = #"<feFlood flood-color="lime"/><feGaussianBlur in="ink" \#(enclosing) stdDeviation="0"/>"#
+        // Min over integer translations of a constant rectangle equals the
+        // coverage of its inset. An inactive axis leaves its edge untouched.
+        let cases: [(String, String, CGRect)] = [
+            ("vertical", flood + erode("0 2", area), painted.insetBy(dx: 0, dy: 2)),
+            ("horizontal", flood + erode("2 0", area), painted.insetBy(dx: 2, dy: 0)),
+            ("two-axes", flood + erode("2 1", area), painted.insetBy(dx: 2, dy: 1)),
+            ("implicit", flood + erode("0 2"), painted.insetBy(dx: 0, dy: 2)),
+            ("named", flood + #"<feFlood flood-color="lime"/>"# +
+                erode("0 2", #"in="paint" \#(enclosing) result="ink""#) + selectInk, painted.insetBy(dx: 0, dy: 2)),
+            ("narrower", flood + erode("2 1", narrower), inner),
+            ("unclipped-input", #"<feComposite operator="arithmetic" k4="0.5"/>"# + erode("2 1", narrower), inner),
+            ("dilate", integralFlood + #"<feMorphology operator="dilate" radius="2 0" x="10.5" y="11" width="13" height="12"/>"#,
+             dilated),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, bounds) in cases {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "erosion-input-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * 0.5 * self.pixelCoverage(x, y, in: bounds)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     func testAlphaPreservingColorMatrixKeepsFractionalCoverage() async throws {
         let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
         let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)

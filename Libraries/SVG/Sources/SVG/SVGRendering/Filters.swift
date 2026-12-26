@@ -729,10 +729,16 @@ extension SceneBuilder {
                 }
             case "feMorphology":
                 let radius = try deviation(a["radius"], map: map, fallback: 0)
-                options.morphologyDilates[start] = a["operator"] == "dilate"
+                let dilate = a["operator"] == "dilate"
+                options.morphologyDilates[start] = dilate
                 steps.append(.blur(x: radius.x, y: radius.y))
-                // With both axes inactive, keep the input's existing edge coverage.
-                cropped = needsClip && radius == .zero && inheritedOutputCrop(at: start - 1, within: visible) != nil
+                // Erosion includes the center sample in its minimum, so its
+                // alpha cannot extend outside the input's existing coverage.
+                if !dilate || radius == .zero,
+                   let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                    outputCropRegions[start] = inputCrop
+                    cropped = true
+                }
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let blur = SVGFilter.blur(x: sigma.x, y: sigma.y)

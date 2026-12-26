@@ -2848,6 +2848,23 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 默认和显式子区域、命名输入与结果、分数采样步长、无效核、未裁剪输入以及偏置生成的新覆盖率。
 [独立卷积 RGBA 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十三阶段 feMorphology 腐蚀保留输入覆盖率
+
+第 162 阶段的 14 个 `feMorphology` 用例均匹配固定 PNG。resvg 0.51.0 重绘中只有
+`radius=10-0.svg` 存在差异，其单轴采样范围已通过第 120 阶段的独立几何对照。
+这次用分数像素子区域和半透明矩形组合，复现了另一处边缘差异。单轴腐蚀后，另一轴的
+半像素边缘在系统与 Metal 上都被重复裁剪，Alpha 从预期的 64 降为 32。
+
+腐蚀窗口包含中心样本，逐通道取最小值，输出 Alpha 不会超出输入覆盖范围。若当前
+子区域完整包含已裁剪输入，场景构建沿用输入的覆盖范围，供命名结果与最终合成复用。
+零半径形态滤镜也沿用这项规则。非零半径的膨胀、较窄的子区域和裁剪范围未知的输入
+继续应用各自的裁剪规则。
+
+八组独立 RGBA 与 Alpha 对照先按腐蚀窗口收缩矩形，再用矩形和每个像素的交集推导
+预乘通道值。对照覆盖两种单轴腐蚀、双轴腐蚀、默认和显式子区域、命名结果与零半径
+模糊透传、较窄子区域、未裁剪输入，以及膨胀后的新边界。
+[形态滤镜的独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
