@@ -1631,6 +1631,66 @@ extension ComparisonTests {
         }
     }
 
+    func testCompositeKeepsCoverageOfAlreadyClippedInputs() async throws {
+        typealias Layer = (bounds: CGRect, opacity: Double)
+        let first: Layer = (CGRect(x: 8.5, y: 10.5, width: 12, height: 10), 0.5)
+        let second: Layer = (CGRect(x: 14.5, y: 12.5, width: 10, height: 10), 0.25)
+        let open: Layer = (CGRect(x: 0, y: 0, width: 44, height: 40), 0.25)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let same = #"x="8.5" y="10.5" width="12" height="10""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        func composite(_ operation: String, _ source: String, _ backdrop: String, _ attributes: String = "") -> String {
+            #"<feComposite operator="\#(operation)" in="\#(source)" in2="\#(backdrop)" \#(attributes)/>"#
+        }
+        let copy = composite("arithmetic", "first", "open", #"\#(same) k2="1" result="ink""#)
+        let selectInk = #"<feFlood flood-color="red"/><feGaussianBlur in="ink" \#(same) stdDeviation="0"/>"#
+        let variants: [(String, String, Layer, Layer, CGRect?, (Double, Double) -> Double)] = [
+            ("over", composite("over", "first", "second", enclosing), first, second, nil, { $0 + $1 * (1 - $0) }),
+            ("xor", composite("xor", "first", "second"), first, second, nil, { $0 * (1 - $1) + $1 * (1 - $0) }),
+            ("in-source", composite("in", "first", "open", same), first, open, nil, { $0 * $1 }),
+            ("in-backdrop", composite("in", "open", "first", same), open, first, nil, { $0 * $1 }),
+            ("out", composite("out", "first", "open", same), first, open, nil, { $0 * (1 - $1) }),
+            ("atop", composite("atop", "open", "first", same), open, first, nil, { _, backdrop in backdrop }),
+            ("named-copy", copy + selectInk, first, open, nil, { source, _ in source }),
+            ("copy-backdrop", composite("arithmetic", "open", "first", #"\#(same) k3="1""#),
+             open, first, nil, { _, backdrop in backdrop }),
+            ("arithmetic-product", composite("arithmetic", "open", "first", #"\#(same) k1="1""#),
+             open, first, nil, { $0 * $1 }),
+            ("arithmetic-both", composite("arithmetic", "first", "second", #"\#(enclosing) k2="0.5" k3="0.5""#),
+             first, second, nil, { 0.5 * ($0 + $1) }),
+            ("unclipped-input", composite("over", "first", "open", same), first, open, first.bounds, { $0 + $1 * (1 - $0) }),
+            ("constant-alpha", composite("arithmetic", "first", "second", #"\#(enclosing) k4="0.75""#),
+             first, second, CGRect(x: 8.5, y: 9.5, width: 24, height: 16), { _, _ in 0.75 }),
+            ("narrower", composite("arithmetic", "first", "open", #"\#(narrower) k2="1""#),
+             first, open, inner, { source, _ in source }),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitive, source, backdrop, clip, compositeAlpha) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  <feFlood \(same) flood-color="white" flood-opacity="0.5" result="first"/>
+                  <feFlood x="14.5" y="12.5" width="10" height="10" flood-color="white" flood-opacity="0.25" result="second"/>
+                  <feComposite in="SourceGraphic" operator="arithmetic" k4="0.25" result="open"/>
+                  \(primitive)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "composite-input-coverage-\(label)", regions: crops) { x, y in
+                let a = source.opacity * self.pixelCoverage(x, y, in: source.bounds)
+                let b = backdrop.opacity * self.pixelCoverage(x, y, in: backdrop.bounds)
+                let coverage = clip.map { self.pixelCoverage(x, y, in: $0) } ?? 1
+                let alpha = UInt8((255 * compositeAlpha(a, b) * coverage).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

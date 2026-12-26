@@ -361,8 +361,7 @@ extension SceneBuilder {
         }
     }
 
-    private func composite(_ a: [String: String], area: Rect2D?, source: FilterOperand, backdrop: FilterOperand) throws
-        -> SVGComposite {
+    private func compositeParameters(_ a: [String: String]) throws -> (SVGCompositeOperator, SIMD4<Double>) {
         let operation = SVGCompositeOperator(rawValue: a["operator"] ?? "") ?? .over
         var k = SIMD4<Double>.zero
         if operation == .arithmetic {
@@ -375,8 +374,31 @@ extension SceneBuilder {
                 k[i] = n
             }
         }
-        return SVGComposite(source: source.index, sourceAlpha: source.alpha, backdropAlpha: backdrop.alpha,
-                            area: area, operation: operation, coefficients: k)
+        return (operation, k)
+    }
+
+    private func compositeInheritedCrop(_ operation: SVGCompositeOperator, coefficients: SIMD4<Double>,
+                                        source: Rect2D?, backdrop: Rect2D?) throws -> Rect2D? {
+        switch operation {
+        case .in:
+            return source ?? backdrop
+        case .out:
+            return source
+        case .atop:
+            return backdrop
+        case .over, .xor:
+            break
+        case .arithmetic:
+            // A constant can generate coverage outside both input crops.
+            guard coefficients.w == 0 else { return nil }
+            // The product term vanishes outside either input. Each linear
+            // term instead needs the corresponding input's crop.
+            if coefficients.y == 0, coefficients.z == 0 { return source ?? backdrop }
+            if coefficients.z == 0 { return source }
+            if coefficients.y == 0 { return backdrop }
+        }
+        guard let source, let backdrop else { return nil }
+        return try source.union(backdrop)
     }
 
     private func primitiveOffset(_ a: [String: String], map: Affine2D, fallback: Double) throws -> Point2D {
@@ -831,13 +853,18 @@ extension SceneBuilder {
                 }
                 cropped = inheritedCrop != nil || inputsCropped || needsOutputCrop
             case "feComposite":
-                let area = needsClip ? visible : nil
                 let source = try resolve(a["in"], previous: previous)
                 let backdrop = try resolve(a["in2"], previous: previous)
-                let info = try composite(a, area: area, source: source, backdrop: backdrop)
-                options.composites[steps.count] = info
-                outputCropRegions[steps.count] = area
-                steps.append(.blend(input: backdrop.index, mode: info.operation.rawValue))
+                let (operation, coefficients) = try compositeParameters(a)
+                let inheritedCrop = try compositeInheritedCrop(operation, coefficients: coefficients,
+                    source: inheritedOutputCrop(at: source.index, within: visible),
+                    backdrop: inheritedOutputCrop(at: backdrop.index, within: visible))
+                let area = needsClip && inheritedCrop == nil ? visible : nil
+                options.composites[steps.count] = SVGComposite(source: source.index, sourceAlpha: source.alpha,
+                    backdropAlpha: backdrop.alpha, area: area, operation: operation, coefficients: coefficients)
+                outputCropRegions[steps.count] = area ?? inheritedCrop
+                steps.append(.blend(input: backdrop.index, mode: operation.rawValue))
+                cropped = inheritedCrop != nil
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
                 guard ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)

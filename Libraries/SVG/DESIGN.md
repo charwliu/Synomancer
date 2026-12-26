@@ -2784,6 +2784,23 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 对照也覆盖更窄裁剪、夹有未裁剪输入的分支、后续生成新覆盖率，以及 Metal 局部重放。
 [独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十九阶段 feComposite 保留输入覆盖率
+
+第 158 阶段的 18 个 `feComposite` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。
+第 145 阶段核查了原语裁剪后的最终合成。独立对照进一步发现，当合成子区域已经包含
+参与输出的输入裁剪范围时，原语本身仍可能再次裁剪。十组用例在两个后端都损失了一半
+边缘 Alpha，其中 `over`、`xor` 和复制输入等用例从参考值 64 降到了 32。
+
+共享场景根据算子判断哪些输入限制输出。`over` 和 `xor` 使用两个输入裁剪范围的并集，
+`in` 可沿用任一输入范围，`out` 沿用前景范围，`atop` 沿用背景范围。`arithmetic` 的常数项
+`k4` 为零时，乘积项可由任一输入限制，非零线性项则要求对应输入有已知的裁剪范围。
+只有已证明的范围完整包含在当前可见子区域内时才沿用。需要更窄裁剪、无法证明输入范围
+或 `k4` 非零时使用原有规则。命名结果可将该范围传给后续滤镜。
+
+十三组独立 RGBA 对照按像素和输入矩形的交集计算输入 Alpha，再应用各算子的合成公式。
+对照覆盖保留输入覆盖率、更窄裁剪、未裁剪输入、常数 Alpha 和 Metal 局部重放。
+[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
