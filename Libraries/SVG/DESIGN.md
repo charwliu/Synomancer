@@ -2801,6 +2801,21 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 对照覆盖保留输入覆盖率、更窄裁剪、未裁剪输入、常数 Alpha 和 Metal 局部重放。
 [独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十阶段 feBlend 保留输入覆盖率
+
+第 159 阶段的 10 个 `feBlend` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。
+对已裁剪的前景和背景做独立对照时，显式和默认合成子区域均可复现重复裁剪。
+普通混合、正片叠底、滤色和交换前景背景的四组用例，在两个后端都把应为 64 的
+半像素边缘 Alpha 降到了 32。
+
+`feBlend` 各混合模式共用源上 Alpha 公式，输出 Alpha 的范围由两个输入裁剪范围的并集限定。
+前景和背景的裁剪范围均已知且包含在当前可见子区域内时，合成沿用输入覆盖率，并记录该并集。
+子区域更窄或任一输入范围未知时仍应用原有裁剪。命名结果可将已知范围传给后续原语。
+
+八组独立 RGBA 对照从像素与矩形的交集出发，用普通混合、正片叠底及滤色公式计算预乘颜色
+与 Alpha。对照还覆盖前景背景顺序、任一输入未裁剪、后续原语生成新的覆盖率和 Metal 局部重放。
+[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

@@ -1691,6 +1691,69 @@ extension ComparisonTests {
         }
     }
 
+    func testBlendKeepsCoverageOfAlreadyClippedInputs() async throws {
+        typealias Color = SIMD3<Double>
+        typealias Layer = (bounds: CGRect, opacity: Double, color: Color)
+        typealias Blend = (Color, Color) -> Color
+        let region = CGRect(x: 8.5, y: 8.5, width: 24, height: 24)
+        let canvas = CGRect(x: 0, y: 0, width: 44, height: 40)
+        let first: Layer = (CGRect(x: 8.5, y: 10.5, width: 12, height: 10), 0.5, .init(1, 0, 0))
+        let second: Layer = (CGRect(x: 14.5, y: 12.5, width: 10, height: 10), 0.25, .init(0, 0, 1))
+        let open: Layer = (canvas, 0.25, .init(repeating: 1))
+        let opaque: Layer = (canvas, 1, .init(repeating: 1))
+        let inner = CGRect(x: 16.5, y: 14.5, width: 2, height: 2)
+        let firstRegion = #"x="8.5" y="10.5" width="12" height="10""#
+        let secondRegion = #"x="14.5" y="12.5" width="10" height="10""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let narrower = #"x="16.5" y="14.5" width="2" height="2""#
+        func blend(_ mode: String, _ source: String, _ backdrop: String, _ attributes: String = "") -> String {
+            #"<feBlend mode="\#(mode)" in="\#(source)" in2="\#(backdrop)" \#(attributes)/>"#
+        }
+        let normal: Blend = { source, _ in source }
+        let multiply: Blend = { $0 * $1 }
+        let screen: Blend = { $0 + $1 - $0 * $1 }
+        let selectInk = #"<feFlood flood-color="lime"/><feGaussianBlur in="ink" \#(enclosing) stdDeviation="0"/>"#
+        let variants: [(String, String, Layer, Layer, CGRect?, Blend)] = [
+            ("normal", blend("normal", "first", "second", enclosing), first, second, nil, normal),
+            ("implicit-multiply", blend("multiply", "first", "second"), first, second, nil, multiply),
+            ("named-screen", blend("screen", "first", "second", #"\#(enclosing) result="ink""#) + selectInk,
+             first, second, nil, screen),
+            ("reverse", blend("normal", "second", "first", enclosing), second, first, nil, normal),
+            ("narrower", blend("multiply", "first", "second", narrower), first, second, inner, multiply),
+            ("unclipped-backdrop", blend("normal", "first", "open", firstRegion), first, open, first.bounds, normal),
+            ("unclipped-source", blend("screen", "open", "second", secondRegion), open, second, second.bounds, screen),
+            ("new-coverage", blend("normal", "first", "second", enclosing) + #"<feComposite operator="arithmetic" k4="1"/>"#,
+             opaque, open, region, normal),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitive, source, backdrop, clip, mix) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24"
+                        color-interpolation-filters="sRGB">
+                  <feFlood \(firstRegion) flood-color="red" flood-opacity="0.5" result="first"/>
+                  <feFlood \(secondRegion) flood-color="blue" flood-opacity="0.25" result="second"/>
+                  <feComposite in="SourceGraphic" operator="arithmetic" k4="0.25" result="open"/>
+                  \(primitive)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "blend-input-coverage-\(label)", regions: crops) { x, y in
+                let a = source.opacity * self.pixelCoverage(x, y, in: source.bounds)
+                let b = backdrop.opacity * self.pixelCoverage(x, y, in: backdrop.bounds)
+                let coverage = clip.map { self.pixelCoverage(x, y, in: $0) } ?? 1
+                let rgb = source.color * (a * (1 - b)) + backdrop.color * (b * (1 - a))
+                    + mix(source.color, backdrop.color) * (a * b)
+                let alpha = a + b * (1 - a)
+                return [rgb.x, rgb.y, rgb.z, alpha].map { UInt8((255 * $0 * coverage).rounded()) }
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

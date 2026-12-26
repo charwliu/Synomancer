@@ -869,10 +869,18 @@ extension SceneBuilder {
                 let mode = a["mode"] ?? "normal"
                 guard ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
                 else { throw SVGError.unsupported("blend") }
-                let source = try materialize(resolve(a["in"], previous: previous))
-                let backdrop = try materialize(resolve(a["in2"], previous: previous))
-                try select(source)
-                steps.append(.blend(input: backdrop, mode: mode))
+                let source = try resolve(a["in"], previous: previous)
+                let sourceIndex = try materialize(source)
+                let backdrop = try resolve(a["in2"], previous: previous)
+                let backdropIndex = try materialize(backdrop)
+                try select(sourceIndex)
+                // The blend mode changes RGB. Alpha remains bounded by both inputs together.
+                if let sourceCrop = inheritedOutputCrop(at: source.index, within: visible),
+                   let backdropCrop = inheritedOutputCrop(at: backdrop.index, within: visible) {
+                    outputCropRegions[steps.count] = try sourceCrop.union(backdropCrop)
+                    cropped = true
+                }
+                steps.append(.blend(input: backdropIndex, mode: mode))
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
