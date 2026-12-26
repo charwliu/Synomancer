@@ -25,50 +25,53 @@ extension ReaderReflowSession {
 
 struct ReaderSpeechMenuItems: View {
     let actions: ReaderSpeechActions?
-    var onCommand: (() -> Void)? = nil
     @ObservedObject private var speech = SpeechSynthesizer.shared
 
-    private func perform(_ command: () -> Void) {
-        command()
-        onCommand?()
-    }
-
     var body: some View {
-        Button("Read from Here", systemImage: "play") { perform { actions?.readHere?() } }
+        Button("Read from Here", systemImage: "play") { actions?.readHere?() }
             .disabled(actions?.readHere == nil)
-        Button("Read Selection", systemImage: "text.cursor") { perform { actions?.readSelection?() } }
+        Button("Read Selection", systemImage: "text.cursor") { actions?.readSelection?() }
             .disabled(actions?.readSelection == nil)
         if let id = actions?.sessionID, speech.isReading(for: id) {
             Divider()
             if speech.readingError(for: id) != nil {
-                Button("Try Again", systemImage: "arrow.clockwise") { perform { speech.retryReading(for: id) } }
+                Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: id) }
             }
             if speech.isReaderPaused {
-                Button("Resume", systemImage: "play") { perform { speech.continueReading(for: id) } }
+                Button("Resume", systemImage: "play") { speech.continueReading(for: id) }
             } else {
-                Button("Pause", systemImage: "pause") { perform { speech.pauseReading(for: id) } }
+                Button("Pause", systemImage: "pause") { speech.pauseReading(for: id) }
             }
-            Button("Stop Reading", systemImage: "stop") { perform { speech.stopReading(for: id) } }
+            Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: id) }
         }
         Divider()
         Menu("Playback Speed (\(speech.readingSpeed.title))", systemImage: "speedometer") {
-            ForEach(ReaderPlaybackSpeed.allCases, id: \.self) { speed in
-                Button {
-                    perform { speech.setReadingSpeed(speed) }
-                } label: {
-                    if speed == speech.readingSpeed {
-                        Label { Text(verbatim: speed.title) } icon: { Image(systemName: "checkmark") }
-                    } else {
-                        Text(verbatim: speed.title)
-                    }
-                }
-            }
+            ReaderSpeechSpeedChoices(current: speech.readingSpeed, select: speech.setReadingSpeed)
         }
         .disabled(actions == nil)
     }
 }
 
-#if os(iOS)
+private struct ReaderSpeechSpeedChoices: View {
+    let current: ReaderPlaybackSpeed
+    let select: @MainActor (ReaderPlaybackSpeed) -> Void
+
+    var body: some View {
+        ForEach(ReaderPlaybackSpeed.allCases, id: \.self) { speed in
+            Button {
+                select(speed)
+            } label: {
+                if speed == current {
+                    Label { Text(verbatim: speed.title) } icon: { Image(systemName: "checkmark") }
+                } else {
+                    Text(verbatim: speed.title)
+                }
+            }
+        }
+    }
+}
+
+#if os(iOS) || os(macOS)
 private struct ReaderSpeechRowStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
@@ -83,39 +86,100 @@ private struct ReaderSpeechRowStyle: ButtonStyle {
     }
 }
 
-struct ReaderEPUBSpeechPopover: View {
-    let session: EBookSession
-    let ink: Color
+struct ReaderSpeechToolbar: View {
+    let actions: ReaderSpeechActions
+    let ready: Bool
+    let identifierPrefix: String
+    var ink: Color? = nil
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @Environment(\.readerControls) private var controls
     @State private var presented = false
     @State private var idleHold = UUID()
 
     var body: some View {
-        let playing = speech.isReading(for: session.speechID)
-        Button {
-            presented.toggle()
-        } label: {
-            ReaderRoundButtonLabel(symbol: playing ? "speaker.wave.2.fill" : "speaker.wave.2",
-                                   ink: ink, showsBackground: false)
+        let id = actions.sessionID
+        let reading = speech.isReading(for: id)
+        let paused = reading && speech.isReaderPaused
+        let startReading = actions.readSelection ?? actions.readHere
+        let startHint: LocalizedStringKey = actions.readSelection == nil ? "Read from Here" : "Read Selection"
+        let canRead = paused || (ready && !reading && startReading != nil)
+        #if os(macOS)
+        let optionsArrowEdge = Edge.bottom
+        #else
+        let optionsArrowEdge = Edge.top
+        #endif
+        HStack(spacing: 0) {
+            transportButton("Read Aloud", symbol: "play.fill", identifier: "ReadAloud", enabled: canRead) {
+                if paused {
+                    speech.continueReading(for: id)
+                } else {
+                    startReading?()
+                }
+            }
+            .accessibilityHint(Text(paused ? "Resume" : startHint))
+
+            transportButton("Pause", symbol: "pause.fill", identifier: "PauseReading", enabled: reading && !paused) {
+                speech.pauseReading(for: id)
+            }
+
+            transportButton("Stop", symbol: "stop.fill", identifier: "StopReading", enabled: reading) {
+                speech.stopReading(for: id)
+            }
+
+            Button {
+                presented.toggle()
+            } label: {
+                ReaderRoundButtonLabel(symbol: "ellipsis", ink: ink, showsBackground: false)
+            }
+            .accessibilityLabel(Text("Playback Speed (\(speech.readingSpeed.title))"))
+            .accessibilityIdentifier(identifierPrefix + "ReadAloudOptions")
+            .disabled(!ready)
+            .popover(isPresented: $presented, arrowEdge: optionsArrowEdge) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Playback Speed (\(speech.readingSpeed.title))")
+                        .font(.headline)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    ReaderSpeechSpeedChoices(current: speech.readingSpeed) { speed in
+                        speech.setReadingSpeed(speed)
+                        presented = false
+                    }
+                }
+                .buttonStyle(ReaderSpeechRowStyle())
+                .font(.body)
+                .padding(10)
+                .frame(width: 220)
+                .presentationCompactAdaptation(.popover)
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Read Aloud")
-        .accessibilityIdentifier("ReaderEPUBReadAloud")
-        .accessibilityAddTraits(playing ? .isSelected : [])
-        .disabled(!session.ready)
-        .popover(isPresented: $presented, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                ReaderSpeechMenuItems(actions: session.readingActions, onCommand: { presented = false })
-            }
-            .buttonStyle(ReaderSpeechRowStyle())
-            .font(.body)
-            .padding(10)
-            .frame(width: 290)
-            .presentationCompactAdaptation(.popover)
-        }
         .onChange(of: presented) { _, visible in controls?.setIdleHold(visible, for: idleHold) }
         .onDisappear { controls?.setIdleHold(false, for: idleHold) }
+    }
+
+    private func transportButton(_ title: LocalizedStringKey, symbol: String, identifier: String,
+                                 enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            controls?.recordActivity()
+            action()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .padding(.horizontal, 2)
+            .frame(width: ReaderRoundButtonLabel.diameter, height: ReaderRoundButtonLabel.diameter)
+            .foregroundStyle(ink ?? .primary)
+            .opacity(enabled ? 1 : 0.35)
+            .contentShape(Rectangle())
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier(identifierPrefix + identifier)
     }
 }
 #endif

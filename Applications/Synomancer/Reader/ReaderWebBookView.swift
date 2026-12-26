@@ -543,17 +543,11 @@ struct ReaderReflowBookView: View {
                 .disabled(!session.ready)
             selectionToolsMenu()
         }
-        if hasIPadEPUBToolbar {
-            #if os(iOS)
-            ReaderEPUBSpeechPopover(session: session, ink: epubToolbarInk)
+        if hasIPadEPUBToolbar || editsDesktopBookmarks {
+            #if os(iOS) || os(macOS)
+            ReaderSpeechToolbar(actions: session.readingActions, ready: session.ready,
+                                identifierPrefix: "ReaderEPUB", ink: hasIPadEPUBToolbar ? epubToolbarInk : nil)
             #endif
-        } else if editsDesktopBookmarks {
-            ReaderReflowSpeechMenu(session: session, round: !usesFlatTitlebarTools)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Read Aloud")
-                .accessibilityIdentifier("ReaderEPUBReadAloud")
         } else {
             ReaderReflowSpeechMenu(session: session, round: usesFullReader && !usesFlatTitlebarTools,
                                    showsRoundBackground: showsToolbarButtonBackground)

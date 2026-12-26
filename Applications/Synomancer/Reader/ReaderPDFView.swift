@@ -5298,13 +5298,21 @@ struct ReaderPDFView: View {
                 aiToolbarButton()
                     .buttonStyle(ReaderPDFToolbarButtonStyle())
                     .foregroundStyle(showsAI ? Color.accentColor : .primary)
-                readingMenu()
+                ReaderSpeechToolbar(actions: readingActions, ready: canExtractText, identifierPrefix: "ReaderPDF")
                 shareToolbarButton
                     .buttonStyle(ReaderPDFToolbarButtonStyle())
                 documentSearchTool
                 #else
                 aiToolbarButton(round: true)
+                #if os(iOS)
+                if usesFullReader {
+                    ReaderSpeechToolbar(actions: readingActions, ready: canExtractText, identifierPrefix: "ReaderPDF")
+                } else {
+                    readingMenu(round: true)
+                }
+                #else
                 readingMenu(round: true)
+                #endif
                 shareToolbarButton
                 searchToolbarButton
                 if !usesFullReader, let bookmarkToolbar {
