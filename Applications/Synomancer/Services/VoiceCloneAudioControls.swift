@@ -13,7 +13,8 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
     }
 
     @Published private(set) var phase = Phase.idle
-    @Published private(set) var isPreviewing = false
+    @Published private(set) var previewURL: URL?
+    var isPreviewing: Bool { previewURL != nil }
     @Published var errorMessage: String?
 
     private var recorder: AVAudioRecorder?
@@ -166,7 +167,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    func preview() {
+    func preview(_ sample: URL? = nil) {
         guard phase == .idle else { return }
         guard !SpeechSynthesizer.shared.isSpeaking else {
             errorMessage = RecordingError.playbackActive.localizedDescription
@@ -175,13 +176,13 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         stopPreview()
         errorMessage = nil
         do {
-            let url = try VoiceCloneReference.selected(in: .standard).audioURL()
+            let url = try sample ?? VoiceCloneReference.selected(in: .standard).audioURL()
             if url.startAccessingSecurityScopedResource() { previewScope = url }
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
             guard player.play() else { throw RecordingError.previewFailed }
             self.player = player
-            isPreviewing = true
+            previewURL = url
         } catch {
             stopPreview()
             errorMessage = error.localizedDescription
@@ -193,7 +194,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         player = nil
         previewScope?.stopAccessingSecurityScopedResource()
         previewScope = nil
-        isPreviewing = false
+        previewURL = nil
     }
 
     func cancel() {

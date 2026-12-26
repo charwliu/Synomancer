@@ -125,7 +125,11 @@ struct VoiceCloneReference: Sendable {
     }
 
     #if os(macOS) || os(iOS)
-    @MainActor static func saveAudio(_ url: URL, in preferences: UserDefaults = .standard) throws {
+    @MainActor static func saveAudio(_ url: URL, transcript: String? = nil,
+                                     in preferences: UserDefaults = .standard) throws {
+        if let transcript, transcript.utf8.count > 8_192 || transcript.contains("\0") {
+            throw LocalTTSService.TTSError.invalidReferenceTranscript
+        }
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         #if os(macOS)
@@ -135,7 +139,9 @@ struct VoiceCloneReference: Sendable {
         #endif
         let bookmark = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
         let previous = preferences.data(forKey: audioBookmarkKey).flatMap { try? SpeechCacheAccess.resolveBookmark($0) }
-        if previous?.standardizedFileURL != url.standardizedFileURL {
+        if let transcript {
+            preferences.set(transcript, forKey: transcriptKey)
+        } else if previous?.standardizedFileURL != url.standardizedFileURL {
             preferences.removeObject(forKey: transcriptKey)
         }
         preferences.set(bookmark, forKey: audioBookmarkKey)
@@ -226,7 +232,18 @@ actor LocalTTSService {
     }
 
     static func snapshot(_ root: URL, prequantized: Bool = false, voiceClone: Bool = false) -> URL? {
-        let repo = voiceClone ? "models--Qwen--Qwen3-TTS-12Hz-1.7B-Base" : "models--Qwen--Qwen3-TTS-12Hz-1.7B-CustomVoice"
+        snapshot(root, variant: voiceClone ? "Base" : "CustomVoice", prequantized: prequantized,
+                 expectedType: voiceClone ? "base" : nil)
+    }
+
+    #if os(macOS)
+    static func voiceDesignSnapshot(_ root: URL) -> URL? {
+        snapshot(root, variant: "VoiceDesign", prequantized: false, expectedType: "voice_design")
+    }
+    #endif
+
+    private static func snapshot(_ root: URL, variant: String, prequantized: Bool, expectedType: String?) -> URL? {
+        let repo = "models--Qwen--Qwen3-TTS-12Hz-1.7B-\(variant)"
         var candidates = [root]
         for hub in [root, root.appendingPathComponent("hub")] {
             let directory = hub.appendingPathComponent(repo + "/snapshots")
@@ -238,10 +255,10 @@ actor LocalTTSService {
             guard files.allSatisfy({ FileManager.default.isReadableFile(atPath: url.appendingPathComponent($0).path) }) else {
                 return false
             }
-            if voiceClone {
+            if let expectedType {
                 guard let data = try? Data(contentsOf: url.appendingPathComponent("config.json")),
                       let config = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
-                return config["tts_model_type"] as? String == "base"
+                return config["tts_model_type"] as? String == expectedType
             }
             return true
         }

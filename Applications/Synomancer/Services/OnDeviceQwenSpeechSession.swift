@@ -20,6 +20,14 @@ actor OnDeviceQwenSpeechSession: SpeechSynthesisSession {
         self.reference = reference
     }
 
+    #if os(macOS)
+    static func designSample(configuration: SpeechCacheAccess.Configuration, text: String, language: String,
+                             instruction: String) async throws -> [Float] {
+        try await OnDeviceQwenSpeech.shared.designSample(configuration: configuration, text: text,
+                                                          language: language, instruction: instruction)
+    }
+    #endif
+
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         try await speak(text: text, language: language, speaker: speaker, paragraph: paragraph,
@@ -148,21 +156,7 @@ private actor OnDeviceQwenSpeech {
         #endif
         let output = SpeechModel.Output()
         active = (owner, output)
-        defer {
-            active = nil
-            #if os(iOS)
-            let littleMemory = recheckCloneMemory && os_proc_available_memory() <= SpeechModel.minimumAvailableMemory
-            if discardAfterSynthesis || littleMemory { resident = nil }
-            else { startIdleTimer() }
-            recheckCloneMemory = false
-            #else
-            if discardAfterSynthesis { resident = nil }
-            #endif
-            discardAfterSynthesis = false
-            let ready = waiting
-            waiting.removeAll()
-            for request in ready { request.resume() }
-        }
+        defer { finishRequest() }
 
         let clone = cloneAudio != nil
         #if os(macOS)
@@ -175,7 +169,7 @@ private actor OnDeviceQwenSpeech {
             model = resident.model
         } else {
             resident = nil
-            model = try await SpeechModel.load(configuration, bf16: bf16, clone: clone)
+            model = try await SpeechModel.load(configuration, mode: clone ? .clone : .customVoice(bf16: bf16))
             resident = (configuration, bf16, clone, model)
         }
 
@@ -188,6 +182,57 @@ private actor OnDeviceQwenSpeech {
                               cloneAudio: cloneAudio, expandedStandaloneLetters: expandedStandaloneLetters,
                               output: output, consume: consume)
     }
+
+    private func finishRequest() {
+        active = nil
+        #if os(iOS)
+        let littleMemory = recheckCloneMemory && os_proc_available_memory() <= SpeechModel.minimumAvailableMemory
+        if discardAfterSynthesis || littleMemory { resident = nil }
+        else { startIdleTimer() }
+        recheckCloneMemory = false
+        #else
+        if discardAfterSynthesis { resident = nil }
+        #endif
+        discardAfterSynthesis = false
+        let ready = waiting
+        waiting.removeAll()
+        for request in ready { request.resume() }
+    }
+
+    #if os(macOS)
+    func designSample(configuration: SpeechCacheAccess.Configuration, text: String, language: String,
+                      instruction: String) async throws -> [Float] {
+        while active != nil {
+            try Task.checkCancellation()
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        try Task.checkCancellation()
+        let output = SpeechModel.Output()
+        active = (UUID(), output)
+        defer { finishRequest() }
+        // Load one weight set at a time. The designed voice is used by Base
+        // only after this request has finished and released VoiceDesign.
+        resident = nil
+        contextOwner = nil
+        let model = try await SpeechModel.load(configuration, mode: .design)
+        let samples = OSAllocatedUnfairLock(initialState: [Float]())
+        try await model.speak(text: text, language: language, speaker: "", paragraph: nil,
+                              cloneAudio: nil, expandedStandaloneLetters: false,
+                              instruction: instruction, output: output) { chunk in
+            try samples.withLock { buffer in
+                guard buffer.count + chunk.samples.count <= 30 * 24_000 else {
+                    throw VoiceDesignError.sampleDuration
+                }
+                buffer.append(contentsOf: chunk.samples)
+            }
+        }
+        let result = samples.withLock { $0 }
+        guard result.count >= 24_000, result.contains(where: { abs($0) > 0.0001 }) else {
+            throw VoiceDesignError.sampleDuration
+        }
+        return result
+    }
+    #endif
 
     func stop(_ owner: UUID) {
         if let active, active.owner == owner {
@@ -350,28 +395,50 @@ private final class SpeechModel: @unchecked Sendable {
     private let scopedRoot: URL?
     private static let worker = DispatchQueue(label: "com.synomancer.speech.kernstride", qos: .userInitiated)
 
-    static func load(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool) async throws -> SpeechModel {
+    enum Mode: Sendable {
+        case customVoice(bf16: Bool)
+        case clone
+        #if os(macOS)
+        case design
+        #endif
+    }
+
+    static func load(_ configuration: SpeechCacheAccess.Configuration, mode: Mode) async throws -> SpeechModel {
         try await withCheckedThrowingContinuation { result in
             worker.async {
-                result.resume(with: Result { try SpeechModel(configuration, bf16: bf16, clone: clone) })
+                result.resume(with: Result { try SpeechModel(configuration, mode: mode) })
             }
         }
     }
 
-    private init(_ configuration: SpeechCacheAccess.Configuration, bf16: Bool, clone: Bool) throws {
+    private init(_ configuration: SpeechCacheAccess.Configuration, mode: Mode) throws {
         let root = try configuration.resolve()
         let scoped = root.startAccessingSecurityScopedResource()
         do {
-            let precision = bf16 ? KS_TTS_BF16 : KS_TTS_INT8
-            guard let folder = LocalTTSService.snapshot(root, prequantized: precision == KS_TTS_INT8, voiceClone: clone) else {
-                throw clone ? OnDeviceSpeechError.missingCloneModel : OnDeviceSpeechError.missingModel
-            }
             #if os(iOS)
             guard os_proc_available_memory() > Self.minimumAvailableMemory else { throw OnDeviceSpeechError.insufficientMemory }
             #endif
             var error = [CChar](repeating: 0, count: 1024)
-            let model = clone ? ks_tts_open_clone(folder.path, &error, error.count)
-                              : ks_tts_open(folder.path, precision, &error, error.count)
+            let model: OpaquePointer?
+            switch mode {
+            case .customVoice(let bf16):
+                guard let folder = LocalTTSService.snapshot(root, prequantized: !bf16) else {
+                    throw OnDeviceSpeechError.missingModel
+                }
+                model = ks_tts_open(folder.path, bf16 ? KS_TTS_BF16 : KS_TTS_INT8, &error, error.count)
+            case .clone:
+                guard let folder = LocalTTSService.snapshot(root, voiceClone: true) else {
+                    throw OnDeviceSpeechError.missingCloneModel
+                }
+                model = ks_tts_open_clone(folder.path, &error, error.count)
+            #if os(macOS)
+            case .design:
+                guard let folder = LocalTTSService.voiceDesignSnapshot(root) else {
+                    throw VoiceDesignError.missingModel
+                }
+                model = ks_tts_open_design(folder.path, &error, error.count)
+            #endif
+            }
             guard let model else {
                 throw KernStrideError(String(decoding: error.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
             }
@@ -485,7 +552,7 @@ private final class SpeechModel: @unchecked Sendable {
     }
 
     func speak(text: String, language: String, speaker: String, paragraph: UInt32?, cloneAudio: CloneAudio?,
-               expandedStandaloneLetters: Bool, output: Output,
+               expandedStandaloneLetters: Bool, instruction: String? = nil, output: Output,
                consume: @escaping @Sendable (AudioChunk) async throws -> Void) async throws {
         try Task.checkCancellation()
         Self.worker.async { [self] in
@@ -500,6 +567,12 @@ private final class SpeechModel: @unchecked Sendable {
                 defer { output.endRequest() }
                 let context = Unmanaged.passUnretained(output).toOpaque()
                 #if os(macOS)
+                if let instruction {
+                    return ks_tts_speak_design(handle, text, language, instruction, { context, data, count in
+                        guard let context, let data else { return 1 }
+                        return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue().receive(data, count: count)
+                    }, context, &error, error.count)
+                }
                 let receive: ks_tts_paragraph_pcm = { context, id, start, data, count in
                     guard let context, let data else { return 1 }
                     return Unmanaged<Output>.fromOpaque(context).takeUnretainedValue()

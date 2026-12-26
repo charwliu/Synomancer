@@ -27,6 +27,9 @@ struct LocalTTSSettings: View {
     @State private var referenceLanguage = VoiceCloneAudioControls.Language.chinese
     @Environment(\.scenePhase) private var scenePhase
     #endif
+    #if os(macOS) && canImport(KernStrideTTS)
+    @State private var showingVoiceDesign = false
+    #endif
     #if os(iOS)
     @AppStorage("kernStrideSpeechPrecision") private var precision = 8
     @State private var modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
@@ -224,6 +227,13 @@ struct LocalTTSSettings: View {
             .font(.caption).foregroundStyle(.secondary)
         Text("声音克隆使用共享 HF_HOME 中的 Qwen3-TTS 1.7B Base 模型。")
             .font(.caption).foregroundStyle(.secondary)
+        #if canImport(KernStrideTTS)
+        Button("声音设计（BF16）…") { showingVoiceDesign = true }
+            .disabled(referenceAudio.phase != .idle)
+            .sheet(isPresented: $showingVoiceDesign) {
+                VoiceDesignSettings(referenceAudio: referenceAudio)
+            }
+        #endif
         #else
         Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时仅使用参考音色。")
             .font(.caption).foregroundStyle(.secondary)
