@@ -333,14 +333,15 @@ extension SceneBuilder {
         }
     }
 
-    private func appendFilterCopy(_ input: FilterOperand, area: Rect2D?,
+    private func appendFilterCopy(_ input: FilterOperand, area: Rect2D?, inputCrop: Rect2D? = nil,
                                   steps: inout [SVGFilter], options: inout SVGFilterOptions) {
         if !input.alpha && area == nil {
             options.references[steps.count] = input.index
             steps.append(.offset(.zero))
         } else {
             options.composites[steps.count] = SVGComposite(source: input.index, sourceAlpha: input.alpha,
-                backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
+                backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0),
+                inputCrop: inputCrop)
             steps.append(.blend(input: input.index, mode: "arithmetic"))
         }
     }
@@ -601,6 +602,12 @@ extension SceneBuilder {
             options.references[steps.count] = slot
             steps.append(.offset(.zero))
         }
+        func containsCrop(_ input: Rect2D, within region: Rect2D) -> Bool {
+            let origin = input.origin, size = input.size
+            return origin.x >= region.origin.x && origin.y >= region.origin.y &&
+                origin.x + size.width <= region.origin.x + region.size.width &&
+                origin.y + size.height <= region.origin.y + region.size.height
+        }
         func inheritedOutputCrop(at index: Int, within region: Rect2D? = nil) -> Rect2D? {
             var source = index
             while source > 0, outputCropRegions[source] == nil, options.inputDefinitions[source] == nil {
@@ -612,12 +619,19 @@ extension SceneBuilder {
                 }
             }
             guard let input = outputCropRegions[source] else { return nil }
-            guard let region else { return input }
-            let origin = input.origin, size = input.size
-            guard origin.x >= region.origin.x, origin.y >= region.origin.y,
-                  origin.x + size.width <= region.origin.x + region.size.width,
-                  origin.y + size.height <= region.origin.y + region.size.height else { return nil }
+            if let region, !containsCrop(input, within: region) { return nil }
             return input
+        }
+        func filterCopyCrop(_ input: Rect2D?, within visible: Rect2D, needsClip: Bool)
+            -> (area: Rect2D?, inputCrop: Rect2D?, output: Rect2D?) {
+            if let input, containsCrop(input, within: visible) {
+                return (nil, nil, input)
+            }
+            guard needsClip else { return (nil, nil, nil) }
+            let area = input.map { intersection($0, visible) } ?? visible
+            // The rasterizer measures this intersection against the coverage
+            // already present in the copied input.
+            return (area, input, area)
         }
         func saveResult(_ name: String?, area: Rect2D) throws {
             // Untouched results and standard inputs already default to the filter region.
@@ -856,10 +870,9 @@ extension SceneBuilder {
                 let scale = SIMD2(map.a, map.d) * value
                 guard scale.x.isFinite, scale.y.isFinite else { throw SVGError.invalidGeometry }
                 if scale == .zero {
-                    let inherited = inheritedOutputCrop(at: source.index, within: visible)
-                    let area = needsClip && inherited == nil ? visible : nil
-                    outputCropRegions[steps.count] = area ?? inherited
-                    appendFilterCopy(source, area: area, steps: &steps, options: &options)
+                    let clip = filterCopyCrop(inheritedOutputCrop(at: source.index), within: visible, needsClip: needsClip)
+                    outputCropRegions[steps.count] = clip.output
+                    appendFilterCopy(source, area: clip.area, inputCrop: clip.inputCrop, steps: &steps, options: &options)
                 } else {
                     let control = try resolve(a["in2"], previous: previous)
                     let channels = ["R", "G", "B", "A"]
@@ -880,6 +893,13 @@ extension SceneBuilder {
                     guard mergeNode.name == "feMergeNode" else { throw SVGError.unsupported("merge child") }
                     if !operands.isEmpty { try chargePass() }
                     operands.append(try resolve(mergeNode.attributes["in"], previous: previous))
+                }
+                if operands.count == 1, let input = operands.first, let inputCrop = inheritedOutputCrop(at: input.index) {
+                    let clip = filterCopyCrop(inputCrop, within: visible, needsClip: needsClip)
+                    outputCropRegions[steps.count] = clip.output
+                    appendFilterCopy(input, area: clip.area, inputCrop: clip.inputCrop, steps: &steps, options: &options)
+                    cropped = clip.output != nil
+                    break
                 }
                 let inputsCropped = operands.allSatisfy { croppedResults.contains($0.index) }
                 var inheritedCrop: Rect2D?
@@ -905,15 +925,28 @@ extension SceneBuilder {
                 let source = try resolve(a["in"], previous: previous)
                 let backdrop = try resolve(a["in2"], previous: previous)
                 let (operation, coefficients) = try compositeParameters(a)
-                let inheritedCrop = try compositeInheritedCrop(operation, coefficients: coefficients,
-                    source: inheritedOutputCrop(at: source.index, within: visible),
-                    backdrop: inheritedOutputCrop(at: backdrop.index, within: visible))
-                let area = needsClip && inheritedCrop == nil ? visible : nil
+                let copiedInput: Int?
+                switch (operation, coefficients.x, coefficients.y, coefficients.z, coefficients.w) {
+                case (.arithmetic, 0, let weight, 0, 0) where weight > 0: copiedInput = source.index
+                case (.arithmetic, 0, 0, let weight, 0) where weight > 0: copiedInput = backdrop.index
+                default: copiedInput = nil
+                }
+                let clip: (area: Rect2D?, inputCrop: Rect2D?, output: Rect2D?)
+                if let copiedInput {
+                    clip = filterCopyCrop(inheritedOutputCrop(at: copiedInput), within: visible, needsClip: needsClip)
+                } else {
+                    let inheritedCrop = try compositeInheritedCrop(operation, coefficients: coefficients,
+                        source: inheritedOutputCrop(at: source.index, within: visible),
+                        backdrop: inheritedOutputCrop(at: backdrop.index, within: visible))
+                    let area = needsClip && inheritedCrop == nil ? visible : nil
+                    clip = (area, nil, area ?? inheritedCrop)
+                }
                 options.composites[steps.count] = SVGComposite(source: source.index, sourceAlpha: source.alpha,
-                    backdropAlpha: backdrop.alpha, area: area, operation: operation, coefficients: coefficients)
-                outputCropRegions[steps.count] = area ?? inheritedCrop
+                    backdropAlpha: backdrop.alpha, area: clip.area, operation: operation, coefficients: coefficients,
+                    inputCrop: clip.inputCrop)
+                outputCropRegions[steps.count] = clip.output
                 steps.append(.blend(input: backdrop.index, mode: operation.rawValue))
-                cropped = inheritedCrop != nil
+                cropped = clip.area == nil && clip.output != nil
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
                 guard ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"].contains(mode)
@@ -934,22 +967,21 @@ extension SceneBuilder {
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
             // Changing alpha in place cannot expand coverage if zero remains zero.
-            if keepsZeroAlpha, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
-                outputCropRegions[steps.count - 1] = inputCrop
+            let copyClip = keepsZeroAlpha
+                ? filterCopyCrop(inheritedOutputCrop(at: start - 1), within: visible, needsClip: needsClip) : nil
+            if let copyClip, copyClip.area == nil, let output = copyClip.output {
+                outputCropRegions[steps.count - 1] = output
                 cropped = true
             }
             if needsClip, !cropped,
                ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
                let result = steps.indices.last {
                 try chargePass()
-                // Intersect pixel footprints for a pointwise operation that
-                // retains input coverage, even when its new crop is stricter.
-                let inputCrop = keepsZeroAlpha ? inheritedOutputCrop(at: start - 1) : nil
-                let area = inputCrop.map { intersection($0, visible) } ?? visible
+                let area = copyClip?.area ?? visible
                 outputCropRegions[steps.count] = area
                 options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                     backdropAlpha: false, area: area, operation: .arithmetic, coefficients: .init(0, 1, 0, 0),
-                    inputCrop: inputCrop)
+                    inputCrop: copyClip?.inputCrop)
                 options.sRGBSteps.insert(steps.count)
                 steps.append(.blend(input: result, mode: "arithmetic"))
                 cropped = true

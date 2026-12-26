@@ -1906,6 +1906,76 @@ extension ComparisonTests {
         }
     }
 
+    func testFilterCopiesIntersectExistingFractionalCrop() async throws {
+        let input = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let sharedEdge = CGRect(x: 8.5, y: 12.5, width: 12, height: 6)
+        let overlap = CGRect(x: 8.75, y: 9.5, width: 7.75, height: 16)
+        let sliver = CGRect(x: 10.25, y: 10.5, width: 0.25, height: 10)
+        let adjacent = CGRect(x: 10.5, y: 10.5, width: 8, height: 10)
+        let extra = CGRect(x: 9.5, y: 11.5, width: 10, height: 8)
+        func area(_ box: CGRect) -> String {
+            #"x="\#(box.minX)" y="\#(box.minY)" width="\#(box.width)" height="\#(box.height)""#
+        }
+        func flood(_ box: CGRect, opacity: Double = 0.5, result: String = "paint") -> String {
+            #"<feFlood \#(area(box)) flood-color="white" flood-opacity="\#(opacity)" result="\#(result)"/>"#
+        }
+        func merge(_ box: CGRect, input: String = "paint", result: String = "ink") -> String {
+            #"<feMerge \#(area(box)) result="\#(result)"><feMergeNode in="\#(input)"/></feMerge>"#
+        }
+        func stationary(_ box: CGRect, input: String = "paint", result: String = "ink") -> String {
+            #"<feDisplacementMap \#(area(box)) in="\#(input)" scale="0" result="\#(result)"/>"#
+        }
+        func arithmetic(_ box: CGRect, _ attributes: String) -> String {
+            #"<feComposite \#(area(box)) operator="arithmetic" \#(attributes)/>"#
+        }
+        func alpha(_ bounds: CGRect, opacity: Double) -> (Int, Int) -> Double {
+            { x, y in opacity * self.pixelCoverage(x, y, in: bounds) }
+        }
+        let nonempty = alpha(input.intersection(sharedEdge), opacity: 0.5)
+        let halfOverlap = alpha(input.intersection(overlap), opacity: 0.25)
+        let empty = alpha(.zero, opacity: 0)
+        let paint = flood(input)
+        let unrelated = #"<feFlood flood-color="lime" result="other"/>"#
+        let cases: [(String, String, (Int, Int) -> Double)] = [
+            ("single-merge", paint + merge(sharedEdge), nonempty),
+            ("zero-displacement", paint + stationary(sharedEdge), nonempty),
+            ("source-only", paint + unrelated + arithmetic(overlap, #"in="paint" in2="other" k2="0.5""#), halfOverlap),
+            ("backdrop-only", paint + unrelated + arithmetic(overlap, #"in="other" in2="paint" k3="0.5""#), halfOverlap),
+            ("merge-empty-intersection", flood(sliver) + merge(adjacent), empty),
+            ("displacement-empty-intersection", flood(sliver) + stationary(adjacent), empty),
+            ("arithmetic-empty-intersection", flood(sliver) + arithmetic(adjacent, #"in="paint" k2="1""#), empty),
+            ("named-chain", paint + merge(overlap, result: "merged") + unrelated + stationary(sharedEdge, input: "merged") +
+                arithmetic(extra, #"in="other" in2="ink" k3="0.5""#),
+             alpha(input.intersection(overlap).intersection(sharedEdge).intersection(extra), opacity: 0.25)),
+            ("constant-creates-alpha", paint + arithmetic(overlap, #"in="paint" k2="0.25" k4="0.25""#), { x, y in
+                let source = self.pixelCoverage(x, y, in: input) * 0.5
+                return (source * 0.25 + 0.25) * self.pixelCoverage(x, y, in: overlap)
+            }),
+            ("uses-both-inputs", paint + flood(extra, opacity: 0.25, result: "second") +
+                arithmetic(overlap, #"in="paint" in2="second" k2="0.5" k3="0.5""#), { x, y in
+                let source = self.pixelCoverage(x, y, in: input) * 0.5
+                let backdrop = self.pixelCoverage(x, y, in: extra) * 0.25
+                return (source + backdrop) * 0.5 * self.pixelCoverage(x, y, in: overlap)
+            }),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, alphaAt) in cases {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                \(primitives)
+              </filter>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "filter-copy-intersection-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * alphaAt(x, y)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     func testBlendKeepsCoverageOfAlreadyClippedInputs() async throws {
         typealias Color = SIMD3<Double>
         typealias Layer = (bounds: CGRect, opacity: Double, color: Color)
