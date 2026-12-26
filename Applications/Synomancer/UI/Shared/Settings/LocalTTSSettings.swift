@@ -190,9 +190,13 @@ struct LocalTTSSettings: View {
     }
 
     private func referenceTranscriptLabel(_ transcript: String) -> some View {
-        LabeledContent("参考音频逐字稿") {
-            Text(verbatim: transcript).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("参考音频逐字稿")
+            Text(verbatim: transcript)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var previewReference: some View {
@@ -246,6 +250,7 @@ struct LocalTTSSettings: View {
         #endif
         if referenceBookmark != nil {
             TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
+                .multilineTextAlignment(.leading)
                 .lineLimit(3...6)
                 .disabled(referenceAudio.phase != .idle)
         }
