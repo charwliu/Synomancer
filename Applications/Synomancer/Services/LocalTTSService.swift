@@ -213,12 +213,24 @@ struct VoiceCloneReference: Sendable {
     private var alternateEnglish: (audio: Audio, transcript: String?)? = nil
 
     static func builtIn(bundle: Bundle = .main) -> Self? {
-        let english = bundle.url(forResource: "seedtts_ref_en_1", withExtension: "wav")
-        let englishTranscript = "Some call me nature. Others call me Mother Nature. I've been here for over 4.5 billion years—22,500 times longer than you."
-        let chinese = bundle.url(forResource: "DefaultVoiceClone", withExtension: "wav")
-        let transcript = "今天为大家带来一部高分经典悬疑电影。我给大家深度解说《禁闭岛》。1954年，在重重迷雾中，一艘渡轮缓缓驶来。Ted有些晕船，他看到大量的水，他无法抑制的感到恶心。"
-        return bilingual(chinese: chinese.map { .init(audio: .bundled($0), transcript: transcript) },
-                         english: english.map { .init(audio: .bundled($0), transcript: englishTranscript) })
+        bilingual(chinese: builtInReference(for: .chinese, bundle: bundle),
+                  english: builtInReference(for: .english, bundle: bundle))
+    }
+
+    static func builtInReference(for language: ReferenceLanguage, bundle: Bundle = .main) -> Self? {
+        let filename: String
+        let transcript: String
+        switch language {
+        case .chinese:
+            filename = "DefaultVoiceClone"
+            transcript = "今天为大家带来一部高分经典悬疑电影。我给大家深度解说《禁闭岛》。1954年，在重重迷雾中，一艘渡轮缓缓驶来。Ted有些晕船，他看到大量的水，他无法抑制的感到恶心。"
+        case .english:
+            filename = "seedtts_ref_en_1"
+            transcript = "Some call me nature. Others call me Mother Nature. I've been here for over 4.5 billion years—22,500 times longer than you."
+        }
+        return bundle.url(forResource: filename, withExtension: "wav").map {
+            .init(audio: .bundled($0), transcript: transcript)
+        }
     }
 
     private static func bilingual(chinese: Self?, english: Self?) -> Self? {

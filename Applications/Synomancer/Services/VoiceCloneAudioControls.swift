@@ -18,6 +18,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var previewURL: URL?
+    private(set) var previewLanguage: Language?
     var isPreviewing: Bool { previewURL != nil }
     @Published var errorMessage: String?
 
@@ -200,9 +201,9 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    func preview() {
-        startPreview {
-            let url = try VoiceCloneReference.selected(in: .standard).audioURL()
+    func preview(reference: VoiceCloneReference? = nil, language: Language? = nil) {
+        startPreview(language: language) {
+            let url = try (reference ?? VoiceCloneReference.selected(in: .standard)).audioURL()
             if url.startAccessingSecurityScopedResource() { previewScope = url }
             return (url, try AVAudioPlayer(contentsOf: url))
         }
@@ -212,7 +213,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         startPreview { (url, try AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)) }
     }
 
-    private func startPreview(_ makePlayer: () throws -> (URL, AVAudioPlayer)) {
+    private func startPreview(language: Language? = nil, _ makePlayer: () throws -> (URL, AVAudioPlayer)) {
         guard phase == .idle else { return }
         guard !SpeechSynthesizer.shared.isSpeaking else {
             errorMessage = RecordingError.playbackActive.localizedDescription
@@ -225,6 +226,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
             player.delegate = self
             guard player.play() else { throw RecordingError.previewFailed }
             self.player = player
+            previewLanguage = language
             previewURL = url
         } catch {
             stopPreview()
@@ -237,6 +239,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         player = nil
         previewScope?.stopAccessingSecurityScopedResource()
         previewScope = nil
+        previewLanguage = nil
         previewURL = nil
     }
 

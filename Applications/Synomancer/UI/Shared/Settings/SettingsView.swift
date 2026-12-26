@@ -33,6 +33,9 @@ struct SettingsView: View {
     @State private var deleteConversationsDialog = false
     
     @State private var selectedTab = SettingsTab.general
+    #if os(iOS)
+    @State private var editingVoice: VoiceCloneReference.SavedVoice?
+    #endif
 
     private enum SettingsTab: Hashable {
         case general, library, models, speech, localAPI
@@ -72,6 +75,11 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(colorScheme.toiOSFormat)
+        #if os(iOS)
+        .fullScreenCover(item: $editingVoice) { voice in
+            SavedVoiceEditor(voice: voice)
+        }
+        #endif
         .confirmationDialog("Delete All Conversations?", isPresented: $deleteConversationsDialog) {
             Button("Delete", role: .destructive) { deleteAll() }
             Button("Cancel", role: .cancel) { }
@@ -166,7 +174,12 @@ struct SettingsView: View {
     private var speechSettings: some View {
         Form {
             LocalSpeechSettings()
+            #if os(iOS)
+            LocalTTSSettings(voiceIdentifier: $voiceIdentifier, voices: voices, openVoiceSettings: openVoiceSettings,
+                             editVoice: { editingVoice = $0 })
+            #else
             LocalTTSSettings(voiceIdentifier: $voiceIdentifier, voices: voices, openVoiceSettings: openVoiceSettings)
+            #endif
         }.formStyle(.grouped)
     }
 

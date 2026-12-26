@@ -8,6 +8,9 @@ struct LocalTTSSettings: View {
     @Binding var voiceIdentifier: String
     let voices: [AVSpeechSynthesisVoice]
     let openVoiceSettings: () -> Void
+    #if os(iOS)
+    let editVoice: (VoiceCloneReference.SavedVoice) -> Void
+    #endif
 
     @AppStorage(SpeechEngine.preferenceKey) private var engine = SpeechEngine.native
     @AppStorage(KernStrideVoiceSelection.preferenceKey) private var voiceIdentifierPreference: String?
@@ -19,7 +22,9 @@ struct LocalTTSSettings: View {
     @AppStorage(VoiceCloneReference.transcriptKey) private var referenceTranscript = ""
     @AppStorage(VoiceCloneReference.savedVoicesKey) private var savedVoiceData: Data?
     @State private var customVoiceName = ""
+    #if os(macOS)
     @State private var editingVoice: VoiceCloneReference.SavedVoice?
+    #endif
     @State private var deletingVoice: VoiceCloneReference.SavedVoice?
     @State private var isImporting = false
     @State private var importError: String?
@@ -117,10 +122,12 @@ struct LocalTTSSettings: View {
                 Button("Open Settings", action: openVoiceSettings)
             }
         }
-        #if os(macOS) || os(iOS)
+        #if os(macOS)
         .sheet(item: $editingVoice) { voice in
             SavedVoiceEditor(voice: voice)
         }
+        #endif
+        #if os(macOS) || os(iOS)
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
             do {
                 try VoiceCloneReference.saveAudio(result.get(), language: referenceLanguage)
@@ -168,29 +175,23 @@ struct LocalTTSSettings: View {
     @ViewBuilder private var cloneSettings: some View {
         switch selectedVoice {
         case .builtIn:
-            if let reference = VoiceCloneReference.builtIn() {
-                previewReference
-                if let text = reference.transcript {
-                    referenceTranscriptLabel(text, title: "参考音频逐字稿")
-                }
-                if let english = reference.alternate(for: "english"), let text = english.transcript {
-                    referenceTranscriptLabel(text, title: VoiceCloneReference.ReferenceLanguage.english.title)
-                }
-            }
+            let chinese = VoiceCloneReference.builtInReference(for: .chinese)
+            let english = VoiceCloneReference.builtInReference(for: .english)
+            if let chinese { referenceDetails(chinese, language: .chinese) }
+            if let english { referenceDetails(english, language: .english) }
         case .custom:
             customReferenceSettings
         case .saved(let id):
             if let voice = savedVoices.first(where: { $0.id == id }) {
-                previewReference
-                if let transcript = voice.chinese?.transcript {
-                    referenceTranscriptLabel(transcript, title: VoiceCloneReference.ReferenceLanguage.chinese.title)
-                }
-                if let transcript = voice.english?.transcript {
-                    referenceTranscriptLabel(transcript, title: VoiceCloneReference.ReferenceLanguage.english.title)
-                }
+                if let chinese = voice.chinese { referenceDetails(chinese.reference, language: .chinese) }
+                if let english = voice.english { referenceDetails(english.reference, language: .english) }
                 Button("编辑音色…") {
                     referenceAudio.stopPreview()
+                    #if os(iOS)
+                    editVoice(voice)
+                    #else
                     editingVoice = voice
+                    #endif
                 }
                 Button("删除音色…", role: .destructive) { deletingVoice = voice }
                     .alert("删除自定义音色？",
@@ -210,20 +211,33 @@ struct LocalTTSSettings: View {
         }
     }
 
-    private func referenceTranscriptLabel(_ transcript: String, title: LocalizedStringResource) -> some View {
+    private func referenceDetails(_ reference: VoiceCloneReference,
+                                  language: VoiceCloneReference.ReferenceLanguage) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-            Text(verbatim: transcript)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
+            HStack {
+                Text(language.title)
+                Spacer()
+                previewReference(reference, language: language)
+                    .accessibilityIdentifier("voice-clone-preview-\(language.rawValue)")
+            }
+            if let transcript = reference.transcript {
+                Text(verbatim: transcript)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(iOS)
+        .buttonStyle(.borderless)
+        #endif
     }
 
-    private var previewReference: some View {
-        Button(referenceAudio.isPreviewing ? "停止试听" : "试听参考音频") {
-            if referenceAudio.isPreviewing { referenceAudio.stopPreview() }
-            else { referenceAudio.preview() }
+    private func previewReference(_ reference: VoiceCloneReference? = nil,
+                                  language: VoiceCloneReference.ReferenceLanguage? = nil) -> some View {
+        let playing = referenceAudio.isPreviewing && referenceAudio.previewLanguage == language
+        return Button(playing ? "停止试听" : "试听参考音频") {
+            if playing { referenceAudio.stopPreview() }
+            else { referenceAudio.preview(reference: reference, language: language) }
         }
         .disabled(referenceAudio.phase != .idle)
     }
@@ -238,7 +252,7 @@ struct LocalTTSSettings: View {
         HStack {
             Button("选择参考音频…") { isImporting = true }
                 .disabled(referenceAudio.phase != .idle)
-            if referenceBookmark != nil { previewReference }
+            if referenceBookmark != nil { previewReference() }
         }
         #if os(iOS)
         .buttonStyle(.borderless)
@@ -315,7 +329,7 @@ struct LocalTTSSettings: View {
 }
 
 #if os(macOS) || os(iOS)
-private struct SavedVoiceEditor: View {
+struct SavedVoiceEditor: View {
     let voice: VoiceCloneReference.SavedVoice
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
