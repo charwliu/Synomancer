@@ -658,8 +658,7 @@ final class ResvgSuiteTests: XCTestCase {
         case Self.verticalLength:
             // The natural kerned advance is 1,920 font units. Map the
             // unadjusted horizontal run into the column with an explicit transform.
-            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, 48, nil) : nil
-            let x = 120 - (font.map { Double(CTFontGetXHeight($0)) } ?? 48 * 0.536) / 2
+            let x = 120 - notoSansColumnOffset(size: 48, usingCoreText: usingCoreText)
             let scale = 150 / (1.920 * 48)
             replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90) scale(\(scale) 1)\""),
                             (#"textLength="150" lengthAdjust="spacingAndGlyphs""#, ""),
@@ -668,14 +667,13 @@ final class ResvgSuiteTests: XCTestCase {
              "text/writing-mode/tb-with-alignment.svg", "text/writing-mode/tb-with-dx-on-second-tspan.svg":
             let twoColumns = name.hasSuffix("tb-with-dx-on-second-tspan.svg")
             let fontSize = twoColumns ? 48.0 : 64.0
-            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, fontSize, nil) : nil
-            let halfXHeight = (font.map { Double(CTFontGetXHeight($0)) } ?? fontSize * 0.536) / 2
+            let columnOffset = notoSansColumnOffset(size: fontSize, usingCoreText: usingCoreText)
             if twoColumns {
                 // The second span has an absolute inline origin of 30 and
                 // moves the cross-axis origin from 125 to 75 via dx=-50.
                 let columns = """
-                <text transform="translate(\(125 - halfXHeight) 30) rotate(90)">Text 1</text>
-                <text transform="translate(\(75 - halfXHeight) 30) rotate(90)">Text 2</text>
+                <text transform="translate(\(125 - columnOffset) 30) rotate(90)">Text 1</text>
+                <text transform="translate(\(75 - columnOffset) 30) rotate(90)">Text 2</text>
                 """
                 replacements = [("""
                 <text id="text1" x="125" writing-mode="tb">
@@ -690,7 +688,7 @@ final class ResvgSuiteTests: XCTestCase {
                 let y = centered ? 100 - 1.920 * fontSize / 2 : 30
                 let mode = name.hasSuffix("tb-rl.svg") ? "tb-rl" : "tb"
                 var changes = [("writing-mode=\"\(mode)\"", ""),
-                               (placement, "transform=\"translate(\(120 - halfXHeight) \(y)) rotate(90)\"")]
+                               (placement, "transform=\"translate(\(120 - columnOffset) \(y)) rotate(90)\"")]
                 if centered {
                     // The horizontal control starts at an explicit origin.
                     changes.append((#"text-anchor="middle""#, ""))
@@ -972,6 +970,15 @@ final class ResvgSuiteTests: XCTestCase {
           <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
         </svg>
         """.utf8)
+    }
+
+    private func notoSansColumnOffset(size: Double, usingCoreText: Bool) -> Double {
+        if usingCoreText {
+            let font = CTFontCreateWithName("NotoSans-Regular" as CFString, size, nil)
+            return Double(CTFontGetAscent(font) - CTFontGetDescent(font)) / 2
+        }
+        // The pinned font has ascender 1069 and descender -293 at 1000 units/em.
+        return size * (1069.0 - 293.0) / 2000
     }
 
     private func leadingEdge(_ cell: TextSelectionGeometry, name: String) throws -> Point2D {

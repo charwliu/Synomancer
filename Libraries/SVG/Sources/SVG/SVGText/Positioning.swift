@@ -262,23 +262,18 @@ extension SVGTextRequest {
             let face = try faces[run.font] ?? shaped.fonts.face(run.font)
             faces[run.font] = face
             let metrics = face.metrics
-            let needsScript = face.baselines != nil && (baselineTable.map { !$0.usesScriptDefault }
-                                                        ?? (vertical && !legacyVerticalBaseline))
+            let needsScript = face.baselines != nil && (baselineTable.map { !$0.usesScriptDefault } ?? vertical)
             let script = needsScript ? try TextBaseline.scriptTag(for: c.source) : nil
-            // Legacy SVG tb centers sideways text on the x-height. Modern
-            // vertical modes use the midpoint of the typographic extents.
             var shift = 0.0
             if let baselineTable {
                 shift = baselineTable.displacement(for: face, script: script, vertical: vertical, upright: upright)
-            } else if vertical, !legacyVerticalBaseline,
+            } else if vertical,
                       let row = face.baselines?.coordinates(script: script, vertical: true),
                       let center = TextBaseline.central.coordinate(in: row, units: metrics.unitsPerEm,
                                                                    vertical: true, upright: upright, usesScriptDefault: false) {
                 shift = center * fontSize
             } else if vertical && !upright {
-                let extent = metrics.ascent - metrics.descent
-                let height = legacyVerticalBaseline ? metrics.xHeight.flatMap { $0 > 0 ? $0 : nil } : nil
-                shift = (height ?? extent) * fontSize / 2
+                shift = (metrics.ascent - metrics.descent) * fontSize / 2
             }
             let cross = (vertical ? -x : y) + shift - normalShift
             let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil

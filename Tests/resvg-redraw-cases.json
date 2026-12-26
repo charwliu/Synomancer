@@ -148,7 +148,7 @@
     "text/font-size-adjust/simple-case.svg": {"width": 500, "height": 500},
     "text/font-size/negative-size.svg": {"width": 500, "height": 500},
     "text/kerning/10percent.svg": {"width": 400, "height": 400},
-    "text/lengthAdjust/vertical.svg": {"width": 500, "height": 500, "difference": "Independent SVG or pixel control"},
+    "text/lengthAdjust/vertical.svg": {"width": 500, "height": 500},
     "text/letter-spacing/large-negative.svg": {"width": 500, "height": 500},
     "text/text-anchor/coordinates-list.svg": {"width": 500, "height": 500},
     "text/text/complex-grapheme-split-by-tspan.svg": {"width": 500, "height": 500},
@@ -163,11 +163,11 @@
     "text/textPath/with-path.svg": {"width": 500, "height": 500},
     "text/tspan/with-filter.svg": {"width": 500, "height": 500, "difference": "Inline filter omitted by resvg redraw"},
     "text/word-spacing/large-negative.svg": {"width": 500, "height": 500},
-    "text/writing-mode/inheritance.svg": {"width": 500, "height": 500, "difference": "Legacy vertical baseline shift in redraw"},
-    "text/writing-mode/tb-rl.svg": {"width": 500, "height": 500, "difference": "Legacy vertical baseline shift in redraw"},
-    "text/writing-mode/tb-with-alignment.svg": {"width": 500, "height": 500, "difference": "Legacy vertical baseline shift in redraw"},
-    "text/writing-mode/tb-with-dx-on-second-tspan.svg": {"width": 500, "height": 500, "difference": "Legacy vertical baseline shift in redraw"},
+    "text/writing-mode/inheritance.svg": {"width": 500, "height": 500},
+    "text/writing-mode/tb-rl.svg": {"width": 500, "height": 500},
+    "text/writing-mode/tb-with-alignment.svg": {"width": 500, "height": 500},
+    "text/writing-mode/tb-with-dx-on-second-tspan.svg": {"width": 500, "height": 500},
     "text/writing-mode/tb-with-rotate-and-underline.svg": {"width": 500, "height": 500},
     "text/writing-mode/tb-with-rotate.svg": {"width": 500, "height": 500},
-    "text/writing-mode/tb.svg": {"width": 500, "height": 500, "difference": "Legacy vertical baseline shift in redraw"}
+    "text/writing-mode/tb.svg": {"width": 500, "height": 500}
 }

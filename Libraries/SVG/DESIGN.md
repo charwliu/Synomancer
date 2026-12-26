@@ -134,7 +134,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
 - 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 向当前塑形器请求竖排字形。各片段共享原文索引，锚定和 `textLength` 使用相同的行内推进量。当前处理单行定位，列间换行与双向段落重排未在此实现。
-- 无显式基线时，旧式 tb 和 tb-rl 的侧转文字按实际字体 x 高度的一半定位，缺少正值时沿用升部与降部的中点。现代 vertical-rl 和 vertical-lr 优先使用字面的中央基线，缺失时直立字取 em 中心，侧转字取升部与降部的中点。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。直立字形从原生竖排坐标变换到行内坐标后只应用一次路径方向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。
+- CSS 将 tb 和 tb-rl 都映射为 vertical-rl。两者使用相同的字面基线、缺表回退和列坐标。无显式基线时，竖排优先使用字面的中央基线，缺失时直立字取 em 中心，侧转字取升部与降部的中点。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。直立字形从原生竖排坐标变换到行内坐标后只应用一次路径方向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。[CSS 书写模式别名](https://www.w3.org/TR/css-writing-modes-3/#svg-writing-mode)
 - 文本子元素的数值与长度型 `baseline-shift` 沿祖先链叠加。百分比以声明所在片段的字号为基准，`baseline` 的本级偏移为零。水平文字向上、竖排沿书写模式的块轴反向、路径文字沿法线应用偏移。字形、光标和交互区域一起移动，下一片段仍从原基线推进。
 - 横排和竖排的 `dominant-baseline` 为文字及其子片段提供默认基线，显式 `alignment-baseline` 可以覆盖。优先使用塑形字面的 `BASE` 度量，再与 `baseline-shift` 一起应用于横排高度、竖排横向位置或路径法线。旧式 `no-change` 和 `reset-size` 分别沿用或重设基线度量的字号。`use-script` 使用字面的脚本默认基线，缺失时按声明覆盖范围的主导文字系统合成。[CSS Inline 基线对齐](https://www.w3.org/TR/css-inline-3/#baseline-alignment)
 - [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
@@ -352,7 +352,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 #### 100 个超差用例逐例归因
 
-以下记录对应将 171 例切换到 resvg 0.51.0 重绘的基线（`bbba7533`）。在默认套件字体下，macOS 与 iPad 模拟器的逐例判定一致，系统与 Metal 的判定也一致。表中路径相对于固定套件的 `tests/` 目录。
+以下记录对应将 171 例切换到 resvg 0.51.0 重绘的基线（`bbba7533`）。在默认套件字体下，macOS 与 iPad 模拟器的逐例判定一致，系统与 Metal 的判定也一致。表中路径相对于固定套件的 `tests/` 目录。六例旧式竖排的修订见[第一百六十九阶段](#mvg-第一百六十九阶段-统一竖排列基线)。
 
 | 字体后端 | resvg 重绘超差 | 固定 PNG 超差 | 合计 |
 | --- | ---: | ---: | ---: |
@@ -3128,6 +3128,24 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 七组独立 RGBA 与 Alpha 对照使用矩形面积、前景与投影颜色和源上合成公式计算参考值，
 覆盖共边、同像素内缩、空交集、透明投影、命名结果及可见位移扩展。
 [投影子区域的独立像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
+#### MVG 第一百六十九阶段 统一竖排列基线
+
+`tb` 与 `tb-rl` 是 `vertical-rl` 的别名。列定位直接使用 CSS 解析出的竖排方向，
+按字面中央基线和共用的缺表回退定位。侧转字形不再额外按 x-height 偏移。
+`textLength`、定位列表、锚点和字符旋转继续在原有行内坐标中计算。
+[CSS 书写模式别名](https://www.w3.org/TR/css-writing-modes-3/#svg-writing-mode)
+
+独立对照将侧转的 Noto Sans 字形放到由升部和降部计算的列原点，覆盖继承、起始与居中
+锚点、跨片段 `dx` 和 `spacingAndGlyphs`。另一组对照用固定字体度量和明确坐标，
+验证三种写法都能正确排布直立汉字、旋转拉丁字和后续字形，并核对三段下划线的端点。
+[SVG 独立几何测试](Tests/SVGTests/TextTests.swift) ·
+[双后端参考图与坐标对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)
+
+`text/lengthAdjust/vertical.svg` 及 `text/writing-mode/` 下的 `inheritance.svg`、
+`tb.svg`、`tb-rl.svg`、`tb-with-alignment.svg` 和 `tb-with-dx-on-second-tspan.svg`
+恢复匹配。竖排 RTL 的独立锚点对照仍通过，原样重绘仍超差。
+沿用 1,679 例的参考图选择及原有像素阈值。重绘清单的 171 张 PNG 与修复前字节一致。
 
 ## 实施进展
 

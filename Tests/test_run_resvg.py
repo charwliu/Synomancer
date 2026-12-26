@@ -114,7 +114,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
     def test_redraw_scope_excludes_font_and_offline_resource_cases(self):
         cases = self.rules["REDRAW_CASES"]
         self.assertEqual(len(cases), 171)
-        self.assertEqual(sum("difference" in case for case in cases.values()), 96)
+        self.assertEqual(sum("difference" in case for case in cases.values()), 90)
         for name in (self.rules["JAPANESE_FALLBACK"], self.rules["FONT_SHORTHAND"],
                      "structure/image/url-to-png.svg", "structure/image/url-to-svg.svg"):
             self.assertNotIn(name, cases)

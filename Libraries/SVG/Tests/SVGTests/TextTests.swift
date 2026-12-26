@@ -701,11 +701,12 @@ final class TextTests: XCTestCase {
 /// Models a shaper with HarfBuzz-style TTB positions and no explicit carets.
 private struct NativeVerticalText: SVGTextProvider, SVGTextShaper, FontResources {
     let id = FontID(scope: .init(1, 1), instance: .init(1, 2))
+    var xHeight = 0.6
     var fonts: Set<FontID> { [id] }
 
     func face(_ id: FontID) throws -> FontFace {
         try FontFace(id: id, metrics: .init(unitsPerEm: 1000, ascent: 0.8, descent: 0.2, leading: 0,
-                                            capHeight: 0.7, xHeight: 0.6))
+                                            capHeight: 0.7, xHeight: xHeight))
     }
 
     func outline(_ glyph: GraphicsCore.GlyphID, in font: FontID) throws -> [PathElement2D]? {
@@ -1148,7 +1149,7 @@ extension TextTests {
 }
 
 extension TextTests {
-    func testLegacyVerticalBaselineAndDisplacedSpan() throws {
+    func testVerticalColumnBaselineAndDisplacedSpan() throws {
         for mode in ["tb", "TB-RL", "vertical-rl", "vertical-lr"] {
             let result = try scene("""
             <g writing-mode="\(mode)"><text font-family="Helvetica" font-size="40" x="180"
@@ -1159,11 +1160,57 @@ extension TextTests {
             for (index, part) in fragments.enumerated() {
                 let run = try XCTUnwrap(part.text.runs.first)
                 let metrics = try part.text.fonts.face(run.font).metrics
-                let height = mode.hasPrefix("vertical") ? metrics.ascent - metrics.descent : try XCTUnwrap(metrics.xHeight)
+                let height = metrics.ascent - metrics.descent
                 let origin = try XCTUnwrap(part.geometry.mapping.carets.first).position
                 XCTAssertEqual(origin.x, 180 - Double(index) * 50 - height * 20, accuracy: 0.001)
                 XCTAssertEqual(origin.y, 30, accuracy: 0.001)
                 XCTAssertNotNil(result.hitTest(.init(x: origin.x, y: 40)))
+            }
+        }
+    }
+
+    func testVerticalAliasesUseOneBaselineForRotatedMixedTextAndUnderlines() throws {
+        let diagonal = sqrt(0.5)
+        for mode in ["tb", "tb-rl", "vertical-rl"] {
+            let drawing = try scene("""
+            <g style="writing-mode: \(mode)">
+              <text x="120" y="30" font-size="20" rotate="0 -45 0" text-decoration="underline">水HA</text>
+            </g>
+            """, provider: NativeVerticalText(xHeight: 0.4))
+            let parts = layouts(drawing)
+            let runs = parts.flatMap { $0.text.runs }
+            XCTAssertEqual(runs.map(\.orientation), [.verticalRightToLeft, .horizontal, .horizontal], mode)
+            guard runs.count == 3 else { continue }
+            // The upright advance is 20. The two Latin advances are 10
+            // each, on the baseline shifted by (0.8 - 0.2) × 20 / 2.
+            let rotated = runs[1].runToUser
+            XCTAssertEqual(rotated.a, diagonal, accuracy: 1e-8, mode)
+            XCTAssertEqual(rotated.b, diagonal, accuracy: 1e-8, mode)
+            for (run, y) in zip(runs.dropFirst(), [50.0, 60.0]) {
+                let glyph = try XCTUnwrap(run.glyphs.first)
+                let origin = try Geometry64.compose(run.runToUser,
+                    .init(a: 1, b: 0, c: 0, d: 1, tx: glyph.position.x, ty: glyph.position.y))
+                XCTAssertEqual(origin.tx, 114, accuracy: 1e-8, mode)
+                XCTAssertEqual(origin.ty, y, accuracy: 1e-8, mode)
+            }
+
+            let lines = drawing.commands.compactMap { command -> (Point2D, Point2D)? in
+                guard case .path(let path, let paint, _) = command, paint.stroke != nil,
+                      case .move(let start) = path.first, case .line(let end) = path.last else { return nil }
+                return (start, end)
+            }
+            let expected = [
+                (Point2D(x: 107.5, y: 30), Point2D(x: 107.5, y: 50)),
+                (Point2D(x: 114 - 2.5 * diagonal, y: 50 + 2.5 * diagonal),
+                 Point2D(x: 114 + 7.5 * diagonal, y: 50 + 12.5 * diagonal)),
+                (Point2D(x: 111.5, y: 60), Point2D(x: 111.5, y: 70)),
+            ]
+            XCTAssertEqual(lines.count, expected.count, mode)
+            for ((start, end), (expectedStart, expectedEnd)) in zip(lines, expected) {
+                XCTAssertEqual(start.x, expectedStart.x, accuracy: 1e-8, mode)
+                XCTAssertEqual(start.y, expectedStart.y, accuracy: 1e-8, mode)
+                XCTAssertEqual(end.x, expectedEnd.x, accuracy: 1e-8, mode)
+                XCTAssertEqual(end.y, expectedEnd.y, accuracy: 1e-8, mode)
             }
         }
     }

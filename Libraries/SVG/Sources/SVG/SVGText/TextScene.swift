@@ -127,9 +127,6 @@ extension SceneBuilder {
         try content.alignGraphemes(map)
         guard !content.parts.isEmpty else { return nil }
         try content.splitVerticalRuns()
-        // Descendant spans cannot change the writing mode of a text chunk.
-        let mode = style["writing-mode"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let legacyVertical = mode == "tb" || mode == "tb-rl"
         var cursor = Point2D.zero
         var line: TextGuide?
         var pathID: Int?
@@ -312,7 +309,6 @@ extension SceneBuilder {
             var request = SVGTextRequest(font: try part.layoutFont(), input: input, style: part.style, positions: placements,
                                          baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,
                                          path: line?.measure, startOffset: line?.offset ?? 0)
-            request.legacyVerticalBaseline = legacyVertical
             if line?.closed == true { request.closedPathAnchor = anchorShift[index]?.anchor ?? anchor }
             request.usesPathChord = line?.singleContour == true
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
