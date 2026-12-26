@@ -58,14 +58,13 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         var nativeAudio: NativeSpeechAudio?
         var rendering: Task<Void, Never>?
         var result: Result<AVAudioPlayer?, any Error>?
-        var buffered: [AudioChunk] = []
-        var bufferedFrames = 0
-        var streamFinished = false
+        let input: ReaderPCMPlayback.Input
         var streamError: (any Error)?
 
         init(_ utterance: AVSpeechUtterance, paragraph: UInt32?) {
             self.utterance = utterance
             self.paragraph = paragraph
+            input = ReaderPCMPlayback.Input(paragraph: paragraph)
         }
     }
 
@@ -139,26 +138,26 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
             guard let self, let pending else { return }
             do {
                 let session = try await speechSession(for: pending)
-                let consume: @Sendable (AudioChunk) async throws -> Void = { [weak self, weak pending] chunk in
-                    guard let self, let pending else { throw CancellationError() }
-                    try await self.acceptStream(chunk, for: pending)
-                }
+                let input = pending.input
+                let text = utterance.speechString
                 if backend.usesQwen {
-                    let profile = LocalTTSService.profile(text: utterance.speechString,
-                        voiceLanguage: utterance.voice?.language, respectChineseVoice: true, in: preferences)
-                    try await session.speakReaderPassage(
-                        text: utterance.speechString, language: profile.language, speaker: profile.speaker,
-                        paragraph: pending.paragraph,
-                        expandedStandaloneLetters: (utterance as? ReaderUtterance)?.expandedStandaloneLetters == true,
-                        consume: consume)
+                    let profile = LocalTTSService.profile(text: text, voiceLanguage: utterance.voice?.language,
+                                                          respectChineseVoice: true, in: preferences)
+                    let paragraph = pending.paragraph
+                    let expanded = (utterance as? ReaderUtterance)?.expandedStandaloneLetters == true
+                    try await input.render {
+                        try await session.speakReaderPassage(text: text, language: profile.language, speaker: profile.speaker,
+                                                             paragraph: paragraph, expandedStandaloneLetters: expanded,
+                                                             consume: input.accept)
+                    }
                 } else {
                     let voice = utterance.voice ?? AVSpeechSynthesisVoice(language: nil)
-                    try await session.speak(text: utterance.speechString, language: voice?.language ?? "en-US",
-                                            speaker: voice?.identifier ?? "", consume: consume)
+                    let locale = voice?.language ?? "en-US"
+                    let speaker = voice?.identifier ?? ""
+                    try await input.render {
+                        try await session.speak(text: text, language: locale, speaker: speaker, consume: input.accept)
+                    }
                 }
-                guard !Task.isCancelled else { return }
-                pending.streamFinished = true
-                if streaming === pending { pcmPlayback?.finishInput() }
             } catch {
                 guard !Task.isCancelled else { return }
                 pending.streamError = error
@@ -185,70 +184,34 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
         return opened
     }
 
-    private func acceptStream(_ chunk: AudioChunk, for pending: Preparation) async throws {
-        guard chunk.paragraph == pending.paragraph else { throw LocalTTSService.TTSError.invalidAudio }
-        while true {
-            try Task.checkCancellation()
-            if streaming === pending {
-                if (pcmPlayback?.queuedFrames ?? 0) < 3 * chunk.sampleRate {
-                    try enqueueStream(chunk, for: pending)
-                    return
-                }
-            } else if preparation === pending {
-                if pending.bufferedFrames < 3 * chunk.sampleRate / 2 {
-                    pending.buffered.append(chunk)
-                    pending.bufferedFrames += chunk.samples.count
-                    return
-                }
-            } else {
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
     private func startStreaming() {
         guard let pending = preparation, pending.utterance === current else { return }
         preparation = nil
         streaming = pending
         do {
             if let error = pending.streamError { throw error }
-            var buffered = pending.buffered
-#if os(macOS)
-            if backend == .kernStrideClone && hasStartedStreaming {
-                buffered = AudioChunk.trimmingLeadingSilence(in: buffered)
-            }
-#endif
-            for chunk in buffered { try enqueueStream(chunk, for: pending) }
-            pending.buffered.removeAll()
-            pending.bufferedFrames = 0
-            if pending.streamFinished { pcmPlayback?.finishInput() }
+            let playback = pcmPlayback ?? ReaderPCMPlayback()
+            pcmPlayback = playback
+            #if os(macOS)
+            let trimLeadingSilence = backend == .kernStrideClone && hasStartedStreaming
+            #else
+            let trimLeadingSilence = false
+            #endif
+            try playback.begin(pending.input, volume: pending.utterance.volume, rate: playbackSpeed,
+                               adaptiveBuffering: backend.usesQwen, trimLeadingSilence: trimLeadingSilence, onStart: { [weak self, weak pending] in
+                guard let self, let pending, streaming === pending else { return }
+                hasStartedStreaming = true
+                notify(.started)
+            }, onFinish: { [weak self, weak pending] in
+                guard let self, let pending, streaming === pending else { return }
+                notify(.finished)
+            }, onFailure: { [weak self, weak pending] error in
+                guard let self, let pending, streaming === pending else { return }
+                reportFailure(error)
+            })
         } catch {
             reportFailure(error)
         }
-    }
-
-    private func enqueueStream(_ chunk: AudioChunk, for pending: Preparation) throws {
-        let playback: ReaderPCMPlayback
-        if let pcmPlayback, pcmPlayback.sampleRate == chunk.sampleRate {
-            playback = pcmPlayback
-        } else {
-            pcmPlayback?.stop()
-            playback = try ReaderPCMPlayback(sampleRate: chunk.sampleRate)
-            pcmPlayback = playback
-        }
-        if !playback.hasPassage {
-            playback.rate = playbackSpeed
-            playback.begin(volume: pending.utterance.volume, onStart: { [weak self] in
-                self?.hasStartedStreaming = true
-                self?.notify(.started)
-            }, onFinish: { [weak self] in
-                self?.notify(.finished)
-            }, onFailure: { [weak self] error in
-                self?.reportFailure(error)
-            })
-        }
-        try playback.enqueue(chunk)
     }
 
     private func playPrepared() {
@@ -297,6 +260,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
 
     private func clearPlayback() {
         current = nil
+        streaming?.input.cancel()
         streaming?.rendering?.cancel()
         streaming = nil
         pcmPlayback?.clear()
@@ -309,6 +273,7 @@ private final class ReaderVoice: NSObject, SpeechPreparing, AVAudioPlayerDelegat
     private func cancelPreparation() {
         guard let pending = preparation else { return }
         preparation = nil
+        pending.input.cancel()
         pending.rendering?.cancel()
         if pending.nativeAudio != nil {
             nativeRenderer.delegate = nil
@@ -382,128 +347,284 @@ extension AudioChunk {
     }
 }
 
-/// Playback drains the PCM stream independently of the resident synthesis worker.
-@MainActor
-private final class ReaderPCMPlayback {
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private let pitch = AVAudioUnitTimePitch()
-    let sampleRate: Int
-    private let format: AVAudioFormat
+/// Schedules PCM independently of the reader's main actor.
+private final class ReaderPCMPlayback: @unchecked Sendable {
+    private static let worker = DispatchQueue(label: "com.synomancer.speech.reader-playback", qos: .userInteractive)
+    private static let logger = Logger(subsystem: "com.synomancer.notebook", category: "ReaderPCMPlayback")
+
+    // A passage can start collecting PCM before the previous passage finishes.
+    // This state and the playback graph are both confined to the serial queue.
+    final class Input: @unchecked Sendable {
+        private let paragraph: UInt32?
+        fileprivate weak var playback: ReaderPCMPlayback?
+        fileprivate var buffered: [AudioChunk] = []
+        fileprivate var bufferedFrames = 0
+        fileprivate var finished = false
+        fileprivate var cancelled = false
+
+        init(paragraph: UInt32?) { self.paragraph = paragraph }
+
+        @concurrent
+        func render(_ operation: @Sendable () async throws -> Void) async throws {
+            try await operation()
+            try Task.checkCancellation()
+            worker.sync {
+                guard !cancelled else { return }
+                finished = true
+                playback?.finishInput()
+            }
+        }
+
+        func accept(_ chunk: AudioChunk) async throws {
+            guard paragraph == chunk.paragraph else { throw LocalTTSService.TTSError.invalidAudio }
+            while true {
+                try Task.checkCancellation()
+                let accepted = try worker.sync {
+                    guard !cancelled else { throw CancellationError() }
+                    if let playback {
+                        let capacity = max(3 * chunk.sampleRate, playback.minimumFrames(chunk.sampleRate) + chunk.sampleRate)
+                        guard playback.queuedFrames < capacity else { return false }
+                        try playback.enqueue(chunk)
+                    } else {
+                        guard bufferedFrames < 3 * chunk.sampleRate / 2 else { return false }
+                        buffered.append(chunk)
+                        bufferedFrames += chunk.samples.count
+                    }
+                    return true
+                }
+                if accepted { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        func cancel() {
+            worker.sync {
+                cancelled = true
+                playback = nil
+                buffered.removeAll()
+                bufferedFrames = 0
+            }
+        }
+    }
+
+    private struct Graph {
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        let format: AVAudioFormat
+        let sampleRate: Int
+
+        init(sampleRate: Int) throws {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 1) else {
+                throw LocalTTSService.TTSError.invalidAudio
+            }
+            self.format = format
+            self.sampleRate = sampleRate
+            engine.attach(player)
+            engine.attach(pitch)
+            if #available(macOS 27, iOS 27, visionOS 27, *) {
+                try engine.connectNode(player, to: pitch, format: format)
+                try engine.connectNode(pitch, to: engine.mainMixerNode, format: format)
+            } else {
+                engine.connect(player, to: pitch, format: format)
+                engine.connect(pitch, to: engine.mainMixerNode, format: format)
+            }
+            engine.prepare()
+            try engine.start()
+        }
+    }
+
+    private var graph: Graph?
     private var passage = UUID()
     private var started = false
+    private var recovering = false
+    private var pausedByUser = false
+    private var adaptiveBuffering = false
+    private var reserveMoreAudio = false
+    private var previousArrival: TimeInterval?
     private var inputFinished = false
-    private var onStart: (() -> Void)?
-    private var onFinish: (() -> Void)?
-    private var onFailure: ((any Error) -> Void)?
-    private(set) var queuedFrames = 0
+    private var onStart: (@MainActor @Sendable () -> Void)?
+    private var onFinish: (@MainActor @Sendable () -> Void)?
+    private var onFailure: (@MainActor @Sendable (any Error) -> Void)?
+    private var queuedFrames = 0
+    private var volume: Float = 1
+    private var playbackRate: Float = 1
 
     var rate: Float {
-        get { pitch.rate }
-        set { pitch.rate = newValue }
-    }
-
-    var hasPassage: Bool { onFinish != nil }
-
-    init(sampleRate: Int) throws {
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 1) else {
-            throw LocalTTSService.TTSError.invalidAudio
+        get { Self.worker.sync { playbackRate } }
+        set {
+            Self.worker.sync {
+                playbackRate = newValue
+                graph?.pitch.rate = newValue
+            }
         }
-        self.sampleRate = sampleRate
-        self.format = format
-        engine.attach(player)
-        engine.attach(pitch)
-        if #available(macOS 27, iOS 27, visionOS 27, *) {
-            try engine.connectNode(player, to: pitch, format: format)
-            try engine.connectNode(pitch, to: engine.mainMixerNode, format: format)
-        } else {
-            engine.connect(player, to: pitch, format: format)
-            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+    }
+
+    func begin(_ input: Input, volume: Float, rate: Float, adaptiveBuffering: Bool, trimLeadingSilence: Bool,
+               onStart: @escaping @MainActor @Sendable () -> Void,
+               onFinish: @escaping @MainActor @Sendable () -> Void,
+               onFailure: @escaping @MainActor @Sendable (any Error) -> Void) throws {
+        try Self.worker.sync {
+            guard !input.cancelled else { throw CancellationError() }
+            self.volume = volume
+            playbackRate = rate
+            #if os(macOS)
+            self.adaptiveBuffering = adaptiveBuffering
+            #endif
+            graph?.player.volume = volume
+            graph?.pitch.rate = rate
+            self.onStart = onStart
+            self.onFinish = onFinish
+            self.onFailure = onFailure
+            input.playback = self
+            let buffered = trimLeadingSilence ? AudioChunk.trimmingLeadingSilence(in: input.buffered) : input.buffered
+            for chunk in buffered { try enqueue(chunk) }
+            input.buffered.removeAll()
+            input.bufferedFrames = 0
+            if input.finished { finishInput() }
         }
-        engine.prepare()
-        try engine.start()
     }
 
-    func begin(volume: Float, onStart: @escaping () -> Void, onFinish: @escaping () -> Void,
-               onFailure: @escaping (any Error) -> Void) {
-        player.volume = volume
-        self.onStart = onStart
-        self.onFinish = onFinish
-        self.onFailure = onFailure
-    }
+    private func enqueue(_ chunk: AudioChunk) throws {
+        if graph?.sampleRate != chunk.sampleRate {
+            guard queuedFrames == 0 else { throw LocalTTSService.TTSError.invalidAudio }
+            graph?.engine.stop()
+            let newGraph = try Graph(sampleRate: chunk.sampleRate)
+            newGraph.pitch.rate = playbackRate
+            newGraph.player.volume = volume
+            graph = newGraph
+        }
 
-    func enqueue(_ chunk: AudioChunk) throws {
         let frames = chunk.samples.count
-        guard frames > 0, chunk.sampleRate == sampleRate,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+        guard let graph, frames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: graph.format, frameCapacity: AVAudioFrameCount(frames)),
               let samples = buffer.floatChannelData?[0] else { throw LocalTTSService.TTSError.invalidAudio }
+        let arrival = ProcessInfo.processInfo.systemUptime
+        if adaptiveBuffering, !started, let previousArrival,
+           arrival - previousArrival > 0.65 / Double(playbackRate) {
+            reserveMoreAudio = true
+        }
+        previousArrival = arrival
         buffer.frameLength = AVAudioFrameCount(frames)
         chunk.samples.withUnsafeBufferPointer { samples.update(from: $0.baseAddress!, count: frames) }
         queuedFrames += frames
         let id = passage
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            Task { @MainActor in
+        graph.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Self.worker.async { [weak self] in
                 guard let self, self.passage == id else { return }
                 self.queuedFrames -= frames
-                if self.inputFinished && self.queuedFrames == 0 { self.onFinish?() }
+                if self.queuedFrames == 0 {
+                    if self.inputFinished {
+                        self.notifyFinished()
+                    } else if self.started {
+                        Self.logger.debug("Reader PCM queue ran out while synthesis was active")
+                        if self.adaptiveBuffering {
+                            self.reserveMoreAudio = true
+                            self.recovering = true
+                            self.graph?.player.pause()
+                        }
+                    }
+                }
             }
         }
         startIfReady()
     }
 
-    func finishInput() {
+    private func finishInput() {
         inputFinished = true
-        if queuedFrames == 0 { onFinish?() }
+        if queuedFrames == 0 { notifyFinished() }
         else { startIfReady() }
     }
 
+    private func notifyFinished() {
+        if let onFinish { Task { @MainActor in onFinish() } }
+    }
+
+    private func minimumFrames(_ sampleRate: Int) -> Int {
+        #if os(macOS)
+        // Give slow synthesis time to get ahead without delaying ordinary playback.
+        let seconds = reserveMoreAudio ? 3.0 : 0.5
+        return Int((Double(sampleRate) * Double(playbackRate) * seconds).rounded(.up))
+        #else
+        return sampleRate * 3 / 20
+        #endif
+    }
+
     private func startIfReady() {
-        guard !started, inputFinished || queuedFrames >= sampleRate * 3 / 20 else { return }
+        guard let graph, !pausedByUser, !started || recovering,
+              queuedFrames > 0, inputFinished || queuedFrames >= minimumFrames(graph.sampleRate) else { return }
         do {
-            try play()
+            try play(graph.player)
+            recovering = false
+            Self.logger.debug("Reader PCM started playing from \(self.queuedFrames, privacy: .public) queued frames")
+            if !started, let onStart { Task { @MainActor in onStart() } }
             started = true
-            onStart?()
         } catch {
-            onFailure?(error)
+            notifyFailure(error)
         }
     }
 
     func pause() -> Bool {
-        guard started else { return false }
-        player.pause()
-        return true
-    }
-
-    func resume() -> Bool {
-        guard started else { return false }
-        do {
-            try play()
+        Self.worker.sync {
+            guard started, let graph else { return false }
+            pausedByUser = true
+            graph.player.pause()
             return true
-        } catch {
-            onFailure?(error)
-            return false
         }
     }
 
-    private func play() throws {
+    func resume() -> Bool {
+        Self.worker.sync {
+            guard started, let graph else { return false }
+            pausedByUser = false
+            if recovering {
+                startIfReady()
+                return true
+            }
+            do {
+                try play(graph.player)
+                return true
+            } catch {
+                notifyFailure(error)
+                return false
+            }
+        }
+    }
+
+    private func notifyFailure(_ error: any Error) {
+        if let onFailure { Task { @MainActor in onFailure(error) } }
+    }
+
+    private func play(_ player: AVAudioPlayerNode) throws {
         if #available(macOS 27, iOS 27, visionOS 27, *) { try player.playAudio() }
         else { player.play() }
     }
 
-    func clear() {
+    private func reset() {
         passage = UUID()
-        player.stop()
+        graph?.player.stop()
         queuedFrames = 0
         started = false
+        recovering = false
+        pausedByUser = false
+        reserveMoreAudio = false
+        previousArrival = nil
         inputFinished = false
         onStart = nil
         onFinish = nil
         onFailure = nil
     }
 
+    func clear() {
+        Self.worker.sync { reset() }
+    }
+
     func stop() {
-        clear()
-        engine.stop()
+        Self.worker.sync {
+            reset()
+            graph?.engine.stop()
+            graph = nil
+        }
     }
 }
 
