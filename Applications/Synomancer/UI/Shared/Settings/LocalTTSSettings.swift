@@ -23,6 +23,9 @@ struct LocalTTSSettings: View {
     @State private var importKind = ImportKind.reference
     @State private var isImporting = false
     @State private var importError: String?
+    @StateObject private var referenceAudio = VoiceCloneAudioControls()
+    @State private var referenceLanguage = VoiceCloneAudioControls.Language.chinese
+    @Environment(\.scenePhase) private var scenePhase
     #endif
     #if os(iOS)
     @AppStorage("kernStrideSpeechPrecision") private var precision = 8
@@ -80,6 +83,11 @@ struct LocalTTSSettings: View {
                 #if os(macOS) || os(iOS)
                 if model == .qwen3TTSClone {
                     cloneSettings
+                        .onDisappear { referenceAudio.cancel() }
+                        .onChange(of: scenePhase) { _, phase in
+                            if phase == .background { referenceAudio.cancel() }
+                        }
+                        .onChange(of: referenceBookmark) { _, _ in referenceAudio.stopPreview() }
                 } else {
                     speakerPicker
                     #if os(macOS)
@@ -159,10 +167,45 @@ struct LocalTTSSettings: View {
                     Text(mode.title).tag(mode)
                 }
             }
+            .disabled(referenceAudio.phase != .idle || referenceAudio.isPreviewing)
         } else {
             LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
         }
-        Button("选择参考音频…") { beginImport(.reference) }
+        HStack {
+            Button("选择参考音频…") { beginImport(.reference) }
+                .disabled(referenceAudio.phase != .idle)
+            if referenceBookmark != nil || usesBuiltIn {
+                Button(referenceAudio.isPreviewing ? "停止试听" : "试听参考音频") {
+                    if referenceAudio.isPreviewing { referenceAudio.stopPreview() }
+                    else { referenceAudio.preview() }
+                }
+                .disabled(referenceAudio.phase != .idle)
+            }
+        }
+        Picker("转写语言", selection: $referenceLanguage) {
+            Text("Chinese").tag(VoiceCloneAudioControls.Language.chinese)
+            Text("English").tag(VoiceCloneAudioControls.Language.english)
+        }
+        .disabled(referenceAudio.phase != .idle)
+        HStack {
+            switch referenceAudio.phase {
+            case .recording:
+                Button("停止录制并转写") { referenceAudio.finishRecording() }
+                Button("取消录制", role: .cancel) { referenceAudio.cancel() }
+            case .preparing, .transcribing:
+                ProgressView().controlSize(.small)
+                Text(referenceAudio.phase == .preparing ? "准备录制…" : "正在生成逐字稿…")
+                Button("取消", role: .cancel) { referenceAudio.cancel() }
+            case .idle:
+                Button("录制参考音频") { referenceAudio.startRecording(language: referenceLanguage) }
+                if referenceBookmark != nil {
+                    Button("生成逐字稿") { referenceAudio.generateTranscript(language: referenceLanguage) }
+                }
+            }
+        }
+        if let message = referenceAudio.errorMessage {
+            Text(verbatim: message).font(.caption).foregroundStyle(.red)
+        }
         if usesBuiltIn, let transcript = builtIn?.transcript {
             LabeledContent("参考音频逐字稿") {
                 Text(verbatim: transcript).foregroundStyle(.secondary)
@@ -170,8 +213,10 @@ struct LocalTTSSettings: View {
         } else {
             TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
                 .lineLimit(3...6)
+                .disabled(referenceAudio.phase != .idle)
             if builtIn != nil {
                 Button("使用内置参考音色") { VoiceCloneReference.useBuiltIn() }
+                    .disabled(referenceAudio.phase != .idle)
             }
         }
         #if os(macOS)

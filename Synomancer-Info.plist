@@ -41,7 +41,7 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Synomancer records your voice and transcribes it locally using Qwen3-ASR.</string>
+	<string>Synomancer records voice input and voice-clone reference audio and transcribes it locally.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
