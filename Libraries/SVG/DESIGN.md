@@ -3200,6 +3200,23 @@ SVG 场景为异心的 `pad` 渐变保留两个作者圆，系统与 Metal 分�
 和 resvg 0.51.0，选定的中心线探针与解析结果一致。
 [径向渐变像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十三阶段 圆形裁剪的默认参考盒
+
+复核 resvg 的 `circle()` 与 `circle() stroke-box` 差异。原省略参考盒的用例没有
+描边，填充框与描边框重合，无法区分默认值。给 60 × 60 的矩形加上 20 单位描边后，
+旧实现取直径 60 的填充框，使描边上的蓝色探针变成透明，矩形角落内的可见区域也失去命中。
+
+SVG 图形的 `circle()` 默认参考 `border-box`，其使用值为 `stroke-box`。
+`margin-box` 同样映射到描边框，`content-box` 与 `padding-box` 映射到填充框。
+图元描边框计算和裁剪轮廓共用一次定义的参考盒解析规则，显式 `view-box` 使用 SVG 视口。
+[CSS Masking 裁剪路径参考盒](https://www.w3.org/TR/css-masking-1/#the-clip-path)
+
+几何对照核对圆的 80 或 60 单位直径、原点和裁剪后的命中。像素对照用显式圆角矩形
+建立两个裁剪圆，核对系统与 Metal 的逐字节输出。省略参考盒时，`(60, 23)` 为不透明
+蓝色。显式使用填充框时，该像素透明。
+[几何与命中测试](Tests/SVGTests/EffectTests.swift) ·
+[双后端像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

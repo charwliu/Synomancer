@@ -129,19 +129,35 @@ extension SceneBuilder {
         return ref.url
     }
 
+    enum CircleClipBox: Equatable {
+        case fill, stroke, viewport
+
+        init?(clipPath token: String?) {
+            guard let token else { return nil }
+            let words = CSSSyntax.words(in: token[...]).map { $0.lowercased() }
+            // The default border box maps to the stroke box in SVG.
+            if words == ["circle()"] {
+                self = .stroke
+                return
+            }
+            guard words.count == 2, words.contains("circle()"),
+                  let box = words.first(where: { $0 != "circle()" }) else { return nil }
+            switch box {
+            case "fill-box", "content-box", "padding-box": self = .fill
+            case "stroke-box", "border-box", "margin-box": self = .stroke
+            case "view-box": self = .viewport
+            default: return nil
+            }
+        }
+    }
+
     private enum ClipReference {
         case definition(Int)
-        case circle(box: String)
+        case circle(CircleClipBox)
     }
 
     private func clipReference(_ token: String?) throws -> ClipReference? {
-        if let token {
-            let words = CSSSyntax.words(in: token[...]).map { $0.lowercased() }
-            if words.count == 1, words[0] == "circle()" { return .circle(box: "fill-box") }
-            if words.count == 2, words.contains("circle()"),
-               let box = words.first(where: { $0 != "circle()" }),
-               ["fill-box", "stroke-box", "view-box"].contains(box) { return .circle(box: box) }
-        }
+        if let box = CircleClipBox(clipPath: token) { return .circle(box) }
         guard let token, token.lowercased() != "none", let fragment = try localFragment(token),
               let id = document.ids[String(fragment.dropFirst())], document.nodes[id].name == "clipPath",
               !ancestors.contains(id) else { return nil }
@@ -426,9 +442,9 @@ extension SceneBuilder {
             case .circle(let box):
                 let rect: Rect2D
                 switch box {
-                case "view-box": rect = referenceViewport ?? .init(origin: .zero, size: user)
-                case "stroke-box": rect = strokeBounds ?? space.bounds
-                default: rect = space.bounds
+                case .viewport: rect = referenceViewport ?? .init(origin: .zero, size: user)
+                case .stroke: rect = strokeBounds ?? space.bounds
+                case .fill: rect = space.bounds
                 }
                 let radius = min(rect.size.width, rect.size.height) / 2
                 let diameter = radius * 2

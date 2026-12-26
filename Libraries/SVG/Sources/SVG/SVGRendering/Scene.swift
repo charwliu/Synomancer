@@ -839,7 +839,7 @@ final class SceneBuilder {
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
-            if let stroke = paint?.style, style["clip-path"]?.tokens.lowercased().contains("stroke-box") == true {
+            if let stroke = paint?.style, CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke {
                 if ["rect", "circle", "ellipse"].contains(node.name) {
                     let box = measure.bounds, width = stroke.width
                     strokeBounds = Rect2D(origin: box.origin - Point2D(width / 2, width / 2),

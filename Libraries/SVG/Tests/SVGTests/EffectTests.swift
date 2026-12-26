@@ -53,6 +53,27 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(result.hitTest(.init(x: 155, y: 40))?.instance.node, "viewport")
     }
 
+    func testCircleClipDefaultsToStrokeBoxAndResolvesSVGBoxAliases() throws {
+        for (clip, diameter) in [
+            ("circle()", 80.0), ("circle() stroke-box", 80), ("border-box circle()", 80), ("circle() margin-box", 80),
+            ("circle() fill-box", 60), ("content-box circle()", 60), ("circle() padding-box", 60),
+        ] {
+            let drawing = try scene("""
+            <rect id="box" x="30" y="30" width="60" height="60" stroke="blue" stroke-width="20"
+                  clip-path="\(clip)"/>
+            """)
+            let key = try XCTUnwrap(groups(drawing).first?.clip, clip)
+            guard case .path(let path, _, _)? = drawing.definitions[key]?.first else {
+                XCTFail("Missing circle for \(clip)")
+                continue
+            }
+            let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+            XCTAssertEqual(bounds.size, .init(width: diameter, height: diameter), clip)
+            XCTAssertEqual(bounds.origin, .init(x: 60 - diameter / 2, y: 60 - diameter / 2), clip)
+            XCTAssertEqual(drawing.hitTest(.init(x: 34, y: 34))?.instance.node, diameter == 80 ? "box" : nil, clip)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

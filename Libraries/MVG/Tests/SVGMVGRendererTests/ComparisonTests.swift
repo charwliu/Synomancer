@@ -839,6 +839,35 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnStrokedShapeMatchesExplicitPixels() async throws {
+        func drawing(clip: String, definitions: String = "") throws -> SVGScene {
+            try scene("""
+            <svg width="120" height="120">
+              \(definitions)
+              <rect x="30" y="30" width="60" height="60" fill="green" stroke="blue"
+                    stroke-width="20" clip-path="\(clip)"/>
+            </svg>
+            """)
+        }
+        for (clip, radius) in [("circle()", 40), ("circle() fill-box", 30)] {
+            let actual = try drawing(clip: clip)
+            let expected = try drawing(clip: "url(#disk)", definitions: """
+            <clipPath id="disk"><rect x="\(60 - radius)" y="\(60 - radius)"
+              width="\(2 * radius)" height="\(2 * radius)" rx="\(radius)"/></clipPath>
+            """)
+            let systemPixels = try system(actual, 120, 120)
+            XCTAssertTrue(systemPixels == (try system(expected, 120, 120)), clip)
+            let metalPixels = try await compare(actual, label: clip)
+            let expectedMetal = try await compare(expected, label: "circle-reference-\(radius)")
+            XCTAssertTrue(metalPixels == expectedMetal, clip)
+            let probe = 4 * (23 * 120 + 60)
+            let blue: UInt8 = radius == 40 ? 255 : 0
+            for pixels in [systemPixels, metalPixels] {
+                XCTAssertEqual(Array(pixels[probe..<(probe + 4)]), [0, 0, blue, blue], clip)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">
