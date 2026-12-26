@@ -1398,6 +1398,48 @@ extension ComparisonTests {
         }
     }
 
+    func testZeroRadiusMorphologyKeepsExistingFractionalCoverage() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let integral = CGRect(x: 12, y: 12, width: 12, height: 10)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let integralArea = #"x="12" y="12" width="12" height="10""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let integralFlood = #"<feFlood \#(integralArea) flood-color="white" flood-opacity="0.5"/>"#
+        let dilate = #"<feMorphology \#(area) operator="dilate" radius="0"/>"#
+        let variants = [
+            ("same", flood + dilate, painted, 0.5),
+            ("enclosing", flood + #"<feMorphology x="7" y="9.5" width="26" height="20" radius="0 0"/>"#,
+             painted, 0.5),
+            ("named", flood + #"<feFlood flood-color="red"/><feMorphology in="paint" \#(area) radius="-1"/>"#
+             + dilate, painted, 0.5),
+            ("narrower", flood + #"<feMorphology x="10.5" y="12.5" width="7" height="5"/>"#, inner, 0.5),
+            ("unclipped-input", #"<feComposite operator="arithmetic" k4="1"/>"# + dilate, painted, 1.0),
+            ("active-x", integralFlood + #"<feMorphology \#(integralArea) operator="dilate" radius="2 0"/>"#,
+             integral, 0.5),
+            ("active-y", integralFlood + #"<feMorphology \#(integralArea) operator="dilate" radius="0 2"/>"#,
+             integral, 0.5),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "zero-morphology-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

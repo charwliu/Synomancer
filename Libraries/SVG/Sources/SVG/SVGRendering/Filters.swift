@@ -575,6 +575,13 @@ extension SceneBuilder {
             }
             return outputCropRegions[source]
         }
+        func cropContainsInput(_ region: Rect2D, at index: Int) -> Bool {
+            guard let input = inheritedOutputCrop(at: index) else { return false }
+            let origin = input.origin, size = input.size
+            return origin.x >= region.origin.x && origin.y >= region.origin.y
+                && origin.x + size.width <= region.origin.x + region.size.width
+                && origin.y + size.height <= region.origin.y + region.size.height
+        }
         func saveResult(_ name: String?, area: Rect2D) throws {
             // Untouched results and standard inputs already default to the filter region.
             if area != region { areas[steps.count - 1] = area }
@@ -690,6 +697,8 @@ extension SceneBuilder {
                 let radius = try deviation(a["radius"], map: map, fallback: 0)
                 options.morphologyDilates[start] = a["operator"] == "dilate"
                 steps.append(.blur(x: radius.x, y: radius.y))
+                // With both axes inactive, keep the input's existing edge coverage.
+                cropped = needsClip && radius == .zero && cropContainsInput(visible, at: start - 1)
             case "feGaussianBlur":
                 guard (a["edgeMode"] ?? "none") == "none" else { throw SVGError.unsupported("edgeMode") }
                 let blur = SVGFilter.blur(x: sigma.x, y: sigma.y)
@@ -712,14 +721,7 @@ extension SceneBuilder {
                 }
                 // A zero blur preserves its input's coverage. Only a new
                 // boundary requires another crop.
-                let inputCrop = sigma == .zero && hasArea ? inheritedOutputCrop(at: start - 1) : nil
-                let redundantCrop = inputCrop.map { input in
-                    let origin = input.origin, size = input.size
-                    return origin.x >= visible.origin.x && origin.y >= visible.origin.y
-                        && origin.x + size.width <= visible.origin.x + visible.size.width
-                        && origin.y + size.height <= visible.origin.y + visible.size.height
-                } ?? false
-                if redundantCrop {
+                if sigma == .zero, hasArea, cropContainsInput(visible, at: start - 1) {
                     cropped = true
                 } else if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
                           let result = steps.indices.last {
@@ -818,7 +820,7 @@ extension SceneBuilder {
             default: throw SVGError.unsupported(node.name)
             }
             if encoded { options.sRGBSteps.formUnion(start..<steps.count) }
-            if needsClip,
+            if needsClip, !cropped,
                ["feOffset", "feMorphology", "feColorMatrix", "feComponentTransfer", "feBlend", "feDropShadow"].contains(node.name),
                let result = steps.indices.last {
                 guard remaining > 0 else { throw SVGError.limitExceeded }

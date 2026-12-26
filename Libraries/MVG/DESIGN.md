@@ -2558,3 +2558,15 @@ macOS 和 iPad 模拟器各通过 55 项定向测试和 183 项 SVG 包测试。
 HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
 resvg 0.51.0 重绘图的匹配判定与像素统计均和第 152 阶段一致。macOS 完整 MVG 测试仍
 复现 `testInvalidOrUnsupportedContent` 中两条已有的 `use` 断言失败。
+
+### 第一百五十四阶段 · 零半径形态滤镜子区域裁剪
+
+SVG 场景构建让两轴半径均为零的 `feMorphology` 沿用完全包含于当前子区域的输入覆盖率，
+避免再次乘上同一分数像素边缘的 Alpha。单轴膨胀和新子区域仍应用所需裁剪。
+[形态滤镜差异核查与独立 Alpha 对照](../SVG/DESIGN.md#mvg-第一百五十四阶段-零半径形态滤镜保留子区域覆盖率)
+
+macOS 和 iPad 模拟器各通过 56 项定向测试和 183 项 SVG 包测试。七组独立 RGBA 对照的
+误差不超过 1 LSB，14 次 Metal 局部重放与整图裁切逐字节一致。两端的 Core Text 和
+HarfBuzz 均通过 822 项 resvg 严格验收。1,679 个固定 PNG、16 个显式对照和 1,676 张
+resvg 0.51.0 重绘图的匹配判定与像素统计均与第 153 阶段一致。macOS 完整 MVG 测试仍
+复现 `testInvalidOrUnsupportedContent` 中两条已有的 `use` 断言失败。

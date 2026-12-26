@@ -2707,6 +2707,21 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 更窄子区域、未裁剪输入、后续新覆盖率、画刷滤镜链末端的 `feMerge` 和 Metal 局部重放。
 [独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十四阶段 零半径形态滤镜保留子区域覆盖率
+
+第 153 阶段的 14 个 `feMorphology` 固定 PNG 用例均通过。resvg 0.51.0 重绘中只有
+`radius=10-0.svg` 有差异。第 120 阶段已用独立几何对照验证单轴腐蚀的范围。
+`zero-radius.svg` 未组合已裁剪的输入和分数像素子区域，无法覆盖滤镜链里的重复裁剪。
+
+`feMorphology` 的两轴半径解析为零且当前子区域包含已裁剪输入时，沿用已有的像素覆盖率。
+共享场景构建与零半径高斯模糊使用同一项包含检查。只要任一轴的半径非零，或当前子区域
+有新的裁剪边界，就仍按当前原语的子区域裁剪。缺省或非法半径按原有零半径规则处理。
+
+独立对照按矩形与像素的交集计算半透明白色的预乘 RGBA。相同和包含区域的半像素边缘
+从 Alpha 32 恢复到 64。命名结果连续透传时，从 16 恢复到 64。对照同时检查更窄子区域、
+未裁剪输入、两个方向的单轴膨胀及 Metal 局部重放。
+[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
