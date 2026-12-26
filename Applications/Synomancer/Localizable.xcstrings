@@ -2955,16 +2955,6 @@
         }
       }
     },
-    "Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请选择包含 speech_tokenizer 的 Qwen3-TTS 1.7B CustomVoice 目录。INT8 直接读取预量化的 model.int8.safetensors，BF16 读取 model.safetensors。"
-          }
-        }
-      }
-    },
     "Choose a folder in iCloud Drive to read its books in place." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3024,16 +3014,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择此标签的物理页面。"
-          }
-        }
-      }
-    },
-    "Select a Qwen3-TTS 1.7B CustomVoice folder matching the chosen precision in Read Aloud settings." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请在朗读设置中选择与推理精度匹配的 Qwen3-TTS 1.7B CustomVoice 模型目录。"
           }
         }
       }
@@ -3227,9 +3207,6 @@
           }
         }
       }
-    },
-    "Choose Qwen3-TTS Model Folder…" : {
-
     },
     "Choose Target" : {
       "localizations" : {
@@ -8578,6 +8555,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "指令提示会在所选文本前附加，并与 LLM 一起发送。"
+          }
+        }
+      }
+    },
+    "INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "INT8 读取预量化的 model.int8.safetensors，BF16 读取 model.safetensors。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "INT8 讀取預量化的 model.int8.safetensors，BF16 讀取 model.safetensors。"
           }
         }
       }
@@ -16720,6 +16713,204 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在与 iCloud 同步…"
+          }
+        }
+      }
+    },
+    "保存音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Voice"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存音色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存音色"
+          }
+        }
+      }
+    },
+    "内置音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Built-in Voices"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置音色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "內建音色"
+          }
+        }
+      }
+    },
+    "自定义" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂"
+          }
+        }
+      }
+    },
+    "自定义音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Voices"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义音色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂音色"
+          }
+        }
+      }
+    },
+    "设计参考音频（BF16）…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Design Reference Audio (BF16)…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设计参考音频（BF16）…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設計參考音訊（BF16）…"
+          }
+        }
+      }
+    },
+    "请输入自定义音色的名称。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a name for the custom voice."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入自定义音色的名称。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入自訂音色的名稱。"
+          }
+        }
+      }
+    },
+    "音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voice"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音色"
+          }
+        }
+      }
+    },
+    "音色名称" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voice Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音色名称"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音色名稱"
+          }
+        }
+      }
+    },
+    "预设音色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preset Voices"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预设音色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預設音色"
           }
         }
       }

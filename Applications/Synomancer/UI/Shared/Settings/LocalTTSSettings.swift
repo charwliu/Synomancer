@@ -10,17 +10,15 @@ struct LocalTTSSettings: View {
     let openVoiceSettings: () -> Void
 
     @AppStorage(SpeechEngine.preferenceKey) private var engine = SpeechEngine.native
-    @AppStorage(KernStrideSpeechModel.preferenceKey) private var model = KernStrideSpeechModel.defaultSelection
-    @AppStorage("localTTSSpeaker") private var speaker = "auto"
+    @AppStorage(KernStrideVoiceSelection.preferenceKey) private var voiceIdentifierPreference: String?
     @AppStorage("localTTSLanguage") private var language = "auto"
     @AppStorage(AutomaticResponseSpeech.enabledKey) private var automaticReadAloud = false
     #if os(macOS) || os(iOS)
     @AppStorage(VoiceCloneReference.audioBookmarkKey) private var referenceBookmark: Data?
     @AppStorage(VoiceCloneReference.audioNameKey) private var referenceName = ""
     @AppStorage(VoiceCloneReference.transcriptKey) private var referenceTranscript = ""
-    @AppStorage(VoiceCloneReference.builtInModeKey) private var builtInReferenceMode = VoiceCloneReference.BuiltInMode.automatic
-    private enum ImportKind { case reference, model, cloneModel }
-    @State private var importKind = ImportKind.reference
+    @AppStorage(VoiceCloneReference.savedVoicesKey) private var savedVoiceData: Data?
+    @State private var customVoiceName = ""
     @State private var isImporting = false
     @State private var importError: String?
     @StateObject private var referenceAudio = VoiceCloneAudioControls()
@@ -32,18 +30,25 @@ struct LocalTTSSettings: View {
     #endif
     #if os(iOS)
     @AppStorage("kernStrideSpeechPrecision") private var precision = 8
-    @State private var modelFolder = SpeechCacheAccess.onDeviceSpeechConfiguration().path
-    @State private var cloneFolder = SpeechCacheAccess.onDeviceSpeechConfiguration(voiceClone: true).path
     #endif
 
-    private var usesQwen: Bool {
+    private var usesKernStride: Bool {
         #if os(macOS)
-        engine == .kernStride && model != .system
+        engine == .kernStride
         #elseif os(iOS) && !targetEnvironment(simulator)
         UIDevice.current.userInterfaceIdiom == .pad && engine == .localQwen
         #else
         false
         #endif
+    }
+
+    private var selectedVoice: KernStrideVoiceSelection {
+        let voice = voiceIdentifierPreference.flatMap(KernStrideVoiceSelection.init(identifier:))
+            ?? KernStrideVoiceSelection.selection(in: .standard)
+        #if os(iOS)
+        if voice == .system { return .speaker("auto") }
+        #endif
+        return voice
     }
 
     var body: some View {
@@ -56,58 +61,40 @@ struct LocalTTSSettings: View {
                 Text("Native").tag(SpeechEngine.native)
                 Text(verbatim: "KernStride").tag(SpeechEngine.kernStride)
             }
-            if engine == .kernStride {
-                Picker("Speech Model", selection: $model) {
-                    Text("System Voice").tag(KernStrideSpeechModel.system)
-                    Text("KernStride · Qwen3-TTS 1.7B").tag(KernStrideSpeechModel.qwen3TTS)
-                    Text("Qwen3-TTS 声音克隆").tag(KernStrideSpeechModel.qwen3TTSClone)
-                }
-            }
             #elseif os(iOS) && !targetEnvironment(simulator)
             if UIDevice.current.userInterfaceIdiom == .pad {
                 Picker("Reading Engine", selection: $engine) {
                     Text(verbatim: "Native").tag(SpeechEngine.native)
-                    Text("KernStride · Qwen3-TTS 1.7B").tag(SpeechEngine.localQwen)
-                }
-                if engine == .localQwen {
-                    Picker("Speech Model", selection: $model) {
-                        Text("KernStride · Qwen3-TTS 1.7B").tag(KernStrideSpeechModel.qwen3TTS)
-                        Text("Qwen3-TTS 声音克隆").tag(KernStrideSpeechModel.qwen3TTSClone)
-                    }
+                    Text(verbatim: "KernStride").tag(SpeechEngine.localQwen)
                 }
             }
             #endif
-            if usesQwen {
+            #if os(macOS) || os(iOS)
+            if usesKernStride { kernStrideVoicePicker }
+            #endif
+            if usesKernStride && selectedVoice.model != .system {
                 Picker("Language", selection: $language) {
                     Text("Automatic (Chinese / English)").tag("auto")
                     Text("Chinese").tag("chinese")
                     Text("English").tag("english")
                 }
                 #if os(macOS) || os(iOS)
-                if model == .qwen3TTSClone {
+                if selectedVoice.model == .qwen3TTSClone {
                     cloneSettings
                         .onDisappear { referenceAudio.cancel() }
                         .onChange(of: scenePhase) { _, phase in
                             if phase == .background { referenceAudio.cancel() }
                         }
                         .onChange(of: referenceBookmark) { _, _ in referenceAudio.stopPreview() }
+                        .onChange(of: selectedVoice) { _, _ in referenceAudio.cancel() }
                 } else {
-                    speakerPicker
-                    #if os(macOS)
-                    Text("Uses CustomVoice model and speech-tokenizer weights from the shared HF_HOME cache. No automatic model download.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    #else
+                    #if os(iOS)
                     Picker("Inference precision", selection: $precision) {
                         Text(verbatim: "INT8").tag(8)
                         Text(verbatim: "BF16").tag(16)
                     }
-                    Text("Choose the Qwen3-TTS 1.7B CustomVoice folder with speech_tokenizer. INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors.")
+                    Text("INT8 uses prequantized model.int8.safetensors. BF16 uses model.safetensors.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Choose Qwen3-TTS Model Folder…") { beginImport(.model) }
-                    if modelFolder != SpeechCacheAccess.defaultPath {
-                        Text(verbatim: URL(fileURLWithPath: modelFolder).lastPathComponent)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
                     #endif
                 }
                 #endif
@@ -128,21 +115,9 @@ struct LocalTTSSettings: View {
             }
         }
         #if os(macOS) || os(iOS)
-        .fileImporter(isPresented: $isImporting, allowedContentTypes: [importKind == .reference ? .audio : .folder]) { result in
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
             do {
-                let url = try result.get()
-                if importKind == .reference {
-                    try VoiceCloneReference.saveAudio(url)
-                    return
-                }
-                #if os(iOS)
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                let voiceClone = importKind == .cloneModel
-                try SpeechCacheAccess.saveOnDeviceSpeechFolder(url, voiceClone: voiceClone)
-                if voiceClone { cloneFolder = url.path }
-                else { modelFolder = url.path }
-                #endif
+                try VoiceCloneReference.saveAudio(result.get())
             } catch { importError = error.localizedDescription }
         }
         .alert("Qwen3-TTS", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
@@ -152,39 +127,92 @@ struct LocalTTSSettings: View {
     }
 
     #if os(macOS) || os(iOS)
-    private func beginImport(_ kind: ImportKind) {
-        importKind = kind
-        isImporting = true
+    private var savedVoices: [VoiceCloneReference.SavedVoice] {
+        VoiceCloneReference.SavedVoice.decode(savedVoiceData)
+    }
+
+    private var kernStrideVoicePicker: some View {
+        let selection = Binding(get: { selectedVoice }, set: { voiceIdentifierPreference = $0.identifier })
+        return Picker("音色", selection: selection) {
+            #if os(macOS)
+            Text("System Voice").tag(KernStrideVoiceSelection.system)
+            #endif
+            Section("预设音色") {
+                ForEach(KernStrideVoiceSelection.speakers, id: \.self) { speaker in
+                    if speaker == "auto" {
+                        Text("Automatic").tag(KernStrideVoiceSelection.speaker(speaker))
+                    } else {
+                        Text(verbatim: speaker).tag(KernStrideVoiceSelection.speaker(speaker))
+                    }
+                }
+            }
+            Section("内置音色") {
+                ForEach(VoiceCloneReference.BuiltInMode.allCases, id: \.self) { mode in
+                    if VoiceCloneReference.builtIn(mode) != nil {
+                        Text(mode.title).tag(KernStrideVoiceSelection.builtIn(mode))
+                    }
+                }
+            }
+            Section("自定义音色") {
+                ForEach(savedVoices) { voice in
+                    Text(verbatim: voice.name).tag(KernStrideVoiceSelection.saved(voice.id))
+                }
+                Text("自定义").tag(KernStrideVoiceSelection.custom)
+            }
+        }
+        .disabled(referenceAudio.phase != .idle)
     }
 
     @ViewBuilder private var cloneSettings: some View {
-        let modes = VoiceCloneReference.BuiltInMode.allCases.filter { VoiceCloneReference.builtIn($0) != nil }
-        let selection = Binding(
-            get: { modes.contains(builtInReferenceMode) ? builtInReferenceMode : .automatic },
-            set: { builtInReferenceMode = $0 })
-        let builtIn = VoiceCloneReference.builtIn(selection.wrappedValue)
-        let usesBuiltIn = referenceBookmark == nil && builtIn != nil
-        if usesBuiltIn {
-            Picker("参考音频", selection: selection) {
-                ForEach(modes, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
+        switch selectedVoice {
+        case .builtIn(let mode):
+            if let reference = VoiceCloneReference.builtIn(mode) {
+                previewReference
+                if let transcript = reference.transcript {
+                    referenceTranscriptLabel(transcript)
                 }
             }
-            .disabled(referenceAudio.phase != .idle || referenceAudio.isPreviewing)
-        } else {
-            LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
+        case .custom:
+            customReferenceSettings
+        case .saved(let id):
+            if let voice = savedVoices.first(where: { $0.id == id }) {
+                previewReference
+                if let transcript = voice.transcript {
+                    referenceTranscriptLabel(transcript)
+                }
+            }
+        default:
+            EmptyView()
         }
+        if let message = referenceAudio.errorMessage {
+            Text(verbatim: message).font(.caption).foregroundStyle(.red)
+        }
+    }
+
+    private func referenceTranscriptLabel(_ transcript: String) -> some View {
+        LabeledContent("参考音频逐字稿") {
+            Text(verbatim: transcript).foregroundStyle(.secondary)
+        }
+    }
+
+    private var previewReference: some View {
+        Button(referenceAudio.isPreviewing ? "停止试听" : "试听参考音频") {
+            if referenceAudio.isPreviewing { referenceAudio.stopPreview() }
+            else { referenceAudio.preview() }
+        }
+        .disabled(referenceAudio.phase != .idle)
+    }
+
+    @ViewBuilder private var customReferenceSettings: some View {
+        LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
         HStack {
-            Button("选择参考音频…") { beginImport(.reference) }
+            Button("选择参考音频…") { isImporting = true }
                 .disabled(referenceAudio.phase != .idle)
-            if referenceBookmark != nil || usesBuiltIn {
-                Button(referenceAudio.isPreviewing ? "停止试听" : "试听参考音频") {
-                    if referenceAudio.isPreviewing { referenceAudio.stopPreview() }
-                    else { referenceAudio.preview() }
-                }
-                .disabled(referenceAudio.phase != .idle)
-            }
+            if referenceBookmark != nil { previewReference }
         }
+        #if os(iOS)
+        .buttonStyle(.borderless)
+        #endif
         Picker("转写语言", selection: $referenceLanguage) {
             Text("Chinese").tag(VoiceCloneAudioControls.Language.chinese)
             Text("English").tag(VoiceCloneAudioControls.Language.english)
@@ -206,54 +234,36 @@ struct LocalTTSSettings: View {
                 }
             }
         }
-        if let message = referenceAudio.errorMessage {
-            Text(verbatim: message).font(.caption).foregroundStyle(.red)
-        }
-        if usesBuiltIn, let transcript = builtIn?.transcript {
-            LabeledContent("参考音频逐字稿") {
-                Text(verbatim: transcript).foregroundStyle(.secondary)
-            }
-        } else {
-            TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
-                .lineLimit(3...6)
-                .disabled(referenceAudio.phase != .idle)
-            if builtIn != nil {
-                Button("使用内置参考音色") { VoiceCloneReference.useBuiltIn() }
-                    .disabled(referenceAudio.phase != .idle)
-            }
-        }
-        #if os(macOS)
-        Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时尝试离线转写。")
-            .font(.caption).foregroundStyle(.secondary)
-        Text("声音克隆使用共享 HF_HOME 中的 Qwen3-TTS 1.7B Base 模型。")
-            .font(.caption).foregroundStyle(.secondary)
-        #else
-        Text("使用 1–30 秒的参考音频。填写与音频对应的逐字稿，留空时仅使用参考音色。")
-            .font(.caption).foregroundStyle(.secondary)
-        Button("选择 Qwen3-TTS Base 模型文件夹…") { beginImport(.cloneModel) }
-        if cloneFolder != SpeechCacheAccess.defaultPath {
-            Text(verbatim: URL(fileURLWithPath: cloneFolder).lastPathComponent)
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        Text("声音克隆使用 Qwen3-TTS 1.7B Base BF16 模型。")
-            .font(.caption).foregroundStyle(.secondary)
+        #if os(iOS)
+        .buttonStyle(.borderless)
         #endif
         #if (os(macOS) && canImport(KernStrideTTS)) || (os(iOS) && !targetEnvironment(simulator))
-        Button("声音设计（BF16）…") { showingVoiceDesign = true }
+        Button("设计参考音频（BF16）…") { showingVoiceDesign = true }
             .disabled(referenceAudio.phase != .idle)
             .sheet(isPresented: $showingVoiceDesign) {
                 VoiceDesignSettings(referenceAudio: referenceAudio)
             }
         #endif
+        if referenceBookmark != nil {
+            TextField("参考音频逐字稿", text: $referenceTranscript, axis: .vertical)
+                .lineLimit(3...6)
+                .disabled(referenceAudio.phase != .idle)
+        }
+        TextField("音色名称", text: $customVoiceName)
+            .disabled(referenceAudio.phase != .idle)
+        Button("保存音色", action: saveCustomVoice)
+            .disabled(referenceAudio.phase != .idle || referenceBookmark == nil ||
+                      customVoiceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
-    #endif
 
-    private var speakerPicker: some View {
-        Picker("Speaker", selection: $speaker) {
-            Text("Automatic").tag("auto")
-            ForEach(["vivian", "serena", "uncle_fu", "ryan", "aiden", "ono_anna", "sohee", "eric", "dylan"], id: \.self) {
-                Text($0).tag($0)
-            }
+    private func saveCustomVoice() {
+        do {
+            let voice = try VoiceCloneReference.saveVoice(named: customVoiceName)
+            voiceIdentifierPreference = KernStrideVoiceSelection.saved(voice.id).identifier
+            customVoiceName = ""
+        } catch {
+            importError = error.localizedDescription
         }
     }
+    #endif
 }

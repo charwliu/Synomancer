@@ -1,9 +1,6 @@
 #if (os(macOS) && canImport(KernStrideTTS)) || (os(iOS) && !targetEnvironment(simulator))
 import AVFoundation
 import SwiftUI
-#if os(iOS)
-import UniformTypeIdentifiers
-#endif
 
 enum VoiceDesignError: LocalizedError {
     case missingModel, sampleDuration
@@ -12,7 +9,7 @@ enum VoiceDesignError: LocalizedError {
         switch self {
         case .missingModel:
             #if os(iOS)
-            String(localized: "请在声音设计中选择完整的 Qwen3-TTS-12Hz-1.7B-VoiceDesign BF16 模型文件夹。")
+            String(localized: "在缺省目录中找不到完整的 Qwen3-TTS-12Hz-1.7B-VoiceDesign BF16 模型。")
             #else
             String(localized: "在共享 HF_HOME 中找不到完整的 Qwen3-TTS-12Hz-1.7B-VoiceDesign BF16 模型。")
             #endif
@@ -32,10 +29,6 @@ struct VoiceDesignSettings: View {
     @State private var draft: Sample?
     @State private var errorMessage: String?
     @State private var saved = false
-    #if os(iOS)
-    @State private var selectingModel = false
-    @State private var modelConfiguration = SpeechCacheAccess.onDeviceVoiceDesignConfiguration()
-    #endif
 
     private struct Sample {
         let url: URL
@@ -96,20 +89,6 @@ struct VoiceDesignSettings: View {
         .formStyle(.grouped)
         #if os(macOS)
         .frame(width: 520, height: 400)
-        #else
-        .fileImporter(isPresented: $selectingModel, allowedContentTypes: [.folder]) { result in
-            do {
-                let folder = try result.get()
-                let scoped = folder.startAccessingSecurityScopedResource()
-                defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-                guard LocalTTSService.voiceDesignSnapshot(folder) != nil else { throw VoiceDesignError.missingModel }
-                try SpeechCacheAccess.saveOnDeviceVoiceDesignFolder(folder)
-                modelConfiguration = SpeechCacheAccess.onDeviceVoiceDesignConfiguration()
-                errorMessage = nil
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
         #endif
         .onDisappear {
             generation?.cancel()
@@ -118,14 +97,6 @@ struct VoiceDesignSettings: View {
     }
 
     @ViewBuilder private var designFields: some View {
-        #if os(iOS)
-        Button("选择 VoiceDesign 模型文件夹…") { selectingModel = true }
-            .disabled(generation != nil)
-        if modelConfiguration.path != SpeechCacheAccess.defaultPath {
-            Text(verbatim: URL(fileURLWithPath: modelConfiguration.path).lastPathComponent)
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        #endif
         TextField("音色描述", text: $instruction, axis: .vertical)
             .lineLimit(2...4)
         Picker("样音语言", selection: $language) {
@@ -160,6 +131,9 @@ struct VoiceDesignSettings: View {
                 }
             }
         }
+        #if os(iOS)
+        .buttonStyle(.borderless)
+        #endif
         if let draft, draft.transcript != transcript.trimmingCharacters(in: .whitespacesAndNewlines) {
             LabeledContent("已生成样音的逐字稿") { Text(verbatim: draft.transcript) }
         }
@@ -182,7 +156,7 @@ struct VoiceDesignSettings: View {
         }
         #if os(iOS)
         SpeechCacheAccess.excludeManagedSpeechModelsFromBackup()
-        let configuration = modelConfiguration
+        let configuration = SpeechCacheAccess.onDeviceVoiceDesignConfiguration()
         #else
         let configuration = SpeechCacheAccess.configuration()
         #endif

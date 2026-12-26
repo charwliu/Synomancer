@@ -6,6 +6,10 @@ import AVFoundation
 struct SpeechPlaybackTests {
     static func main() async throws {
         setbuf(stdout, nil)
+        if CommandLine.arguments.contains("--voice-selection") {
+            try checkVoiceSelection()
+            return
+        }
         checkLeadingSilenceTrim()
         try await checkReaderInterruption()
         try await checkMixedReadingSequence()
@@ -103,6 +107,67 @@ struct SpeechPlaybackTests {
         print("PASS: complete multi-segment answer drains PCM playback continuously and finishes once")
         try await checkReaderAudioFocus(speaker)
         try await checkStreamingReaderAudio(speaker)
+    }
+
+    private static func checkVoiceSelection() throws {
+        let domain = "Synomancer.VoiceSelectionTests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let directory = URL.temporaryDirectory.appending(path: domain, directoryHint: .isDirectory)
+        let bundleURL = directory.appending(path: "Reference.bundle", directoryHint: .isDirectory)
+        let resources = bundleURL.appending(path: "Contents/Resources", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let info = try PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleIdentifier": "com.synomancer.voiceselection.fixtures",
+            "CFBundlePackageType": "BNDL",
+        ], format: .xml, options: 0)
+        try info.write(to: bundleURL.appending(path: "Contents/Info.plist"))
+        let builtIn = resources.appending(path: "seedtts_ref_en_1.wav")
+        try Data([1]).write(to: builtIn)
+        guard let bundle = Bundle(url: bundleURL) else { throw CocoaError(.fileReadCorruptFile) }
+
+        preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
+        preferences.set(KernStrideSpeechModel.qwen3TTS.rawValue, forKey: KernStrideSpeechModel.preferenceKey)
+        preferences.set("ryan", forKey: "localTTSSpeaker")
+        precondition(KernStrideVoiceSelection.selection(in: preferences) == .speaker("ryan"))
+        preferences.set(KernStrideVoiceSelection.speaker("vivian").identifier, forKey: KernStrideVoiceSelection.preferenceKey)
+        precondition(SpeechVoiceBackend.selection(in: preferences) == .kernStrideQwen)
+        precondition(LocalTTSService.profile(text: "测试", in: preferences).speaker == "vivian")
+
+        let savedDirectory = directory.appending(path: "Saved", directoryHint: .isDirectory)
+        let sample = directory.appending(path: "Draft.wav")
+        try Data([2]).write(to: sample)
+        try VoiceCloneReference.saveAudio(sample, transcript: "第一个逐字稿。", in: preferences)
+        let first = try VoiceCloneReference.saveVoice(named: "叙述", in: preferences, directory: savedDirectory)
+        try Data([3]).write(to: sample)
+        try VoiceCloneReference.saveAudio(sample, transcript: "第二个逐字稿。", in: preferences)
+        let second = try VoiceCloneReference.saveVoice(named: "对话", in: preferences, directory: savedDirectory)
+        try FileManager.default.removeItem(at: sample)
+
+        preferences.set(KernStrideVoiceSelection.builtIn(.english).identifier, forKey: KernStrideVoiceSelection.preferenceKey)
+        precondition(SpeechVoiceBackend.selection(in: preferences) == .kernStrideClone)
+        let builtInReference = try VoiceCloneReference.selected(in: preferences, bundle: bundle)
+        let builtInURL = try builtInReference.audioURL()
+        precondition(builtInURL.lastPathComponent == builtIn.lastPathComponent)
+
+        let reloaded = UserDefaults(suiteName: domain)!
+        let profiles = VoiceCloneReference.SavedVoice.decode(reloaded.data(forKey: VoiceCloneReference.savedVoicesKey))
+        precondition(profiles.map(\.name) == ["叙述", "对话"])
+        precondition(first.id != second.id)
+        for (voice, transcript, expected) in [(first, "第一个逐字稿。", Data([2])),
+                                               (second, "第二个逐字稿。", Data([3]))] {
+            reloaded.set(KernStrideVoiceSelection.saved(voice.id).identifier, forKey: KernStrideVoiceSelection.preferenceKey)
+            precondition(SpeechVoiceBackend.selection(in: reloaded) == .kernStrideClone)
+            let reference = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+            precondition(reference.transcript == transcript)
+            let audio = try reference.audioURL()
+            let scoped = audio.startAccessingSecurityScopedResource()
+            defer { if scoped { audio.stopAccessingSecurityScopedResource() } }
+            let contents = try Data(contentsOf: audio)
+            precondition(contents == expected)
+        }
+        print("PASS: preset, built-in, and named voices select their own backend and preserve saved references when switching")
     }
 
     private static func checkLeadingSilenceTrim() {

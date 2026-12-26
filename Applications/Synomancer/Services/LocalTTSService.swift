@@ -23,6 +23,81 @@ enum KernStrideSpeechModel: String {
     static let defaultSelection: Self = .qwen3TTS
 }
 
+enum KernStrideVoiceSelection: Hashable {
+    case system
+    case speaker(String)
+    case builtIn(VoiceCloneReference.BuiltInMode)
+    case custom
+    case saved(UUID)
+
+    static let preferenceKey = "readerKernStrideVoice"
+    static let speakers = ["auto", "vivian", "serena", "uncle_fu", "ryan", "aiden", "ono_anna", "sohee", "eric", "dylan"]
+
+    init?(identifier: String) {
+        if identifier == "system" {
+            self = .system
+            return
+        }
+        if identifier == "custom" {
+            self = .custom
+            return
+        }
+        let parts = identifier.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        switch parts[0] {
+        case "speaker":
+            guard Self.speakers.contains(parts[1]) else { return nil }
+            self = .speaker(parts[1])
+        case "builtIn":
+            guard let mode = VoiceCloneReference.BuiltInMode(rawValue: parts[1]) else { return nil }
+            self = .builtIn(mode)
+        case "saved":
+            guard let id = UUID(uuidString: parts[1]) else { return nil }
+            self = .saved(id)
+        default:
+            return nil
+        }
+    }
+
+    var identifier: String {
+        switch self {
+        case .system: "system"
+        case .speaker(let speaker): "speaker:\(speaker)"
+        case .builtIn(let mode): "builtIn:\(mode.rawValue)"
+        case .custom: "custom"
+        case .saved(let id): "saved:\(id.uuidString)"
+        }
+    }
+
+    var model: KernStrideSpeechModel {
+        switch self {
+        case .system: .system
+        case .speaker: .qwen3TTS
+        case .builtIn, .custom, .saved: .qwen3TTSClone
+        }
+    }
+
+    static func stored(in preferences: UserDefaults) -> Self? {
+        preferences.string(forKey: preferenceKey).flatMap(Self.init(identifier:))
+    }
+
+    static func selection(in preferences: UserDefaults) -> Self {
+        if let selection = stored(in: preferences) { return selection }
+        let model = preferences.string(forKey: KernStrideSpeechModel.preferenceKey)
+            .flatMap(KernStrideSpeechModel.init(rawValue:)) ?? .defaultSelection
+        switch model {
+        case .system:
+            return .system
+        case .qwen3TTS:
+            let speaker = preferences.string(forKey: "localTTSSpeaker") ?? "auto"
+            return .speaker(speakers.contains(speaker) ? speaker : "auto")
+        case .qwen3TTSClone:
+            if preferences.data(forKey: VoiceCloneReference.audioBookmarkKey) != nil { return .custom }
+            return .builtIn(VoiceCloneReference.builtInMode(in: preferences))
+        }
+    }
+}
+
 enum SpeechVoiceBackend: Equatable {
     case native, kernStrideSystem, kernStrideQwen, kernStrideClone, localQwen
 
@@ -32,9 +107,7 @@ enum SpeechVoiceBackend: Equatable {
     @MainActor static func selection(in preferences: UserDefaults) -> Self {
         #if os(macOS)
         if preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.kernStride.rawValue {
-            let model = preferences.string(forKey: KernStrideSpeechModel.preferenceKey)
-                .flatMap(KernStrideSpeechModel.init(rawValue:)) ?? KernStrideSpeechModel.defaultSelection
-            switch model {
+            switch KernStrideVoiceSelection.selection(in: preferences).model {
             case .system: return .kernStrideSystem
             case .qwen3TTS: return .kernStrideQwen
             case .qwen3TTSClone: return .kernStrideClone
@@ -43,7 +116,7 @@ enum SpeechVoiceBackend: Equatable {
         #elseif os(iOS) && !targetEnvironment(simulator)
         if UIDevice.current.userInterfaceIdiom == .pad,
            preferences.string(forKey: SpeechEngine.preferenceKey) == SpeechEngine.localQwen.rawValue {
-            return preferences.string(forKey: KernStrideSpeechModel.preferenceKey) == KernStrideSpeechModel.qwen3TTSClone.rawValue
+            return KernStrideVoiceSelection.selection(in: preferences).model == .qwen3TTSClone
                 ? .kernStrideClone : .localQwen
         }
         #endif
@@ -56,6 +129,19 @@ struct VoiceCloneReference: Sendable {
     static let audioNameKey = "qwenVoiceCloneAudioName"
     static let transcriptKey = "qwenVoiceCloneTranscript"
     static let builtInModeKey = "qwenVoiceCloneBuiltInMode"
+    static let savedVoicesKey = "qwenVoiceCloneSavedVoices"
+
+    struct SavedVoice: Codable, Identifiable, Sendable {
+        let id: UUID
+        let name: String
+        fileprivate let audioBookmark: Data
+        let transcript: String?
+
+        static func decode(_ data: Data?) -> [Self] {
+            guard let data else { return [] }
+            return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+        }
+    }
 
     enum BuiltInMode: String, CaseIterable {
         case automatic, chinese, english
@@ -96,13 +182,37 @@ struct VoiceCloneReference: Sendable {
         return .init(audio: .bundled(alternateEnglish.audio), transcript: alternateEnglish.transcript)
     }
 
+    static func builtInMode(in preferences: UserDefaults) -> BuiltInMode {
+        preferences.string(forKey: builtInModeKey).flatMap(BuiltInMode.init(rawValue:)) ?? .automatic
+    }
+
     @MainActor static func selected(in preferences: UserDefaults, bundle: Bundle = .main) throws -> Self {
-        guard let bookmark = preferences.data(forKey: audioBookmarkKey) else {
-            let mode = preferences.string(forKey: builtInModeKey).flatMap(BuiltInMode.init(rawValue:)) ?? .automatic
-            guard let reference = builtIn(mode, bundle: bundle) ?? builtIn(.automatic, bundle: bundle) else {
+        let mode: BuiltInMode
+        switch KernStrideVoiceSelection.stored(in: preferences) {
+        case .builtIn(let selection):
+            mode = selection
+        case .custom:
+            return try custom(in: preferences)
+        case .saved(let id):
+            guard let voice = SavedVoice.decode(preferences.data(forKey: savedVoicesKey)).first(where: { $0.id == id }) else {
                 throw LocalTTSService.TTSError.cloneReferenceMissing
             }
-            return reference
+            return .init(audio: .bookmark(voice.audioBookmark), transcript: voice.transcript)
+        default:
+            if preferences.data(forKey: audioBookmarkKey) != nil {
+                return try custom(in: preferences)
+            }
+            mode = builtInMode(in: preferences)
+        }
+        guard let reference = builtIn(mode, bundle: bundle) ?? builtIn(.automatic, bundle: bundle) else {
+            throw LocalTTSService.TTSError.cloneReferenceMissing
+        }
+        return reference
+    }
+
+    private static func custom(in preferences: UserDefaults) throws -> Self {
+        guard let bookmark = preferences.data(forKey: audioBookmarkKey) else {
+            throw LocalTTSService.TTSError.cloneReferenceMissing
         }
         let text = (preferences.string(forKey: transcriptKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 8_192, !text.contains("\0") else {
@@ -118,26 +228,38 @@ struct VoiceCloneReference: Sendable {
         }
     }
 
-    @MainActor static func useBuiltIn(in preferences: UserDefaults = .standard) {
-        preferences.removeObject(forKey: audioBookmarkKey)
-        preferences.removeObject(forKey: audioNameKey)
-        preferences.removeObject(forKey: transcriptKey)
+    #if os(macOS) || os(iOS)
+    @MainActor static func saveVoice(named name: String, in preferences: UserDefaults = .standard,
+                                    directory: URL = URL.applicationSupportDirectory.appending(path: "Synomancer/VoiceCloneReferences",
+                                                                                               directoryHint: .isDirectory)) throws -> SavedVoice {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw LocalTTSService.TTSError.cloneVoiceNameMissing }
+        let reference = try custom(in: preferences)
+        var voices: [SavedVoice] = []
+        if let data = preferences.data(forKey: savedVoicesKey) {
+            voices = try JSONDecoder().decode([SavedVoice].self, from: data)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let id = UUID()
+        let copied = try reference.copyAudio(to: directory, name: "Voice-\(id.uuidString)")
+        do {
+            let voice = SavedVoice(id: id, name: name, audioBookmark: try makeAudioBookmark(copied),
+                                   transcript: reference.transcript)
+            voices.append(voice)
+            preferences.set(try JSONEncoder().encode(voices), forKey: savedVoicesKey)
+            return voice
+        } catch {
+            try? FileManager.default.removeItem(at: copied)
+            throw error
+        }
     }
 
-    #if os(macOS) || os(iOS)
     @MainActor static func saveAudio(_ url: URL, transcript: String? = nil,
                                      in preferences: UserDefaults = .standard) throws {
         if let transcript, transcript.utf8.count > 8_192 || transcript.contains("\0") {
             throw LocalTTSService.TTSError.invalidReferenceTranscript
         }
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        #if os(macOS)
-        let options: URL.BookmarkCreationOptions = [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
-        #else
-        let options: URL.BookmarkCreationOptions = [.minimalBookmark]
-        #endif
-        let bookmark = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bookmark = try makeAudioBookmark(url)
         let previous = preferences.data(forKey: audioBookmarkKey).flatMap { try? SpeechCacheAccess.resolveBookmark($0) }
         if let transcript {
             preferences.set(transcript, forKey: transcriptKey)
@@ -148,9 +270,17 @@ struct VoiceCloneReference: Sendable {
         preferences.set(url.lastPathComponent, forKey: audioNameKey)
     }
 
-    #endif
+    private static func makeAudioBookmark(_ url: URL) throws -> Data {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        #if os(macOS)
+        let options: URL.BookmarkCreationOptions = [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+        #else
+        let options: URL.BookmarkCreationOptions = [.minimalBookmark]
+        #endif
+        return try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
 
-    #if os(macOS)
     func copyAudio(to directory: URL, name: String = "reference") throws -> URL {
         let scoped = try audioURL()
         let accessing = scoped.startAccessingSecurityScopedResource()
@@ -221,7 +351,13 @@ actor LocalTTSService {
         let detected = code.flatMap { names[$0] }
             ?? (text.unicodeScalars.contains { $0.properties.isIdeographic } ? "chinese" : "english")
         let followsVoice = preferred == "auto" || (respectChineseVoice && code == "zh")
-        return (followsVoice ? detected : preferred, preferences.string(forKey: "localTTSSpeaker") ?? "auto")
+        let speaker: String
+        if case .speaker(let selected) = KernStrideVoiceSelection.selection(in: preferences) {
+            speaker = selected
+        } else {
+            speaker = preferences.string(forKey: "localTTSSpeaker") ?? "auto"
+        }
+        return (followsVoice ? detected : preferred, speaker)
     }
 
     nonisolated static func localeIdentifier(for language: String) -> String {
@@ -298,7 +434,7 @@ actor LocalTTSService {
 
     enum TTSError: LocalizedError {
         case cacheMissing(String), cloneModelMissing(String), cloneReferenceMissing
-        case invalidReferenceAudio, invalidReferenceTranscript, invalidAudio
+        case invalidReferenceAudio, invalidReferenceTranscript, cloneVoiceNameMissing, invalidAudio
         var errorDescription: String? {
             switch self {
             case .cacheMissing(let path): return "No complete Qwen3-TTS 1.7B CustomVoice model and speech tokenizer found in HF_HOME: \(path). Choose the huggingface/hub root in Settings."
@@ -306,6 +442,8 @@ actor LocalTTSService {
                 return "No complete Qwen3-TTS 1.7B Base model found in HF_HOME: \(path)."
             case .cloneReferenceMissing:
                 return String(localized: "请在朗读设置中选择声音克隆的参考音频。")
+            case .cloneVoiceNameMissing:
+                return String(localized: "请输入自定义音色的名称。")
             case .invalidReferenceAudio:
                 return String(localized: "参考音频必须是可读取的音频文件，大小不能超过 128 MiB。")
             case .invalidReferenceTranscript:

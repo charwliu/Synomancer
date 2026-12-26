@@ -8,7 +8,7 @@
 | 图片理解 | 使用含视觉塔和预处理配置的 Qwen4 快照。每次请求最多 8 张图片。 |
 | 生图、参考图编辑 | Qwen-Image 2.1。可选 `Synomancer/Qwen-Image-2.1-KS-Q4`。尺寸为 256–2048 的 32 倍数。保留 Apple VideoToolbox 超分。 |
 | 语音输入 | KernStride 使用 macOS 已安装的离线识别资源，语言按系统首选语言和地区选择。 |
-| 朗读 | 书籍和聊天共用设置 → Speech → Read Aloud，默认使用 Native 系统音色。选用 KernStride 时，Speech Model 默认是 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照，需包含 speech_tokenizer。也可选择 KernStride 的系统音色。 |
+| 朗读 | 书籍和聊天共用设置 → Speech → Read Aloud，默认使用 Native 系统音色。选用 KernStride 时，在「音色」选择系统音色、模型预设音色、内置音色或自定义音色。模型预设音色使用 `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` BF16 快照及其 speech_tokenizer。 |
 | 远程文本 | [OpenAI Responses 和 Chat Completions](ChatAPI.md)，各服务保留独立地址和凭据。 |
 
 聊天用的 Safetensors 快照需要 `model.safetensors.index.json`，索引中的分片必须位于快照根目录。GGUF 文本模型需要 v3 格式和 `qwen4exp` 架构。扫描时在文件头的前 64 KiB 内查找架构信息，同一目录按文件名选择首个匹配的文件。完整权重由引擎在加载时校验。
@@ -21,17 +21,19 @@
 python3 ../kernstride/packaging/ios/pack_tts.py /path/to/official-snapshot /path/to/CustomVoice-INT8
 ```
 
-- 将整个 CustomVoice-INT8 目录复制到 iPad，在朗读设置中选中它。保留 `model.int8.safetensors`、`config.json`、`vocab.json` 和 `speech_tokenizer`。无需传输原始主模型。旧 MLX 权重和 0.6B 模型不兼容。
-- BF16 需要选择包含原始 `model.safetensors` 的官方快照目录。两种模式都使用原始语音解码器，输出 24 kHz 单声道浮点音频。
+- 将 CustomVoice-INT8 的内容放入 App 容器的 `Library/Application Support/Synomancer/Local Speech Models`。保留 `model.int8.safetensors`、`config.json`、`vocab.json` 和 `speech_tokenizer`。旧 MLX 权重和 0.6B 模型不兼容。
+- BF16 在同一目录读取原始 `model.safetensors`。两种模式都使用原始语音解码器，输出 24 kHz 单声道浮点音频。各托管目录缺失时，仍会检查旧版的缺省 `Documents/Local Speech Models`。
 - 书籍和聊天共用串行的设备会话，保留文件授权直到关闭。音频队列最多暂存两个待消费的块。取消后等待推理结束再复用模型。
 - 执行 `Tests/build-ipad-speech-tests.sh` 生成独立的测试应用。用开发证书签名安装后，在它的 Documents/model 放入 INT8 目录内容。仅测试 INT8 时传入 `--int8-only`。默认还需放入原始 `model.safetensors`，测试分别用两种精度合成，取消英文朗读并重放相同中文，检查采样率、有限值及重放一致性。输出为 `app-8.f32` 和 `app-16.f32`。测试程序退出后可用离线转写核对内容。
 
 ### iPad 声音克隆
 
-在「设置 → 语音 → 朗读」选择 KernStride 和「Qwen3-TTS 声音克隆」。
-使用 `Qwen/Qwen3-TTS-12Hz-1.7B-Base` BF16 模型及其 `speech_tokenizer`。
-选择 1–30 秒的参考音频并填写对应逐字稿。逐字稿留空时使用参考音频的说话人特征。
-Base 模型目录和 CustomVoice 模型目录分别保存。
+在「设置 → 语音 → 朗读 → 音色」选择内置音色或自定义音色。
+两种音色都使用 `Qwen/Qwen3-TTS-12Hz-1.7B-Base` BF16 模型及其 `speech_tokenizer`。
+内置音色使用对应的内置参考音频和逐字稿。选择「自定义」后，可以录制、设计或选择
+1–30 秒的参考音频，并填写对应的逐字稿。逐字稿留空时使用参考音频的说话人特征。
+填写音色名称并点「保存音色」后，音频和逐字稿会独立保存，该音色会出现在音色列表中。
+Base 模型默认从 App 容器的 `Library/Application Support/Synomancer/Local Voice Clone Model` 读取。
 
 #### 正式版听测
 
@@ -84,8 +86,8 @@ BF16、内置中英文参考和对应的完整逐字稿。依次朗读中英文 
 ### Mac 声音设计（BF16）
 
 将 `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` 的 BF16 快照和 `speech_tokenizer`
-放在共享 HF_HOME 内。在 Mac 的「设置 → 语音 → 朗读」选择 KernStride 和
-「Qwen3-TTS 声音克隆」，打开「声音设计（BF16）」。填写音色描述和样音逐字稿，
+放在共享 HF_HOME 内。在 Mac 的「设置 → 语音 → 朗读 → 音色」选「自定义」，
+打开「设计参考音频（BF16）」。填写音色描述和样音逐字稿，
 选择中文或英文，然后生成并试听。保存为克隆参考时，应用将 WAV 与生成时使用的
 逐字稿一起设为当前参考。正文朗读使用 Base BF16 和保存的参考。
 
@@ -134,10 +136,10 @@ SHA-256 为 `e0f1623bf599ba1568473e0043813549052c67643b136c673f412af29634ae8c`�
 
 ### iPad 声音设计（BF16）
 
-在真机 iPad 的「语音 → Qwen3-TTS 声音克隆 → 声音设计（BF16）」选择包含
-`speech_tokenizer` 的 VoiceDesign BF16 模型文件夹。生成后直接从内存中的音频
-数据试听，保存时将 WAV 写入克隆参考目录，并一起保存生成时的逐字稿。生成结束后
-释放 VoiceDesign 模型，正文朗读使用 Base BF16。
+在真机 iPad 的「语音 → 朗读 → 音色」选「自定义」，打开「设计参考音频（BF16）」生成样音。
+VoiceDesign 默认从 App 容器的 `Library/Application Support/Synomancer/Local Voice Design Model`
+读取 BF16 模型和 `speech_tokenizer`。生成后直接从内存中的音频数据试听，保存时将 WAV
+和对应逐字稿设为克隆参考。生成结束后释放 VoiceDesign 模型，正文朗读使用 Base BF16。
 
 #### iPad 独立测试版复测
 

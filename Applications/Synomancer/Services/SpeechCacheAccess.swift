@@ -67,9 +67,6 @@ enum SpeechCacheAccess {
         .appendingPathComponent("Synomancer/Local Voice Clone Model", isDirectory: true)
     static let onDeviceVoiceDesignDirectory = URL.applicationSupportDirectory
         .appendingPathComponent("Synomancer/Local Voice Design Model", isDirectory: true)
-    private static let onDeviceSpeechBookmarkKey = "onDeviceSpeechModelBookmark"
-    private static let onDeviceCloneBookmarkKey = "onDeviceCloneModelBookmark"
-    private static let onDeviceVoiceDesignBookmarkKey = "onDeviceVoiceDesignModelBookmark"
     private static let logger = Logger(subsystem: "com.synomancer.notebook", category: "LocalSpeechModels")
 
     static func excludeManagedSpeechModelsFromBackup() {
@@ -85,39 +82,14 @@ enum SpeechCacheAccess {
         }
     }
 
-    static func onDeviceSpeechConfiguration(in defaults: UserDefaults = .standard, voiceClone: Bool = false) -> Configuration {
-        let bookmarkKey = voiceClone ? onDeviceCloneBookmarkKey : onDeviceSpeechBookmarkKey
-        let managedDirectory = voiceClone ? onDeviceCloneDirectory : onDeviceSpeechDirectory
-        if let bookmark = defaults.data(forKey: bookmarkKey),
-           let folder = try? resolveBookmark(bookmark) {
-            return Configuration(path: folder.path, bookmark: bookmark)
-        }
-        if FileManager.default.fileExists(atPath: managedDirectory.path) {
-            return Configuration(path: managedDirectory.path, bookmark: nil)
-        }
-        return configuration(in: defaults)
+    static func onDeviceVoiceDesignConfiguration() -> Configuration {
+        onDeviceModelConfiguration(onDeviceVoiceDesignDirectory)
     }
 
-    static func saveOnDeviceSpeechFolder(_ folder: URL, in defaults: UserDefaults = .standard,
-                                        voiceClone: Bool = false) throws {
-        let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
-        defaults.set(bookmark, forKey: voiceClone ? onDeviceCloneBookmarkKey : onDeviceSpeechBookmarkKey)
-    }
-
-    static func onDeviceVoiceDesignConfiguration(in defaults: UserDefaults = .standard) -> Configuration {
-        if let bookmark = defaults.data(forKey: onDeviceVoiceDesignBookmarkKey),
-           let folder = try? resolveBookmark(bookmark) {
-            return Configuration(path: folder.path, bookmark: bookmark)
-        }
-        if FileManager.default.fileExists(atPath: onDeviceVoiceDesignDirectory.path) {
-            return Configuration(path: onDeviceVoiceDesignDirectory.path, bookmark: nil)
-        }
-        return configuration(in: defaults)
-    }
-
-    static func saveOnDeviceVoiceDesignFolder(_ folder: URL, in defaults: UserDefaults = .standard) throws {
-        let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
-        defaults.set(bookmark, forKey: onDeviceVoiceDesignBookmarkKey)
+    private static func onDeviceModelConfiguration(_ directory: URL) -> Configuration {
+        // Older local installations may still use the default Documents cache.
+        let path = FileManager.default.fileExists(atPath: directory.path) ? directory.path : defaultPath
+        return Configuration(path: path, bookmark: nil)
     }
     #endif
 
@@ -126,7 +98,7 @@ enum SpeechCacheAccess {
         #if os(iOS)
         try Task.checkCancellation()
         excludeManagedSpeechModelsFromBackup()
-        return onDeviceSpeechConfiguration(in: defaults, voiceClone: voiceClone)
+        return onDeviceModelConfiguration(voiceClone ? onDeviceCloneDirectory : onDeviceSpeechDirectory)
         #else
         return try await authorizedConfiguration(in: defaults)
         #endif

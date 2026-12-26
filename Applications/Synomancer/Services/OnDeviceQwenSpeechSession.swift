@@ -370,9 +370,17 @@ private enum OnDeviceSpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingModel:
-            String(localized: "Select a Qwen3-TTS 1.7B CustomVoice folder matching the chosen precision in Read Aloud settings.")
+            #if os(iOS)
+            String(localized: "在缺省目录中找不到所选精度的 Qwen3-TTS 1.7B CustomVoice 模型和 speech_tokenizer。")
+            #else
+            String(localized: "在共享 HF_HOME 中找不到完整的 Qwen3-TTS 1.7B CustomVoice 模型。")
+            #endif
         case .missingCloneModel:
-            String(localized: "请选择包含 speech_tokenizer 的 Qwen3-TTS 1.7B Base BF16 模型文件夹。")
+            #if os(iOS)
+            String(localized: "在缺省目录中找不到完整的 Qwen3-TTS 1.7B Base BF16 模型。")
+            #else
+            String(localized: "在共享 HF_HOME 中找不到完整的 Qwen3-TTS 1.7B Base BF16 模型。")
+            #endif
         case .invalidReferenceDuration:
             String(localized: "参考音频需要包含 1–30 秒的语音。")
         case .insufficientMemory:
