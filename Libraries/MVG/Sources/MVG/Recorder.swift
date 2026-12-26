@@ -174,7 +174,8 @@ public final class MVGRecorder: MVGContext {
 
     // SVG non-scaling strokes supply the full user-to-device transform.
     // Commit fill and stroke together, including deferred pattern resolution.
-    package func draw(path: [PathElement2D], paint: GraphicsCore.Paint, userToPen: Affine2D) throws {
+    package func draw(path: [PathElement2D], paint: GraphicsCore.Paint, userToPen: Affine2D,
+                      outlineRectangle: Bool = false) throws {
         try writable()
         let saved = state
         let start = commands.count
@@ -193,7 +194,7 @@ public final class MVGRecorder: MVGContext {
             if let source = paint.stroke, let style = paint.style {
                 let ink = try Ink(source, alpha: gradientAlpha)
                 if userToPen.isIdentity && ink.placement.isIdentity && !ink.brush.isImage {
-                    try stroke(path, paint: ink.brush, style: style)
+                    try stroke(path, paint: ink.brush, style: style, outlineRectangle: outlineRectangle)
                 } else {
                     try strokeOutline(path.transformed(by: userToPen), style: style,
                                       penToUser: userToPen.inverted(), paint: ink.brush, paintToUser: ink.placement)
@@ -211,12 +212,14 @@ public final class MVGRecorder: MVGContext {
         commands.append(.shape(try RecordedPath(path), paint, rule, nil, state))
     }
 
-    func stroke(_ path: [PathElement2D], paint: RasterBrush, style: StrokeStyle) throws {
+    func stroke(_ path: [PathElement2D], paint: RasterBrush, style: StrokeStyle, outlineRectangle: Bool = false) throws {
         try writable()
         try style.validate()
         try paint.validate()
         let geometry = try RecordedPath(path)
-        if style.dash.isEmpty && style.outlineJoin == nil {
+        // Preserve the two joined stroke contours of an affine rectangle across tile replays.
+        let requiresOutline = outlineRectangle && geometry.path == geometry.bounds.mvgPath
+        if style.dash.isEmpty && style.outlineJoin == nil && !requiresOutline {
             commands.append(.shape(geometry, paint, .nonZero, style, state))
         } else {
             var fill = state

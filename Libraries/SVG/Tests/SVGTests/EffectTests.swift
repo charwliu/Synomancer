@@ -323,6 +323,42 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantSharpRectangleJoins() throws {
+        let clippedMiter = 25.2 + 4.5 * sqrt(2.0)
+        // Rotation gives the fill an X extent of 24. Each join adds its own
+        // support: 4.8 for bevel, 6 for round, and 8.4 for an intact miter.
+        let cases = [
+            ("bevel", 4.0, 28.8), ("round", 4.0, 30.0), ("miter", 4.0, 32.4),
+            ("miter", 1.25, 28.8), ("miter-clip", 1.25, clippedMiter), ("arcs", 1.25, clippedMiter),
+        ]
+        let rotated = cases.map { join, limit, _ in """
+        <g clip-path="circle()">
+          <rect x="-24" y="-12" width="48" height="24" stroke="blue" stroke-width="12"
+                stroke-linejoin="\(join)" stroke-miterlimit="\(limit)" transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        """ }.joined()
+        let drawing = try scene(rotated + """
+        <defs><rect id="target" x="-20" y="-12" width="40" height="24" stroke="blue" stroke-width="10"
+                    stroke-linejoin="bevel" vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle() stroke-box">
+          <g transform="translate(10 5)"><use href="#target" transform="matrix(-1 .75 .5 1 54 45)"/></g>
+        </g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // In viewport units the reflected bevel adds 5 * (2 / sqrt(5)) to the X extent of 26.
+        let radii = cases.map { $0.2 } + [26 + 2 * sqrt(5.0)]
+        XCTAssertEqual(circles.count, radii.count)
+        for (bounds, radius) in zip(circles, radii) {
+            XCTAssertEqual(bounds.origin.x, 64 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.origin.y, 50 - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

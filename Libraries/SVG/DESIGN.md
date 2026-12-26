@@ -3403,6 +3403,23 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [圆角矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十四阶段 仿射后代直角矩形的描边连接与圆形裁剪
+
+容器与同文档 `<use>` 的描边参考盒按连接样式计算直角矩形的外缘。`round` 使用矩形和
+圆形画笔的合成投影。`bevel` 使用各侧描边外缘的端点。`miter` 在尖角比率满足限值时
+纳入外缘交点，超限时使用斜角外缘。`miter-clip` 和两侧均为直线的 `arcs` 将超限尖角
+截到角平分线所定义的限值平面。非缩放描边先在视口画笔坐标中求切向、外法线和限值，
+再把外缘投影到裁剪容器。镜像由画笔坐标中的轮廓方向确定外侧。
+[SVG 2 描边连接和尖角限值](https://www.w3.org/TR/SVG2/painting.html#LineJoin)
+
+独立几何对照使用宽 48、高 24、线宽 12 的旋转矩形。裁剪圆心为 `(64,50)`，斜角、圆角和
+完整尖角的半径依次为 28.8、30、32.4。尖角限值为 1.25 时，`miter` 回退到半径 28.8，
+`miter-clip` 和直边 `arcs` 的半径为 `25.2 + 4.5 × sqrt(2)`。镜像斜切下非缩放斜角
+描边的半径为 `26 + 2 × sqrt(5)`。系统与 Metal 各自用显式裁剪圆比对整图 RGBA，核查
+圆外 Alpha 为 0，同时保留完整尖角的可见样点。
+[直角矩形连接几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

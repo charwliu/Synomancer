@@ -907,6 +907,7 @@ final class SceneBuilder {
     private enum StrokeProjection {
         case segments(SegmentStroke)
         case roundedBox(bounds: Rect2D, cornerRadii: Size2D, halfWidth: Double, penToLocal: Affine2D)
+        case rectangle(RectangleStroke)
     }
 
     private func includeStrokeBounds(_ bounds: Rect2D, in ancestor: StrokeReference,
@@ -917,16 +918,18 @@ final class SceneBuilder {
             let transform = target.transform
             let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
             let rect: Rect2D
-            switch mixesAxes ? projection : nil {
-            case .segments(let segments)?:
+            switch projection {
+            case .segments(let segments)? where mixesAxes:
                 // The transformed local box includes empty corners around a round
                 // cap or an oblique line. Project the segments before boxing them.
                 try gradients.charge(segments.path.count / 2)
                 rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
-            case .roundedBox(let box, let cornerRadii, let halfWidth, let penToLocal)?:
+            case .roundedBox(let box, let cornerRadii, let halfWidth, let penToLocal)? where mixesAxes:
                 rect = try projectedRoundedBoxBounds(box, cornerRadii: cornerRadii, halfWidth: halfWidth,
                                                      penToLocal: penToLocal, toReference: transform)
-            case nil:
+            case .rectangle(let rectangle)?:
+                rect = try rectangle.bounds(in: transform) ?? transform.enclosing(bounds)
+            default:
                 rect = try transform.enclosing(bounds)
             }
             stack[target.index].strokeBounds = try stack[target.index].strokeBounds.map { try $0.union(rect) } ?? rect
@@ -942,12 +945,19 @@ final class SceneBuilder {
             // The local axis extrema lie on the offset sides or curve tangents.
             // A rectangle's corner joins stay within those side offsets.
             let halfWidth = stroke.width / 2
-            let penToLocal = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
+            let toPen = try strokePen(world, nonScaling: nonScaling)
+            let penToLocal = try Geometry64.inverse(toPen)
             let bounds = try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(halfWidth, toUser: penToLocal))
-            let projection = cornerRadii.map {
-                StrokeProjection.roundedBox(bounds: measure.bounds, cornerRadii: $0, halfWidth: halfWidth, penToLocal: penToLocal)
+            if let cornerRadii {
+                return (bounds, .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
+                                            halfWidth: halfWidth, penToLocal: penToLocal))
             }
-            return (bounds, projection)
+            guard shape == "rect" else { return (bounds, nil) }
+            if stroke.outlineJoin == nil, stroke.join == .round {
+                return (bounds, .roundedBox(bounds: measure.bounds, cornerRadii: .init(width: 0, height: 0),
+                                            halfWidth: halfWidth, penToLocal: penToLocal))
+            }
+            return (bounds, .rectangle(.init(box: measure.bounds, style: stroke, toPen: toPen, penToLocal: penToLocal)))
         default:
             let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
             let bounds = try segments.flatMap { try disconnectedStrokeBounds($0) } ?? measure.strokeBounds(stroke)

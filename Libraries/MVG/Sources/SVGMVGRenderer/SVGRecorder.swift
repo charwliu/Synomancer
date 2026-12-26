@@ -128,8 +128,12 @@ private final class Builder {
             case .image(let id, let frame):
                 try r.draw(image: id, in: frame, nearest: scene.nearestImages.contains(id))
             case .path(let elements, let paint, let fixed):
+                let outlineCandidate = !fixed && elements.count == 5 &&
+                    (paint.style?.join == .round || paint.style?.join == .miter)
+                let world = try fixed || outlineCandidate ? parent.compose(r.transform) : .identity
+                let mixesAxes = (world.b != 0 || world.c != 0) && (world.a != 0 || world.d != 0)
                 try r.draw(path: elements, paint: paint,
-                           userToPen: fixed ? parent.compose(r.transform) : .identity)
+                           userToPen: fixed ? world : .identity, outlineRectangle: outlineCandidate && mixesAxes)
             case .glyphs(let layout, let paint):
                 try r.draw(text: layout.text, paint: paint)
             case .pattern(let elements, let fillRule, let id, let area, let t):
