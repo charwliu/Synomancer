@@ -2642,6 +2642,22 @@ Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆�
 并核对 Metal 局部重放与整图裁切。
 [独立卷积 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十阶段光照输出裁剪
+
+第 149 阶段的 `feDiffuseLighting` 与 `feSpecularLighting` 两个目录共有 30 个用例。
+固定 PNG 中的 4 个差异均通过已有独立对照，也符合 resvg 0.51.0 重绘的比较阈值。
+新版原样重绘中的 16 个差异继续沿用已有法线尺度和指数边界对照核查。
+
+漫反射和镜面反射在着色阶段应用显式子区域的像素覆盖率，最终合成沿用这一覆盖率。
+命名引用、零偏移和零半径模糊保留已裁剪的结果。隐式区域仍按滤镜域裁剪，无效镜面指数
+保持透明，后续原语生成的新覆盖率按其自身输出裁剪。
+
+独立对照使用常量高度和垂直远光，漫反射的直通颜色为 0.75、Alpha 为 1，镜面反射的
+预乘 RGB 和 Alpha 均为 0.5。用显式矩形与像素的交集计算输出。复现位置的漫反射
+Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六组对照还覆盖命名
+结果与零半径模糊、隐式区域、无效指数、后续新覆盖率和 Metal 局部重放。
+[独立光照 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

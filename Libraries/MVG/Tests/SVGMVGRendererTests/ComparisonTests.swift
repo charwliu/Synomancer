@@ -1202,6 +1202,50 @@ extension ComparisonTests {
         }
     }
 
+    func testLightingPreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
+        let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
+        let area = #"x="6.5" y="10.5" width="14" height="8""#
+        // A constant height has normal (0, 0, 1), aligned with the light.
+        // Diffuse lighting is opaque while specular alpha equals its peak channel.
+        let light = #"<feDistantLight elevation="90"/>"#
+        let diffuse = #"<feDiffuseLighting diffuseConstant="0.75" \#(area) result="lit">\#(light)</feDiffuseLighting>"#
+        let specular = #"<feSpecularLighting specularConstant="0.5" specularExponent="4" \#(area) result="lit">\#(light)</feSpecularLighting>"#
+        let white = #"<feComposite operator="arithmetic" k4="1"/>"#
+        let variants = [
+            ("diffuse", diffuse, "", clipped, 0.75, 1.0),
+            ("specular", specular, "", clipped, 0.5, 0.5),
+            ("named", specular, #"<feFlood flood-color="red"/><feOffset in="lit"/><feGaussianBlur stdDeviation="0"/>"#,
+             clipped, 0.5, 0.5),
+            ("implicit", #"<feDiffuseLighting diffuseConstant="0.75">\#(light)</feDiffuseLighting>"#,
+             "", region, 0.75, 1.0),
+            ("invalid-exponent", #"<feSpecularLighting specularExponent="0" \#(area)>\#(light)</feSpecularLighting>"#,
+             "", clipped, 0.0, 0.0),
+            ("new-coverage", specular, white, region, 1.0, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 9, height: 9),
+                     try PixelRegion(x: 16, y: 14, width: 10, height: 10)]
+        for (label, lighting, after, expected, intensity, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="16" height="16"
+                        color-interpolation-filters="sRGB">
+                  \(white)\(lighting)\(after)
+                </filter>
+              </defs>
+              <rect x="7" y="7" width="25" height="25" fill="blue" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "lighting-coverage-\(label)", regions: crops) { x, y in
+                let coverage = self.pixelCoverage(x, y, in: expected)
+                let channel = UInt8((255 * intensity * coverage).rounded())
+                let alpha = UInt8((255 * opacity * coverage).rounded())
+                return [channel, channel, channel, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

@@ -648,6 +648,7 @@ extension SceneBuilder {
             case "feDiffuseLighting", "feSpecularLighting":
                 let area = needsClip ? visible : nil
                 if let lighting = try lighting(child, map: map, area: area) {
+                    if area != nil { resultsWithOutputCrop.insert(start) }
                     options.lighting[start] = lighting
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
