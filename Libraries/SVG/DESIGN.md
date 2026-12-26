@@ -312,7 +312,7 @@ public enum SVGSystemRenderer {
 
 ### resvg 参考图对照
 
-[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 对 SVG 与 PNG。首次运行在仓库根目录执行以下命令。默认运行脚本 `SMOKE` 清单中的严格用例，覆盖七个目录。未指定外部清单时，普通 SwiftPM 测试显式跳过此项，不联网。
+[测试入口](../../Tests/run-resvg.py)固定 [linebender/resvg-test-suite](https://github.com/linebender/resvg-test-suite/tree/d8e064337faf01bc5a9579187a56dbdbe3eacc72) 的 1,679 个 SVG 及随附资源。[重绘清单](../../Tests/resvg-redraw-cases.json)中的 171 例统一用 [resvg 0.51.0](https://github.com/linebender/resvg/releases/tag/v0.51.0) 从原 SVG 生成参考图。测试固定像素尺寸，仅加载套件字体，逐例记录匹配或有依据的已知超差。其他用例继续使用随附 PNG。默认严格集包含这 171 例、`SMOKE` 与独立对照用例。普通 SwiftPM 测试未指定外部清单时跳过这组测试。
 
 ```sh
 python3 Tests/run-resvg.py --fetch
@@ -321,6 +321,7 @@ python3 Tests/run-resvg.py --survey --ipad "$IPAD_SIMULATOR_UDID"
 python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 ```
 
+- 重绘用例需要在 `PATH` 安装指定版本的 resvg，或用 `--resvg /path/to/resvg` 指定可执行文件。参考图生成在当次运行目录的 `redraw/`，报告标注 `redrawVersion`、`redrawCount` 和逐例 `referenceKind`。版本不符、生成失败或输出尺寸不符直接中止。171 例的独立等价对照及实际 Alpha 采样继续验收。白底与参考图 Alpha 的历史断言用于仍读取随附 PNG 的用例。
 - 素材保存在 `.build/resvg-test-suite`，不加入应用或包资源。保留上游 MIT 许可和各字体随附许可。已存在的副本须匹配固定提交，测试、资源和字体目录不得有本地改动。只把上游 resources 目录交给只读资源表，保留相对基址和生产解析限制。字体仅尝试在测试进程注册，结束时撤销本次注册。
 - [对照测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)用默认文档视口构建一次场景，映射到参考 PNG 尺寸。系统和 Metal 分别对照 sRGB 预乘 RGBA8，逐通道平均绝对差小于 3，且任一通道差超过 32 的像素占比小于 5.5% 才计为匹配。超差样本另报 `meanOnWhite` 和 `outliersOnWhite`，将两图的预乘颜色加上 255 减去各自的 alpha，合成后 alpha 均为 255。此诊断不改变原始判定。该阈值用于筛查，细线、文字和命中仍需专门断言。
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到预期之外的像素结果或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。`textBackend` 和 `fontProfile` 标识本次配置，逐项 `status` 保留原始像素判定，`expectedStatus` 与 `acceptance` 单独记录验收结果。样本缺失、重复、构建失败或测试中断均不能算作完整调查。

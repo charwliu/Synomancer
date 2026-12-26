@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class ResvgFontArgumentTests(unittest.TestCase):
@@ -108,7 +109,47 @@ class ResvgAcceptanceTests(unittest.TestCase):
         for equivalent, verdict in ((True, "knownDifference"), (False, "unexpected")):
             rows = [{"name": case, "backend": "metal", "status": "difference", "equivalentPixels": equivalent}]
             self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", True), {verdict: 1})
-            self.assertEqual(rows[0]["referenceKind"], "placeholder")
+            self.assertEqual(rows[0]["referenceKind"], "resvg-redraw")
+
+    def test_redraw_scope_excludes_font_and_offline_resource_cases(self):
+        cases = self.rules["REDRAW_CASES"]
+        self.assertEqual(len(cases), 171)
+        self.assertEqual(sum("difference" in case for case in cases.values()), 96)
+        for name in (self.rules["JAPANESE_FALLBACK"], self.rules["FONT_SHORTHAND"],
+                     "structure/image/url-to-png.svg", "structure/image/url-to-svg.svg"):
+            self.assertNotIn(name, cases)
+
+    def test_redraw_skips_legacy_matte_check_but_keeps_alpha_probes(self):
+        annotate = self.rules["annotate_acceptance"]
+        case = "text/textPath/link-to-rect.svg"
+        self.assertIn(case, self.rules["REDRAW_CASES"])
+        for alpha, verdict in (([0, 255], "match"), ([0, 128], "unexpected")):
+            rows = [{"name": case, "backend": "system", "status": "match", "equivalentPixels": True,
+                     "filterAlphaSamples": alpha, "referenceAlphaSamples": [0, 255]}]
+            self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", False), {verdict: 1})
+            self.assertEqual(rows[0]["referenceKind"], "resvg-redraw")
+
+    def test_redraw_fails_on_unpinned_renderer(self):
+        render = self.rules["redraw_references"]
+        case = self.rules["COINCIDENT_RADIAL"]
+        with patch("subprocess.check_output", return_value="0.50.0\n"):
+            with self.assertRaisesRegex(SystemExit, "Expected resvg 0.51.0"):
+                render(Path("/unused/resvg"), [case], Path("/unused/redraw"))
+
+    def test_redraw_does_not_fall_back_to_fixed_image(self):
+        render = self.rules["redraw_references"]
+        case = self.rules["COINCIDENT_RADIAL"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixed = (root / "tests" / case).with_suffix(".png")
+            fixed.parent.mkdir(parents=True)
+            fixed.write_bytes(b"fixed reference")
+            with (patch.dict(render.__globals__, SUITE=root),
+                  patch("subprocess.check_output", return_value="0.51.0\n"),
+                  patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", ""))):
+                with self.assertRaisesRegex(SystemExit, "could not redraw"):
+                    render(Path("/unused/resvg"), [case], root / "redraw")
+            self.assertEqual(fixed.read_bytes(), b"fixed reference")
 
     def test_empty_and_missing_filters_have_distinct_reference_verdicts(self):
         annotate = self.rules["annotate_acceptance"]

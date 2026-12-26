@@ -61,6 +61,7 @@ final class ResvgSuiteTests: XCTestCase {
         let textBackend: String?
         let fontProfile: String?
         let fontFiles: [String]?
+        let referenceImages: [String: String]?
         let equivalentCases: Set<String>?
         let whiteMatteCases: Set<String>?
         let filterAlphaProbes: [String: [FilterAlphaProbe]]?
@@ -1498,14 +1499,15 @@ final class ResvgSuiteTests: XCTestCase {
         }
     }
 
-    private func check(_ name: String, root: URL, resources: [String: SVGResource],
+    private func check(_ name: String, root: URL, referenceImagePath: String?, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
                        checkEquivalence: Bool, usingCoreText: Bool, explicitBoldItalic: Bool,
                        appleCJKFonts: [URL]?,
                        filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
         let data = try Data(contentsOf: url)
-        let png = url.deletingPathExtension().appendingPathExtension("png")
+        let png = referenceImagePath.map { URL(fileURLWithPath: $0) }
+            ?? url.deletingPathExtension().appendingPathExtension("png")
         let image = try referenceImage(Data(contentsOf: png))
         let w = image.width, h = image.height
         let reference = try bitmap(w, h)
@@ -1783,7 +1785,8 @@ final class ResvgSuiteTests: XCTestCase {
             try Task.checkCancellation()
             let checkEquivalence = selection.equivalentCases?.contains(name) == true
             let alphaProbes = selection.filterAlphaProbes?[name] ?? []
-            let rows = try await check(name, root: root, resources: resources, renderer: renderer, text: text,
+            let rows = try await check(name, root: root, referenceImagePath: selection.referenceImages?[name],
+                                       resources: resources, renderer: renderer, text: text,
                                        checkEquivalence: checkEquivalence, usingCoreText: selection.textBackend != "harfbuzz",
                                        explicitBoldItalic: explicitBoldItalic,
                                        appleCJKFonts: appleCJKFonts,

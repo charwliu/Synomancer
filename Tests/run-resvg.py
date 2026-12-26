@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Run pinned resvg reference pairs without adding fixtures to the app or package."""
+"""Compare SVG renders against pinned resvg inputs and regenerated references."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 import tempfile
 import unicodedata
@@ -15,6 +18,8 @@ BUILD = ROOT / ".build"
 SUITE = BUILD / "resvg-test-suite"
 URL = "https://github.com/linebender/resvg-test-suite.git"
 REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
+RESVG_VERSION = "0.51.0"
+REDRAW_CASES = json.loads(Path(__file__).with_name("resvg-redraw-cases.json").read_text())
 COLOR_DODGE = "painting/mix-blend-mode/color-dodge.svg"
 EMOJIS = "text/text/emojis.svg"
 JAPANESE_FALLBACK = "text/text/xml-lang=ja.svg"
@@ -925,9 +930,54 @@ def fixtures(fetch):
         raise SystemExit(f"Expected clean fixtures at {REV}. Existing checkout was left untouched.")
     base = SUITE / "tests"
     names = sorted(str(p.relative_to(base)) for p in base.rglob("*.svg"))
-    if len(names) != 1679 or any(not (base / name).with_suffix(".png").is_file() for name in names):
-        raise SystemExit("Incomplete SVG/PNG pairs")
+    if len(names) != 1679 or not REDRAW_CASES.keys() <= set(names):
+        raise SystemExit("Incomplete SVG fixture set")
     return names
+
+
+def redraw_references(executable, selected, directory):
+    cases = sorted(REDRAW_CASES.keys() & set(selected))
+    if not cases:
+        return {}, {}
+    executable = executable or shutil.which("resvg")
+    if executable is None:
+        raise SystemExit(f"Install resvg {RESVG_VERSION} or pass --resvg PATH to regenerate reference images.")
+    executable = Path(executable).resolve()
+    try:
+        version = subprocess.check_output([executable, "--version"], text=True, timeout=10).strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Could not run resvg at {executable}: {error}") from error
+    if version.removeprefix("resvg ") != RESVG_VERSION:
+        raise SystemExit(f"Expected resvg {RESVG_VERSION}, got {version!r} from {executable}")
+
+    def render(case):
+        entry = REDRAW_CASES[case]
+        width, height = entry["width"], entry["height"]
+        target = (directory / case).with_suffix(".png")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            result = subprocess.run([
+                executable, "--width", str(width), "--height", str(height),
+                "--skip-system-fonts", "--use-fonts-dir", SUITE / "fonts",
+                "--font-family", "Noto Sans", "--serif-family", "Noto Serif",
+                "--sans-serif-family", "Noto Sans", "--monospace-family", "Noto Mono",
+                SUITE / "tests" / case, target,
+            ], capture_output=True, text=True, timeout=60)
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or f"exit {result.returncode}")
+            with target.open("rb") as image:
+                header = image.read(24)
+            expected = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height)
+            if header != expected:
+                raise ValueError(f"expected a {width} × {height} PNG")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise SystemExit(f"resvg {RESVG_VERSION} could not redraw {case}: {error}") from error
+        return case, str(target), result.stderr.strip()
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        generated = list(workers.map(render, cases))
+    return ({case: path for case, path, _ in generated},
+            {case: message for case, _, message in generated if message})
 
 
 def summarize(rows):
@@ -957,7 +1007,7 @@ def font_profile(fonts):
     return "custom"
 
 
-# Check actual alpha independently of the raw verdict for the historical PNG.
+# Check actual alpha independently of the raw reference-image verdict.
 # Each probe is (x, y, minimum alpha, maximum alpha) in the 500 × 500 image.
 STROKE_ALPHA_PROBES = {
     # Interior of the arc join, then a sample painted only by the old miter.
@@ -1027,6 +1077,8 @@ WHITE_MATTE_CASES = {
 
 
 def expected_pixel_status(case, backend, text_backend, profile):
+    if case in REDRAW_CASES:
+        return "difference" if "difference" in REDRAW_CASES[case] else "match"
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
         if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
             return "match"
@@ -1076,16 +1128,21 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
     acceptance = Counter()
     for row in rows:
         name, backend = row["name"], row["backend"]
-        if name in PLACEHOLDER_CASES:
+        redraw = REDRAW_CASES.get(name)
+        if redraw:
+            row["referenceKind"] = "resvg-redraw"
+            if "difference" in redraw:
+                row["referenceDifference"] = redraw["difference"]
+        elif name in PLACEHOLDER_CASES:
             row["referenceKind"] = "placeholder"
         if name not in selected or backend not in BACKENDS:
             verdict = "unexpected"
-        elif survey and name not in known_cases and name not in equivalents and name not in SMOKE:
+        elif survey and not redraw and name not in known_cases and name not in equivalents and name not in SMOKE:
             verdict = "unclassified"
         else:
             expected = expected_pixel_status(name, backend, text_backend, profile)
             row["expectedStatus"] = expected
-            matte_mismatch = name in WHITE_MATTE_CASES and (
+            matte_mismatch = not redraw and name in WHITE_MATTE_CASES and (
                 row.get("meanOnWhite", float("inf")) >= 3 or row.get("outliersOnWhite", float("inf")) >= 0.055
             )
             probes = FILTER_ALPHA_PROBES.get(name, [])
@@ -1093,7 +1150,7 @@ def annotate_acceptance(rows, selected, text_backend, profile, survey):
             alpha_mismatch = len(alpha) != len(probes) or any(
                 not minimum <= value <= maximum for (_, _, minimum, maximum), value in zip(probes, alpha)
             )
-            if name in TEXT_ALPHA_POINTS:
+            if not redraw and name in TEXT_ALPHA_POINTS:
                 alpha_mismatch |= row.get("referenceAlphaSamples") != [255] * len(probes)
             equivalent_mismatch = name in equivalents and row.get("equivalentPixels") is not True
             if row["status"] != expected or matte_mismatch or alpha_mismatch or equivalent_mismatch:
@@ -1111,6 +1168,8 @@ def main():
     parser.add_argument("--ipad", metavar="UDID", help="run on this iPad simulator instead of macOS")
     parser.add_argument("--survey", action="store_true", help="report all differences without enforcing pixel matches")
     parser.add_argument("--prefix", help="select by case path prefix relative to tests/ (default: smoke, or all in survey)")
+    parser.add_argument("--resvg", type=Path,
+                        help=f"path to the resvg {RESVG_VERSION} executable (default: search PATH)")
     parser.add_argument("--text-backend", choices=["coretext", "harfbuzz"], default="coretext")
     parser.add_argument("--font", type=Path, action="append", default=[],
                         help="include a local TTF, OTF, TTC or OTC font file (repeatable)")
@@ -1128,12 +1187,16 @@ def main():
     names = fixtures(args.fetch)
     profile = font_profile(fonts)
     equivalents = equivalent_cases(args.text_backend, profile)
-    selected = names if args.survey else SMOKE + sorted((equivalents | FILTER_ALPHA_PROBES.keys()) - set(SMOKE))
+    strict = equivalents | FILTER_ALPHA_PROBES.keys() | REDRAW_CASES.keys()
+    selected = names if args.survey else SMOKE + sorted(strict - set(SMOKE))
     if args.prefix is not None:
         selected = [name for name in names if name.startswith(args.prefix)]
     if not selected or not set(selected).issubset(names):
         raise SystemExit("Empty or invalid case selection")
-    for case in sorted(PLACEHOLDER_CASES.intersection(selected)):
+    fixed = set(selected) - REDRAW_CASES.keys()
+    if any(not (SUITE / "tests" / case).with_suffix(".png").is_file() for case in fixed):
+        raise SystemExit("Incomplete fixed SVG/PNG pairs")
+    for case in sorted(PLACEHOLDER_CASES & fixed):
         png = (SUITE / "tests" / case).with_suffix(".png")
         if hashlib.sha256(png.read_bytes()).hexdigest() != PLACEHOLDER_SHA256:
             raise SystemExit(f"Placeholder reference changed: {case}")
@@ -1141,6 +1204,7 @@ def main():
     platform = "ipad" if args.ipad else "mac"
     folder = Path(tempfile.mkdtemp(prefix=f"resvg-{platform}-", dir=BUILD))
     manifest = folder / "manifest.json"
+    references, diagnostics = redraw_references(args.resvg, selected, folder / "redraw")
     expectations = {}
     for case in selected:
         differences = {backend: expected_pixel_status(case, backend, args.text_backend, profile)
@@ -1148,10 +1212,11 @@ def main():
         if "difference" in differences.values():
             expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
+                                         referenceImages=references,
                                          textBackend=args.text_backend, fontProfile=profile,
                                          fontFiles=[str(font) for font in fonts],
                                          equivalentCases=sorted(equivalents.intersection(selected)),
-                                         whiteMatteCases=sorted(WHITE_MATTE_CASES.intersection(selected)),
+                                         whiteMatteCases=sorted(WHITE_MATTE_CASES & fixed),
                                          filterAlphaProbes={
                                              name: [dict(x=x, y=y, minimum=minimum, maximum=maximum)
                                                     for x, y, minimum, maximum in FILTER_ALPHA_PROBES[name]]
@@ -1186,6 +1251,8 @@ def main():
     passed = complete and run.returncode == 0 and acceptance["unexpected"] == 0
     report = dict(revision=REV, platform=platform, simulator=args.ipad, textBackend=args.text_backend,
                   fontProfile=profile, survey=args.survey, counts=counts, acceptanceCounts=acceptance,
+                  redrawVersion=RESVG_VERSION if references else None,
+                  redrawCount=len(references), redrawDiagnostics=diagnostics,
                   byCategorySystemMetal=summarize(rows), unavailableFonts=unavailable_fonts,
                   extraFonts=[font.name for font in fonts], complete=complete,
                   strictPassed=None if args.survey else passed, exitCode=run.returncode, results=rows)
