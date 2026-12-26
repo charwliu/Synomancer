@@ -13,6 +13,8 @@ final class ReaderPDFSpeech {
     enum Origin {
         case selection
         case fromSelection
+        case afterSelection(page: Int, offset: Int)
+        case afterOCRSelection(ReaderPDFOCRSelection.Endpoint)
         case page(Int)
         case character(page: Int, offset: Int)
         case point(page: Int, point: CGPoint)
@@ -22,9 +24,10 @@ final class ReaderPDFSpeech {
 
     private enum Start {
         case offset(Int)
+        case afterOffset(Int)
         case point(CGPoint)
         case visible(CGRect)
-        case recognized(line: UUID, offset: Int)
+        case recognized(line: UUID, offset: Int, afterSelection: Bool)
     }
 
     typealias Position = SpeechReadingStream.Position
@@ -112,6 +115,14 @@ final class ReaderPDFSpeech {
             self.selection = nil
             self.firstPage = point.page
             self.start = .offset(point.offset)
+        case .afterSelection(let page, let offset):
+            self.selection = nil
+            self.firstPage = page
+            self.start = .afterOffset(offset)
+        case .afterOCRSelection(let endpoint):
+            self.selection = nil
+            self.firstPage = endpoint.page
+            self.start = .recognized(line: endpoint.line, offset: endpoint.offset, afterSelection: true)
         case .page(let index):
             self.selection = nil
             self.firstPage = index
@@ -137,7 +148,7 @@ final class ReaderPDFSpeech {
         case .recognized(let page, let line, let offset):
             self.selection = nil
             self.firstPage = page
-            self.start = .recognized(line: line, offset: offset)
+            self.start = .recognized(line: line, offset: offset, afterSelection: false)
         }
         guard (0..<document.pageCount).contains(firstPage) else { return nil }
         self.lastPage = self.selection?.pages.map(document.index(for:)).max() ?? document.pageCount - 1
@@ -209,7 +220,7 @@ final class ReaderPDFSpeech {
             }
             if pageText.paragraphs.isEmpty, index == firstPage {
                 switch start {
-                case .point?, .recognized?: return nil
+                case .point?, .recognized(_, _, false)?: return nil
                 default: break
                 }
             }
@@ -379,6 +390,33 @@ final class ReaderPDFSpeech {
         return spoken.isEmpty ? nil : spoken
     }
 
+    static func continuation(after selection: PDFSelection, in document: PDFDocument) -> Origin? {
+        for page in selection.pages.sorted(by: { document.index(for: $0) > document.index(for: $1) }) {
+            let index = document.index(for: page)
+            guard (0..<document.pageCount).contains(index) else { continue }
+            if let pageSelection = Self.selection(selection, on: page, excluding: []),
+               let range = PDFTaggedSelection.content(for: pageSelection, joining: ReaderTranslationText.append)?
+                   .passages.last?.ranges.last?.range {
+                return .afterSelection(page: index, offset: range.upperBound)
+            }
+            let ranges = (0..<selection.numberOfTextRanges(on: page))
+                .map { selection.range(at: $0, on: page) }
+                .filter { $0.location != NSNotFound && $0.length > 0 }
+            let lines = ReaderPDFTranslation.readingOrder(ReaderPDFTranslation.readingLines(on: page, pageIndex: index))
+            for line in lines.reversed() {
+                guard let range = line.sourceRange else { continue }
+                let overlaps = ranges.map { NSIntersectionRange($0, NSRange(range)) }
+                if let end = overlaps.filter({ $0.length > 0 }).map(\.upperBound).max() {
+                    return .afterSelection(page: index, offset: end)
+                }
+            }
+            if let end = ranges.map(\.upperBound).max() {
+                return .afterSelection(page: index, offset: end)
+            }
+        }
+        return nil
+    }
+
     private static func firstSelectedPoint(_ selection: PDFSelection, in document: PDFDocument) -> (page: Int, offset: Int)? {
         if let tagged = PDFTaggedSelection.content(for: selection, joining: ReaderTranslationText.append) {
             return tagged.first
@@ -432,6 +470,29 @@ final class ReaderPDFSpeech {
             case .offset(let location):
                 first = ordered.firstIndex { $0.sourceRange?.contains(location) == true }
                 offset = location
+            case .afterOffset(let end):
+                if let full {
+                    var passedEnd = false
+                    let tagged = PDFTaggedSelection.visiblePassages(for: full, firstOffset: { range in
+                        if passedEnd { return range.lowerBound }
+                        guard end > 0, range.contains(end - 1) else { return nil }
+                        passedEnd = true
+                        return range.contains(end) ? end : nil
+                    }, joining: ReaderTranslationText.append)
+                    if let tagged, passedEnd { return pagePassages(tagged, on: page) }
+                }
+                if end > 0, let match = ordered.firstIndex(where: { $0.sourceRange?.contains(end - 1) == true }) {
+                    if ordered[match].sourceRange?.contains(end) == true {
+                        first = match
+                        offset = end
+                    } else {
+                        first = match + 1
+                    }
+                } else if let nextLine = ordered.firstIndex(where: { ($0.sourceRange?.lowerBound ?? -1) >= end }) {
+                    first = nextLine
+                } else {
+                    return []
+                }
             case .point(let position):
                 let point = displayPoint(position, on: page)
                 for (lineIndex, line) in ordered.enumerated() where line.bounds?.contains(point) == true {
@@ -468,13 +529,18 @@ final class ReaderPDFSpeech {
                     break
                 }
                 if first == nil { return [] }
-            case .recognized(let line, let start):
-                if let match = ordered.firstIndex(where: { $0.recognition?.id == line }),
-                   (0..<ordered[match].text.utf16.count).contains(start) {
-                    first = match
-                    recognizedOffset = start
+            case .recognized(let line, let start, let afterSelection):
+                let hitOffset = afterSelection && start > 0 ? start - 1 : start
+                if let match = ordered.firstIndex(where: { $0.recognition?.id == line }) {
+                    let length = ordered[match].text.utf16.count
+                    if (0..<length).contains(start) {
+                        first = match
+                        recognizedOffset = start
+                    } else if afterSelection && start == length {
+                        first = match + 1
+                    }
                 } else if let duplicate = recognition.first(where: { $0.id == line }),
-                          let glyph = duplicate.glyphs?.first(where: { $0.range.contains(start) }),
+                          let glyph = duplicate.glyphs?.first(where: { $0.range.contains(hitOffset) }),
                           ReaderPDFRecognition.hasNativeText(duplicate.text, in: duplicate.bounds, on: page) {
                     // When the text layer supplies this line, carry the explicit OCR hit over to it.
                     let point = CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY)
@@ -485,25 +551,28 @@ final class ReaderPDFSpeech {
                         guard let range = row.sourceRange else { continue }
                         let match = source.range(of: duplicate.text, options: .literal, range: NSRange(range))
                         let native: Int?
-                        if match.location != NSNotFound, (0..<match.length).contains(start),
+                        if match.location != NSNotFound, (0..<match.length).contains(hitOffset),
                            source.range(of: duplicate.text, options: [.literal, .backwards], range: NSRange(range)) == match {
-                            native = source.rangeOfComposedCharacterSequence(at: match.location + start).location
+                            native = source.rangeOfComposedCharacterSequence(at: match.location + hitOffset).location
                         } else if sharedBoxOffsets.count == 1 {
                             native = character(at: point, on: page, source: source, in: range)
-                        } else if start == sharedBoxOffsets.min() {
+                        } else if !afterSelection, start == sharedBoxOffsets.min() {
                             native = firstVisibleCharacter(in: glyph.bounds, on: page, source: source, range: range)
                         } else {
                             native = nil
                         }
                         guard let native else { continue }
-                        first = lineIndex
-                        offset = native
+                        let boundary = afterSelection && start > 0
+                            ? source.rangeOfComposedCharacterSequence(at: native).upperBound : native
+                        first = range.contains(boundary) ? lineIndex : lineIndex + 1
+                        offset = range.contains(boundary) ? boundary : nil
                         break
                     }
                 }
                 if first == nil { return [] }
             }
         }
+        if first == ordered.endIndex { return [] }
         if let full, !isViewport(start) {
             if let tagOffset = offset ?? first.flatMap({ ordered[$0].sourceRange?.lowerBound }),
                let tagged = PDFTaggedSelection.content(for: full, startingAt: (index, tagOffset),

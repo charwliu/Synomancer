@@ -783,6 +783,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var readingTask: Task<Void, Never>?
     private var readingTimeout: Task<Void, Never>?
     private var onEmptyReading: (() -> Void)?
+    private var onCompletedReading: (() -> Void)?
     private var onInterruptedReading: ((String?) -> Void)?
     private var onReadingSegmentStarted: ((SpeechReadingStream.Position) -> Void)?
     @Published private var playingReadingSegment: SpeechReadingStream.Segment?
@@ -1022,12 +1023,13 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
 
     func read(_ stream: SpeechReadingStream, for sessionID: UUID,
               onSegmentStarted: ((SpeechReadingStream.Position) -> Void)? = nil, onEmpty: @escaping () -> Void,
-              onInterrupted: @escaping (String?) -> Void) throws {
+              onInterrupted: @escaping (String?) -> Void, onCompleted: (() -> Void)? = nil) throws {
         try startReading(for: sessionID)
         readingStream = stream
         onReadingSegmentStarted = onSegmentStarted
         onEmptyReading = onEmpty
         onInterruptedReading = onInterrupted
+        onCompletedReading = onCompleted
         speakNextReadingSegment()
     }
 
@@ -1117,9 +1119,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
             switch stream.state {
             case .idle: loadNextReadingSegment()
             case .ready(nil):
-                let onEmpty = stream.hasCompletedSegment ? nil : onEmptyReading
+                let onEnd = stream.hasCompletedSegment ? onCompletedReading : onEmptyReading
                 finish()
-                onEmpty?()
+                onEnd?()
             case .ready:
                 if let segment = readingStream?.startSegment() {
                     startReadingUtterances(prefetchedUtterances
@@ -1399,6 +1401,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         readingTimeout = nil
         readingFailure = nil
         onEmptyReading = nil
+        onCompletedReading = nil
         onInterruptedReading = nil
         onReadingSegmentStarted = nil
         playingReadingSegment = nil

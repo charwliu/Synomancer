@@ -46,7 +46,8 @@ final class SpeechSynthesizer {
 
     func read(_ stream: SpeechReadingStream, for owner: UUID,
               onSegmentStarted: ((SpeechReadingStream.Position) -> Void)? = nil,
-              onEmpty: @escaping () -> Void, onInterrupted: @escaping (String?) -> Void) throws {
+              onEmpty: @escaping () -> Void, onInterrupted: @escaping (String?) -> Void,
+              onCompleted: (() -> Void)? = nil) throws {
         guard let onRead else { preconditionFailure("Unexpected narration request") }
         onRead(stream, owner, onSegmentStarted)
     }
@@ -3364,6 +3365,14 @@ struct ReaderLibraryTests {
                      !chosenSecond.pageRegions[0].contains(CGPoint(x: unselected.midX, y: unselected.midY)))
         let beyondSelection = try mixedReader.segment(after: chosenSecond.end)
         precondition(beyondSelection == nil)
+        let afterMixed = ReaderPDFSpeech.continuation(after: mixedSelection, in: document)!
+        let resumedMixed = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                       selection: nil, origin: afterMixed))
+        precondition(resumedMixed == "页。", resumedMixed)
+        let afterLeft = ReaderPDFSpeech.continuation(after: left, in: document)!
+        let resumedLeft = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                      selection: nil, origin: afterLeft))
+        precondition(resumedLeft == "右一。右二。下一页。", resumedLeft)
         let continuation = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
                                                        selection: selection, origin: .fromSelection))
         precondition(continuation == "左二。右一。右二。下一页。", continuation)
@@ -3379,6 +3388,10 @@ struct ReaderLibraryTests {
         let fromRecognizedWord = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
                                                                origin: .recognized(page: 0, line: recognized.id, offset: 1)))
         precondition(fromRecognizedWord == "二。下一页。", fromRecognizedWord)
+        let ocrEnd = ReaderPDFOCRSelection.Endpoint(page: 0, line: recognized.id, offset: recognized.text.utf16.count)
+        let afterOCR = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                   selection: nil, origin: .afterOCRSelection(ocrEnd)))
+        precondition(afterOCR == "下一页。", afterOCR)
         var duplicate = recognition[0]!.first!
         duplicate.glyphs = (0..<3).map { offset in
             let character = NSRange(location: source.range(of: "左二。").location + offset, length: 1)

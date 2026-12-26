@@ -946,6 +946,7 @@ struct ReaderPDFView: View {
     @State private var selectedAnnotationIDs: Set<String> = []
     @State private var annotationDeletion: AnnotationDeletion?
     @State private var selectedText = false
+    @State private var selectionReadingContinuation: (document: ObjectIdentifier, origin: ReaderPDFSpeech.Origin)?
     @State private var selectedTranslationText = ""
     @State private var showingTranslation = false
     @State private var translationAnchor = UnitPoint.top
@@ -4215,6 +4216,7 @@ struct ReaderPDFView: View {
             } : nil
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
         let placedCursor: () -> Void = { [weak controls, speech, speechID] in
+            selectionReadingContinuation = nil
             speech.stopReading(for: speechID)
             controls?.show()
         }
@@ -4432,7 +4434,10 @@ struct ReaderPDFView: View {
             readPDF(.fromSelection)
             return
         }
-        if let cursor = pdfView.readingCursor {
+        if let continuation = selectionReadingContinuation, let document,
+           continuation.document == ObjectIdentifier(document) {
+            readPDF(continuation.origin)
+        } else if let cursor = pdfView.readingCursor {
             readPDF(cursor.origin, resuming: cursor.stream)
         } else if let document, let page = pdfView.readingFocusPage, page.document === document {
             readPDF(.page(document.index(for: page)))
@@ -4441,6 +4446,7 @@ struct ReaderPDFView: View {
 
     private func readPDF(_ requested: ReaderPDFSpeech.Origin, resuming: SpeechReadingStream? = nil) {
         guard isTabActive, canExtractText, let document else { return }
+        selectionReadingContinuation = nil
         let interrupted = { (message: String?) in
             operationError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
         }
@@ -4455,6 +4461,14 @@ struct ReaderPDFView: View {
                 origin = .recognized(page: active.start.page, line: active.start.line, offset: active.start.offset)
             default: break
             }
+        }
+        let originalSelection = pdfView.currentSelection
+        let continuation: ReaderPDFSpeech.Origin?
+        if case .selection = requested {
+            continuation = selectedOCR.map { .afterOCRSelection($0.end) }
+                ?? originalSelection.flatMap { ReaderPDFSpeech.continuation(after: $0, in: document) }
+        } else {
+            continuation = nil
         }
         let empty = String(appLocalized: "There is no readable text at this position.")
         if let resuming {
@@ -4501,7 +4515,25 @@ struct ReaderPDFView: View {
                 pdfView.requestPageStep(to: page, viewport: nil) {
                     navigate { pdfView.go(toAdjacentReaderPage: page, viewport: nil) }
                 }
-            }, onEmpty: { operationError = empty }, onInterrupted: interrupted)
+            }, onEmpty: { operationError = empty }, onInterrupted: interrupted, onCompleted: {
+                guard let continuation, self.document === document, pdfView.document === document else { return }
+                if let selectedOCR {
+                    if let current = pdfView.selectedOCRText, current.start == selectedOCR.start, current.end == selectedOCR.end {
+                        pdfView.clearOCRSelection()
+                    }
+                } else if let originalSelection, let current = pdfView.currentSelection,
+                          current.pages == originalSelection.pages,
+                          current.pages.allSatisfy({ page in
+                              let count = current.numberOfTextRanges(on: page)
+                              return count == originalSelection.numberOfTextRanges(on: page)
+                                  && (0..<count).allSatisfy {
+                                      current.range(at: $0, on: page) == originalSelection.range(at: $0, on: page)
+                                  }
+                          }) {
+                    pdfView.clearSelection()
+                }
+                selectionReadingContinuation = (ObjectIdentifier(document), continuation)
+            })
         } catch { operationError = error.localizedDescription }
     }
 
@@ -10382,6 +10414,7 @@ struct ReaderPDFView: View {
     }
 
     private func navigate(preservesOCRCitation: Bool = false, _ action: () -> Void) {
+        selectionReadingContinuation = nil
         pdfView.clearOCRSelection()
         if !preservesOCRCitation { pdfView.clearPassageHighlights() }
         if !restoring { readerDidNavigate(explicitPageChange: true) }

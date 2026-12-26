@@ -105,6 +105,7 @@ final class EBookSession: ReaderReflowSession {
 
     let speechID = UUID()
     private(set) var readingCursor: SpeechReadingStream.Position?
+    private var selectionReadingContinuation: SpeechReadingStream.Position?
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
     var acceptsPageArrows = true
@@ -574,6 +575,7 @@ final class EBookSession: ReaderReflowSession {
         textIndex.stop()
         sessionID = UUID()
         readingCursor = nil
+        selectionReadingContinuation = nil
         companionTask?.cancel()
         companionTask = nil
         imageProbe?.task.cancel()
@@ -2971,6 +2973,7 @@ final class EBookSession: ReaderReflowSession {
         if let point, activate(page) {
             recordTextPoint(point, offset: offset)
         }
+        selectionReadingContinuation = nil
         readingCursor = .init(section: page.chapter.spineIndex, offset: offset)
     }
 
@@ -2984,6 +2987,10 @@ final class EBookSession: ReaderReflowSession {
             return
         }
         guard selection == nil else { return }
+        if let continuation = selectionReadingContinuation {
+            startNarration(from: continuation, to: nil, in: chapter)
+            return
+        }
         guard let layout, let pageRange = layout.logicalRange(onPage: pageIndex) else { return }
         if let readingCursor, let cursorChapter = narrationCursorChapter(readingCursor, in: layout) {
             startNarration(from: readingCursor, to: nil, in: cursorChapter)
@@ -3024,6 +3031,8 @@ final class EBookSession: ReaderReflowSession {
                                 in chapter: EBookChapter) {
         guard let package, let chapterLoader else { return }
         speechError = nil
+        selectionReadingContinuation = nil
+        let originalSelection = selectionBounds
         let revision = sessionID
         var prepared: (layout: EBookLayout, spread: EBookFixedSpread?)?
         var began = false
@@ -3053,6 +3062,11 @@ final class EBookSession: ReaderReflowSession {
                 self?.speechError = String(appLocalized: "There is no readable text at this position.")
             }, onInterrupted: { [weak self] message in
                 self?.speechError = message ?? String(appLocalized: "Reading was interrupted. Choose a position and start reading again.")
+            }, onCompleted: { [weak self] in
+                guard let self, self.sessionID == revision, let end else { return }
+                if self.selectionBounds == originalSelection { self.clearSelection() }
+                self.readingCursor = end
+                self.selectionReadingContinuation = end
             })
         }
         catch { speechError = error.localizedDescription }
