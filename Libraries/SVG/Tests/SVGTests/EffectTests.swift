@@ -108,6 +108,29 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxMapsNonScalingSegmentCapsFromViewport() throws {
+        for (cap, radius) in [("butt", 19.0), ("round", 15 + 4 * sqrt(2.0)), ("square", 23.0)] {
+            let drawing = try scene("""
+            <g transform="matrix(2 -1 1 1 -23 72)">
+              <path d="M32 24 L62 54" clip-path="circle() stroke-box" stroke="blue" stroke-width="24"
+                    stroke-linecap="\(cap)" vector-effect="non-scaling-stroke"/>
+            </g>
+            """)
+            let clip = try XCTUnwrap(groups(drawing).first?.clip, cap)
+            guard case .path(let path, _, _)? = drawing.definitions[clip]?.first else {
+                XCTFail("Missing circle for \(cap)")
+                continue
+            }
+            // The line is horizontal in the viewport. The inverse matrix's first
+            // row is (1/3, -1/3), so a 12-unit half-width projects to 4, 4√2 or 8.
+            let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+            XCTAssertEqual(bounds.origin.x, 47 - radius, accuracy: 1e-10, cap)
+            XCTAssertEqual(bounds.origin.y, 39 - radius, accuracy: 1e-10, cap)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10, cap)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10, cap)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

@@ -840,7 +840,7 @@ final class SceneBuilder {
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
             if let stroke = paint?.style, CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke {
-                strokeBounds = try clipStrokeBounds(path, shape: node.name, measure: measure, stroke: stroke,
+                strokeBounds = try clipStrokeBounds(path, shape: node.name, measure: measure, stroke: stroke, world: world,
                                                      nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
@@ -867,23 +867,14 @@ final class SceneBuilder {
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure,
-                                  stroke: StrokeStyle, nonScaling: Bool) throws -> Rect2D {
+                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> Rect2D {
         let halfWidth = stroke.width / 2
         let pad: Point2D
         if ["rect", "circle", "ellipse"].contains(shape) {
             pad = .init(halfWidth, halfWidth)
-        } else if !nonScaling, path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] {
-            // The reference box uses the undashed stroke. A single segment has caps and no joins.
-            let delta = end - start
-            let length = hypot(delta.x, delta.y)
-            if length == 0 || stroke.startCap == .round {
-                let radius = length == 0 && stroke.startCap == .butt ? 0 : halfWidth
-                pad = .init(radius, radius)
-            } else {
-                let x = abs(delta.x) / length * halfWidth
-                let y = abs(delta.y) / length * halfWidth
-                pad = stroke.startCap == .square ? .init(x + y, x + y) : .init(y, x)
-            }
+        } else if path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] {
+            let toPen = nonScaling ? try Geometry64.compose(output.toScene, world) : .identity
+            pad = try segmentStrokePadding(end - start, cap: stroke.startCap, halfWidth: halfWidth, toPen: toPen)
         } else {
             return try measure.strokeBounds(stroke)
         }
@@ -891,6 +882,27 @@ final class SceneBuilder {
         let size = Size2D(width: box.size.width + 2 * pad.x, height: box.size.height + 2 * pad.y)
         guard size.width.isFinite, size.height.isFinite else { throw SVGError.invalidGeometry }
         return Rect2D(origin: box.origin - pad, size: size)
+    }
+
+    private func segmentStrokePadding(_ segment: Point2D, cap: LineCap, halfWidth: Double,
+                                      toPen: Affine2D) throws -> Point2D {
+        // The undashed stroke has caps and no joins. Project its extent from
+        // the stroking coordinate space to user space without translation.
+        let linear = Affine2D(a: toPen.a, b: toPen.b, c: toPen.c, d: toPen.d, tx: 0, ty: 0)
+        let toUser = try Geometry64.inverse(linear)
+        if cap == .round {
+            // A round cap becomes an ellipse whose axis extents are the row norms.
+            return .init(halfWidth * hypot(toUser.a, toUser.c), halfWidth * hypot(toUser.b, toUser.d))
+        }
+        let delta = linear.map(segment)
+        let length = hypot(delta.x, delta.y)
+        guard length.isFinite else { throw SVGError.invalidGeometry }
+        if length == 0, cap == .butt { return .zero }
+        let tangent = length == 0 ? Point2D(1, 0) : Point2D(delta.x / length, delta.y / length)
+        let normal = toUser.map(.init(-tangent.y, tangent.x))
+        let extensionAlongLine = cap == .square ? toUser.map(tangent) : .zero
+        return .init(halfWidth * (abs(normal.x) + abs(extensionAlongLine.x)),
+                     halfWidth * (abs(normal.y) + abs(extensionAlongLine.y)))
     }
 
     private func inheritedTextLanguage(for id: Int) -> String? {

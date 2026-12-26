@@ -3259,6 +3259,24 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十六阶段 非缩放单线段的圆形裁剪
+
+继续复核 `circle-shorthand.svg` 和 `circle-shorthand-with-stroke-box.svg` 所涉及的参考盒。
+两例的原样重绘超差仍来自 resvg 对圆形裁剪语法的支持。独立样本将宽 24 的水平线设为
+`non-scaling-stroke` 并施加 `scale(2 3)`。视口中的描边半宽为 12，换回图元坐标后
+为 4，裁剪圆半径也应为 4。旧实现的包围盒估算使 `(95,60)` 在两个后端都不透明。
+
+单线段先在描边所用的视口坐标中求切向和法向，再用逆线性变换求图元坐标的外接范围。
+平端取法向偏移的轴投影，方端叠加切向投影，圆端取逆矩阵各行的范数作为椭圆的轴向
+半径系数。平移随中心线位置计算。普通描边使用同一算法的单位变换。
+[SVG 2 非缩放描边](https://www.w3.org/TR/SVG2/painting.html#VectorEffectProperty)
+
+几何对照将斜线映成视口中的水平线，三种线帽的圆半径分别为 `19`、`15 + 4√2`、`23`。
+像素对照以显式圆比较非等比缩放、斜切、镜像和零长度方端路径的整图输出，并检查
+水平线的外侧采样点变为透明、中心保持不透明。
+[线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
