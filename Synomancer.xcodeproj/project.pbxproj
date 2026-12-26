@@ -7,12 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		9140A9000000000000000004 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000002 /* KernStrideSpeechText */; };
-		9140A9000000000000000005 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000003 /* KernStrideSpeechText */; };
 		01B9AFF82CA78B1200C1712D /* BeanCountParser in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF72CA78B1200C1712D /* BeanCountParser */; };
 		01B9AFFA2CA78C8600C1712D /* AsyncAlgorithms in Frameworks */ = {isa = PBXBuildFile; productRef = 01B9AFF92CA78C8600C1712D /* AsyncAlgorithms */; };
 		01DDD72B2CAAA865004F1211 /* BeanCountTax in Frameworks */ = {isa = PBXBuildFile; productRef = 01DDD72A2CAAA865004F1211 /* BeanCountTax */; };
 		01DF0FEF2C92CBBB00267DCC /* Alamofire in Frameworks */ = {isa = PBXBuildFile; productRef = 01DF0FEE2C92CBBB00267DCC /* Alamofire */; };
+		9140A9000000000000000004 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000002 /* KernStrideSpeechText */; };
+		9140A9000000000000000005 /* KernStrideSpeechText in Frameworks */ = {isa = PBXBuildFile; productRef = 9140A9000000000000000003 /* KernStrideSpeechText */; };
 		A40000000000000000000004 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000003 /* HuggingFace */; };
 		A70000000000000000000005 /* MyFilesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000003 /* MyFilesProvider.swift */; };
 		A70000000000000000000006 /* MyFilesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000004 /* MyFilesStore.swift */; };
@@ -1085,7 +1085,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "../kernstride/swift/speech";
+			relativePath = ../kernstride/swift/speech;
 		};
 		A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -1161,16 +1161,6 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		9140A9000000000000000002 /* KernStrideSpeechText */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
-			productName = KernStrideSpeechText;
-		};
-		9140A9000000000000000003 /* KernStrideSpeechText */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
-			productName = KernStrideSpeechText;
-		};
 		01B9AFF72CA78B1200C1712D /* BeanCountParser */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1000000000000000000000B /* XCLocalSwiftPackageReference "Libraries/BeanCountParser" */;
@@ -1190,6 +1180,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 01DF0FED2C92CBBB00267DCC /* XCRemoteSwiftPackageReference "Alamofire" */;
 			productName = Alamofire;
+		};
+		9140A9000000000000000002 /* KernStrideSpeechText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
+			productName = KernStrideSpeechText;
+		};
+		9140A9000000000000000003 /* KernStrideSpeechText */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9140A9000000000000000001 /* XCLocalSwiftPackageReference "../kernstride/swift/speech" */;
+			productName = KernStrideSpeechText;
 		};
 		A40000000000000000000003 /* HuggingFace */ = {
 			isa = XCSwiftPackageProductDependency;
