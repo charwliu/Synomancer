@@ -232,6 +232,38 @@ final class EffectTests: XCTestCase {
                                           .init(width: 30, height: 30)])
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantLineCaps() throws {
+        let drawing = try scene("""
+        <defs><line id="target" x1="40" y1="50" x2="80" y2="50" stroke="blue"
+                    stroke-width="20" stroke-linecap="round" vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle()">
+          <g transform="translate(10 5)">
+            <line x1="40" y1="50" x2="80" y2="50" stroke="blue" stroke-width="20" stroke-linecap="round"
+                  transform="matrix(.6 .8 -.8 .6 60 -33)"/>
+          </g>
+        </g>
+        <g clip-path="circle() stroke-box">
+          <use href="#target" transform="matrix(1 .5 .5 1 -25 -30)" clip-path="circle()"/>
+        </g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        let rotated = try XCTUnwrap(circles.first)
+        let sheared = try XCTUnwrap(circles.dropFirst().first)
+        let instance = try XCTUnwrap(circles.dropFirst(2).first)
+        // The transformed segment endpoints differ by (24,32) and (40,20).
+        // Both round pens are disks of radius 10 in the outer group coordinates.
+        XCTAssertEqual(rotated.origin.x, 44, accuracy: 1e-10)
+        XCTAssertEqual(rotated.origin.y, 28, accuracy: 1e-10)
+        XCTAssertEqual(rotated.size.width, 44, accuracy: 1e-10)
+        XCTAssertEqual(sheared.origin, .init(x: 40, y: 30))
+        XCTAssertEqual(sheared.size, .init(width: 40, height: 40))
+        // The use instance has its own reference frame and an inverse-projected pen.
+        XCTAssertEqual(instance.size.width, 20 * hypot(2.0 / 3, 4.0 / 3), accuracy: 1e-10)
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

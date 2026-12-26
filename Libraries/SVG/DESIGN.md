@@ -3356,6 +3356,22 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [容器几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十一阶段 仿射后代线段的圆形裁剪
+
+继续复核 `circle-shorthand-with-stroke-box.svg` 的描边参考盒。第 180 阶段在逐层变换时
+会把局部轴对齐包围盒的空角计入父坐标系。对子路径均为独立线段的描边，场景现在将端点和
+线帽投影到每个需要描边框的裁剪容器坐标系，再求矩形并集。非缩放描边在视口空间确定画笔
+后再投影。参考系之间直接复合局部变换，嵌套 `<use>` 与容器各自收集各自坐标系的边界。
+保轴变换复用局部描边框，其他形状继续使用既有局部几何或描边估算。
+[SVG 2 容器和 use 包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+独立几何用例使用宽 20 的圆端线段，分别验证旋转后圆心 `(66,50)`、半径 22，以及
+斜切非缩放描边后的圆心 `(60,50)`、半径 20。修复前两个半径分别为 26 和约 32.36。
+系统与 Metal 的独立对照使用显式裁剪圆比较整图 RGBA，并核对两个圆外样点的 Alpha
+从 255 变为 0、圆心保持 255。几何测试还检查嵌套 `<use>` 的局部裁剪仍使用自己的参考框。
+[仿射后代几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

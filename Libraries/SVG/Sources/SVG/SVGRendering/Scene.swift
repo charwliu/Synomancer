@@ -275,6 +275,11 @@ final class SceneBuilder {
         surfaceBytes = document.limits.surfaceBytes
     }
 
+    private struct StrokeReference {
+        let index: Int
+        let transform: Affine2D
+    }
+
     /**
      * @brief 显式迭代遍历栈帧，每个活跃祖先仅保留单个游标，与兄弟节点数量无关。
      */
@@ -308,7 +313,8 @@ final class SceneBuilder {
         let regionStart: Int
         /// @brief 本节点及其子节点累加汇总的局部包围盒。
         var bounds: Rect2D?
-        var collectsStrokeBounds = false
+        var strokeAncestor: StrokeReference? = nil
+        var needsStrokeBounds = false
         var strokeBounds: Rect2D? = nil
         /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
@@ -437,11 +443,6 @@ final class SceneBuilder {
                         if stack.count > depth {
                             let i = stack.count - 1
                             stack[i].bounds = try stack[i].bounds.map { try $0.union(rect) } ?? rect
-                            if stack[i].collectsStrokeBounds {
-                                let strokeRect = try frame.strokeBounds.map { try frame.local.enclosing($0) } ?? rect
-                                stack[i].strokeBounds = try stack[i].strokeBounds.map { try $0.union(strokeRect) }
-                                    ?? strokeRect
-                            }
                         } else {
                             output.bounds = rect
                         }
@@ -778,13 +779,19 @@ final class SceneBuilder {
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
         let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
-        // Only stroke-box clips need stroke geometry. Isolated definitions must
-        // not inherit the caller's request to collect descendant bounds.
-        let parentCollects = stack.last.map { $0.outputID == outputID && $0.collectsStrokeBounds } ?? false
-        let collectsStrokeBounds = geometry == nil && !output.clipping && (parentCollects ||
-            (group != nil && CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke))
+        // Link only active stroke references in this output. Definitions have
+        // independent coordinates and may be visited while a reference is active.
+        let strokeAncestor = try stack.last.flatMap { frame -> StrokeReference? in
+            guard frame.outputID == outputID else { return nil }
+            if frame.needsStrokeBounds { return .init(index: stack.count - 1, transform: local) }
+            guard let ancestor = frame.strokeAncestor else { return nil }
+            return try .init(index: ancestor.index, transform: Geometry64.compose(ancestor.transform, local))
+        }
+        let needsStrokeBounds = !output.clipping && group != nil &&
+            CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
+        var segmentStroke: SegmentStroke?
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
         switch node.name {
@@ -815,7 +822,10 @@ final class SceneBuilder {
                                viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
             let textBounds = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                           instance: instance, link: link, inheritedLanguage: inheritedLanguage)
-            if let textBounds { try geometry?.include(world.enclosing(textBounds)) }
+            if let textBounds {
+                try geometry?.include(world.enclosing(textBounds))
+                if let strokeAncestor { try includeStrokeBounds(textBounds, in: strokeAncestor) }
+            }
             stack[index].bounds = textBounds
             // A hidden text root can still have visible inline descendants.
             if !visible, let group, output.commands.count == contentsStart {
@@ -851,9 +861,9 @@ final class SceneBuilder {
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
-            if collectsStrokeBounds, let stroke = paint?.style {
-                strokeBounds = try clipStrokeBounds(path, shape: node.name, measure: measure, stroke: stroke, world: world,
-                                                     nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
+            if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
+                (strokeBounds, segmentStroke) = try clipStrokeBounds(path, shape: node.name, measure: measure,
+                    stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke")
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
                 output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
@@ -865,6 +875,9 @@ final class SceneBuilder {
                 output.labels.append(.init(instance: instance, label: label, role: node.attributes["role"] ?? "img", bounds: bounds))
             }
         }
+        if let bounds, let strokeAncestor {
+            try includeStrokeBounds(strokeBounds ?? bounds, in: strokeAncestor, segments: segmentStroke)
+        }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
                            usePaints: usePaints,
                            id: id, root: scope, style: style, user: childSize,
@@ -872,45 +885,84 @@ final class SceneBuilder {
                            chain: instances, link: node.name == "a" ? node.href : link,
                            local: local, outputID: outputID, commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
-                           regionStart: start, bounds: bounds, collectsStrokeBounds: collectsStrokeBounds,
+                           regionStart: start, bounds: bounds, strokeAncestor: strokeAncestor, needsStrokeBounds: needsStrokeBounds,
                            strokeBounds: strokeBounds, children: children))
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePaints(useTarget, in: stack.count - 1)
         }
     }
 
+    private func includeStrokeBounds(_ bounds: Rect2D, in ancestor: StrokeReference,
+                                     segments: SegmentStroke? = nil) throws {
+        var target = ancestor
+        while true {
+            try gradients.charge()
+            let transform = target.transform
+            let rect: Rect2D
+            if let segments, (transform.b != 0 || transform.c != 0), (transform.a != 0 || transform.d != 0) {
+                // The transformed local box includes empty corners around a round
+                // cap or an oblique line. Project the segments before boxing them.
+                try gradients.charge(segments.path.count / 2)
+                rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
+            } else {
+                rect = try transform.enclosing(bounds)
+            }
+            stack[target.index].strokeBounds = try stack[target.index].strokeBounds.map { try $0.union(rect) } ?? rect
+            guard let parent = stack[target.index].strokeAncestor else { return }
+            target = try .init(index: parent.index, transform: Geometry64.compose(parent.transform, transform))
+        }
+    }
+
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure,
-                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> Rect2D {
+                                  stroke: StrokeStyle, world: Affine2D, nonScaling: Bool) throws -> (Rect2D, SegmentStroke?) {
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
             // A rectangle's corner joins stay within those side offsets.
             let toUser = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
-            return try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(stroke.width / 2, toUser: toUser))
+            let bounds = try expandedStrokeBounds(measure.bounds, padding: roundPenPadding(stroke.width / 2, toUser: toUser))
+            return (bounds, nil)
         default:
-            return try disconnectedStrokeBounds(path, stroke: stroke, world: world, nonScaling: nonScaling)
-                ?? measure.strokeBounds(stroke)
+            let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
+            let bounds = try segments.flatMap { try disconnectedStrokeBounds($0) } ?? measure.strokeBounds(stroke)
+            return (bounds, segments)
         }
     }
 
-    private func disconnectedStrokeBounds(_ path: [PathElement2D], stroke: StrokeStyle,
-                                          world: Affine2D, nonScaling: Bool) throws -> Rect2D? {
-        guard path.count.isMultiple(of: 2) else { return nil }
-        let pairs = stride(from: 0, to: path.count, by: 2).lazy.map { (path[$0], path[$0 + 1]) }
-        guard pairs.allSatisfy({ pair in
+    private struct SegmentStroke {
+        let path: [PathElement2D]
+        let cap: LineCap
+        let halfWidth: Double
+        let toPen, penToLocal: Affine2D
+
+        var pairs: some Sequence<(PathElement2D, PathElement2D)> {
+            stride(from: 0, to: path.count, by: 2).lazy.map { (path[$0], path[$0 + 1]) }
+        }
+    }
+
+    private func segmentStroke(_ path: [PathElement2D], style: StrokeStyle, world: Affine2D,
+                               nonScaling: Bool) throws -> SegmentStroke? {
+        guard path.count.isMultiple(of: 2), stride(from: 0, to: path.count, by: 2).allSatisfy({ index in
+            let pair = (path[index], path[index + 1])
             if case (.move, .line) = pair { return true }
             return false
         }) else { return nil }
         let toPen = try strokePen(world, nonScaling: nonScaling)
-        let toUser = try Geometry64.inverse(toPen)
+        return try .init(path: path, cap: style.startCap, halfWidth: style.width / 2,
+                         toPen: toPen, penToLocal: Geometry64.inverse(toPen))
+    }
+
+    private func disconnectedStrokeBounds(_ stroke: SegmentStroke, toReference: Affine2D = .identity) throws -> Rect2D? {
+        let linear = Affine2D(a: toReference.a, b: toReference.b, c: toReference.c, d: toReference.d, tx: 0, ty: 0)
+        let penToReference = try Geometry64.compose(linear, stroke.penToLocal)
         var bounds: Rect2D?
         // Each open one-segment subpath has its own direction and caps.
-        for case (.move(let start), .line(let end)) in pairs {
-            let delta = end - start
-            let centerline = Rect2D(origin: .init(min(start.x, end.x), min(start.y, end.y)),
-                                    size: .init(width: abs(delta.x), height: abs(delta.y)))
-            let pad = try segmentStrokePadding(delta, cap: stroke.startCap, halfWidth: stroke.width / 2,
-                                               toPen: toPen, toUser: toUser)
+        for case (.move(let start), .line(let end)) in stroke.pairs {
+            let a = toReference.map(start), b = toReference.map(end)
+            let centerline = Rect2D(origin: .init(min(a.x, b.x), min(a.y, b.y)),
+                                    size: .init(width: abs(b.x - a.x), height: abs(b.y - a.y)))
+            let pad = try segmentStrokePadding(end - start, cap: stroke.cap, halfWidth: stroke.halfWidth,
+                                               toPen: stroke.toPen, toUser: penToReference)
             let box = try expandedStrokeBounds(centerline, padding: pad)
             bounds = try bounds.map { try $0.union(box) } ?? box
         }

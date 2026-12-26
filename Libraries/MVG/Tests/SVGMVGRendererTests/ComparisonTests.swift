@@ -1084,6 +1084,39 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantLinesMatchesExplicitPixels() async throws {
+        let width = 128, height = 100
+        let cases = [
+            ("rotated", "matrix(.6 .8 -.8 .6 70 -28)", "", 66, 22, 80, 69),
+            ("sheared-non-scaling", "matrix(1 .5 .5 1 -25 -30)", "vector-effect='non-scaling-stroke'", 60, 20, 80, 59),
+        ]
+        for (name, transform, attributes, centerX, radius, outsideX, outsideY) in cases {
+            func drawing(clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  <defs>
+                    <line id="line" x1="40" y1="50" x2="80" y2="50" stroke="blue" stroke-width="20"
+                          stroke-linecap="round" \(attributes)/>
+                    <clipPath id="circle"><circle cx="\(centerX)" cy="50" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#line" transform="\(transform)"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#circle)")
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "affine-descendant-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "affine-descendant-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            for pixels in [systemPixels, metalPixels] {
+                XCTAssertEqual(pixels[4 * (50 * width + centerX) + 3], 255, name)
+                XCTAssertEqual(pixels[4 * (outsideY * width + outsideX) + 3], 0, name)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">
