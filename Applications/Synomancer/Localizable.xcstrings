@@ -13310,6 +13310,16 @@
         }
       }
     },
+    "Read Aloud Options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读选项"
+          }
+        }
+      }
+    },
     "Read from Here" : {
       "localizations" : {
         "zh-Hans" : {
