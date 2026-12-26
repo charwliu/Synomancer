@@ -886,6 +886,93 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             explicit: #"<feDiffuseLighting surfaceScale="12" kernelUnitLength="2 0.5">\#(spot)</feDiffuseLighting>"#)
     }
 
+    func testDefaultLightingMatchesAnalyticAlphaPlane() async throws {
+        func unit(_ x: Double, _ y: Double, _ z: Double) -> SIMD3<Double> {
+            let length = sqrt(x * x + y * y + z * z)
+            return SIMD3(x / length, y / length, z / length)
+        }
+        func dot(_ lhs: SIMD3<Double>, _ rhs: SIMD3<Double>) -> Double {
+            lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z
+        }
+        let extent = 8
+        let distant = #"<feDistantLight azimuth="0" elevation="45"/>"#
+        let spot = #"<feSpotLight x="0" y="0" z="32" specularExponent="1"/>"#
+        let vertical = #"<feDistantLight azimuth="180" elevation="90"/>"#
+        let below = #"<feDistantLight azimuth="180" elevation="-90"/>"#
+        let belowWrapped = #"<feDistantLight azimuth="180" elevation="270"/>"#
+        for (scaleX, scaleY) in [(1.0, 1.0), (2.5, 2.5), (2.0, 0.5), (0.5, 2.0)] {
+            let width = Double(extent) / scaleX, height = Double(extent) / scaleY
+            let alphaPlane = (0..<extent).map { y in
+                (0..<extent).map { x in
+                    """
+                    <rect x="\(Double(x) / scaleX)" y="\(Double(y) / scaleY)"
+                          width="\(1 / scaleX)" height="\(1 / scaleY)" opacity="\(Double(32 + 8 * x + 4 * y) / 255)"/>
+                    """
+                }.joined(separator: "\n")
+            }.joined(separator: "\n")
+            let side = sqrt(1 / (scaleX * scaleY))
+            for (primitive, light, heightScale) in [
+                ("feDiffuseLighting", distant, 12.0),
+                ("feDiffuseLighting", distant, -12.0),
+                ("feSpecularLighting", distant, 12.0),
+                ("feDiffuseLighting", spot, 12.0),
+                ("feSpecularLighting", vertical, 12.0),
+                ("feSpecularLighting", below, 12.0),
+                ("feSpecularLighting", belowWrapped, 12.0),
+            ] {
+                let control = primitive == "feSpecularLighting" ? #" specularExponent="4""# : ""
+                let xml = """
+                <svg width="\(extent)" height="\(extent)" viewBox="0 0 \(width) \(height)" preserveAspectRatio="none">
+                  <filter id="light" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                          x="0" y="0" width="\(width)" height="\(height)">
+                    <\(primitive) surfaceScale="\(heightScale)"\(control)>\(light)</\(primitive)>
+                  </filter>
+                  <g filter="url(#light)">\(alphaPlane)</g>
+                </svg>
+                """
+                let scene = try SVGDocument(data: Data(xml.utf8), source: "light-plane.svg",
+                                            limits: SVGLimits()).scene()
+                let system = try renderSystemSVG(scene, width: extent, height: extent)
+                let metal = try await renderSVG(SVGMVGDocument(scene: scene))
+                // The Sobel operator gives twice the plane gradient, even at edges.
+                let heightPerAlpha = heightScale * side / 255
+                let normal = unit(-16 * scaleX * heightPerAlpha, -8 * scaleY * heightPerAlpha, 1)
+                let diagonal = sqrt(0.5)
+                for y in 0..<extent {
+                    for x in 0..<extent {
+                        let offset = (y * extent + x) * 4
+                        let specular = primitive == "feSpecularLighting"
+                        var lightVector = SIMD3(diagonal, 0, diagonal)
+                        var strength = 1.0
+                        if light == spot {
+                            let z = Double(32 + 8 * x + 4 * y) / 255 * heightScale
+                            lightVector = unit(-(Double(x) + 0.5) / scaleX, -(Double(y) + 0.5) / scaleY, 32 - z)
+                            strength = lightVector.z
+                        }
+                        if light == vertical {
+                            lightVector = SIMD3(0, 0, 1)
+                        }
+                        if light == below || light == belowWrapped {
+                            // Light and view vectors cancel, so there is no specular direction.
+                            strength = 0
+                        } else if specular {
+                            let halfway = unit(lightVector.x, lightVector.y, lightVector.z + 1)
+                            strength *= pow(max(0, dot(normal, halfway)), 4)
+                        } else {
+                            strength *= max(0, dot(normal, lightVector))
+                        }
+                        let gray = Int((strength * 255).rounded())
+                        for (backend, pixels) in [("system", system), ("Metal", metal)] {
+                            let label = "\(backend) \(primitive) \(light) \(scaleX)×\(scaleY) (\(x), \(y))"
+                            XCTAssertEqual(Int(pixels[offset]), gray, accuracy: 1, label)
+                            XCTAssertEqual(Int(pixels[offset + 3]), specular ? gray : 255, accuracy: 1, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testBoundingBoxLightsMatchExplicitUserCoordinates() async throws {
         // The 56 × 8 object box at (16, 12) has a normalized diagonal of 40.
         // The stroke and the user-space filter region do not define this box.

@@ -3217,6 +3217,30 @@ SVG 图形的 `circle()` 默认参考 `border-box`，其使用值为 `stroke-box
 [几何与命中测试](Tests/SVGTests/EffectTests.swift) ·
 [双后端像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十四阶段 光照默认法线与垂直远光源
+
+复核 14 个漫反射、1 个聚光漫反射和 1 个远光源镜面用例。16 例均以 200 单位视口
+生成 500 像素参考图。归一化诊断在临时 SVG 中将 `surfaceScale` 除以 2.5，再用
+resvg 0.51.0 单独重绘。默认参考比较仍使用原用例、参考图和像素阈值。
+
+macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PNG，也均匹配
+16 张尺度归一化诊断图。系统和 Metal 对归一化图的最大平均通道误差分别为
+1.2612 和 0.9293。原样重绘仍有这 16 例超差，记录为默认采样尺度差异。
+
+独立对照用 8 × 8 像素的 Alpha 平面 `A(x,y) = (32 + 8x + 4y) / 255`。按 Sobel 的
+边界系数直接求法线和光强，逐像素比较两后端的灰度和 Alpha。覆盖等比 1 倍、2.5 倍、
+互换 X/Y 的非等比倍率、负高度、聚光漫反射和远光源镜面。相同像素下，resvg 原样
+重绘在 1 倍与 2.5 倍的中心灰度分别为 34 和 0。MVG 的默认等面积像素尺度在两种
+等比倍率下得到相同的解析灰度 34。省略 `kernelUnitLength` 时，离屏像素可用作采样步长。
+[Filter Effects 1 法线与采样步长](https://www.w3.org/TR/filter-effects-1/#feDiffuseLightingElement)
+
+对照另复现了垂直向下的远光源产生镜面高光的问题。`cos(-π/2)` 的残差使本应为零的
+半角向量经归一化变成横向单位向量。等比 1 倍时，macOS 的系统与 Metal 后端均错误
+写入 28 的灰度及 Alpha。
+共享场景在垂直角度写入精确的 `(0, 0, ±1)`。向下时半角向量为零，镜面输出透明。
+向上的法线响应和与垂直角度等价的整周旋转也纳入像素对照。
+[光照解析像素对照](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

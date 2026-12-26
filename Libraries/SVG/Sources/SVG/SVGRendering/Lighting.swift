@@ -35,7 +35,14 @@ extension SceneBuilder {
         switch source.name {
         case "feDistantLight":
             let azimuth = try number(a, "azimuth") * .pi / 180
-            let elevation = try number(a, "elevation") * .pi / 180
+            let degrees = try number(a, "elevation")
+            let pole = degrees.remainder(dividingBy: 360)
+            if abs(pole) == 90 {
+                // Preserve the exact pole so a downward light has a zero specular half-vector.
+                light = .distant(.init(0, 0, pole / 90))
+                break
+            }
+            let elevation = degrees * .pi / 180
             light = .distant(.init(cos(azimuth) * cos(elevation), sin(azimuth) * cos(elevation), sin(elevation)))
         case "fePointLight":
             light = .point(try point(a, x: "x", y: "y", z: "z"))
