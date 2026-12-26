@@ -310,7 +310,7 @@ public enum SVGMaskMode: Sendable {
     public let edge: Edge
     public let preserveAlpha: Bool
     public let unitLength: Size2D?
-    public let area: Rect2D?
+    public internal(set) var area: Rect2D?
 }
 
 @_spi(MVG) public struct SVGTile: Sendable {

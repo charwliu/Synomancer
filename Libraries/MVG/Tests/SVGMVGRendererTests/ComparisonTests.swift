@@ -1819,6 +1819,56 @@ extension ComparisonTests {
         }
     }
 
+    func testConvolutionKeepsCoverageOfAlreadyClippedInput() async throws {
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let expanded = CGRect(x: 8.5, y: 9.5, width: 24, height: 16)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let narrower = #"x="10.5" y="12.5" width="7" height="5""#
+        let enclosing = #"x="7" y="9.5" width="26" height="16""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let identity = #"order="1" kernelMatrix="2""#
+        let preserveAlpha = #"order="3 1" kernelMatrix="0 1 0" divisor="4" preserveAlpha="true""#
+        let invalid = #"order="3" kernelMatrix="1""#
+        let bias = #"order="1" kernelMatrix="0" bias="1""#
+        func convolution(_ kernel: String, _ attributes: String = "") -> String {
+            #"<feConvolveMatrix \#(kernel) \#(attributes)/>"#
+        }
+        let selectInk = #"<feFlood flood-color="lime"/><feGaussianBlur in="ink" \#(enclosing) stdDeviation="0"/>"#
+        let cases: [(String, String, CGRect, Double, Double)] = [
+            ("same", flood + convolution(identity, area), painted, 0.5, 1),
+            ("implicit", flood + convolution(identity), painted, 0.5, 1),
+            ("named", flood + #"<feFlood flood-color="lime"/>"# +
+                convolution(identity, #"in="paint" \#(enclosing) result="ink" kernelUnitLength="0.75 1.5" edgeMode="wrap""#) +
+                selectInk, painted, 0.5, 1),
+            ("preserve-alpha", flood + convolution(preserveAlpha, area), painted, 0.5, 0.25),
+            ("invalid", flood + convolution(invalid, #"\#(area) result="ink""#) + selectInk, painted, 0.5, 1),
+            ("narrower", flood + convolution(identity, narrower), inner, 0.5, 1),
+            ("unclipped-input", convolution(identity, narrower), inner, 0.5, 1),
+            ("new-coverage", flood + convolution(bias, enclosing), expanded, 1, 1),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, bounds, opacity, channel) in cases {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24"
+                        color-interpolation-filters="sRGB">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" fill="white" fill-opacity="0.5" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "convolution-input-coverage-\(label)", regions: crops) { x, y in
+                let alpha = 255 * opacity * self.pixelCoverage(x, y, in: bounds)
+                let color = UInt8((alpha * channel).rounded())
+                return [color, color, color, UInt8(alpha.rounded())]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

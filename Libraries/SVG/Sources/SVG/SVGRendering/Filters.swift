@@ -808,13 +808,24 @@ extension SceneBuilder {
                 }
             case "feConvolveMatrix":
                 let area = needsClip ? visible : nil
-                outputCropRegions[start] = area
-                if let info = try convolution(a, map: map, area: area) {
-                    options.convolutions[start] = info
-                    steps.append(.colorMatrix(identityRGBA))
+                var info = try convolution(a, map: map, area: area)
+                // An invalid kernel passes through. A single unit tap or
+                // preserveAlpha leaves the center pixel's alpha unchanged.
+                let keepsCoverage = info.map {
+                    $0.preserveAlpha || ($0.order == .init(1, 1) && $0.weights == [1] && $0.bias == 0)
+                } ?? true
+                if keepsCoverage, let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
+                    outputCropRegions[start] = inputCrop
+                    info?.area = nil
                 } else if let area {
-                    options.convolutions[start] = .init(order: .init(1, 1), target: .zero, weights: [1],
-                        bias: 0, edge: .duplicate, preserveAlpha: false, unitLength: nil, area: area)
+                    outputCropRegions[start] = area
+                    if info == nil {
+                        info = .init(order: .init(1, 1), target: .zero, weights: [1], bias: 0,
+                                     edge: .duplicate, preserveAlpha: false, unitLength: nil, area: area)
+                    }
+                }
+                if let info {
+                    options.convolutions[start] = info
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
                     steps.append(.offset(.zero))

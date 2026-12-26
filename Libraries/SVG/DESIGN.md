@@ -2832,6 +2832,22 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 未裁剪输入及非零位移。Metal 局部重放与整图裁切逐一对照。
 [独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十二阶段 feConvolveMatrix 保留输入覆盖率
+
+第 161 阶段的 25 个 `feConvolveMatrix` 用例中，有 15 个与固定 PNG 存在像素差异，
+25 个均符合 resvg 0.51.0 重绘的比较阈值。独立几何对照另外复现了已裁剪输入的边缘偏差。
+半透明矩形的半像素边缘应有 64 级 Alpha，重复裁剪让系统与 Metal 都只输出 32。
+
+归一化后只有一个单位权重且偏置为零的卷积、使用 `preserveAlpha` 的卷积和无效核透传，
+都保留输入像素的 Alpha。当前可见子区域完整包含已裁剪输入时，场景构建记录该覆盖范围，
+保留卷积的颜色计算，并让命名引用和零半径模糊复用覆盖率。较窄的子区域、裁剪范围未知
+的输入及可能生成新覆盖率的卷积继续按自身的输出区域裁剪。
+
+八组独立 RGBA 对照用矩形与每个像素的交集计算 Alpha，再用卷积系数推导预乘颜色。
+其中一组用 `preserveAlpha` 保留原始 Alpha 并降低颜色通道值。对照还覆盖归一化单位权重、
+默认和显式子区域、命名输入与结果、分数采样步长、无效核、未裁剪输入以及偏置生成的新覆盖率。
+[独立卷积 RGBA 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
