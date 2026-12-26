@@ -1356,6 +1356,48 @@ extension ComparisonTests {
         }
     }
 
+    func testZeroRadiusBlurKeepsExistingFractionalCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 24, height: 24)
+        let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)
+        let area = #"x="8.5" y="10.5" width="12" height="10""#
+        let flood = #"<feFlood \#(area) flood-color="white" flood-opacity="0.5" result="paint"/>"#
+        let blur = #"<feGaussianBlur \#(area) stdDeviation="0"/>"#
+        let opaque = #"<feComposite operator="arithmetic" k4="1"/>"#
+        let variants = [
+            ("same", flood + blur, painted, 0.5),
+            ("enclosing", flood + #"<feGaussianBlur x="7" y="9.5" width="26" height="20" stdDeviation="0"/>"#,
+             painted, 0.5),
+            ("named", flood + #"<feFlood flood-color="red"/><feOffset in="paint" result="alias"/>"#
+             + #"<feFlood flood-color="blue"/><feGaussianBlur in="alias" \#(area) stdDeviation="0"/>"# + blur,
+             painted, 0.5),
+            ("narrower", flood + #"<feGaussianBlur x="10.5" y="12.5" width="7" height="5" stdDeviation="0"/>"#,
+             inner, 0.5),
+            ("unclipped-input", opaque + blur, painted, 1.0),
+            ("new-coverage", flood + blur + opaque, region, 1.0),
+            ("paint-chain-merge", #"<feGaussianBlur in="FillPaint" stdDeviation="1"/>"# + flood + blur
+             + "<feMerge><feMergeNode/></feMerge>", painted, 0.5),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, expected, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(primitives)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "zero-blur-coverage-\(label)", regions: crops) { x, y in
+                let alpha = UInt8((255 * opacity * self.pixelCoverage(x, y, in: expected)).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {

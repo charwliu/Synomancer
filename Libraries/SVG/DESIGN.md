@@ -2690,6 +2690,23 @@ Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六
 并核对 Metal 局部重放与整图裁切。
 [独立平铺与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十三阶段 零半径高斯模糊保留子区域覆盖率
+
+第 152 阶段的固定 PNG 对照中，Core Text 和 HarfBuzz 分别有 117 和 119 个像素差异。
+resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和漫反射用例最多。
+滤镜链核查发现，已经裁剪的结果进入显式子区域的零半径 `feGaussianBlur` 时，
+若子区域完整包含已有输出，额外的原语裁剪仍会压低共用边缘的 Alpha。
+
+共享场景构建记录实际裁剪过的输出区域。命名结果和不改变像素坐标的透传步骤
+保留这项信息。零半径模糊的显式子区域包含该输出时，沿用输入的覆盖率。
+只按原语声明推算所得的区域无法证明输入已经裁剪。未证明覆盖范围、显式子区域更窄、
+以及半径非零的模糊仍按原有规则裁剪。
+
+独立对照用半透明白色乘以矩形与像素的交集面积。相同区域和包含区域的半像素边缘
+从 Alpha 32 恢复到 64。通过命名结果连续透传时，从 16 恢复到 64。对照也检查
+更窄子区域、未裁剪输入、后续新覆盖率、画刷滤镜链末端的 `feMerge` 和 Metal 局部重放。
+[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

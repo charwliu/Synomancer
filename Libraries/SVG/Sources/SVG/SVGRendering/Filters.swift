@@ -481,7 +481,7 @@ extension SceneBuilder {
         var steps: [SVGFilter] = []
         var options = SVGFilterOptions()
         var imageSource: [SVGCommand]?
-        var resultsWithOutputCrop = Set<Int>()
+        var outputCropRegions: [Int: Rect2D] = [:]
         var flood: (area: Rect2D, color: ColorValue)?
         var standard: [String: Int] = [:]
         var alphaSurfaces: [Int: Int] = [:]
@@ -562,6 +562,18 @@ extension SceneBuilder {
             guard slot >= 0 else { throw SVGError.invalidDocument }
             options.references[steps.count] = slot
             steps.append(.offset(.zero))
+        }
+        func inheritedOutputCrop(at index: Int) -> Rect2D? {
+            var source = index
+            while source > 0, outputCropRegions[source] == nil, options.inputDefinitions[source] == nil {
+                switch steps[source] {
+                case .offset(.zero), .blur(0, 0):
+                    source = options.references[source] ?? source - 1
+                default:
+                    return nil
+                }
+            }
+            return outputCropRegions[source]
         }
         func saveResult(_ name: String?, area: Rect2D) throws {
             // Untouched results and standard inputs already default to the filter region.
@@ -644,11 +656,11 @@ extension SceneBuilder {
                 }
                 if let clip = image.clip { options.inputCropRegions[start] = clip }
                 else { options.inputsWithDeferredCrop.insert(start) }
-                resultsWithOutputCrop.insert(start)
+                outputCropRegions[start] = visible
             case "feDiffuseLighting", "feSpecularLighting":
                 let area = needsClip ? visible : nil
                 if let lighting = try lighting(child, map: map, area: area) {
-                    if area != nil { resultsWithOutputCrop.insert(start) }
+                    outputCropRegions[start] = area
                     options.lighting[start] = lighting
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
@@ -657,7 +669,7 @@ extension SceneBuilder {
             case "feFlood":
                 let color = try floodColor(gradients.style(child))
                 let area = visible
-                resultsWithOutputCrop.insert(start)
+                outputCropRegions[start] = area
                 cropped = true
                 if steps.isEmpty {
                     flood = (area, color)
@@ -698,12 +710,21 @@ extension SceneBuilder {
                 } else {
                     steps.append(blur)
                 }
-                // A zero blur already carries its input's fractional edge coverage.
-                if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
-                   let result = steps.indices.last {
-                    guard remaining > 0 else { throw SVGError.limitExceeded }
-                    remaining -= 1
-                    resultsWithOutputCrop.insert(steps.count)
+                // A zero blur preserves its input's coverage. Only a new
+                // boundary requires another crop.
+                let inputCrop = sigma == .zero && hasArea ? inheritedOutputCrop(at: start - 1) : nil
+                let redundantCrop = inputCrop.map { input in
+                    let origin = input.origin, size = input.size
+                    return origin.x >= visible.origin.x && origin.y >= visible.origin.y
+                        && origin.x + size.width <= visible.origin.x + visible.size.width
+                        && origin.y + size.height <= visible.origin.y + visible.size.height
+                } ?? false
+                if redundantCrop {
+                    cropped = true
+                } else if needsClip || surfaceRegion != region || isolatedPaint != nil, hasArea || sigma != .zero,
+                          let result = steps.indices.last {
+                    try chargePass()
+                    outputCropRegions[steps.count] = visible
                     options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                         backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                     steps.append(.blend(input: result, mode: "arithmetic"))
@@ -724,7 +745,7 @@ extension SceneBuilder {
                 remaining -= extra
             case "feTile":
                 if input != region || visible != region {
-                    resultsWithOutputCrop.insert(start)
+                    outputCropRegions[start] = visible
                     options.tiles[start] = SVGTile(input: input, output: visible)
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
@@ -732,7 +753,7 @@ extension SceneBuilder {
                 }
             case "feTurbulence":
                 if let info = try turbulence(a, map: map, tile: declaredArea, visible: visible) {
-                    resultsWithOutputCrop.insert(start)
+                    outputCropRegions[start] = visible
                     options.turbulence[start] = info
                     steps.append(.colorMatrix(identityRGBA))
                 } else {
@@ -740,7 +761,7 @@ extension SceneBuilder {
                 }
             case "feConvolveMatrix":
                 let area = needsClip ? visible : nil
-                if area != nil { resultsWithOutputCrop.insert(start) }
+                outputCropRegions[start] = area
                 if let info = try convolution(a, map: map, area: area) {
                     options.convolutions[start] = info
                     steps.append(.colorMatrix(identityRGBA))
@@ -774,8 +795,8 @@ extension SceneBuilder {
                 let needsOutputCrop = needsClip && !redundantCrop
                 let area = needsOutputCrop ? visible : nil
                 appendMerge(operands, area: area, steps: &steps, options: &options)
-                if area != nil, !operands.isEmpty {
-                    resultsWithOutputCrop.insert(steps.count - 1)
+                if !operands.isEmpty {
+                    outputCropRegions[steps.count - 1] = area
                 }
                 cropped = inputsCropped || needsOutputCrop
             case "feComposite":
@@ -784,7 +805,7 @@ extension SceneBuilder {
                 let backdrop = try resolve(a["in2"], previous: previous)
                 let info = try composite(a, area: area, source: source, backdrop: backdrop)
                 options.composites[steps.count] = info
-                if area != nil { resultsWithOutputCrop.insert(steps.count) }
+                outputCropRegions[steps.count] = area
                 steps.append(.blend(input: backdrop.index, mode: info.operation.rawValue))
             case "feBlend":
                 let mode = a["mode"] ?? "normal"
@@ -802,7 +823,7 @@ extension SceneBuilder {
                let result = steps.indices.last {
                 guard remaining > 0 else { throw SVGError.limitExceeded }
                 remaining -= 1
-                resultsWithOutputCrop.insert(steps.count)
+                outputCropRegions[steps.count] = visible
                 options.composites[steps.count] = SVGComposite(source: result, sourceAlpha: false,
                     backdropAlpha: false, area: visible, operation: .arithmetic, coefficients: .init(0, 1, 0, 0))
                 options.sRGBSteps.insert(steps.count)
@@ -813,17 +834,7 @@ extension SceneBuilder {
             try saveResult(a["result"], area: declaredArea)
         }
         if let last = steps.indices.last {
-            var source = last
-            // Passthrough steps preserve the coverage applied earlier in the graph.
-            trace: while source > 0, !resultsWithOutputCrop.contains(source), options.inputDefinitions[source] == nil {
-                switch steps[source] {
-                case .offset(.zero), .blur(0, 0):
-                    source = options.references[source] ?? source - 1
-                default:
-                    break trace
-                }
-            }
-            options.outputIsCropped = resultsWithOutputCrop.contains(source) || (hasIsolatedPaintBlur && croppedResults.contains(last))
+            options.outputIsCropped = inheritedOutputCrop(at: last) != nil || (hasIsolatedPaintBlur && croppedResults.contains(last))
         }
         // Pixel alignment protects tile inputs. A later offset must keep
         // its fractional translation, and passthrough tiles sample nothing.
