@@ -1529,6 +1529,8 @@ struct ReaderLibraryView: View {
                             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
                             if book.format == .pdf {
                                 Button("管理版本…", systemImage: "clock.arrow.circlepath") { managingPDFVersions = book }
+                            } else if book.format == .azw3 {
+                                Button("管理版本…", systemImage: "clock.arrow.circlepath") { editingEditions = book }
                             }
                         }
                         HStack {
