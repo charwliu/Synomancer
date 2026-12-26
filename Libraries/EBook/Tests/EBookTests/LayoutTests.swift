@@ -713,6 +713,159 @@ extension LayoutTests {
         guard case .fallback(.missingResource) = recovered.path else { return XCTFail("Expected the whole viewport fallback") }
         XCTAssertEqual(try rgba(recovered.output), expected)
     }
+
+    private func inlineArtworkLayout(pendingImage: Bool = false) throws -> EBookLayout {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "inline-artwork", withExtension: "epub",
+                                                  subdirectory: "Fixtures"))
+        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        var appearance = LayoutAppearance()
+        appearance.theme = .paper
+        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 500, height: 250), appearance: appearance)
+        var images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        if pendingImage { images[.init(path: "flag.png")] = .pending }
+        return try EBookLayout(package: book, chapter: chapter, configuration: configuration, imageDimensions: images)
+    }
+
+    @MainActor
+    func testInlineArtworkSharedPageSnapshots() async throws {
+        let layout = try inlineArtworkLayout()
+        XCTAssertEqual(layout.pages.count, 1)
+        let chapter = layout.chapter
+        let size = layout.pages[0].size
+        let bounds = CGRect(origin: .zero, size: size)
+        let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds)
+        let flag = try XCTUnwrap(blocks.first { $0.isImage && $0.label == "Signal flag" })
+        let dial = try XCTUnwrap(blocks.first { $0.isImage && $0.label == "Tide dial" })
+        let formula = try XCTUnwrap(blocks.first { $0.formula != nil && $0.label == "Root fraction" })
+        let fallbackImage = try XCTUnwrap(blocks.first { $0.formula != nil && $0.label == "Printed symbol" })
+        for (image, filename) in [(flag, "flag.png"), (dial, "dial.svg")] {
+            let point = CGPoint(x: image.frame.midX, y: image.frame.midY)
+            XCTAssertEqual(layout.imagePreview(at: point, onPage: 0)?.reference.path, filename)
+        }
+        for item in [formula, fallbackImage] {
+            let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
+            let hit = try XCTUnwrap(layout.formula(at: point, onPage: 0))
+            XCTAssertEqual(hit.formula.range, item.source)
+        }
+
+        let text = chapter.text.string as NSString
+        let before = try XCTUnwrap(Range(text.range(of: "calculation")))
+        let after = try XCTUnwrap(Range(text.range(of: "read the result")))
+        let selection = before.lowerBound..<after.upperBound
+        let highlight = EBookLayout.Highlight(markID: nil, range: formula.source, color: .blue)
+        let marked = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [highlight])
+        let silent = EBookNativePage(layout: layout, index: 0, selection: selection)
+        let full = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: marked))
+        let cropped = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: bounds.insetBy(dx: 8, dy: 8), pixelsPerPoint: 2))
+        let noSpeech = try XCTUnwrap(EBookTextPageSnapshot(silent))
+        let selectionCFI = try XCTUnwrap(full.selectionCFI)
+        XCTAssertEqual(chapter.logicalRange(for: selectionCFI), selection)
+        XCTAssertEqual(cropped.selectionCFI, selectionCFI)
+        XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0))
+        XCTAssertTrue(full.selectionRects.contains { $0.intersects(formula.frame) })
+        XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: formula.source, onPage: 0))
+        XCTAssertEqual(chapter.logicalPoint(for: try XCTUnwrap(full.pageStartCFI), affinity: .after),
+                       layout.logicalRange(onPage: 0)?.lowerBound)
+
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let coordinator = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(full)
+        guard case .system = normal.path else { return XCTFail("System should remain the default") }
+        let width = normal.output.width, height = normal.output.height
+        let native = try rgba(width, height) { context in
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            system.draw(marked, in: context)
+        }
+        let base = try rgba(normal.output)
+        assertFixedPixels(native, base, label: "inline artwork native")
+        let paintedPage = try rgba(width, height) { context in
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            try system.draw(full, in: context)
+        }
+        XCTAssertTrue(base == paintedPage, "Native backing receives the completed snapshot")
+
+        let quietGPU = try await coordinator.render(noSpeech)
+        guard case .mvg = quietGPU.path else { return XCTFail("Unexpected inline page fallback") }
+        let systemBaseline = try rgba(system.render(noSpeech)), metalBaseline = try rgba(quietGPU.output)
+        for snapshot in [full, cropped] {
+            let output = try await coordinator.render(snapshot)
+            guard case .mvg = output.path else { return XCTFail("Unexpected inline object fallback") }
+            let metalBytes = try rgba(output.output)
+            assertFixedPixels(try rgba(system.render(snapshot)), metalBytes,
+                              label: "inline artwork \(snapshot.pixelsPerPoint)× system/Metal")
+            guard snapshot.crop == full.crop else { continue }
+            let objectInk: [(EBookLayout.AccessibilityBlock, (UInt8, UInt8, UInt8) -> Bool)] = [
+                (flag, { r, g, b in Int(r) > Int(g) + 65 && Int(r) > Int(b) + 65 }),
+                (dial, { r, g, b in Int(g) > Int(r) + 60 && Int(g) > Int(b) + 15 }),
+                (formula, { r, g, b in r < 125 && g < 125 && b < 125 }),
+                (fallbackImage, { r, g, b in Int(g) > Int(r) + 75 && Int(b) > Int(r) + 75 })
+            ]
+            for bytes in [native, base, metalBytes] {
+                for (object, color) in objectInk {
+                    let ink = stride(from: 0, to: bytes.count, by: 4).filter { offset in
+                        let pixel = offset / 4
+                        let point = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
+                        return object.frame.contains(point) && color(bytes[offset], bytes[offset + 1], bytes[offset + 2])
+                    }
+                    XCTAssertGreaterThan(ink.count, 5, "Missing ink for \(object.label)")
+                }
+            }
+            for (withSpeech, withoutSpeech) in [(base, systemBaseline), (metalBytes, metalBaseline)] {
+                let changed = stride(from: 0, to: withSpeech.count, by: 4).filter {
+                    withSpeech[$0..<($0 + 4)] != withoutSpeech[$0..<($0 + 4)]
+                }
+                XCTAssertFalse(changed.isEmpty)
+                XCTAssertTrue(changed.allSatisfy { offset in
+                    let pixel = offset / 4
+                    let point = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
+                    return full.highlightRects[0].contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+                })
+            }
+        }
+    }
+
+    @MainActor
+    func testInlineArtworkWholePageFallback() async throws {
+        let pending = try inlineArtworkLayout(pendingImage: true)
+        XCTAssertNil(try EBookTextPageSnapshot(EBookNativePage(layout: pending, index: 0)),
+                     "Do not publish a snapshot with a missing pending object")
+        let layout = try inlineArtworkLayout()
+        let page = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 2))
+        let system = SystemPageRenderer()
+        let expected = try rgba(system.render(page))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
+        let result = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render).render(page)
+        guard case .fallback(.budget) = result.path else { return XCTFail("Expected a complete page fallback") }
+        XCTAssertTrue(try rgba(result.output) == expected)
+
+        let bounds = CGRect(origin: .zero, size: layout.pages[0].size)
+        let objects = layout.accessibilityBlocks(onPage: 0, in: bounds)
+        let picture = try XCTUnwrap(objects.first(where: \.isImage))
+        let equation = try XCTUnwrap(objects.first { $0.formula != nil })
+        let available = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        for object in [picture, equation] {
+            let otherObject = object.isImage ? equation : picture
+            let partial = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0),
+                                                             crop: otherObject.frame, pixelsPerPoint: 2))
+            let error: EBookFallbackReason = object.isImage ? .missingResource : .unsupported
+            let recovered = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
+                _ = try await available.render(partial)
+                throw error
+            }).render(page)
+            switch (object.isImage, recovered.path) {
+            case (true, .fallback(.missingResource)), (false, .fallback(.unsupported)): break
+            default: return XCTFail("Expected the entire page after an object failure")
+            }
+            XCTAssertTrue(try rgba(recovered.output) == expected)
+        }
+    }
 }
 
 final class LayoutTests: XCTestCase {

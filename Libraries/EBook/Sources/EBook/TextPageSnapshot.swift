@@ -31,6 +31,14 @@ import enum GraphicsCore.TextIndexError
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
+    /// Captures a paginated text page that has inline artwork.
+    public init?(paginatedInline page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
+        guard page.isValid else { throw EBookError.invalidIndex }
+        guard page.layout.configuration.appearance.flow == .paginated,
+              page.layout.containsInlineArtwork(onPage: page.index) else { return nil }
+        try self.init(page, pixelsPerPoint: pixelsPerPoint)
+    }
+
     init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
@@ -48,6 +56,8 @@ import enum GraphicsCore.TextIndexError
         } catch is TextIndexError {
             return nil
         } catch FontError.missingGlyph {
+            return nil
+        } catch EBookError.missingResource {
             return nil
         }
         try Task.checkCancellation()

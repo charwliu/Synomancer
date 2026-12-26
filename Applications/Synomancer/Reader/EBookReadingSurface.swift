@@ -1844,7 +1844,7 @@ struct EBookReadingSurface: View {
                                    background: background) { context in
             context.setFillColor(paperColor)
             context.fill(CGRect(origin: canvasOrigin, size: canvas))
-            ReaderPageRenderer.display.draw(sheets, in: context)
+            ReaderPageRenderer.drawPages(sheets, in: context)
         }
     }
 

@@ -11,6 +11,7 @@ package struct EBookPageArtwork: Sendable {
         case clip([PathElement2D])
         case transform(CGAffineTransform)
         case fill(SRGBA, CGRect)
+        case fillPath(SRGBA, [PathElement2D])
         case text(TextBlob, SRGBA)
         case svg(SVGScene)
         case image(ImageID, CGRect)

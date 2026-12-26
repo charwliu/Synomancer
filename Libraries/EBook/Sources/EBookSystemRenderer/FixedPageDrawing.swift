@@ -36,9 +36,9 @@ import SVGSystemRenderer
         }
     }
 
-    /// Draw an entire scroll row into its native backing view after rasterization succeeds.
-    public func draw(_ page: EBookTextPageSnapshot, in context: CGContext) throws {
-        try blit(render(page), scale: page.pixelsPerPoint, at: .zero, in: context)
+    /// Draw a complete page or scroll row into its native backing view after rasterization succeeds.
+    public func draw(_ page: EBookTextPageSnapshot, at origin: CGPoint = .zero, in context: CGContext) throws {
+        try blit(render(page), scale: page.pixelsPerPoint, at: origin, in: context)
     }
 
     private func render(_ snapshot: EBookArtworkSurface) throws -> CGImage {
@@ -81,6 +81,11 @@ import SVGSystemRenderer
             case .fill(let color, let rect):
                 canvas.setFillColor(try GraphicsCG.color(color))
                 canvas.fill(rect)
+            case .fillPath(let color, let path):
+                canvas.setFillColor(try GraphicsCG.color(color))
+                canvas.beginPath()
+                canvas.addPath(try GraphicsCG.path(path))
+                canvas.fillPath()
             case .text(let text, let color):
                 canvas.setFillColor(try GraphicsCG.color(color))
                 try CoreTextFonts.drawHorizontal(text, in: canvas)

@@ -7,6 +7,9 @@ import EBookStyles
 import SwiftMath
 import CoreText
 import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+import GraphicsCoreCT
 
 /**
  * @brief 已排版的数学公式布局结果，保存基线度量与矢量绘制指令树。
@@ -17,7 +20,7 @@ public struct EBookMathLayout {
      */
     private indirect enum Drawing {
         /// @brief 在指定基线原点绘制的 Core Text 文本行。
-        case text(CTLine, CGPoint)
+        case text(CTLine, String, CGPoint)
         /// @brief 实心填充矩形（用于分数线、上划线等）。
         case rule(CGRect)
         /// @brief 按给定线宽描边的折线路径（用于根号勾线）。
@@ -112,7 +115,7 @@ public struct EBookMathLayout {
      */
     private func draw(_ item: Drawing, in context: CGContext) {
         switch item {
-        case let .text(line, baseline):
+        case let .text(line, _, baseline):
             context.saveGState()
             context.translateBy(x: baseline.x, y: baseline.y)
             context.scaleBy(x: 1, y: -1)
@@ -141,6 +144,46 @@ public struct EBookMathLayout {
             for child in items { draw(child, in: context) }
             context.restoreGState()
         }
+    }
+
+    /// Replays the already laid out math as frozen glyphs and filled vector outlines.
+    func appendArtwork(to builder: inout EBookPageArtwork.Builder, baseline: CGPoint, scale: CGFloat,
+                       extractor: any CoreTextGlyphExtractor, fontIDs: inout Set<FontID>) throws {
+        let ink = try EBookPageArtwork.Builder.ink(color)
+        func append(_ items: [Drawing]) throws {
+            for item in items {
+                try Task.checkCancellation()
+                switch item {
+                case let .text(line, text, origin):
+                    let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: origin.x, ty: origin.y)
+                    let blob = try extractor.extract(line, lineToUser: transform, source: TextIndexMap(text), unit: .utf16)
+                    guard !blob.runs.isEmpty else { continue }
+                    fontIDs.formUnion(blob.runs.map(\.font))
+                    // The book maps the formula as a whole. Its token indices are local to the math layout.
+                    builder.commands.append(.text(try TextBlob(drawingOnly: blob.runs, fonts: blob.fonts), ink))
+                case .rule(let rect):
+                    if !rect.isEmpty { builder.commands.append(.fill(ink, rect)) }
+                case let .stroke(points, thickness):
+                    guard let first = points.first, points.count > 1 else { continue }
+                    let path = CGMutablePath()
+                    path.move(to: first)
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                    let outline = path.copy(strokingWithWidth: thickness, lineCap: .butt, lineJoin: .round, miterLimit: 10)
+                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(outline)))
+                case let .group(children, offset):
+                    try appendGroup(children, transform: .init(translationX: offset.x, y: offset.y))
+                case let .transform(children, transform):
+                    try appendGroup(children, transform: transform)
+                }
+            }
+        }
+        func appendGroup(_ items: [Drawing], transform: CGAffineTransform) throws {
+            builder.commands += [.save, .transform(transform)]
+            try append(items)
+            builder.commands.append(.restore)
+        }
+        try appendGroup(drawing, transform: CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                                              tx: baseline.x, ty: baseline.y))
     }
 
     /**
@@ -218,7 +261,8 @@ public struct EBookMathLayout {
             var descent: CGFloat = 0
             let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
             let pad = style == .operation && ![",", "."].contains(text) ? em * 0.11 : 0
-            return Box(width: width + 2 * pad, ascent: ascent, descent: descent, drawing: [.text(line, CGPoint(x: pad, y: 0))])
+            return Box(width: width + 2 * pad, ascent: ascent, descent: descent,
+                       drawing: [.text(line, text, CGPoint(x: pad, y: 0))])
         }
 
         /**

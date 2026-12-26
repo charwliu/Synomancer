@@ -70,6 +70,8 @@ import EBookRenderer
             case .fill(let color, let rect):
                 try recorder.draw(path: GraphicsCG.path(CGPath(rect: rect, transform: nil)),
                                   paint: GraphicsCore.Paint(fill: .solid(color)))
+            case .fillPath(let color, let path):
+                try recorder.draw(path: path, paint: GraphicsCore.Paint(fill: .solid(color)))
             case .text(let text, let color):
                 try recorder.draw(text: text, paint: GraphicsCore.Paint(fill: .solid(color)))
             case .svg(let scene):
@@ -109,14 +111,18 @@ import EBookRenderer
             else { throw EBookFallbackReason.gpu }
             try Task.checkCancellation()
             return image
-        } catch MVGError.unsupportedFeature {
-            throw EBookFallbackReason.unsupported
-        } catch MVGError.capacityExceeded, MVGError.busy {
-            throw EBookFallbackReason.budget
-        } catch MVGError.deviceMismatch, MVGError.gpuFailure {
-            throw EBookFallbackReason.gpu
-        } catch MVGError.missingGlyph {
-            throw EBookFallbackReason.missingResource
+        } catch let error as MVGError {
+            try Task.checkCancellation()
+            switch error {
+            case .unsupportedFeature, .invalidGeometry, .invalidState:
+                throw EBookFallbackReason.unsupported
+            case .invalidResource, .staleResource, .missingGlyph:
+                throw EBookFallbackReason.missingResource
+            case .capacityExceeded, .busy:
+                throw EBookFallbackReason.budget
+            case .deviceMismatch, .invalidTarget, .invalidSubmission, .abandoned, .gpuFailure:
+                throw EBookFallbackReason.gpu
+            }
         }
     }
 }

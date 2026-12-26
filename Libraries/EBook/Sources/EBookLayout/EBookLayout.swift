@@ -3193,28 +3193,6 @@ public final class EBookLayout {
         let bounds = CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder()
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
-        func appendImage(_ reference: EBookReference, _ rect: CGRect, _ svgElement: Bool, _ decodeSize: CGFloat?,
-                         _ builder: inout EBookPageArtwork.Builder) throws {
-            try Task.checkCancellation()
-            guard !rect.isEmpty, imageDimensions[reference] != .pending else { throw ArtworkError.unsupported }
-            if package.isSVGImage(reference) {
-                guard !svgElement, let scene = svgImages.sharedArtwork(for: reference, viewport: rect.size) else {
-                    try Task.checkCancellation()
-                    throw ArtworkError.unsupported
-                }
-                builder.commands.append(.save)
-                try builder.clip(CGPath(rect: rect, transform: nil))
-                builder.commands += [.transform(.init(translationX: rect.minX, y: rect.minY)), .svg(scene), .restore]
-                return
-            }
-            let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: true, sampling: .auto)
-            guard let image = imageCache.image(request, in: package) else {
-                try Task.checkCancellation()
-                throw EBookError.missingResource
-            }
-            let id = try builder.image(image, request: request)
-            builder.commands.append(.image(id, rect))
-        }
         let paper: CGRect
         if let fixed = page.fixedDrawing {
             guard fixed.textLayers.isEmpty else { throw ArtworkError.unsupported }
@@ -3223,15 +3201,53 @@ public final class EBookLayout {
             try builder.clip(CGPath(rect: paper, transform: nil))
             builder.commands.append(.transform(fixed.transform))
             try builder.fill(CGColor(gray: 1, alpha: 1), in: CGRect(origin: .zero, size: fixed.page.size))
-            try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, image: appendImage)
+            try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform) { reference, rect, svgElement, decodeSize, artwork in
+                try appendArtworkImage(.init(reference: reference, rect: rect), to: &artwork,
+                                       svgImageElement: svgElement, decodeSize: decodeSize)
+            }
             builder.commands.append(.restore)
         } else if let image = page.image, chapter.isFixedPage {
             paper = image.rect
-            try appendImage(image.reference, paper, false, nil, &builder)
+            try appendArtworkImage(image, to: &builder)
         } else {
             throw ArtworkError.unsupported
         }
         return try builder.finish(bounds: bounds, paper: paper)
+    }
+
+    private func appendArtworkImage(_ placement: ImagePlacement, to builder: inout EBookPageArtwork.Builder,
+                                    followsTheme: Bool = true, svgImageElement: Bool = false,
+                                    decodeSize: CGFloat? = nil) throws {
+        try Task.checkCancellation()
+        let reference = placement.reference
+        let rect = placement.rect
+        guard !rect.isEmpty, imageDimensions[reference] != .pending else { throw EBookPageArtwork.ArtworkError.unsupported }
+        if package.isSVGImage(reference) {
+            guard !svgImageElement, let scene = svgImages.sharedArtwork(for: reference, viewport: rect.size) else {
+                try Task.checkCancellation()
+                throw EBookPageArtwork.ArtworkError.unsupported
+            }
+            builder.commands.append(.save)
+            try builder.clip(CGPath(rect: rect, transform: nil))
+            builder.commands += [.transform(.init(translationX: rect.minX, y: rect.minY)), .svg(scene), .restore]
+            return
+        }
+        let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: followsTheme, sampling: .auto)
+        guard let image = imageCache.image(request, in: package) else {
+            try Task.checkCancellation()
+            throw EBookError.missingResource
+        }
+        let id = try builder.image(image, request: request)
+        builder.commands.append(.image(id, rect))
+    }
+
+    package func containsInlineArtwork(onPage index: Int) -> Bool {
+        guard pages.indices.contains(index), text.hasInlineDrawings else { return false }
+        return pages[index].columns.contains { column in
+            column.lines.contains { line in
+                !text.attachments(in: line.layoutRange).isEmpty || !text.formulas(in: line.layoutRange).isEmpty
+            }
+        }
     }
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
@@ -3261,22 +3277,32 @@ public final class EBookLayout {
         for rect in selectedRects { try builder.fill(LayoutDecoration.selectionInk, in: rect) }
         let extractor = artworkFonts.makeExtractor()
         var fontIDs = Set<FontID>()
+        var hasInlineObjects = false
         for column in page.columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: column.bounds, transform: nil))
+            var inlineObjects: [(formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
                 try Task.checkCancellation()
                 guard line.mode == .horizontal, line.projection == nil, !line.isFloatingCaption else {
                     throw ArtworkError.unsupported
                 }
+                var inlineOffsets = Set<Int>()
                 if text.hasInlineDrawings {
-                    guard text.attachments(in: line.layoutRange).isEmpty,
-                          rubyPlacements(on: line).isEmpty, formulaPlacements(on: line).isEmpty,
-                          combinedPlacements(on: line).isEmpty else { throw ArtworkError.unsupported }
+                    guard rubyPlacements(on: line).isEmpty, combinedPlacements(on: line).isEmpty
+                    else { throw ArtworkError.unsupported }
+                    let formulas = formulaPlacements(on: line)
+                    let attachments = text.attachments(in: line.layoutRange)
+                    inlineOffsets.formUnion(formulas.map(\.item.layoutOffset))
+                    inlineOffsets.formUnion(attachments.map(\.layoutOffset))
+                    if !inlineOffsets.isEmpty {
+                        let images = attachments.map { ImagePlacement(reference: $0.reference, rect: inlineImageRect($0, on: line)) }
+                        inlineObjects.append((formulas, images))
+                    }
                 }
-                let paints = try Self.artworkRunInks(line.line)
+                let paints = try Self.artworkRunInks(line.line, inlineOffsets: inlineOffsets)
                 guard !paints.isEmpty else { continue }
                 let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: line.baseline.x, ty: line.baseline.y)
                 let blob = try extractor.extract(line.line, lineToUser: transform, source: artworkTextIndex, unit: .utf16)
@@ -3290,19 +3316,43 @@ public final class EBookLayout {
                     }
                 }
             }
+            // Match native column stacking: all text, then each line's formulas and pictures.
+            for row in inlineObjects {
+                for placement in row.formulas {
+                    let item = placement.item
+                    switch item.drawing {
+                    case .math(let math):
+                        let baseline = CGPoint(x: placement.rect.minX, y: placement.rect.minY + item.ascent * item.pageScale)
+                        try math.appendArtwork(to: &builder, baseline: baseline, scale: item.pageScale,
+                                               extractor: extractor, fontIDs: &fontIDs)
+                    case .image(let reference):
+                        try appendArtworkImage(.init(reference: reference, rect: placement.rect), to: &builder, followsTheme: false)
+                    }
+                }
+                for image in row.images { try appendArtworkImage(image, to: &builder) }
+            }
+            hasInlineObjects = hasInlineObjects || !inlineObjects.isEmpty
             builder.commands.append(.restore)
         }
-        guard !fontIDs.isEmpty else { throw ArtworkError.unsupported }
-        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: artworkFonts.freeze(fontIDs))
+        guard !fontIDs.isEmpty || hasInlineObjects else { throw ArtworkError.unsupported }
+        let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
+        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)
         return (artwork, selectedRects, highlightRects)
     }
 
-    private static func artworkRunInks(_ line: CTLine) throws -> [SRGBA] {
+    private static func artworkRunInks(_ line: CTLine, inlineOffsets: Set<Int>) throws -> [SRGBA] {
         try (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { return nil }
             let attributes = CTRunGetAttributes(run) as NSDictionary
-            guard attributes[kCTRunDelegateAttributeName] == nil else { throw EBookPageArtwork.ArtworkError.unsupported }
+            if attributes[kCTRunDelegateAttributeName] != nil {
+                // The glyph extractor skips delegates. Only skip runs whose ink has been captured as an inline object.
+                let range = CTRunGetStringRange(run)
+                guard range.location >= 0, range.length > 0, range.length <= Int.max - range.location,
+                      (range.location..<(range.location + range.length)).allSatisfy(inlineOffsets.contains)
+                else { throw EBookPageArtwork.ArtworkError.unsupported }
+                return nil
+            }
             var ids = [CGGlyph](repeating: 0, count: count)
             CTRunGetGlyphs(run, CFRange(), &ids)
             guard ids.contains(where: { $0 != .max }) else { return nil }

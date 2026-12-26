@@ -9,13 +9,26 @@ enum ReaderPageRenderer {
     private static let system = SystemPageRenderer()
     static let display = EBookDisplayRenderer(system: system)
 
-    static func drawContinuous(_ page: EBookNativePage, crop: CGRect, in context: CGContext) -> Bool {
+    @discardableResult
+    static func drawPages(_ sheets: [EBookRenderSheet], in context: CGContext) -> Bool {
+        if sheets.count == 1, let sheet = sheets.first, sheet.clip == nil,
+           drawText(sheet.page, at: sheet.origin, in: context) { return true }
+        return display.draw(sheets, in: context)
+    }
+
+    static func drawText(_ page: EBookNativePage, at origin: CGPoint = .zero, scrollCrop: CGRect? = nil,
+                         in context: CGContext) -> Bool {
         let transform = context.ctm
         guard transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) else { return false }
         do {
-            guard let snapshot = try EBookTextPageSnapshot(continuous: page, pixelsPerPoint: transform.a),
-                  snapshot.crop == crop else { return false }
-            try system.draw(snapshot, in: context)
+            let snapshot: EBookTextPageSnapshot?
+            if scrollCrop != nil {
+                snapshot = try EBookTextPageSnapshot(continuous: page, pixelsPerPoint: transform.a)
+            } else {
+                snapshot = try EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: transform.a)
+            }
+            guard let snapshot, scrollCrop == nil || snapshot.crop == scrollCrop else { return false }
+            try system.draw(snapshot, at: origin, in: context)
             return true
         } catch {
             return false
@@ -402,9 +415,8 @@ struct EBookPageView: View {
         } else if !artworkDrawnBySpread {
             let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
                                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)
-            let painted = usesContinuousArtwork && crop.map {
-                ReaderPageRenderer.drawContinuous(page, crop: $0, in: context)
-            } == true
+            let painted = (crop == nil || usesContinuousArtwork)
+                && ReaderPageRenderer.drawText(page, scrollCrop: crop, in: context)
             if !painted {
                 let origin = crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero
                 ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, origin: origin), in: context)
