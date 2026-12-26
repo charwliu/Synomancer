@@ -7,9 +7,13 @@ import Speech
 @MainActor
 final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorderDelegate, AVAudioPlayerDelegate {
     enum Phase { case idle, preparing, recording, transcribing }
-    enum Language: String, CaseIterable {
-        case chinese = "zh-CN"
-        case english = "en-US"
+    typealias Language = VoiceCloneReference.ReferenceLanguage
+    typealias SaveRecording = @MainActor (URL, String?) throws -> Void
+
+    private struct Recording {
+        let language: Language
+        let transcript: String?
+        let save: SaveRecording?
     }
 
     @Published private(set) var phase = Phase.idle
@@ -18,7 +22,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
     @Published var errorMessage: String?
 
     private var recorder: AVAudioRecorder?
-    private var recordingLanguage = Language.chinese
+    private var recording: Recording?
     private var player: AVAudioPlayer?
     private var previewScope: URL?
     private var operation: Task<Void, Never>?
@@ -26,10 +30,18 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
     private var previousCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     #endif
 
-    func startRecording(language: Language) {
+    func startRecording(language: Language, transcript: String = "", save: SaveRecording? = nil) {
         guard phase == .idle else { return }
         guard !SpeechSynthesizer.shared.isSpeaking else {
             errorMessage = RecordingError.playbackActive.localizedDescription
+            return
+        }
+        let recording: Recording
+        do {
+            recording = try Recording(language: language, transcript: VoiceCloneReference.normalizedTranscript(transcript),
+                                      save: save)
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
         stopPreview()
@@ -40,7 +52,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
             guard let self, !Task.isCancelled else { return }
             do {
                 guard allowed else { throw RecordingError.microphoneDenied }
-                try beginRecording(language: language)
+                try beginRecording(recording)
             } catch {
                 phase = .idle
                 restorePlaybackSession()
@@ -49,7 +61,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         }
     }
 
-    private func beginRecording(language: Language) throws {
+    private func beginRecording(_ recording: Recording) throws {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         previousCategory = (session.category, session.mode, session.categoryOptions)
@@ -67,7 +79,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
             recorder.delegate = self
             guard recorder.record(forDuration: 30) else { throw RecordingError.captureFailed }
             self.recorder = recorder
-            recordingLanguage = language
+            self.recording = recording
             phase = .recording
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -80,8 +92,9 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
     }
 
     private func completeRecording(successfully: Bool) {
-        guard let recorder else { return }
+        guard let recorder, let recording else { return }
         self.recorder = nil
+        self.recording = nil
         recorder.delegate = nil
         recorder.stop()
         restorePlaybackSession()
@@ -99,13 +112,23 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
             let saved = folder.appendingPathComponent(recorder.url.lastPathComponent)
             try manager.moveItem(at: recorder.url, to: saved)
             do {
-                try VoiceCloneReference.saveAudio(saved)
+                if let save = recording.save {
+                    try save(saved, recording.transcript)
+                } else {
+                    try VoiceCloneReference.saveAudio(saved, transcript: recording.transcript, language: recording.language)
+                    UserDefaults.standard.set(String(localized: "录制的参考音频"), forKey: VoiceCloneReference.audioNameKey)
+                }
             } catch {
                 try? manager.removeItem(at: saved)
                 throw error
             }
-            UserDefaults.standard.set(String(localized: "录制的参考音频"), forKey: VoiceCloneReference.audioNameKey)
-            generateTranscript(language: recordingLanguage)
+            if recording.transcript == nil {
+                if let save = recording.save {
+                    transcribeReference(saved, language: recording.language) { text in try save(saved, text) }
+                } else {
+                    generateTranscript(language: recording.language)
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -113,17 +136,27 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
 
     func generateTranscript(language: Language) {
         guard phase == .idle, let bookmark = UserDefaults.standard.data(forKey: VoiceCloneReference.audioBookmarkKey) else { return }
+        do {
+            let url = try SpeechCacheAccess.resolveBookmark(bookmark)
+            transcribeReference(url, language: language) { text in
+                if UserDefaults.standard.data(forKey: VoiceCloneReference.audioBookmarkKey) == bookmark {
+                    UserDefaults.standard.set(text, forKey: VoiceCloneReference.transcriptKey)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func transcribeReference(_ url: URL, language: Language, save: @escaping @MainActor (String) throws -> Void) {
         stopPreview()
         errorMessage = nil
         phase = .transcribing
         operation = Task { [weak self] in
             do {
-                let url = try SpeechCacheAccess.resolveBookmark(bookmark)
                 let text = try await Self.transcribe(url, language: language)
                 try Task.checkCancellation()
-                if UserDefaults.standard.data(forKey: VoiceCloneReference.audioBookmarkKey) == bookmark {
-                    UserDefaults.standard.set(text, forKey: VoiceCloneReference.transcriptKey)
-                }
+                try save(text)
             } catch {
                 if !Task.isCancelled { self?.errorMessage = error.localizedDescription }
             }
@@ -211,6 +244,7 @@ final class VoiceCloneAudioControls: NSObject, ObservableObject, AVAudioRecorder
         operation?.cancel()
         operation = nil
         stopPreview()
+        recording = nil
         if let recorder {
             self.recorder = nil
             recorder.delegate = nil

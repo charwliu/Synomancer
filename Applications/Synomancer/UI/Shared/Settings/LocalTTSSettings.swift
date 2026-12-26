@@ -24,7 +24,8 @@ struct LocalTTSSettings: View {
     @State private var isImporting = false
     @State private var importError: String?
     @StateObject private var referenceAudio = VoiceCloneAudioControls()
-    @State private var referenceLanguage = VoiceCloneAudioControls.Language.chinese
+    @AppStorage(VoiceCloneReference.audioLanguageKey) private var referenceLanguage = VoiceCloneReference.ReferenceLanguage.chinese
+    @State private var recordingScripts: [VoiceCloneReference.ReferenceLanguage: String] = [:]
     @Environment(\.scenePhase) private var scenePhase
     #endif
     #if (os(macOS) && canImport(KernStrideTTS)) || (os(iOS) && !targetEnvironment(simulator))
@@ -122,7 +123,7 @@ struct LocalTTSSettings: View {
         }
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
             do {
-                try VoiceCloneReference.saveAudio(result.get())
+                try VoiceCloneReference.saveAudio(result.get(), language: referenceLanguage)
             } catch { importError = error.localizedDescription }
         }
         .alert("Qwen3-TTS", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
@@ -151,12 +152,8 @@ struct LocalTTSSettings: View {
                     }
                 }
             }
-            Section("内置音色") {
-                ForEach(VoiceCloneReference.BuiltInMode.allCases, id: \.self) { mode in
-                    if VoiceCloneReference.builtIn(mode) != nil {
-                        Text(mode.title).tag(KernStrideVoiceSelection.builtIn(mode))
-                    }
-                }
+            if VoiceCloneReference.builtIn() != nil {
+                Text("内置音色").tag(KernStrideVoiceSelection.builtIn)
             }
             Section("自定义音色") {
                 ForEach(savedVoices) { voice in
@@ -170,11 +167,14 @@ struct LocalTTSSettings: View {
 
     @ViewBuilder private var cloneSettings: some View {
         switch selectedVoice {
-        case .builtIn(let mode):
-            if let reference = VoiceCloneReference.builtIn(mode) {
+        case .builtIn:
+            if let reference = VoiceCloneReference.builtIn() {
                 previewReference
-                if let transcript = reference.transcript {
-                    referenceTranscriptLabel(transcript)
+                if let text = reference.transcript {
+                    referenceTranscriptLabel(text, title: "参考音频逐字稿")
+                }
+                if let english = reference.alternate(for: "english"), let text = english.transcript {
+                    referenceTranscriptLabel(text, title: VoiceCloneReference.ReferenceLanguage.english.title)
                 }
             }
         case .custom:
@@ -182,8 +182,11 @@ struct LocalTTSSettings: View {
         case .saved(let id):
             if let voice = savedVoices.first(where: { $0.id == id }) {
                 previewReference
-                if let transcript = voice.transcript {
-                    referenceTranscriptLabel(transcript)
+                if let transcript = voice.chinese?.transcript {
+                    referenceTranscriptLabel(transcript, title: VoiceCloneReference.ReferenceLanguage.chinese.title)
+                }
+                if let transcript = voice.english?.transcript {
+                    referenceTranscriptLabel(transcript, title: VoiceCloneReference.ReferenceLanguage.english.title)
                 }
                 Button("编辑音色…") {
                     referenceAudio.stopPreview()
@@ -207,9 +210,9 @@ struct LocalTTSSettings: View {
         }
     }
 
-    private func referenceTranscriptLabel(_ transcript: String) -> some View {
+    private func referenceTranscriptLabel(_ transcript: String, title: LocalizedStringResource) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("参考音频逐字稿")
+            Text(title)
             Text(verbatim: transcript)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
@@ -226,6 +229,11 @@ struct LocalTTSSettings: View {
     }
 
     @ViewBuilder private var customReferenceSettings: some View {
+        let language = referenceLanguage
+        let script = Binding(
+            get: { recordingScripts[language] ?? language.recordingScript },
+            set: { recordingScripts[language] = $0 }
+        )
         LabeledContent("参考音频", value: referenceName.isEmpty ? String(localized: "未选择") : referenceName)
         HStack {
             Button("选择参考音频…") { isImporting = true }
@@ -235,22 +243,28 @@ struct LocalTTSSettings: View {
         #if os(iOS)
         .buttonStyle(.borderless)
         #endif
-        Picker("转写语言", selection: $referenceLanguage) {
+        Picker("参考音频语言", selection: $referenceLanguage) {
             Text("Chinese").tag(VoiceCloneAudioControls.Language.chinese)
             Text("English").tag(VoiceCloneAudioControls.Language.english)
         }
         .disabled(referenceAudio.phase != .idle)
+        TextField("照读文字（可选）", text: script, axis: .vertical)
+            .multilineTextAlignment(.leading)
+            .lineLimit(2...5)
+            .disabled(referenceAudio.phase != .idle)
         HStack {
             switch referenceAudio.phase {
             case .recording:
-                Button("停止录制并转写") { referenceAudio.finishRecording() }
+                Button("停止录制并保存") { referenceAudio.finishRecording() }
                 Button("取消录制", role: .cancel) { referenceAudio.cancel() }
             case .preparing, .transcribing:
                 ProgressView().controlSize(.small)
                 Text(referenceAudio.phase == .preparing ? "准备录制…" : "正在生成逐字稿…")
                 Button("取消", role: .cancel) { referenceAudio.cancel() }
             case .idle:
-                Button("录制参考音频") { referenceAudio.startRecording(language: referenceLanguage) }
+                Button("录制参考音频") {
+                    referenceAudio.startRecording(language: language, transcript: script.wrappedValue)
+                }
                 if referenceBookmark != nil {
                     Button("生成逐字稿") { referenceAudio.generateTranscript(language: referenceLanguage) }
                 }
@@ -305,28 +319,29 @@ private struct SavedVoiceEditor: View {
     let voice: VoiceCloneReference.SavedVoice
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
-    @State private var transcript: String
-    @State private var replacement: VoiceCloneReference.ReplacementAudio?
+    @State private var chinese: VoiceCloneReference.ReferenceEdit
+    @State private var english: VoiceCloneReference.ReferenceEdit
+    @State private var importLanguage: VoiceCloneReference.ReferenceLanguage?
+    @State private var recordingLanguage: VoiceCloneReference.ReferenceLanguage?
     @State private var isImporting = false
     @State private var errorMessage: String?
 
     init(voice: VoiceCloneReference.SavedVoice) {
         self.voice = voice
         _name = State(initialValue: voice.name)
-        _transcript = State(initialValue: voice.transcript ?? "")
+        _chinese = State(initialValue: .init(voice.chinese))
+        _english = State(initialValue: .init(voice.english))
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("音色名称", text: $name)
-                TextField("参考音频逐字稿", text: $transcript, axis: .vertical)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(3...6)
-                if let replacement {
-                    LabeledContent("参考音频", value: replacement.name)
+                referenceFields(.chinese, edit: $chinese)
+                referenceFields(.english, edit: $english)
+                if !chinese.hasAudio && !english.hasAudio {
+                    Text("请至少添加一组参考音频。").foregroundStyle(.secondary)
                 }
-                Button("替换参考音频…") { isImporting = true }
             }
             .formStyle(.grouped)
             .navigationTitle("编辑音色")
@@ -336,18 +351,29 @@ private struct SavedVoiceEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  (!chinese.hasAudio && !english.hasAudio))
                 }
             }
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 260)
+        .frame(minWidth: 500, minHeight: 490)
         #endif
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.audio]) { result in
+            guard let language = importLanguage else { return }
+            importLanguage = nil
             do {
-                replacement = try VoiceCloneReference.ReplacementAudio(result.get())
+                let replacement = try VoiceCloneReference.ReplacementAudio(result.get())
+                let input = edit(for: language)
+                input.wrappedValue.audio = .replace(replacement)
             } catch {
                 errorMessage = error.localizedDescription
+            }
+        }
+        .sheet(item: $recordingLanguage) { language in
+            ReferenceRecordingSheet(language: language) { url, transcript in
+                let replacement = try VoiceCloneReference.ReplacementAudio(url)
+                edit(for: language).wrappedValue = .init(replacement: replacement, transcript: transcript ?? "")
             }
         }
         .alert("编辑音色", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
@@ -357,12 +383,101 @@ private struct SavedVoiceEditor: View {
         }
     }
 
+    private func referenceFields(_ language: VoiceCloneReference.ReferenceLanguage,
+                                 edit: Binding<VoiceCloneReference.ReferenceEdit>) -> some View {
+        Section {
+            if case .replace(let replacement) = edit.wrappedValue.audio {
+                LabeledContent("参考音频", value: replacement.name)
+            }
+            if edit.wrappedValue.hasAudio {
+                TextField("参考音频逐字稿", text: edit.transcript, axis: .vertical)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3...6)
+            }
+            Button(edit.wrappedValue.hasAudio ? "替换参考音频…" : "添加参考音频…") {
+                importLanguage = language
+                isImporting = true
+            }
+            Button("录制参考音频…") { recordingLanguage = language }
+            if edit.wrappedValue.hasAudio {
+                Button("移除此参考", role: .destructive) { edit.wrappedValue = .init(nil) }
+            }
+        } header: {
+            Text(language.title)
+        }
+    }
+
+    private func edit(for language: VoiceCloneReference.ReferenceLanguage) -> Binding<VoiceCloneReference.ReferenceEdit> {
+        language == .chinese ? $chinese : $english
+    }
+
     private func save() {
         do {
-            _ = try VoiceCloneReference.updateVoice(id: voice.id, name: name, transcript: transcript, replacement: replacement)
+            _ = try VoiceCloneReference.updateVoice(id: voice.id, name: name, chinese: chinese, english: english)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct ReferenceRecordingSheet: View {
+    let language: VoiceCloneReference.ReferenceLanguage
+    let save: VoiceCloneAudioControls.SaveRecording
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var recorder = VoiceCloneAudioControls()
+    @State private var script: String
+    @State private var hasRecording = false
+
+    init(language: VoiceCloneReference.ReferenceLanguage, save: @escaping VoiceCloneAudioControls.SaveRecording) {
+        self.language = language
+        self.save = save
+        _script = State(initialValue: language.recordingScript)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("照读文字（可选）", text: $script, axis: .vertical)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3...6)
+                    .disabled(recorder.phase != .idle)
+                switch recorder.phase {
+                case .idle:
+                    Button("录制参考音频") {
+                        recorder.startRecording(language: language, transcript: script) { url, transcript in
+                            try save(url, transcript)
+                            hasRecording = true
+                        }
+                    }
+                case .recording:
+                    Button("停止录制并保存") { recorder.finishRecording() }
+                    Button("取消录制", role: .cancel) { recorder.cancel() }
+                case .preparing, .transcribing:
+                    ProgressView(recorder.phase == .preparing ? "准备录制…" : "正在生成逐字稿…")
+                    Button("取消", role: .cancel) { recorder.cancel() }
+                }
+                if let message = recorder.errorMessage {
+                    Text(verbatim: message).foregroundStyle(.red)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(Text(language.title))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(hasRecording ? "完成" : "关闭") { dismiss() }
+                        .disabled(recorder.phase == .transcribing)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 260)
+        #endif
+        .interactiveDismissDisabled(recorder.phase == .transcribing)
+        .onDisappear { recorder.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { recorder.cancel() }
         }
     }
 }

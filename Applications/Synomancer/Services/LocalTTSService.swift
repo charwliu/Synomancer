@@ -26,7 +26,7 @@ enum KernStrideSpeechModel: String {
 enum KernStrideVoiceSelection: Hashable {
     case system
     case speaker(String)
-    case builtIn(VoiceCloneReference.BuiltInMode)
+    case builtIn
     case custom
     case saved(UUID)
 
@@ -49,8 +49,8 @@ enum KernStrideVoiceSelection: Hashable {
             guard Self.speakers.contains(parts[1]) else { return nil }
             self = .speaker(parts[1])
         case "builtIn":
-            guard let mode = VoiceCloneReference.BuiltInMode(rawValue: parts[1]) else { return nil }
-            self = .builtIn(mode)
+            guard ["automatic", "chinese", "english"].contains(parts[1]) else { return nil }
+            self = .builtIn
         case "saved":
             guard let id = UUID(uuidString: parts[1]) else { return nil }
             self = .saved(id)
@@ -63,7 +63,7 @@ enum KernStrideVoiceSelection: Hashable {
         switch self {
         case .system: "system"
         case .speaker(let speaker): "speaker:\(speaker)"
-        case .builtIn(let mode): "builtIn:\(mode.rawValue)"
+        case .builtIn: "builtIn:automatic"
         case .custom: "custom"
         case .saved(let id): "saved:\(id.uuidString)"
         }
@@ -93,7 +93,7 @@ enum KernStrideVoiceSelection: Hashable {
             return .speaker(speakers.contains(speaker) ? speaker : "auto")
         case .qwen3TTSClone:
             if preferences.data(forKey: VoiceCloneReference.audioBookmarkKey) != nil { return .custom }
-            return .builtIn(VoiceCloneReference.builtInMode(in: preferences))
+            return .builtIn
         }
     }
 }
@@ -128,30 +128,78 @@ struct VoiceCloneReference: Sendable {
     static let audioBookmarkKey = "qwenVoiceCloneAudioBookmark"
     static let audioNameKey = "qwenVoiceCloneAudioName"
     static let transcriptKey = "qwenVoiceCloneTranscript"
-    static let builtInModeKey = "qwenVoiceCloneBuiltInMode"
+    static let audioLanguageKey = "qwenVoiceCloneAudioLanguage"
     static let savedVoicesKey = "qwenVoiceCloneSavedVoices"
+
+    enum ReferenceLanguage: String, CaseIterable, Identifiable, Sendable {
+        case chinese = "zh-CN"
+        case english = "en-US"
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .chinese: "中文参考音频"
+            case .english: "英文参考音频"
+            }
+        }
+
+        var recordingScript: String {
+            switch self {
+            case .chinese: "傍晚的风轻轻吹过河面。我们沿着石板路慢慢走，听见远处有人在说话。"
+            case .english: "A gentle breeze drifted across the river. We took our time on the old stone path, listening to voices in the distance."
+            }
+        }
+    }
+
+    struct SavedReference: Codable, Sendable {
+        fileprivate let audioBookmark: Data
+        let transcript: String?
+
+        var reference: VoiceCloneReference {
+            .init(audio: .bookmark(audioBookmark), transcript: transcript)
+        }
+    }
 
     struct SavedVoice: Codable, Identifiable, Sendable {
         let id: UUID
         let name: String
-        fileprivate let audioBookmark: Data
-        let transcript: String?
+        let chinese: SavedReference?
+        let english: SavedReference?
+
+        private enum CodingKeys: String, CodingKey { case id, name, chinese, english }
+        private enum LegacyKeys: String, CodingKey { case audioBookmark, transcript }
+
+        init(id: UUID, name: String, chinese: SavedReference?, english: SavedReference?) {
+            self.id = id
+            self.name = name
+            self.chinese = chinese
+            self.english = english
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decode(UUID.self, forKey: .id)
+            name = try fields.decode(String.self, forKey: .name)
+            if fields.contains(.chinese) || fields.contains(.english) {
+                chinese = try fields.decodeIfPresent(SavedReference.self, forKey: .chinese)
+                english = try fields.decodeIfPresent(SavedReference.self, forKey: .english)
+            } else {
+                let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+                let bookmark = try legacy.decode(Data.self, forKey: .audioBookmark)
+                let transcript = try legacy.decodeIfPresent(String.self, forKey: .transcript)
+                chinese = SavedReference(audioBookmark: bookmark, transcript: transcript)
+                english = nil
+            }
+        }
+
+        var reference: VoiceCloneReference? {
+            VoiceCloneReference.bilingual(chinese: chinese?.reference, english: english?.reference)
+        }
 
         static func decode(_ data: Data?) -> [Self] {
             guard let data else { return [] }
             return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
-        }
-    }
-
-    enum BuiltInMode: String, CaseIterable {
-        case automatic, chinese, english
-
-        var title: LocalizedStringResource {
-            switch self {
-            case .automatic: "按朗读语言选择内置音色"
-            case .chinese: "内置中文参考音色"
-            case .english: "内置英文参考音色"
-            }
         }
     }
 
@@ -162,49 +210,46 @@ struct VoiceCloneReference: Sendable {
 
     private let audio: Audio
     let transcript: String?
-    private var alternateEnglish: (audio: URL, transcript: String)? = nil
+    private var alternateEnglish: (audio: Audio, transcript: String?)? = nil
 
-    static func builtIn(_ mode: BuiltInMode = .chinese, bundle: Bundle = .main) -> Self? {
+    static func builtIn(bundle: Bundle = .main) -> Self? {
         let english = bundle.url(forResource: "seedtts_ref_en_1", withExtension: "wav")
         let englishTranscript = "Some call me nature. Others call me Mother Nature. I've been here for over 4.5 billion years—22,500 times longer than you."
         let chinese = bundle.url(forResource: "DefaultVoiceClone", withExtension: "wav")
-        if mode == .english || (mode == .automatic && chinese == nil) {
-            return english.map { .init(audio: .bundled($0), transcript: englishTranscript) }
-        }
-        guard let url = chinese else { return nil }
         let transcript = "今天为大家带来一部高分经典悬疑电影。我给大家深度解说《禁闭岛》。1954年，在重重迷雾中，一艘渡轮缓缓驶来。Ted有些晕船，他看到大量的水，他无法抑制的感到恶心。"
-        let alternative = mode == .automatic ? english.map { ($0, englishTranscript) } : nil
-        return .init(audio: .bundled(url), transcript: transcript, alternateEnglish: alternative)
+        return bilingual(chinese: chinese.map { .init(audio: .bundled($0), transcript: transcript) },
+                         english: english.map { .init(audio: .bundled($0), transcript: englishTranscript) })
+    }
+
+    private static func bilingual(chinese: Self?, english: Self?) -> Self? {
+        guard var chinese else { return english }
+        if let english { chinese.alternateEnglish = (english.audio, english.transcript) }
+        return chinese
     }
 
     func alternate(for language: String) -> Self? {
         guard language == "english", let alternateEnglish else { return nil }
-        return .init(audio: .bundled(alternateEnglish.audio), transcript: alternateEnglish.transcript)
-    }
-
-    static func builtInMode(in preferences: UserDefaults) -> BuiltInMode {
-        preferences.string(forKey: builtInModeKey).flatMap(BuiltInMode.init(rawValue:)) ?? .automatic
+        return .init(audio: alternateEnglish.audio, transcript: alternateEnglish.transcript)
     }
 
     @MainActor static func selected(in preferences: UserDefaults, bundle: Bundle = .main) throws -> Self {
-        let mode: BuiltInMode
         switch KernStrideVoiceSelection.stored(in: preferences) {
-        case .builtIn(let selection):
-            mode = selection
+        case .builtIn:
+            break
         case .custom:
             return try custom(in: preferences)
         case .saved(let id):
-            guard let voice = SavedVoice.decode(preferences.data(forKey: savedVoicesKey)).first(where: { $0.id == id }) else {
+            guard let reference = SavedVoice.decode(preferences.data(forKey: savedVoicesKey))
+                .first(where: { $0.id == id })?.reference else {
                 throw LocalTTSService.TTSError.cloneReferenceMissing
             }
-            return .init(audio: .bookmark(voice.audioBookmark), transcript: voice.transcript)
+            return reference
         default:
             if preferences.data(forKey: audioBookmarkKey) != nil {
                 return try custom(in: preferences)
             }
-            mode = builtInMode(in: preferences)
         }
-        guard let reference = builtIn(mode, bundle: bundle) ?? builtIn(.automatic, bundle: bundle) else {
+        guard let reference = builtIn(bundle: bundle) else {
             throw LocalTTSService.TTSError.cloneReferenceMissing
         }
         return reference
@@ -214,11 +259,16 @@ struct VoiceCloneReference: Sendable {
         guard let bookmark = preferences.data(forKey: audioBookmarkKey) else {
             throw LocalTTSService.TTSError.cloneReferenceMissing
         }
-        let text = (preferences.string(forKey: transcriptKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = try preferences.string(forKey: transcriptKey).flatMap(normalizedTranscript)
+        return .init(audio: .bookmark(bookmark), transcript: text)
+    }
+
+    static func normalizedTranscript(_ value: String) throws -> String? {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 8_192, !text.contains("\0") else {
             throw LocalTTSService.TTSError.invalidReferenceTranscript
         }
-        return .init(audio: .bookmark(bookmark), transcript: text.isEmpty ? nil : text)
+        return text.isEmpty ? nil : text
     }
 
     func audioURL() throws -> URL {
@@ -234,8 +284,36 @@ struct VoiceCloneReference: Sendable {
         fileprivate let bookmark: Data
 
         init(_ url: URL) throws {
-            name = url.lastPathComponent
-            bookmark = try VoiceCloneReference.makeAudioBookmark(url)
+            try self.init(name: url.lastPathComponent, bookmark: VoiceCloneReference.makeAudioBookmark(url))
+        }
+
+        fileprivate init(name: String, bookmark: Data) {
+            self.name = name
+            self.bookmark = bookmark
+        }
+    }
+
+    struct ReferenceEdit {
+        enum AudioEdit {
+            case keep, remove, replace(ReplacementAudio)
+        }
+
+        var audio: AudioEdit
+        var transcript: String
+
+        init(_ reference: SavedReference?) {
+            audio = reference == nil ? .remove : .keep
+            transcript = reference?.transcript ?? ""
+        }
+
+        init(replacement: ReplacementAudio, transcript: String) {
+            audio = .replace(replacement)
+            self.transcript = transcript
+        }
+
+        var hasAudio: Bool {
+            if case .remove = audio { return false }
+            return true
         }
     }
 
@@ -245,20 +323,22 @@ struct VoiceCloneReference: Sendable {
     @MainActor static func saveVoice(named name: String, in preferences: UserDefaults = .standard,
                                     directory: URL = savedVoiceDirectory) throws -> SavedVoice {
         let reference = try custom(in: preferences)
-        return try writeVoice(id: nil, name: name, transcript: reference.transcript, reference: reference,
+        guard case .bookmark(let bookmark) = reference.audio else {
+            throw LocalTTSService.TTSError.cloneReferenceMissing
+        }
+        let replacement = ReplacementAudio(name: preferences.string(forKey: audioNameKey) ?? "", bookmark: bookmark)
+        let edit = ReferenceEdit(replacement: replacement, transcript: reference.transcript ?? "")
+        let language = preferences.string(forKey: audioLanguageKey).flatMap(ReferenceLanguage.init(rawValue:)) ?? .chinese
+        return try writeVoice(id: nil, name: name,
+                              chinese: language == .chinese ? edit : ReferenceEdit(nil),
+                              english: language == .english ? edit : ReferenceEdit(nil),
                               in: preferences, directory: directory)
     }
 
-    @MainActor static func updateVoice(id: UUID, name: String, transcript: String, replacement: ReplacementAudio? = nil,
+    @MainActor static func updateVoice(id: UUID, name: String, chinese: ReferenceEdit, english: ReferenceEdit,
                                       in preferences: UserDefaults = .standard,
                                       directory: URL = savedVoiceDirectory) throws -> SavedVoice {
-        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.count <= 8_192, !text.contains("\0") else {
-            throw LocalTTSService.TTSError.invalidReferenceTranscript
-        }
-        let reference = replacement.map { VoiceCloneReference(audio: .bookmark($0.bookmark), transcript: nil) }
-        return try writeVoice(id: id, name: name, transcript: text.isEmpty ? nil : text, reference: reference,
-                              in: preferences, directory: directory)
+        try writeVoice(id: id, name: name, chinese: chinese, english: english, in: preferences, directory: directory)
     }
 
     @MainActor static func deleteVoice(id: UUID, in preferences: UserDefaults = .standard) throws {
@@ -278,56 +358,61 @@ struct VoiceCloneReference: Sendable {
         return try JSONDecoder().decode([SavedVoice].self, from: data)
     }
 
-    @MainActor private static func writeVoice(id: UUID?, name: String, transcript: String?,
-                                             reference: VoiceCloneReference?, in preferences: UserDefaults,
-                                             directory: URL) throws -> SavedVoice {
+    @MainActor private static func writeVoice(id: UUID?, name: String, chinese: ReferenceEdit, english: ReferenceEdit,
+                                             in preferences: UserDefaults, directory: URL) throws -> SavedVoice {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw LocalTTSService.TTSError.cloneVoiceNameMissing }
+        guard chinese.hasAudio || english.hasAudio else { throw LocalTTSService.TTSError.cloneReferenceMissing }
         var voices = try loadSavedVoices(in: preferences)
         let index = id.flatMap { selectedID in voices.firstIndex(where: { $0.id == selectedID }) }
         if id != nil && index == nil { throw LocalTTSService.TTSError.savedCloneVoiceMissing }
-        let voiceID = id ?? UUID()
+        let current = index.map { voices[$0] }
+        var copies: [URL] = []
 
-        // Keep the previous reference available to speech sessions already using it.
-        let copied = try reference.map { reference in
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return try reference.copyAudio(to: directory, name: "Voice-\(UUID().uuidString)")
+        func materialize(_ edit: ReferenceEdit, current: SavedReference?) throws -> SavedReference? {
+            guard edit.hasAudio else { return nil }
+            let transcript = try normalizedTranscript(edit.transcript)
+            switch edit.audio {
+            case .keep:
+                guard let current else { throw LocalTTSService.TTSError.cloneReferenceMissing }
+                return SavedReference(audioBookmark: current.audioBookmark, transcript: transcript)
+            case .remove:
+                return nil
+            case .replace(let replacement):
+                let reference = VoiceCloneReference(audio: .bookmark(replacement.bookmark), transcript: transcript)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                // Previous copies stay available to current speech sessions and the user.
+                let copied = try reference.copyAudio(to: directory, name: "Voice-\(UUID().uuidString)")
+                copies.append(copied)
+                return SavedReference(audioBookmark: try makeAudioBookmark(copied), transcript: transcript)
+            }
         }
+
         do {
-            let bookmark: Data
-            if let copied {
-                bookmark = try makeAudioBookmark(copied)
-            } else if let index {
-                bookmark = voices[index].audioBookmark
-            } else {
-                throw LocalTTSService.TTSError.cloneReferenceMissing
-            }
-            let voice = SavedVoice(id: voiceID, name: name, audioBookmark: bookmark, transcript: transcript)
-            if let index {
-                voices[index] = voice
-            } else {
-                voices.append(voice)
-            }
+            let voice = SavedVoice(id: id ?? UUID(), name: name,
+                                   chinese: try materialize(chinese, current: current?.chinese),
+                                   english: try materialize(english, current: current?.english))
+            if let index { voices[index] = voice }
+            else { voices.append(voice) }
             preferences.set(try JSONEncoder().encode(voices), forKey: savedVoicesKey)
             return voice
         } catch {
-            if let copied { try? FileManager.default.removeItem(at: copied) }
+            for file in copies { try? FileManager.default.removeItem(at: file) }
             throw error
         }
     }
 
-    @MainActor static func saveAudio(_ url: URL, transcript: String? = nil,
+    @MainActor static func saveAudio(_ url: URL, transcript: String? = nil, language: ReferenceLanguage? = nil,
                                      in preferences: UserDefaults = .standard) throws {
-        if let transcript, transcript.utf8.count > 8_192 || transcript.contains("\0") {
-            throw LocalTTSService.TTSError.invalidReferenceTranscript
-        }
+        let normalized = try transcript.flatMap(normalizedTranscript)
         let bookmark = try makeAudioBookmark(url)
         let previous = preferences.data(forKey: audioBookmarkKey).flatMap { try? SpeechCacheAccess.resolveBookmark($0) }
-        if let transcript {
-            preferences.set(transcript, forKey: transcriptKey)
+        if transcript != nil {
+            preferences.set(normalized, forKey: transcriptKey)
         } else if previous?.standardizedFileURL != url.standardizedFileURL {
             preferences.removeObject(forKey: transcriptKey)
         }
+        if let language { preferences.set(language.rawValue, forKey: audioLanguageKey) }
         preferences.set(bookmark, forKey: audioBookmarkKey)
         preferences.set(url.lastPathComponent, forKey: audioNameKey)
     }

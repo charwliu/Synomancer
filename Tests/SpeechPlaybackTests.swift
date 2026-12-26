@@ -125,6 +125,7 @@ struct SpeechPlaybackTests {
         try info.write(to: bundleURL.appending(path: "Contents/Info.plist"))
         let builtIn = resources.appending(path: "seedtts_ref_en_1.wav")
         try Data([1]).write(to: builtIn)
+        try Data([9]).write(to: resources.appending(path: "DefaultVoiceClone.wav"))
         guard let bundle = Bundle(url: bundleURL) else { throw CocoaError(.fileReadCorruptFile) }
 
         preferences.set(SpeechEngine.kernStride.rawValue, forKey: SpeechEngine.preferenceKey)
@@ -145,11 +146,17 @@ struct SpeechPlaybackTests {
         let second = try VoiceCloneReference.saveVoice(named: "对话", in: preferences, directory: savedDirectory)
         try FileManager.default.removeItem(at: sample)
 
-        preferences.set(KernStrideVoiceSelection.builtIn(.english).identifier, forKey: KernStrideVoiceSelection.preferenceKey)
-        precondition(SpeechVoiceBackend.selection(in: preferences) == .kernStrideClone)
-        let builtInReference = try VoiceCloneReference.selected(in: preferences, bundle: bundle)
-        let builtInURL = try builtInReference.audioURL()
-        precondition(builtInURL.lastPathComponent == builtIn.lastPathComponent)
+        for identifier in ["builtIn:chinese", "builtIn:english", KernStrideVoiceSelection.builtIn.identifier] {
+            preferences.set(identifier, forKey: KernStrideVoiceSelection.preferenceKey)
+            precondition(KernStrideVoiceSelection.selection(in: preferences) == .builtIn)
+            precondition(SpeechVoiceBackend.selection(in: preferences) == .kernStrideClone)
+            let reference = try VoiceCloneReference.selected(in: preferences, bundle: bundle)
+            let chineseAudio = try reference.audioURL()
+            let englishAudio = try reference.alternate(for: "english")?.audioURL()
+            precondition(chineseAudio.lastPathComponent == "DefaultVoiceClone.wav")
+            precondition(englishAudio?.lastPathComponent == builtIn.lastPathComponent)
+            precondition(reference.alternate(for: "chinese") == nil)
+        }
 
         let reloaded = UserDefaults(suiteName: domain)!
         let profiles = VoiceCloneReference.SavedVoice.decode(reloaded.data(forKey: VoiceCloneReference.savedVoicesKey))
@@ -171,21 +178,57 @@ struct SpeechPlaybackTests {
 
         let original = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
         let originalAudio = try original.audioURL()
-        let renamed = try VoiceCloneReference.updateVoice(id: second.id, name: " 对话新版 ", transcript: "保留的文本。",
-                                                         in: reloaded, directory: savedDirectory)
+        let savedData = reloaded.data(forKey: VoiceCloneReference.savedVoicesKey)!
+        let encoded = try JSONSerialization.jsonObject(with: savedData) as! [[String: Any]]
+        let legacyProfiles = encoded.map { profile -> [String: Any] in
+            var legacy = profile["chinese"] as! [String: Any]
+            legacy["id"] = profile["id"]
+            legacy["name"] = profile["name"]
+            return legacy
+        }
+        reloaded.set(try JSONSerialization.data(withJSONObject: legacyProfiles), forKey: VoiceCloneReference.savedVoicesKey)
+        let migrated = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+        let migratedAudio = try migrated.audioURL()
+        precondition(migratedAudio.standardizedFileURL == originalAudio.standardizedFileURL)
+        precondition(migrated.transcript == "第二个逐字稿。" && migrated.alternate(for: "english") == nil)
+
+        var chinese = VoiceCloneReference.ReferenceEdit(second.chinese)
+        chinese.transcript = "保留的文本。"
+        let renamed = try VoiceCloneReference.updateVoice(id: second.id, name: " 对话新版 ", chinese: chinese,
+                                                         english: .init(nil), in: reloaded, directory: savedDirectory)
         precondition(renamed.id == second.id && renamed.name == "对话新版")
         let sameAudio = try VoiceCloneReference.selected(in: reloaded, bundle: bundle).audioURL()
         precondition(sameAudio.standardizedFileURL == originalAudio.standardizedFileURL)
         try Data([4]).write(to: sample)
+        let englishSample = directory.appending(path: "English.wav")
+        try Data([5]).write(to: englishSample)
         let replacement = try VoiceCloneReference.ReplacementAudio(sample)
-        _ = try VoiceCloneReference.updateVoice(id: second.id, name: renamed.name, transcript: "替换后的文本。",
-                                                replacement: replacement, in: reloaded, directory: savedDirectory)
+        let englishReplacement = try VoiceCloneReference.ReplacementAudio(englishSample)
+        let updatedVoice = try VoiceCloneReference.updateVoice(
+            id: second.id, name: renamed.name,
+            chinese: .init(replacement: replacement, transcript: "替换后的文本。"),
+            english: .init(replacement: englishReplacement, transcript: " We counted 1289 books. "),
+            in: reloaded, directory: savedDirectory)
         let updated = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
         precondition(updated.transcript == "替换后的文本。")
         let updatedAudio = try updated.audioURL()
         let updatedBytes = try Data(contentsOf: updatedAudio)
         precondition(updatedBytes == Data([4]))
+        let englishReference = updated.alternate(for: "english")!
+        let englishAudio = try englishReference.audioURL()
+        let englishBytes = try Data(contentsOf: englishAudio)
+        precondition(englishReference.transcript == "We counted 1289 books." && englishBytes == Data([5]))
+        precondition(updated.alternate(for: "chinese") == nil)
         precondition(FileManager.default.fileExists(atPath: originalAudio.path))
+
+        _ = try VoiceCloneReference.updateVoice(id: second.id, name: renamed.name, chinese: .init(nil),
+                                                english: .init(updatedVoice.english), in: reloaded, directory: savedDirectory)
+        let englishOnly = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)
+        let fallbackAudio = try englishOnly.audioURL()
+        precondition(fallbackAudio == englishAudio && englishOnly.alternate(for: "english") == nil)
+        let noScript = try VoiceCloneReference.normalizedTranscript("   ")
+        precondition(noScript == nil)
+        print("PASS: legacy references migrate, bilingual references stay independent, and a single English reference serves both languages")
         try VoiceCloneReference.deleteVoice(id: second.id, in: reloaded)
         precondition(KernStrideVoiceSelection.selection(in: reloaded) == .speaker("auto"))
         let remaining = VoiceCloneReference.SavedVoice.decode(reloaded.data(forKey: VoiceCloneReference.savedVoicesKey))
@@ -193,7 +236,9 @@ struct SpeechPlaybackTests {
         let retainedAudio = try Data(contentsOf: updatedAudio)
         let retainedOriginal = try Data(contentsOf: originalAudio)
         let retainedSource = try Data(contentsOf: sample)
-        precondition(retainedAudio == updatedBytes && retainedOriginal == Data([3]) && retainedSource == Data([4]))
+        let retainedEnglish = try Data(contentsOf: englishAudio)
+        precondition(retainedAudio == updatedBytes && retainedOriginal == Data([3]) &&
+                     retainedSource == Data([4]) && retainedEnglish == Data([5]))
         print("PASS: deleting a voice leaves both saved audio copies and the input file byte-identical")
         reloaded.set(KernStrideVoiceSelection.saved(first.id).identifier, forKey: KernStrideVoiceSelection.preferenceKey)
         let unrelated = try VoiceCloneReference.selected(in: reloaded, bundle: bundle)

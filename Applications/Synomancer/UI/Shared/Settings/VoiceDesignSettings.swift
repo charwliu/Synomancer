@@ -23,7 +23,7 @@ struct VoiceDesignSettings: View {
     @ObservedObject var referenceAudio: VoiceCloneAudioControls
     @Environment(\.dismiss) private var dismiss
     @State private var instruction = ""
-    @State private var transcript = Self.defaultTranscript(for: .chinese)
+    @State private var transcript = VoiceCloneReference.ReferenceLanguage.chinese.recordingScript
     @State private var language = VoiceCloneAudioControls.Language.chinese
     @State private var generation: Task<Void, Never>?
     @State private var draft: Sample?
@@ -33,9 +33,10 @@ struct VoiceDesignSettings: View {
     private struct Sample {
         let url: URL
         let transcript: String
+        let language: VoiceCloneReference.ReferenceLanguage
         let audio: Data
 
-        init(samples: [Float], transcript: String) throws {
+        init(samples: [Float], transcript: String, language: VoiceCloneReference.ReferenceLanguage) throws {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("VoiceDesign-\(UUID().uuidString).wav")
             guard let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1),
@@ -54,6 +55,7 @@ struct VoiceDesignSettings: View {
             audio = try Data(contentsOf: url)
             self.url = url
             self.transcript = transcript
+            self.language = language
         }
 
         @MainActor func save() throws {
@@ -63,18 +65,11 @@ struct VoiceDesignSettings: View {
             let destination = directory.appendingPathComponent(url.lastPathComponent)
             try audio.write(to: destination, options: .atomic)
             do {
-                try VoiceCloneReference.saveAudio(destination, transcript: transcript)
+                try VoiceCloneReference.saveAudio(destination, transcript: transcript, language: language)
             } catch {
                 try? FileManager.default.removeItem(at: destination)
                 throw error
             }
-        }
-    }
-
-    private static func defaultTranscript(for language: VoiceCloneAudioControls.Language) -> String {
-        switch language {
-        case .chinese: "傍晚的风轻轻吹过河面。我们沿着石板路慢慢走，听见远处有人在说话。"
-        case .english: "A gentle breeze drifted across the river. We took our time on the old stone path, listening to voices in the distance."
         }
     }
 
@@ -104,8 +99,8 @@ struct VoiceDesignSettings: View {
             Text("English").tag(VoiceCloneAudioControls.Language.english)
         }
         .onChange(of: language) { previous, current in
-            if transcript == Self.defaultTranscript(for: previous) {
-                transcript = Self.defaultTranscript(for: current)
+            if transcript == previous.recordingScript {
+                transcript = current.recordingScript
             }
         }
         TextField("样音逐字稿", text: $transcript, axis: .vertical)
@@ -160,7 +155,8 @@ struct VoiceDesignSettings: View {
         #else
         let configuration = SpeechCacheAccess.configuration()
         #endif
-        let language = language == .chinese ? "chinese" : "english"
+        let referenceLanguage = language
+        let language = referenceLanguage == .chinese ? "chinese" : "english"
         errorMessage = nil
         referenceAudio.errorMessage = nil
         clearDraft()
@@ -171,7 +167,7 @@ struct VoiceDesignSettings: View {
                                                                               text: transcript, language: language,
                                                                               instruction: instruction)
                 try Task.checkCancellation()
-                draft = try Sample(samples: samples, transcript: transcript)
+                draft = try Sample(samples: samples, transcript: transcript, language: referenceLanguage)
             } catch is CancellationError {
             } catch {
                 errorMessage = error.localizedDescription
