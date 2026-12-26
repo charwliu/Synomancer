@@ -724,6 +724,7 @@ extension SceneBuilder {
                 remaining -= extra
             case "feTile":
                 if input != region || visible != region {
+                    resultsWithOutputCrop.insert(start)
                     options.tiles[start] = SVGTile(input: input, output: visible)
                     steps.append(.colorMatrix(identityRGBA))
                 } else {

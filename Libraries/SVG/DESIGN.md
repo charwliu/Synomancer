@@ -2674,6 +2674,22 @@ Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六
 分别以该参考核对整图，Metal 另核对跨边界的局部重放。
 [独立 Alpha 与拼接噪声对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百五十二阶段 feTile 输出裁剪
+
+第 151 阶段的 7 个平铺用例中，`complex-transform.svg` 与固定占位图和 resvg 0.51.0
+原样重绘均有差异。既有独立图案对照用显式周期、滤镜区域和仿射变换核查它的几何。
+
+实际执行 `feTile` 时，平铺步骤已经计算输出区域的像素覆盖率，最终合成沿用该结果。
+显式与默认区域应用同一规则，命名引用和零半径模糊透传已裁剪的结果。输入和输出区域
+均等于滤镜域时，`feTile` 只传递输入，沿用原有的覆盖率判断。空区域仍输出透明像素，
+后续原语产生的新像素按自身输出裁剪。
+
+独立对照用四行一个周期的白色条纹乘以区域和像素的交集面积。源块从第 12 行开始，
+向下偏移一行，保留每周期后三行的 0.5 不透明度。半像素边缘的 Alpha 从 32 恢复至
+参考值 64。六组对照覆盖显式区域、默认区域、命名透传、原样传递、空区域及后续新覆盖率，
+并核对 Metal 局部重放与整图裁切。
+[独立平铺与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

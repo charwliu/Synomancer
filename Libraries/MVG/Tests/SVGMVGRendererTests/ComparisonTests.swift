@@ -1313,6 +1313,49 @@ extension ComparisonTests {
         }
     }
 
+    func testTilePreservesFractionalOutputCoverage() async throws {
+        let region = CGRect(x: 8.5, y: 8.5, width: 24, height: 24)
+        let clipped = CGRect(x: 8.5, y: 10.5, width: 14, height: 14)
+        // The one-unit offset leaves the first row of the four-unit tile
+        // transparent. The other three rows carry the white fill's alpha.
+        let stripe = """
+        <feFlood x="12" y="12" width="4" height="4" flood-color="white" flood-opacity="0.5"/>
+        <feOffset dy="1" result="shifted"/>
+        """
+        let area = #"x="6.5" y="10.5" width="16" height="14""#
+        let tile = #"<feTile in="shifted" \#(area) result="tiles"/>"#
+        let variants = [
+            ("explicit", stripe, tile, "", clipped, true, 0.5),
+            ("implicit", stripe, #"<feTile in="shifted"/>"#, "", region, true, 0.5),
+            ("named", stripe, tile,
+             #"<feFlood flood-color="red"/><feGaussianBlur in="tiles" stdDeviation="0"/>"#, clipped, true, 0.5),
+            ("passthrough", #"<feComposite operator="arithmetic" k4="0.5"/>"#, "<feTile/>", "", region, false, 0.5),
+            ("empty", stripe, #"<feTile in="shifted" width="0"/>"#, "", region, false, 0.0),
+            ("new-coverage", stripe, tile, #"<feComposite in2="SourceGraphic" operator="arithmetic" k4="1"/>"#,
+             region, false, 1.0),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, source, primitive, after, expected, repeatsStripe, opacity) in variants {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <defs>
+                <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24">
+                  \(source)\(primitive)\(after)
+                </filter>
+              </defs>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "tile-coverage-\(label)", regions: crops) { x, y in
+                guard !repeatsStripe || y % 4 != 0 else { return [0, 0, 0, 0] }
+                let coverage = self.pixelCoverage(x, y, in: expected)
+                let alpha = UInt8((255 * opacity * coverage).rounded())
+                return [alpha, alpha, alpha, alpha]
+            }
+        }
+    }
+
     // Integrate the Gaussian over the digital stripe samples on one device
     // axis. The perpendicular samples have a constant response.
     private func blurredStripe(_ coordinate: Int, period: Int, sigma: Double) -> Double {
