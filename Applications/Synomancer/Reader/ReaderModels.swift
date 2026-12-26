@@ -327,6 +327,9 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     // A missing value is a record written by clients that uploaded before publishing the book.
     var originalFileUploaded: Bool?
     var pdfRevisionID: String?
+    var supersededByPDFOriginal: String?
+    var previousPDFOriginal: ReaderBookGeneration?
+    var promotedPDFRevisionID: String?
     // Selecting the original explicitly survives updates from clients that omit this field.
     var preferredEditionID: String?
     var epubRevisionID: String? { preferredEditionID == id ? nil : preferredEditionID }

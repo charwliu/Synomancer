@@ -406,6 +406,12 @@ struct ReaderLibraryTests {
             checkBookList()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-version-management" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFVersionManagement(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--book-folder" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -40416,13 +40422,24 @@ struct ReaderLibraryTests {
         precondition(!unavailable.ready && unavailable.book.pdfRevisionID == latest.id,
                      "Unexpected target \(String(describing: unavailable.revision))")
         precondition(unavailable.revision?.state == .missing, "Missing edition reported as \(String(describing: unavailable.revision?.state))")
-        let fallback = try await recovered.offlineEditions(unavailable).first { $0.id == result.revision.id }!
-        let opened = try await recovered.openOfflineEdition(fallback, report: unavailable)
+        let versionHistory = try await recovered.pdfVersionHistory(for: book.generation)
+        precondition(versionHistory.revisions.first?.id == latest.id && versionHistory.report.book.pdfRevisionID == latest.id)
+        precondition(versionHistory.report.revision?.state == .missing && versionHistory.offlineCopies[latest.id] == nil)
+        let fallback = versionHistory.offlineCopies[result.revision.id]!
+        let opened = try await recovered.openOfflineEdition(fallback, report: versionHistory.report)
         let preserved = try await recovered.readingState(for: book.id)!
         precondition(opened.book.id == result.revision.file.fingerprint && preserved.book.pdfRevisionID == latest.id &&
                      preserved.book.location == unavailable.book.location)
         try await recovered.choosePDFRevision(result.revision.id, for: book.id, expected: latest.id)
-        print("PASS independent offline edition preserves missing target and reading position")
+        let selectedHistory = try await recovered.pdfVersionHistory(for: book.generation)
+        let selectedCopy = selectedHistory.offlineCopies[result.revision.id]!
+        let selectedPreview = try await recovered.openOfflineEdition(selectedCopy, report: selectedHistory.report,
+                                                                      includingSelected: true)
+        let afterPreview = try await recovered.readingState(for: book.id)!
+        precondition(selectedPreview.book.id == result.revision.file.fingerprint)
+        precondition(afterPreview.book.pdfRevisionID == result.revision.id &&
+                     afterPreview.book.location == selectedHistory.report.book.location)
+        print("PASS version history shows missing revisions and previews available copies independently")
         let next = try await recovered.queuePDFEdit(.rotate([pages[1]], 90), input: url, inserted: nil,
                                                      scope: book.generation, expectedParent: result.revision.id, pages: pages)
         let location = try await recovered.importLocations().first { $0.name == "PDF" }!
@@ -41342,6 +41359,134 @@ struct ReaderLibraryTests {
         precondition(manager.fileExists(atPath: movedPath.path) && manager.fileExists(atPath: source.path))
         print("PASS writable Inbox, restart, in-place EPUB, concurrent import, collision, discovery, changed source and revocation")
         print("Linked book folders preserved originals, reading positions and provider paths without importing files")
+    }
+
+    private static func checkPDFVersionManagement(in root: URL) async throws {
+        let files = FileManager.default
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Primary"))
+        let peer = ReaderLibrary(root: root.appending(path: "Replica"))
+        let originalURL = root.appending(path: "Original.pdf")
+        try makePDF(originalURL, pages: 3)
+        let book = try await library.importBook(from: originalURL)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+
+        let revised = root.appending(path: "Reordered.pdf")
+        let reordered = PDFDocument(url: originalURL)!
+        reordered.removePage(at: 1)
+        reordered.exchangePage(at: 0, withPageAt: 1)
+        precondition(reordered.write(to: revised))
+        let parent = try await library.savePDFRevision(from: revised, bookID: book.id, expectedParent: nil,
+                                                       pages: [pages[2], pages[0]])
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 2, pageID: pages[2],
+                                 bounds: CGRect(x: 12, y: 18, width: 28, height: 24), kind: .note, contents: "Page 3")
+        var removed = mark
+        removed.id = UUID().uuidString
+        removed.pageID = pages[1]
+        try await library.addPDFMarks([mark, removed])
+        let kept = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 2), title: "Page 3")
+        let lost = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1, pdfPageID: pages[1]), title: "Page 2")
+        try await library.addBookmark(kept)
+        try await library.addBookmark(lost)
+        let edit = try await library.queuePDFEdit(.rotate([pages[2]], 90), input: revised, inserted: nil,
+                                                 scope: book.generation, expectedParent: parent.id, pages: parent.pages)
+        let embedded = try await library.commitPDFEdit(edit).revision
+        precondition(embedded.embeddedAnnotations?.contains(where: { $0.id == mark.id }) == true)
+        let embeddedFile = try await library.file(for: embedded)
+
+        let childURL = root.appending(path: "Child.pdf")
+        try makePDF(childURL, pages: 1)
+        let child = try await library.savePDFRevision(from: childURL, bookID: book.id, expectedParent: embedded.id,
+                                                      pages: [pages[2]])
+        do {
+            try await library.retirePDFRevision(child.id, in: book.generation)
+            preconditionFailure("Deleted the current revision")
+        } catch ReaderFailure.storage {}
+        do {
+            try await library.retirePDFRevision(parent.id, in: book.generation)
+            preconditionFailure("Deleted a parent revision")
+        } catch ReaderFailure.storage {}
+        let target = ReaderAICitationTarget(label: "Page 1",
+            anchor: .pdfPosition(fingerprint: child.file.fingerprint, pageID: child.pages[0], rect: nil), text: "")
+        let draft = ReaderNoteExcerptDraft(book: book, revision: child.id, target: target, quote: "")
+        _ = try await library.saveExcerpt(draft, comment: "", to: nil, title: "Old revision", operation: UUID())
+        try await library.choosePDFRevision(nil, for: book.id, expected: child.id)
+        do {
+            try await library.retirePDFRevision(child.id, in: book.generation)
+            preconditionFailure("Deleted a cited historical revision")
+        } catch ReaderFailure.storage {}
+
+        let leafURL = root.appending(path: "Leaf.pdf")
+        try makePDF(leafURL, pages: 4)
+        let leaf = try await library.savePDFRevision(from: leafURL, bookID: book.id, expectedParent: nil,
+                                                     pages: ReaderPDFAnchor.originalPages(count: 4))
+        try await library.choosePDFRevision(nil, for: book.id, expected: leaf.id)
+        let first = try await library.pendingCloudChanges()
+        let liveLeaf = first.first { $0.kind == .pdfRevision && $0.id == leaf.id }!
+        let oldBook = first.first { $0.kind == .book && $0.id == book.id }!
+        try await library.retirePDFRevision(leaf.id, in: book.generation)
+        try await library.retirePDFRevision(leaf.id, in: book.generation)
+        let surviving = try await library.pdfRevisions(for: book.id)
+        precondition(Set(surviving.map(\.id)) == Set([parent.id, embedded.id, child.id]))
+        let deleted = try await library.pendingCloudChanges().first { $0.kind == .pdfRevision && $0.id == leaf.id }!
+        let marker = try JSONDecoder().decode(ReaderPDFRevision.self, from: deleted.payload!)
+        precondition(marker.retired == true && marker.file == leaf.file)
+        let remote = { (change: ReaderPendingChange) in ReaderRemoteRecord(change: change, systemFields: Data()) }
+        _ = try await peer.applyCloudCatalogPage([remote(oldBook), remote(deleted)], account: "versions", checkpoint: Data([1]))
+        _ = try await peer.applyCloudCatalogPage([remote(liveLeaf)], account: "versions", checkpoint: Data([2]))
+        let replayed = try await peer.pdfRevision(leaf.id, for: book.id)
+        let visible = try await peer.pdfRevisions(for: book.id)
+        precondition(replayed?.retired == true && visible.isEmpty)
+
+        let oldTarget = ReaderAICitationTarget(label: "Page 3",
+            anchor: .pdfPosition(fingerprint: book.id, pageID: pages[2], rect: nil), text: "")
+        let oldReference = ReaderSourceCitation(source: .book(book.generation, revision: nil), target: oldTarget)
+        let replacement = try await library.replacePDFOriginal(with: embedded.id, in: book.generation)
+        let new = replacement.book
+        precondition(new.id == embedded.file.fingerprint && new.pdfRevisionID == nil && new.previousPDFOriginal == book.generation)
+        precondition(replacement.archivedMarks == 1 && replacement.archivedBookmarks == 1)
+        let state = try await library.snapshot()
+        precondition(state.books.map(\.id) == [new.id])
+        let newMarks = try await library.pdfMarks(for: new.id)
+        let newBookmarks = state.bookmarks
+        precondition(newMarks.count == 1 && newMarks[0].pageIndex == 0 && newMarks[0].pageID == pages[0] &&
+                     newMarks[0].contents == mark.contents && newMarks[0].bounds == mark.bounds)
+        precondition(newBookmarks.count == 1 && newBookmarks[0].location.pageIndex == 0 &&
+                     newBookmarks[0].location.pdfPageID == pages[0] && newBookmarks[0].title == kept.title)
+        let opened = try await library.prepareCitedBookEdition(for: oldReference) { _ in
+            preconditionFailure("An archived local original required a download")
+        }
+        let originalBytes = try Data(contentsOf: originalURL)
+        let archivedBytes = try Data(contentsOf: opened.file)
+        precondition(opened.edition.content == .original && !opened.edition.isCurrent &&
+                     opened.edition.book.id == book.id && archivedBytes == originalBytes)
+        let newFile = try await library.file(for: new)
+        let newBytes = try Data(contentsOf: newFile)
+        let revisedBytes = try Data(contentsOf: embeddedFile)
+        precondition(newBytes == revisedBytes)
+        let revisionReference = ReaderSourceCitation(source: .book(book.generation, revision: child.id.lowercased()),
+                                                     target: target)
+        let cited = try await library.citedBookEdition(for: revisionReference)
+        precondition(cited.content == .pdf(child))
+        do {
+            _ = try await library.replacePDFOriginal(with: child.id, in: book.generation)
+            preconditionFailure("Promoted a version of an archived original twice")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        let archiveHistory = try await library.pdfVersionHistory(for: book.generation)
+        precondition(archiveHistory.report.original.state == .verified &&
+                     archiveHistory.report.book.supersededByPDFOriginal == new.id)
+        let published = try await library.pendingCloudChanges().filter { $0.id != leaf.id }
+        _ = try await peer.applyCloudCatalogPage(published.map(remote), account: "versions", checkpoint: Data([3]))
+        _ = try await peer.applyCloudCatalogPage([remote(oldBook)], account: "versions", checkpoint: Data([4]))
+        let replicaBooks = try await peer.snapshot()
+        precondition(replicaBooks.books.map(\.id) == [new.id] && replicaBooks.bookmarks == newBookmarks)
+        let replicaCitation = try await peer.prepareCitedBookEdition(for: oldReference) { file in
+            guard case .original(let archive) = file else { preconditionFailure("Archive pointed at a revision") }
+            _ = try await peer.installCloudFile(originalURL, for: archive)
+        }
+        let replicaBytes = try Data(contentsOf: replicaCitation.file)
+        precondition(replicaBytes == archivedBytes && !replicaCitation.edition.isCurrent)
+        print("PASS temporary PDF shelves: promotion, stable page migration, exact archived citations, guarded deletion and stale sync replay")
     }
 
     private static func makePDF(_ url: URL, pages: Int, raster: CGImage? = nil) throws {

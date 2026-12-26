@@ -208,6 +208,7 @@ struct ReaderCitedBookEdition: Equatable, Sendable {
     }
 
     var isCurrent: Bool {
+        guard book.supersededByPDFOriginal == nil else { return false }
         let current = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
         return current?.lowercased() == revisionID?.lowercased()
     }

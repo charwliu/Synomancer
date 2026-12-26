@@ -462,7 +462,11 @@ actor ReaderLibrary {
 
     func snapshot() throws -> ReaderLibrarySnapshot {
         let database = try store()
-        let books = try database.read(.book, as: ReaderBook.self)
+        let catalog = try database.read(.book, as: ReaderBook.self)
+        let knownBooks = Set(catalog.map(\.id))
+        let books = catalog.filter { book in
+            book.supersededByPDFOriginal.map { !knownBooks.contains($0) } ?? true
+        }
         let uploaded = try database.uploadedReadingFiles()
         let cloudBooks = Set(books.lazy.filter { book in
             book.originalFileUploaded != false && uploaded.books.contains(book.id)
@@ -1731,7 +1735,8 @@ actor ReaderLibrary {
             guard fingerprint == book.id, size == book.bytes else { throw ReaderFailure.externalBookChanged }
             return url
         }
-        if try store().bookFolderPath(for: book.generation) == nil, let url = try managedOriginal(for: book) {
+        let hasLinkedOriginal = try store().bookFolderPath(for: book.generation) != nil
+        if book.supersededByPDFOriginal != nil || !hasLinkedOriginal, let url = try managedOriginal(for: book) {
             try Self.verifyBookFile(url, ReaderFileIdentity(book))
             return url
         }
@@ -1757,7 +1762,8 @@ actor ReaderLibrary {
                 return url
             }
         }
-        if try store().bookFolderPath(for: book.generation) == nil, let url = try managedOriginal(for: book) {
+        let hasLinkedOriginal = try store().bookFolderPath(for: book.generation) != nil
+        if book.supersededByPDFOriginal != nil || !hasLinkedOriginal, let url = try managedOriginal(for: book) {
             try Self.verifyBookFile(url, ReaderFileIdentity(book))
             return url
         }
@@ -1850,11 +1856,14 @@ actor ReaderLibrary {
         return revision
     }
 
-    func pdfRevisions(for bookID: String) throws -> [ReaderPDFRevision] {
+    func pdfRevisions(for bookID: String, includingRetired: Bool = false) throws -> [ReaderPDFRevision] {
         let database = try store()
         guard let book = try database.read(.book, id: bookID, as: ReaderBook.self) else { return [] }
         return try database.read(.pdfRevision, as: ReaderPDFRevision.self)
-            .filter { $0.bookID == bookID && ($0.libraryGeneration ?? 0) == book.generation.number }
+            .filter {
+                $0.bookID == bookID && ($0.libraryGeneration ?? 0) == book.generation.number
+                    && (includingRetired || $0.retired != true || $0.id == book.pdfRevisionID)
+            }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -1884,7 +1893,7 @@ actor ReaderLibrary {
         let content: ReaderCitedBookEdition.Content
         if let revisionID {
             if book.format == .pdf {
-                let revisions = try pdfRevisions(for: book.id)
+                let revisions = try pdfRevisions(for: book.id, includingRetired: true)
                 let direct = sameGeneration ? revisions.filter { $0.id.lowercased() == revisionID } : []
                 guard direct.count <= 1 else { throw missing }
                 if let exact = direct.first {
@@ -2490,7 +2499,8 @@ actor ReaderLibrary {
             guard book.pdfRevisionID == expected else { throw ReaderFailure.pdfRevisionChanged }
             if book.pdfRevisionID == id { return }
             if let id {
-                guard let revision = try pdfRevision(id, for: bookID) else { throw ReaderFailure.missingBook }
+                guard let revision = try pdfRevision(id, for: bookID), revision.retired != true
+                else { throw ReaderFailure.missingBook }
                 _ = try file(for: revision)
             }
             book.pdfRevisionID = id
@@ -4250,6 +4260,7 @@ actor ReaderLibrary {
         let stem = String(name.dropLast(4))
         return try database.read(.book, as: ReaderBook.self).compactMap { book in
             guard book.format == .pdf, book.removedAt == nil, try !database.isClosed(book.generation),
+                  (book.supersededByPDFOriginal == nil || book.id == stem),
                   book.pdfImportName.map(ReaderNoteWikiLink.key) == name || book.id == stem
                     || ReaderNoteWikiLink.key(book.title) == stem || ReaderNoteWikiLink.key(book.title) == name
                     || book.originalTitle.map(ReaderNoteWikiLink.key) == stem else { return nil }
@@ -5809,9 +5820,13 @@ actor ReaderLibrary {
         let uploaded = includeCloud ? try database.uploadedReadingFiles() : nil
         let scope = book.generation
         if !revision {
-            let ref = try database.bookFolderPath(for: scope).map { try ReaderBookFolder.Reference(key: $0) }
-            return .init(revision: nil, identity: try pdfWriteback(book)?.output ?? .init(book), format: book.format,
-                         managed: Self.fileURL(book, in: try root().appending(path: "Books", directoryHint: .isDirectory)),
+            let managed = Self.fileURL(book, in: try root().appending(path: "Books", directoryHint: .isDirectory))
+            let archived = book.supersededByPDFOriginal != nil
+            let useArchive = archived && (FileManager.default.isReadableFile(atPath: managed.path) ||
+                                          uploaded?.books.contains(book.id) == true)
+            let ref = try useArchive ? nil : database.bookFolderPath(for: scope).map { try ReaderBookFolder.Reference(key: $0) }
+            let identity = try archived ? ReaderFileIdentity(book) : pdfWriteback(book)?.output ?? .init(book)
+            return .init(revision: nil, identity: identity, format: book.format, managed: managed,
                          reference: ref, cloud: book.originalFileUploaded != false && uploaded?.books.contains(book.id) == true)
         }
         guard let id = book.pdfRevisionID ?? book.epubRevisionID else { return nil }
@@ -6250,7 +6265,9 @@ actor ReaderLibrary {
             let date: Date
             switch row.request {
             case .original: continue
-            case .pdf(let pdf): date = pdf.createdAt
+            case .pdf(let pdf):
+                guard pdf.retired != true else { continue }
+                date = pdf.createdAt
             case .epub(let epub): date = epub.createdAt
             }
             let candidate = ExpectedFile(revision: row.id, identity: row.identity, format: row.format,
@@ -6262,14 +6279,262 @@ actor ReaderLibrary {
         return choices.sorted { $0.date > $1.date }
     }
 
-    func openOfflineEdition(_ item: OfflineEdition, report: ReaderBookFolder.Availability) async throws -> ReaderDirectBook {
+    func retirePDFRevision(_ id: String, in scope: ReaderBookGeneration) throws {
+        let database = try store()
+        try database.transaction {
+            let book = try offlineBook(scope, partition: partitionRevision)
+            guard let revision = try pdfRevision(id, for: book.id) else { throw ReaderFailure.missingBook }
+            guard book.pdfRevisionID != id else {
+                throw ReaderFailure.storage(String(appLocalized: "不能删除当前版本。"))
+            }
+            guard revision.retired != true else { return }
+            let revisions = try pdfRevisions(for: book.id)
+            guard !revisions.contains(where: { $0.parentID == id }),
+                  try !database.pendingPDFEdits(for: book.id).contains(where: { $0.scope == scope && $0.parentID == id })
+            else { throw ReaderFailure.storage(String(appLocalized: "此版本还有子修订。")) }
+            let citationIDs = [id] + (revision.restoredCitationSources ?? []).compactMap(\.revision)
+            let otherPages = Set(revisions.lazy.filter { $0.id != id }.flatMap(\.pages))
+            let uniquePages = Set(revision.pages.filter { ReaderPDFAnchor.originalIndex(of: $0) == nil }).subtracting(otherPages)
+            guard try !citationIDs.contains(where: database.referencesPDFRevision),
+                  try !hasPDFPageReferences(uniquePages, in: scope, database: database)
+            else { throw ReaderFailure.storage(String(appLocalized: "此版本仍被引用。")) }
+            var retired = revision
+            retired.retired = true
+            try database.save(retired, kind: .pdfRevision, id: id)
+        }
+    }
+
+    private func hasPDFPageReferences(_ pages: Set<String>, in scope: ReaderBookGeneration,
+                                      database: ReaderDatabase) throws -> Bool {
+        guard !pages.isEmpty else { return false }
+        if try pdfMarks(for: scope, database: database).contains(where: { $0.pageID.map(pages.contains) ?? false }) {
+            return true
+        }
+        return try database.read(.bookmark, as: ReaderBookmark.self).contains {
+            $0.bookID == scope.bookID && ($0.libraryGeneration ?? 0) == scope.number &&
+                ($0.location.pdfPageID.map(pages.contains) ?? false)
+        }
+    }
+
+    struct PDFOriginalReplacement: Sendable {
+        let book: ReaderBook
+        let archivedMarks: Int
+        let archivedBookmarks: Int
+    }
+
+    func replacePDFOriginal(with id: String, in scope: ReaderBookGeneration) async throws -> PDFOriginalReplacement {
+        guard directSource == nil else { throw ReaderFailure.invalidFormat }
+        let partition = partitionRevision
+        let old = try offlineBook(scope, partition: partition)
+        guard old.supersededByPDFOriginal == nil,
+              let revision = try pdfRevision(id, for: scope.bookID), revision.retired != true,
+              revision.file.fingerprint != old.id else { throw ReaderFailure.pdfRevisionChanged }
+
+        let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
+        let stage = directory.appending(path: ".\(UUID().uuidString).promotion")
+        let archive = directory.appending(path: ".\(UUID().uuidString).archive")
+        defer {
+            try? FileManager.default.removeItem(at: stage)
+            try? FileManager.default.removeItem(at: archive)
+        }
+        if try await !copyLinkedRevisionForBackup(revision, to: stage) {
+            let source = try file(for: revision)
+            try Self.checkPDFEditIdentity(Self.copyAndHash(source: source, destination: stage), matches: revision.file)
+        }
+
+        let oldDestination = Self.fileURL(old, in: directory)
+        if FileManager.default.fileExists(atPath: oldDestination.path) {
+            try Self.verifyBookFile(oldDestination, .init(old))
+        } else if try await !copyLinkedOriginalForBackup(old, to: archive) {
+            let source = try await originalForReading(old)
+            try Self.checkPDFEditIdentity(Self.copyAndHash(source: source, destination: archive), matches: .init(old))
+        }
+
+        let prepared = try await prepareCatalogBook(at: stage, filename: old.pdfImportName ?? "Document.pdf",
+            fingerprint: revision.file.fingerprint, size: revision.file.bytes, partition: partition,
+            external: false, requireNew: true)
+        guard prepared.1 != nil else { throw ReaderFailure.invalidFormat }
+        let document = try Self.editablePDF(at: stage, pages: revision.pages)
+        let order = ReaderPDFPageOrder(revision.pages)
+        let database = try store()
+        var published = [URL]()
+        do {
+            return try database.transaction {
+                try Task.checkCancellation()
+                var original = try offlineBook(scope, partition: partition)
+                guard original.supersededByPDFOriginal == nil,
+                      try pdfRevision(id, for: old.id) == revision,
+                      try database.read(.book, id: prepared.0.id, as: ReaderBook.self) == nil,
+                      try database.latestClosedGeneration(for: prepared.0.id) == prepared.0.libraryGeneration.map({ $0 - 1 }),
+                      try !database.pendingPDFEdits(for: old.id).contains(where: { $0.scope == scope })
+                else { throw ReaderFailure.pdfRevisionChanged }
+
+                var book = prepared.0
+                book.title = original.title
+                book.author = original.author
+                book.language = original.language
+                book.metadataEdited = original.metadataEdited
+                book.status = original.status
+                book.lastReadAt = original.lastReadAt
+                book.location = Self.promotedLocation(original.location, order: order)
+                book.previousPDFOriginal = scope
+                book.promotedPDFRevisionID = id
+                let marks = try migratePDFMarks(to: &book, from: scope, revision: revision, document: document,
+                                                order: order, database: database)
+                var archivedBookmarks = 0
+                for bookmark in try database.read(.bookmark, as: ReaderBookmark.self)
+                where bookmark.bookID == old.id && (bookmark.libraryGeneration ?? 0) == scope.number {
+                    guard let location = Self.promotedLocation(bookmark.location, order: order) else {
+                        archivedBookmarks += 1
+                        continue
+                    }
+                    let copy = ReaderBookmark(bookID: book.id, location: location, title: bookmark.title,
+                        createdAt: bookmark.createdAt, libraryGeneration: book.libraryGeneration,
+                        hasCustomTitle: bookmark.hasCustomTitle)
+                    try database.save(copy, kind: .bookmark, id: copy.id)
+                }
+                for entry in try database.read(.membership, as: ReaderCollectionEntry.self)
+                where entry.bookID == old.id && (entry.libraryGeneration ?? 0) == scope.number {
+                    guard try database.read(.collection, id: entry.collectionID, as: ReaderCollection.self) != nil else { continue }
+                    var copy = ReaderCollectionEntry(collectionID: entry.collectionID, bookID: book.id, order: entry.order,
+                                                     libraryGeneration: book.libraryGeneration)
+                    if let key = entry.orderKey, entry.hasValidOrderKey {
+                        var updated = Data(key.dropLast(entry.bookID.utf8.count + 1))
+                        updated.append(contentsOf: book.id.utf8)
+                        updated.append(128)
+                        copy.orderKey = updated
+                    }
+                    try database.save(copy, kind: .membership, id: copy.id)
+                }
+                original.supersededByPDFOriginal = book.id
+                // A folder-only original now also has a managed copy for citation downloads.
+                try database.save(book, kind: .book, id: book.id)
+                try database.save(original, kind: .book, id: original.id)
+
+                for (source, target, identity) in [(archive, oldDestination, ReaderFileIdentity(old)),
+                                                  (stage, Self.fileURL(book, in: directory), revision.file)] {
+                    if !FileManager.default.fileExists(atPath: target.path) {
+                        try FileManager.default.moveItem(at: source, to: target)
+                        published.append(target)
+                    }
+                    try Self.verifyBookFile(target, identity)
+                }
+                return .init(book: book, archivedMarks: marks, archivedBookmarks: archivedBookmarks)
+            }
+        } catch {
+            for file in published { try? FileManager.default.removeItem(at: file) }
+            throw error
+        }
+    }
+
+    private static func checkPDFEditIdentity(_ actual: (String, Int64), matches expected: ReaderFileIdentity) throws {
+        guard actual == (expected.fingerprint, expected.bytes) else { throw ReaderBookFolder.Failure.fileChanged }
+    }
+
+    private static func promotedLocation(_ source: ReaderLocation?, order: ReaderPDFPageOrder) -> ReaderLocation? {
+        guard var location = source, let index = order.index(for: location) else { return nil }
+        location.pageIndex = index
+        location.pdfPageID = ReaderPDFAnchor.originalID(at: index)
+        location.progression = Double(index + 1) / Double(order.ids.count)
+        location.reachedPublicationEnd = nil
+        return location
+    }
+
+    private func migratePDFMarks(to book: inout ReaderBook, from scope: ReaderBookGeneration,
+                                 revision: ReaderPDFRevision, document: PDFDocument, order: ReaderPDFPageOrder,
+                                 database: ReaderDatabase) throws -> Int {
+        let marks = try pdfMarks(for: scope, database: database)
+        let live = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
+        let embedded = Dictionary(grouping: revision.embeddedAnnotations ?? [], by: \.pageID)
+        var adopted: [String: ReaderPDFMark] = [:]
+        for (index, pageID) in order.ids.enumerated() {
+            try Task.checkCancellation()
+            guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
+            let manifest = Dictionary(uniqueKeysWithValues: (embedded[pageID] ?? []).map { ($0.name, $0) })
+            let originals = ReaderPDFAnchor.originalIndex(of: pageID).map {
+                ReaderPDFAnnotations.originals(on: page, index: $0, scope: scope)
+            } ?? []
+            let oldIDs = Dictionary(uniqueKeysWithValues: originals.map { (ObjectIdentifier($0.annotation), $0.mark.id) })
+            for (annotation, native) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation) {
+                let snapshot = (annotation.value(forAnnotationKey: .name) as? String).flatMap { manifest[$0] }
+                let sourceID = snapshot?.id ?? oldIDs[ObjectIdentifier(annotation)]
+                if let sourceID, let mark = live[sourceID], order.index(for: mark) == index {
+                    if mark.nativeOriginID != nil {
+                        adopted[sourceID] = native
+                    } else {
+                        // The copy must retain its Synomancer annotation style.
+                        try database.remove(.pdfMark, id: native.id)
+                    }
+                } else if let sourceID, try database.hasRecordHistory(.pdfMark, id: sourceID) {
+                    try database.remove(.pdfMark, id: native.id)
+                } else if snapshot != nil {
+                    throw ReaderFailure.storage(String(appLocalized: "请先同步此版本的批注，再替换原件。"))
+                } else {
+                    try database.save(native, kind: .pdfMark, id: native.id)
+                }
+            }
+        }
+        book.nativePDFAnnotationVersion = ReaderPDFAnnotations.originalVersion
+        book.nativePDFDrawingAnnotationsAdopted = true
+        book.nativePDFInkGeometryAdopted = true
+        book.nativePDFShapeGeometryAdopted = true
+        var archived = 0
+        for mark in marks {
+            guard let index = order.index(for: mark) else {
+                archived += 1
+                continue
+            }
+            let native = adopted[mark.id]
+            let id = native?.id ?? UUID().uuidString
+            guard var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(mark)) as? [String: Any] else {
+                throw ReaderFailure.invalidCloudData
+            }
+            fields["id"] = id
+            fields["bookID"] = book.id
+            fields["libraryGeneration"] = book.libraryGeneration
+            fields["pageIndex"] = index
+            fields["pageID"] = ReaderPDFAnchor.originalID(at: index)
+            fields["nativeOriginID"] = native?.nativeOriginID
+            // Native stamp flags refer to appearances in the original PDF.
+            if native == nil {
+                fields.removeValue(forKey: "nativeStampName")
+                fields.removeValue(forKey: "nativeStampSignature")
+            }
+            let payload = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+            try ReaderCloudMerge.decode(.init(kind: .pdfMark, id: id, version: id, payload: payload))
+            try database.savePayload(payload, kind: .pdfMark, id: id)
+        }
+        return archived
+    }
+
+    struct PDFVersionHistory: Sendable {
+        let report: ReaderBookFolder.Availability
+        let revisions: [ReaderPDFRevision]
+        let offlineCopies: [String: OfflineEdition]
+    }
+
+    func pdfVersionHistory(for scope: ReaderBookGeneration) async throws -> PDFVersionHistory {
+        let report = try await fileAvailability(scope)
+        guard report.book.format == .pdf else { throw ReaderFailure.missingBook }
+        let revisions = try pdfRevisions(for: scope.bookID)
+        var copies = Dictionary(uniqueKeysWithValues: try offlineEditions(report).map { ($0.id, $0) })
+        if let id = report.book.pdfRevisionID, let revision = revisions.first(where: { $0.id == id }),
+           let current = report.revision, current.state == .verified, let url = current.url {
+            copies[id] = .init(id: id, date: revision.createdAt, format: .pdf, url: url, identity: revision.file)
+        }
+        return .init(report: report, revisions: revisions, offlineCopies: copies)
+    }
+
+    func openOfflineEdition(_ item: OfflineEdition, report: ReaderBookFolder.Availability,
+                            includingSelected: Bool = false) async throws -> ReaderDirectBook {
         try checkTarget(report.book, partition: report.partition)
         let scope = report.book.generation
         let ref = try revisionReference(item.id, scope: scope)
         let access = try ref.flatMap { try linkedBookFolder($0.location)?.access }
         func verify() throws {
             try checkTarget(report.book, partition: report.partition)
-            guard item.id != report.book.pdfRevisionID, item.id != report.book.epubRevisionID,
+            guard try pdfRevision(item.id, for: scope.bookID)?.retired != true,
+                  includingSelected || (item.id != report.book.pdfRevisionID && item.id != report.book.epubRevisionID),
                   let row = try legacyRevisions()[scope]?.first(where: { $0.id == item.id }),
                   row.identity == item.identity, !ReaderBookFolder.placeholder(item.url),
                   try revisionReference(item.id, scope: scope)?.key == ref?.key else { throw ReaderBookFolder.Failure.fileChanged }
@@ -6289,7 +6554,8 @@ actor ReaderLibrary {
     func openVerifiedOriginal(_ report: ReaderBookFolder.Availability) async throws -> ReaderDirectBook {
         try checkTarget(report.book, partition: report.partition)
         let url = try await originalForReading(report.book)
-        let source = try linkedOriginal(for: report.book)?.source ?? ReaderImportSource(url)
+        let linked = try? linkedOriginal(for: report.book)?.source
+        let source = if let linked, linked.url == url { linked } else { ReaderImportSource(url) }
         let direct = try await Self.openDirect(source, storage: root().appending(path: "Original Previews"))
         try checkTarget(report.book, partition: report.partition)
         guard direct.book.id == report.book.id else { throw ReaderBookFolder.Failure.fileChanged }

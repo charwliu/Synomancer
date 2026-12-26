@@ -12,6 +12,8 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     var restoredCitationSources: [ReaderRestoredBookSource]?
     // Absent on legacy records backed by CloudKit file assets.
     var folderBacked: Bool?
+    // Keep the immutable file identity available for a reference from an offline device.
+    var retired: Bool?
 
     static let maximumPages = 12_000
 }

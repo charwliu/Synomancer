@@ -1218,6 +1218,26 @@ final class ReaderDatabase {
     }
     #endif
 
+    // Revision UUIDs occur in citations, embeds, note history and AI sources. Check encoded
+    // records as well as staged records so an unapplied citation can protect its edition.
+    func referencesPDFRevision(_ id: String) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM (
+                SELECT kind, payload FROM reader_records
+                UNION ALL
+                SELECT kind, payload FROM reader_cloud_inbox
+            ) WHERE kind != 'pdfRevision' AND instr(lower(CAST(payload AS TEXT)), ?1) > 0
+            LIMIT 1
+            """) { statement in
+            try bind(id.lowercased(), at: 1, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
     func read<Value: Decodable>(_ kind: ReaderRecordKind, as type: Value.Type) throws -> [Value] {
         try withStatement("SELECT payload FROM reader_records WHERE kind = ?") { statement in
             try bind(kind.rawValue, at: 1, statement)
@@ -2088,6 +2108,7 @@ final class ReaderDatabase {
                     payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: change.payload)
                 } else if kind.isFileRevision {
                     payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: local.payload, kind: kind)
+                    payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: change.payload, kind: kind)
                 }
                 if kind.tracksCollectionLifecycle {
                     let newerLifecycle = ReaderCollectionVersion.epoch(of: local) > ReaderCollectionVersion.epoch(of: change)

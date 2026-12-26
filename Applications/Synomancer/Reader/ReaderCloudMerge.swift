@@ -42,6 +42,18 @@ enum ReaderCloudMerge {
                   book.manualStatusRevision.map({ $0.sequence > 0 }) ?? true else {
                 throw ReaderFailure.invalidCloudData
             }
+            if let successor = book.supersededByPDFOriginal,
+               book.format != .pdf || !isFingerprint(successor) || successor == book.id {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let previous = book.previousPDFOriginal,
+               book.format != .pdf || !previous.isValid || previous.bookID == book.id {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let revision = book.promotedPDFRevisionID,
+               UUID(uuidString: revision) == nil || book.previousPDFOriginal == nil {
+                throw ReaderFailure.invalidCloudData
+            }
             if let edition = book.preferredEditionID,
                book.format != .azw3 || (edition != book.id && UUID(uuidString: edition) == nil) {
                 throw ReaderFailure.invalidCloudData
@@ -558,7 +570,8 @@ enum ReaderCloudMerge {
         let sameGeneration = sameBookGeneration(fields, prior)
         if sameGeneration {
             try retainCitationSources(in: &fields, from: prior)
-            for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName"] where fields[key] == nil || fields[key] is NSNull {
+            for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName",
+                        "supersededByPDFOriginal", "previousPDFOriginal", "promotedPDFRevisionID"] where fields[key] == nil || fields[key] is NSNull {
                 fields[key] = prior[key]
             }
             let uploadKey = "originalFileUploaded"
@@ -600,6 +613,9 @@ enum ReaderCloudMerge {
         let incoming = fields
         if kind.isFileRevision, prior["folderBacked"] as? Bool == true {
             fields["folderBacked"] = NSNumber(value: true)
+        }
+        if kind == .pdfRevision, prior["retired"] as? Bool == true {
+            fields["retired"] = NSNumber(value: true)
         }
         try retainCitationSources(in: &fields, from: prior)
         guard fields != incoming else { return payload }

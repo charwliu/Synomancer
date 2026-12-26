@@ -296,6 +296,7 @@ struct ReaderLibraryView: View {
     @State private var monitorSession = UUID()
     @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
     @State private var editingEditions: ReaderBook?
+    @State private var managingPDFVersions: ReaderBook?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
     @State private var bookList = ReaderBookList()
@@ -997,6 +998,7 @@ struct ReaderLibraryView: View {
         pendingDeletion = nil
         creatingCollection = false
         editingEditions = nil
+        managingPDFVersions = nil
         editionSwitch = nil
         showingRecoveredNotes = false
         perform(sync: false) {}
@@ -1020,6 +1022,18 @@ struct ReaderLibraryView: View {
                     route(.original(original, account: cloud.libraryRevision), for: book)
                 } else {
                     readingTabs.open(original)
+                }
+            }
+        }
+        .sheet(item: $managingPDFVersions) { book in
+            if let snapshotLibrary, let account = snapshotRevision {
+                ReaderPDFVersionsView(book: book, library: snapshotLibrary, account: account) { edition in
+                    guard account == cloud.libraryRevision else { return }
+                    if usesReadingWindows {
+                        route(.original(edition, account: account), for: book)
+                    } else {
+                        readingTabs.open(edition)
+                    }
                 }
             }
         }
@@ -1517,6 +1531,9 @@ struct ReaderLibraryView: View {
                         if book.removedAt == nil {
                             Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
                             Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
+                            if book.format == .pdf {
+                                Button("管理版本…", systemImage: "clock.arrow.circlepath") { managingPDFVersions = book }
+                            }
                         }
                         HStack {
                             if book.removedAt == nil {

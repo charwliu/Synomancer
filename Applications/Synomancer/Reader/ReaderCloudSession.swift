@@ -537,9 +537,21 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                     let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: bytes)
                     if let parent = revision.parentID, try await !library.isPDFRevisionOnCloud(parent) { continue }
                     if revision.folderBacked != true {
-                        let source = try await library.file(for: revision)
-                        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
-                        try await upload(revision.file, for: scope, from: source, using: engine)
+                        let source: URL?
+                        if revision.retired == true {
+                            // Publishing a retirement never requires re-downloading discarded bytes.
+                            if original.systemFields?.isEmpty == false {
+                                source = nil
+                            } else {
+                                source = try? await library.file(for: revision)
+                            }
+                        } else {
+                            source = try await library.file(for: revision)
+                        }
+                        if let source {
+                            let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+                            try await upload(revision.file, for: scope, from: source, using: engine)
+                        }
                     }
                 }
                 if change.kind == .noteAttachment, let bytes = change.payload {
