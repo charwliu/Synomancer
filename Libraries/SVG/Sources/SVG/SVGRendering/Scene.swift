@@ -871,12 +871,11 @@ final class SceneBuilder {
         let halfWidth = stroke.width / 2
         let pad: Point2D
         switch shape {
-        case "rect":
-            pad = .init(halfWidth, halfWidth)
-        case "circle", "ellipse":
-            // A smooth oval's outer stroke is the oval expanded by the viewport pen.
+        case "rect", "circle", "ellipse":
+            // The local axis extrema lie on the offset sides or curve tangents.
+            // A rectangle's corner joins stay within those side offsets.
             let toUser = try Geometry64.inverse(strokePen(world, nonScaling: nonScaling))
-            pad = roundStrokePadding(halfWidth, toUser: toUser)
+            pad = roundPenPadding(halfWidth, toUser: toUser)
         default:
             guard path.count == 2, case .move(let start) = path[0], case .line(let end) = path[1] else {
                 return try measure.strokeBounds(stroke)
@@ -896,7 +895,7 @@ final class SceneBuilder {
         return .init(a: pen.a, b: pen.b, c: pen.c, d: pen.d, tx: 0, ty: 0)
     }
 
-    private func roundStrokePadding(_ halfWidth: Double, toUser: Affine2D) -> Point2D {
+    private func roundPenPadding(_ halfWidth: Double, toUser: Affine2D) -> Point2D {
         // The pen disk becomes an ellipse with axis extents given by the row norms.
         .init(halfWidth * hypot(toUser.a, toUser.c), halfWidth * hypot(toUser.b, toUser.d))
     }
@@ -907,7 +906,7 @@ final class SceneBuilder {
         // the stroking coordinate space to user space without translation.
         let toUser = try Geometry64.inverse(toPen)
         if cap == .round {
-            return roundStrokePadding(halfWidth, toUser: toUser)
+            return roundPenPadding(halfWidth, toUser: toUser)
         }
         let delta = toPen.map(segment)
         let length = hypot(delta.x, delta.y)

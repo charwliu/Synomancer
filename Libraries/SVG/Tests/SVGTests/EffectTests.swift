@@ -159,6 +159,33 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxMapsNonScalingRectangleStrokeFromViewport() throws {
+        for (width, height, corner, transform, join, radius) in [
+            (24, 24, 0, "scale(2 4)", "miter", 15.0),
+            (16, 36, 0, "matrix(2 -1 1 1 2 72)", "miter", 8 + 4 * sqrt(2.0)),
+            (16, 36, 0, "matrix(2 -1 1 1 2 72)", "bevel", 8 + 4 * sqrt(2.0)),
+            (36, 14, 5, "translate(240 0) scale(-1 1) matrix(2 -1 1 1 2 72)", "round", 7 + 4 * sqrt(5.0)),
+        ] {
+            let drawing = try scene("""
+            <g transform="\(transform)">
+              <rect x="\(50 - width / 2)" y="\(24 - height / 2)" width="\(width)" height="\(height)" rx="\(corner)"
+                    stroke="blue" stroke-width="24" stroke-linejoin="\(join)" vector-effect="non-scaling-stroke"
+                    clip-path="circle() stroke-box"/>
+            </g>
+            """)
+            let clip = try XCTUnwrap(groups(drawing).first?.clip, join)
+            guard case .path(let path, _, _)? = drawing.definitions[clip]?.first else {
+                XCTFail("Missing rectangle clip for \(transform) / \(join)")
+                continue
+            }
+            let bounds = try PathMeasure(path, tolerance: 0.05).bounds
+            XCTAssertEqual(bounds.origin.x, 50 - radius, accuracy: 1e-10, join)
+            XCTAssertEqual(bounds.origin.y, 24 - radius, accuracy: 1e-10, join)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10, join)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10, join)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

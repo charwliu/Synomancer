@@ -3305,6 +3305,25 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [圆与椭圆几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百七十八阶段 非缩放矩形的圆形裁剪
+
+复核 `circle-shorthand-with-stroke-box.svg` 的矩形描边框，并增加带非缩放描边和仿射变换
+的独立对照。一块 24 × 24 的矩形使用描边宽 24 与 `scale(2 4)`。旧实现把视口半线宽
+12 直接加到局部几何，生成半径 24 的裁剪圆。视口画笔投影回局部坐标的轴向半径是
+`(6, 3)`，因此正确的裁剪半径为 15。像素 `(133,96)` 的 Alpha 由 255 变为 0，描边内
+的 `(126,96)` 保持 Alpha 255。
+
+矩形、圆角矩形及圆和椭圆共用画笔投影。直角矩形在视口中的描边极值来自各边的
+偏移线，连接处位于这些偏移线围成的区域内。圆角矩形在轴向极值处使用曲线切向对应
+的偏移。斜切对照的逆矩阵两行为 `(1/3, −1/3)` 和 `(1/3, 2/3)`，半线宽 12 的画笔
+沿两轴分别扩出 `4√2` 和 `4√5`。几何对照验证非等比缩放、斜切和镜像下的尖角、斜角
+与圆角，像素对照分别与显式裁剪圆逐字节比较。
+[SVG 2 非缩放描边](https://www.w3.org/TR/SVG2/painting.html#VectorEffectProperty) ·
+[SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+[矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
