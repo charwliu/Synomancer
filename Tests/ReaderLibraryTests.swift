@@ -704,6 +704,7 @@ struct ReaderLibraryTests {
         }
         try checkSyncJournal(temporary.appending(path: "sync.sqlite"))
         try checkCloudMerge(temporary.appending(path: "merge.sqlite"), book: one, other: two, collection: collection)
+        try checkNativeStampCloudConflict(book: one)
         try await checkRevisionDetailsAndCloudRecords(in: temporary.appending(path: "Revision Details"))
         try await checkEbookMarkConflicts(temporary.appending(path: "Ebook Annotation Conflicts"))
         try checkReadingPositionCompatibility(temporary.appending(path: "position-locator.sqlite"), id: one.id)
@@ -38995,6 +38996,34 @@ struct ReaderLibraryTests {
         precondition(members.isEmpty)
         let membershipChanges = try reopened.pendingChanges(limit: 20).filter { $0.kind == .membership }
         precondition(membershipChanges.count == 1 && membershipChanges.first?.payload == nil)
+    }
+
+    private static func checkNativeStampCloudConflict(book: ReaderBook) throws {
+        let stamp = ReaderPDFStamp(text: "For review", standard: nil, color: .init(red: 0, green: 0, blue: 0, alpha: 1))
+        let origin = ReaderPDFMark.originalIdentity(pageID: ReaderPDFAnchor.originalID(at: 0), annotation: "stamp")
+        for isSignature in [false, true] {
+            let id = ReaderPDFMark.nativeID(origin, for: book.generation)
+            var mark = ReaderPDFMark(id: id, bookID: book.id, pageIndex: 0, pageID: ReaderPDFAnchor.originalID(at: 0),
+                                     bounds: CGRect(x: 10, y: 10, width: 80, height: 30),
+                                     kind: .stamp, contents: stamp.annotationContents,
+                                     nativeOriginID: origin, stamp: stamp, nativeStampName: "Custom",
+                                     nativeStampSignature: isSignature ? true : nil)
+            let base = try JSONEncoder().encode(mark)
+            mark.bounds.origin.x += 10
+            let local = try remote(mark, kind: .pdfMark, id: id, version: "local-edit").change
+            mark.bounds.origin.y += 10
+            let incoming = try remote(mark, kind: .pdfMark, id: id, version: "remote-edit").change
+            try ReaderCloudMerge.decode(local)
+            try ReaderCloudMerge.decode(incoming)
+            let merged = try ReaderCloudMerge.merge(local: local, remote: incoming, base: base)
+            precondition(merged.payload == incoming.payload)
+            let copy = merged.conflict!
+            try ReaderCloudMerge.decode(copy)
+            let decoded = try JSONDecoder().decode(ReaderPDFMark.self, from: copy.payload!)
+            precondition(decoded.id != id && decoded.nativeOriginID == nil && decoded.nativeStampName == nil)
+            precondition(decoded.nativeStampSignature == nil && decoded.stamp == stamp)
+            precondition(decoded.contents == mark.contents && decoded.bounds.origin.y == 10)
+        }
     }
 
     private static func checkRevisionDetailsAndCloudRecords(in root: URL) async throws {

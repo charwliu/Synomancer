@@ -657,6 +657,11 @@ enum ReaderCloudMerge {
         let id = SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
         copy["id"] = id as NSString
         copy.removeValue(forKey: "nativeOriginID")
+        if local.kind == .pdfMark {
+            // A conflict copy has its own stamp payload and no annotation in the original PDF.
+            copy.removeValue(forKey: "nativeStampName")
+            copy.removeValue(forKey: "nativeStampSignature")
+        }
         return ReaderPendingChange(kind: local.kind, id: id, version: losingVersion,
                                    payload: try JSONSerialization.data(withJSONObject: copy, options: .sortedKeys))
     }
