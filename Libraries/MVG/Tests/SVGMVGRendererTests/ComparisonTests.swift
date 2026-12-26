@@ -2155,6 +2155,66 @@ extension ComparisonTests {
         }
     }
 
+    func testNonExpandingDropShadowIntersectsExistingFractionalCrop() async throws {
+        let input = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
+        let sharedEdge = CGRect(x: 8.5, y: 12.5, width: 12, height: 6)
+        let inset = CGRect(x: 8.75, y: 10.75, width: 11.5, height: 9.5)
+        let narrow = CGRect(x: 8.75, y: 13.25, width: 8, height: 4)
+        let sliver = CGRect(x: 10.25, y: 10.5, width: 0.25, height: 10)
+        let adjacent = CGRect(x: 10.5, y: 10.5, width: 8, height: 10)
+        let solid = CGRect(x: 12, y: 12, width: 8, height: 8)
+        let shadowOnly = CGRect(x: 20.5, y: 11.5, width: 4, height: 9)
+
+        func area(_ box: CGRect) -> String {
+            #"x="\#(box.minX)" y="\#(box.minY)" width="\#(box.width)" height="\#(box.height)""#
+        }
+        func flood(_ box: CGRect) -> String {
+            #"<feFlood \#(area(box)) flood-color="red" flood-opacity="0.5"/>"#
+        }
+        func shadow(_ box: CGRect, dx: Int = 0, sigma: Int = 0, opacity: Double = 0.75, result: String = "ink") -> String {
+            #"<feDropShadow \#(area(box)) dx="\#(dx)" dy="0" stdDeviation="\#(sigma)" flood-color="blue" flood-opacity="\#(opacity)" result="\#(result)"/>"#
+        }
+        typealias Pixel = (Int, Int) -> [UInt8]
+        func expected(_ foreground: CGRect, output: CGRect, shadowOffset: Double = 0, opacity: Double = 0.75) -> Pixel {
+            let shifted = foreground.offsetBy(dx: shadowOffset, dy: 0)
+            return { x, y in
+                let inputCoverage = self.pixelCoverage(x, y, in: foreground)
+                let outputCoverage = self.pixelCoverage(x, y, in: output)
+                let red = 0.5 * inputCoverage
+                let blue = 0.5 * opacity * self.pixelCoverage(x, y, in: shifted) * (1 - red)
+                let weight = shadowOffset == 0 ? (inputCoverage == 0 ? 0 : outputCoverage / inputCoverage) : outputCoverage
+                return [red, 0, blue, red + blue].map { UInt8((255 * $0 * weight).rounded()) }
+            }
+        }
+        let cases: [(String, String, Pixel)] = [
+            ("shared-edge", flood(input) + shadow(sharedEdge), expected(input, output: input.intersection(sharedEdge))),
+            ("inset-in-same-pixel", flood(input) + shadow(inset), expected(input, output: input.intersection(inset))),
+            ("touching-in-same-pixel", flood(sliver) + shadow(adjacent), expected(sliver, output: .zero)),
+            ("transparent-shared-edge", flood(input) + shadow(sharedEdge, dx: 3, sigma: 2, opacity: 0),
+             expected(input, output: input.intersection(sharedEdge), opacity: 0)),
+            ("transparent-empty", flood(sliver) + shadow(adjacent, dx: 3, sigma: 2, opacity: 0),
+             expected(sliver, output: .zero, opacity: 0)),
+            ("named-chain", flood(input) + shadow(sharedEdge) + #"<feFlood flood-color="lime"/>"# +
+                #"<feGaussianBlur in="ink" \#(area(narrow)) stdDeviation="0"/>"#,
+             expected(input, output: input.intersection(sharedEdge).intersection(narrow))),
+            ("expanding-shadow", flood(solid) + shadow(shadowOnly, dx: 3), expected(solid, output: shadowOnly, shadowOffset: 3)),
+        ]
+        let crops = [try PixelRegion(x: 7, y: 9, width: 12, height: 11),
+                     try PixelRegion(x: 18, y: 18, width: 16, height: 16)]
+        for (label, primitives, pixel) in cases {
+            let drawing = try scene("""
+            <svg width="44" height="40">
+              <filter id="f" filterUnits="userSpaceOnUse" x="8.5" y="8.5" width="24" height="24"
+                      color-interpolation-filters="sRGB">
+                \(primitives)
+              </filter>
+              <rect width="44" height="40" filter="url(#f)"/>
+            </svg>
+            """)
+            try await checkReferencePixels(drawing, label: "shadow-crop-intersection-\(label)", regions: crops, expected: pixel)
+        }
+    }
+
     func testConvolutionKeepsCoverageOfAlreadyClippedInput() async throws {
         let painted = CGRect(x: 8.5, y: 10.5, width: 12, height: 10)
         let inner = CGRect(x: 10.5, y: 12.5, width: 7, height: 5)

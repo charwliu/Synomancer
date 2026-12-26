@@ -805,11 +805,7 @@ extension SceneBuilder {
                 guard remaining >= extra else { throw SVGError.limitExceeded }
                 remaining -= extra
                 // A stationary, sharp shadow or a transparent tint cannot extend the input.
-                if (offset == .zero && sigma == .zero) || color.channels[3] == 0,
-                   let inputCrop = inheritedOutputCrop(at: start - 1, within: visible) {
-                    outputCropRegions[steps.count - 1] = inputCrop
-                    cropped = true
-                }
+                keepsZeroAlpha = (offset == .zero && sigma == .zero) || color.channels[3] == 0
             case "feTile":
                 if input != region || visible != region {
                     outputCropRegions[start] = visible

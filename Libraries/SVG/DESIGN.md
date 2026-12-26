@@ -2934,6 +2934,21 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 以及在输入裁剪范围未知时必须应用的子区域裁剪。
 [零位移与零半径的独立交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百六十八阶段 投影的子区域交集
+
+第 167 阶段的 8 个 `feDropShadow` 用例均匹配固定 PNG 和 resvg 0.51.0 重绘。独立对照
+另行复现了部分重叠子区域的重复裁剪。零位移、零模糊投影的半像素边缘 Alpha 从 100 降到
+50，全透明投影则把前景边缘从 64 降到 32。同一像素内相接的空交集可留下 Alpha 27。
+
+静止清晰的投影和全透明投影的输出范围受输入裁剪约束，使用共享的子区域交集。场景构建
+在新区域完整包含已裁剪输入时沿用原覆盖率，部分重叠时记录交集和已有输入裁剪，由
+系统和 Metal 只应用当前像素中仍然保留的比例。原有着色、模糊、位移和源上合成顺序
+继续适用。会扩大覆盖范围的可见投影和裁剪范围未知的输入沿用各自的裁剪规则。
+
+七组独立 RGBA 与 Alpha 对照使用矩形面积、前景与投影颜色和源上合成公式计算参考值，
+覆盖共边、同像素内缩、空交集、透明投影、命名结果及可见位移扩展。
+[投影子区域的独立像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
