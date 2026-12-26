@@ -52,6 +52,10 @@ import SVGSystemRenderer
               let canvas = CGContext(data: nil, width: viewport.pixelWidth, height: viewport.pixelHeight,
                                      bitsPerComponent: 8, bytesPerRow: viewport.pixelWidth * 4,
                                      space: sRGB, bitmapInfo: bitmapInfo) else { throw EBookError.resourceLimit }
+        #if os(macOS)
+        // Match the Metal glyph atlas coverage in snapshot output.
+        canvas.setShouldSmoothFonts(false)
+        #endif
         canvas.translateBy(x: 0, y: CGFloat(viewport.pixelHeight))
         canvas.scaleBy(x: viewport.pixelsPerPoint, y: -viewport.pixelsPerPoint)
         canvas.translateBy(x: -viewport.crop.minX, y: -viewport.crop.minY)
