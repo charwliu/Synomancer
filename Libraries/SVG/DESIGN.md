@@ -350,6 +350,185 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 原先预期超差的样例如果变成匹配，报告会标记为预期变化，供复核后更新基线。
 参考图和像素阈值保持原样，原始 `difference` 也继续计入差异统计。
 
+#### 100 个超差用例逐例归因
+
+以下记录对应将 171 例切换到 resvg 0.51.0 重绘的基线（`bbba7533`）。在默认套件字体下，macOS 与 iPad 模拟器的逐例判定一致，系统与 Metal 的判定也一致。表中路径相对于固定套件的 `tests/` 目录。
+
+| 字体后端 | resvg 重绘超差 | 固定 PNG 超差 | 合计 |
+| --- | ---: | ---: | ---: |
+| Core Text | 96 | 2 | 98 |
+| HarfBuzz | 96 | 4 | 100 |
+
+**重绘**指 resvg 0.51.0 用原 SVG、套件字体和锁定的输出尺寸生成的 PNG。**固定 PNG** 指 `resvg-test-suite` 提交 `d8e064337faf01bc5a9579187a56dbdbe3eacc72` 随附的原图，涉及两例离线资源和两例字体配置。字体配置两例仅在默认 HarfBuzz 配置下超差。
+
+96 个重绘超差用例中，52 例通过严格集中的独立等价断言，另 44 例用显式几何、光照参数或像素参考补充复测，均通过。补充复测组合 macOS 与 iPad 模拟器、Core Text 与 HarfBuzz、系统与 Metal。表中「均差最高」取每例八组独立对照中最大的平均 RGBA 通道误差，单位为 8 位通道值（0–255）。光照与旧式竖排列基线仍存在兼容性差异，独立断言核对表中注明的几何或绘制行为。
+
+原始参考图判定仍使用既有预乘 RGBA8 阈值，平均通道绝对差须小于 3，通道差超过 32 的像素占比须小于 5.5%。独立对照沿用各自的等价、数值与 Alpha 断言。通过独立对照的用例仍在原始参考图报告中记为超差。[对照实现](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) · [重绘清单](../../Tests/resvg-redraw-cases.json)
+
+<details>
+<summary>滤镜输入（24 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `filters/enable-background/accumulate-with-new.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/filter-on-shape.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/inherit.svg` | 重绘 | resvg 忽略 BackgroundImage。MVG 在内层显式继承到 new 时从透明背景开始，用向右平移 100 单位的绿色矩形核对。 | 独立等价断言通过。 |
+| `filters/enable-background/new.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/shapes-after-filter.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/stop-on-the-first-new-1.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/stop-on-the-first-new-2.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/with-clip-path.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/with-filter-on-the-same-element.svg` | 重绘 | resvg 忽略 `BackgroundImage`。显式对照验证在开启背景的容器自身读取初始背景时，该背景为空。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/with-filter.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.1046。 |
+| `filters/enable-background/with-opacity-1.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.003355。 |
+| `filters/enable-background/with-opacity-2.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/with-opacity-3.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00333。 |
+| `filters/enable-background/with-opacity-4.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/enable-background/with-transform.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.02827。 |
+| `filters/filter/in=BackgroundAlpha-with-enable-background.svg` | 重绘 | resvg 忽略 `BackgroundAlpha`。显式对照用开启背景的作用域内、经平移的黑色 Alpha 轮廓。 | 显式参考匹配，均差最高 0.01981。 |
+| `filters/filter/in=BackgroundAlpha.svg` | 重绘 | resvg 忽略 `BackgroundAlpha`。显式对照将先前图形的 Alpha 绘制为平移后的黑色轮廓。 | 显式参考匹配，均差最高 0.01981。 |
+| `filters/filter/in=BackgroundImage-with-enable-background.svg` | 重绘 | resvg 日志确认忽略 BackgroundImage。显式绘制平移后的背景图形或 Alpha 轮廓，核对透明度与裁剪。 | 显式参考匹配，均差最高 0.1137。 |
+| `filters/filter/in=FillPaint-on-g-without-children.svg` | 重绘 | resvg 日志确认不支持 FillPaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+| `filters/filter/in=FillPaint-with-gradient.svg` | 重绘 | resvg 日志确认不支持 FillPaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+| `filters/filter/in=FillPaint-with-pattern.svg` | 重绘 | resvg 日志确认不支持 FillPaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+| `filters/filter/in=FillPaint-with-target-on-g.svg` | 重绘 | resvg 日志确认不支持 FillPaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+| `filters/filter/in=FillPaint.svg` | 重绘 | resvg 日志确认不支持 FillPaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+| `filters/filter/in=StrokePaint.svg` | 重绘 | resvg 日志确认不支持 StrokePaint。显式实色/渐变/图案画刷与相同模糊、裁剪对照通过。 | 独立等价断言通过。 |
+
+</details>
+
+<details>
+<summary>光照（20 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `filters/feDiffuseLighting/complex-transform.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.94。 |
+| `filters/feDiffuseLighting/lighting-color=currentColor.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.4443。 |
+| `filters/feDiffuseLighting/lighting-color=inherit.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/lighting-color=seagreen.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.4443。 |
+| `filters/feDiffuseLighting/linearRGB-color-interpolation.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.6915。 |
+| `filters/feDiffuseLighting/multiple-light-sources.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source-with-comment.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source-with-desc.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source-with-invalid-child.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source-with-title-and-desc.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source-with-title.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/single-light-source.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.258。 |
+| `filters/feDiffuseLighting/surfaceScale=-10.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.261。 |
+| `filters/feDiffuseLighting/surfaceScale=5.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.6277。 |
+| `filters/fePointLight/primitiveUnits=objectBoundingBox.svg` | 重绘 | 包围盒灯位换算不同。将灯位及目标点换成显式用户空间坐标后，MVG 系统和 Metal 匹配。 | 独立等价断言通过。 |
+| `filters/feSpecularLighting/specularExponent=0.svg` | 重绘 | 反射指数 0 越界。MVG 按透明回退，resvg 仍绘制高光。 | 独立等价断言通过。 |
+| `filters/feSpecularLighting/with-feDistantLight.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 0.8387。 |
+| `filters/feSpotLight/custom-attributes.svg` | 重绘 | 隐式法线尺度不同。将 surfaceScale 按 2.5 倍离屏倍率折算后，独立对照匹配 MVG。 | 显式参考匹配，均差最高 1.038。 |
+| `filters/feSpotLight/primitiveUnits=objectBoundingBox.svg` | 重绘 | 包围盒灯位换算不同。将灯位及目标点换成显式用户空间坐标后，MVG 系统和 Metal 匹配。 | 独立等价断言通过。 |
+| `filters/feSpotLight/specularExponent=-10.svg` | 重绘 | 负聚光焦度的回退不同。MVG 使用显式默认值 1，resvg 原样重绘与默认值变体超差。 | 独立等价断言通过。 |
+
+</details>
+
+<details>
+<summary>裁剪、蒙版与滤镜回退（15 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `filters/feImage/recursive-links-1.svg` | 重绘 | resvg 忽略循环引用时保留的分支与 MVG 不同。显式绘制活动链截断后的边框和轮廓。 | 显式参考匹配，均差最高 0.003694。 |
+| `filters/feImage/recursive-links-2.svg` | 重绘 | resvg 忽略循环引用时保留的分支与 MVG 不同。显式绘制活动链截断后的边框和轮廓。 | 显式参考匹配，均差最高 0.003694。 |
+| `filters/feImage/self-recursive.svg` | 重绘 | resvg 忽略循环引用时保留的分支与 MVG 不同。显式绘制活动链截断后的边框和轮廓。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/feMorphology/radius=10-0.svg` | 重绘 | MVG 仅沿 X 轴腐蚀。resvg 原样重绘与将两轴半径设为零的结果逐字节一致。 | 显式参考匹配，均差最高 0.1155。 |
+| `filters/feTile/complex-transform.svg` | 重绘 | 变换下的平铺周期和子区域坐标不同。显式对照用 10×10 周期、偏移后色块及相同剪切/旋转。 | 独立等价断言通过。 |
+| `filters/feTurbulence/numOctaves=-1.svg` | 重绘 | MVG 对负八度数输出透明。resvg 与显式 numOctaves=1 的输出字节相同。 | 显式参考匹配，均差最高 0.00303。 |
+| `filters/feTurbulence/primitiveUnits=objectBoundingBox.svg` | 重绘 | MVG 用 100×100 包围盒将 0.05 换算到用户空间的 0.0005，并保留相位。原样重绘的噪声频率不同。 | 独立等价断言通过。 |
+| `filters/filter-functions/one-invalid-url-in-list.svg` | 重绘 | 缺失引用使 MVG 取消整条 CSS 滤镜链。resvg 仅略去该 URL，保留灰阶和透明度，已用两种删法复验。 | 独立等价断言通过。 |
+| `filters/filter/invalid-FuncIRI.svg` | 重绘 | 缺失滤镜引用时 MVG 绘制未滤镜化对象。resvg 隐藏对象，与显式删除目标矩形逐字节相同。 | 独立等价断言通过。 |
+| `masking/clipPath/circle-shorthand-with-stroke-box.svg` | 重绘 | resvg 拒绝 circle() stroke-box。MVG 采用 140 单位的描边框，显式半径 70 的整图和 Alpha 探针对照通过。 | 等价整图与 Alpha 断言通过。 |
+| `masking/clipPath/circle-shorthand.svg` | 重绘 | resvg 解析不了 CSS circle()。MVG 的圆形裁剪匹配显式 SVG 圆。 | 显式参考匹配，均差最高 0.0753。 |
+| `masking/clipPath/transform-on-clipPath.svg` | 重绘 | MVG 在 objectBoundingBox 的归一化坐标中应用矩阵，裁剪移出目标。resvg 中心仍为不透明绿色。 | 等价整图与 Alpha 断言通过。 |
+| `masking/mask/invalid-FuncIRI.svg` | 重绘 | MVG 将缺失蒙版视为透明黑。resvg 忽略蒙版，和删去属性后的输出逐字节相同。 | 等价整图与 Alpha 断言通过。 |
+| `masking/mask/recursive-on-child.svg` | 重绘 | 循环引用截断位置不同。MVG 对每条活动链保留两层可展开蒙版，显式无环叶子对照通过。 | 等价整图与 Alpha 断言通过。 |
+| `masking/mask/recursive-on-self.svg` | 重绘 | 循环引用截断位置不同。MVG 保留两层相互旋转的亮度蒙版，按两个轴的透明度乘积验收。 | 等价整图与 Alpha 断言通过。 |
+
+</details>
+
+<details>
+<summary>CSS 几何、视口与资源（14 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `shapes/rect/ch-values.svg` | 重绘 | resvg 未解析 ch 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 显式参考匹配，均差最高 0.0372。 |
+| `shapes/rect/ex-values.svg` | 重绘 | Noto Sans 40 号字体的实际 x-height 为 21.44。resvg 与按 0.5em 即 20 单位展开的变体逐字节相同。 | 独立等价断言通过。 |
+| `shapes/rect/ic-values.svg` | 重绘 | resvg 不解析 ic。MVG 使用 Mplus 1p「水」字的全角推进量，按显式矩形验收。 | 独立等价断言通过。 |
+| `shapes/rect/q-values.svg` | 重绘 | resvg 未解析 Q 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 显式参考匹配，均差最高 0.04946。 |
+| `shapes/rect/rem-values.svg` | 重绘 | resvg 未解析 rem 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 显式参考匹配，均差最高 0.00303。 |
+| `shapes/rect/vi-and-vb-values.svg` | 重绘 | resvg 未解析 vi/vb 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 独立等价断言通过。 |
+| `shapes/rect/vmin-and-vmax-values.svg` | 重绘 | resvg 未解析 vmin/vmax 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 独立等价断言通过。 |
+| `shapes/rect/vw-and-vh-values.svg` | 重绘 | resvg 未解析 vw/vh 长度。MVG 按字体或 200×200 的初始视口换算，与显式长度对照匹配。 | 独立等价断言通过。 |
+| `structure/style-attribute/non-presentational-attribute.svg` | 重绘 | resvg 未从行内样式得到矩形 height 并跳过图元。MVG 按 SVG 2 CSS 几何属性求得 160 px。 | 独立等价断言通过。 |
+| `structure/style/external-CSS.svg` | 重绘 | resvg 跳过 CSS @import。MVG 展开宿主提供的本地样式表，匹配内联对照。 | 独立等价断言通过。 |
+| `structure/style/non-presentational-attribute.svg` | 重绘 | resvg 未从样式表得到矩形 height 并跳过图元。MVG 按 SVG 2 CSS 几何属性求得 160 px。 | 独立等价断言通过。 |
+| `structure/svg/no-size.svg` | 重绘 | 缺少固有尺寸和视口时 MVG 使用 300×150。实测 resvg 原生输出为内容范围的 199×199。 | 独立等价断言通过。 |
+| `structure/symbol/with-transform.svg` | 重绘 | MVG 对 symbol 的内容和视口裁剪应用剪切。resvg 与移除 symbol transform 的变体逐字节相同。 | 独立等价断言通过。 |
+| `structure/use/xlink-to-an-external-file.svg` | 重绘 | MVG 展开宿主授权的外部 SVG 片段并绘制文本。resvg 与删除 use 的变体逐字节相同。 | 独立等价断言通过。 |
+
+</details>
+
+<details>
+<summary>画刷与渐变（12 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `paint-servers/linearGradient/invalid-gradientTransform.svg` | 重绘 | 零矩阵使绘制服务奇异，MVG 省去填充。resvg 与删除该变换、使用单位矩阵的变体逐字节相同。 | 独立等价断言通过。 |
+| `paint-servers/pattern/invalid-patternTransform.svg` | 重绘 | 零矩阵使绘制服务奇异，MVG 省去填充。resvg 与删除该变换、使用单位矩阵的变体逐字节相同。 | 独立等价断言通过。 |
+| `paint-servers/radialGradient/fr=-1.svg` | 重绘 | 负的焦点半径在 MVG 中使填充透明。resvg 与删除 fr、采用默认半径的变体逐字节相同。 | 独立等价断言通过。 |
+| `paint-servers/radialGradient/fr=0.5.svg` | 重绘 | 起止圆重合，MVG 只画外框。resvg 仍在中心绘制不透明颜色。 | 独立等价断言通过。 |
+| `paint-servers/radialGradient/invalid-gradientTransform.svg` | 重绘 | 零矩阵使绘制服务奇异，MVG 省去填充。resvg 与删除该变换、使用单位矩阵的变体逐字节相同。 | 独立等价断言通过。 |
+| `paint-servers/radialGradient/negative-r.svg` | 重绘 | 负半径使 MVG 省去填充。resvg 中心仍为不透明绿色。 | 独立等价断言通过。 |
+| `painting/context/with-pattern-objectBoundingBox-in-use.svg` | 重绘 | MVG 用宿主图形的紧包围盒确定上下文图案周期和相位。resvg 原样重绘与同一绝对几何参考超差。 | 独立等价断言通过。 |
+| `painting/fill/icc-color.svg` | 重绘 | 缺少 ICC 配置时 MVG 保留声明中的 sRGB 红色。resvg 无法解析混合颜色语法并回退为黑色。 | 独立等价断言通过。 |
+| `painting/fill/invalid-FuncIRI-with-a-currentColor-fallback.svg` | 重绘 | 引用能找到渐变，但没有色标。MVG 省去填充，resvg 用 currentColor 备用色绘制绿色。 | 独立等价断言通过。 |
+| `painting/fill/invalid-FuncIRI-with-a-fallback-color.svg` | 重绘 | 引用能找到渐变，但没有色标。MVG 省去填充，resvg 使用显式绿色备用色。 | 独立等价断言通过。 |
+| `painting/fill/rgba-0-127-0-50percent.svg` | 重绘 | resvg 拒绝逗号式 rgba() 中的百分比 Alpha，回退黑色。MVG 匹配显式绿色和 0.5 不透明度。 | 显式参考匹配，均差最高 0.00303。 |
+| `painting/fill/valid-FuncIRI-with-a-fallback-ICC-color.svg` | 重绘 | resvg 拒绝带 ICC 备用色的完整画刷表达式，回退黑色。MVG 使用先解析成功的渐变。 | 显式参考匹配，均差最高 0.1326。 |
+
+</details>
+
+<details>
+<summary>文字定位与文字滤镜（11 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `text/direction/rtl-with-vertical-writing-mode.svg` | 重绘 | 旧式竖排中 RTL 的锚点和侧转列基线不同。MVG 用 Noto Sans 轮廓、显式 90° 旋转和两轴位置验收。 | 独立等价断言通过。 |
+| `text/lengthAdjust/vertical.svg` | 重绘 | 纵向缩放和推进量一致。差异位于旧式 tb 的横向列原点。对照按 Noto Sans x-height 定列并旋转横排字形。 | 独立等价断言通过。 |
+| `text/text/compound-emojis-and-coordinates-list.svg` | 重绘 | 复合 emoji 的坐标清单消费单位不同。MVG 按 Unicode 标量消费坐标，以完整字素绘制。显式对照将三个字素的基线置于 90、111、130。 | 独立等价断言通过。 |
+| `text/text/em-and-ex-coordinates.svg` | 重绘 | MVG 取实际 Noto Sans x-height 0.536em，3.1ex 对应 106.3424。半字高近似得到 99.2，导致基线不同。 | 独立等价断言通过。 |
+| `text/textPath/with-filter.svg` | 重绘 | 移除 textPath 或 tspan 的滤镜后，resvg 输出与原样重绘字节相同。MVG 匹配将模糊移到外层组的对照。 | 独立等价断言通过。 |
+| `text/tspan/with-filter.svg` | 重绘 | 移除 textPath 或 tspan 的滤镜后，resvg 输出与原样重绘字节相同。MVG 匹配将模糊移到外层组的对照。 | 独立等价断言通过。 |
+| `text/writing-mode/inheritance.svg` | 重绘 | 旧式 tb/tb-rl 的横向基线不同。MVG 用实际 x-height 对照，resvg 在 500 px 图上向左约 15–19 px。 | 独立等价断言通过。 |
+| `text/writing-mode/tb-rl.svg` | 重绘 | 旧式 tb/tb-rl 的横向基线不同。MVG 用实际 x-height 对照，resvg 在 500 px 图上向左约 15–19 px。 | 独立等价断言通过。 |
+| `text/writing-mode/tb-with-alignment.svg` | 重绘 | 旧式 tb/tb-rl 的横向基线不同。MVG 用实际 x-height 对照，resvg 在 500 px 图上向左约 15–19 px。 | 独立等价断言通过。 |
+| `text/writing-mode/tb-with-dx-on-second-tspan.svg` | 重绘 | 旧式 tb/tb-rl 的横向基线不同。MVG 用实际 x-height 对照，resvg 在 500 px 图上向左约 15–19 px。 | 独立等价断言通过。 |
+| `text/writing-mode/tb.svg` | 重绘 | 旧式 tb/tb-rl 的横向基线不同。MVG 用实际 x-height 对照，resvg 在 500 px 图上向左约 15–19 px。 | 独立等价断言通过。 |
+
+</details>
+
+<details>
+<summary>离线资源（2 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `structure/image/url-to-png.svg` | 固定 PNG | 远程 PNG 未提供给离线资源表。MVG 保留外框，图片区域为透明。 | 仅绘制外框的独立对照通过。 |
+| `structure/image/url-to-svg.svg` | 固定 PNG | 远程 SVG 未提供给离线资源表。MVG 保留外框，图片区域为透明。 | 仅绘制外框的独立对照通过。 |
+
+</details>
+
+<details>
+<summary>字体配置（2 例）</summary>
+
+| 用例 | 参考图 | 超差原因 | 独立对照结果 |
+| --- | --- | --- | --- |
+| `text/font/simple-case.svg` | 固定 PNG | 默认 HarfBuzz 配置缺少套件同版的 Noto Sans Bold Italic。补入该字面后，固定 PNG 仍保留历史字位差异。 | 默认配置的合成粗斜体断言通过。补同版 Noto Sans Bold Italic 后，显式字面对照通过。 |
+| `text/text/xml-lang=ja.svg` | 固定 PNG | 默认 HarfBuzz 配置缺简中、日文和繁中地区字面，三行回退到 Mplus 1p。 | 默认 Mplus 1p 的显式轮廓通过。补苹方和 Hiragino W3 后，三个地区字面对照和固定 PNG 均通过。 |
+
+</details>
+
 #### MVG 第四十二阶段调查与缺口
 
 固定版本下，macOS 与 iPad Pro 13 英寸（M5）模拟器均完成 1,679 对参考图调查。严格子集每端 450 例两后端均通过。两端均未成功注册 NotoColorEmoji.ttf，依赖该字体的结果需要单独核验。
