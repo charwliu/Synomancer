@@ -18,6 +18,10 @@ import enum GraphicsCore.TextIndexError
 
     /// Returns nil for content that requires the existing native drawing path.
     public init?(_ page: EBookNativePage, crop: CGRect? = nil, pixelsPerPoint: CGFloat = 1) throws {
+        try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint, pairedChapter: false)
+    }
+
+    init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
         guard !page.tableOnly, page.rubyMatch == nil else { return nil }
@@ -27,7 +31,8 @@ import enum GraphicsCore.TextIndexError
         let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
-                                             highlights: page.highlights, fillsPaper: page.fillsPaper)
+                                             highlights: page.highlights, fillsPaper: page.fillsPaper,
+                                             pairedChapter: pairedChapter)
         } catch is EBookPageArtwork.ArtworkError {
             return nil
         } catch is TextIndexError {
@@ -43,7 +48,7 @@ import enum GraphicsCore.TextIndexError
         }
         selectionRange = capture.selectedRects.isEmpty ? nil : page.selection
         selectionCFI = selectionRange.flatMap(layout.chapter.selector)
-        selectionRects = surface.viewportRects(capture.selectedRects)
-        highlightRects = capture.highlightRects.map(surface.viewportRects)
+        selectionRects = viewport.localRects(capture.selectedRects)
+        highlightRects = capture.highlightRects.map(viewport.localRects)
     }
 }

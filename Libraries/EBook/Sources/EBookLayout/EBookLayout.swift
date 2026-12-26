@@ -3235,15 +3235,16 @@ public final class EBookLayout {
     }
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
-                             fillsPaper: Bool) throws -> (artwork: EBookPageArtwork, selectedRects: [CGRect],
-                                                         highlightRects: [[CGRect]]) {
+                             fillsPaper: Bool, pairedChapter: Bool) throws
+        -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
         let page = pages[index]
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil, page.table == nil,
               page.inlineTables.isEmpty, page.floatingImages.isEmpty, page.spanningImages.isEmpty,
-              page.followingIllustration == nil, page.continuation == nil, !page.columns.isEmpty,
+              page.followingIllustration == nil, !page.columns.isEmpty,
+              page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
               writingMode == .horizontal, flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)

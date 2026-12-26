@@ -79,3 +79,8 @@ import EBookStyles
      */
     func draw(_ page: EBookNativePage, in context: CGContext)
 }
+
+/// A system renderer that can paint a complete spread into a caller-owned context.
+@_spi(Reader) public protocol EBookNativeSpreadDrawing: EBookNativeDrawing {
+    func draw(_ spread: EBookTextSpreadSnapshot, at origin: CGPoint, in context: CGContext) throws
+}

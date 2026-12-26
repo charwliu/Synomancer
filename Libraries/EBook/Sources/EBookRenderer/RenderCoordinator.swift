@@ -77,6 +77,7 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
 
 @_spi(Reader) public typealias EBookFixedPageRenderer = EBookArtworkRenderer<EBookFixedPageSnapshot>
 @_spi(Reader) public typealias EBookTextPageRenderer = EBookArtworkRenderer<EBookTextPageSnapshot>
+@_spi(Reader) public typealias EBookTextSpreadRenderer = EBookArtworkRenderer<EBookTextSpreadSnapshot>
 
 @_spi(Reader) public struct EBookArtworkRenderer<Snapshot: Sendable>: Sendable {
     public typealias Draw = @Sendable (Snapshot) async throws -> CGImage

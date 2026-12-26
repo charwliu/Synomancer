@@ -38,9 +38,23 @@ struct EBookPageFrames: PreferenceKey {
 
 /// A native drawing surface for one page of a laid-out EPUB chapter.
 struct EBookPageView: View {
+    struct SpreadCompanion: Equatable {
+        let layout: EBookLayout
+        let crop: CGRect
+        let selection: Range<Int>?
+        let highlights: [EBookLayout.Highlight]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.layout === rhs.layout && lhs.crop == rhs.crop &&
+                lhs.selection == rhs.selection && lhs.highlights == rhs.highlights
+        }
+    }
+
     let layout: EBookLayout
     let index: Int
     var viewportCrop: CGRect?
+    var spreadCompanion: SpreadCompanion?
+    var artworkDrawnBySpread = false
     var selection: Range<Int>?
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
@@ -103,6 +117,7 @@ struct EBookPageView: View {
         guard let previous, previous.layout === layout, previous.index == index else { return .content }
         // A new presentation also needs a paint acknowledgement on macOS.
         if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
+            || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnBySpread != artworkDrawnBySpread
             || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
@@ -360,9 +375,19 @@ struct EBookPageView: View {
 
     fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
         let crop = table == nil ? viewportCrop : nil
-        layout.draw(page: index, in: context, selection: selection, highlights: highlights,
-                    rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil,
-                    origin: crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero)
+        if let spreadCompanion {
+            let leading = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
+                                          rubyMatch: rubyMatch, fillsPaper: fillsPaper)
+            let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
+                                            selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
+                                            fillsPaper: false)
+            ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
+                                             EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
+        } else if !artworkDrawnBySpread {
+            layout.draw(page: index, in: context, selection: selection, highlights: highlights,
+                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil,
+                        origin: crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero)
+        }
         if let readingCaret {
             context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
             context.fill(readingCaret.offsetBy(dx: -(crop?.minX ?? 0), dy: -(crop?.minY ?? 0)))
@@ -510,7 +535,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         let update = page.updateKind(comparedTo: view.page)
-        let fillsPaper = !usesSharedPaper || page.table != nil
+        let fillsPaper = !page.artworkDrawnBySpread && (!usesSharedPaper || page.table != nil)
         let paperChanged = view.fillsPaper != fillsPaper
         view.page = page
         view.fillsPaper = fillsPaper
@@ -782,6 +807,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
             let previous = page
             let update = next.updateKind(comparedTo: previous)
             page = next
+            isOpaque = !next.artworkDrawnBySpread
             if update == .content {
                 isAccessibilityElement = next.table == nil
                 accessibilityLabel = next.table == nil ? next.accessibilityText : nil
@@ -793,6 +819,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
             guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
             curl?.finish()
             guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
+                  previous.spreadCompanion == nil, next.spreadCompanion == nil,
                   previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
             let format = UIGraphicsImageRendererFormat()
             format.scale = min(traitCollection.displayScale, 4096 / max(bounds.width, bounds.height))

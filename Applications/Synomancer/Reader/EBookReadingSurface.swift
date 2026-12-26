@@ -160,10 +160,13 @@ struct EBookReadingSurface: View {
                     } else if usesFixedPageViewport {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
+                        let continuation = session.visibleContinuation
+                        let companion = spreadCompanion(in: layout, at: session.pageIndex, continuation: continuation)
                         ZStack(alignment: .topLeading) {
-                            pageContent(layout, index: session.pageIndex)
-                            if let continuation = session.visibleContinuation {
-                                pageContent(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true)
+                            pageContent(layout, index: session.pageIndex, spreadCompanion: companion)
+                            if let continuation {
+                                pageContent(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true,
+                                            artworkDrawnBySpread: companion != nil)
                                     .position(x: continuation.frame.midX, y: continuation.frame.midY)
                             }
                         }
@@ -172,7 +175,7 @@ struct EBookReadingSurface: View {
                             // Both leaves use spread coordinates. The next chapter's
                             // crop is the text column, inset from the physical page.
                             bookmarkCorners(in: layout, page: session.pageIndex, crop: nil)
-                            if let continuation = session.visibleContinuation {
+                            if let continuation {
                                 bookmarkCorners(in: continuation.layout, page: 0, crop: nil)
                             }
                         }
@@ -408,18 +411,26 @@ struct EBookReadingSurface: View {
             .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
     }
 
-    private func pageContent(_ layout: EBookLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
+    private func spreadCompanion(in layout: EBookLayout, at index: Int, continuation: EBookLayout.Continuation?)
+        -> EBookPageView.SpreadCompanion? {
+        guard let continuation, continuation.isChapterOpening, layout.pages[index].table == nil,
+              continuation.layout.pages.first?.table == nil else { return nil }
+        let next = continuation.layout
+        let markup = pageMarkup(in: next)
+        return .init(layout: next, crop: continuation.frame, selection: markup.selection,
+                     highlights: next.pageHighlights(markup.highlights, onPage: 0))
+    }
+
+    private func pageContent(_ layout: EBookLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false,
+                             spreadCompanion: EBookPageView.SpreadCompanion? = nil,
+                             artworkDrawnBySpread: Bool = false) -> some View {
         let continuous = crop != nil && !joinsSpread
         var page = EBookPageView(layout: layout, index: index, viewportCrop: crop)
+        page.spreadCompanion = spreadCompanion
+        page.artworkDrawnBySpread = artworkDrawnBySpread
         let markup = pageMarkup(in: layout)
         page.selection = markup.selection
-        var highlights = markup.highlights
-        if let passage = speech.readingHighlight(for: session.speechID),
-           passage.start.section == layout.chapter.spineIndex,
-           passage.start.section == passage.end.section {
-            highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
-        }
-        page.highlights = layout.pageHighlights(highlights, onPage: index)
+        page.highlights = layout.pageHighlights(markup.highlights, onPage: index)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
             if !session.readOnly { page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } } }
@@ -655,13 +666,19 @@ struct EBookReadingSurface: View {
 
     private func pageMarkup(in layout: EBookLayout)
         -> (selection: Range<Int>?, highlights: [EBookLayout.Highlight]) {
-        let selection = session.selectionRange(in: layout)
-        let highlights = session.displayedHighlights(in: layout)
+        var selection = session.selectionRange(in: layout)
+        var highlights = session.displayedHighlights(in: layout)
         #if os(iOS)
-        if let color = padPencilColor, let selection {
-            return (nil, highlights + [.init(markID: nil, range: selection, color: color)])
+        if let color = padPencilColor, let range = selection {
+            highlights.append(.init(markID: nil, range: range, color: color))
+            selection = nil
         }
         #endif
+        if let passage = speech.readingHighlight(for: session.speechID),
+           passage.start.section == layout.chapter.spineIndex,
+           passage.start.section == passage.end.section {
+            highlights.append(.init(markID: nil, range: passage.start.offset..<passage.end.offset, color: .blue))
+        }
         return (selection, highlights)
     }
 

@@ -90,6 +90,25 @@ import CoreGraphics
     @discardableResult
     public func draw(_ sheets: [EBookRenderSheet], in context: CGContext) -> Bool {
         guard !sheets.isEmpty, sheets.allSatisfy(\.isValid) else { return false }
+        if sheets.count == 2, let spreadDrawing = system as? any EBookNativeSpreadDrawing {
+            let first = sheets[0], second = sheets[1]
+            let transform = context.ctm
+            if first.origin == second.origin, first.clip == nil, let clip = second.clip,
+               first.page.layout.pages[first.page.index].continuation?.frame == clip,
+               transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) {
+                do {
+                    if let spread = try EBookTextSpreadSnapshot(leading: first.page, following: second.page,
+                                                               pixelsPerPoint: transform.a) {
+                        try spreadDrawing.draw(spread, at: first.origin, in: context)
+                        return true
+                    }
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    // A failed private surface has painted nothing into the caller's context.
+                }
+            }
+        }
         for sheet in sheets { paint(sheet, in: context) }
         return true
     }

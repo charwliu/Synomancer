@@ -18,45 +18,63 @@ import EBookRenderer
     }
 
     public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> CGImage {
-        try await render(snapshot.surface, nativeCoreText: false)
+        try await render(viewport: snapshot.surface.viewport, nativeCoreText: false) { try record(snapshot.surface) }
     }
 
     public func render(_ snapshot: EBookTextPageSnapshot) async throws -> CGImage {
-        try await render(snapshot.surface, nativeCoreText: true)
+        try await render(viewport: snapshot.surface.viewport, nativeCoreText: true) { try record(snapshot.surface) }
     }
 
-    private func render(_ snapshot: EBookArtworkSurface, nativeCoreText: Bool) async throws -> CGImage {
-        do {
-            let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
-                                           resources: snapshot.artwork.resources)
-            try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
-            for command in snapshot.artwork.commands {
-                try Task.checkCancellation()
-                switch command {
-                case .save: try recorder.save()
-                case .restore: try recorder.restore()
-                case .clip(let path): try recorder.clip(path, rule: .nonZero)
-                case .transform(let transform): try recorder.concat(GraphicsCG.transform(transform))
-                case .fill(let color, let rect):
-                    try recorder.draw(path: GraphicsCG.path(CGPath(rect: rect, transform: nil)),
-                                      paint: GraphicsCore.Paint(fill: .solid(color)))
-                case .text(let text, let color):
-                    try recorder.draw(text: text, paint: GraphicsCore.Paint(fill: .solid(color)))
-                case .svg(let scene):
-                    try recorder.draw(list: SVGRecorder.record(scene),
-                                      transform: GraphicsCG.transform(CGAffineTransform.identity), opacity: 1)
-                case .image(let id, let rect): try recorder.draw(image: id, in: GraphicsCG.rect(rect))
-                }
+    public func render(_ snapshot: EBookTextSpreadSnapshot) async throws -> CGImage {
+        try await render(viewport: snapshot.viewport, nativeCoreText: true) {
+            // Keep each chapter's font and image scope on its own list. Submit exactly one output.
+            let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+            let root = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.crop), resources: resources)
+            let identity = try GraphicsCG.transform(CGAffineTransform.identity)
+            try root.draw(list: record(snapshot.leading.surface), transform: identity, opacity: 1)
+            try root.draw(list: record(snapshot.following.surface), transform: identity, opacity: 1)
+            return try root.finish()
+        }
+    }
+
+    private func record(_ snapshot: EBookArtworkSurface) throws -> DisplayList {
+        let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
+                                       resources: snapshot.artwork.resources)
+        try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
+        for command in snapshot.artwork.commands {
+            try Task.checkCancellation()
+            switch command {
+            case .save: try recorder.save()
+            case .restore: try recorder.restore()
+            case .clip(let path): try recorder.clip(path, rule: .nonZero)
+            case .transform(let transform): try recorder.concat(GraphicsCG.transform(transform))
+            case .fill(let color, let rect):
+                try recorder.draw(path: GraphicsCG.path(CGPath(rect: rect, transform: nil)),
+                                  paint: GraphicsCore.Paint(fill: .solid(color)))
+            case .text(let text, let color):
+                try recorder.draw(text: text, paint: GraphicsCore.Paint(fill: .solid(color)))
+            case .svg(let scene):
+                try recorder.draw(list: SVGRecorder.record(scene),
+                                  transform: GraphicsCG.transform(CGAffineTransform.identity), opacity: 1)
+            case .image(let id, let rect): try recorder.draw(image: id, in: GraphicsCG.rect(rect))
             }
-            let width = snapshot.pixelWidth, height = snapshot.pixelHeight
-            let scale = snapshot.pixelsPerPoint
+        }
+        return try recorder.finish()
+    }
+
+    private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
+                        record: () throws -> DisplayList) async throws -> CGImage {
+        do {
+            try Task.checkCancellation()
+            let width = viewport.pixelWidth, height = viewport.pixelHeight
+            let scale = viewport.pixelsPerPoint
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                                              tx: -snapshot.crop.minX * scale, ty: -snapshot.crop.minY * scale)
+                                              tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
             let matrix = try GraphicsCG.transform(transform)
             let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
             let request = nativeCoreText ? try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
                 : try RenderRequest(pageToPixels: matrix, region: region)
-            let compiled = try await renderer.compile(recorder.finish())
+            let compiled = try await renderer.compile(record())
             let tile = try await renderer.render(compiled, request: request)
             try Task.checkCancellation()
             var pixels = Data(count: width * height * 4)

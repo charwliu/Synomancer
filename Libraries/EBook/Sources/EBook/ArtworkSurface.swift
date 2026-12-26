@@ -3,10 +3,10 @@ import EBookLayout
 
 package struct EBookArtworkSurface: Sendable {
     package struct Viewport: Sendable {
-        let crop: CGRect
-        let pixelsPerPoint: CGFloat
-        let pixelWidth: Int
-        let pixelHeight: Int
+        package let crop: CGRect
+        package let pixelsPerPoint: CGFloat
+        package let pixelWidth: Int
+        package let pixelHeight: Int
 
         init(bounds: CGRect, crop: CGRect?, pixelsPerPoint: CGFloat) throws {
             let crop = (crop ?? bounds).intersection(bounds)
@@ -22,17 +22,18 @@ package struct EBookArtworkSurface: Sendable {
             pixelWidth = Int(width)
             pixelHeight = Int(height)
         }
+
+        func localRects(_ pageRects: [CGRect]) -> [CGRect] {
+            pageRects.map { $0.intersection(crop) }.filter { !$0.isEmpty }
+                .map { $0.offsetBy(dx: -crop.minX, dy: -crop.minY) }
+        }
     }
 
     package let artwork: EBookPageArtwork
-    let viewport: Viewport
+    package let viewport: Viewport
     package var crop: CGRect { viewport.crop }
     package var pixelsPerPoint: CGFloat { viewport.pixelsPerPoint }
     package var pixelWidth: Int { viewport.pixelWidth }
     package var pixelHeight: Int { viewport.pixelHeight }
 
-    func viewportRects(_ pageRects: [CGRect]) -> [CGRect] {
-        pageRects.map { $0.intersection(crop) }.filter { !$0.isEmpty }
-            .map { $0.offsetBy(dx: -crop.minX, dy: -crop.minY) }
-    }
 }

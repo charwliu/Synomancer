@@ -16,16 +16,40 @@ import SVGSystemRenderer
         try render(snapshot.surface)
     }
 
+    public func render(_ snapshot: EBookTextSpreadSnapshot) throws -> CGImage {
+        try render(viewport: snapshot.viewport) { canvas in
+            try paint(snapshot.leading.surface, in: canvas)
+            try paint(snapshot.following.surface, in: canvas)
+        }
+    }
+
     private func render(_ snapshot: EBookArtworkSurface) throws -> CGImage {
+        try render(viewport: snapshot.viewport) { canvas in try paint(snapshot, in: canvas) }
+    }
+
+    private func render(viewport: EBookArtworkSurface.Viewport, paint: (CGContext) throws -> Void) throws -> CGImage {
+        try Task.checkCancellation()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
-              let canvas = CGContext(data: nil, width: snapshot.pixelWidth, height: snapshot.pixelHeight,
-                                     bitsPerComponent: 8, bytesPerRow: snapshot.pixelWidth * 4,
+              let canvas = CGContext(data: nil, width: viewport.pixelWidth, height: viewport.pixelHeight,
+                                     bitsPerComponent: 8, bytesPerRow: viewport.pixelWidth * 4,
                                      space: sRGB, bitmapInfo: bitmapInfo) else { throw EBookError.resourceLimit }
-        canvas.translateBy(x: 0, y: CGFloat(snapshot.pixelHeight))
-        canvas.scaleBy(x: snapshot.pixelsPerPoint, y: -snapshot.pixelsPerPoint)
-        canvas.translateBy(x: -snapshot.crop.minX, y: -snapshot.crop.minY)
+        canvas.translateBy(x: 0, y: CGFloat(viewport.pixelHeight))
+        canvas.scaleBy(x: viewport.pixelsPerPoint, y: -viewport.pixelsPerPoint)
+        canvas.translateBy(x: -viewport.crop.minX, y: -viewport.crop.minY)
+        canvas.clip(to: viewport.crop)
+        try paint(canvas)
+        try Task.checkCancellation()
+        guard let image = canvas.makeImage() else { throw EBookError.resourceLimit }
+        return image
+    }
+
+    private func paint(_ snapshot: EBookArtworkSurface, in canvas: CGContext) throws {
+        canvas.saveGState()
+        defer { canvas.restoreGState() }
         canvas.clip(to: snapshot.crop)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let sRGB = canvas.colorSpace else { throw EBookError.invalidConfiguration }
         var images: [ImageID: CGImage] = [:]
         for command in snapshot.artwork.commands {
             try Task.checkCancellation()
@@ -65,8 +89,21 @@ import SVGSystemRenderer
                 canvas.restoreGState()
             }
         }
+    }
+}
+
+@_spi(Reader) extension SystemPageRenderer: EBookNativeSpreadDrawing {
+    public func draw(_ spread: EBookTextSpreadSnapshot, at origin: CGPoint, in context: CGContext) throws {
+        let image = try render(spread)
         try Task.checkCancellation()
-        guard let image = canvas.makeImage() else { throw EBookError.resourceLimit }
-        return image
+        let size = CGSize(width: CGFloat(image.width) / spread.pixelsPerPoint,
+                          height: CGFloat(image.height) / spread.pixelsPerPoint)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: CGRect(origin: origin, size: spread.crop.size))
+        context.translateBy(x: origin.x, y: origin.y + size.height)
+        context.scaleBy(x: 1, y: -1)
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(origin: .zero, size: size))
     }
 }
