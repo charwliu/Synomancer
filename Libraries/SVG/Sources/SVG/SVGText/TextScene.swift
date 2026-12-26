@@ -243,7 +243,14 @@ extension SceneBuilder {
                     end += 1
                 }
                 let anchor = textAnchor(start)
-                if end > first + 1 && anchor != .start {
+                if anchor == .start && start.font.orientation != .horizontal {
+                    // The chunk already starts at its top edge. A direction
+                    // change in a continuation must not anchor that fragment again.
+                    for index in (first + 1)..<end {
+                        // Closed-path wrapping still uses the fragment's own anchor.
+                        anchorShift[index] = (0, textAnchor(content.parts[index]))
+                    }
+                } else if end > first + 1 && anchor != .start {
                     let vertical = start.font.orientation != .horizontal
                     var advance = 0.0
                     var extent = TextAnchorExtent()

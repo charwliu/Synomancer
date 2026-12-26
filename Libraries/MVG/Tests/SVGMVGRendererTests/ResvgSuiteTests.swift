@@ -627,8 +627,12 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/alignment-baseline/baseline.svg":
             replacements = [(#"alignment-baseline="baseline""#, "")]
         case "text/direction/rtl-with-vertical-writing-mode.svg":
-            // A Latin run still advances downwards. Its bottom must meet y=150.
-            replacements = [(#"direction="rtl""#, #"direction="ltr" text-anchor="end""#)]
+            // The 1,920-unit Latin run advances downwards to y=150.
+            // Place a horizontal run directly, without the SVG anchor path.
+            let x = 100 - notoSansColumnOffset(size: 64, usingCoreText: usingCoreText)
+            let y = 150 - 64 * 1.920
+            replacements = [(#"x="100" y="150" writing-mode="tb" direction="rtl""#,
+                             "transform=\"translate(\(x) \(y)) rotate(90)\"")]
         case "text/dominant-baseline/reset-size.svg":
             replacements = [(#"dominant-baseline="reset-size""#, "")]
         case "text/dominant-baseline/use-script.svg":

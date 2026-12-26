@@ -1026,6 +1026,27 @@ extension TextTests {
         }
     }
 
+    func testVerticalRTLDirectionChangesOnlyAnchorNewChunks() throws {
+        for mode in ["tb", "tb-rl", "vertical-rl", "vertical-lr"] {
+            // A is 10 units and 水 is 20. A direction change alone does not
+            // restart the chunk. An explicit y starts a new one.
+            let fromTop = try scene("""
+            <text x="120" y="120" font-size="20" writing-mode="\(mode)">A<tspan direction="rtl">水</tspan><tspan
+              y="190" direction="rtl">水</tspan></text>
+            """, provider: NativeVerticalText())
+            let fromRTLEnd = try scene("""
+            <text x="120" y="120" font-size="20" writing-mode="\(mode)" direction="rtl"
+              text-anchor="end">水<tspan direction="ltr">A</tspan><tspan y="190" direction="ltr">A</tspan></text>
+            """, provider: NativeVerticalText())
+            for (drawing, expected) in [(fromTop, [120.0, 130, 170]), (fromRTLEnd, [120.0, 140, 180])] {
+                let parts = layouts(drawing)
+                XCTAssertEqual(parts.map(\.geometry.mapping.coverage.bounds), [0..<1, 1..<2, 2..<3], mode)
+                XCTAssertEqual(try parts.map { try XCTUnwrap($0.geometry.mapping.carets.first).position.y },
+                               expected, mode)
+            }
+        }
+    }
+
     func testVerticalPathTrackingCrossesStyledSpansAndClosedSeam() throws {
         let drawing = try scene("""
         <g letter-spacing="5"><text writing-mode="tb" font-size="20"><textPath startOffset="-12"

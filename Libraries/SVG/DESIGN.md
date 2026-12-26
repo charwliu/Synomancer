@@ -3147,6 +3147,24 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 恢复匹配。竖排 RTL 的独立锚点对照仍通过，原样重绘仍超差。
 沿用 1,679 例的参考图选择及原有像素阈值。重绘清单的 171 张 PNG 与修复前字节一致。
 
+#### MVG 第一百七十阶段 竖排 RTL 锚点与片段续排
+
+`text/direction/rtl-with-vertical-writing-mode.svg` 的拉丁字形沿列向下推进。
+按 SVG 2 的文字块锚定算法，RTL 的 `start` 对齐列底。独立对照用 Noto Sans 的
+1,920 字体单位推进量和字面升降部直接计算原点，在 `150 − 64 × 1.920` 处旋转横排字形。
+resvg 0.51.0 将原用例的 `direction` 改为 `ltr` 后仍输出逐字节相同的图像，改为
+`ltr` 配 `text-anchor="end"` 才改变图像。原用例继续按重绘差异记录。
+[SVG 2 锚定算法](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm) ·
+[SVG 工作组讨论](https://github.com/w3c/svgwg/issues/618)
+
+另一个实际问题发生在从列顶开始的文字块中。旧实现会让改变方向的续排 `tspan`
+再次应用自己的锚点，以至于字形回跳。用 10 和 20 用户单位的固定推进量复现了
+第二个字形回跳 10 或 20 单位的情况。连续片段沿用整个文字块的定位，显式
+`y` 仍启动新块，闭合路径的可见弧段仍使用片段自己的锚点。独立回归覆盖
+`tb`、`tb-rl`、`vertical-rl`、`vertical-lr` 的几何和使用显式位置的双后端像素对照。
+[SVG 几何测试](Tests/SVGTests/TextTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

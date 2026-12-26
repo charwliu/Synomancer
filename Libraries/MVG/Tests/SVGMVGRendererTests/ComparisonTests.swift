@@ -4160,6 +4160,33 @@ extension ComparisonTests {
             })
         }
     }
+
+    func testVerticalRTLSpanKeepsChunkAnchor() async throws {
+        let width = 160, height = 200
+        let actual = try scene("""
+        <svg width="\(width)" height="\(height)" font-family="Helvetica" font-size="32">
+          <text writing-mode="vertical-rl" x="100" y="70">A<tspan direction="rtl" fill="red">B</tspan><tspan
+            y="150" direction="rtl" fill="blue">C</tspan></text>
+        </svg>
+        """)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 32, nil)
+        let letters = Array("AC".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: letters.count)
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(font, letters, &glyphs, letters.count))
+        var advances = [CGSize](repeating: .zero, count: letters.count)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        let expected = try scene("""
+        <svg width="\(width)" height="\(height)" font-family="Helvetica" font-size="32" writing-mode="vertical-rl">
+          <text x="100" y="70">A</text>
+          <text x="100" y="\(70 + advances[0].width)" fill="red">B</text>
+          <text x="100" y="\(150 - advances[1].width)" fill="blue">C</text>
+        </svg>
+        """)
+        XCTAssertEqual(try system(actual, width, height), try system(expected, width, height))
+        let actualMetal = try await compare(actual, label: "vertical-rtl-chunk")
+        let expectedMetal = try await compare(expected, label: "vertical-rtl-explicit")
+        XCTAssertEqual(actualMetal, expectedMetal)
+    }
 }
 
 extension ComparisonTests {
