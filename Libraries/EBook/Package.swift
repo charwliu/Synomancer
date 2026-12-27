@@ -48,6 +48,8 @@ let package = Package(
         .target(name: "EBookSystemRenderer", dependencies: [
             "EBook", "EBookRenderer", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreHBCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
             .product(name: "SVGHBRenderer", package: "SVG")
         ]),
         .target(name: "EBookMVGRenderer", dependencies: [

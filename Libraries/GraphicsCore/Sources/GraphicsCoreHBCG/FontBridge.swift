@@ -25,6 +25,10 @@ extension HBFonts {
         fontFile(id).flatMap(FontCache.shared.resolve)
     }
 
+    @_spi(QuartzText) public func drawingFont(_ id: FontID) -> CGFont? {
+        drawingFontFile(id).flatMap(FontCache.shared.resolve)
+    }
+
     @_spi(PDFText) public static var pdfRightToLeftMark: (font: CGFont, glyph: CGGlyph)? {
         guard let pair = pdfRightToLeftSource, let font = FontCache.shared.resolve(pair.font) else { return nil }
         return (font, pair.glyph)

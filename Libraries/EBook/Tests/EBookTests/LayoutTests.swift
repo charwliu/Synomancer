@@ -1804,6 +1804,31 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testQuartzPositionedGlyphsWithTransparentCrop() throws {
+        let book = try LayoutBook(["<p style='font-family:Helvetica;color:#145589'>office e\u{301} <u>AVATAR</u> test</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 420, height: 330),
+                                 appearance: .init(columns: .single)))
+        let native = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
+        let system = SystemPageRenderer()
+        for scale in [1.0, 2.0] {
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(native,
+                crop: CGRect(x: 48, y: 12, width: 280, height: 160), pixelsPerPoint: scale))
+            let (control, _) = try system.profile(snapshot, batch: false)
+            let (image, stats) = try system.profile(snapshot, batch: true)
+            XCTAssertGreaterThan(stats.glyphs, 0)
+            let first = try rgba(control), second = try rgba(image)
+            assertFixedPixels(first, second, label: "Quartz crop \(scale)")
+            let alpha = stride(from: 3, to: first.count, by: 4)
+            let ink = alpha.reduce(0) { $0 + Int(first[$1]) }
+            XCTAssertGreaterThan(ink, 0)
+            let actual = alpha.reduce(0) { $0 + Int(second[$1]) }
+            XCTAssertEqual(Double(actual), Double(ink), accuracy: Double(ink) * 0.05)
+            XCTAssertTrue(try rgba(system.render(snapshot)) == second)
+        }
+    }
+
+    @MainActor
     func testCachedBookGlyphsAndPhase() async throws {
         let engine = try EBookMetalPageRenderer.makeDefault()
         let system = SystemPageRenderer()
@@ -1966,14 +1991,28 @@ extension LayoutTests {
             let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 2))
             for step in 0..<4 {
                 let start = CACurrentMediaTime()
-                let image = try system.render(snapshot)
+                let (image, stats) = try system.profile(snapshot, batch: false)
                 let elapsed = (CACurrentMediaTime() - start) * 1000
-                if step == 0 { control = image; cpu = elapsed }
-                print("Matched \(name) system step=\(step) ms=\(elapsed)")
+                if step == 0 { control = image }
+                print("Matched \(name) system step=\(step) ms=\(elapsed) setup=\(stats.setup) paths=\(stats.paths) fill=\(stats.fill) publish=\(stats.publish) count=\(stats.pathCount)")
             }
             let reference = try XCTUnwrap(control)
             let pixels = try rgba(reference)
             XCTAssertGreaterThan(stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 160 }.count, pixels.count / 400)
+            var batchControl: CGImage?
+            for step in 0..<8 {
+                let start = CACurrentMediaTime()
+                let (image, stats) = try system.profile(snapshot, batch: true)
+                let elapsed = (CACurrentMediaTime() - start) * 1000
+                if step == 0 { batchControl = image; cpu = elapsed }
+                print("Matched \(name) quartz step=\(step) ms=\(elapsed) setup=\(stats.setup) prepare=\(stats.prepare) show=\(stats.show) publish=\(stats.publish) batches=\(stats.batches) glyphs=\(stats.glyphs) paths=\(stats.pathCount)")
+                XCTAssertGreaterThan(stats.glyphs, 0)
+                XCTAssertEqual(stats.pathCount, 0)
+            }
+            let batchImage = try XCTUnwrap(batchControl)
+            let batchPixels = try rgba(batchImage)
+            assertFixedPixels(pixels, batchPixels, label: "Quartz \(name)")
+            XCTAssertTrue(try rgba(system.render(snapshot)) == batchPixels)
             var misses = Int.max
             for snap in [false, true] {
                 let engine = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device), quantizeHB: snap)
@@ -2005,8 +2044,9 @@ extension LayoutTests {
                         misses = counts.misses
                         let actual = try rgba(image)
                         assertFixedPixels(pixels, actual, label: id)
+                        assertFixedPixels(batchPixels, actual, label: "Quartz vs Metal " + id)
                         #if FIXED_PAGE_QA
-                        try reviewCapture?.save(id, reference, image, pixels, actual, cpu: cpu,
+                        try reviewCapture?.save(id, batchImage, image, batchPixels, actual, cpu: cpu,
                                                 elapsed: elapsed, trace: trace)
                         #endif
                     } else {

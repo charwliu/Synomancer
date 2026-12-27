@@ -105,6 +105,12 @@ public struct HBFonts: FontResources {
         faces[id]?.fontFile()
     }
 
+    /// Drawing needs matching outlines, unlike the invisible PDF text layer.
+    @_spi(PDFText)
+    public func drawingFontFile(_ id: FontID) -> HBFontFile? {
+        faces[id]?.drawingFont()
+    }
+
     /// A zero-width directional boundary for PDF readers that attach an
     /// initial nonspacing mark in visual order to the preceding Latin text.
     @_spi(PDFText)
@@ -237,6 +243,14 @@ final class OpenTypeFace: @unchecked Sendable {
     private let baseFace: OpenTypeFace?
     private let fileLock = NSLock()
     private lazy var cachedFontFile = makeFontFile()
+
+    func drawingFont() -> HBFontFile? {
+        // Family aliases retain the original hb_font_t. A different font
+        // instance can have synthetic weight or custom variation coordinates.
+        if let baseFace { return font == baseFace.font ? baseFace.drawingFont() : nil }
+        guard axes.isEmpty else { return nil }
+        return fontFile()
+    }
 
     func fontFile() -> HBFontFile? {
         if let baseFace { return baseFace.fontFile() }

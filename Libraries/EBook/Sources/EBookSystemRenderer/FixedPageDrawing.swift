@@ -2,10 +2,29 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
+import GraphicsCoreHB
+@_spi(QuartzText) import GraphicsCoreHBCG
 import SVGHBRenderer
 @_spi(Reader) import EBook
 
+/// Per-call diagnostic counters. Durations use monotonic milliseconds.
+@_spi(Reader) public final class EBookQuartzProfile {
+    public fileprivate(set) var setup = 0.0, paths = 0.0, fill = 0.0, publish = 0.0
+    public fileprivate(set) var pathCount = 0, batches = 0, glyphs = 0
+    public fileprivate(set) var prepare = 0.0, show = 0.0
+    fileprivate init() {}
+    fileprivate func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+}
+
 @_spi(Reader) extension SystemPageRenderer {
+    public func profile(_ page: EBookTextPageSnapshot, batch: Bool) throws -> (CGImage, EBookQuartzProfile) {
+        let stats = EBookQuartzProfile()
+        let image = try render(viewport: page.surface.viewport, stats: stats) { canvas in
+            try paint(page.surface, in: canvas, batch: batch, stats: stats)
+        }
+        return (image, stats)
+    }
+
     /// Produces a complete image in a private context. The caller receives no partial surface on failure.
     public func render(_ snapshot: EBookFixedPageSnapshot) throws -> CGImage {
         try render(snapshot.surface)
@@ -56,8 +75,9 @@ import SVGHBRenderer
         try render(viewport: snapshot.viewport) { canvas in try paint(snapshot, in: canvas) }
     }
 
-    private func render(viewport: EBookArtworkSurface.Viewport, paint: (CGContext) throws -> Void) throws -> CGImage {
+    private func render(viewport: EBookArtworkSurface.Viewport, stats: EBookQuartzProfile? = nil, paint: (CGContext) throws -> Void) throws -> CGImage {
         try Task.checkCancellation()
+        let start = stats?.now() ?? 0
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
               let canvas = CGContext(data: nil, width: viewport.pixelWidth, height: viewport.pixelHeight,
@@ -71,20 +91,70 @@ import SVGHBRenderer
         canvas.scaleBy(x: viewport.pixelsPerPoint, y: -viewport.pixelsPerPoint)
         canvas.translateBy(x: -viewport.crop.minX, y: -viewport.crop.minY)
         canvas.clip(to: viewport.crop)
+        if let stats { stats.setup = stats.now() - start }
         try paint(canvas)
         try Task.checkCancellation()
+        let publish = stats?.now() ?? 0
         guard let image = canvas.makeImage() else { throw EBookError.resourceLimit }
+        if let stats { stats.publish = stats.now() - publish }
         return image
     }
 
-    private func paint(_ snapshot: EBookArtworkSurface, in canvas: CGContext) throws {
+    /// The snapshot records a single translated run per eligible outline.
+    /// Reject the whole run before drawing if Quartz cannot reproduce its face.
+    private func drawGlyphs(_ blob: TextBlob, in canvas: CGContext, stats: EBookQuartzProfile?) -> Bool {
+        let start = stats?.now() ?? 0
+        guard blob.runs.count == 1, let run = blob.runs.first, !run.glyphs.isEmpty,
+              let fonts = blob.fonts as? HBFonts, let font = fonts.drawingFont(run.font),
+              let transform = try? GraphicsCG.transform(run.runToUser) else { return false }
+        var ids = [CGGlyph]()
+        var positions = [CGPoint]()
+        ids.reserveCapacity(run.glyphs.count)
+        positions.reserveCapacity(run.glyphs.count)
+        for glyph in run.glyphs {
+            guard glyph.transform == nil, let id = CGGlyph(exactly: glyph.id.value),
+                  id > 0, Int(id) < font.numberOfGlyphs else { return false }
+            ids.append(id)
+            positions.append(CGPoint(x: glyph.position.x, y: -glyph.position.y))
+        }
+        let matrix = canvas.textMatrix
+        let position = canvas.textPosition
+        canvas.saveGState()
+        canvas.concatenate(transform)
+        canvas.scaleBy(x: 1, y: -1)
+        canvas.textMatrix = .identity
+        canvas.setFont(font)
+        canvas.setFontSize(run.fontSize)
+        canvas.setTextDrawingMode(.fill)
+        canvas.setAllowsFontSubpixelPositioning(true)
+        canvas.setShouldSubpixelPositionFonts(true)
+        canvas.setAllowsFontSubpixelQuantization(false)
+        canvas.setShouldSubpixelQuantizeFonts(false)
+        let ready = stats?.now() ?? 0
+        canvas.showGlyphs(ids, at: positions)
+        canvas.restoreGState()
+        canvas.textMatrix = matrix
+        canvas.textPosition = position
+        if let stats {
+            stats.batches += 1
+            stats.glyphs += ids.count
+            stats.prepare += ready - start
+            stats.show += stats.now() - ready
+        }
+        return true
+    }
+
+    private func paint(_ snapshot: EBookArtworkSurface, in canvas: CGContext, batch: Bool = true, stats: EBookQuartzProfile? = nil) throws {
         canvas.saveGState()
         defer { canvas.restoreGState() }
         canvas.clip(to: snapshot.crop)
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let sRGB = canvas.colorSpace else { throw EBookError.invalidConfiguration }
         var images: [ImageID: CGImage] = [:]
-        for command in snapshot.artwork.commands {
+        // Only substitute positioned runs. Image IDs in the atlas stream
+        // belong to a different resource scope, so replay all other originals.
+        let runs = batch ? snapshot.artwork.hbAtlas?.commands : nil
+        for (index, command) in snapshot.artwork.commands.enumerated() {
             try Task.checkCancellation()
             switch command {
             case .beginGroup(let bounds, let opacity, let blend):
@@ -106,9 +176,18 @@ import SVGHBRenderer
                 canvas.fill(rect)
             case .fillPath(let color, let path):
                 canvas.setFillColor(try GraphicsCG.color(color))
+                if let runs, case .text(let blob, _) = runs[index],
+                   drawGlyphs(blob, in: canvas, stats: stats) { continue }
+                let start = stats?.now() ?? 0
                 canvas.beginPath()
                 canvas.addPath(try GraphicsCG.path(path))
+                let ready = stats?.now() ?? 0
                 canvas.fillPath()
+                if let stats {
+                    stats.pathCount += 1
+                    stats.paths += ready - start
+                    stats.fill += stats.now() - ready
+                }
             case .text(let text, let color):
                 canvas.setFillColor(try GraphicsCG.color(color))
                 let path = CGMutablePath()

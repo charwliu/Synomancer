@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: EBOOK_REAL_PROFILE_DIR=... bash Tools/FixedPageQA/review.sh <iPad UDID> [--matched|--profile]
+# Usage: EBOOK_REAL_PROFILE_DIR=... bash Tools/FixedPageQA/review.sh <iPad UDID> [--matched|--profile|--prose]
 set -euo pipefail
 device=${1:?Specify the iPad UDID}
 books=$(cd "${EBOOK_REAL_PROFILE_DIR:?Supply the directory containing English.epub and Chinese.epub}" && pwd)
@@ -23,6 +23,7 @@ mode=${2:-}
 case "$mode" in
     "") testsToRun=(testCaptureBookReview) ;;
     --matched) copy_fixture Bench.otf; testsToRun=(testCaptureMatchedProse) ;;
+    --prose) copy_fixture Bench.otf; testsToRun=(testMatchedProseProfile testQuartzPositionedGlyphsWithTransparentCrop) ;;
     --profile)
         copy_fixture Bench.otf
         testsToRun=(testRealBookSinglePageProfile testRealBookWindowProfile testMatchedProseProfile)
@@ -33,8 +34,8 @@ cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host
 cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
-    ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb" build-for-testing
-run=("$qa"/device-hb/Build/Products/FixedPageQA_*.xctestrun)
+    ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb-bridge" build-for-testing
+run=("$qa"/device-hb-bridge/Build/Products/FixedPageQA_*.xctestrun)
 [[ ${#run[@]} == 1 && -f "${run[0]}" ]] || { echo 'Expected one FixedPageQA test plan' >&2; exit 1; }
 filters=()
 for testName in "${testsToRun[@]}"; do
@@ -42,6 +43,6 @@ for testName in "${testsToRun[@]}"; do
 done
 xcodebuild test-without-building -xctestrun "${run[0]}" -destination "platform=iOS,id=$device" \
     -parallel-testing-enabled NO "${filters[@]}"
-if [[ "$mode" != --profile ]]; then
+if [[ "$mode" != --profile && "$mode" != --prose ]]; then
     xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa
 fi
