@@ -1352,6 +1352,33 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testTranslucentColorPrecision() async throws {
+        var direct: [UInt8] = []
+        for shifted in [false, true] {
+            let dx = shifted ? 4 : 0
+            let effect = shifted ? "filter='url(#shift)'" : ""
+            let drawing = try scene("""
+            <svg width="64" height="32">
+              <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+                <feOffset dx="4"/>
+              </filter>
+              <g opacity=".5"><rect x="\(8-dx)" y="8" width="18" height="16" fill="#7f3fff" \(effect)/></g>
+              <g opacity=".75"><path d="M\(44-dx) 4 l6 20 h-12 Z" fill="blue" \(effect)/></g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "color-precision-\(shifted)")
+            func rgba(_ x: Int, _ y: Int) -> [UInt8] {
+                let i = (y * 64 + x) * 4
+                return Array(pixels[i..<(i + 4)])
+            }
+            XCTAssertEqual(rgba(12, 16), [64, 32, 128, 128])
+            XCTAssertEqual(rgba(25, 16), [64, 32, 128, 128])
+            // The two pixels at the marker tip each cover a triangle of area 6/40.
+            for x in 43...44 { XCTAssertEqual(rgba(x, 4), [0, 0, 29, 29]) }
+            if shifted { XCTAssertTrue(pixels == direct) } else { direct = pixels }
+        }
+    }
+
     func testTranslucentEdgePrecision() async throws {
         // Pixel centers on the gradient stops have pure blue and red.
         // Coverages 9/16 and 10/16 at 75% opacity round once to 108 and 120.
