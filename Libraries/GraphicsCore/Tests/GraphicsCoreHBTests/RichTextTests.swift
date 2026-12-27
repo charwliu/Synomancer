@@ -228,6 +228,18 @@ extension RichTextTests {
          .line(.init(x: x + width, y: y + height)), .line(.init(x: x, y: y + height)), .close]
     }
 
+    func testOverlappingFloatExclusions() throws {
+        func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Rect2D {
+            .init(origin: .init(x: x, y: y), size: .init(width: w, height: h))
+        }
+        let path = try HBTextPath(rect: rect(10, 15, 220, 64), excluding: [
+            rect(110, 18, 30, 5), rect(90, 19, 30, 4), rect(-10, 45, 500, 34)])
+        let frame = try fonts().frame(whole(String(repeating: "abc ", count: 40)), defaultStyle: style(),
+                                      path: path)
+        XCTAssertEqual(frame.lines.prefix(2).map(\.origin.x), [10, 140])
+        XCTAssertTrue(frame.lines.allSatisfy { $0.origin.y < 45 })
+    }
+
     func testPathHoleBetweenScanlinesAndResume() throws {
         let fonts = try fonts()
         let input = try whole(String(repeating: "abc ", count: 40))

@@ -4,12 +4,56 @@ import GraphicsCore
 public struct HBTextPath: Sendable {
     let measure: PathMeasure
     let rule: FillRule
+    private var exclusions: [Rect2D] = []
     public var bounds: Rect2D { measure.bounds }
 
     public init(_ path: [PathElement2D], rule: FillRule = .evenOdd, tolerance: Double = 0.1) throws {
         measure = try PathMeasure(path, tolerance: tolerance)
         self.rule = rule
         guard bounds.size.width > 0, bounds.size.height > 0 else { throw FontError.invalidRun }
+    }
+
+    /// Remove the union of rectangular obstacles from each line band. An
+    /// even-odd path alone would reopen the overlap of two floating images.
+    public init(rect: Rect2D, excluding obstacles: [Rect2D]) throws {
+        let x = rect.origin.x, y = rect.origin.y
+        let r = x + rect.size.width, b = y + rect.size.height
+        guard rect.size.width > 0, rect.size.height > 0 else { throw FontError.invalidRun }
+        try self.init([.move(rect.origin), .line(.init(x: r, y: y)), .line(.init(x: r, y: b)),
+                       .line(.init(x: x, y: b)), .close])
+        for obstacle in obstacles {
+            let a = obstacle.origin, size = obstacle.size
+            guard a.x.isFinite, a.y.isFinite, (a.x + size.width).isFinite, (a.y + size.height).isFinite
+            else { throw FontError.invalidRun }
+            if size.width > 0, size.height > 0, a.x < r, a.y < b, a.x + size.width > x, a.y + size.height > y {
+                exclusions.append(obstacle)
+            }
+        }
+    }
+
+    func slots(across band: Range<Double>, vertical: Bool) throws -> [Range<Double>] {
+        guard !exclusions.isEmpty else {
+            return try measure.interiorIntervals(across: band, vertical: vertical, rule: rule)
+        }
+        var blocked = [Range<Double>]()
+        for rect in exclusions {
+            let p = rect.origin, s = rect.size
+            let start = vertical ? p.x : p.y
+            let end = start + (vertical ? s.width : s.height)
+            if start < band.upperBound && end > band.lowerBound {
+                blocked.append(vertical ? p.y..<(p.y + s.height) : p.x..<(p.x + s.width))
+            }
+        }
+        var cursor = vertical ? bounds.origin.y : bounds.origin.x
+        let limit = cursor + (vertical ? bounds.size.height : bounds.size.width)
+        var result = [Range<Double>]()
+        for obstacle in blocked.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if obstacle.lowerBound > cursor { result.append(cursor..<min(limit, obstacle.lowerBound)) }
+            cursor = max(cursor, obstacle.upperBound)
+            if cursor >= limit { return result }
+        }
+        if cursor < limit { result.append(cursor..<limit) }
+        return result
     }
 }
 
@@ -75,8 +119,7 @@ final class PathFlow {
             height = max(minimum, floor)
             guard height > 0, cross + height <= limit, cross + height > cross else { throw Stop.full }
             let start = reverse ? origin - cross - height : origin + cross
-            intervals = try path.measure.interiorIntervals(across: start..<(start + height),
-                                                          vertical: vertical, rule: path.rule)
+            intervals = try path.slots(across: start..<(start + height), vertical: vertical)
             if !rtl { intervals.reverse() }
             used = false
             if intervals.allSatisfy({ $0.upperBound - $0.lowerBound <= inset }) {

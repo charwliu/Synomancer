@@ -6715,7 +6715,8 @@ extension EBookLayout {
             func fit(to end: Int, adding image: PlacedFloat? = nil) throws -> [Line] {
                 guard end > offset else { return [] }
                 let holes = placed.map(\.exclusion) + clearances + (image.map { [$0.exclusion] } ?? [])
-                return try hb.frame(offset..<end, in: rect, mode: mode, exclusions: holes).map {
+                return try hb.frame(offset..<end, in: GraphicsCG.rect(rect), mode: mode,
+                                    exclusions: holes.map(GraphicsCG.rect)).map {
                     hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode)
                 }
             }

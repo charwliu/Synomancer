@@ -163,25 +163,10 @@ struct EBookHBText {
         return try HBFramesetter(fonts: fonts, input: input, defaultStyle: style, spans: spans, extent: extent)
     }
 
-    func frame(_ range: Range<Int>, in rect: CGRect, mode: EBookWritingMode, exclusions: [CGRect]) throws -> [HBLine] {
-        let extent = mode == .horizontal ? rect.width : rect.height
+    func frame(_ range: Range<Int>, in rect: Rect2D, mode: EBookWritingMode, exclusions: [Rect2D]) throws -> [HBLine] {
+        let extent = mode == .horizontal ? rect.size.width : rect.size.height
         let (input, style, spans) = try input(range, extent: extent, mode: mode)
-        var area = CGPath(rect: rect, transform: nil)
-        for exclusion in exclusions where rect.intersects(exclusion) {
-            area = area.subtracting(CGPath(rect: exclusion, transform: nil))
-        }
-        guard !area.isEmpty, !area.boundingBoxOfPath.isEmpty else { return [] }
-        return try frame(input: input, style: style, spans: spans, area: area)
-    }
-
-    func frame(_ range: Range<Int>, in area: CGPath, mode: EBookWritingMode) throws -> [HBLine] {
-        let bounds = area.boundingBoxOfPath
-        let (input, style, spans) = try input(range, extent: mode == .horizontal ? bounds.width : bounds.height, mode: mode)
-        return try frame(input: input, style: style, spans: spans, area: area)
-    }
-
-    private func frame(input: GraphicsCore.TextRange, style: HBTextStyle, spans: [HBSpan], area: CGPath) throws -> [HBLine] {
-        let path = try HBTextPath(GraphicsCG.path(area))
+        let path = try HBTextPath(rect: rect, excluding: exclusions)
         return try fonts.frame(input, defaultStyle: style, spans: spans, path: path).lines
     }
 
