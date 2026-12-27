@@ -96,6 +96,7 @@ final class MetalSubmission: @unchecked Sendable {
             defer { withExtendedLifetime(staging) {} }
             let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
                                      target: target, hint: prepared.hint, growth: growth)
+            MVGFrameTrace.current?.mark(.resources)
             guard let command = queue.makeCommandBuffer() else { throw MVGError.gpuFailure }
             let record = try encode(work, plan: prepared.plan, allocation: allocation, command: command)
             let output = PageOutput(work.output, pool: pool, bytes: work.outputCharge)
@@ -103,6 +104,7 @@ final class MetalSubmission: @unchecked Sendable {
                 record.invalidate()
                 return (record, output)
             }
+            MVGFrameTrace.current?.mark(.encode)
             command.commit()
             record.submitted()
             return (record, output)

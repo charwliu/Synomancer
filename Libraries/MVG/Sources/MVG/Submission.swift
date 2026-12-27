@@ -35,10 +35,11 @@ final class Submission: @unchecked Sendable {
         command.addScheduledHandler { scheduled in
             if scheduled.status.rawValue >= MTLCommandBufferStatus.committed.rawValue { record.submitted() }
         }
+        let trace = MVGFrameTrace.current
         command.addCompletedHandler { completed in
             // Some Metal drivers invoke callbacks while disposing an uncommitted buffer.
             if completed.status == .notEnqueued { record.dropped() }
-            else { record.complete(success: completed.status == .completed) }
+            else { record.complete(completed, trace: trace) }
         }
         return record
     }
@@ -89,13 +90,17 @@ final class Submission: @unchecked Sendable {
         waiters.removeAll()
     }
 
-    private func complete(success: Bool) {
+    private func complete(_ command: any MTLCommandBuffer, trace: MVGFrameTrace?) {
+        let success = command.status == .completed
         lock.withLock {
             guard state == .encoded || state == .submitted else { return }
             markSubmitted()
-            let failed = success ? work.reduce(false) { $1.overflow || $0 } : false
+            let failed = success ? work.reduce(UInt32(0)) { $0 | $1.overflowMask } : 0
+            if success {
+                trace?.completed(start: command.gpuStartTime, end: command.gpuEndTime, overflow: failed)
+            }
             if !success { finish(.failed, error: .gpuFailure) }
-            else if failed { finish(.failed, error: .capacityExceeded) }
+            else if failed != 0 { finish(.failed, error: .capacityExceeded) }
             else { finish(.completed, error: nil) }
         }
     }

@@ -133,9 +133,11 @@ final class MetalWork: @unchecked Sendable {
         for atlas in plan.atlases {
             let page = atlas.page
             let texture = textures[atlas.source]
-            page.pixels.withUnsafeBytes {
-                texture.replace(region: MTLRegionMake2D(0, 0, page.width, page.height), mipmapLevel: 0,
-                                withBytes: $0.baseAddress!, bytesPerRow: page.width * 4)
+            MVGFrameTrace.measure(.upload) {
+                page.pixels.withUnsafeBytes {
+                    texture.replace(region: MTLRegionMake2D(0, 0, page.width, page.height), mipmapLevel: 0,
+                                    withBytes: $0.baseAddress!, bytesPerRow: page.width * 4)
+                }
             }
             guard let buffer = page.instances.withUnsafeBytes({
                 device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -173,14 +175,13 @@ final class MetalWork: @unchecked Sendable {
         self.growth = growth
     }
 
-    var overflow: Bool {
+    var overflowMask: UInt32 {
+        var mask: UInt32 = 0
         for (buffer, offset) in zip(scratch, offsets) {
-            if buffer.contents().load(fromByteOffset: offset, as: UInt32.self) != 0 {
-                hint.increase(after: growth)
-                return true
-            }
+            mask |= buffer.contents().load(fromByteOffset: offset, as: UInt32.self)
         }
-        return false
+        if mask != 0 { hint.increase(after: growth) }
+        return mask
     }
 
     func encode(_ plan: RasterPlan, allocation: AllocationPlan, command: any MTLCommandBuffer,

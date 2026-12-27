@@ -222,16 +222,24 @@ import EBookLayout
             let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
             let request = nativeCoreText ? try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
                 : try RenderRequest(pageToPixels: matrix, region: region)
-            let compiled = try await renderer.compile(record())
+            let trace = MVGFrameTrace.current
+            trace?.mark(.dispatch)
+            let list = try record()
+            trace?.mark(.record)
+            let compiled = try await renderer.compile(list)
+            trace?.mark(.compile)
             let tile = try await renderer.render(compiled, request: request)
+            trace?.mark(.wait)
             try Task.checkCancellation()
             var pixels = Data(count: width * height * 4)
+            trace?.mark(.pixels)
             let start = CFAbsoluteTimeGetCurrent()
             pixels.withUnsafeMutableBytes { buffer in
                 tile.texture.getBytes(buffer.baseAddress!, bytesPerRow: width * 4,
                                       from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
             }
             let elapsed = CFAbsoluteTimeGetCurrent() - start
+            trace?.mark(.readback)
             cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
             let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             guard let provider = CGDataProvider(data: pixels as CFData), let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
@@ -240,6 +248,7 @@ import EBookLayout
                                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
             else { throw EBookFallbackReason.gpu }
             try Task.checkCancellation()
+            trace?.mark(.image)
             return image
         } catch let error as MVGError {
             try Task.checkCancellation()

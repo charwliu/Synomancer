@@ -4,7 +4,7 @@
 @testable import EBookLayout
 import Metal
 import QuartzCore
-import MVG
+@_spi(EBook) import MVG
 import SVG
 import SVGSystemRenderer
 import EBookStyles
@@ -1809,6 +1809,16 @@ extension LayoutTests {
 
     @MainActor
     func testRenderWindowLifetime() async throws {
+        try await exerciseWindow(profile: false)
+    }
+
+    @MainActor
+    func testRenderWindowProfile() async throws {
+        try await exerciseWindow(profile: true)
+    }
+
+    @MainActor
+    private func exerciseWindow(profile: Bool) async throws {
         let system = SystemPageRenderer()
         let engine = try EBookMetalPageRenderer.makeDefault()
         let window = EBookMetalWindow(renderer: engine)
@@ -1833,6 +1843,24 @@ extension LayoutTests {
             let image = try await operation()
             return (image, (CACurrentMediaTime() - start) * 1000)
         }
+        func metal(_ frame: EBookMetalWindow.Frame, _ kind: String, _ systemMS: Double) async throws -> (CGImage, Double) {
+            guard profile else { return try await timed { try await window.display(frame) } }
+            let trace = MVGFrameTrace()
+            let result = try await MVGFrameTrace.$current.withValue(trace) {
+                try await timed { try await window.display(frame) }
+            }
+            let values = trace.milliseconds
+            let counters = trace.counters
+            XCTAssertEqual(counters.submissions, 1 + trace.overflows.count)
+            XCTAssertGreaterThanOrEqual(values[.wait] ?? 0, values[.gpu] ?? 0)
+            XCTAssertGreaterThan(values[.gpu] ?? 0, 0, "GPU timestamps unavailable")
+            XCTAssertGreaterThan(counters.atlasBytes, 0)
+            let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(values[$0] ?? 0)" }
+            print("EBook40 \(kind) system=\(systemMS) total=\(result.1) " + fields.joined(separator: " ")
+                  + " hits=\(counters.hits) misses=\(counters.misses) bytes=\(counters.atlasBytes)"
+                  + " attempts=\(counters.submissions) discarded=\(trace.discardedGPUTimeMS) masks=\(trace.overflows)")
+            return result
+        }
         func summarize(_ label: String, _ values: [Double]) {
             let sorted = values.sorted()
             print("EBook timing \(label) n=\(values.count) medianMs=\(sorted[sorted.count / 2]) p95Ms=\(sorted[Int(Double(sorted.count - 1) * 0.95)])")
@@ -1841,7 +1869,7 @@ extension LayoutTests {
         for (i, index) in [0,1,2,3,1,0,2,1,2,0,3,0,1].enumerated() {
             let page = sheets[index]
             let (reference, cpu) = try await timed { try system.render(page) }
-            let (output, gpu) = try await timed { try await window.display(.page(page)) }
+            let (output, gpu) = try await metal(.page(page), i == 0 ? "first" : "turn", cpu)
             assertFixedPixels(try rgba(reference), try rgba(output), label: "turn \(i)")
             if i == 0 { print("EBook cold frame systemMs=\(cpu) metalMs=\(gpu)") }
             else { turns.append(gpu); cpuTurns.append(cpu) }
@@ -1851,7 +1879,7 @@ extension LayoutTests {
             let viewport = try EBookTextViewportSnapshot(pages: Array(scroll.prefix(3)),
                 leadingOffset: CGFloat(i) * 80.5, size: size, pixelsPerPoint: 2)
             let (reference, cpu) = try await timed { try system.render(viewport) }
-            let (output, gpu) = try await timed { try await window.display(.viewport(viewport)) }
+            let (output, gpu) = try await metal(.viewport(viewport), "scroll", cpu)
             assertFixedPixels(try rgba(reference), try rgba(output), label: "reverse \(i)")
             moves.append(gpu); cpuMoves.append(cpu)
         }

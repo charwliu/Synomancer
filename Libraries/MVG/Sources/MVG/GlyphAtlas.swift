@@ -132,7 +132,7 @@ extension PageReplay {
     func flushAtlas() {
         guard let builder = atlasBuilder else { return }
         atlasBuilder = nil
-        let page = builder.freeze(canvas: canvas)
+        let page = MVGFrameTrace.measure(.packing) { builder.freeze(canvas: canvas) }
         let rect = page.bounds
         scene.fill(.rect(0, 0, Float(rect.width), Float(rect.height)), with: .image(textures.count),
                    transform: .translation(Float(rect.minX), Float(rect.minY)))

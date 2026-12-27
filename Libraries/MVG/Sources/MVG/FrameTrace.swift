@@ -1,0 +1,67 @@
+import Dispatch
+import os
+
+/// Opt-in diagnostics for one sequential render. GPU and detail intervals
+/// overlap wall stages and must not be added to the frame elapsed time.
+@_spi(EBook) public final class MVGFrameTrace: Sendable {
+    @TaskLocal public static var current: MVGFrameTrace?
+    public enum Stage: String, CaseIterable, Sendable {
+        case dispatch, record, compile, prepare, allocation, admission, resources, encode, wait, pixels, readback, image
+        case gpu, glyphs, packing, warm, upload
+    }
+
+    private struct State {
+        var overflowMasks = [UInt32]()
+        var retryGPU = 0.0
+        var last = DispatchTime.now().uptimeNanoseconds
+        var milliseconds = [Stage: Double]()
+        var hits = 0, misses = 0, atlasBytes = 0, submissions = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    public init() {}
+
+    public func mark(_ stage: Stage) {
+        state.withLock {
+            let now = DispatchTime.now().uptimeNanoseconds
+            $0.milliseconds[stage, default: 0] += Double(now - $0.last) / 1e6
+            $0.last = now
+        }
+    }
+
+    static func measure<T>(_ stage: Stage, _ body: () throws -> T) rethrows -> T {
+        guard let trace = current else { return try body() }
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer {
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+            trace.state.withLock { $0.milliseconds[stage, default: 0] += ms }
+        }
+        return try body()
+    }
+
+    func completed(start: Double, end: Double, overflow: UInt32) {
+        state.withLock {
+            $0.submissions += 1
+            if overflow != 0 { $0.overflowMasks.append(overflow) }
+            if start > 0 && end > start {
+                let elapsed = (end - start) * 1000
+                $0.milliseconds[.gpu, default: 0] += elapsed
+                if overflow != 0 { $0.retryGPU += elapsed }
+            }
+        }
+    }
+
+    func atlas(hits: Int, misses: Int, bytes: Int) {
+        state.withLock {
+            $0.hits += hits
+            $0.misses += misses
+            $0.atlasBytes += bytes
+        }
+    }
+
+    public var overflows: [UInt32] { state.withLock { $0.overflowMasks } }
+    public var discardedGPUTimeMS: Double { state.withLock { $0.retryGPU } }
+    public var milliseconds: [Stage: Double] { state.withLock { $0.milliseconds } }
+    public var counters: (hits: Int, misses: Int, atlasBytes: Int, submissions: Int) {
+        state.withLock { ($0.hits, $0.misses, $0.atlasBytes, $0.submissions) }
+    }
+}

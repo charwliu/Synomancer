@@ -122,6 +122,7 @@ extension MVGRenderer {
                         return
                     } catch MVGError.capacityExceeded where retries < backend.pool.budget.maxRetries &&
                         prepared.work.hint.value > attempt.growth {
+                        MVGFrameTrace.current?.mark(.wait)
                         retries += 1
                         attempt.output = nil
                     }
@@ -142,7 +143,9 @@ extension MVGRenderer {
             let allocation = try AllocationPlan(work.plan, device: backend.device, growth: growth,
                 external: destination.texture != nil, request: prepared.request)
             if work.plan.uploadBytes > backend.pool.budget.cpuBytes - usage().cpuBytes { trim() }
+            MVGFrameTrace.current?.mark(.allocation)
             try await backend.pool.acquire(allocation.bytes, priority: .visible)
+            MVGFrameTrace.current?.mark(.admission)
             let (record, output) = try backend.submit(work, allocation: allocation, growth: growth,
                                                       target: destination.texture)
             return Attempt(record: record, output: output, growth: growth)
@@ -151,6 +154,7 @@ extension MVGRenderer {
 
     public func render(_ scene: CompiledScene, request: RenderRequest) async throws -> RenderedTile {
         let prepared = try await prepare(scene, request: request)
+        MVGFrameTrace.current?.mark(.prepare)
         let ticket = try await submit(prepared)
         return try await withTaskCancellationHandler {
             try await ticket.result()

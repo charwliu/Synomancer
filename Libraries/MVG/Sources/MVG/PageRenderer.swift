@@ -123,6 +123,8 @@ public actor MVGRenderer {
         guard backend.pool.budget.cpuBytes >= MemoryLayout<RasterPlan>.stride + 1024 else {
             throw MVGError.capacityExceeded
         }
+        let trace = MVGFrameTrace.current
+        let before = (atlas.hits, atlas.misses)
         let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide,
                                   cpuLimit: backend.pool.budget.cpuBytes)
         let bytes = plan.storageBytes
@@ -136,7 +138,9 @@ public actor MVGRenderer {
             trim()
             lease = try backend.pool.retainCPU(bytes, images: images, staging: plan.uploadBytes)
         }
-        try backend.warm(plan)
+        trace?.atlas(hits: atlas.hits - before.0, misses: atlas.misses - before.1,
+                     bytes: plan.atlases.reduce(0) { $0 + $1.page.pixels.count })
+        try MVGFrameTrace.measure(.warm) { try backend.warm(plan) }
         try Task.checkCancellation()
         let m = options.pageToPixels
         let key = Key(id: scene.listID, sample: options.sample, matrix: [m.a, m.b, m.c, m.d, m.tx, m.ty],

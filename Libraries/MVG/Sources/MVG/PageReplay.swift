@@ -164,8 +164,10 @@ final class PageReplay {
                     let group = plan.spatial.textGroups[index]
                     if group != previousGroup { flushAtlas() }
                     previousGroup = group
-                    try atlasGlyphs(run, brush: brush, state: state,
-                                    matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
+                    try MVGFrameTrace.measure(.glyphs) {
+                        try atlasGlyphs(run, brush: brush, state: state,
+                                        matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
+                    }
                     continue
                 }
                 flushAtlas()
