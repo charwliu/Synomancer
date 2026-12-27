@@ -1243,6 +1243,54 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testAffineObjectBoxMaskMatchesExplicitPixels() async throws {
+        let cases = [
+            ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20",
+             "width='1' height='.5'", "x='40' y='20' width='48' height='16'", (64, 33), (64, 39)),
+            ("arch", "path d='M0 0 Q0 40 40 0 Z'", "1 0 1 1 40 30",
+             "width='.5' height='1'", "x='40' y='30' width='20' height='20'", (56, 36), (64, 36)),
+        ]
+        let windows = try [
+            PixelRegion(x: 32, y: 25, width: 64, height: 50),
+            PixelRegion(x: 17, y: 19, width: 92, height: 61),
+        ]
+        for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
+            func drawing(_ area: String, _ content: String) throws -> SVGScene {
+                try scene("""
+                <svg width="128" height="100">
+                  <defs>
+                    <\(shape) id="shape" fill="blue" stroke="blue" stroke-width="8" stroke-linejoin="round"/>
+                    <mask id="m" mask-type="alpha" \(area)>
+                      <rect fill="white" \(content)/>
+                    </mask>
+                  </defs>
+                  <g mask="url(#m)"><use href="#shape" transform="matrix(\(transform))"/></g>
+                </svg>
+                """)
+            }
+            let canvas = "maskUnits='userSpaceOnUse' x='0' y='0' width='128' height='100'"
+            let reference = try drawing(canvas, explicitRect)
+            let quartz = try system(reference, 128, 100)
+            let metal = try await compare(reference, label: "mask-explicit-\(name)", replayRegions: windows)
+            // Exercise the default region units independently of the content mapping.
+            let region = try drawing("x='0' y='0' " + unitRect, "width='128' height='100'")
+            let content = try drawing(canvas + " maskContentUnits='objectBoundingBox'", unitRect)
+            for (kind, actual) in [("region", region), ("content", content)] {
+                let label = "mask-\(kind)-\(name)"
+                let systemPixels = try system(actual, 128, 100)
+                let metalPixels = try await compare(actual, label: label, replayRegions: windows)
+                XCTAssertTrue(systemPixels == quartz, label)
+                XCTAssertTrue(metalPixels == metal, label)
+                for pixels in [systemPixels, metalPixels] {
+                    for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
+                        let i = 4 * (point.1 * 128 + point.0)
+                        XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], label)
+                    }
+                }
+            }
+        }
+    }
+
     func testAffineObjectBoxClipMatchesExplicitPixels() async throws {
         let cases = [
             ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20",

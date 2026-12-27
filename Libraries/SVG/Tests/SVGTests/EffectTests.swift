@@ -396,6 +396,33 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testAffineObjectBoxMaskKeepsStrokeClipAndHitsIndependent() throws {
+        let drawing = try scene("""
+        <defs>
+          <mask id="m" maskUnits="objectBoundingBox" maskContentUnits="objectBoundingBox"
+                x="0" y="0" width="1" height=".5">
+            <rect width="1" height="1" fill="white"/>
+          </mask>
+          <polygon id="triangle" points="0,0 40,0 0,30" stroke="blue" stroke-width="8" stroke-linejoin="round"/>
+        </defs>
+        <g mask="url(#m)" clip-path="circle() stroke-box">
+          <use href="#triangle" transform="matrix(.6 .8 -.8 .6 64 20)"/>
+        </g>
+        """)
+        let group = try XCTUnwrap(groups(drawing).first { $0.mask != nil })
+        guard let key = group.mask, let stream = drawing.definitions[key], stream.count >= 2,
+              case .beginGroup(let crop) = stream[0], case .push(_, let map) = stream[1],
+              let clip = group.clip, case .path(let path, _, _)? = drawing.definitions[clip]?.first
+        else { return XCTFail("Missing mask mapping or stroke clip") }
+        // Projected vertices (64,20), (88,52), (40,38). Only the clip includes the pen.
+        XCTAssertEqual(crop.region, Rect2D(origin: .init(x: 40, y: 20), size: .init(width: 48, height: 16)))
+        XCTAssertEqual([map.a, map.b, map.c, map.d, map.tx, map.ty], [48, 0, 0, 32, 40, 20])
+        XCTAssertEqual(try PathMeasure(path, tolerance: 0.05).bounds.size.width, 40, accuracy: 1e-10)
+        // Mask transparency does not exclude a point inside the clip.
+        XCTAssertNotNil(drawing.hitTest(.init(x: 64, y: 39)))
+        XCTAssertNil(drawing.hitTest(.init(x: 43, y: 38)))
+    }
+
     func testAffineObjectBoxClipUsesProjectedFillForHits() throws {
         let drawing = try scene("""
         <defs>

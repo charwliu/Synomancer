@@ -187,14 +187,36 @@ extension SceneBuilder {
         }
     }
 
-    private func resolveMask(_ token: String?, space: EffectSpace) throws -> MaskResolution? {
+    private enum MaskReference {
+        case transparent
+        case definition(Int)
+    }
+
+    private func maskReference(_ token: String?) throws -> MaskReference? {
         guard !output.clipping, let token, token.lowercased() != "none",
               let fragment = try localFragment(token) else { return nil }
         guard let id = document.ids[String(fragment.dropFirst())],
               document.nodes[id].name == "mask" else { return .transparent }
         // Ignore only the recursive application on this expansion path.
         guard !ancestors.contains(id) else { return nil }
-        return .definition(id: id, area: try space.rect(document.nodes[id].attributes, "maskUnits"))
+        return .definition(id)
+    }
+
+    func maskNeedsFillBounds(_ token: String?) -> Bool {
+        // Defer reference errors until finishGroup can apply filter precedence.
+        guard case .definition(let id) = try? maskReference(token) else { return false }
+        let attributes = document.nodes[id].attributes
+        return (attributes["maskUnits"] ?? "objectBoundingBox") == "objectBoundingBox"
+            || attributes["maskContentUnits"] == "objectBoundingBox"
+    }
+
+    private func resolveMask(_ token: String?, space: EffectSpace) throws -> MaskResolution? {
+        switch try maskReference(token) {
+        case nil: return nil
+        case .transparent: return .transparent
+        case .definition(let id):
+            return .definition(id: id, area: try space.rect(document.nodes[id].attributes, "maskUnits"))
+        }
     }
 
     /**
@@ -393,6 +415,7 @@ extension SceneBuilder {
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int,
                      referenceViewport: Rect2D? = nil, clipBounds: Rect2D? = nil,
+                     maskBounds: Rect2D? = nil,
                      maskDefinition: Bool = false, element: Int? = nil) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = groupFilter(style, maskDefinition: maskDefinition)
@@ -401,7 +424,8 @@ extension SceneBuilder {
                                 viewport: referenceViewport ?? .init(origin: .zero, size: user))
         // A valid empty mask can skip the visual filter. Defer mask errors
         // because a filter can make the group transparent on its own.
-        let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: space) }
+        let maskSpace = EffectSpace(bounds: maskBounds ?? space.bounds, viewport: space.viewport)
+        let maskGeometry = Result { try resolveMask(style["mask"]?.tokens, space: maskSpace) }
         let clipReference = Result { try self.clipReference(style["clip-path"]?.tokens) }
         let emptyMask = (try? maskGeometry.get()?.isTransparent) ?? false
         var resolvedFilters: [Int: FilterDefinition] = [:]
@@ -445,8 +469,7 @@ extension SceneBuilder {
                 let node = document.nodes[id]
                 k = key(node.attributes["id"] ?? node.key)
                 let units = node.attributes["clipPathUnits"]
-                // Only the clip uses the projected geometry. Filters and masks
-                // retain the group's original effect space.
+                // A stroke-box clip can differ from the mask's fill box.
                 let clipSpace = EffectSpace(bounds: clipBounds ?? space.bounds, viewport: space.viewport)
                 let (size, map) = try clipSpace.units(units)
                 let viewport = units == "objectBoundingBox" ? Rect2D(origin: .zero, size: size) : space.viewport
@@ -486,7 +509,7 @@ extension SceneBuilder {
             let node = document.nodes[id]
             let k = key(node.attributes["id"] ?? node.key)
             try reserve(area, in: world)
-            let (size, map) = try space.units(node.attributes["maskContentUnits"])
+            let (size, map) = try maskSpace.units(node.attributes["maskContentUnits"])
             let maskStyle = try gradients.style(id)
             linear = maskStyle["color-interpolation"]?.tokens.lowercased() == "linearrgb"
             mode = maskStyle["mask-type"]?.tokens.lowercased() == "alpha" ? .alpha : .luminance

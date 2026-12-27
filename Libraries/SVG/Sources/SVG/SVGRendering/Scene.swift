@@ -316,7 +316,9 @@ final class SceneBuilder {
         var bounds: Rect2D?
         var clipAncestor: ClipAncestor? = nil
         var clipBox: ClipBox? = nil
-        var clipBounds: Rect2D? = nil
+        var needsFillBounds = false
+        var projectedFill: Rect2D? = nil
+        var projectedStroke: Rect2D? = nil
         /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
     }
@@ -429,7 +431,8 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
-                                    clipBounds: frame.clipBounds, maskDefinition: document.nodes[frame.id].name == "mask",
+                                    clipBounds: frame.clipBox == .stroke ? frame.projectedStroke : frame.projectedFill,
+                                    maskBounds: frame.projectedFill, maskDefinition: document.nodes[frame.id].name == "mask",
                                     element: frame.id)
                 }
                 if let rect = frame.viewportClip {
@@ -780,11 +783,11 @@ final class SceneBuilder {
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
         let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
-        // Link only active clip references in this output. Definitions have
+        // Link only active clip and mask references in this output. Definitions have
         // independent coordinates and may be visited while a reference is active.
         let clipAncestor = try stack.last.flatMap { frame -> ClipAncestor? in
             guard frame.outputID == outputID else { return nil }
-            if frame.clipBox == .stroke || frame.clipBox == .fill {
+            if frame.clipBox == .stroke || frame.needsFillBounds {
                 let needsStroke = frame.clipBox == .stroke || frame.clipAncestor?.needsStroke == true
                 return .init(needsStroke: needsStroke, index: stack.count - 1, transform: local)
             }
@@ -794,6 +797,7 @@ final class SceneBuilder {
         }
         let clipBox = !output.clipping && group != nil
             ? projectedClipBox(style["clip-path"]?.tokens) : nil
+        let needsFillBounds = clipBox == .fill || (group != nil && maskNeedsFillBounds(style["mask"]?.tokens))
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
         var fillProjection, strokeProjection: ClipProjection?
@@ -908,7 +912,8 @@ final class SceneBuilder {
                            local: local, outputID: outputID, commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
                            regionStart: start, bounds: bounds, clipAncestor: clipAncestor, clipBox: clipBox,
-                           clipBounds: clipBox == .stroke ? strokeBounds : nil, children: children))
+                           needsFillBounds: needsFillBounds, projectedStroke: clipBox == .stroke ? strokeBounds : nil,
+                           children: children))
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePaints(useTarget, in: stack.count - 1)
         }
@@ -930,37 +935,56 @@ final class SceneBuilder {
         while true {
             try gradients.charge()
             let transform = target.transform
-            let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
-            let rect: Rect2D
-            let useStroke = stack[target.index].clipBox == .stroke && strokeBounds != nil
-            let bounds = useStroke ? (strokeBounds ?? fillBounds) : fillBounds
-            switch useStroke ? strokeProjection : fillProjection {
-            case .geometry(let path)? where mixesAxes:
-                try gradients.charge(path.count)
-                rect = try PathMeasure.bounds(of: path, transformedBy: transform)
-            case .segments(let segments)? where mixesAxes:
-                // The transformed local box includes empty corners around a round
-                // cap or an oblique line. Project the segments before boxing them.
-                try gradients.charge(segments.path.count / 2)
-                rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
-            case .roundedBox(let box, let cornerRadii, let halfWidth, let penToLocal)? where mixesAxes:
-                rect = try projectedRoundedBoxBounds(box, cornerRadii: cornerRadii, halfWidth: halfWidth,
-                                                     penToLocal: penToLocal, toReference: transform)
-            case .rectangle(let rectangle)?:
-                rect = try rectangle.bounds(in: transform) ?? transform.enclosing(bounds)
-            case .straightContour(let contour)?:
-                try gradients.charge(contour.vertexCount)
-                rect = try contour.bounds(in: transform)
-            case .bezierContour(let contour)?:
-                rect = try contour.bounds(in: transform) { try gradients.charge() }
-            default:
-                rect = try transform.enclosing(bounds)
+            let i = target.index
+            // Object-relative masks and fill-box clips share one projection.
+            // A stroke-box on the same group can require a different union.
+            var fill: Rect2D?
+            if stack[i].needsFillBounds {
+                let rect = try projectBounds(fillBounds, fillProjection, in: transform)
+                fill = rect
+                stack[i].projectedFill = try stack[i].projectedFill.map { try $0.union(rect) } ?? rect
             }
-            stack[target.index].clipBounds = try stack[target.index].clipBounds.map { try $0.union(rect) } ?? rect
+            if stack[i].clipBox == .stroke {
+                let rect: Rect2D
+                if let strokeBounds {
+                    rect = try projectBounds(strokeBounds, strokeProjection, in: transform)
+                } else {
+                    rect = try fill ?? projectBounds(fillBounds, fillProjection, in: transform)
+                }
+                stack[i].projectedStroke = try stack[i].projectedStroke.map { try $0.union(rect) } ?? rect
+            }
             guard let parent = stack[target.index].clipAncestor else { return }
             target = try .init(needsStroke: parent.needsStroke, index: parent.index,
                                transform: Geometry64.compose(parent.transform, transform))
         }
+    }
+
+    private func projectBounds(_ bounds: Rect2D, _ projection: ClipProjection?, in transform: Affine2D) throws -> Rect2D {
+        let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
+        let rect: Rect2D
+        switch projection {
+        case .geometry(let path)? where mixesAxes:
+            try gradients.charge(path.count)
+            rect = try PathMeasure.bounds(of: path, transformedBy: transform)
+        case .segments(let segments)? where mixesAxes:
+            // The transformed local box includes empty corners around a round
+            // cap or an oblique line. Project the segments before boxing them.
+            try gradients.charge(segments.path.count / 2)
+            rect = try disconnectedStrokeBounds(segments, toReference: transform) ?? transform.enclosing(bounds)
+        case .roundedBox(let box, let cornerRadii, let halfWidth, let penToLocal)? where mixesAxes:
+            rect = try projectedRoundedBoxBounds(box, cornerRadii: cornerRadii, halfWidth: halfWidth,
+                                                 penToLocal: penToLocal, toReference: transform)
+        case .rectangle(let rectangle)?:
+            rect = try rectangle.bounds(in: transform) ?? transform.enclosing(bounds)
+        case .straightContour(let contour)?:
+            try gradients.charge(contour.vertexCount)
+            rect = try contour.bounds(in: transform)
+        case .bezierContour(let contour)?:
+            rect = try contour.bounds(in: transform) { try gradients.charge() }
+        default:
+            rect = try transform.enclosing(bounds)
+        }
+        return rect
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
