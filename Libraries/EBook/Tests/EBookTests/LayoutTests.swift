@@ -4334,6 +4334,24 @@ extension LayoutTests {
         }
     }
 
+    func testHBSystemTypography() throws {
+        let book = try LayoutBook([#"<p style="font-family:Helvetica">Hello <b>中文</b> <span lang="ar">العربية</span></p>"#])
+        let chapter = try book.chapter(at: 0)
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: CGSize(width: 500, height: 300))
+        let typography = try EBookTypography(chapter: chapter, stylesheet: css,
+                                             appearance: .init(textBackend: .harfBuzz), publication: book)
+        let text = typography.attributed
+        XCTAssertGreaterThan(text.length, 0)
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, _ in
+            let font = attributes[.ebookHBFont] as? EBookHBFont
+            XCTAssertNotNil(font?.metrics)
+            XCTAssertTrue(attributes[.ebookHBParagraph] is EBookHBParagraph)
+            XCTAssertNil(attributes[.font])
+            XCTAssertNil(attributes[.paragraphStyle])
+            XCTAssertNil(attributes[.init(kCTRunDelegateAttributeName as String)])
+        }
+    }
+
     func testHBSearchablePDF() throws {
         let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
         let size = CGSize(width: 500, height: 300)

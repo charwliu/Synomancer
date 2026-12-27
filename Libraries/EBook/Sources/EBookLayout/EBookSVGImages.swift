@@ -328,8 +328,8 @@ public final class EBookSVGImages {
                                                           appearance: appearance) else { return nil }
         let hb: EBookHBText?
         if textBackend == .harfBuzz {
-            guard let body = try? EBookHBText(typography.attributed, embedded: typography.embeddedFontData,
-                                             mode: typography.writingMode) else { return nil }
+            guard let body = try? typography.hbText(typography.attributed, chapter: document.chapter,
+                                                   mode: typography.writingMode) else { return nil }
             hb = body
         } else { hb = nil }
         guard let page = try? EBookFixedPage(chapter: document.chapter, css: css,

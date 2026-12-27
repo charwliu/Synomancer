@@ -8,7 +8,7 @@ import ImageIO
 public struct HBFonts: FontResources {
     public let scope: SIMD2<UInt64>
     private let faces: [FontID: OpenTypeFace]
-    private let ordered: [OpenTypeFace]
+    let ordered: [OpenTypeFace]
 
     public init(files: [URL]) throws {
         try self.init(files: files, embedded: [])
@@ -48,6 +48,36 @@ public struct HBFonts: FontResources {
             }
         }
         faces = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
+    }
+
+    init(scope: SIMD2<UInt64>, ordered: [OpenTypeFace]) {
+        self.scope = scope
+        self.ordered = ordered
+        faces = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
+    }
+
+    /// Family, full and PostScript names from the face's OpenType name table.
+    public func names(for id: FontID) throws -> [String] { try lookup(id).names }
+
+    /// Bind a publication's CSS family without modifying the underlying face or registering it.
+    public func assigning(family: String, unicodeRange: CharacterSet?) -> Self {
+        HBFonts(scope: scope, ordered: ordered.map {
+            OpenTypeFace(base: $0, font: hb_font_reference($0.font), alias: family.lowercased(), coverage: unicodeRange)
+        })
+    }
+
+    public func metrics(families: [String], bold: Bool, italic: Bool) throws -> FontMetrics {
+        for family in families {
+            let matches = ordered.filter { $0.names.contains(family.lowercased()) }
+            func distance(_ face: OpenTypeFace) -> Double {
+                abs(face.weight - (bold ? 700 : 400)) + (face.italic == italic ? 0 : 1000)
+            }
+            if let best = matches.min(by: { distance($0) < distance($1) }) {
+                return try face(best.id).metrics
+            }
+        }
+        guard let first = ordered.first else { throw FontError.missingGlyph }
+        return try face(first.id).metrics
     }
 
     private init(base: Self, variants: [OpenTypeFace]) {
@@ -166,7 +196,7 @@ private final class Outline {
     func point(_ x: Float, _ y: Float) -> Point2D { Point2D(x: Double(x) / scale, y: -Double(y) / scale) }
 }
 
-private final class OpenTypeFace: @unchecked Sendable {
+final class OpenTypeFace: @unchecked Sendable {
     struct NamedStyle {
         let index: UInt32
         let postScript: String?
@@ -188,6 +218,8 @@ private final class OpenTypeFace: @unchecked Sendable {
     let units: Int
     let baselines: OpenTypeBaselines?
     let names: [String]
+    let restrictedFamily: String?
+    private let coverage: CharacterSet?
     let weight: Double
     let width: Double
     let italic: Bool
@@ -195,20 +227,29 @@ private final class OpenTypeFace: @unchecked Sendable {
     let namedStyles: [NamedStyle]
     var scale: Double { Double(units) }
 
-    init(blob: OpaquePointer, index: UInt32, id: FontID) throws {
+    init(blob: OpaquePointer, index: UInt32, id: FontID, localized: Bool = false) throws {
         guard let face = hb_face_create_or_fail(blob, index) else { throw FontError.invalidResource }
         defer { hb_face_destroy(face) }
         units = Int(hb_face_get_upem(face))
         guard units > 0, hb_face_get_glyph_count(face) > 0 else { throw FontError.invalidResource }
         self.id = id
         baseFace = nil
+        restrictedFamily = nil
+        coverage = nil
         font = hb_font_create(face)!
         hb_ot_font_set_funcs(font)
         baselines = Self.readBaselines(in: face)
-        names = [HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY,
-                 HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].compactMap {
-            Self.name(in: face, id: $0.rawValue)
+        let identifiers = [HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY,
+                 HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].map(\.rawValue)
+        var aliases = identifiers.compactMap { Self.name(in: face, id: $0) }
+        var count: UInt32 = 0
+        if localized, let entries = hb_ot_name_list_names(face, &count) {
+            for entry in UnsafeBufferPointer(start: entries, count: Int(count)) where identifiers.contains(entry.name_id) {
+                if let alias = Self.name(in: face, id: entry.name_id, language: entry.language),
+                   !aliases.contains(alias) { aliases.append(alias) }
+            }
         }
+        names = aliases
         var axisCount = hb_ot_var_get_axis_count(face)
         var axes = [hb_ot_var_axis_info_t](repeating: hb_ot_var_axis_info_t(), count: Int(axisCount))
         if axisCount > 0 { _ = hb_ot_var_get_axis_infos(face, 0, &axisCount, &axes) }
@@ -224,14 +265,16 @@ private final class OpenTypeFace: @unchecked Sendable {
         hb_font_make_immutable(font)
     }
 
-    private init(base: OpenTypeFace, font: OpaquePointer) {
+    fileprivate init(base: OpenTypeFace, font: OpaquePointer, alias: String? = nil, coverage: CharacterSet? = nil) {
         id = FontID(scope: base.id.scope, instance: SIMD2(
             UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
         self.font = font
         baseFace = base
         units = base.units
         baselines = base.baselines
-        names = base.names
+        restrictedFamily = alias ?? base.restrictedFamily
+        self.coverage = coverage ?? base.coverage
+        names = alias.map { [$0] } ?? base.names
         weight = base.weight
         width = base.width
         italic = base.italic
@@ -247,15 +290,15 @@ private final class OpenTypeFace: @unchecked Sendable {
         return OpenTypeBaselines(Data(bytes: bytes, count: Int(length)))
     }
 
-    private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t) -> String? {
+    private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil) -> String? {
         guard id != HB_OT_NAME_ID_INVALID.rawValue else { return nil }
-        let english = hb_language_from_string("en", -1)
-        let length = hb_ot_name_get_utf8(face, id, english, nil, nil)
+        let locale = language ?? hb_language_from_string("en", -1)
+        let length = hb_ot_name_get_utf8(face, id, locale, nil, nil)
         guard length > 0, length < 4096 else { return nil }
         var capacity = length + 1
         var bytes = [UInt8](repeating: 0, count: Int(capacity))
         bytes.withUnsafeMutableBytes {
-            _ = hb_ot_name_get_utf8(face, id, english, &capacity, $0.baseAddress?.assumingMemoryBound(to: CChar.self))
+            _ = hb_ot_name_get_utf8(face, id, locale, &capacity, $0.baseAddress?.assumingMemoryBound(to: CChar.self))
         }
         return String(decoding: bytes.prefix(Int(capacity)), as: UTF8.self).lowercased()
     }
@@ -322,13 +365,14 @@ private final class OpenTypeFace: @unchecked Sendable {
     func covers(_ character: Character) -> Bool {
         character.unicodeScalars.allSatisfy { scalar in
             if scalar.properties.isDefaultIgnorableCodePoint { return true }
+            if let coverage, !coverage.contains(scalar) { return false }
             var glyph: UInt32 = 0
             return hb_font_get_nominal_glyph(font, scalar.value, &glyph) != 0
         }
     }
 }
 
-private enum CJKFallback {
+enum CJKFallback {
     static func familySuffix(for language: String?, containsKana: @autoclosure () -> Bool) -> String {
         let parts = language?.lowercased().split(separator: "-") ?? []
         switch parts.first {
@@ -412,9 +456,10 @@ extension HBFonts {
         let request = style.font
         let familyNames = request.descriptor.families.map { $0.lowercased() }
         let families = primaryFamilyOnly ? familyNames.prefix(1) : familyNames[...]
-        let candidates = primaryFamilyOnly
-            ? ordered.filter { face in families.contains(where: face.names.contains) }
-            : ordered
+        let candidates = ordered.filter { face in
+            if let family = face.restrictedFamily { return families.contains(family) }
+            return !primaryFamilyOnly || families.contains(where: face.names.contains)
+        }
         if primaryFamilyOnly && candidates.isEmpty { return nil }
         let italic: Bool
         switch request.style {

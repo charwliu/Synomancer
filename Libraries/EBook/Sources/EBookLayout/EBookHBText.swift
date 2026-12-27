@@ -1,9 +1,41 @@
-import CoreText
+import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 @_spi(SVGLayout) @_spi(PDFText) import GraphicsCoreHB
 import PublicationCore
+
+extension NSAttributedString.Key {
+    static let ebookHBFont = Self("EBookHBFont")
+    static let ebookHBParagraph = Self("EBookHBParagraph")
+}
+
+final class EBookHBParagraph: NSObject {
+    let style: HBParagraphStyle
+    init(_ style: HBParagraphStyle) { self.style = style }
+}
+
+final class EBookHBFont: NSObject {
+    let families: [String]
+    let size: CGFloat
+    let bold, italic: Bool
+    let features: [String: Int]
+    let metrics: FontMetrics?
+
+    init(families: [String], size: CGFloat, bold: Bool = false, italic: Bool = false,
+         features: [String: Int] = [:], metrics: FontMetrics? = nil) {
+        self.families = families
+        self.size = size
+        self.bold = bold
+        self.italic = italic
+        self.features = features
+        self.metrics = metrics
+    }
+
+    func resized(_ size: CGFloat) -> EBookHBFont {
+        EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, metrics: metrics)
+    }
+}
 
 /// Resolve publication and platform fonts once per chapter. The attributed string
 /// remains in the layout's UTF-16 domain, including object replacement characters.
@@ -13,47 +45,33 @@ struct EBookHBText {
     let spans: [HBSpan]
     let base: HBTextStyle
 
-    init(_ text: NSAttributedString, embedded: [Data], mode: EBookWritingMode, resources: HBFonts? = nil) throws {
+    init(_ text: NSAttributedString, embedded: [HBFonts], mode: EBookWritingMode, resources: HBFonts? = nil) throws {
         let source = TextIndexMap(text.string)
         let orientation: WritingOrientation = switch mode {
         case .horizontal: .horizontal
         case .verticalRightToLeft: .verticalRightToLeft
         case .verticalLeftToRight: .verticalLeftToRight
         }
-        var files: [URL] = []
-        var seen = Set<URL>()
-        func collect(_ font: CTFont) {
-            if let url = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL,
-               url.isFileURL, seen.insert(url).inserted { files.append(url) }
-        }
-        let fallback = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+        let fallback = EBookHBFont(families: ["Helvetica"], size: 18)
+        var families: [String] = []
+        var languages: [String] = []
+        var seen = Set<String>()
         let string = text.string as NSString
         var spans: [HBSpan] = []
         var offset = 0
-        var coverage: [CTFont: CharacterSet] = [:]
-        var substitutes: [CTFont: Set<Character>] = [:]
         while offset < text.length {
             try Task.checkCancellation()
             var effective = NSRange()
             let attrs = text.attributes(at: offset, effectiveRange: &effective)
-            let font = (attrs[.init(kCTFontAttributeName as String)] as! CTFont?) ?? fallback
-            collect(font)
+            let font = attrs[.ebookHBFont] as? EBookHBFont ?? fallback
+            for family in font.families where seen.insert(family).inserted { families.append(family) }
             // Attribute boundaries can fall inside a composed character. Keep
             // the font and source ownership of its first scalar for the cluster.
             let end = NSMaxRange(string.rangeOfComposedCharacterSequence(at: NSMaxRange(effective) - 1))
             let range = try source.range(offset..<end, in: .utf16)
-            let chars = coverage[font] ?? (CTFontCopyCharacterSet(font) as CharacterSet)
-            coverage[font] = chars
-            let content = string.substring(with: NSRange(offset..<end))
-            for character in content where !character.isWhitespace && character != "\u{fffc}" {
-                guard character.unicodeScalars.contains(where: {
-                    !$0.properties.isDefaultIgnorableCodePoint && !chars.contains($0)
-                }), substitutes[font, default: []].insert(character).inserted else { continue }
-                let sample = String(character)
-                collect(CTFontCreateForString(font, sample as CFString, CFRange(location: 0, length: sample.utf16.count)))
-            }
             var style = try Self.style(font, attributes: attrs, orientation: orientation)
-            if content == "\u{fffc}", let metrics = attrs[.ebookAttachmentMetrics] as? AttachmentMetrics {
+            if let language = style.font.language, !languages.contains(language) { languages.append(language) }
+            if end == offset + 1, string.character(at: offset) == 0xfffc, let metrics = attrs[.ebookAttachmentMetrics] as? AttachmentMetrics {
                 // Vertical CT delegates reserve ascent to the right. HB measures
                 // ascent toward negative x and descent toward positive x.
                 let vertical = mode != .horizontal
@@ -64,74 +82,30 @@ struct EBookHBText {
             spans.append(HBSpan(range: range, style: style))
             offset = end
         }
-        collect(fallback)
+        if !seen.contains("Helvetica") { families.append("Helvetica") }
         self.source = source
         self.spans = spans
-        fonts = try resources ?? HBFonts(files: files, embedded: embedded)
+        fonts = try resources ?? HBSystemFonts.shared.fonts(for: text.string, families: families, languages: languages, embedded: embedded)
         base = try Self.style(fallback, attributes: [:], orientation: orientation)
     }
 
-    private static func style(_ font: CTFont, attributes: [NSAttributedString.Key: Any],
+    private static func style(_ font: EBookHBFont, attributes: [NSAttributedString.Key: Any],
                               orientation: WritingOrientation) throws -> HBTextStyle {
-        func value(_ key: CFString) -> Any? { attributes[.init(key as String)] }
-        let traits = CTFontGetSymbolicTraits(font)
-        let descriptor = try FontDescriptor(families: [CTFontCopyFamilyName(font) as String],
-                                            face: CTFontCopyPostScriptName(font) as String,
-                                            weight: traits.contains(.boldTrait) ? 700 : 400)
-        let kern = value(kCTKernAttributeName) as? NSNumber
-        var features: [String: Int] = [:]
+        let descriptor = try FontDescriptor(families: font.families, weight: font.bold ? 700 : 400)
+        let kern = attributes[.ebookKern] as? NSNumber
+        var features = font.features
         if kern?.doubleValue == 0 { features["kern"] = 0 }
-        if let ligature = value(kCTLigatureAttributeName) as? NSNumber { features["liga"] = ligature.intValue }
-        let language = value(kCTLanguageAttributeName) as? String
-        var style = try HBTextStyle(font: FontRequest(descriptor: descriptor, size: CTFontGetSize(font),
-            style: traits.contains(.italicTrait) ? .italic : .normal,
-            language: language?.isEmpty == false ? language : nil, script: nil,
-            features: FontFeatures(features), orientation: orientation))
-        style.tracking = ((value(kCTTrackingAttributeName) as? NSNumber) ?? kern)?.doubleValue ?? 0
-        style.underline = (value(kCTUnderlineStyleAttributeName) as? NSNumber)?.boolValue == true
-        if let color = value(kCTForegroundColorAttributeName) as! CGColor? {
+        let language = attributes[.ebookLanguage] as? String
+        var style = try HBTextStyle(font: FontRequest(descriptor: descriptor, size: font.size,
+            style: font.italic ? .italic : .normal, language: language?.isEmpty == false ? language : nil,
+            script: nil, features: FontFeatures(features), orientation: orientation))
+        style.tracking = ((attributes[.ebookTracking] as? NSNumber) ?? kern)?.doubleValue ?? 0
+        style.underline = (attributes[.ebookUnderline] as? NSNumber)?.boolValue == true
+        if let color = attributes[.ebookForeground] as! CGColor? {
             style.foreground = try ColorValue(EBookPageArtwork.Builder.ink(color).components, in: .sRGB)
         }
-        if let paragraph = value(kCTParagraphStyleAttributeName) as! CTParagraphStyle? {
-            style.paragraph = Self.paragraph(paragraph)
-        }
+        style.paragraph = (attributes[.ebookHBParagraph] as? EBookHBParagraph)?.style
         return style
-    }
-
-    private static func paragraph(_ paragraph: CTParagraphStyle) -> HBParagraphStyle {
-        func read<T>(_ spec: CTParagraphStyleSpecifier, _ fallback: T) -> T {
-            var value = fallback
-            let found = withUnsafeMutablePointer(to: &value) {
-                CTParagraphStyleGetValueForSpecifier(paragraph, spec, MemoryLayout<T>.size, $0)
-            }
-            return found ? value : fallback
-        }
-        var result = HBParagraphStyle()
-        result.alignment = switch read(.alignment, CTTextAlignment.natural) {
-        case .center: .center
-        case .left: .start
-        case .right: .end
-        case .justified: .justified
-        default: .natural
-        }
-        result.direction = switch read(.baseWritingDirection, CTWritingDirection.natural) {
-        case .rightToLeft: .rightToLeft
-        case .leftToRight: .leftToRight
-        default: .natural
-        }
-        result.headIndent = max(0, read(.headIndent, 0.0))
-        result.firstLineHeadIndent = max(0, read(.firstLineHeadIndent, 0.0))
-        result.tailIndent = max(0, -read(.tailIndent, 0.0))
-        result.spacingBefore = max(0, read(.paragraphSpacingBefore, 0.0))
-        result.spacingAfter = max(0, read(.paragraphSpacing, 0.0))
-        result.lineSpacing = max(0, read(.lineSpacingAdjustment, 0.0))
-        if let tabs = read(.tabStops, Optional<Unmanaged<CFArray>>.none)?.takeUnretainedValue() as? [CTTextTab] {
-            for tab in tabs {
-                let location = CTTextTabGetLocation(tab)
-                if location.isFinite, location > (result.tabStops.last ?? 0) { result.tabStops.append(location) }
-            }
-        }
-        return result
     }
 
     private func input(_ range: Range<Int>, extent: CGFloat, mode: EBookWritingMode?, alignment: CGFloat? = nil)
@@ -244,7 +218,7 @@ extension EBookHBText {
         var cursor: CGFloat = 0
         while start < range.upperBound {
             var segment = NSRange(start..<range.upperBound)
-            let native = vertical && text.attribute(.init(kCTVerticalFormsAttributeName as String), at: start,
+            let native = vertical && text.attribute(.ebookVertical, at: start,
                 longestEffectiveRange: &segment, in: NSRange(start..<range.upperBound)) as? Bool == true
             let end = NSMaxRange(segment)
             let row = try svgRow(start..<end, nativeVertical: native,

@@ -16,7 +16,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。默认值和旧版阅读设置均使用 `.coreText`。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
 
-选择 HB 后，流式正文、固定页文本框、表格、横竖混排块、浮动图注、跨栏插图、Ruby 和纵中横共用 HB 排版和命中几何。浮动区域由 HB 路径排版避让。字体发现和样式转换仍使用 Apple 字体接口。复杂页面可能使用系统绘制器，绘制器沿用已排好的字形。可通过 `layout.textBackend` 或 `line.textBackend` 查询实际后端。
+选择 HB 后，流式正文、固定页文本框、表格、横竖混排块、浮动图注、跨栏插图、Ruby 和纵中横共用 HB 排版和命中几何。浮动区域由 HB 路径排版避让。HBSystemFonts 直接扫描可读的系统及用户字体目录，缓存 OpenType 字体和 TTC/OTC 集合成员，按语言与完整字素选择缺字回退字体。EPUB 内嵌字体只在当前排版中使用。HB 路径自行解析字体与段落样式，不调用 Core Text 匹配字体或排版。沙盒不可读的字体无法参与匹配。复杂页面可能使用系统绘制器，绘制器沿用已排好的字形。可通过 `layout.textBackend` 或 `line.textBackend` 查询实际后端。
 
 固定页 SVG 的两种后端共用路径采样、逐字坐标与旋转、字长调整、形状内换行和选区变换。HB 用原文 UTF-16 范围塑形，按字形簇绘制。显式绝对坐标落在连字内部时，布局器会在对应字素边界重新塑形。
 

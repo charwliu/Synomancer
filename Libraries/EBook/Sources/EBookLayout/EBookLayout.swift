@@ -1009,7 +1009,7 @@ public final class EBookLayout {
     /// @brief 经样式、占位符与索引映射构建后的章节排版文本对象。
     private let text: EBookLayoutText
     private lazy var artworkTextIndex = TextIndexMap(text.attributed.string)
-    private lazy var artworkFonts = CoreTextFonts.makeRegistry()
+    private lazy var artworkFonts = configuration.textBackend == .coreText ? CoreTextFonts.makeRegistry() : nil
     /// @brief 所属电子书出版物对象。
     private let package: any LayoutPublication
     /// @brief 跨布局共享的解码位图缓存。
@@ -3387,12 +3387,12 @@ public final class EBookLayout {
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               page.continuation == nil else { throw ArtworkError.unsupported }
         let bounds = CGRect(origin: .zero, size: page.size)
-        var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
+        var builder = EBookPageArtwork.Builder(scope: artworkFonts?.scope)
         var fontIDs = Set<FontID>()
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
         let paper: CGRect
         if let fixed = page.fixedDrawing {
-            let extractor = artworkFonts.makeExtractor()
+            let extractor = artworkFonts?.makeExtractor()
             paper = fixed.rect
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: paper, transform: nil))
@@ -3440,7 +3440,7 @@ public final class EBookLayout {
         } else {
             throw ArtworkError.unsupported
         }
-        return try builder.finish(bounds: bounds, paper: paper, fonts: fontIDs.isEmpty ? nil : artworkFonts.freeze(fontIDs))
+        return try builder.finish(bounds: bounds, paper: paper, fonts: fontIDs.isEmpty ? nil : artworkFonts?.freeze(fontIDs))
     }
 
     private func appendArtworkImage(_ placement: ImagePlacement, to builder: inout EBookPageArtwork.Builder,
@@ -3506,7 +3506,7 @@ public final class EBookLayout {
                 || !page.floatingImages.isEmpty || !page.spanningImages.isEmpty,
               page.continuation == nil || pairedChapter else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
-        var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
+        var builder = EBookPageArtwork.Builder(scope: artworkFonts?.scope)
         if configuration.textBackend == .harfBuzz, !verticalProse, !pairedChapter,
            configuration.appearance.flow == .paginated, !containsTableOrInlineArtwork(onPage: index) {
             builder.positionedRuns = [:]
@@ -3554,7 +3554,7 @@ public final class EBookLayout {
         } else {
             columns = page.columns
         }
-        let extractor = artworkFonts.makeExtractor()
+        let extractor = artworkFonts?.makeExtractor()
         var fontIDs = Set<FontID>()
         // Ruby and combined text have local CTLine indices. Selection stays in chapter coordinates.
         func appendLine(_ row: Line, baseline: CGPoint, vertical: Bool, scale: CGSize,
@@ -3680,7 +3680,7 @@ public final class EBookLayout {
             }
         }
         guard hasHBText || !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
-        let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
+        let fonts = fontIDs.isEmpty ? nil : try artworkFonts?.freeze(fontIDs)
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts, body: body)
         return (artwork, selectedRects, highlightRects)
     }
@@ -3708,7 +3708,7 @@ public final class EBookLayout {
 
     private static func appendArtworkLine(_ row: Line, baseline: CGPoint, vertical: Bool, scale: CGSize,
                     source: TextIndexMap, inlineOffsets: Set<Int>,
-                                          extractor: any CoreTextGlyphExtractor, builder: inout EBookPageArtwork.Builder,
+                                          extractor: (any CoreTextGlyphExtractor)?, builder: inout EBookPageArtwork.Builder,
                                           fontIDs: inout Set<FontID>) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         if let hb = row.hb {
@@ -3719,7 +3719,7 @@ public final class EBookLayout {
             }
             return
         }
-        guard let line = row.line else { throw ArtworkError.unsupported }
+        guard let extractor, let line = row.line else { throw ArtworkError.unsupported }
         let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
         guard !paints.isEmpty else { return }
         let transform = vertical
@@ -6187,7 +6187,7 @@ private struct EBookLayoutText {
         /// @brief 预留注音垂直空间的零宽占位符。
         case rubyMarker(EBookTypography.Ruby)
         /// @brief 行内附着插图占位符。
-        case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?, paragraph: CTParagraphStyle?)
+        case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?, paragraph: AnyObject?)
         /// @brief 替换公式原文本的嵌入式数学公式占位符。
         case formula(EBookLayout.EmbeddedFormula)
         /// @brief 浮动插图或浮动图组的零宽锚点占位符。
@@ -6528,7 +6528,7 @@ private struct EBookLayoutText {
             try Task.checkCancellation()
             let horizontal = horizontalBlock(at: formula.range.lowerBound)
             let localMode = typography.localTextMode(at: formula.range.lowerBound) ?? (horizontal == nil ? mode : .horizontal)
-            let item = Self.formula(formula, in: attributed, mode: localMode,
+            let item = Self.formula(formula, in: attributed, mode: localMode, embedded: typography.embeddedFonts,
                                     limit: attachmentLimit(in: horizontal), package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
@@ -6564,9 +6564,9 @@ private struct EBookLayoutText {
         var pageBoundaries: [Int] = []
         var boxStarts: [[Int]: Int] = [:]
         var boxes: [Box] = []
-        let boxLineFeed = NSAttributedString(string: "\n", attributes: [
-            .init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 1, nil)
-        ])
+        let boxLineFeed = NSAttributedString(string: "\n", attributes: typography.usesHB
+            ? [.ebookHBFont: EBookHBFont(families: ["Helvetica"], size: 1)]
+            : [.init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 1, nil)])
         let blockEnds = Set(authoredBlocks.map(\.element.range.upperBound))
         var trailingImages: [Int: Int] = [:]
         var offset = 0
@@ -6585,7 +6585,7 @@ private struct EBookLayoutText {
                     || originalText.character(at: edit.sourceOffset) == 0x0a
                 if start > 0, output.mutableString.character(at: start - 1) != 0x0a,
                    !endsParagraph || !sourceHasBreak {
-                    let key = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
+                    let key: NSAttributedString.Key = typography.usesHB ? .ebookHBParagraph : .init(kCTParagraphStyleAttributeName as String)
                     let attributes = output.attribute(key, at: start - 1, effectiveRange: nil).map { [key: $0] } ?? [:]
                     output.append(NSAttributedString(string: "\n", attributes: attributes))
                 }
@@ -6598,7 +6598,7 @@ private struct EBookLayoutText {
                 if start > 0, output.mutableString.character(at: start - 1) != 0x0a { output.append(boxLineFeed) }
                 let edge = output.length
                 let height = opening ? box.topSpace : box.bottomSpace
-                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal, layoutOnly: true))
+                output.append(Self.marker(hb: typography.usesHB, ascent: max(0.5, height), advance: 0, mode: .horizontal, layoutOnly: true))
                 if edit.sourceOffset == attributed.length || originalText.character(at: edit.sourceOffset) != 0x0a || opening {
                     output.append(boxLineFeed)
                 }
@@ -6623,15 +6623,15 @@ private struct EBookLayoutText {
                 let ascent = localMode == .horizontal ? size.height : size.width
                 let advance = localMode == .horizontal ? size.width : size.height
                 let attributes: [NSAttributedString.Key: Any] = paragraph.map {
-                    [.init(kCTParagraphStyleAttributeName as String): $0]
+                    [(typography.usesHB ? .ebookHBParagraph : .init(kCTParagraphStyleAttributeName as String)): $0]
                 } ?? [:]
-                output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode, attributes: attributes))
+                output.append(Self.marker(hb: typography.usesHB, ascent: ascent, advance: advance, mode: localMode, attributes: attributes))
             case .floatingImage(var item):
                 item.offset = output.length
                 floatingImages.append(item)
                 let index = min(edit.sourceOffset, attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
-                output.append(Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true, attributes: style))
+                output.append(Self.marker(hb: typography.usesHB, ascent: 0, advance: 0, mode: mode, layoutOnly: true, attributes: style))
             case .clearFloat(let side):
                 clearances.append(.clearance(start, side))
                 offset = edit.sourceRange.upperBound
@@ -6639,7 +6639,7 @@ private struct EBookLayoutText {
             case .spanningImage(var item):
                 item.offset = start
                 spanningImages.append(item)
-                output.append(Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true))
+                output.append(Self.marker(hb: typography.usesHB, ascent: 0, advance: 0, mode: mode, layoutOnly: true))
             case let .imageAlternative(value, inline, link, speech, usesDisplayedLabel):
                 let leading = inline && start > 0 && Self.needsSpace(nextTo: output.mutableString.character(at: start - 1))
                 let trailing = inline && edit.sourceOffset < originalText.length
@@ -6652,18 +6652,18 @@ private struct EBookLayoutText {
                                                           speech: speech, usesDisplayedLabel: usesDisplayedLabel))
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
-                output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: localMode))
+                output.append(Self.marker(hb: typography.usesHB, ascent: group.reservedAscent, advance: 0, mode: localMode))
             case .combined(let group):
                 combinedMarks.append(.init(group: group, layoutOffset: start))
                 var style = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
                 style[.init(kCTUnderlineColorAttributeName as String)] = style[.init(kCTForegroundColorAttributeName as String)]
-                output.append(Self.marker(ascent: group.em - group.descent, descent: group.descent, advance: group.em,
+                output.append(Self.marker(hb: typography.usesHB, ascent: group.em - group.descent, descent: group.descent, advance: group.em,
                                           mode: localMode, attributes: style))
             case .formula(var item):
                 item.layoutOffset = output.length
                 formulaMarks.append(item)
                 let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
-                output.append(Self.marker(ascent: item.ascent * item.pageScale, descent: item.descent * item.pageScale,
+                output.append(Self.marker(hb: typography.usesHB, ascent: item.ascent * item.pageScale, descent: item.descent * item.pageScale,
                                           advance: item.width * item.pageScale, mode: localMode, attributes: attributes))
             }
             offsets.append(OffsetEdit(source: edit.sourceRange, layout: start..<output.length))
@@ -6711,7 +6711,7 @@ private struct EBookLayoutText {
             if flowing == nil { flowing = NSMutableAttributedString(attributedString: output) }
             // Keep Core Text's indices aligned with the original layout while the caption is drawn in the float.
             let range = lower..<caption.end
-            let markerStyle = Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true).attributes(at: 0, effectiveRange: nil)
+            let markerStyle = Self.marker(hb: typography.usesHB, ascent: 0, advance: 0, mode: mode, layoutOnly: true).attributes(at: 0, effectiveRange: nil)
             let hidden = NSAttributedString(string: String(repeating: "\u{2060}", count: range.count), attributes: markerStyle)
             flowing?.replaceCharacters(in: NSRange(range), with: hidden)
         }
@@ -6749,7 +6749,7 @@ private struct EBookLayoutText {
         horizontalBlocks = blocks
         self.attributed = NSAttributedString(attributedString: output)
         flowText = flowing.map { NSAttributedString(attributedString: $0) } ?? self.attributed
-        hb = typography.usesHB ? try EBookHBText(self.attributed, embedded: typography.embeddedFontData, mode: mode) : nil
+        hb = typography.usesHB ? try typography.hbText(self.attributed, chapter: chapter, mode: mode) : nil
         hbFlow = typography.usesHB && flowing != nil
             ? try EBookHBText(flowText, embedded: [], mode: mode, resources: hb?.fonts) : hb
     }
@@ -7034,9 +7034,7 @@ private struct EBookLayoutText {
             if chapter.element(at: path)?.name == "table" { return nil }
         }
         let index = min(element.range.lowerBound, attributes.length - 1)
-        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-        let em = index >= 0 ? attributes.attribute(fontKey, at: index, effectiveRange: nil)
-            .map { CTFontGetSize($0 as! CTFont) } ?? 18 : 18
+        let em = EBookFont.read(attributes, at: index)?.size ?? 18
         let widthBase = authored ? wholePage.width : column.width
         let maxWidth = EBookFixedPage.length(style["max-width"], relative: widthBase, em: em) ?? wholePage.width
         let maxHeight = EBookFixedPage.length(style["max-height"], relative: wholePage.height, em: em) ?? wholePage.height
@@ -7139,7 +7137,7 @@ private struct EBookLayoutText {
             if parent.name == "table" { return nil }
             link = link ?? parent.link
         }
-        let font = style[.init(kCTFontAttributeName as String)].map { CTFontGetSize($0 as! CTFont) } ?? 18
+        let font = EBookFont.read(style)?.size ?? 18
         func dimension(_ value: String?, relative: CGFloat) -> CGFloat? {
             guard let dimension = EBookFixedPage.length(value, relative: relative, em: font), dimension > 0 else { return nil }
             return dimension
@@ -7185,7 +7183,13 @@ private struct EBookLayoutText {
     private static func floatLeft(_ value: String?, element: EBookChapter.Element,
                                   attributes: [NSAttributedString.Key: Any]) -> Bool? {
         var direction = CTWritingDirection.natural
-        if let paragraph = attributes[.init(kCTParagraphStyleAttributeName as String)] {
+        if let paragraph = attributes[.ebookHBParagraph] as? EBookHBParagraph {
+            direction = switch paragraph.style.direction {
+            case .rightToLeft: .rightToLeft
+            case .leftToRight: .leftToRight
+            default: .natural
+            }
+        } else if let paragraph = attributes[.init(kCTParagraphStyleAttributeName as String)] {
             CTParagraphStyleGetValueForSpecifier(paragraph as! CTParagraphStyle, .baseWritingDirection,
                                                 MemoryLayout<CTWritingDirection>.size, &direction)
         }
@@ -7248,7 +7252,7 @@ private struct EBookLayoutText {
             return .init(reference: reference, size: natural, link: imageLink(element, in: chapter), speech: speech)
         }
         guard !available.isEmpty, available.count == images.count else { return nil }
-        let em = attributes[.init(kCTFontAttributeName as String)].map { CTFontGetSize($0 as! CTFont) } ?? 18
+        let em = EBookFont.read(attributes)?.size ?? 18
         let margin = floatMargins(style, column: column, viewport: viewport, em: em, left: left)
         let limit = FloatAttachment.contentLimit(in: column, margin: margin)
         let maxWidth = EBookFixedPage.length(style["max-width"], relative: column.width, em: em) ?? column.width
@@ -7260,7 +7264,7 @@ private struct EBookLayoutText {
             let text = typography.attributed.attributedSubstring(from: NSRange(sourceRange))
             let rect: CGRect
             if typography.usesHB {
-                let hb = try EBookHBText(text, embedded: typography.embeddedFontData, mode: .horizontal)
+                let hb = try EBookHBText(text, embedded: typography.embeddedFonts, mode: .horizontal)
                 let size = try hb.measure(0..<text.length, extent: width)
                 rect = CGRect(x: 0, y: 0, width: width, height: ceil(size.height) + 4)
                 guard rect.height < limit.height else { return nil }
@@ -7302,10 +7306,10 @@ private struct EBookLayoutText {
      * @param package 所属出版物对象（用于测量回退公式图像尺寸）。
      * @return 构建完成的 `EmbeddedFormula`。
      */
-    private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode,
+    private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode, embedded: [HBFonts],
                                 limit: CGSize, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
-        let font = attributes[.init(kCTFontAttributeName as String)]! as! CTFont
+        let font = EBookFont.read(attributes)!
         let color = attributes[.init(kCTForegroundColorAttributeName as String)]! as! CGColor
         let drawing: EBookLayout.EmbeddedFormula.Drawing
         let size: CGSize
@@ -7316,7 +7320,7 @@ private struct EBookLayoutText {
             ascent = dimensions.height
         } else {
             let math = EBookMathLayout(formula.expression ?? .token(formula.description, .text),
-                                            font: font, color: color, display: formula.display)
+                                       resolvedFont: font, color: color, display: formula.display, embedded: embedded)
             drawing = .math(math)
             size = CGSize(width: math.width, height: math.ascent + math.descent)
             ascent = math.ascent
@@ -7338,7 +7342,7 @@ private struct EBookLayoutText {
      * @param attributes 继承的附加属性字典，默认为空。
      * @return 长度为 1 的占位符 `NSAttributedString`。
      */
-    private static func marker(ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: EBookWritingMode,
+    private static func marker(hb: Bool, ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: EBookWritingMode,
                                layoutOnly: Bool = false,
                                attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
         var style = attributes
@@ -7348,7 +7352,7 @@ private struct EBookLayoutText {
         let metrics = AttachmentMetrics(ascent: ascent, descent: descent, advance: advance)
         if layoutOnly { style[Self.layoutOnly] = true }
         style[.ebookAttachmentMetrics] = metrics
-        style[.init(kCTRunDelegateAttributeName as String)] = metrics.makeDelegate()
+        if !hb { style[.init(kCTRunDelegateAttributeName as String)] = metrics.makeDelegate() }
         return NSAttributedString(string: "\u{fffc}", attributes: style)
     }
 }

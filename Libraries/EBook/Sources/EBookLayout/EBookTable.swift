@@ -910,8 +910,8 @@ public struct EBookTableLayout {
                                   minimumTrack: minimumTrack, padding: padding)
             let minimumGlyph: CGFloat
             if vertical, !range.isEmpty,
-               let font = text.attribute(.init(kCTFontAttributeName as String), at: range.lowerBound, effectiveRange: nil) {
-                minimumGlyph = ceil(CTFontGetSize(font as! CTFont)) + padding
+               let font = EBookFont.read(text, at: range.lowerBound) {
+                minimumGlyph = ceil(font.size) + padding
             } else { minimumGlyph = 0 }
             let declared = width(style[dimension] ?? style["inline-size"] ?? cell.element.attributes[dimension], available: available) ?? 0
             let minWidth = width(style[minDimension] ?? style["min-inline-size"], available: available) ?? 0

@@ -1,6 +1,6 @@
 /**
  * @file EBookMath.swift
- * @brief 使用 Core Text 与 Core Graphics 实现数学表达式（MathML）的二维排版与原生绘制。
+ * @brief 使用所选文字后端与 Core Graphics 实现数学表达式（MathML）的二维排版与原生绘制。
  */
 
 import EBookStyles
@@ -10,6 +10,7 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 import GraphicsCoreCT
+import GraphicsCoreHB
 
 /**
  * @brief 已排版的数学公式布局结果，保存基线度量与矢量绘制指令树。
@@ -21,6 +22,7 @@ public struct EBookMathLayout {
     private indirect enum Drawing {
         /// @brief 在指定基线原点绘制的 Core Text 文本行。
         case text(CTLine, String, CGPoint)
+        case shaped(HBLine, CGPoint)
         /// @brief 实心填充矩形（用于分数线、上划线等）。
         case rule(CGRect)
         /// @brief 按给定线宽描边的折线路径（用于根号勾线）。
@@ -81,8 +83,13 @@ public struct EBookMathLayout {
      * @param tokenFont 可选的自定义记号字体提供闭包，默认为 `nil`。
      */
     public init(_ expression: EBookMathExpression, font: CTFont, color: CGColor, display: Bool, tokenFont: TokenFont? = nil) {
-        let renderer = Composer(font: font, color: color, tokenFont: tokenFont)
-        let box = renderer.layout(expression, em: CTFontGetSize(font), display: display)
+        self.init(expression, resolvedFont: .native(font), color: color, display: display, tokenFont: tokenFont)
+    }
+
+    init(_ expression: EBookMathExpression, resolvedFont: EBookFont, color: CGColor, display: Bool,
+         tokenFont: TokenFont? = nil, embedded: [HBFonts] = []) {
+        let renderer = Composer(font: resolvedFont, color: color, tokenFont: tokenFont, embedded: embedded)
+        let box = renderer.layout(expression, em: resolvedFont.size, display: display)
         width = max(1, box.width)
         ascent = max(1, box.ascent)
         descent = max(0, box.descent)
@@ -115,6 +122,7 @@ public struct EBookMathLayout {
      */
     private func draw(_ item: Drawing, in context: CGContext) {
         switch item {
+        case let .shaped(line, baseline): EBookHBText.draw(line, at: baseline, in: context)
         case let .text(line, _, baseline):
             context.saveGState()
             context.translateBy(x: baseline.x, y: baseline.y)
@@ -148,13 +156,18 @@ public struct EBookMathLayout {
 
     /// Replays the already laid out math as frozen glyphs and filled vector outlines.
     func appendArtwork(to builder: inout EBookPageArtwork.Builder, baseline: CGPoint, scale: CGFloat,
-                       extractor: any CoreTextGlyphExtractor, fontIDs: inout Set<FontID>) throws {
+                       extractor: (any CoreTextGlyphExtractor)?, fontIDs: inout Set<FontID>) throws {
         let ink = try EBookPageArtwork.Builder.ink(color)
         func append(_ items: [Drawing]) throws {
             for item in items {
                 try Task.checkCancellation()
                 switch item {
+                case let .shaped(line, origin):
+                    try EBookHBText.paint(line, at: origin) { path, _ in
+                        builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                    }
                 case let .text(line, text, origin):
+                    guard let extractor else { throw EBookPageArtwork.ArtworkError.unsupported }
                     let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: origin.x, ty: origin.y)
                     let blob = try extractor.extract(line, lineToUser: transform, source: TextIndexMap(text), unit: .utf16)
                     guard !blob.runs.isEmpty else { continue }
@@ -191,11 +204,12 @@ public struct EBookMathLayout {
      */
     private struct Composer {
         /// @brief 基础数学字体。
-        let font: CTFont
+        let font: EBookFont
         /// @brief 绘制前景色。
         let color: CGColor
         /// @brief 可选的自定义记号字体解析闭包。
         let tokenFont: TokenFont?
+        let embedded: [HBFonts]
 
         /**
          * @brief 递归排版单个数学表达式节点。
@@ -251,7 +265,23 @@ public struct EBookMathLayout {
          * @return 包含文本行绘制指令的盒子。
          */
         private func token(_ text: String, style: EBookMathExpression.TokenStyle, em: CGFloat) -> Box {
-            let type = tokenFont?(text, style, em) ?? styledFont(style, em: em)
+            let pad = style == .operation && ![",", "."].contains(text) ? em * 0.11 : 0
+            let native: CTFont
+            switch font {
+            case .native(let value): native = value
+            case .hb(let source):
+                let face = EBookHBFont(families: source.families, size: em, bold: style == .bold || source.bold,
+                                       italic: style == .identifier || style == .italic || source.italic,
+                                       features: source.features)
+                let value = NSAttributedString(string: text, attributes: [.ebookHBFont: face, .ebookForeground: color])
+                guard let body = try? EBookHBText(value, embedded: embedded, mode: .horizontal),
+                      let line = try? body.svgRow(0..<value.length) else {
+                    return Box(width: 0, ascent: 0, descent: 0, drawing: [])
+                }
+                return Box(width: line.advance + 2 * pad, ascent: line.ascent, descent: line.descent,
+                           drawing: [.shaped(line, CGPoint(x: pad, y: 0))])
+            }
+            let type = tokenFont?(text, style, em) ?? styledFont(style, font: native, em: em)
             let attributes: [NSAttributedString.Key: Any] = [
                 .init(kCTFontAttributeName as String): type,
                 .init(kCTForegroundColorAttributeName as String): color
@@ -260,7 +290,6 @@ public struct EBookMathLayout {
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
             let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
-            let pad = style == .operation && ![",", "."].contains(text) ? em * 0.11 : 0
             return Box(width: width + 2 * pad, ascent: ascent, descent: descent,
                        drawing: [.text(line, text, CGPoint(x: pad, y: 0))])
         }
@@ -272,7 +301,7 @@ public struct EBookMathLayout {
          * @param em 目标字号。
          * @return 派生后的字体实例。
          */
-        private func styledFont(_ style: EBookMathExpression.TokenStyle, em: CGFloat) -> CTFont {
+        private func styledFont(_ style: EBookMathExpression.TokenStyle, font: CTFont, em: CGFloat) -> CTFont {
             let base = CTFontCreateCopyWithAttributes(font, em, nil, nil)
             let traits: CTFontSymbolicTraits = switch style {
             case .identifier, .italic: .italicTrait

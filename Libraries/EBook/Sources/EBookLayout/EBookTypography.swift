@@ -69,13 +69,32 @@ public enum EBookWritingMode: String, Sendable {
 /**
  * @brief 章节排版文字样式构建器与字体属性容器。
  *
- * 将章节元素树与 CSS 样式表解析为可供 Core Text 排版的 `NSAttributedString`，
+ * 将章节元素树与 CSS 样式表解析为供所选后端排版的 `NSAttributedString`，
  * 同时产出注音（Ruby）、竖排纵中横（`text-combine-upright`）、直排内嵌横排块、
  * 表格书写轴、SVG 文本实例化回调以及字体嵌入回退结果。
  */
 public struct EBookTypography {
     let usesHB: Bool
-    let embeddedFontData: [Data]
+    let embeddedFonts: [HBFonts]
+
+    // SVG definitions and alternative labels may use scripts absent from visible text.
+    func hbText(_ text: NSAttributedString, chapter: EBookChapter, mode: EBookWritingMode) throws -> EBookHBText {
+        var resources: HBFonts?
+        if chapter.fixedMarkup {
+            let sample = NSMutableAttributedString(attributedString: svgDefinitionText)
+            for element in chapter.elements where element.name == "img" {
+                if let alt = element.attributes["alt"], !alt.isEmpty {
+                    sample.append(imageAlternative(alt, at: element.range.lowerBound))
+                }
+            }
+            if sample.length > 0 {
+                sample.append(text)
+                resources = try EBookHBText(sample, embedded: embeddedFonts, mode: mode).fonts
+            }
+        }
+        return try EBookHBText(text, embedded: embeddedFonts, mode: mode, resources: resources)
+    }
+
     /// @brief 竖排侧放拉丁小写降部字母的光学抬升量自定义属性键。
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
     /// @brief 标记局部元素书写模式（如固定版式、表格或横排块）的自定义属性键。
@@ -252,11 +271,11 @@ public struct EBookTypography {
          * @param font 当前使用的 Core Text 字体。
          * @return 最终行高（点）。
          */
-        func points(in font: CTFont) -> CGFloat {
+        func points(in font: EBookFont) -> CGFloat {
             switch self {
-            case .normal: return CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+            case .normal: return font.ascent + font.descent + font.leading
             case .points(let height): return height
-            case .multiple(let multiple): return CTFontGetSize(font) * multiple
+            case .multiple(let multiple): return font.size * multiple
             }
         }
     }
@@ -481,7 +500,7 @@ public struct EBookTypography {
     /// @brief 由内联元素通过 CSS `display: block` 引入的显式块级换行 UTF-16 偏移列表（升序）。
     struct ImageParagraph {
         let path: [Int]
-        let style: CTParagraphStyle
+        let style: AnyObject
         let isImageOnly: Bool
     }
     let imageParagraphs: [[Int]: ImageParagraph]
@@ -545,17 +564,17 @@ public struct EBookTypography {
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
-        var fontCache: [FontKey: FontFamily] = [:]
+        var fontCache: [FontKey: ResolvedFamily] = [:]
         var baselineHeights: [CTFont: [SVGBaseline: CGFloat]] = [:]
 
         // Inline font and language changes keep the enclosing paragraph's metrics.
-        var paragraphs: [ParagraphKey: CTParagraphStyle] = [:]
+        var paragraphs: [ParagraphKey: AnyObject] = [:]
         // Reflowable text often alternates between a few inline styles. Keep the
         // lookup bounded even in chapters with many distinct authored styles.
-        var recentAttributes: [(style: Style, mode: EBookWritingMode, paragraph: CTParagraphStyle,
+        var recentAttributes: [(style: Style, mode: EBookWritingMode, paragraph: AnyObject,
                                 values: [NSAttributedString.Key: Any])] = []
         var nextSlot = 0
-        func coreTextParagraph(for paragraph: Style) -> CTParagraphStyle {
+        func resolvedParagraph(for paragraph: Style) -> AnyObject {
             let key = ParagraphKey(alignment: paragraph.alignment, direction: paragraph.direction,
                                    size: paragraph.size, lineHeight: paragraph.lineHeight,
                                    listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent,
@@ -571,7 +590,7 @@ public struct EBookTypography {
         func textAttributes(for style: Style, mode: EBookWritingMode,
                             enclosing: Style? = nil) -> [NSAttributedString.Key: Any] {
             let paragraph = enclosing ?? style
-            let resolved = coreTextParagraph(for: paragraph)
+            let resolved = resolvedParagraph(for: paragraph)
             if !chapter.fixedMarkup, let cached = recentAttributes.first(where: {
                 $0.paragraph === resolved && $0.mode == mode && $0.style == style
             }) {
@@ -602,6 +621,16 @@ public struct EBookTypography {
                 Self.resolveSVGBaseline(for: element, declarations: declarations, inherited: inherited, style: &style,
                     font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded).primary },
                     height: { baseline, font in
+                        guard case .native(let font) = font else {
+                            switch baseline {
+                            case .alphabetic: return 0
+                            case .central: return (font.ascent - font.descent) / 2
+                            case .middle, .mathematical: return font.xHeight / 2
+                            case .textTop: return font.ascent
+                            case .textBottom, .ideographic: return -font.descent
+                            case .hanging: return font.size * 0.6
+                            }
+                        }
                         if let cached = baselineHeights[font]?[baseline] { return cached }
                         let height = baseline.height(in: font)
                         baselineHeights[font, default: [:]][baseline] = height
@@ -794,7 +823,7 @@ public struct EBookTypography {
             if !chapter.fixedMarkup, element.image != nil || element.name == "img",
                let path = Self.paragraphPath(for: element, paragraphs: paragraphPaths),
                path != element.path, let block = chapter.element(at: path), let paragraph = styles[path] {
-                imageParagraphs[element.path] = ImageParagraph(path: path, style: coreTextParagraph(for: paragraph),
+                imageParagraphs[element.path] = ImageParagraph(path: path, style: resolvedParagraph(for: paragraph),
                                                               isImageOnly: block.range.isEmpty)
             }
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
@@ -845,21 +874,21 @@ public struct EBookTypography {
         rubyGroups = try chapter.rubyReadings.map { reading in
             try Task.checkCancellation()
             let start = reading.base.lowerBound
-            let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
-            let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
-            let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
+            let baseFont = EBookFont.read(output, at: start)!
+            let readingSize = max(4, baseFont.size * 0.48)
+            let font = baseFont.resized(readingSize)
             let vertical = output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
             var attributes: [NSAttributedString.Key: Any] = [
-                .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
                 verticalForms: vertical
             ]
+            font.apply(to: &attributes)
             attributes[Self.fontFamily] = output.attribute(Self.fontFamily, at: start, effectiveRange: nil)
             let annotation = NSMutableAttributedString(string: reading.text.string, attributes: attributes)
             Self.applyFontFallbacks(to: annotation)
             let line = try EBookLayout.inlineLine(annotation, mode: vertical ? .verticalRightToLeft : .horizontal, fonts: inlineFonts)
             return Ruby(source: reading, line: line,
-                        baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
+                        baseAscent: baseFont.ascent, readingSize: readingSize)
         }
         Self.applyFontFallbacks(to: output)
         Self.applyFontFallbacks(to: definitionOutput)
@@ -873,7 +902,7 @@ public struct EBookTypography {
             Self.formatSVGVerticalForms(in: definitionOutput)
         }
         usesHB = appearance.textBackend == .harfBuzz
-        embeddedFontData = usesHB ? embedded.resources : []
+        embeddedFonts = usesHB ? embedded.resources : []
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
         // Reflowable text never instantiates SVG definitions. Release the style table here.
@@ -986,6 +1015,11 @@ public struct EBookTypography {
     /**
      * @brief 字体解析缓存键，唯一标识字号、字体族序列、粗斜体、嵌入开关及 OpenType 特性组合。
      */
+    private struct ResolvedFamily {
+        let primary: EBookFont
+        let cascade: FontFamily?
+    }
+
     private struct FontKey: Hashable {
         /// @brief 缩放后的字号（点）。
         let size: CGFloat
@@ -1073,9 +1107,63 @@ public struct EBookTypography {
         let faces: [String: [EBookCSS.FontFace]]
         /// @brief 出版物字体二进制读取接口。
         let publication: (any LayoutPublication)?
-        /// @brief 资源路径到已解码 `CTFontDescriptor` 列表的缓存。
+        private struct Binding: Hashable {
+            let path: String
+            let range: CharacterSet?
+        }
+        private var aliases: [Binding: String] = [:]
+        private var hbResources: [String: HBFonts] = [:]
+        private var attempted = Set<String>()
+
+        mutating func hbFont(_ key: FontKey) -> EBookHBFont {
+            var names: [String] = []
+            var features = key.features
+            var primary: HBFonts?
+            for family in key.families where !family.isEmpty {
+                if key.useEmbeddedFonts, let candidates = faces[family.lowercased()] {
+                    func distance(_ face: EBookCSS.FontFace) -> Int {
+                        (face.italic == key.italic ? 0 : 2) + (face.bold == key.bold ? 0 : 1)
+                    }
+                    for face in candidates.sorted(by: { distance($0) < distance($1) }) {
+                        for ref in face.sources {
+                            if attempted.insert(ref.path).inserted, remainingBytes > 0, !Task.isCancelled,
+                               let data = try? publication?.fontData(for: ref, limit: min(LayoutResourceLimit.bytes, remainingBytes)) {
+                                remainingBytes -= data.count
+                                hbResources[ref.path] = try? HBSystemFonts.shared.embedded(data)
+                            }
+                            guard let fonts = hbResources[ref.path] else { continue }
+                            if names.isEmpty {
+                                primary = fonts
+                                features = face.features.merging(features) { _, value in value }
+                            }
+                            let binding = Binding(path: ref.path, range: face.unicodeRange)
+                            let alias = aliases[binding] ?? UUID().uuidString
+                            if aliases[binding] == nil {
+                                aliases[binding] = alias
+                                resources.append(fonts.assigning(family: alias, unicodeRange: face.unicodeRange))
+                            }
+                            names.append(alias)
+                            break
+                        }
+                    }
+                }
+                switch family.lowercased() {
+                case "serif": names.append("Georgia")
+                case "sans-serif", "system-ui": names.append("Helvetica Neue")
+                case "monospace": names.append("Menlo")
+                default: names.append(family)
+                }
+            }
+            if names.isEmpty || (primary == nil && !names.contains(where: { !HBSystemFonts.shared.matches($0).isEmpty })) {
+                names.append("Georgia")
+            }
+            let fonts = primary ?? (try? HBSystemFonts.shared.fonts(for: "", families: names))
+            return EBookHBFont(families: names, size: key.size, bold: key.bold, italic: key.italic, features: features,
+                               metrics: try? fonts?.metrics(families: names, bold: key.bold, italic: key.italic))
+        }
+
         private var descriptors: [String: [CTFontDescriptor]] = [:]
-        private(set) var resources: [Data] = []
+        private(set) var resources: [HBFonts] = []
         /// @brief 单次排版允许加载的嵌入字体剩余字节预算（初始 64 MiB）。
         private var remainingBytes = 64 * 1024 * 1024
 
@@ -1142,7 +1230,6 @@ public struct EBookTypography {
                 remainingBytes -= data.count
                 // The descriptor retains its font data, scoped to the layout without registration.
                 result = (CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor]) ?? []
-                if !result.isEmpty { resources.append(data) }
             }
             descriptors[reference.path] = result
             return result
@@ -1255,13 +1342,13 @@ public struct EBookTypography {
     private static func combinedLine(in attributed: NSAttributedString, range: Range<Int>, fonts: HBFonts?) throws -> CombinedText? {
         guard !range.isEmpty else { return nil }
         let text = NSMutableAttributedString(attributedString: attributed.attributedSubstring(from: NSRange(range)))
-        let font = text.attribute(.init(kCTFontAttributeName as String), at: 0, effectiveRange: nil) as! CTFont
-        let em = CTFontGetSize(font)
+        let em = EBookFont.read(text, at: 0)!.size
         let full = NSRange(location: 0, length: text.length)
         for key in [kCTKernAttributeName, kCTTrackingAttributeName, kCTParagraphStyleAttributeName, kCTUnderlineStyleAttributeName,
                     kCTUnderlineColorAttributeName] {
             text.removeAttribute(.init(key as String), range: full)
         }
+        text.removeAttribute(.ebookHBParagraph, range: full)
         // A horizontal cell does not use the optical lift applied to sideways vertical runs.
         text.removeAttribute(verticalDescenderLift, range: full)
         text.addAttribute(.init(kCTVerticalFormsAttributeName as String), value: false, range: full)
@@ -1581,8 +1668,8 @@ public struct EBookTypography {
      * @param height 查询指定基线在给定字体下高度偏移的回调（带缓存）。
      */
     private static func resolveSVGBaseline(for element: EBookChapter.Element, declarations: [String: String],
-                                           inherited: Style, style: inout Style, font: (Style) -> CTFont,
-                                           height: (SVGBaseline, CTFont) -> CGFloat) {
+                                           inherited: Style, style: inout Style, font: (Style) -> EBookFont,
+                                           height: (SVGBaseline, EBookFont) -> CGFloat) {
         func property(_ key: String) -> String? {
             (declarations[key] ?? element.attributes[key])?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
@@ -1619,10 +1706,10 @@ public struct EBookTypography {
         case "sub", "super":
             let superscript = shift == "super"
             let parent = font(inherited)
-            let size = CTFontGetSize(parent)
+            let size = parent.size
             let fallback = superscript ? size / 3 : size / 5
             let offset = superscript ? 24 : 16
-            if let data = CTFontCopyTable(parent, CTFontTableTag(kCTFontTableOS2), []), CFDataGetLength(data) > offset + 1,
+            if case .native(let parent) = parent, let data = CTFontCopyTable(parent, CTFontTableTag(kCTFontTableOS2), []), CFDataGetLength(data) > offset + 1,
                let bytes = CFDataGetBytePtr(data), CTFontGetUnitsPerEm(parent) > 0 {
                 let units = Int16(bitPattern: UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1]))
                 let distance = CGFloat(units) * size / CGFloat(CTFontGetUnitsPerEm(parent))
@@ -1635,7 +1722,7 @@ public struct EBookTypography {
                 own = points
             } else if let shift, let amount = EBookCSSMeasurement(shift) {
                 let current = font(style)
-                own = amount.resolve(relative: style.svgBaseline.lineHeight.points(in: current), em: CTFontGetSize(current))
+                own = amount.resolve(relative: style.svgBaseline.lineHeight.points(in: current), em: current.size)
             } else { own = 0 }
         }
         style.svgBaseline.ownShift = own
@@ -1796,7 +1883,7 @@ public struct EBookTypography {
      * @return 对应的 `FontFamily` 实例。
      */
     private static func styledFont(for style: Style, appearance: LayoutAppearance,
-                                   fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> FontFamily {
+                                   fonts: inout [FontKey: ResolvedFamily], embedded: inout EmbeddedFonts) -> ResolvedFamily {
         let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
@@ -1811,7 +1898,14 @@ public struct EBookTypography {
         let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic,
                           useEmbeddedFonts: appearance.font == .publication && !style.monospace,
                           features: style.ligatureFeatures.merging(style.fontFeatures) { _, lowLevel in lowLevel })
-        let font = fonts[key] ?? makeFont(key, embedded: &embedded)
+        if let cached = fonts[key] { return cached }
+        let font: ResolvedFamily
+        if appearance.textBackend == .harfBuzz {
+            font = ResolvedFamily(primary: .hb(embedded.hbFont(key)), cascade: nil)
+        } else {
+            let cascade = makeFont(key, embedded: &embedded)
+            font = ResolvedFamily(primary: .native(cascade.primary), cascade: cascade)
+        }
         fonts[key] = font
         return font
     }
@@ -1828,12 +1922,12 @@ public struct EBookTypography {
      * @return 可直接施加于 `NSMutableAttributedString` 的属性字典。
      */
     private static func attributes(for style: Style, mode: EBookWritingMode, appearance: LayoutAppearance,
-                                   paragraph: CTParagraphStyle, fonts: inout [FontKey: FontFamily],
+                                   paragraph: AnyObject, fonts: inout [FontKey: ResolvedFamily],
                                    embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
         let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let family = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
         let font = family.primary
-        let size = CTFontGetSize(font)
+        let size = font.size
         let spacing: CGFloat? = switch appearance.letterSpacing {
         case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
         case .tight: -size * 0.025
@@ -1853,13 +1947,14 @@ public struct EBookTypography {
         let fill = style.svgFillOpacity == 1 ? textColor
             : textColor.copy(alpha: textColor.alpha * style.svgFillOpacity) ?? textColor
         var attributes: [NSAttributedString.Key: Any] = [
-            .init(kCTFontAttributeName as String): font,
-            fontFamily: family,
+
             .init(kCTForegroundColorAttributeName as String): fill,
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
-            .init(kCTParagraphStyleAttributeName as String): paragraph,
+            (paragraph is EBookHBParagraph ? .ebookHBParagraph : .init(kCTParagraphStyleAttributeName as String)): paragraph,
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
         ]
+        font.apply(to: &attributes)
+        attributes[fontFamily] = family.cascade
         if style.suppressesKerning(in: mode) {
             // A zero kern suppresses font pairs while tracking still supplies authored spacing.
             attributes[kernAttribute] = 0
@@ -2108,13 +2203,33 @@ public struct EBookTypography {
      * @param appearance 当前阅读外观配置（提供字号缩放与行距策略）。
      * @return 构建完成的 `CTParagraphStyle` 对象。
      */
-    private static func paragraph(_ style: ParagraphKey, appearance: LayoutAppearance) -> CTParagraphStyle {
+    private static func paragraph(_ style: ParagraphKey, appearance: LayoutAppearance) -> AnyObject {
         let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var alignment = style.alignment
         var direction = style.direction
         let rtl = direction == .rightToLeft
         let head = (style.listInset + (rtl ? style.boxRight : style.boxLeft)) * textScale
         let indent = head + (style.listMarkerWidth.map { -$0 } ?? style.firstLineIndent) * textScale
+        if appearance.textBackend == .harfBuzz {
+            var result = HBParagraphStyle()
+            result.alignment = switch alignment {
+            case .center: .center
+            case .left: .start
+            case .right: .end
+            case .justified: .justified
+            default: .natural
+            }
+            result.direction = direction == .rightToLeft ? .rightToLeft : direction == .leftToRight ? .leftToRight : .natural
+            result.headIndent = max(0, head)
+            result.firstLineHeadIndent = max(0, indent)
+            result.tailIndent = max(0, (rtl ? style.boxLeft : style.boxRight) * textScale)
+            result.spacingBefore = max(0, (style.marginBefore ?? 0) * textScale)
+            result.spacingAfter = max(0, (style.marginAfter ?? (style.listMarkerWidth == nil ? 6 : 0)) * textScale)
+            result.lineSpacing = max(0, appearance.lineSpacing.additionalLeading(at: style.size,
+                publicationLineHeight: style.lineHeight) * textScale)
+            if style.listMarkerWidth != nil, head > 0 { result.tabStops = [head] }
+            return EBookHBParagraph(result)
+        }
         let lengths: [(CTParagraphStyleSpecifier, CGFloat)] = [
             (.headIndent, head), (.firstLineHeadIndent, indent),
             (.tailIndent, -(rtl ? style.boxLeft : style.boxRight) * textScale),

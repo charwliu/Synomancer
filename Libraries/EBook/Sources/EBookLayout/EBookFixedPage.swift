@@ -1286,7 +1286,7 @@ public struct EBookFixedPage {
             appearance.restorePublicationTypography()
             let typography = try EBookTypography(chapter: scope.chapter, stylesheet: scope.css, appearance: appearance)
             let resourceHB = try hb.map { _ in
-                try EBookHBText(typography.attributed, embedded: typography.embeddedFontData, mode: typography.writingMode)
+                try typography.hbText(typography.attributed, chapter: scope.chapter, mode: typography.writingMode)
             }
             let layout = SVGTextLayout(chapter: scope.chapter, css: scope.css, children: scope.children,
                 text: typography.attributed, hb: resourceHB, definitionText: typography.svgDefinitionText,
@@ -3443,8 +3443,8 @@ public struct EBookFixedPage {
             let em: CGFloat
             let start = resources.layoutRange(element.range).lowerBound
             if start < text.length,
-               let value = text.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) {
-                em = CTFontGetSize(value as! CTFont)
+               let value = EBookFont.read(text, at: start) {
+                em = value.size
             } else { em = 16 }
             let margin = edges("margin", style: cellBlockSize == nil && allocation == nil ? style : [:], width: base.width, em: em)
             let table = element.name == "table" && !flexContainer && !gridContainer ? EBookTable(element: element, children: children) : nil
@@ -4282,14 +4282,16 @@ public struct EBookFixedPage {
             let ownerMetrics = filterStyle(for: owner)
             let ownerRange = resources.layoutRange(sourceRange)
             let ownerFont = ownerRange.lowerBound < text.length
-                ? text.attribute(.init(kCTFontAttributeName as String), at: ownerRange.lowerBound, effectiveRange: nil) : nil
-            let font = ownerFont.map { $0 as! CTFont } ?? CTFontCreateWithName("Times New Roman" as CFString, ownerMetrics.em, nil)
+                ? EBookFont.read(text, at: ownerRange.lowerBound) : nil
+            let font = ownerFont ?? (hb != nil
+                ? .hb(EBookHBFont(families: ["Times New Roman"], size: ownerMetrics.em))
+                : .native(CTFontCreateWithName("Times New Roman" as CFString, ownerMetrics.em, nil)))
             let vertical = mode != .horizontal
             // In both vertical progressions line-over is physically right. Use the central
             // baseline of the vertical em box for alignment and synthesized object baselines.
-            let ascent = vertical ? CTFontGetSize(font) / 2 : CTFontGetAscent(font)
-            let descent = vertical ? CTFontGetSize(font) / 2 : CTFontGetDescent(font)
-            let xMiddle = vertical ? 0 : CTFontGetXHeight(font) / 2
+            let ascent = vertical ? font.size / 2 : font.ascent
+            let descent = vertical ? font.size / 2 : font.descent
+            let xMiddle = vertical ? 0 : font.xHeight / 2
             func appendText(_ source: Range<Int>) {
                 guard !source.isEmpty else { return }
                 let range = resources.layoutRange(source)
@@ -4451,8 +4453,8 @@ public struct EBookFixedPage {
                 case "top", "text-top": baseline = ascent
                 case "bottom", "text-bottom": baseline = crossExtent - descent
                 case "middle": baseline = crossExtent / 2 + xMiddle
-                case "sub": baseline = defaultBaseline - CTFontGetSize(font) * 0.2
-                case "super": baseline = defaultBaseline + CTFontGetSize(font) * 0.33
+                case "sub": baseline = defaultBaseline - font.size * 0.2
+                case "super": baseline = defaultBaseline + font.size * 0.33
                 default:
                     let localStyle = text.length > 0 ? text.attributes(at: min(text.length - 1, resources.layoutRange(element.range).lowerBound),
                                                                        effectiveRange: nil) : [:]
@@ -4469,15 +4471,17 @@ public struct EBookFixedPage {
                 let along = vertical ? margins.top + bounds.height + margins.bottom : margins.left + bounds.width + margins.right
                 let metricsBox = AttachmentMetrics(ascent: max(0, baseline), descent: max(0, crossExtent - baseline),
                                                        advance: max(0, along))
-                guard let marker = metricsBox.makeDelegate() else { continue }
                 var attrs = ownerRange.lowerBound < text.length ? text.attributes(at: ownerRange.lowerBound, effectiveRange: nil) : [:]
-                attrs[.init(kCTFontAttributeName as String)] = font
+                font.apply(to: &attrs)
                 // Use sideways glyph metrics for the invisible object marker. This makes its run
                 // position the reserved advance origin even in a native vertical Core Text frame.
                 attrs[.init(kCTVerticalFormsAttributeName as String)] = false
                 attrs[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
                 attrs[.ebookAttachmentMetrics] = metricsBox
-                attrs[.init(kCTRunDelegateAttributeName as String)] = marker
+                if hb == nil {
+                    guard let marker = metricsBox.makeDelegate() else { continue }
+                    attrs[.init(kCTRunDelegateAttributeName as String)] = marker
+                }
                 attrs.removeValue(forKey: EBookTypography.verticalDescenderLift)
                 projected.append(NSAttributedString(string: "\u{fffc}", attributes: attrs))
                 boxes.append(.init(child: child, bounds: bounds, allocation: allocation, margins: margins,
@@ -4807,8 +4811,8 @@ public struct EBookFixedPage {
                 if alignment.hasSuffix("baseline"), mode == .horizontal, !axes.wrapReverse, axes.mainIsHorizontal {
                     let start = resources.layoutRange(part.range).lowerBound
                     if start < text.length, !part.range.isEmpty,
-                       let value = text.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) {
-                        item.baseline = padding.top + borders.top + CTFontGetAscent(value as! CTFont)
+                       let value = EBookFont.read(text, at: start) {
+                        item.baseline = padding.top + borders.top + value.ascent
                     } else if let authoredCross { item.baseline = authoredCross }
                 }
                 items.append(item)
@@ -6689,8 +6693,8 @@ public struct EBookFixedPage {
                 guard geometry.includesStroke else { continue }
                 try text.glyphOutlines(where: { ($0[paint] as? [String: String])?["stroke"] != nil }) { path, attributes in
                     guard let style = attributes[paint] as? [String: String],
-                          let value = attributes[kCTFontAttributeName] else { return }
-                    let em = CTFontGetSize(value as! CTFont)
+                          let value = attributes[NSAttributedString.Key.ebookHBFont.rawValue] ?? attributes[kCTFontAttributeName] else { return }
+                    let em = EBookFont(value).size
                     if let outline = strokeOutline(text.warp?.outline(path) ?? path, style: style, transform: transform,
                         viewport: viewport, em: em, includesDashPattern: false) {
                         geometry.stroke.addPath(outline.path, transform: outline.inHostSpace ? .identity : transform)
@@ -6791,8 +6795,8 @@ public struct EBookFixedPage {
             var shape: ShapeFlow?
             if styledRange.lowerBound < text.length,
                !nodes.contains(where: { $0.0.name == "textpath" }) {
-                let font = text.attribute(.init(kCTFontAttributeName as String), at: styledRange.lowerBound, effectiveRange: nil)
-                let em = font.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                let font = EBookFont.read(text, at: styledRange.lowerBound)
+                let em = font?.size ?? 16
                 if element.name == "flowroot" {
                     let areas = try legacyFlowAreas(for: element, style: style, view: box, em: em,
                                                     instanceRoot: instanceRoot, instanceVariables: instanceVariables)
@@ -6903,8 +6907,8 @@ public struct EBookFixedPage {
                 let limit = index + 1 < positions.count ? positions[index + 1].offset : sourceRange.upperBound
                 let range = layoutRange(position.offset..<limit)
                 guard !range.isEmpty, range.upperBound <= text.length else { continue }
-                let value = text.attribute(.init(kCTFontAttributeName as String), at: range.lowerBound, effectiveRange: nil)
-                let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                let value = EBookFont.read(text, at: range.lowerBound)
+                let em = value?.size ?? 16
                 let attributes = position.style
                 let x = length(attributes["x"], relative: viewport.width, em: em)
                 let y = length(attributes["y"], relative: viewport.height, em: em)
@@ -7026,7 +7030,7 @@ public struct EBookFixedPage {
                 }) { path, attributes in
                     guard let style = attributes[attribute] as? [String: String] else { return }
                     let em = style["stroke"] != nil && style.values.contains { $0.contains("em") }
-                        ? CTFontGetSize(attributes[kCTFontAttributeName] as! CTFont) : 16
+                        ? EBookFont(attributes[NSAttributedString.Key.ebookHBFont.rawValue] ?? attributes[kCTFontAttributeName]!).size : 16
                     if beginsGroup || groups.last?.style != style || groups.last?.em != em {
                         groups.append(GlyphGroup(style: style, em: em, first: index, last: index))
                         beginsGroup = false
@@ -7912,9 +7916,8 @@ public struct EBookFixedPage {
                 let rotations = textList(style["rotate"]).compactMap(textAngle)
                 var glyphPositions: [Int: CGFloat]?
                 if start < end, range.contains(entries[start].layoutOffset) {
-                    let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
-                                               effectiveRange: nil)
-                    let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                    let value = EBookFont.read(text, at: entries[start].layoutOffset)
+                    let em = value?.size ?? 16
                     if node.name == "textpath", let path = textPath(style, viewBox: viewBox, em: em) {
                         textPaths[nodeIndex] = (path, style["method"] == "stretch")
                     }
@@ -7946,8 +7949,8 @@ public struct EBookFixedPage {
                     let ordinal = index - start
                     let layout = entries[index].layoutOffset
                     guard range.contains(layout) else { continue }
-                    let font = text.attribute(.init(kCTFontAttributeName as String), at: layout, effectiveRange: nil)
-                    let em = font.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                    let font = EBookFont.read(text, at: layout)
+                    let em = font?.size ?? 16
                     func coordinate(_ slot: Int, relative: CGFloat) -> CGFloat? {
                         guard lists[slot].indices.contains(ordinal) else { return nil }
                         return length(String(lists[slot][ordinal]), relative: relative, em: em)
@@ -8304,10 +8307,9 @@ public struct EBookFixedPage {
                 descent = hb.descent
             } else if let line {
                 CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-            } else if let value = text.attribute(.init(kCTFontAttributeName as String), at: offset, effectiveRange: nil) {
-                let font = value as! CTFont
-                ascent = CTFontGetAscent(font)
-                descent = CTFontGetDescent(font)
+            } else if let value = EBookFont.read(text, at: offset) {
+                ascent = value.ascent
+                descent = value.descent
             }
             let leading = (height - ascent - descent) / 2
             return (ascent + leading, descent + leading)

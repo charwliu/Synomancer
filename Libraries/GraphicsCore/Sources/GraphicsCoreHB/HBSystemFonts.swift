@@ -1,0 +1,123 @@
+import CHarfBuzz
+import Foundation
+import GraphicsCore
+
+/// A snapshot of readable OpenType files. No registration or platform font
+/// matching is involved. Build a new snapshot after installing fonts.
+public final class HBSystemFonts: Sendable {
+    public static let shared = HBSystemFonts()
+
+    public static var systemDirectories: [URL] {
+        var roots = ["/System/Library/Fonts", "/Library/Fonts"]
+        #if os(macOS)
+        roots.append(NSHomeDirectory() + "/Library/Fonts")
+        #endif
+        // Downloaded CJK fonts can live outside the standard font tree.
+        for directory in ["/System/Library/AssetsV2", "/System/Library/Assets", "/private/var/MobileAsset/AssetsV2"] {
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+            roots += entries.filter { $0.hasPrefix("com_apple_MobileAsset_Font") }.sorted().map { directory + "/" + $0 }
+        }
+        return roots.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    private let scope: SIMD2<UInt64>
+    private let faces: [OpenTypeFace]
+    private let index: [String: [OpenTypeFace]]
+    public let files: [URL]
+
+    public init(directories: [URL] = HBSystemFonts.systemDirectories) {
+        let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+        self.scope = scope
+        var files: [URL] = []
+        var faces: [OpenTypeFace] = []
+        var index: [String: [OpenTypeFace]] = [:]
+        var seen = Set<URL>()
+        for directory in directories where directory.isFileURL {
+            guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey],
+                                                              options: [.skipsHiddenFiles]) else { continue }
+            let urls = entries.compactMap { $0 as? URL }.filter {
+                ["otf", "ttf", "otc", "ttc"].contains($0.pathExtension.lowercased()) &&
+                    $0.lastPathComponent.lowercased() != "lastresort.otf"
+            }.sorted { $0.path < $1.path }
+            for url in urls {
+                guard seen.insert(url.resolvingSymlinksInPath()).inserted,
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                      let blob = hb_blob_create_from_file_or_fail(url.path) else { continue }
+                defer { hb_blob_destroy(blob) }
+                let count = hb_face_count(blob)
+                guard count > 0, count <= 4096 else { continue }
+                let start = faces.count
+                for member in 0..<count {
+                    let id = FontID(scope: scope, instance: SIMD2(UInt64(files.count), UInt64(member)))
+                    guard let face = try? OpenTypeFace(blob: blob, index: member, id: id, localized: true), !face.names.isEmpty else { continue }
+                    faces.append(face)
+                    for name in Set(face.names + face.namedStyles.compactMap(\.postScript)) {
+                        index[name, default: []].append(face)
+                    }
+                }
+                if faces.count != start { files.append(url) }
+            }
+        }
+        self.files = files
+        self.faces = faces
+        self.index = index
+    }
+
+    public func matches(_ name: String) -> [FontID] {
+        index[name.lowercased()]?.map(\.id) ?? []
+    }
+
+    /// Decode once per publication. These faces are never inserted into the system index.
+    public func embedded(_ data: Data) throws -> HBFonts {
+        try HBFonts(files: [], sharedScope: scope, embedded: [data])
+    }
+
+    /// Keep the shaping set small. The catalog retains immutable HB faces and
+    /// their mapped backing files, while embedded data belongs only to this call.
+    public func fonts(for text: String, families: [String], languages: [String] = [],
+                      embedded: [HBFonts] = []) throws -> HBFonts {
+        var chosen: [OpenTypeFace] = []
+        var seen = Set<FontID>()
+        func add(_ list: [OpenTypeFace]) {
+            for face in list where seen.insert(face.id).inserted { chosen.append(face) }
+        }
+        func family(_ name: String) { add(index[name.lowercased()] ?? []) }
+        for fonts in embedded {
+            guard fonts.scope == scope else { throw FontError.invalidResource }
+            add(fonts.ordered)
+        }
+        let installedStart = chosen.count
+        for name in families { family(name) }
+        if chosen.count == installedStart {
+            for name in ["helvetica", "arial", "noto sans", "dejavu sans"] where chosen.count == installedStart { family(name) }
+            if chosen.count == installedStart, let first = faces.first { add([first]) }
+        }
+        let characters = Set(text.filter { !$0.isWhitespace && $0 != "\u{fffc}" })
+        if characters.contains(where: { CJKFallback.usesLocalizedFace($0, japanese: true) }) {
+            let kana = characters.contains(where: CJKFallback.containsKana)
+            var suffixes = ["sc"]
+            for language in languages + ["und"] {
+                suffixes.append(CJKFallback.familySuffix(for: language, containsKana: kana))
+            }
+            for suffix in suffixes {
+                for name in CJKFallback.preferredFamilies(suffix: suffix) where index[name] != nil {
+                    family(name)
+                    break
+                }
+            }
+        }
+        let preferred = ["geeza pro", "arial hebrew", "devanagari sangam mn", "thonburi",
+                         "apple color emoji", "apple symbols", "arial unicode ms"]
+        for character in characters.sorted() {
+            if chosen[installedStart...].contains(where: { $0.covers(character) }) { continue }
+            try Task.checkCancellation()
+            if let match = preferred.first(where: { index[$0]?.contains(where: { $0.covers(character) }) == true }) {
+                family(match)
+            } else if let face = faces.first(where: { $0.covers(character) }) {
+                add([face])
+            }
+        }
+        guard !chosen.isEmpty else { throw FontError.missingGlyph }
+        return HBFonts(scope: scope, ordered: chosen)
+    }
+}
