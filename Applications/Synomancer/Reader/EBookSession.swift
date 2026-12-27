@@ -675,7 +675,7 @@ final class EBookSession: ReaderReflowSession {
             effectiveAppearance.columns = .single
         }
         #endif
-        return .init(viewport: viewport, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
+        return .init(viewport: viewport.bookSize, appearance: effectiveAppearance, fixedMagnification: fixedMagnification,
                      singleColumnInPortrait: singleColumnInPortrait,
                      leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
     }
@@ -686,7 +686,7 @@ final class EBookSession: ReaderReflowSession {
                         focusSpread: Bool = true)
         throws -> (EBookLayout, EBookFixedSpread?) {
         var settings = layoutConfiguration
-        if !usesContinuousLayout || panelID != nil { settings.focusedRegion = region }
+        if !usesContinuousLayout || panelID != nil { settings.focusedRegion = region?.bookRect }
         if let fixedFragment, fixedFragment.id == nil {
             settings.fixedAnchorPaths[chapter.spineIndex, default: []].insert(fixedFragment.path)
         }
@@ -795,7 +795,7 @@ final class EBookSession: ReaderReflowSession {
             clearContinuousLayouts()
             return
         }
-        let configuration = EBookLayout.Configuration(viewport: viewport, appearance: appearance,
+        let configuration = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: appearance,
                                                           leftPageSection: openingSection, fixedAnchorPaths: fixedIndexAnchorPaths)
         if continuousConfiguration != configuration {
             let writingMode = continuousWritingMode ?? current.writingMode
@@ -921,8 +921,8 @@ final class EBookSession: ReaderReflowSession {
         var viewportOffset: CGPoint? {
             if let offset = spread?.geometry.focusedPanOffset { return offset }
             guard panel != nil, let region = layout.configuration.focusedRegion else { return nil }
-            return layout.imagePanOffset(for: EBookPageRegion.center(of: region.bookRect), onPage: index,
-                                         viewport: layout.configuration.viewport)
+            return layout.imagePanOffset(for: EBookPageRegion.center(of: region), onPage: index,
+                                         viewport: layout.configuration.viewport)?.platformPoint
         }
     }
 
@@ -1049,7 +1049,7 @@ final class EBookSession: ReaderReflowSession {
 
     private func installPanelTurn(_ preview: PageTurnPreview) -> Address? {
         let section = preview.layout.chapter.spineIndex
-        let single = preview.layout.configuration.focusedRegion
+        let single = preview.layout.configuration.focusedRegion?.platformRect
         guard pendingJumpOrigin == nil, presentation == preview.source, let panel = preview.panel,
               let focus = preview.spreadRegion?.regions[section] ?? single else { return nil }
         let destination = Address(section: section, point: EBookPageRegion.center(of: focus.bookRect),
@@ -1115,7 +1115,7 @@ final class EBookSession: ReaderReflowSession {
               page.pages.indices.contains(index), let table = page.pages[index].table,
               table.needsScroll, tableOffset.isFinite else { return }
         let clamped = min(max(0, tableOffset), table.maximumScrollOffset)
-        guard let offset = page.firstVisibleTextOffset(onPage: index, in: visible, tableOffset: clamped) else { return }
+        guard let offset = page.firstVisibleTextOffset(onPage: index, in: visible.bookRect, tableOffset: clamped) else { return }
         if continuousWritingMode != nil {
             guard continuousLayouts.contains(where: { $0 === page }) else { return }
             let pageID = EBookContinuousPageID(section: page.chapter.spineIndex, page: index)
@@ -1913,18 +1913,18 @@ final class EBookSession: ReaderReflowSession {
         guard let fragment = target.fragment else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
         if EBookPageRegion.svgElementID(fragment) != nil {
             if viewport.width < 1 || viewport.height < 1 {
-                guard let authorSize = try EBookLayout.fixedDimensions(chapter, in: package, viewport: viewport) else { return nil }
+                guard let authorSize = try EBookLayout.fixedDimensions(chapter, in: package, viewport: viewport.bookSize) else { return nil }
                 var settings = layoutConfiguration
                 settings.viewport = authorSize
                 let intrinsic = try EBookLayout(package: package, chapter: chapter, configuration: settings)
-                return intrinsic.fixedRegion(for: fragment)
+                return intrinsic.fixedRegion(for: fragment)?.platformRect
             }
             let (sizingLayout, _) = try layout(for: chapter, package: package, plan: nil)
-            return sizingLayout.fixedRegion(for: fragment)
+            return sizingLayout.fixedRegion(for: fragment)?.platformRect
         }
         guard let parsed = EBookPageRegion(fragment),
-              let size = try EBookLayout.fixedDimensions(chapter, in: package, viewport: viewport) else { return nil }
-        return parsed.normalized(in: size.bookSize)?.platformRect
+              let size = try EBookLayout.fixedDimensions(chapter, in: package, viewport: viewport.bookSize) else { return nil }
+        return parsed.normalized(in: size)?.platformRect
     }
 
     private func resolvePanelRegion(_ target: EBookReference, in chapter: EBookChapter, companion: EBookReference?)
@@ -2253,7 +2253,7 @@ final class EBookSession: ReaderReflowSession {
         let currentPanelID = address.panel?.id ?? address.region.flatMap { region in
             panelRouteRanges.first.flatMap { range in
                 regionsEntries[range].first { candidate in
-                    candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region
+                    candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region.bookRect
                 }?.item.id
             }
         }
@@ -2435,7 +2435,7 @@ final class EBookSession: ReaderReflowSession {
             let point: ReaderPagePoint
             if let selector = target.fragment, EBookPageRegion.isSelector(selector) {
                 guard let region = layout.fixedRegion(for: selector) else { continue }
-                point = EBookPageRegion.center(of: region.bookRect)
+                point = EBookPageRegion.center(of: region)
                 hasGraphic = true
             } else if let element, let graphic = layout.fixedGraphicPoint(for: element) {
                 point = graphic
@@ -2607,23 +2607,23 @@ final class EBookSession: ReaderReflowSession {
               exposure.presentation == presentation, let layout else { return }
         let visible: Bool?
         if let text = restore.text {
-            visible = layout.searchTargetVisibility(text.geometryTarget, onPage: pageIndex, in: exposure.visible,
-                                                    tableOffset: exposure.tableOffset)
+            visible = layout.searchTargetVisibility(text.geometryTarget, onPage: pageIndex, in: exposure.visible.bookRect,
+                                                    tableOffset: exposure.tableOffset.map { Double($0) })
         } else if let geometry = fixedSpread?.geometry, let target = geometry.focusedBounds,
                   let active = geometry.rect(for: restore.address.section) {
             let spreadViewport = exposure.visible.offsetBy(dx: active.minX, dy: active.minY)
             visible = spreadViewport.insetBy(dx: -1, dy: -1).contains(target)
         } else if let region = layout.configuration.focusedRegion,
-                  restore.address.point == EBookPageRegion.center(of: region.bookRect) {
-            visible = layout.showsFixedRegion(region, onPage: pageIndex, in: exposure.visible)
+                  restore.address.point == EBookPageRegion.center(of: region) {
+            visible = layout.showsFixedRegion(region, onPage: pageIndex, in: exposure.visible.bookRect)
         } else if fixed {
-            visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) }
+            visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible.bookRect) }
         } else if layout.chapter.text.length == 0 {
             visible = layout.pages.indices.contains(pageIndex)
-                && CGRect(origin: .zero, size: layout.pages[pageIndex].size).intersects(exposure.visible)
+                && CGRect(origin: .zero, size: layout.pages[pageIndex].size.platformSize).intersects(exposure.visible)
         } else {
             visible = layout.readingAnchorVisibility(at: restore.address.offset, onPage: pageIndex,
-                                                     in: exposure.visible, tableOffset: exposure.tableOffset)
+                                                     in: exposure.visible.bookRect, tableOffset: exposure.tableOffset.map { Double($0) })
         }
         guard let visible else {
             if !layout.imageDimensions.values.contains(.pending) {
@@ -2668,7 +2668,7 @@ final class EBookSession: ReaderReflowSession {
         let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
         let target = zoomFocus ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         if let fixedSpread { return fixedSpread.geometry.panOffset(for: address.section, point: point, at: target) }
-        return layout.imagePanOffset(for: point, onPage: pageIndex, viewport: viewport, at: target)
+        return layout.imagePanOffset(for: point, onPage: pageIndex, viewport: viewport.bookSize, at: target.bookPoint)?.platformPoint
     }
 
     private func visiblePage(in visible: CGRect) -> (EBookLayout, ReaderPagePoint)? {
@@ -2678,7 +2678,7 @@ final class EBookSession: ReaderReflowSession {
                   let page = fixedSpread.layouts[focus.section] else { return nil }
             return (page, focus.point)
         }
-        guard let point = layout.visibleFixedPoint(onPage: pageIndex, in: visible) else { return nil }
+        guard let point = layout.visibleFixedPoint(onPage: pageIndex, in: visible.bookRect) else { return nil }
         return (layout, point)
     }
 
@@ -2698,7 +2698,7 @@ final class EBookSession: ReaderReflowSession {
         let direct: (EBookLayout, ReaderPagePoint)?
         if let fixedSpread, let focus = fixedSpread.geometry.page(at: absolute), let page = fixedSpread.layouts[focus.section] {
             direct = (page, focus.point)
-        } else if fixedSpread == nil, let point = layout.imagePoint(at: absolute, onPage: pageIndex) {
+        } else if fixedSpread == nil, let point = layout.imagePoint(at: absolute.bookPoint, onPage: pageIndex) {
             direct = (layout, point)
         } else { direct = nil }
         if let (page, point) = direct ?? visiblePage(in: visible), activate(page) { updateFixedPagePoint(point) }
@@ -3662,4 +3662,13 @@ final class EBookSession: ReaderReflowSession {
                                             lease: ReaderReadingLease?) async throws -> [EBookReference: EBookLayout.ImageDimensions] {
         try withExtendedLifetime(lease) { try EBookLayout.measureImages(images, in: package) }
     }
+}
+extension CGPoint {
+    var bookPoint: Point2D { .init(x: x, y: y) }
+}
+extension Point2D {
+    var platformPoint: CGPoint { .init(x: x, y: y) }
+}
+extension Size2D {
+    var platformSize: CGSize { .init(width: width, height: height) }
 }

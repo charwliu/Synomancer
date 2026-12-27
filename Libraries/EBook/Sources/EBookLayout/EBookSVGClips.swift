@@ -1,3 +1,8 @@
+import enum GraphicsCore.FillRule
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGClips.swift
  * @brief 解析并求值 SVG `<clipPath>` 与 CSS 基本裁切形状（`clip-path`），生成规范化的非零环绕裁切路径。
@@ -5,14 +10,13 @@
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
  * @brief SVG 与 CSS 裁切路径（`clip-path`）解析与求值器。
  *
  * 负责验证 `clip-path` 声明、解析本地或外部资源文档中的 `<clipPath>` 定义以及
- * CSS 基本形状函数，并将最终裁切轮廓转换为目标坐标系下的 `CGPath`。
+ * CSS 基本形状函数，并将最终裁切轮廓转换为目标坐标系下的 `BookPath`。
  *
  * @note 所有返回的路径均采用非零环绕（nonzero winding）规则；在执行路径并集前会先对
  * 每个子轮廓进行规范化，以确保重叠子图形不会彼此抵消或填充对方的孔洞。
@@ -28,8 +32,8 @@ final class EBookSVGClips {
      * 接收作用域、文本根元素、可选的 `<use>` 实例上下文、合并样式属性及视口尺寸，
      * 返回规范化前的字形轮廓路径、单元格边界路径及可选的参考盒。
      */
-    typealias TextGeometry = (Scope, Element, EBookTypography.SVGInstance?, [String: String], CGSize) throws
-        -> (outline: CGPath, cells: CGPath, referenceBox: CGRect?)
+    typealias TextGeometry = (Scope, Element, EBookTypography.SVGInstance?, [String: String], Size2D) throws
+        -> (outline: BookPath, cells: BookPath, referenceBox: Rect2D?)
 
     /// @brief 解析后的裁切目标三元组，包含引用标识、所属作用域及对应元素。
     private typealias Target = (reference: EBookReference, scope: Scope, element: Element)
@@ -231,13 +235,13 @@ final class EBookSVGClips {
      * @return 变换后的非零环绕裁切路径；若无需裁切或定义无效则返回 `nil`。
      * @throws 当任务被取消或文本轮廓计算失败时抛出错误。
      */
-    func path(for value: String?, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
-              geometry: EBookMaskImage.Geometry? = nil, margin: CGRect? = nil, coordinates: EBookClipCoordinates,
-              textGeometry: TextGeometry) throws -> CGPath? {
+    func path(for value: String?, bounds: Rect2D, viewport: Size2D, transform: Affine2D,
+              geometry: EBookMaskImage.Geometry? = nil, margin: Rect2D? = nil, coordinates: EBookClipCoordinates,
+              textGeometry: TextGeometry) throws -> BookPath? {
         if let basic = value.flatMap(EBookBasicClip.init), let geometry {
             return Self.map(basic.path(in: geometry, margin: margin, coordinates: coordinates), through: transform)
         }
-        let view = geometry?.rect(for: .view) ?? CGRect(origin: .zero, size: viewport)
+        let view = geometry?.rect(for: .view) ?? Rect2D(origin: .zero, size: viewport)
         return try path(for: value, in: page, bounds: bounds, view: view, transform: transform, visited: [],
                         coordinates: coordinates, textGeometry: textGeometry)
     }
@@ -256,9 +260,9 @@ final class EBookSVGClips {
      * @return 计算得到的裁切路径；若未命中有效裁切定义则返回 `nil`。
      * @throws 当任务被取消或子轮廓生成失败时抛出错误。
      */
-    private func path(for value: String?, in scope: Scope, bounds: CGRect, view: CGRect,
-                      transform: CGAffineTransform, visited: Set<EBookReference>,
-                      coordinates: EBookClipCoordinates, textGeometry: TextGeometry) throws -> CGPath? {
+    private func path(for value: String?, in scope: Scope, bounds: Rect2D, view: Rect2D,
+                      transform: Affine2D, visited: Set<EBookReference>,
+                      coordinates: EBookClipCoordinates, textGeometry: TextGeometry) throws -> BookPath? {
         if let basic = value.flatMap(EBookBasicClip.init) {
             return Self.map(basic.path(in: .svg(fill: bounds, stroke: bounds, viewport: view),
                                        margin: nil, coordinates: coordinates), through: transform)
@@ -269,18 +273,18 @@ final class EBookSVGClips {
         let (reference, scope, element) = definition
         try Task.checkCancellation()
         let objectBounds = units(for: element) == "objectBoundingBox"
-        if objectBounds && bounds.isEmpty { return CGMutablePath() }
-        let localView = objectBounds ? CGRect(x: 0, y: 0, width: 1, height: 1) : view
+        if objectBounds && bounds.isEmpty { return BookPath() }
+        let localView = objectBounds ? Rect2D(x: 0, y: 0, width: 1, height: 1) : view
         let unitsTransform = objectBounds
-            ? CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
+            ? Affine2D(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
             : .identity
         let style = scope.properties(of: element)
-        guard let local = affine(element, style: style, view: localView, in: scope, pageViewport: coordinates.pageViewport) else { return CGMutablePath() }
+        guard let local = affine(element, style: style, view: localView, in: scope, pageViewport: coordinates.pageViewport) else { return BookPath() }
         let map = local.concatenating(unitsTransform).concatenating(transform)
         let next = visited.union([reference])
         let inherited = inheritedProperties(at: element.path, in: scope)
-        var outline: CGPath = CGMutablePath()
-        var rawBounds: CGRect = .null
+        var outline: BookPath = BookPath()
+        var rawBounds: Rect2D = .null
         for child in scope.children[element.path, default: []] where !Self.descriptive(child) {
             try Task.checkCancellation()
             if let shape = try silhouette(of: child, in: scope, view: localView, inherited: inherited, visited: next,
@@ -308,10 +312,10 @@ final class EBookSVGClips {
      * @return 包含变换后规范化路径和原始边界框的元组；若元素不可见或无效则返回 `nil`。
      * @throws 当文本轮廓提取或嵌套裁切求值失败时抛出错误。
      */
-    private func silhouette(of element: Element, in scope: Scope, view: CGRect, inherited: [String: String],
-                            visited: Set<EBookReference>, pageViewport: CGSize,
+    private func silhouette(of element: Element, in scope: Scope, view: Rect2D, inherited: [String: String],
+                            visited: Set<EBookReference>, pageViewport: Size2D,
                             textGeometry: TextGeometry) throws
-        -> (path: CGPath, bounds: CGRect)? {
+        -> (path: BookPath, bounds: Rect2D)? {
         let style = scope.properties(of: element)
         let reference = element.name == "use" ? geometryReference(element, in: scope) : nil
         if element.name == "use", reference == nil { return nil }
@@ -323,9 +327,9 @@ final class EBookSVGClips {
                                  instancePathData: style["d"])
         } ?? style
         guard style["display"] != "none", shapeStyle["display"] != "none" else { return nil }
-        let outline: CGPath
-        var raw: CGPath
-        let textReferenceBox: CGRect?
+        let outline: BookPath
+        var raw: BookPath
+        let textReferenceBox: Rect2D?
         if EBookMarkup.svgTextRoots.contains(geometry.name) {
             // Visibility can change within a text run. The glyph geometry filters individual layers.
             var values = shapeStyle
@@ -354,7 +358,7 @@ final class EBookSVGClips {
             raw = shape
             textReferenceBox = nil
         }
-        let rule: CGPathFillRule = Self.cascaded("clip-rule", in: [shapeStyle, style, inherited]) == "evenodd" ? .evenOdd : .winding
+        let rule: FillRule = Self.cascaded("clip-rule", in: [shapeStyle, style, inherited]) == "evenodd" ? .evenOdd : .nonZero
         var result = outline.normalized(using: rule)
         let hostDirection = Self.rightToLeft(element, style: style, in: scope)
         let direction = Self.direction(shapeStyle["direction"] ?? shapeStyle["dir"]) ?? hostDirection
@@ -370,7 +374,7 @@ final class EBookSVGClips {
             raw = Self.map(raw, through: referenceTransform)
             try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                      pageViewport: pageViewport, rightToLeft: hostDirection, textGeometry: textGeometry)
-            let translation = CGAffineTransform(
+            let translation = Affine2D(
                 translationX: EBookFixedPage.svgGeometryLength(style["x"], relative: view.width) ?? 0,
                 y: EBookFixedPage.svgGeometryLength(style["y"], relative: view.height) ?? 0)
             map = translation.concatenating(map)
@@ -392,8 +396,8 @@ final class EBookSVGClips {
      * @param textGeometry SVG 文本几何提取回调。
      * @throws 当嵌套裁切求值失败或任务取消时抛出错误。
      */
-    private func clip(_ outline: inout CGPath, to value: String?, in scope: Scope, bounds: CGRect, view: CGRect,
-                      visited: Set<EBookReference>, pageViewport: CGSize, rightToLeft: Bool, textGeometry: TextGeometry) throws {
+    private func clip(_ outline: inout BookPath, to value: String?, in scope: Scope, bounds: Rect2D, view: Rect2D,
+                      visited: Set<EBookReference>, pageViewport: Size2D, rightToLeft: Bool, textGeometry: TextGeometry) throws {
         let coordinates = EBookClipCoordinates(pageViewport: pageViewport, em: 16, rightToLeft: rightToLeft)
         if let clip = try path(for: value, in: scope, bounds: bounds, view: view, transform: .identity, visited: visited,
                                coordinates: coordinates, textGeometry: textGeometry) {
@@ -552,8 +556,8 @@ final class EBookSVGClips {
      * @param referenceBox 可选的文本参考盒。
      * @return 计算得到的仿射变换；若变换无效或不可逆则返回 `nil`。
      */
-    private func affine(_ element: Element, style: [String: String], view: CGRect, in scope: Scope,
-                        pageViewport: CGSize, shape: CGPath? = nil, referenceBox: CGRect? = nil) -> CGAffineTransform? {
+    private func affine(_ element: Element, style: [String: String], view: Rect2D, in scope: Scope,
+                        pageViewport: Size2D, shape: BookPath? = nil, referenceBox: Rect2D? = nil) -> Affine2D? {
         let declarations = style["transform"] == nil ? [:] : scope.css.svgDeclarations(for: element)
         let em = EBookFixedPage.length(style["font-size"], relative: 16) ?? 16
         return EBookFixedPage.svgTransform(element, style: style, view: view, em: em,
@@ -596,25 +600,25 @@ final class EBookSVGClips {
     /**
      * @brief 通过仿射变换映射给定路径。
      *
-     * @param path 原始 `CGPath`。
+     * @param path 原始 `BookPath`。
      * @param transform 待应用的仿射变换。
      * @return 变换后的路径；当变换为单位矩阵时直接返回原路径，拷贝失败时返回空路径。
      */
-    static func map(_ path: CGPath, through transform: CGAffineTransform) -> CGPath {
+    static func map(_ path: BookPath, through transform: Affine2D) -> BookPath {
         if transform.isIdentity { return path }
         var transform = transform
-        return path.copy(using: &transform) ?? CGMutablePath()
+        return path.copy(using: &transform) ?? BookPath()
     }
 
     /**
-     * @brief 将 CSS 基本形状函数字符串直接求值为指定视口矩形内的 `CGPath`。
+     * @brief 将 CSS 基本形状函数字符串直接求值为指定视口矩形内的 `BookPath`。
      *
      * @param value CSS 基本形状函数声明（须含括号）。
      * @param view 作为填充、描边与视口基准的矩形。
      * @param coordinates 裁切坐标换算上下文。
      * @return 求值生成的路径；若字符串并非合法基本形状函数则返回 `nil`。
      */
-    static func basicShape(_ value: String, in view: CGRect, coordinates: EBookClipCoordinates) -> CGPath? {
+    static func basicShape(_ value: String, in view: Rect2D, coordinates: EBookClipCoordinates) -> BookPath? {
         guard value.contains("("), let basic = EBookBasicClip(value) else { return nil }
         return basic.path(in: .svg(fill: view, stroke: view, viewport: view), margin: nil, coordinates: coordinates)
     }
@@ -645,9 +649,9 @@ private struct EBookBasicClip {
         /// @brief 圆形或椭圆 `circle(...)` / `ellipse(...)`，纵轴半径为 `nil` 时表示圆形。
         case ellipse(Radius, Radius?, EBookMaskImage.Position)
         /// @brief 多边形 `polygon(...)`，含顶点坐标列表及填充规则。
-        case polygon([(Length, Length)], CGPathFillRule)
+        case polygon([(Length, Length)], FillRule)
         /// @brief 预规范化的 SVG 路径 `path(...)`。
-        case path(CGPath)
+        case path(BookPath)
         /// @brief CSS `shape(...)` 响应式路径定义。
         case shape(EBookCSSShape)
     }
@@ -686,7 +690,7 @@ private struct EBookBasicClip {
          * @param coordinates 裁切坐标换算上下文。
          * @return 求值后的实际半径长度。
          */
-        func resolve(edges: [CGFloat], relative: CGFloat, coordinates: EBookClipCoordinates) -> CGFloat {
+        func resolve(edges: [Double], relative: Double, coordinates: EBookClipCoordinates) -> Double {
             switch self {
             case .closest: edges.min() ?? 0
             case .farthest: edges.max() ?? 0
@@ -728,9 +732,9 @@ private struct EBookBasicClip {
          *
          * @param rect 目标矩形区域。
          * @param coordinates 裁切坐标换算上下文。
-         * @return 圆角矩形 `CGPath`。
+         * @return 圆角矩形 `BookPath`。
          */
-        func path(in rect: CGRect, coordinates: EBookClipCoordinates) -> CGPath {
+        func path(in rect: Rect2D, coordinates: EBookClipCoordinates) -> BookPath {
             let x = horizontal.map { coordinates.length($0, relative: rect.width) }
             let y = vertical.map { coordinates.length($0, relative: rect.height) }
             return EBookBoxCorners(horizontal: x, vertical: y, size: rect.size).path(in: rect)
@@ -815,7 +819,7 @@ private struct EBookBasicClip {
             var parts = EBookCSS.components(args, separatedBy: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let ruleName = parts.first?.lowercased()
-            let rule: CGPathFillRule = ruleName == "evenodd" ? .evenOdd : .winding
+            let rule: FillRule = ruleName == "evenodd" ? .evenOdd : .nonZero
             if ruleName == "evenodd" || ruleName == "nonzero" { parts.removeFirst() }
             if name == "path" {
                 guard parts.count == 1, let quote = parts[0].first, quote == "\"" || quote == "'",
@@ -843,18 +847,18 @@ private struct EBookBasicClip {
      * @param geometry 宿主元素的 CSS/SVG 盒几何集合。
      * @param margin 可选的外边距盒矩形。
      * @param coordinates 裁切坐标换算上下文。
-     * @return 求值生成的非零环绕 `CGPath`；参考盒无效或形状退化时返回空路径。
+     * @return 求值生成的非零环绕 `BookPath`；参考盒无效或形状退化时返回空路径。
      */
-    func path(in geometry: EBookMaskImage.Geometry, margin: CGRect?, coordinates: EBookClipCoordinates) -> CGPath {
+    func path(in geometry: EBookMaskImage.Geometry, margin: Rect2D?, coordinates: EBookClipCoordinates) -> BookPath {
         let frame = (usesMargin ? margin : nil) ?? geometry.rect(for: box)
-        guard !frame.isNull, !frame.isInfinite else { return CGMutablePath() }
-        func length(_ value: Length, _ relative: CGFloat) -> CGFloat {
+        guard !frame.isNull, !frame.isInfinite else { return BookPath() }
+        func length(_ value: Length, _ relative: Double) -> Double {
             coordinates.length(value, relative: relative)
         }
-        func rectangle(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ corners: Corners?) -> CGPath {
-            guard width > 0, height > 0 else { return CGMutablePath() }
-            let rect = CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)
-            return corners?.path(in: rect, coordinates: coordinates) ?? CGPath(rect: rect, transform: nil)
+        func rectangle(_ x: Double, _ y: Double, _ width: Double, _ height: Double, _ corners: Corners?) -> BookPath {
+            guard width > 0, height > 0 else { return BookPath() }
+            let rect = Rect2D(x: frame.minX + x, y: frame.minY + y, width: width, height: height)
+            return corners?.path(in: rect, coordinates: coordinates) ?? BookPath(rect: rect, transform: nil)
         }
         switch shape {
         case .box:
@@ -883,16 +887,16 @@ private struct EBookBasicClip {
                                      coordinates: coordinates)
                 : horizontal.resolve(edges: horizontalEdges, relative: frame.width, coordinates: coordinates)
             let ry = vertical?.resolve(edges: verticalEdges, relative: frame.height, coordinates: coordinates) ?? rx
-            guard rx > 0, ry > 0 else { return CGMutablePath() }
-            return CGPath(ellipseIn: CGRect(x: frame.minX + x - rx, y: frame.minY + y - ry, width: 2 * rx, height: 2 * ry), transform: nil)
+            guard rx > 0, ry > 0 else { return BookPath() }
+            return BookPath(ellipseIn: Rect2D(x: frame.minX + x - rx, y: frame.minY + y - ry, width: 2 * rx, height: 2 * ry), transform: nil)
         case let .polygon(vertices, rule):
-            let points = vertices.map { CGPoint(x: frame.minX + length($0.0, frame.width), y: frame.minY + length($0.1, frame.height)) }
-            let path = CGMutablePath()
+            let points = vertices.map { Point2D(x: frame.minX + length($0.0, frame.width), y: frame.minY + length($0.1, frame.height)) }
+            let path = BookPath()
             path.addLines(between: points)
             path.closeSubpath()
             return path.normalized(using: rule)
         case let .path(path):
-            return EBookSVGClips.map(path, through: CGAffineTransform(translationX: frame.minX, y: frame.minY))
+            return EBookSVGClips.map(path, through: Affine2D(translationX: frame.minX, y: frame.minY))
         case let .shape(shape):
             return shape.path(in: frame, coordinates: coordinates)
         }

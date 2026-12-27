@@ -1,3 +1,4 @@
+import struct GraphicsCore.Affine2D
 import XCTest
 @_spi(Reader) import EBook
 @testable import EBookLayout
@@ -17,7 +18,7 @@ final class HBScreenBaselineTests: XCTestCase {
         try builder.read(Markup.read(Data(html.utf8)), publicationLanguage: "en", fixedMarkup: false)
         let chapter = builder.finish(spineIndex: 0, packageSteps: book.spine[0].cfiSteps, imagePage: nil, fixedMarkup: false)
         return try EBookLayout(package: book, chapter: chapter, configuration: .init(
-            viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single)))
+            viewport: .init(width: 480, height: 640), appearance: .init(columns: .single)))
     }
 
     func testMixedSizesAlignEachScreenRunWithoutChangingLayoutOrPDF() throws {
@@ -57,8 +58,8 @@ final class HBScreenBaselineTests: XCTestCase {
         let layout = try mixedPage()
         let row = try XCTUnwrap(layout.pages[0].columns.first?.lines.first)
         let line = row.translated(x: 0, y: 64.25 - row.baseline.y)
-        let topDown = CGAffineTransform(scaleX: 2, y: 2)
-        let flipped = CGAffineTransform(a: 2, b: 0, c: 0, d: -2, tx: 0, ty: 1280)
+        let topDown = Affine2D(scaleX: 2, y: 2)
+        let flipped = Affine2D(a: 2, b: 0, c: 0, d: -2, tx: 0, ty: 1280)
         XCTAssertEqual(line.alignedForScreen(topDown).baseline.y, 64.5, accuracy: 1e-8)
         XCTAssertEqual(line.alignedForScreen(flipped).baseline.y, 64.5, accuracy: 1e-8)
     }
@@ -66,7 +67,7 @@ final class HBScreenBaselineTests: XCTestCase {
     func testDeviceTranslationAndFlippedAxesPreserveAdvances() throws {
         for vertical in [false, true] {
             let layout = try mixedPage(vertical: vertical)
-            let pixels = CGAffineTransform(a: 2, b: 0, c: 0, d: -2, tx: 0.25, ty: 1200.375)
+            let pixels = Affine2D(a: 2, b: 0, c: 0, d: -2, tx: 0.25, ty: 1200.375)
             for line in layout.pages[0].columns.flatMap(\.lines) {
                 XCTAssertEqual(line.mode == .horizontal, !vertical)
                 let aligned = line.alignedForScreen(pixels)

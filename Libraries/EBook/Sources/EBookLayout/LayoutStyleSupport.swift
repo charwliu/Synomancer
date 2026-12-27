@@ -210,14 +210,7 @@ public extension LayoutStyleSupport {
 }
 
 extension EBookChapter {
-    var layoutPageSize: CGSize? { fixedPageSize.map { CGSize(width: $0.width, height: $0.height) } }
-}
-
-extension EBookCSSMeasurement {
-    func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize?) -> CGFloat {
-        resolve(relative: relative, em: em, rem: rem,
-                viewport: viewport.map { Size2D(width: $0.width, height: $0.height) })
-    }
+    var layoutPageSize: Size2D? { fixedPageSize.map { Size2D(width: $0.width, height: $0.height) } }
 }
 
 extension EBookCSS {

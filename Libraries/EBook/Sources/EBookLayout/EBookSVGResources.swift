@@ -1,3 +1,6 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGResources.swift
  * @brief 以独立静态模式加载、校验并缓存出版物中的 SVG 文档、视图片段（`svgView` / `<view>`）及图像固有尺寸。
@@ -5,7 +8,6 @@
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 import SVG
 
@@ -14,11 +16,11 @@ import SVG
  */
 struct EBookImageIntrinsicSize {
     /// @brief 图像显式声明的非百分比固有宽度；未声明时为 `nil`。
-    let width: CGFloat?
+    let width: Double?
     /// @brief 图像显式声明的非百分比固有高度；未声明时为 `nil`。
-    let height: CGFloat?
+    let height: Double?
     /// @brief 图像的固有宽高比（`width / height`）；不可推导时为 `nil`。
-    let ratio: CGFloat?
+    let ratio: Double?
 }
 
 /**
@@ -33,11 +35,11 @@ final class EBookSVGResources {
      */
     final class View {
         /// @brief 覆盖根 SVG `viewBox` 的视图边界矩形；未指定时为 `nil`。
-        private(set) var bounds: CGRect?
+        private(set) var bounds: Rect2D?
         /// @brief 覆盖根 SVG `preserveAspectRatio` 的对齐与适配参数；未指定时为 `nil`。
         private(set) var aspectRatio: String?
         /// @brief `svgView(transform(...))` 指定的根变换矩阵，默认为单位矩阵。
-        private(set) var transform = CGAffineTransform.identity
+        private(set) var transform = Affine2D.identity
 
         /**
          * @brief 从 URL 片段字符串解析 SVG 视图覆盖配置。
@@ -125,7 +127,7 @@ final class EBookSVGResources {
          * @param naturalSize 未应用视图前文档的自然尺寸。
          * @return 应用视图覆盖后应使用的自然尺寸。
          */
-        mutating func select(_ view: View, naturalSize: CGSize) -> CGSize {
+        mutating func select(_ view: View, naturalSize: Size2D) -> Size2D {
             self.view = view
             guard let box = view.bounds, !box.isEmpty else { return naturalSize }
             let ratio = box.width / box.height
@@ -135,8 +137,8 @@ final class EBookSVGResources {
             let height = intrinsicSize.height
             if let width, let height, width > 0, height > 0 { return naturalSize }
             intrinsicSize = .init(width: width, height: height, ratio: ratio)
-            let natural = if let width, width > 0 { CGSize(width: width, height: width / ratio) }
-                else if let height, height > 0 { CGSize(width: height * ratio, height: height) }
+            let natural = if let width, width > 0 { Size2D(width: width, height: width / ratio) }
+                else if let height, height > 0 { Size2D(width: height * ratio, height: height) }
                 else { box.size }
             // Keep derived ratios usable even for unusually narrow authored view boxes.
             return (natural.width > 0 && natural.width <= 32_768 && natural.height > 0 && natural.height <= 32_768)
@@ -156,7 +158,7 @@ final class EBookSVGResources {
         /// @brief 资源包含不受支持的特性或超出资源限制。
         case unsupported
         /// @brief 资源加载并校验通过，附带文档实例与自然呈现尺寸。
-        case document(Document, size: CGSize)
+        case document(Document, size: Size2D)
 
         /// @brief 指示当前状态是否可被渲染管线接受（非 `.unsupported` 时为 `true`）。
         var supported: Bool {
@@ -388,19 +390,19 @@ final class EBookSVGResources {
         }
         var builder = EBookChapterBuilder(support: publication.chapterStyles, reference: reference)
         try builder.read(root, publicationLanguage: publication.language, fixedMarkup: true)
-        func length(_ key: String) -> CGFloat? {
+        func length(_ key: String) -> Double? {
             guard let value = EBookFixedPage.length(root.attributes[key]), value > 0 else { return nil }
             return value
         }
         let width = length("width")
         let height = length("height")
-        let fallback = CGSize(width: width ?? 300, height: height ?? 150)
+        let fallback = Size2D(width: width ?? 300, height: height ?? 150)
         let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
                                      fixedMarkup: true, fixedPageSize: .init(width: fallback.width, height: fallback.height))
         guard let element = chapter.elements.first else { throw PublicationReadError.invalidPackage }
         let stylesheet = EBookCSS(embeddedSVG: chapter)
         let style = stylesheet.declarations(for: element)
-        func intrinsicLength(_ key: String) -> CGFloat? {
+        func intrinsicLength(_ key: String) -> Double? {
             guard let value = style[key] ?? root.attributes[key],
                   !value.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("%"),
                   let length = EBookFixedPage.length(value), length >= 0 else { return nil }
@@ -408,7 +410,7 @@ final class EBookSVGResources {
         }
         let intrinsicWidth = intrinsicLength("width")
         let intrinsicHeight = intrinsicLength("height")
-        let ratio: CGFloat?
+        let ratio: Double?
         if let intrinsicWidth, intrinsicWidth > 0, let intrinsicHeight, intrinsicHeight > 0 {
             ratio = intrinsicWidth / intrinsicHeight
         } else if let box = EBookFixedPage.viewBox(element), !box.isEmpty {

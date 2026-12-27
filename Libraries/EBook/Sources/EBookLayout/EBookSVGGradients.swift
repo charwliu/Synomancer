@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGGradients.swift
  * @brief 解析阅读文档及打包 SVG 资源中的线性与径向渐变绘制服务器，生成 Core Graphics 渐变着色与相切径向光栅回退绘制。
@@ -37,7 +41,7 @@ final class EBookSVGGradients {
      */
     fileprivate struct Stop {
         /// @brief 单调递增的色标位置，范围限定在 `0...1`。
-        let position: CGFloat
+        let position: Double
         /// @brief 目标色彩空间下的 RGBA 四分量颜色值（未预乘）。
         let components: SIMD4<Double>
     }
@@ -72,8 +76,8 @@ final class EBookSVGGradients {
          * @param size 百分比换算所相对的参考尺寸。
          * @return 求值后的二维坐标点。
          */
-        func point(_ x: String, _ y: String, defaultX: String, defaultY: String, in size: CGSize) -> CGPoint {
-            CGPoint(x: EBookFixedPage.length(attributes[x] ?? defaultX, relative: size.width) ?? 0,
+        func point(_ x: String, _ y: String, defaultX: String, defaultY: String, in size: Size2D) -> Point2D {
+            Point2D(x: EBookFixedPage.length(attributes[x] ?? defaultX, relative: size.width) ?? 0,
                     y: EBookFixedPage.length(attributes[y] ?? defaultY, relative: size.height) ?? 0)
         }
 
@@ -83,9 +87,9 @@ final class EBookSVGGradients {
          * @param size 坐标与半径百分比换算所相对的参考尺寸。
          * @return 包含焦点坐标、焦点半径、圆心坐标及外圆半径的元组。
          */
-        func circles(in size: CGSize) -> (focus: CGPoint, focalRadius: CGFloat, center: CGPoint, radius: CGFloat) {
+        func circles(in size: Size2D) -> (focus: Point2D, focalRadius: Double, center: Point2D, radius: Double) {
             let center = point("cx", "cy", defaultX: "50%", defaultY: "50%", in: size)
-            let focus = CGPoint(x: EBookFixedPage.length(attributes["fx"], relative: size.width) ?? center.x,
+            let focus = Point2D(x: EBookFixedPage.length(attributes["fx"], relative: size.width) ?? center.x,
                                 y: EBookFixedPage.length(attributes["fy"], relative: size.height) ?? center.y)
             let diagonal = hypot(size.width, size.height) / sqrt(2)
             let radius = EBookFixedPage.length(attributes["r"], relative: diagonal) ?? diagonal / 2
@@ -101,11 +105,11 @@ final class EBookSVGGradients {
         /// @brief 已排序的渐变色标数组。
         let stops: [Stop]
         /// @brief 将 `CGFunction` 的 `[0, 1]` 定义域映射到的实际参数区间。
-        let interval: ClosedRange<CGFloat>
+        let interval: ClosedRange<Double>
         /// @brief 渐变扩散方式。
         let spread: Spread
         /// @brief 额外叠加到输出透明度的整体不透明度。
-        let opacity: CGFloat
+        let opacity: Double
 
         /**
          * @brief 创建一个渐变色带采样器。
@@ -115,7 +119,7 @@ final class EBookSVGGradients {
          * @param spread 扩散方式。
          * @param opacity 整体不透明度。
          */
-        init(stops: [Stop], interval: ClosedRange<CGFloat>, spread: Spread, opacity: CGFloat) {
+        init(stops: [Stop], interval: ClosedRange<Double>, spread: Spread, opacity: Double) {
             self.stops = stops
             self.interval = interval
             self.spread = spread
@@ -133,7 +137,7 @@ final class EBookSVGGradients {
                 let ramp = Unmanaged<Ramp>.fromOpaque(info!).takeUnretainedValue()
                 let position = ramp.interval.lowerBound + input[0] * (ramp.interval.upperBound - ramp.interval.lowerBound)
                 let sample = ramp.color(at: position)
-                for component in 0..<4 { output[component] = CGFloat(sample[component]) }
+                for component in 0..<4 { output[component] = Double(sample[component]) }
             }, releaseInfo: { info in
                 Unmanaged<Ramp>.fromOpaque(info!).release()
             })
@@ -151,7 +155,7 @@ final class EBookSVGGradients {
          * @param offset 原始渐变参数偏移量。
          * @return 应用扩散模式、色标插值与整体不透明度后的 RGBA 向量。
          */
-        func color(at offset: CGFloat) -> SIMD4<Double> {
+        func color(at offset: Double) -> SIMD4<Double> {
             var position = offset
             switch spread {
             case .pad: position = min(1, max(0, position))
@@ -197,15 +201,15 @@ final class EBookSVGGradients {
      */
     struct TangentRadial {
         /// @brief 所有同切圆族的公共切点（顶点）。
-        let apex: CGPoint
+        let apex: Point2D
         /// @brief 从焦点指向外圆圆心的单位轴向量。
-        let axis: CGPoint
+        let axis: Point2D
         /// @brief 单位参数变化对应的半径扩张量（`r - fr`）。
-        let expansion: CGFloat
+        let expansion: Double
         /// @brief 切点处对应的渐变参数偏移（`-fr / expansion`）。
-        let apexOffset: CGFloat
+        let apexOffset: Double
         /// @brief 从渐变局部空间映射到目标绘制坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 渲染位图所使用的色彩空间。
         let space: CGColorSpace
         /// @brief 用于逐像素颜色采样的色带对象。
@@ -218,11 +222,11 @@ final class EBookSVGGradients {
          * @param pixelLimit 可选的最大离屏光栅像素预算；未指定时默认上限为 1,048,576 像素。
          */
         func draw(in context: CGContext, pixelLimit: Int?) {
-            let bounds = context.boundingBoxOfClipPath
-            let device = context.userSpaceToDeviceSpaceTransform
+            let bounds = context.bookClip
+            let device = context.bookDevice
             let width = bounds.width * hypot(device.a, device.b)
             let height = bounds.height * hypot(device.c, device.d)
-            let limit = CGFloat(max(1, min(pixelLimit ?? 1_048_576, 1_048_576)))
+            let limit = Double(max(1, min(pixelLimit ?? 1_048_576, 1_048_576)))
             guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
             let dimension = min(2048, limit)
             let reduction = min(1, dimension / width, dimension / height, sqrt(limit / width / height))
@@ -234,25 +238,25 @@ final class EBookSVGGradients {
                   let bytes = raster.data?.assumingMemoryBound(to: UInt8.self) else { return }
 
             let inverse = transform.inverted()
-            let dx = bounds.width / CGFloat(columns), dy = bounds.height / CGFloat(rows)
-            let stepX = CGPoint(x: inverse.a * dx, y: inverse.b * dx)
-            let stepY = CGPoint(x: inverse.c * dy, y: inverse.d * dy)
+            let dx = bounds.width / Double(columns), dy = bounds.height / Double(rows)
+            let stepX = Point2D(x: inverse.a * dx, y: inverse.b * dx)
+            let stepY = Point2D(x: inverse.c * dy, y: inverse.d * dy)
             let average = ramp.average
-            let period: CGFloat = ramp.spread == .reflect ? 2 : 1
+            let period: Double = ramp.spread == .reflect ? 2 : 1
             func byte(_ value: Double) -> UInt8 { UInt8((min(1, max(0, value)) * 255).rounded()) }
 
             for row in 0..<rows {
-                let start = CGPoint(x: bounds.minX + dx / 2, y: bounds.minY + (CGFloat(row) + 0.5) * dy).applying(inverse)
+                let start = Point2D(x: bounds.minX + dx / 2, y: bounds.minY + (Double(row) + 0.5) * dy).applying(inverse)
                 for column in 0..<columns {
-                    let x = start.x - apex.x + CGFloat(column) * stepX.x
-                    let y = start.y - apex.y + CGFloat(column) * stepX.y
+                    let x = start.x - apex.x + Double(column) * stepX.x
+                    let y = start.y - apex.y + Double(column) * stepX.y
                     let advance = x * axis.x + y * axis.y
                     var color = average
                     if advance > 0 {
                         // The circles touch at a common apex and have radius equal to their distance from it.
                         let radius = (x * x + y * y) / (2 * advance)
                         let offset = apexOffset + radius / expansion
-                        let derivative = CGPoint(x: (x - radius * axis.x) / (expansion * advance),
+                        let derivative = Point2D(x: (x - radius * axis.x) / (expansion * advance),
                                                  y: (y - radius * axis.y) / (expansion * advance))
                         let pixelSpan = abs(derivative.x * stepX.x + derivative.y * stepX.y)
                             + abs(derivative.x * stepY.x + derivative.y * stepY.y)
@@ -269,7 +273,7 @@ final class EBookSVGGradients {
             guard let image = raster.makeImage() else { return }
             context.translateBy(x: bounds.minX, y: bounds.maxY)
             context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(origin: .zero, size: bounds.size))
+            context.draw(image, in: Rect2D(origin: .zero, size: bounds.size))
         }
     }
 
@@ -328,8 +332,8 @@ final class EBookSVGGradients {
      * @param transform 目标图形坐标系到页面绘制坐标系的仿射变换。
      * @return 解析生成的 `Paint`（纯色、空绘制、相切径向光栅或 `CGShading`）；引用无效或不受支持时返回 `nil`。
      */
-    func paint(for address: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
-               transform: CGAffineTransform) -> Paint? {
+    func paint(for address: String, bounds: Rect2D, paintBounds: Rect2D, viewport: Size2D, opacity: Double,
+               transform: Affine2D) -> Paint? {
         guard let definition = definition(for: address), definition.supported else { return nil }
         let attributes = definition.attributes
         let userSpace = definition.userSpace
@@ -342,20 +346,20 @@ final class EBookSVGGradients {
                 .map(Paint.color) ?? .empty
         }
         if definition.stops.count == 1 { return lastColor() }
-        let coordinateSize = userSpace ? viewport : CGSize(width: 1, height: 1)
-        let units = userSpace ? CGAffineTransform.identity
-            : CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
+        let coordinateSize = userSpace ? viewport : Size2D(width: 1, height: 1)
+        let units = userSpace ? Affine2D.identity
+            : Affine2D(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
         let localMap = (attributes["gradientTransform"].flatMap(EBookFixedPage.affine) ?? .identity).concatenating(units)
         let determinant = localMap.a * localMap.d - localMap.b * localMap.c
         guard determinant.isFinite, determinant != 0 else { return .empty }
         let localBounds = paintBounds.applying(localMap.inverted())
-        let corners = [CGPoint(x: localBounds.minX, y: localBounds.minY), CGPoint(x: localBounds.maxX, y: localBounds.minY),
-                       CGPoint(x: localBounds.minX, y: localBounds.maxY), CGPoint(x: localBounds.maxX, y: localBounds.maxY)]
+        let corners = [Point2D(x: localBounds.minX, y: localBounds.minY), Point2D(x: localBounds.maxX, y: localBounds.minY),
+                       Point2D(x: localBounds.minX, y: localBounds.maxY), Point2D(x: localBounds.maxX, y: localBounds.maxY)]
         let spread = definition.spread
-        func interpolate(_ start: CGPoint, _ end: CGPoint, at fraction: CGFloat) -> CGPoint {
+        func interpolate(_ start: Point2D, _ end: Point2D, at fraction: Double) -> CGPoint {
             CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
         }
-        func function(_ interval: ClosedRange<CGFloat>) -> CGFunction? {
+        func function(_ interval: ClosedRange<Double>) -> CGFunction? {
             Ramp(stops: definition.stops, interval: interval, spread: spread, opacity: opacity).function()
         }
         let extends = spread == .pad
@@ -365,14 +369,14 @@ final class EBookSVGGradients {
             guard radius >= 0, focalRadius >= 0 else { return nil }
             if radius == 0 { return lastColor() }
             if center == focus && radius == focalRadius { return .empty }
-            var interval: ClosedRange<CGFloat> = 0...1
+            var interval: ClosedRange<Double> = 0...1
             if !extends {
                 let expansion = radius - focalRadius
                 let drift = hypot(center.x - focus.x, center.y - focus.y)
                 if expansion <= -drift { return .empty }
                 if expansion > 0, drift > 0, abs(expansion - drift) <= max(expansion, drift).ulp * 8 {
-                    let axis = CGPoint(x: (center.x - focus.x) / drift, y: (center.y - focus.y) / drift)
-                    let apex = CGPoint(x: focus.x - focalRadius * axis.x, y: focus.y - focalRadius * axis.y)
+                    let axis = Point2D(x: (center.x - focus.x) / drift, y: (center.y - focus.y) / drift)
+                    let apex = Point2D(x: focus.x - focalRadius * axis.x, y: focus.y - focalRadius * axis.y)
                     return .tangentRadial(.init(apex: apex, axis: axis, expansion: expansion, apexOffset: -focalRadius / expansion,
                                                 transform: localMap.concatenating(transform), space: definition.space,
                                                 ramp: Ramp(stops: definition.stops, interval: 0...1, spread: spread, opacity: opacity)))
@@ -404,10 +408,10 @@ final class EBookSVGGradients {
         } else {
             let start = definition.point("x1", "y1", defaultX: "0%", defaultY: "0%", in: coordinateSize)
             let end = definition.point("x2", "y2", defaultX: "100%", defaultY: "0%", in: coordinateSize)
-            let axis = CGPoint(x: end.x - start.x, y: end.y - start.y)
+            let axis = Point2D(x: end.x - start.x, y: end.y - start.y)
             let squaredLength = axis.x * axis.x + axis.y * axis.y
             if squaredLength == 0 { return lastColor() }
-            var interval: ClosedRange<CGFloat> = 0...1
+            var interval: ClosedRange<Double> = 0...1
             if !extends {
                 let parameters = corners.map { (($0.x - start.x) * axis.x + ($0.y - start.y) * axis.y) / squaredLength }
                 guard parameters.allSatisfy(\.isFinite) else { return nil }
@@ -481,7 +485,7 @@ final class EBookSVGGradients {
         let inherited = colorStyle(at: root.path, in: rootScope)
         let linear = inherited["color-interpolation"]?.lowercased() == "linearrgb"
         let space = CGColorSpace(name: linear ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
-        var offset: CGFloat = 0
+        var offset: Double = 0
         let colors = stops.map { stop -> Stop in
             let root = clonesStops ? stop.path : nil
             let style = stop.attributes.merging(stopScope.declarations(for: stop, instanceRoot: root)) { _, value in value }

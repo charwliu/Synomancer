@@ -162,7 +162,7 @@ struct EBookSpreadGeometry {
 
     static func panOffset(for rect: CGRect, point: ReaderPagePoint, canvas: CGSize, viewport: CGSize,
                           at viewportPoint: CGPoint) -> CGPoint {
-        point.panOffset(in: rect, canvas: canvas, viewport: viewport, at: viewportPoint)
+        point.panOffset(in: rect.bookRect, canvas: canvas.bookSize, viewport: viewport.bookSize, at: viewportPoint.bookPoint).platformPoint
     }
 }
 
@@ -181,10 +181,10 @@ struct EBookFixedSpread {
         var dimensions: [Int: CGSize] = [:]
         for chapter in chapters {
             guard let size = try EBookLayout.fixedDimensions(chapter, in: package, viewport: configuration.viewport) else { return nil }
-            dimensions[chapter.spineIndex] = size
+            dimensions[chapter.spineIndex] = size.platformSize
         }
         guard plan.sections.allSatisfy({ dimensions[$0] != nil }),
-              let geometry = EBookSpreadGeometry(spread: plan, dimensions: dimensions, viewport: configuration.viewport,
+              let geometry = EBookSpreadGeometry(spread: plan, dimensions: dimensions, viewport: configuration.viewport.platformSize,
                                                      zoom: configuration.appearance.fixedZoom,
                                                      magnification: configuration.fixedMagnification, regions: regions) else { return nil }
         self.plan = plan
@@ -193,7 +193,7 @@ struct EBookFixedSpread {
         for chapter in chapters {
             guard let rect = geometry.rect(for: chapter.spineIndex) else { continue }
             var settings = configuration
-            settings.viewport = rect.size
+            settings.viewport = rect.size.bookSize
             settings.fixedScale = geometry.scale
             settings.fixedDocumentViewport = configuration.viewport
             layouts[chapter.spineIndex] = try EBookLayout(package: package, chapter: chapter, configuration: settings)

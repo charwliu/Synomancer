@@ -12,7 +12,7 @@ extension SystemPageRenderer {
             throw EBookError.invalidIndex
         }
         let buffer = NSMutableData()
-        var paper = CGRect(origin: .zero, size: layout.pages[range.lowerBound].size)
+        var paper = CGRect(origin: .zero, size: layout.pages[range.lowerBound].size.cg)
         guard let consumer = CGDataConsumer(data: buffer as CFMutableData),
               let pdf = CGContext(consumer: consumer, mediaBox: &paper, nil) else {
             throw EBookError.invalidConfiguration
@@ -25,7 +25,7 @@ extension SystemPageRenderer {
                 guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
                     throw EBookError.invalidConfiguration
                 }
-                var box = CGRect(origin: .zero, size: size)
+                var box = CGRect(origin: .zero, size: size.cg)
                 let bytes = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
                 pdf.beginPDFPage([kCGPDFContextMediaBox: bytes] as CFDictionary)
                 pdf.translateBy(x: 0, y: size.height)

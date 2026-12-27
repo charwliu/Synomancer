@@ -1,3 +1,10 @@
+import enum GraphicsCore.LineJoin
+import enum GraphicsCore.LineCap
+import enum GraphicsCore.FillRule
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookFixedPage.swift
  * @brief 实现固定版面电子书页面与内嵌 SVG 的解析、排版、图层合成、绘制、命中测试及无障碍内容提取。
@@ -126,7 +133,7 @@ public struct EBookFixedPage {
         /// @brief 直接委托图层内容本身的几何形状判断命中。
         case content
         /// @brief 使用显式的填充路径、填充规则与可选描边路径进行命中检测。
-        case paths(fill: CGPath?, rule: CGPathFillRule, stroke: CGPath? = nil)
+        case paths(fill: BookPath?, rule: FillRule, stroke: BookPath? = nil)
     }
 
     /**
@@ -134,21 +141,21 @@ public struct EBookFixedPage {
      */
     enum Content {
         /// @brief 常规矩形区域内的块级正文文本及其书写模式。
-        case text(Range<Int>, CGRect, EBookWritingMode)
+        case text(Range<Int>, Rect2D, EBookWritingMode)
         /// @brief 包含内联原子对象占位符的行内排版文本行序列。
-        case inlineText([EBookLayout.Line], CGRect)
+        case inlineText([EBookLayout.Line], Rect2D)
         /// @brief 独立定位的 SVG 文本簇（支持路径变形、字形填充与描边）。
         case positionedText(PositionedText)
         /// @brief 作为图形呈现（例如 `<use>` 实例或省略号标记）的定位文本及其单元格路径。
-        case graphicText(PositionedText, cell: CGPath)
+        case graphicText(PositionedText, cell: BookPath)
         /// @brief 轴对齐矩形内的普通位图/矢量图像引用。
-        case image(EBookReference, CGRect)
+        case image(EBookReference, Rect2D)
         /// @brief 带仿射变换、局部裁切与采样策略的 SVG/定位图像。
         case positionedImage(PositionedImage)
         /// @brief 图像缺失时用于替代显示的 `alt`/无障碍文本回退内容。
         case imageAlternative(ImageAlternative)
         /// @brief 纯色矩形填充。
-        case fill(CGColor, CGRect)
+        case fill(CGColor, Rect2D)
         /// @brief CSS 背景图像或渐变平铺绘制数据。
         case background(EBookCSSBackground.Paint)
         /// @brief CSS 盒阴影（外阴影或内阴影）绘制数据。
@@ -164,7 +171,7 @@ public struct EBookFixedPage {
          * @param point 图层所在坐标系中的测试点。
          * @return 点落在内容可命中几何内时返回 `true`。
          */
-        func contains(_ point: CGPoint) -> Bool {
+        func contains(_ point: Point2D) -> Bool {
             switch self {
             case .text, .inlineText, .positionedText, .fill, .boxShadow, .embedded: return false
             case .graphicText(_, let cell): return cell.contains(point)
@@ -173,7 +180,7 @@ public struct EBookFixedPage {
                 let local = point.applying(image.transform.inverted())
                 return image.rect.contains(local) && image.clip?.contains(local) != false
             case .imageAlternative(let alternative):
-                return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
+                return Rect2D(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
             case .background(let background):
                 return background.source.reference != nil && background.tiles.contains(point)
             case .vector(let vector):
@@ -226,7 +233,7 @@ public struct EBookFixedPage {
                 /// @brief 纯色填充。
                 case color(CGColor)
                 /// @brief Core Graphics 渐变着色器及其变换矩阵。
-                case shading(CGShading, CGAffineTransform)
+                case shading(CGShading, Affine2D)
                 /// @brief SVG `<pattern>` 图案平铺绘制器。
                 case pattern(EBookSVGPatterns.Paint)
                 /// @brief 焦点与外圆相切的径向渐变专用绘制器。
@@ -234,7 +241,7 @@ public struct EBookFixedPage {
             }
 
             /// @brief 待填充或裁切的目标几何路径。
-            let path: CGPath
+            let path: BookPath
             /// @brief 路径使用的颜料来源。
             let source: Source
             /// @brief 可选的边缘抗锯齿开关（对应 `shape-rendering`）；`nil` 表示沿用上下文设置。
@@ -248,7 +255,7 @@ public struct EBookFixedPage {
              * @param pixelLimit 可选的离屏像素预算上限（用于图案和渐变采样）。
              * @param drawImage 绘制嵌套图像资源的回调闭包。
              */
-            func draw(in context: CGContext, using rule: CGPathFillRule, pixelLimit: Int?,
+            func draw(in context: CGContext, using rule: FillRule, pixelLimit: Int?,
                       drawImage: EBookFixedPage.DrawImage?) {
                 if let antialiasesEdges {
                     context.saveGState()
@@ -291,16 +298,16 @@ public struct EBookFixedPage {
         /// @brief 图形描边绘制单元；无描边时为 `nil`。
         let stroke: Paint?
         /// @brief 填充阶段使用的路径规则。
-        let fillRule: CGPathFillRule
+        let fillRule: FillRule
         /// @brief `fill`、`stroke` 与 `markers` 的绘制先后顺序。
         let order: [PaintOperation]
         /// @brief 附着在路径顶点上的标记（marker）图层集合。
         var markers: [Layer] = []
         /// @brief 所有标记图层的合并边界矩形。
-        var markerBounds: CGRect = .null
+        var markerBounds: Rect2D = .null
 
         /// @brief 填充与描边路径的联合外包矩形（不含标记）。
-        var bounds: CGRect {
+        var bounds: Rect2D {
             (fill?.path.boundingBoxOfPath ?? .null).union(stroke?.path.boundingBoxOfPath ?? .null)
         }
 
@@ -312,12 +319,12 @@ public struct EBookFixedPage {
          * @param pixelLimit 可选的离屏位图像素上限。
          * @param drawImage 图像资源绘制回调。
          */
-        func draw(in context: CGContext, scale: CGFloat, pixelLimit: Int?,
+        func draw(in context: CGContext, scale: Double, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             for operation in order {
                 switch operation {
                 case .fill: fill?.draw(in: context, using: fillRule, pixelLimit: pixelLimit, drawImage: drawImage)
-                case .stroke: stroke?.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+                case .stroke: stroke?.draw(in: context, using: .nonZero, pixelLimit: pixelLimit, drawImage: drawImage)
                 case .markers:
                     if !markers.isEmpty {
                         EBookFixedPage.drawLayers(markers, in: context, scale: scale, maskPixels: pixelLimit, drawImage: drawImage)
@@ -339,7 +346,7 @@ public struct EBookFixedPage {
          */
 
         static func traceAlpha(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int,
-                               stride: Int, map: CGAffineTransform) throws -> CGPath? {
+                               stride: Int, map: Affine2D) throws -> BookPath? {
             var peak: UInt8 = 0
             for row in 0..<height {
                 let bytes = pixels.advanced(by: row * stride)
@@ -348,7 +355,7 @@ public struct EBookFixedPage {
             guard peak > 0 else { return nil }
             // Keep covered interiors of partially transparent artwork while excluding soft edge fringes.
             let threshold = max(1, peak / 4)
-            let outline = CGMutablePath()
+            let outline = BookPath()
             var open: [Range<Int>: Int] = [:]
             for row in 0...height {
                 if row.isMultiple(of: 32) { try Task.checkCancellation() }
@@ -369,7 +376,7 @@ public struct EBookFixedPage {
                 }
                 // Merge identical horizontal runs across rows before converting to a path.
                 for (span, start) in open {
-                    outline.addRect(CGRect(x: span.lowerBound, y: start, width: span.count, height: row - start))
+                    outline.addRect(Rect2D(x: Double(span.lowerBound), y: Double(start), width: Double(span.count), height: Double(row - start)))
                 }
                 open = continued
             }
@@ -390,25 +397,25 @@ public struct EBookFixedPage {
             /// @brief 对应在布局文本中的 UTF-16 字符范围。
             var range: Range<Int>
             /// @brief 簇在行局部坐标系下的排印边界矩形。
-            let bounds: CGRect
+            let bounds: Rect2D
             var hb: EBookHBText.SVGCell? = nil
             /// @brief 内联方向步进缩放系数（用于竖排步进校正或 `textLength` 缩放）。
-            var advanceScale: CGFloat = 1
+            var advanceScale: Double = 1
             /// @brief 当行经过重新塑形拆分时，用于将局部索引映射回原文本偏移的投影表。
             var projection: EBookLayout.InlineProjection? = nil
         }
 
         var hb: EBookHBText.SVGCell? { cluster?.hb }
         /// @brief 文本基线在局部坐标系下的起点。
-        var baseline: CGPoint
+        var baseline: Point2D
         /// @brief 从文本局部坐标系到页面坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 非 `nil` 时仅绘制该行内的指定字素簇切片。
         var cluster: Cluster? = nil
         /// @brief 沿曲线拉伸变形时的路径映射器；非拉伸文本为 `nil`。
         var warp: TextWarp? = nil
         /// @brief 经 `warp` 变形后的最终字形路径及前景色列表。
-        var warpedGlyphs: [(path: CGPath, color: CGColor)] = []
+        var warpedGlyphs: [(path: BookPath, color: CGColor)] = []
         /// @brief 需要额外以矢量颜料（渐变、图案等）绘制的字形填充集合。
         var glyphFills: [Vector.Paint] = []
         /// @brief 位于字形主体下方绘制的描边集合。
@@ -417,14 +424,14 @@ public struct EBookFixedPage {
         var strokesAbove: [Vector.Paint] = []
 
         /// @brief 当前文本或字素簇在局部坐标系下的排印单元格矩形。
-        var cellBounds: CGRect {
+        var cellBounds: Rect2D {
             if let cluster { return cluster.bounds }
             return .null
         }
 
         /// @brief 文本单元格的轮廓路径及对应页面变换；启用 `warp` 时返回已变形的页面空间路径与单位矩阵。
-        var cellOutline: (CGPath, CGAffineTransform) {
-            let cell = CGPath(rect: cellBounds, transform: nil)
+        var cellOutline: (BookPath, Affine2D) {
+            let cell = BookPath(rect: cellBounds, transform: nil)
             if let warp { return (warp.outline(cell), .identity) }
             return (cell, transform)
         }
@@ -436,7 +443,7 @@ public struct EBookFixedPage {
          * @param bitmapClips 位图字形轮廓追踪缓存器。
          * @throws 若追踪过程检测到任务取消则抛出错误。
          */
-        func appendOutline(to outline: CGMutablePath, bitmapClips: BitmapGlyphClips) throws {
+        func appendOutline(to outline: BookPath, bitmapClips: BitmapGlyphClips) throws {
             if warp != nil {
                 for glyph in warpedGlyphs { outline.addPath(glyph.path) }
                 return
@@ -454,14 +461,14 @@ public struct EBookFixedPage {
          */
         func glyphOutlines(where include: (NSDictionary) -> Bool = { _ in true },
                            bitmapClips: BitmapGlyphClips? = nil,
-                           _ append: (CGPath, NSDictionary) throws -> Void) throws {
+                           _ append: (BookPath, NSDictionary) throws -> Void) throws {
             if let hb {
                 let attributes = hb.attributes
                 guard include(attributes) else { return }
                 try EBookHBText.paint(hb.row, at: .init(x: 0, y: 0), cell: hb, geometryOnly: true,
                                       traceBitmap: bitmapClips != nil) { path, _ in
                     var map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-                    if let outline = try GraphicsCG.path(path).copy(using: &map) { try append(outline, attributes) }
+                    if let outline = BookPath(path).copy(using: &map) { try append(outline, attributes) }
                 }
                 return
             }
@@ -474,7 +481,7 @@ public struct EBookFixedPage {
                     switch paint.source {
                     case .empty: continue
                     case .color(let color):
-                        target.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(paint.path)))
+                        target.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), paint.path.elements))
                     default: throw EBookPageArtwork.ArtworkError.unsupported
                     }
                 }
@@ -482,11 +489,11 @@ public struct EBookFixedPage {
             try append(strokesBelow + glyphFills, to: &builder)
             if warp != nil {
                 for glyph in warpedGlyphs {
-                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(glyph.color), try GraphicsCG.path(glyph.path)))
+                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(glyph.color), glyph.path.elements))
                 }
             } else if let hb {
                 let map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-                let placement = try GraphicsCG.transform(map)
+                let placement = map
                 try EBookHBText.paint(hb.row, at: .init(x: 0, y: 0), cell: hb) { path, ink in
                     builder.commands.append(.fillPath(ink, path.placed(by: placement)))
                 }
@@ -497,7 +504,7 @@ public struct EBookFixedPage {
                     if let value = attributes[TextAttribute.foregroundColor], CFGetTypeID(value as CFTypeRef) == CGColor.typeID {
                         ink = value as! CGColor
                     } else { ink = CGColor(gray: 0, alpha: 1) }
-                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(ink), try GraphicsCG.path(path)))
+                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(ink), path.elements))
                 }
             }
             try append(strokesAbove, to: &builder)
@@ -513,7 +520,7 @@ public struct EBookFixedPage {
         func draw(in context: CGContext, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             for paint in strokesBelow + glyphFills {
-                paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+                paint.draw(in: context, using: .nonZero, pixelLimit: pixelLimit, drawImage: drawImage)
             }
             if let warp {
                 // Keep each searchable cluster and its painted contour in one PDF span.
@@ -541,7 +548,7 @@ public struct EBookFixedPage {
                 context.restoreGState()
             }
             for paint in strokesAbove {
-                paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+                paint.draw(in: context, using: .nonZero, pixelLimit: pixelLimit, drawImage: drawImage)
             }
         }
 
@@ -561,11 +568,11 @@ public struct EBookFixedPage {
         /// @brief 目标图像资源的出版物引用。
         let reference: EBookReference
         /// @brief 图像在局部坐标系下的目标绘制矩形。
-        let rect: CGRect
+        let rect: Rect2D
         /// @brief 从图像局部坐标系到页面坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 可选的局部视口裁切矩形。
-        let clip: CGRect?
+        let clip: Rect2D?
         /// @brief 图像缩放重采样策略（对应 `image-rendering`）。
         let sampling: EBookImageSampling
     }
@@ -576,9 +583,9 @@ public struct EBookFixedPage {
     struct ImageAlternative {
         var rows: [HBLine] = []
         /// @brief 文本帧对应的局部布局尺寸。
-        let size: CGSize
+        let size: Size2D
         /// @brief 将替代文本帧映射到页面坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
     }
 
     /**
@@ -592,7 +599,7 @@ public struct EBookFixedPage {
         /// @brief 归一化后的无障碍朗读标签（整合 `aria-label`、`alt`、`title`/`desc` 等）。
         let label: String
         /// @brief 图形在页面坐标系下的可见联合边界矩形。
-        let bounds: CGRect
+        let bounds: Rect2D
         /// @brief 关联的超链接目标；无链接时为 `nil`。
         let link: EBookChapter.Link?
     }
@@ -612,9 +619,9 @@ public struct EBookFixedPage {
      */
     struct Embedded {
         /// @brief 从子图层局部空间到父空间的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 子图层在局部空间内的联合绘制边界。
-        let bounds: CGRect
+        let bounds: Rect2D
         /// @brief 子图层中的文本是否允许用户选择与检索。
         let selectable: Bool
         /// @brief 嵌入容器内部包含的子图层序列。
@@ -630,11 +637,11 @@ public struct EBookFixedPage {
          */
         struct CompositingGroup {
             /// @brief 合成组整体不透明度（0 到 1）。
-            let opacity: CGFloat
+            let opacity: Double
             /// @brief 合成组在当前空间下的联合边界矩形。
-            let bounds: CGRect
+            let bounds: Rect2D
             /// @brief 应用于整个合成组的可选矢量裁切路径。
-            var clip: CGPath?
+            var clip: BookPath?
             /// @brief 应用于合成组的可选 SVG/CSS 蒙版。
             let mask: EBookSVGMask?
             /// @brief 应用于合成组的可选 SVG/CSS 滤镜执行计划。
@@ -650,17 +657,17 @@ public struct EBookFixedPage {
         /// @brief 图层承载的可视化内容。
         var content: Content
         /// @brief 图层的轴对齐矩形裁切区域。
-        let clip: CGRect
+        let clip: Rect2D
         /// @brief 关联的超链接目标；不可点击跳转时为 `nil`。
         let link: EBookChapter.Link?
         /// @brief 叠加在矩形裁切之上的精确矢量裁切路径（用于命中测试与几何边界计算）。
-        var pathClip: CGPath?
+        var pathClip: BookPath?
         /// @brief 以当前图层作为首个成员开启的嵌套合成组列表（由外到内排序）。
         private(set) var groupsStarting: [CompositingGroup] = []
         /// @brief 当合成组边界为空或被完全裁切时置为 `true`，以跳过实际绘制。
         private(set) var skipsPainting = false
         /// @brief 用于计算 `objectBoundingBox` 的未裁切局部几何路径及其变换（页面构建完成后会清空释放）。
-        fileprivate var objectGeometry: (path: CGPath, transform: CGAffineTransform)?
+        fileprivate var objectGeometry: (path: BookPath, transform: Affine2D)?
         /// @brief 需统计图形锚点边界的元素 DOM 路径列表（页面构建完成后会清空释放）。
         fileprivate var anchorPaths: [[Int]] = []
         /// @brief 需聚合无障碍边界框的图形元素 DOM 路径列表（页面构建完成后会清空释放）。
@@ -672,7 +679,7 @@ public struct EBookFixedPage {
         /// @brief 对于 `position: fixed` 图层，记录其固定包含块祖先的 DOM 路径，供溢出裁切判断逃逸。
         fileprivate var fixedContainingPath: [Int]?
         /// @brief 仅在绘制阶段生效的额外路径裁切（用于保留逃逸的固定定位后代）。
-        fileprivate var paintClip: CGPath?
+        fileprivate var paintClip: BookPath?
         /// @brief 对应 SVG 元素的 `visibility` 是否可见；不可见时跳过绘制但仍可按 `pointer-events` 命中。
         fileprivate(set) var svgVisible = true
         /// @brief 当前图层对应的 SVG 文档与 `<use>` 展开节点溯源信息，用于构建共享场景。
@@ -695,7 +702,7 @@ public struct EBookFixedPage {
          * @param point 图层所在坐标系中的测试点。
          * @return 点命中时返回 `true`。
          */
-        fileprivate func pointerContains(_ point: CGPoint) -> Bool {
+        fileprivate func pointerContains(_ point: Point2D) -> Bool {
             switch pointerRegion {
             case .excluded: return false
             case let .paths(fill, rule, stroke):
@@ -714,7 +721,7 @@ public struct EBookFixedPage {
          *
          * @param path 新增的裁切路径。
          */
-        fileprivate mutating func intersectClip(_ path: CGPath) {
+        fileprivate mutating func intersectClip(_ path: BookPath) {
             pathClip = pathClip.map { $0.intersection(path) } ?? path
         }
 
@@ -724,7 +731,7 @@ public struct EBookFixedPage {
          * @param layers 待裁切的图层数组。
          * @param path 目标裁切路径。
          */
-        fileprivate static func clip(_ layers: inout [Layer], to path: CGPath) {
+        fileprivate static func clip(_ layers: inout [Layer], to path: BookPath) {
             for index in layers.indices { layers[index].intersectClip(path) }
             composite(1, clip: path, layers: &layers, in: layers.indices)
         }
@@ -736,7 +743,7 @@ public struct EBookFixedPage {
          * @param path 容器的溢出裁切路径。
          * @param ancestor 施加溢出裁切的祖先元素 DOM 路径。
          */
-        fileprivate static func clipOverflow(_ layers: inout [Layer], to path: CGPath, ancestor: [Int]) {
+        fileprivate static func clipOverflow(_ layers: inout [Layer], to path: BookPath, ancestor: [Int]) {
             let applies = layers.map { $0.fixedContainingPath?.starts(with: ancestor) ?? true }
             if applies.allSatisfy({ $0 }) { clip(&layers, to: path); return }
             guard applies.contains(true) else { return }
@@ -785,15 +792,15 @@ public struct EBookFixedPage {
          * @param layers 目标图层数组。
          * @param range 受该合成组包裹的图层索引区间。
          */
-        fileprivate static func composite(_ opacity: CGFloat, clip: CGPath? = nil, mask: EBookSVGMask? = nil,
+        fileprivate static func composite(_ opacity: Double, clip: BookPath? = nil, mask: EBookSVGMask? = nil,
                                           filter: EBookSVGFilters.Plan? = nil,
                                           blendMode: CGBlendMode = .normal, isolate: Bool = false,
                                           layers: inout [Layer], in range: Range<Int>) {
             let isolated = isolate || opacity < 1 || mask != nil || filter != nil || blendMode != .normal
             guard !range.isEmpty, isolated || clip != nil else { return }
-            var bounds = CGRect.null
+            var bounds = Rect2D.null
             if opacity > 0 {
-                bounds = filter?.bounds ?? layers[range].reduce(CGRect.null) { $0.union($1.paintBounds) }
+                bounds = filter?.bounds ?? layers[range].reduce(Rect2D.null) { $0.union($1.paintBounds) }
             }
             if let mask { bounds = bounds.intersection(mask.bounds) }
             if bounds.isEmpty {
@@ -810,9 +817,9 @@ public struct EBookFixedPage {
         }
 
         /// @brief 当前图层及其起始合成组在绘制时实际覆盖的外包矩形；不可见或跳过绘制时返回 `.null`。
-        fileprivate var paintBounds: CGRect {
+        fileprivate var paintBounds: Rect2D {
             guard svgVisible, !skipsPainting else { return .null }
-            let contentBounds: CGRect
+            let contentBounds: Rect2D
             switch content {
             case .text, .inlineText, .positionedText: contentBounds = pathClip.map { clip.intersection($0.boundingBoxOfPath) } ?? clip
             default: contentBounds = graphicPaintBounds
@@ -821,9 +828,9 @@ public struct EBookFixedPage {
         }
 
         /// @brief 供 SVG/CSS 滤镜计算输入源范围使用的墨迹外包矩形。
-        fileprivate var filterInkBounds: CGRect {
+        fileprivate var filterInkBounds: Rect2D {
             guard svgVisible, !skipsPainting else { return .null }
-            let ink: CGRect
+            let ink: Rect2D
             switch content {
             case .text(_, let rect, _), .inlineText(_, let rect): ink = rect.intersection(clip)
             case .positionedText(let text), .graphicText(let text, _):
@@ -844,10 +851,10 @@ public struct EBookFixedPage {
          * @param transform 应用于该矩形的仿射变换。
          * @return 裁切后的可见外包矩形。
          */
-        func visibleBounds(of rect: CGRect, transform: CGAffineTransform) -> CGRect {
+        func visibleBounds(of rect: Rect2D, transform: Affine2D) -> Rect2D {
             let bounds = rect.applying(transform).intersection(clip)
             guard !bounds.isEmpty, let pathClip else { return bounds }
-            return Self.clippedBounds(of: CGPath(rect: rect, transform: nil), transform: transform,
+            return Self.clippedBounds(of: BookPath(rect: rect, transform: nil), transform: transform,
                                       clip: clip, pathClip: pathClip)
         }
 
@@ -858,7 +865,7 @@ public struct EBookFixedPage {
          * @param transform 应用于该路径的仿射变换。
          * @return 裁切后的可见外包矩形。
          */
-        func visibleBounds(of path: CGPath, transform: CGAffineTransform) -> CGRect {
+        func visibleBounds(of path: BookPath, transform: Affine2D) -> Rect2D {
             if let pathClip { return Self.clippedBounds(of: path, transform: transform, clip: clip, pathClip: pathClip) }
             return EBookSVGClips.map(path, through: transform).boundingBoxOfPath.intersection(clip)
         }
@@ -870,18 +877,18 @@ public struct EBookFixedPage {
          * @param transform 路径变换矩阵，默认为单位矩阵。
          * @param clip 轴对齐矩形裁切框。
          * @param pathClip 矢量裁切路径。
-         * @param rule 路径规范化使用的填充规则，默认为 `.winding`。
+         * @param rule 路径规范化使用的填充规则，默认为 `.nonZero`。
          * @return 交集区域的外包矩形；不相交或任一裁切为空时返回 `.null`。
          */
-        private static func clippedBounds(of path: CGPath, transform: CGAffineTransform = .identity,
-                                          clip: CGRect, pathClip: CGPath, rule: CGPathFillRule = .winding) -> CGRect {
+        private static func clippedBounds(of path: BookPath, transform: Affine2D = .identity,
+                                          clip: Rect2D, pathClip: BookPath, rule: FillRule = .nonZero) -> Rect2D {
             guard !pathClip.isEmpty, !clip.isEmpty else { return .null }
             let outline = EBookSVGClips.map(path, through: transform).normalized(using: rule)
-            return outline.intersection(pathClip).intersection(CGPath(rect: clip, transform: nil)).boundingBoxOfPath
+            return outline.intersection(pathClip).intersection(BookPath(rect: clip, transform: nil)).boundingBoxOfPath
         }
 
         /// @brief 非正文文本类图形内容经图层裁切后的可见边界矩形（不含矢量标记与盒阴影）。
-        var graphicBounds: CGRect {
+        var graphicBounds: Rect2D {
             switch content {
             case .text, .inlineText, .positionedText, .boxShadow: return .null
             case .graphicText(_, let cell): return visibleBounds(of: cell, transform: .identity)
@@ -890,7 +897,7 @@ public struct EBookFixedPage {
             case .positionedImage(let image):
                 return visibleBounds(of: image.clip.map { image.rect.intersection($0) } ?? image.rect, transform: image.transform)
             case .imageAlternative(let alternative):
-                return visibleBounds(of: CGRect(origin: .zero, size: alternative.size), transform: alternative.transform)
+                return visibleBounds(of: Rect2D(origin: .zero, size: alternative.size), transform: alternative.transform)
             case .embedded(let embedded): return visibleBounds(of: embedded.bounds, transform: embedded.transform)
             case .vector(let vector):
                 guard let pathClip else { return vector.bounds.intersection(clip) }
@@ -901,7 +908,7 @@ public struct EBookFixedPage {
         }
 
         /// @brief 图形绘制边界，在 `graphicBounds` 基础上补全盒阴影与矢量标记的可见范围。
-        private var graphicPaintBounds: CGRect {
+        private var graphicPaintBounds: Rect2D {
             if case .boxShadow(let shadow) = content { return visibleBounds(of: shadow.bounds, transform: .identity) }
             let shape = graphicBounds
             guard case .vector(let vector) = content, !vector.markerBounds.isEmpty else { return shape }
@@ -918,9 +925,9 @@ public struct EBookFixedPage {
         /// @brief 图层在嵌套图层树中的层级索引地址。
         let address: [Int]
         /// @brief 从当前图层局部空间到页面根坐标系的累计仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 来自所有祖先嵌入容器的页面空间累计裁切路径。
-        let ancestorClip: CGPath?
+        let ancestorClip: BookPath?
         /// @brief 当前图层在祖先上下文约束下是否允许文本选择。
         let selectable: Bool
         /// @brief 若图层位于拥有显式指针区域的嵌入容器内，记录该容器的层级地址。
@@ -932,12 +939,12 @@ public struct EBookFixedPage {
          * @param bounds 可选的局部坐标系限制矩形。
          * @return 页面空间下的裁切外包矩形及可选的精确矢量裁切路径。
          */
-        func clip(in bounds: CGRect? = nil) -> (rect: CGRect, path: CGPath?) {
+        func clip(in bounds: Rect2D? = nil) -> (rect: Rect2D, path: BookPath?) {
             let rect = bounds.map { layer.clip.intersection($0) } ?? layer.clip
             if rect.isEmpty { return (.null, nil) }
             if transform.isIdentity, ancestorClip == nil { return (rect, layer.pathClip) }
-            var map = transform
-            var path = CGPath(rect: rect, transform: &map)
+            let map = transform
+            var path = BookPath(rect: rect, transform: map)
             if let own = layer.pathClip { path = path.intersection(EBookSVGClips.map(own, through: transform)) }
             if let ancestorClip { path = path.intersection(ancestorClip) }
             return (path.boundingBoxOfPath, path)
@@ -951,7 +958,7 @@ public struct EBookFixedPage {
      * @param visit 接收每个投影后图层的访问闭包。
      */
     static func forEachLayer(_ layers: [Layer], _ visit: (ProjectedLayer) -> Void) {
-        func walk(_ layers: [Layer], address: [Int], transform: CGAffineTransform, clip: CGPath?,
+        func walk(_ layers: [Layer], address: [Int], transform: Affine2D, clip: BookPath?,
                   selectable: Bool, pointerContainer: [Int]?) {
             for (index, layer) in layers.enumerated() {
                 let projection = ProjectedLayer(layer: layer, address: address + [index], transform: transform,
@@ -960,8 +967,8 @@ public struct EBookFixedPage {
                 if case .embedded(let embedded) = layer.content {
                     let ancestor = projection.clip()
                     guard !ancestor.rect.isEmpty else { continue }
-                    let path = ancestor.path.map { $0.intersection(CGPath(rect: ancestor.rect, transform: nil)) }
-                        ?? CGPath(rect: ancestor.rect, transform: nil)
+                    let path = ancestor.path.map { $0.intersection(BookPath(rect: ancestor.rect, transform: nil)) }
+                        ?? BookPath(rect: ancestor.rect, transform: nil)
                     walk(embedded.layers, address: projection.address, transform: embedded.transform.concatenating(transform),
                          clip: path, selectable: selectable && embedded.selectable,
                          pointerContainer: layer.pointerRegion == nil ? pointerContainer : projection.address)
@@ -977,8 +984,8 @@ public struct EBookFixedPage {
      * @param layoutRange 待查询的布局文本 UTF-16 范围。
      * @return 所有匹配省略号标记的页面空间裁切边界矩形。
      */
-    func ellipsisBounds(for layoutRange: Range<Int>) -> [CGRect] {
-        var rectangles: [CGRect] = []
+    func ellipsisBounds(for layoutRange: Range<Int>) -> [Rect2D] {
+        var rectangles: [Rect2D] = []
         Self.forEachLayer(layers) { item in
             guard item.selectable, item.layer.svgVisible, item.layer.elidedText.contains(where: { $0.overlaps(layoutRange) }),
                   case .graphicText(_, let cell) = item.layer.content else { return }
@@ -992,11 +999,11 @@ public struct EBookFixedPage {
     }
 
     /// @brief 固定版面页面的逻辑尺寸（点）。
-    let size: CGSize
+    let size: Size2D
     /// @brief 按绘制从底到顶顺序排列的顶层渲染图层集合。
     let layers: [Layer]
     /// @brief 带锚点标识的图形元素 DOM 路径到其页面空间边界矩形的映射。
-    let graphicAnchors: [[Int]: CGRect]
+    let graphicAnchors: [[Int]: Rect2D]
     /// @brief 按源文本顺序排列的无障碍图形及排除文本区间表。
     private let accessibilitySourceItems: [AccessibilitySourceItem]
     /// @brief 页面任意图层是否使用了非 `.normal` 的混合模式，决定绘制时是否包裹整页隔离透明层。
@@ -1008,8 +1015,8 @@ public struct EBookFixedPage {
      * @param point 页面坐标系中的测试点。
      * @return 命中的图层及其层级索引路径；未命中任何元素时返回 `nil`。
      */
-    func pointerTarget(at point: CGPoint) -> (layer: Layer, address: [Int])? {
-        func find(in layers: [Layer], at point: CGPoint, path: [Int]) -> (Layer, [Int])? {
+    func pointerTarget(at point: Point2D) -> (layer: Layer, address: [Int])? {
+        func find(in layers: [Layer], at point: Point2D, path: [Int]) -> (Layer, [Int])? {
             for index in layers.indices.reversed() {
                 let layer = layers[index]
                 guard !layer.excludesPointer, layer.clip.contains(point), layer.pathClip?.contains(point) != false else { continue }
@@ -1048,7 +1055,7 @@ public struct EBookFixedPage {
      */
     init(chapter: EBookChapter, css: EBookCSS, text: NSAttributedString, hb: EBookHBText? = nil, definitionText: NSAttributedString,
          svgTextInstance: @escaping EBookTypography.SVGTextInstance,
-         viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
+         viewport: Size2D, embeddedImage: (viewport: Size2D, stretchesViewBox: Bool)? = nil,
          svgResources: EBookSVGResources? = nil,
          svgView: EBookSVGResources.View? = nil, additionalAnchorPaths: Set<[Int]> = [],
          legacyPageImage: [Int]? = nil,
@@ -1057,12 +1064,12 @@ public struct EBookFixedPage {
          svgImageHasAspectRatio: @escaping (EBookReference) -> Bool = { _ in true },
          svgIntrinsicSize: @escaping (EBookReference) -> EBookImageIntrinsicSize? = { _ in nil },
          imageReference: @escaping (String, String) -> EBookReference? = EBookReference.init(href:from:),
-         imageSize: @escaping (EBookReference) -> CGSize?) throws {
+         imageSize: @escaping (EBookReference) -> Size2D?) throws {
         guard let size = embeddedImage?.viewport ?? Self.dimensions(chapter, viewport: viewport) else {
             throw PublicationReadError.invalidPackage
         }
         self.size = size
-        let sheet = CGRect(origin: .zero, size: size)
+        let sheet = Rect2D(origin: .zero, size: size)
         let root = chapter.elements.first
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let gradients = EBookSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
@@ -1077,8 +1084,8 @@ public struct EBookFixedPage {
         let composer = Composer(textLayout: textLayout, children: children, size: size, gradients: gradients, patterns: patterns, markers: markers,
                                 clips: clips, masks: masks, filters: filters, staticResource: false, rootView: svgView)
         let accessibility = Self.accessibilityArtworkSources(in: chapter, children: children)
-        var anchors: [[Int]: CGRect] = [:]
-        var accessibleArtwork: [[Int]: (bounds: CGRect, link: EBookChapter.Link?)] = [:]
+        var anchors: [[Int]: Rect2D] = [:]
+        var accessibleArtwork: [[Int]: (bounds: Rect2D, link: EBookChapter.Link?)] = [:]
         var resourceTextLayouts: [String: SVGTextLayout] = [:]
         var resourceComposers: [String: Composer] = [:]
         func resourceTextLayout(for scope: EBookSVGResources.Scope) throws -> SVGTextLayout {
@@ -1141,11 +1148,11 @@ public struct EBookFixedPage {
             let layer = item.layer
             guard item.selectable, layer.svgVisible,
                   !layer.anchorPaths.isEmpty || !layer.accessibilityArtworkPaths.isEmpty else { return }
-            func projected(_ local: CGRect) -> CGRect {
+            func projected(_ local: Rect2D) -> Rect2D {
                 guard !local.isEmpty else { return .null }
                 if let ancestor = item.ancestorClip {
-                    var map = item.transform
-                    return ancestor.intersection(CGPath(rect: local, transform: &map)).boundingBoxOfPath
+                    let map = item.transform
+                    return ancestor.intersection(BookPath(rect: local, transform: map)).boundingBoxOfPath
                 }
                 return local.applying(item.transform)
             }
@@ -1156,7 +1163,7 @@ public struct EBookFixedPage {
                 }
             }
             guard !layer.skipsPainting, !layer.accessibilityArtworkPaths.isEmpty else { return }
-            let local: CGRect
+            let local: Rect2D
             switch layer.content {
             case .positionedText(let text):
                 let (path, transform) = text.cellOutline
@@ -1210,16 +1217,16 @@ public struct EBookFixedPage {
     }
 
     /// @brief 绘制固定版面块级或行内正文图层的回调类型（依次传入图层地址、布局范围、矩形、书写模式与上下文）。
-    typealias DrawText = ([Int], Range<Int>, CGRect, EBookWritingMode, CGContext) -> Void
+    typealias DrawText = ([Int], Range<Int>, Rect2D, EBookWritingMode, CGContext) -> Void
     /// @brief 绘制图像资源的回调类型（依次传入资源引用、目标矩形、上下文、建议解码尺寸、是否已定位与采样模式）。
-    typealias DrawImage = (EBookReference, CGRect, CGContext, CGFloat?, Bool, EBookImageSampling) -> Void
+    typealias DrawImage = (EBookReference, Rect2D, CGContext, Double?, Bool, EBookImageSampling) -> Void
 
     /// Captures the static subset of the same ordered layers used by native drawing.
-    func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: CGAffineTransform,
+    func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: Affine2D,
                        text: ([Int], inout EBookPageArtwork.Builder) throws -> Void,
-                       image: (EBookReference, CGRect, Bool, CGFloat?, inout EBookPageArtwork.Builder) throws -> Void) throws {
+                       image: (EBookReference, Rect2D, Bool, Double?, inout EBookPageArtwork.Builder) throws -> Void) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
-        func append(_ layers: [Layer], in range: Range<Int>, scale: CGFloat, prefix: [Int] = [], skipping firstGroups: Int = 0,
+        func append(_ layers: [Layer], in range: Range<Int>, scale: Double, prefix: [Int] = [], skipping firstGroups: Int = 0,
                     to builder: inout EBookPageArtwork.Builder) throws {
             var index = range.lowerBound
             while index < range.upperBound {
@@ -1237,7 +1244,7 @@ public struct EBookFixedPage {
                     if group.isolated {
                         guard let blend = EBookCSS.BlendMode.allCases.first(where: { $0.drawingMode == group.blendMode })
                         else { throw EBookPageArtwork.ArtworkError.unsupported }
-                        builder.commands.append(.beginGroup(group.bounds.pageRect, group.opacity, blend))
+                        builder.commands.append(.beginGroup(group.bounds, group.opacity, blend))
                     }
                     try append(layers, in: members, scale: scale, prefix: prefix, skipping: groupIndex + 1, to: &builder)
                     if group.isolated { builder.commands.append(.endGroup) }
@@ -1248,7 +1255,7 @@ public struct EBookFixedPage {
                 index += 1
                 guard layer.svgVisible, !layer.skipsPainting, !layer.clip.isEmpty else { continue }
                 builder.commands.append(.save)
-                if !layer.clip.isInfinite { try builder.clip(CGPath(rect: layer.clip, transform: nil)) }
+                if !layer.clip.isInfinite { try builder.clip(BookPath(rect: layer.clip, transform: nil)) }
                 if let clip = layer.paintClip { try builder.clip(clip) }
                 switch layer.content {
                 case .text, .inlineText:
@@ -1264,14 +1271,14 @@ public struct EBookFixedPage {
                 case .positionedImage(let placement):
                     guard placement.sampling == .auto else { throw ArtworkError.unsupported }
                     let transform = placement.transform
-                    builder.commands.append(.transform(try GraphicsCG.transform(transform)))
-                    if let clip = placement.clip { try builder.clip(CGPath(rect: clip, transform: nil)) }
+                    builder.commands.append(.transform(transform))
+                    if let clip = placement.clip { try builder.clip(BookPath(rect: clip, transform: nil)) }
                     let width = placement.rect.width * hypot(transform.a, transform.b)
                     let height = placement.rect.height * hypot(transform.c, transform.d)
                     try image(placement.reference, placement.rect, true, max(width, height) * scale, &builder)
                 case .embedded(let embedded):
                     let transform = embedded.transform
-                    builder.commands.append(.transform(try GraphicsCG.transform(transform)))
+                    builder.commands.append(.transform(transform))
                     let density = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
                     try append(embedded.layers, in: embedded.layers.indices, scale: scale * density, prefix: prefix + [index - 1], to: &builder)
                 default: throw ArtworkError.unsupported
@@ -1279,21 +1286,21 @@ public struct EBookFixedPage {
                 builder.commands.append(.restore)
             }
         }
-        if usesBlending { builder.commands.append(.beginGroup(CGRect(origin: .zero, size: size).pageRect, 1, .normal)) }
+        if usesBlending { builder.commands.append(.beginGroup(Rect2D(origin: .zero, size: size), 1, .normal)) }
         try append(layers, in: layers.indices, scale: pageTransform.a, to: &builder)
         if usesBlending { builder.commands.append(.endGroup) }
-        let paper = CGRect(origin: .zero, size: size).applying(pageTransform)
+        let paper = Rect2D(origin: .zero, size: size).applying(pageTransform)
         builder.hits = try Self.staticHits(layers, parentClip: { paper.contains($0) },
                                             inverse: pageTransform.inverted())
     }
 
-    private static func staticHits(_ layers: [Layer], parentClip: @escaping @Sendable (CGPoint) -> Bool,
-                                   inverse: CGAffineTransform) throws -> [EBookPageArtwork.Hit] {
+    private static func staticHits(_ layers: [Layer], parentClip: @escaping @Sendable (Point2D) -> Bool,
+                                   inverse: Affine2D) throws -> [EBookPageArtwork.Hit] {
         var hits: [EBookPageArtwork.Hit] = []
         for layer in layers where !layer.excludesPointer {
             try Task.checkCancellation()
             let clip = layer.clip, pathClip = layer.pathClip.map(FrozenHitPath.init)
-            let admitted: @Sendable (CGPoint) -> Bool = {
+            let admitted: @Sendable (Point2D) -> Bool = {
                 let point = $0.applying(inverse)
                 return parentClip($0) && clip.contains(point) && pathClip?.path.contains(point) != false
             }
@@ -1311,7 +1318,7 @@ public struct EBookFixedPage {
         return hits
     }
 
-    private static func staticPointer(for layer: Layer) -> (@Sendable (CGPoint) -> Bool)? {
+    private static func staticPointer(for layer: Layer) -> (@Sendable (Point2D) -> Bool)? {
         switch layer.pointerRegion {
         case .excluded: return nil
         case let .paths(fill, rule, stroke):
@@ -1336,17 +1343,17 @@ public struct EBookFixedPage {
         }
     }
 
-    private static func pathHit(fill: CGPath?, rule: CGPathFillRule, stroke: CGPath?)
-        -> @Sendable (CGPoint) -> Bool {
+    private static func pathHit(fill: BookPath?, rule: FillRule, stroke: BookPath?)
+        -> @Sendable (Point2D) -> Bool {
         let fill = fill.map(FrozenHitPath.init), stroke = stroke.map(FrozenHitPath.init)
         let evenOdd = rule == .evenOdd
-        return { fill?.path.contains($0, using: evenOdd ? .evenOdd : .winding) == true || stroke?.path.contains($0) == true }
+        return { fill?.path.contains($0, using: evenOdd ? .evenOdd : .nonZero) == true || stroke?.path.contains($0) == true }
     }
 
-    // CGPath has no Sendable declaration. An immutable copy captures no mutable paths or layout state.
+    // BookPath has no Sendable declaration. An immutable copy captures no mutable paths or layout state.
     private struct FrozenHitPath: @unchecked Sendable {
-        let path: CGPath
-        init(_ path: CGPath) { self.path = path.copy() ?? CGPath(rect: .zero, transform: nil) }
+        let path: BookPath
+        init(_ path: BookPath) { self.path = path.copy() ?? BookPath(rect: .zero, transform: nil) }
     }
 
     /**
@@ -1360,10 +1367,10 @@ public struct EBookFixedPage {
      * @param drawText 绘制正文文本图层的回调；不需要绘制正文时可传 `nil`。
      * @param drawImage 绘制图像资源的回调；不需要绘制图像时可传 `nil`。
      */
-    func draw(in context: CGContext, scale: CGFloat,
+    func draw(in context: CGContext, scale: Double,
               drawText: DrawText?, drawImage: DrawImage?) {
         // A book page or an SVG image has its own backdrop. The reader's paper and an image's host are outside it.
-        if usesBlending { context.beginTransparencyLayer(in: CGRect(origin: .zero, size: size), auxiliaryInfo: nil) }
+        if usesBlending { context.beginTransparencyLayer(in: Rect2D(origin: .zero, size: size), auxiliaryInfo: nil) }
         Self.drawLayers(layers, in: context, scale: scale, drawText: drawText, drawImage: drawImage)
         if usesBlending { context.endTransparencyLayer() }
     }
@@ -1378,10 +1385,10 @@ public struct EBookFixedPage {
      * @param drawText 可选的正文绘制回调。
      * @param drawImage 可选的图像绘制回调。
      */
-    static func drawLayers(_ layers: [Layer], in context: CGContext, scale: CGFloat = 1, maskPixels: Int? = nil,
+    static func drawLayers(_ layers: [Layer], in context: CGContext, scale: Double = 1, maskPixels: Int? = nil,
                            drawText: DrawText? = nil,
                            drawImage: DrawImage? = nil) {
-        func drawLayer(_ layer: EBookFixedPage.Layer, at index: Int, in context: CGContext, scale: CGFloat, limit: Int?) {
+        func drawLayer(_ layer: EBookFixedPage.Layer, at index: Int, in context: CGContext, scale: Double, limit: Int?) {
             guard layer.svgVisible, !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
             context.clip(to: layer.clip)
@@ -1418,9 +1425,9 @@ public struct EBookFixedPage {
                 drawImage?(image.reference, image.rect, context, max(width, height) * scale, true, image.sampling)
             case .imageAlternative(let alternative):
                 context.concatenate(alternative.transform)
-                context.clip(to: CGRect(origin: .zero, size: alternative.size))
+                context.clip(to: Rect2D(origin: .zero, size: alternative.size))
                 for row in alternative.rows {
-                    EBookHBText.draw(row, at: CGPoint(x: row.origin.x, y: row.origin.y), in: context)
+                    EBookHBText.draw(row, at: Point2D(x: row.origin.x, y: row.origin.y), in: context)
                 }
             case let .fill(color, rect):
                 context.setFillColor(color)
@@ -1437,7 +1444,7 @@ public struct EBookFixedPage {
             }
             context.restoreGState()
         }
-        func draw(_ range: Range<Int>, in context: CGContext, scale: CGFloat, limit: Int?, skipping firstGroups: Int = 0) {
+        func draw(_ range: Range<Int>, in context: CGContext, scale: Double, limit: Int?, skipping firstGroups: Int = 0) {
             var index = range.lowerBound
             while index < range.upperBound {
                 let layer = layers[index]
@@ -1460,7 +1467,7 @@ public struct EBookFixedPage {
                     } drawImage: { reference, rect, bitmap, decodeSize in
                         drawImage?(reference, rect, bitmap, decodeSize, false, .auto)
                     }
-                    if !applied { context.clip(to: .zero) }
+                    if !applied { context.clip(to: Rect2D.zero) }
                 }
                 if group.isolated {
                     context.setAlpha(group.opacity)
@@ -1601,28 +1608,28 @@ public struct EBookFixedPage {
      * @param embeddedSVG 当前章节是否作为内嵌 SVG 图像（而非独立整页）求尺寸，默认为 `false`。
      * @return 合法的页面逻辑尺寸；无法确定或超出上限时返回 `nil`。
      */
-    public static func dimensions(_ chapter: EBookChapter, viewport: CGSize, embeddedSVG: Bool = false) -> CGSize? {
+    public static func dimensions(_ chapter: EBookChapter, viewport: Size2D, embeddedSVG: Bool = false) -> Size2D? {
         if let root = chapter.elements.first, root.name == "svg" {
             let box = viewBox(root)
             // A standalone EPUB SVG uses its viewBox as the book page's containing block.
             if !embeddedSVG, let box, !box.isEmpty { return box.size }
-            func authoredLength(_ attribute: String) -> CGFloat? {
+            func authoredLength(_ attribute: String) -> Double? {
                 guard let value = root.attributes[attribute], !value.hasSuffix("%"),
                       let size = length(value), size > 0 else { return nil }
                 return size
             }
             let width = authoredLength("width")
             let height = authoredLength("height")
-            if let width, let height { return CGSize(width: width, height: height) }
+            if let width, let height { return Size2D(width: width, height: height) }
             if let box, !box.isEmpty {
                 let scale = width.map { $0 / box.width } ?? height.map { $0 / box.height } ?? 1
-                let size = CGSize(width: box.width * scale, height: box.height * scale)
+                let size = Size2D(width: box.width * scale, height: box.height * scale)
                 guard size.width <= 32_768, size.height <= 32_768 else { return nil }
                 return size
             }
             if !embeddedSVG {
                 return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.layoutPageSize
-                    ?? CGSize(width: width ?? 300, height: height ?? 150)
+                    ?? Size2D(width: width ?? 300, height: height ?? 150)
             }
         }
         return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.layoutPageSize
@@ -1635,23 +1642,23 @@ public struct EBookFixedPage {
      * @param device 可选的设备视口尺寸，用于替换 `device-width` 与 `device-height`。
      * @return 宽高均在 `(0, 32768]` 范围内时返回解析结果，否则返回 `nil`。
      */
-    public static func viewportDimensions(_ viewport: String, device: CGSize? = nil) -> CGSize? {
-        var width: CGFloat?
-        var height: CGFloat?
+    public static func viewportDimensions(_ viewport: String, device: Size2D? = nil) -> Size2D? {
+        var width: Double?
+        var height: Double?
         for token in viewport.split(whereSeparator: { $0 == "," || $0 == ";" }) {
             let pair = token.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             guard pair.count == 2 else { continue }
             switch pair[0] {
             case "width" where width == nil:
-                width = pair[1] == "device-width" ? device?.width : Double(pair[1]).map { CGFloat($0) }
+                width = pair[1] == "device-width" ? device?.width : Double(pair[1]).map { Double($0) }
             case "height" where height == nil:
-                height = pair[1] == "device-height" ? device?.height : Double(pair[1]).map { CGFloat($0) }
+                height = pair[1] == "device-height" ? device?.height : Double(pair[1]).map { Double($0) }
             default: break
             }
         }
         guard let width, let height, width > 0, width <= 32_768, height > 0, height <= 32_768
             else { return nil }
-        return CGSize(width: width, height: height)
+        return Size2D(width: width, height: height)
     }
 
     /**
@@ -1662,7 +1669,7 @@ public struct EBookFixedPage {
      * @param viewport 子树求值时的参考视口尺寸。
      * @return 子树中所有引用的元素与特性均受支持时返回 `true`。
      */
-    static func supportsMaskContent(in scope: EBookSVGResources.Scope, root: EBookChapter.Element, viewport: CGSize) -> Bool {
+    static func supportsMaskContent(in scope: EBookSVGResources.Scope, root: EBookChapter.Element, viewport: Size2D) -> Bool {
         supports(scope.chapter, css: scope.css, maskContent: (root, viewport))
     }
 
@@ -1701,9 +1708,9 @@ public struct EBookFixedPage {
      * @return 未取消且全部特性均受支持时返回 `true`。
      */
     static func supports(_ chapter: EBookChapter, css: EBookCSS, svgResources: EBookSVGResources? = nil,
-                         embeddedSVGSize: CGSize? = nil,
-                         maskContent: (root: EBookChapter.Element, viewport: CGSize)? = nil) -> Bool {
-        guard let size = maskContent?.viewport ?? embeddedSVGSize ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768))
+                         embeddedSVGSize: Size2D? = nil,
+                         maskContent: (root: EBookChapter.Element, viewport: Size2D)? = nil) -> Bool {
+        guard let size = maskContent?.viewport ?? embeddedSVGSize ?? dimensions(chapter, viewport: Size2D(width: 1024, height: 768))
             else { return false }
         let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata", "view",
                                                "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
@@ -1729,7 +1736,7 @@ public struct EBookFixedPage {
             return target.path
         })
         var svgStyles: [[Int]: [String: String]] = [:]
-        var svgViewports: [[Int]: CGSize] = [:]
+        var svgViewports: [[Int]: Size2D] = [:]
         var svgTextPaths = Set<[Int]>()
         var omittedSVGTextPaths = Set<[Int]>()
         var legacyFlowPaths = Set<[Int]>()
@@ -1803,7 +1810,7 @@ public struct EBookFixedPage {
                     }
                     viewport = viewBox(element)?.size ?? viewport
                 }
-                if element.name == "mask", EBookSVGMasks.usesObjectContent(element) { viewport = CGSize(width: 1, height: 1) }
+                if element.name == "mask", EBookSVGMasks.usesObjectContent(element) { viewport = Size2D(width: 1, height: 1) }
                 if element.name == "marker" { viewport = viewBox(element)?.size ?? viewport }
                 svgViewports[element.path] = viewport
                 guard clipText || masks.supports(properties, viewport: viewport) else { return false }
@@ -1884,7 +1891,7 @@ public struct EBookFixedPage {
                 }
             }
             if !isSVG, let value = transformValue(style) {
-                let reference = CGRect(x: 0, y: 0, width: 100, height: 100)
+                let reference = Rect2D(x: 0, y: 0, width: 100, height: 100)
                 guard ownsFixedBox(element, style: style),
                       !["td", "th", "caption"].contains(element.name),
                       htmlTransform(value, style: style, border: reference, content: reference, em: 16, viewport: size) != nil
@@ -1967,7 +1974,7 @@ public struct EBookFixedPage {
      * @param parent 当属性值为 `"inherit"` 时返回的父级不透明度。
      * @return 合法的归一化不透明度；语法无效时返回 `nil`。
      */
-    static func svgOpacity(_ value: String?, inheriting parent: CGFloat) -> CGFloat? {
+    static func svgOpacity(_ value: String?, inheriting parent: Double) -> Double? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return 1 }
         switch value.lowercased() {
         case "inherit": return parent
@@ -2110,10 +2117,10 @@ public struct EBookFixedPage {
         let authoredTransform: Bool
 
         /// @brief 作者在形状上通过 `pathLength` 声明的参考路径总长；未声明或非法时为 `nil`。
-        var authorLength: CGFloat? {
+        var authorLength: Double? {
             guard let value = properties["pathLength"] ?? properties["pathlength"],
                   let number = Double(value), number.isFinite, number > 0 else { return nil }
-            return CGFloat(number)
+            return Double(number)
         }
     }
 
@@ -2154,7 +2161,7 @@ public struct EBookFixedPage {
      * @param em 当前字体字号（用于解析 `startOffset`）。
      * @return 构造成功的 `TextPath`；未提供内联路径或路径无效时返回 `nil`。
      */
-    private static func inlineTextPath(_ style: [String: String], em: CGFloat) -> TextPath? {
+    private static func inlineTextPath(_ style: [String: String], em: Double) -> TextPath? {
         guard let data = style["path"], let outline = svgPath(data, markers: nil) else { return nil }
         return TextPath(path: outline, startOffset: style["startOffset"], authorLength: nil,
                         em: em, reversed: style["side"] == "right")
@@ -2168,13 +2175,13 @@ public struct EBookFixedPage {
      * @param em `em` 单位基准字号，默认为 `16`。
      * @return 解析后的有限长度值（绝对值不超过 `32768`）；格式无效或越界时返回 `nil`。
      */
-    public static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
+    public static func length(_ source: String?, relative: Double = 0, em: Double = 16) -> Double? {
         guard let source else { return nil }
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let units: [(String, CGFloat)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", relative / 100)]
+        let units: [(String, Double)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", relative / 100)]
         let unit = units.first { value.hasSuffix($0.0) }
         guard let number = Double(value.dropLast(unit?.0.count ?? 0)) else { return nil }
-        let result = CGFloat(number) * (unit?.1 ?? 1)
+        let result = Double(number) * (unit?.1 ?? 1)
         return result.isFinite && abs(result) <= 32_768 ? result : nil
     }
 
@@ -2186,7 +2193,7 @@ public struct EBookFixedPage {
      * @param em 当前字体字号，默认为 `16`。
      * @return 解析后的长度值；无法解析或越界时返回 `nil`。
      */
-    static func svgGeometryLength(_ source: String?, relative: CGFloat, em: CGFloat = 16) -> CGFloat? {
+    static func svgGeometryLength(_ source: String?, relative: Double, em: Double = 16) -> Double? {
         if let scalar = length(source, relative: relative, em: em) { return scalar }
         guard let source, let measurement = EBookCSSMeasurement(source) else { return nil }
         let resolved = measurement.resolve(relative: relative, em: em)
@@ -2194,12 +2201,12 @@ public struct EBookFixedPage {
     }
 
     /**
-     * @brief 将以空白或逗号分隔的数字列表解析为 `CGFloat` 数组（如 `<polygon>` 的 `points`）。
+     * @brief 将以空白或逗号分隔的数字列表解析为 `Double` 数组（如 `<polygon>` 的 `points`）。
      *
      * @param source 原始数值列表字符串。
      * @return 解析出的所有有效数字数组。
      */
-    private static func numbers(_ source: String) -> [CGFloat] {
+    private static func numbers(_ source: String) -> [Double] {
         source.split(whereSeparator: { $0.isWhitespace || $0 == "," }).compactMap { length(String($0)) }
     }
 
@@ -2219,9 +2226,9 @@ public struct EBookFixedPage {
      * @param value 度数子串。
      * @return 归一化到单圈内的弧度值；非法数字返回 `nil`。
      */
-    private static func textAngle(_ value: Substring) -> CGFloat? {
+    private static func textAngle(_ value: Substring) -> Double? {
         guard let degrees = Double(value), degrees.isFinite else { return nil }
-        return CGFloat(degrees.truncatingRemainder(dividingBy: 360)) * .pi / 180
+        return Double(degrees.truncatingRemainder(dividingBy: 360)) * .pi / 180
     }
 
     /**
@@ -2230,12 +2237,12 @@ public struct EBookFixedPage {
      * @param value 角度标记子串。
      * @return 转换后的弧度值；格式无效时返回 `nil`。
      */
-    static func transformAngle(_ value: Substring) -> CGFloat? {
+    static func transformAngle(_ value: Substring) -> Double? {
         let token = value.lowercased()
         let units: [(String, Double)] = [("grad", 400), ("deg", 360), ("rad", 2 * .pi), ("turn", 1)]
         for (unit, turn) in units where token.hasSuffix(unit) {
             guard let angle = Double(token.dropLast(unit.count)), angle.isFinite else { return nil }
-            return CGFloat(angle.truncatingRemainder(dividingBy: turn) / turn) * 2 * .pi
+            return Double(angle.truncatingRemainder(dividingBy: turn) / turn) * 2 * .pi
         }
         return textAngle(value)
     }
@@ -2246,24 +2253,24 @@ public struct EBookFixedPage {
      * @param element 目标 SVG 元素。
      * @return 解析成功时返回 `viewBox` 矩形；缺失或语法无效时返回 `nil`。
      */
-    public static func viewBox(_ element: EBookChapter.Element) -> CGRect? {
+    public static func viewBox(_ element: EBookChapter.Element) -> Rect2D? {
         (element.attributes["viewBox"] ?? element.attributes["viewbox"]).flatMap(viewBox)
     }
 
     /**
-     * @brief 将由四个数值组成的 SVG `viewBox` 字符串解析为 `CGRect`。
+     * @brief 将由四个数值组成的 SVG `viewBox` 字符串解析为 `Rect2D`。
      *
      * @param source `viewBox` 属性原始字符串（`minX minY width height`）。
      * @return 四个数值合法且宽高非负时返回对应矩形，否则返回 `nil`。
      */
-    public static func viewBox(_ source: String) -> CGRect? {
+    public static func viewBox(_ source: String) -> Rect2D? {
         let parts = source.split(whereSeparator: { $0.isWhitespace || $0 == "," })
-        let values = parts.compactMap { part -> CGFloat? in
+        let values = parts.compactMap { part -> Double? in
             guard let value = Double(part), value.isFinite, abs(value) <= 32_768 else { return nil }
-            return CGFloat(value)
+            return Double(value)
         }
         guard parts.count == 4, values.count == 4, values[2] >= 0, values[3] >= 0 else { return nil }
-        return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+        return Rect2D(x: values[0], y: values[1], width: values[2], height: values[3])
     }
 
     /**
@@ -2273,8 +2280,8 @@ public struct EBookFixedPage {
      * @param parent 父级 SVG 视口尺寸。
      * @return 合法的嵌套视口矩形；坐标无效或宽高为负时返回 `nil`。
      */
-    private static func nestedViewport(_ properties: [String: String], in parent: CGSize) -> CGRect? {
-        func coordinate(_ key: String, relative: CGFloat, fallback: CGFloat) -> CGFloat? {
+    private static func nestedViewport(_ properties: [String: String], in parent: Size2D) -> Rect2D? {
+        func coordinate(_ key: String, relative: Double, fallback: Double) -> Double? {
             guard let value = properties[key], !["auto", "initial", "unset"].contains(value) else { return fallback }
             return svgGeometryLength(value, relative: relative)
         }
@@ -2283,7 +2290,7 @@ public struct EBookFixedPage {
               let width = coordinate("width", relative: parent.width, fallback: parent.width),
               let height = coordinate("height", relative: parent.height, fallback: parent.height),
               width >= 0, height >= 0 else { return nil }
-        return CGRect(x: x, y: y, width: width, height: height)
+        return Rect2D(x: x, y: y, width: width, height: height)
     }
 
     /**
@@ -2294,7 +2301,7 @@ public struct EBookFixedPage {
      * @param parent 所在父级 SVG 视口尺寸。
      * @return 计算得到的实例化视口矩形；非法时返回 `nil`。
      */
-    private static func useViewport(_ use: [String: String], for definition: [String: String], in parent: CGSize) -> CGRect? {
+    private static func useViewport(_ use: [String: String], for definition: [String: String], in parent: Size2D) -> Rect2D? {
         var geometry = definition
         for axis in ["width", "height"] {
             if let value = use[axis], !["auto", "initial", "unset"].contains(value) { geometry[axis] = value }
@@ -2307,9 +2314,9 @@ public struct EBookFixedPage {
      */
     private struct SVGViewport {
         /// @brief 生效的 `viewBox` 坐标系边界矩形。
-        let bounds: CGRect
+        let bounds: Rect2D
         /// @brief 将 `viewBox` 坐标映射到宿主视口坐标的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
 
         /**
          * @brief 根据 SVG 元素属性及可选的外部 `<view>` 覆盖参数构造视口映射。
@@ -2319,11 +2326,11 @@ public struct EBookFixedPage {
          * @param stretchesViewBox 是否忽略宽高比强制拉伸填满 `frame`。
          * @param view 可选的 SVG 视图参数覆盖。
          */
-        init?(_ element: EBookChapter.Element, frame: CGRect, stretchesViewBox: Bool,
+        init?(_ element: EBookChapter.Element, frame: Rect2D, stretchesViewBox: Bool,
               view: EBookSVGResources.View? = nil) {
             var attributes = element.attributes
             if let ratio = view?.aspectRatio { attributes["preserveAspectRatio"] = ratio }
-            self.init(view?.bounds ?? viewBox(element) ?? CGRect(origin: .zero, size: frame.size), frame: frame,
+            self.init(view?.bounds ?? viewBox(element) ?? Rect2D(origin: .zero, size: frame.size), frame: frame,
                       attributes: attributes, stretchesViewBox: stretchesViewBox, viewTransform: view?.transform ?? .identity)
         }
 
@@ -2336,8 +2343,8 @@ public struct EBookFixedPage {
          * @param stretchesViewBox 是否强制拉伸填满目标矩形，默认为 `false`。
          * @param viewTransform 额外前置的视图变换矩阵，默认为单位矩阵。
          */
-        init?(_ box: CGRect, frame: CGRect, attributes: [String: String], stretchesViewBox: Bool = false,
-              viewTransform: CGAffineTransform = .identity) {
+        init?(_ box: Rect2D, frame: Rect2D, attributes: [String: String], stretchesViewBox: Bool = false,
+              viewTransform: Affine2D = .identity) {
             guard !box.isEmpty, !frame.isEmpty else { return nil }
             bounds = box
             let fitted = stretchesViewBox ? frame : fitSVG(box.size, into: frame, attributes: attributes)
@@ -2346,7 +2353,7 @@ public struct EBookFixedPage {
             let tx = fitted.minX - box.minX * x
             let ty = fitted.minY - box.minY * y
             guard x.isFinite, y.isFinite, x > 0, y > 0, tx.isFinite, ty.isFinite else { return nil }
-            transform = viewTransform.concatenating(CGAffineTransform(a: x, b: 0, c: 0, d: y, tx: tx, ty: ty))
+            transform = viewTransform.concatenating(Affine2D(a: x, b: 0, c: 0, d: y, tx: tx, ty: ty))
         }
     }
 
@@ -2358,17 +2365,17 @@ public struct EBookFixedPage {
      * @param attributes 包含 `preserveAspectRatio` 的属性字典。
      * @return 适配并对齐后的目标绘制矩形。
      */
-    private static func fitSVG(_ source: CGSize, into rect: CGRect, attributes: [String: String]) -> CGRect {
+    private static func fitSVG(_ source: Size2D, into rect: Rect2D, attributes: [String: String]) -> Rect2D {
         let value = attributes["preserveAspectRatio"] ?? attributes["preserveaspectratio"] ?? ""
         let tokens = value.split(whereSeparator: \.isWhitespace).drop(while: { $0 == "defer" })
         let alignment = tokens.first ?? "xMidYMid"
         if alignment == "none" { return rect }
         let ratios = (rect.width / source.width, rect.height / source.height)
         let scale = tokens.dropFirst().first == "slice" ? max(ratios.0, ratios.1) : min(ratios.0, ratios.1)
-        let size = CGSize(width: source.width * scale, height: source.height * scale)
-        let x: CGFloat = alignment.hasPrefix("xMin") ? 0 : alignment.hasPrefix("xMax") ? 1 : 0.5
-        let y: CGFloat = alignment.hasSuffix("YMin") ? 0 : alignment.hasSuffix("YMax") ? 1 : 0.5
-        return CGRect(x: rect.minX + (rect.width - size.width) * x, y: rect.minY + (rect.height - size.height) * y,
+        let size = Size2D(width: source.width * scale, height: source.height * scale)
+        let x: Double = alignment.hasPrefix("xMin") ? 0 : alignment.hasPrefix("xMax") ? 1 : 0.5
+        let y: Double = alignment.hasSuffix("YMin") ? 0 : alignment.hasSuffix("YMax") ? 1 : 0.5
+        return Rect2D(x: rect.minX + (rect.width - size.width) * x, y: rect.minY + (rect.height - size.height) * y,
                       width: size.width, height: size.height)
     }
 
@@ -2396,8 +2403,8 @@ public struct EBookFixedPage {
          * @param viewport 页面视口尺寸。
          * @return 计算出的渲染尺寸。
          */
-        func size(of intrinsic: EBookImageIntrinsicSize, in box: CGRect, em: CGFloat, viewport: CGSize) -> CGSize {
-            func resolve(_ size: EBookMaskImage.Size) -> CGSize {
+        func size(of intrinsic: EBookImageIntrinsicSize, in box: Rect2D, em: Double, viewport: Size2D) -> Size2D {
+            func resolve(_ size: EBookMaskImage.Size) -> Size2D {
                 size.resolve(intrinsic: intrinsic, in: box, em: em, viewport: viewport, repeatX: .noRepeat, repeatY: .noRepeat)
             }
             switch self {
@@ -2408,7 +2415,7 @@ public struct EBookFixedPage {
             case .scaleDown:
                 let natural = resolve(.dimensions(nil, nil))
                 let contained = resolve(.contain)
-                return CGSize(width: min(natural.width, contained.width), height: min(natural.height, contained.height))
+                return Size2D(width: min(natural.width, contained.width), height: min(natural.height, contained.height))
             }
         }
     }
@@ -2425,8 +2432,8 @@ public struct EBookFixedPage {
      * @param rightToLeft 当前元素是否处于从右到左排版方向。
      * @return 图像在元素坐标系中的最终绘制矩形。
      */
-    private static func placeImage(_ intrinsic: EBookImageIntrinsicSize, in box: CGRect, fit: String?, position: String?,
-                                   em: CGFloat, viewport: CGSize, rightToLeft: Bool) -> CGRect {
+    private static func placeImage(_ intrinsic: EBookImageIntrinsicSize, in box: Rect2D, fit: String?, position: String?,
+                                   em: Double, viewport: Size2D, rightToLeft: Bool) -> Rect2D {
         guard !box.isEmpty else { return .zero }
         let mode = fit.flatMap { ObjectFit(rawValue: $0.lowercased()) } ?? .fill
         let size = mode.size(of: intrinsic, in: box, em: em, viewport: viewport)
@@ -2435,7 +2442,7 @@ public struct EBookFixedPage {
         let y = box.height - size.height
         let dx = alignment?.x.offset(freeSpace: x, em: em, viewport: viewport, rightToLeft: rightToLeft) ?? x / 2
         let dy = alignment?.y.offset(freeSpace: y, em: em, viewport: viewport, rightToLeft: rightToLeft) ?? y / 2
-        return CGRect(x: box.minX + dx, y: box.minY + dy, width: size.width, height: size.height)
+        return Rect2D(x: box.minX + dx, y: box.minY + dy, width: size.width, height: size.height)
     }
 
     /**
@@ -2443,13 +2450,13 @@ public struct EBookFixedPage {
      */
     private struct Resources {
         /// @brief 当前页面的根视口尺寸。
-        let pageViewport: CGSize
+        let pageViewport: Size2D
         /// @brief 将章节源文本偏移范围映射到最终布局文本范围的闭包。
         var layoutRange: (Range<Int>) -> Range<Int>
         /// @brief 解析图像资源引用的闭包。
         let imageReference: (String, String) -> EBookReference?
         /// @brief 获取图像自然尺寸的闭包。
-        let imageSize: (EBookReference) -> CGSize?
+        let imageSize: (EBookReference) -> Size2D?
         /// @brief 生成缺失图像替代文本属性字符串的闭包。
         let alternativeText: (String, Int) -> NSAttributedString
         /// @brief 判断指定 SVG 图像是否具备固有宽高比的闭包。
@@ -2476,7 +2483,7 @@ public struct EBookFixedPage {
          * @param natural 图像的自然尺寸。
          * @return 完整的 `EBookImageIntrinsicSize` 对象。
          */
-        func intrinsicSize(of reference: EBookReference, natural: CGSize) -> EBookImageIntrinsicSize {
+        func intrinsicSize(of reference: EBookReference, natural: Size2D) -> EBookImageIntrinsicSize {
             svgIntrinsicSize(reference) ?? .init(width: natural.width, height: natural.height, ratio: natural.width / natural.height)
         }
 
@@ -2494,7 +2501,7 @@ public struct EBookFixedPage {
     /**
      * @brief 供 SVG `<textPath>` 与虚线度量使用的折线化曲线参数化表示。
      *
-     * 将任意 `CGPath` 按精度阈值展平为连续线段，支持按弧长查询位置、切线角、子路径区间与平滑法向量标架。
+     * 将任意 `BookPath` 按精度阈值展平为连续线段，支持按弧长查询位置、切线角、子路径区间与平滑法向量标架。
      */
     fileprivate struct TextPath {
         /**
@@ -2502,13 +2509,13 @@ public struct EBookFixedPage {
          */
         private struct Segment {
             /// @brief 线段起点。
-            let origin: CGPoint
+            let origin: Point2D
             /// @brief 线段终点。
-            let end: CGPoint
+            let end: Point2D
             /// @brief 从整条路径起点到本段终点的累计弧长。
-            let upperBound: CGFloat
+            let upperBound: Double
             /// @brief 当前线段的欧氏长度。
-            let length: CGFloat
+            let length: Double
             /// @brief 所属子路径编号（从 1 开始）。
             let subpath: Int
         }
@@ -2522,7 +2529,7 @@ public struct EBookFixedPage {
         /// @brief 是否按反向遍历路径（对应 `side="right"`）。
         private let reversed: Bool
         /// @brief `startOffset` 解析后的起始弧长偏移量。
-        private let offset: CGFloat
+        private let offset: Double
 
         /**
          * @brief 展平指定路径并计算弧长索引与起始偏移，构造文本路径对象。
@@ -2533,14 +2540,14 @@ public struct EBookFixedPage {
          * @param em 当前字体字号。
          * @param reversed 是否反转路径方向。
          */
-        init?(path: CGPath, startOffset: String?, authorLength: CGFloat?, em: CGFloat, reversed: Bool) {
+        init?(path: BookPath, startOffset: String?, authorLength: Double?, em: Double, reversed: Bool) {
             var segments: [Segment] = []
-            var current = CGPoint.zero
-            var start = CGPoint.zero
-            var total: CGFloat = 0
+            var current = Point2D.zero
+            var start = Point2D.zero
+            var total: Double = 0
             var subpaths = 0
             var closed = false
-            func add(_ point: CGPoint) {
+            func add(_ point: Point2D) {
                 let length = hypot(point.x - current.x, point.y - current.y)
                 if length.isFinite, length > 0 {
                     total += length
@@ -2548,16 +2555,15 @@ public struct EBookFixedPage {
                 }
                 current = point
             }
-            path.flattened(threshold: 0.025).applyWithBlock { raw in
-                let element = raw.pointee
-                switch element.type {
-                case .moveToPoint:
-                    start = element.points[0]
+            path.flattened(threshold: 0.025).forEach { element in
+                switch element {
+                case .move(let vertex):
+                    start = vertex
                     current = start
                     subpaths += 1
                     closed = false
-                case .addLineToPoint: add(element.points[0])
-                case .closeSubpath:
+                case .line(let vertex): add(vertex)
+                case .close:
                     add(start)
                     closed = true
                 default: break
@@ -2583,12 +2589,12 @@ public struct EBookFixedPage {
         }
 
         /// @brief 按当前方向遍历完整个路径后的终点坐标（供 `<textPath>` 结束后的后续文本续接使用）。
-        var end: CGPoint {
+        var end: Point2D {
             reversed ? segments[0].origin : segments[segments.count - 1].end
         }
 
         /// @brief 路径展平后的总弧长。
-        var length: CGFloat { segments[segments.count - 1].upperBound }
+        var length: Double { segments[segments.count - 1].upperBound }
 
         /**
          * @brief 采样指定内联步进距离处路径上的点与切线方向角。
@@ -2597,7 +2603,7 @@ public struct EBookFixedPage {
          * @param anchor 当前文本块的 `text-anchor` 比例（0、0.5 或 1），用于闭合路径越界判定。
          * @return 路径上的采样坐标与切线角度（弧度）；超出路径有效范围时返回 `nil`。
          */
-        func position(at advance: CGFloat, anchor: CGFloat) -> (point: CGPoint, angle: CGFloat)? {
+        func position(at advance: Double, anchor: Double) -> (point: Point2D, angle: Double)? {
             guard let distance = distance(at: advance, anchor: anchor) else { return nil }
             let segment = segments[segmentIndex(at: distance, in: segments.indices)]
             let unit = tangent(segment)
@@ -2611,7 +2617,7 @@ public struct EBookFixedPage {
          * @param anchor 文本锚点比例。
          * @return 落在 `[0, length]` 内的弧长；越界或非有限值时返回 `nil`。
          */
-        private func distance(at advance: CGFloat, anchor: CGFloat) -> CGFloat? {
+        private func distance(at advance: Double, anchor: Double) -> Double? {
             var distance = offset + advance
             guard distance.isFinite else { return nil }
             if wraps {
@@ -2629,7 +2635,7 @@ public struct EBookFixedPage {
          * @param range 候选线段索引范围。
          * @return 匹配的线段下标。
          */
-        private func segmentIndex(at distance: CGFloat, in range: Range<Int>) -> Int {
+        private func segmentIndex(at distance: Double, in range: Range<Int>) -> Int {
             var low = range.lowerBound
             var high = range.upperBound - 1
             while low < high {
@@ -2646,7 +2652,7 @@ public struct EBookFixedPage {
          * @param segment 目标线段。
          * @return 单位切向量。
          */
-        private func tangent(_ segment: Segment) -> CGPoint {
+        private func tangent(_ segment: Segment) -> Point2D {
             .init(x: (segment.end.x - segment.origin.x) / segment.length,
                   y: (segment.end.y - segment.origin.y) / segment.length)
         }
@@ -2659,9 +2665,9 @@ public struct EBookFixedPage {
          * @param tangent 该线段的单位切向量。
          * @return 线段上对应的坐标点。
          */
-        private func point(at distance: CGFloat, on segment: Segment, tangent: CGPoint) -> CGPoint {
+        private func point(at distance: Double, on segment: Segment, tangent: Point2D) -> Point2D {
             let along = distance - segment.upperBound + segment.length
-            return CGPoint(x: segment.origin.x + along * tangent.x, y: segment.origin.y + along * tangent.y)
+            return Point2D(x: segment.origin.x + along * tangent.x, y: segment.origin.y + along * tangent.y)
         }
 
         /**
@@ -2671,7 +2677,7 @@ public struct EBookFixedPage {
          * @param anchor 文本锚点比例。
          * @return 子路径对应的线段索引范围；越界时返回 `nil`。
          */
-        func subpath(at advance: CGFloat, anchor: CGFloat) -> Range<Int>? {
+        func subpath(at advance: Double, anchor: Double) -> Range<Int>? {
             guard let distance = distance(at: advance, anchor: anchor) else { return nil }
             let index = segmentIndex(at: distance, in: segments.indices)
             return subpathSegments[segments[index].subpath]
@@ -2684,7 +2690,7 @@ public struct EBookFixedPage {
          * @param subpath 目标子路径的线段索引区间。
          * @return 曲线上的基点与对应单位法向量。
          */
-        func frame(at advance: CGFloat, in subpath: Range<Int>) -> (point: CGPoint, normal: CGPoint) {
+        func frame(at advance: Double, in subpath: Range<Int>) -> (point: Point2D, normal: Point2D) {
             var distance = offset + advance
             if wraps {
                 distance = distance.truncatingRemainder(dividingBy: length)
@@ -2695,15 +2701,15 @@ public struct EBookFixedPage {
             let segment = segments[index]
             let unit = tangent(segment)
             // Interpolating the normals at vertices gives both contours the same join.
-            func vertexTangent(nextTo neighbor: Int, wrapTo endpoint: Int) -> CGPoint {
-                let other: CGPoint
+            func vertexTangent(nextTo neighbor: Int, wrapTo endpoint: Int) -> Point2D {
+                let other: Point2D
                 if subpath.contains(neighbor) { other = tangent(segments[neighbor]) }
                 else if wraps { other = tangent(segments[endpoint]) }
                 else { return unit }
                 let x = other.x + unit.x
                 let y = other.y + unit.y
                 let magnitude = hypot(x, y)
-                return magnitude > 1e-6 ? CGPoint(x: x / magnitude, y: y / magnitude) : unit
+                return magnitude > 1e-6 ? Point2D(x: x / magnitude, y: y / magnitude) : unit
             }
             let from = vertexTangent(nextTo: index - 1, wrapTo: subpath.upperBound - 1)
             let to = vertexTangent(nextTo: index + 1, wrapTo: subpath.lowerBound)
@@ -2711,9 +2717,9 @@ public struct EBookFixedPage {
             let x = from.x + (to.x - from.x) * progress
             let y = from.y + (to.y - from.y) * progress
             let magnitude = hypot(x, y)
-            let direction: CGFloat = reversed ? -1 : 1
-            let normal = magnitude > 1e-6 ? CGPoint(x: -y * direction / magnitude, y: x * direction / magnitude)
-                : CGPoint(x: -unit.y * direction, y: unit.x * direction)
+            let direction: Double = reversed ? -1 : 1
+            let normal = magnitude > 1e-6 ? Point2D(x: -y * direction / magnitude, y: x * direction / magnitude)
+                : Point2D(x: -unit.y * direction, y: unit.x * direction)
             return (point(at: distance, on: segment, tangent: unit), normal)
         }
     }
@@ -2727,13 +2733,13 @@ public struct EBookFixedPage {
         /// @brief 当前字素簇绑定的子路径线段索引范围。
         fileprivate let subpath: Range<Int>
         /// @brief 将原始字形或单元格坐标转换到条带空间（x 为弧长步进，y 为法向偏移）的矩阵。
-        fileprivate let stripTransform: CGAffineTransform
+        fileprivate let stripTransform: Affine2D
         /// @brief 将曲线空间映射到页面坐标系的仿射变换。
-        fileprivate let pageTransform: CGAffineTransform
+        fileprivate let pageTransform: Affine2D
         /// @brief 该簇在条带空间中覆盖的弧长步进闭区间。
-        fileprivate let advanceBounds: ClosedRange<CGFloat>
+        fileprivate let advanceBounds: ClosedRange<Double>
         /// Midpoint of the SVG text chunk, shared by its searchable PDF cells.
-        fileprivate let readingAdvance: CGFloat
+        fileprivate let readingAdvance: Double
 
         /**
          * @brief 返回附加给定页面级仿射变换后的新 `TextWarp` 实例。
@@ -2741,7 +2747,7 @@ public struct EBookFixedPage {
          * @param transform 需右乘到页面变换上的仿射矩阵。
          * @return 更新页面变换后的 `TextWarp`。
          */
-        func transformed(by transform: CGAffineTransform) -> TextWarp {
+        func transformed(by transform: Affine2D) -> TextWarp {
             TextWarp(path: path, subpath: subpath, stripTransform: stripTransform,
                      pageTransform: pageTransform.concatenating(transform), advanceBounds: advanceBounds, readingAdvance: readingAdvance)
         }
@@ -2752,9 +2758,9 @@ public struct EBookFixedPage {
          * @param point 条带空间坐标（`x` 为沿路径步进，`y` 为垂直基线法向距离）。
          * @return 页面坐标系下的投影点。
          */
-        private func project(_ point: CGPoint) -> CGPoint {
+        private func project(_ point: Point2D) -> Point2D {
             let sample = path.frame(at: point.x, in: subpath)
-            return CGPoint(x: sample.point.x + sample.normal.x * point.y,
+            return Point2D(x: sample.point.x + sample.normal.x * point.y,
                            y: sample.point.y + sample.normal.y * point.y).applying(pageTransform)
         }
 
@@ -2762,15 +2768,15 @@ public struct EBookFixedPage {
         /// Use the chunk tangent to choose a common reading axis. Each text cell
         /// retains its own warped center and projected advance, while the visible
         /// glyph is still drawn from the fully warped outline.
-        func textTransform(for cell: CGRect) -> CGAffineTransform {
-            let center = CGPoint(x: cell.midX, y: cell.midY)
+        func textTransform(for cell: Rect2D) -> Affine2D {
+            let center = Point2D(x: cell.midX, y: cell.midY)
             let strip = center.applying(stripTransform)
             let n = path.frame(at: strip.x, in: subpath).normal
-            let axes = CGAffineTransform(a: n.y, b: -n.x, c: n.x, d: n.y, tx: 0, ty: 0)
+            let axes = Affine2D(a: n.y, b: -n.x, c: n.x, d: n.y, tx: 0, ty: 0)
             let map = stripTransform.concatenating(axes).concatenating(pageTransform)
             let point = project(strip)
             let reference = path.frame(at: readingAdvance, in: subpath).normal
-            let tangent = CGSize(width: reference.y, height: -reference.x).applying(pageTransform)
+            let tangent = Size2D(width: reference.y, height: -reference.x).applying(pageTransform)
             // On tight turns a cell can be perpendicular to the chunk. Use
             // its local axis there instead of collapsing the PDF text matrix.
             var vertical = abs(tangent.height) > abs(tangent.width)
@@ -2778,7 +2784,7 @@ public struct EBookFixedPage {
                 vertical.toggle()
             }
             let height = hypot(map.c, map.d)
-            let aligned = CGAffineTransform(a: vertical ? 0 : map.a, b: vertical ? map.b : 0,
+            let aligned = Affine2D(a: vertical ? 0 : map.a, b: vertical ? map.b : 0,
                                             c: vertical ? copysign(height, map.c) : 0,
                                             d: vertical ? 0 : copysign(height, map.d),
                                             tx: point.x, ty: point.y)
@@ -2788,16 +2794,16 @@ public struct EBookFixedPage {
         /**
          * @brief 将原始矢量路径（字形轮廓或单元格矩形）按曲线法向自适应细分并弯曲为页面空间路径。
          *
-         * @param source 原始未变形的 `CGPath`。
-         * @return 弯曲后的页面空间 `CGPath`。
+         * @param source 原始未变形的 `BookPath`。
+         * @return 弯曲后的页面空间 `BookPath`。
          */
-        func outline(_ source: CGPath) -> CGPath {
-            let result = CGMutablePath()
-            var previous = CGPoint.zero
-            var first = CGPoint.zero
+        func outline(_ source: BookPath) -> BookPath {
+            let result = BookPath()
+            var previous = Point2D.zero
+            var first = Point2D.zero
             // Flatten before warping and subdivide straight edges when the curve bends them.
-            func append(from start: CGPoint, _ mappedStart: CGPoint, to end: CGPoint, _ mappedEnd: CGPoint, depth: Int) {
-                let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+            func append(from start: Point2D, _ mappedStart: Point2D, to end: Point2D, _ mappedEnd: Point2D, depth: Int) {
+                let mid = Point2D(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
                 let projected = project(mid)
                 let error = hypot(projected.x - (mappedStart.x + mappedEnd.x) / 2, projected.y - (mappedStart.y + mappedEnd.y) / 2)
                 if depth < 8, (abs(end.x - start.x) > 6 || error > 0.08) {
@@ -2807,17 +2813,17 @@ public struct EBookFixedPage {
                     result.addLine(to: mappedEnd)
                 }
             }
-            source.flattened(threshold: 0.04).applyWithBlock { raw in
-                switch raw.pointee.type {
-                case .moveToPoint:
-                    first = raw.pointee.points[0].applying(stripTransform)
+            source.flattened(threshold: 0.04).forEach { element in
+                switch element {
+                case .move(let vertex):
+                    first = vertex.applying(stripTransform)
                     previous = first
                     result.move(to: project(first))
-                case .addLineToPoint:
-                    let end = raw.pointee.points[0].applying(stripTransform)
+                case .line(let vertex):
+                    let end = vertex.applying(stripTransform)
                     append(from: previous, project(previous), to: end, project(end), depth: 0)
                     previous = end
-                case .closeSubpath:
+                case .close:
                     append(from: previous, project(previous), to: first, project(first), depth: 0)
                     result.closeSubpath()
                     previous = first
@@ -2833,17 +2839,17 @@ public struct EBookFixedPage {
          * @param pagePoint 页面坐标系中的查询点。
          * @return 近似还原后的源文本局部坐标点。
          */
-        func sourcePoint(at pagePoint: CGPoint) -> CGPoint {
+        func sourcePoint(at pagePoint: Point2D) -> Point2D {
             let point = pagePoint.applying(pageTransform.inverted())
             let lower = advanceBounds.lowerBound
             let upper = advanceBounds.upperBound
             let steps = Int(min(64, max(1, ceil((upper - lower) / 2))))
-            let interval = (upper - lower) / CGFloat(steps)
+            let interval = (upper - lower) / Double(steps)
             var best = lower
-            var bestError = CGFloat.infinity
+            var bestError = Double.infinity
             var from = path.frame(at: lower, in: subpath).point
             for index in 0..<steps {
-                let start = lower + CGFloat(index) * interval
+                let start = lower + Double(index) * interval
                 let to = path.frame(at: start + interval, in: subpath).point
                 let x = to.x - from.x
                 let y = to.y - from.y
@@ -2858,7 +2864,7 @@ public struct EBookFixedPage {
             }
             let sample = path.frame(at: best, in: subpath)
             let across = (point.x - sample.point.x) * sample.normal.x + (point.y - sample.point.y) * sample.normal.y
-            return CGPoint(x: best, y: across).applying(stripTransform.inverted())
+            return Point2D(x: best, y: across).applying(stripTransform.inverted())
         }
     }
 
@@ -2869,9 +2875,9 @@ public struct EBookFixedPage {
         /// @brief 是否在遍历过程中同步累积描边轮廓路径。
         let includesStroke: Bool
         /// @brief 累积的填充几何路径。
-        let fill = CGMutablePath()
+        let fill = BookPath()
         /// @brief 累积的描边几何路径。
-        let stroke = CGMutablePath()
+        let stroke = BookPath()
 
         /**
          * @brief 创建几何收集器实例。
@@ -2886,7 +2892,7 @@ public struct EBookFixedPage {
          * @param includingStroke 返回的外包矩形是否合并描边边界。
          * @return 填充框或填充与描边的联合外包矩形。
          */
-        func bounds(includingStroke: Bool) -> CGRect {
+        func bounds(includingStroke: Bool) -> Rect2D {
             let fillBox = fill.boundingBoxOfPath
             let box = includingStroke ? fillBox.union(stroke.boundingBoxOfPath) : fillBox
             return box.isNull ? .zero : box
@@ -2901,7 +2907,7 @@ public struct EBookFixedPage {
      */
     private struct Composer {
         /// @brief 为标记（marker）解析 `context-fill`/`context-stroke` 宿主颜料的回调类型。
-        private typealias ContextPaint = (String, CGRect, CGFloat, Set<EBookReference>) throws -> Vector.Paint.Source?
+        private typealias ContextPaint = (String, Rect2D, Double, Set<EBookReference>) throws -> Vector.Paint.Source?
 
         /**
          * @brief `<use>` 引用实例化时的上下文状态，用于在影子子树中传递祖先、自定义属性与跨文档颜料作用域。
@@ -2912,7 +2918,7 @@ public struct EBookFixedPage {
             /// @brief 从文档根到 `<use>` 宿主（含其自身）的祖先元素与样式声明链。
             var ancestors: [EBookTypography.SVGAncestor]
             /// @brief 若目标为 `<svg>` 或 `<symbol>`，由 `<use>` 确定的覆盖视口矩形。
-            var frame: CGRect?
+            var frame: Rect2D?
             /// @brief 宿主 `<use>` 是否声明了 `vector-effect: non-scaling-stroke`。
             var nonScalingStroke: Bool
             /// @brief 跨文档引用时，占位 `url(...)` 令牌到原始文档颜料作用域的映射表。
@@ -2943,14 +2949,14 @@ public struct EBookFixedPage {
         var source: NSString { textLayout.source }
         var hb: EBookHBText? { textLayout.hb }
 
-        private func textContent(_ range: Range<Int>, _ rect: CGRect, _ mode: EBookWritingMode) throws -> Content {
+        private func textContent(_ range: Range<Int>, _ rect: Rect2D, _ mode: EBookWritingMode) throws -> Content {
             guard let hb else { return .text(range, rect, mode) }
             return .inlineText(try EBookLayout.hbLines(hb, range: range, rect: rect, mode: mode), rect)
         }
         /// @brief 父元素路径到直接子元素列表的索引映射。
         let children: [[Int]: [EBookChapter.Element]]
         /// @brief 当前合成器对应页面的逻辑尺寸。
-        let size: CGSize
+        let size: Size2D
         /// @brief SVG 渐变资源解析器。
         let gradients: EBookSVGGradients
         /// @brief SVG 图案资源解析器。
@@ -2986,8 +2992,8 @@ public struct EBookFixedPage {
          * @param element 目标章节元素。
          * @return 解析得到的字号与可选前景色。
          */
-        private func filterStyle(for element: EBookChapter.Element) -> (em: CGFloat, color: CGColor?) {
-            var em: CGFloat = 16
+        private func filterStyle(for element: EBookChapter.Element) -> (em: Double, color: CGColor?) {
+            var em: Double = 16
             var foreground: CGColor?
             for depth in 0...element.path.count {
                 guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { continue }
@@ -3068,9 +3074,9 @@ public struct EBookFixedPage {
          */
         fileprivate struct BoxBaselines {
             /// @brief 首行基线距离；无基线时为 `nil`。
-            var first: CGFloat?
+            var first: Double?
             /// @brief 末行基线距离；无基线时为 `nil`。
-            var last: CGFloat?
+            var last: Double?
 
             /**
              * @brief 将子盒基线按偏移量累加合并到当前基线记录中。
@@ -3078,7 +3084,7 @@ public struct EBookFixedPage {
              * @param baselines 子盒上报的首末基线。
              * @param shift 子盒行顶边相对于当前盒行顶边的偏移距离，默认为 `0`。
              */
-            mutating func append(_ baselines: Self, shiftedBy shift: CGFloat = 0) {
+            mutating func append(_ baselines: Self, shiftedBy shift: Double = 0) {
                 if first == nil, let baseline = baselines.first { first = baseline + shift }
                 if let baseline = baselines.last { last = baseline + shift }
             }
@@ -3099,16 +3105,16 @@ public struct EBookFixedPage {
          */
         struct BoxLayout {
             /// @brief 盒在父级常规流中所占的外边距框尺寸（绝对/固定定位时为 `.zero`）。
-            let flowSize: CGSize
+            let flowSize: Size2D
             /// @brief 按绘制阶段归类的图层批次列表。
             let paint: [BoxPaint]
             /// @brief 盒本身的边框盒（border-box）尺寸。
-            let boxSize: CGSize
+            let boxSize: Size2D
             /// @brief 从盒的行顶边（line-over edge）到其源文本首末基线的距离。
             fileprivate var baselines = BoxBaselines()
 
             /// @brief 常规流占用高度的便捷访问器。
-            var height: CGFloat { flowSize.height }
+            var height: Double { flowSize.height }
             /// @brief 将各绘制阶段按规范排序展平后的图层列表。
             var layers: [Layer] { BoxPaint.inPaintOrder(paint) }
         }
@@ -3118,9 +3124,9 @@ public struct EBookFixedPage {
          */
         struct FixedBlock {
             /// @brief 固定包含块的定位参考矩形。
-            let rect: CGRect
+            let rect: Rect2D
             /// @brief 固定包含块生效的裁切矩形。
-            let clip: CGRect
+            let clip: Rect2D
             /// @brief 建立该固定包含块的元素 DOM 路径。
             let path: [Int]
         }
@@ -3130,11 +3136,11 @@ public struct EBookFixedPage {
          */
         struct FlexAllocation {
             /// @brief 分配给子盒的物理宽度；未强制指定时为 `nil`。
-            let width: CGFloat?
+            let width: Double?
             /// @brief 分配给子盒的物理高度；未强制指定时为 `nil`。
-            let height: CGFloat?
+            let height: Double?
             /// @brief 百分比长度解析所使用的参考尺寸。
-            let reference: CGSize
+            let reference: Size2D
             /// @brief 参考宽度是否明确确定（影响子盒百分比宽度解析）。
             let widthDefinite: Bool
             /// @brief 参考高度是否明确确定（影响子盒百分比高度解析）。
@@ -3167,9 +3173,9 @@ public struct EBookFixedPage {
          * @return 排版完成后的 `BoxLayout` 结果。
          * @throws 任务取消或资源超限时抛出错误。
          */
-        func box(_ element: EBookChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
-                 link inherited: EBookChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
-                 cellBlockSize: CGFloat? = nil, cellInsets: EBookTableBorders.Insets = .init(), measureOnly: Bool = false,
+        func box(_ element: EBookChapter.Element, flow: Rect2D, containing: Rect2D, clip inheritedClip: Rect2D,
+                 link inherited: EBookChapter.Link?, resources: Resources, parentOpacity: Double = 1,
+                 cellBlockSize: Double? = nil, cellInsets: EBookTableBorders.Insets = .init(), measureOnly: Bool = false,
                  embeddedRoot: Bool = false, parentMode: EBookWritingMode = .horizontal,
                  fixedBlock: FixedBlock? = nil, allocation: FlexAllocation? = nil,
                  reportsInlineBaseline: Bool = false) throws -> BoxLayout {
@@ -3199,10 +3205,10 @@ public struct EBookFixedPage {
             let relative = position == "relative"
             let fixedBlock = fixedBlock ?? FixedBlock(rect: containing, clip: inheritedClip, path: element.path)
             let base = fixed ? fixedBlock.rect : absolute ? containing
-                : allocation.map { CGRect(origin: flow.origin, size: $0.reference) } ?? flow
+                : allocation.map { Rect2D(origin: flow.origin, size: $0.reference) } ?? flow
             let projectedClip = fixed ? fixedBlock.clip : inheritedClip
             let link = element.link ?? inherited
-            let em: CGFloat
+            let em: Double
             let start = resources.layoutRange(element.range).lowerBound
             if start < text.length,
                let value = EBookFont.read(text, at: start) {
@@ -3216,7 +3222,7 @@ public struct EBookFixedPage {
                     .split(whereSeparator: \.isWhitespace).map { max(0, length(String($0), em: em) ?? 0) }
                 let axes = EBookTableAxes(mode: mode, rightToLeft: clips.rightToLeft(element, style: style))
                 return EBookTableBorders(table: table, children: children, css: css, collapses: collapses, axes: axes,
-                    spacing: CGSize(width: spacing.first ?? 0, height: spacing.dropFirst().first ?? spacing.first ?? 0),
+                    spacing: Size2D(width: spacing.first ?? 0, height: spacing.dropFirst().first ?? spacing.first ?? 0),
                     typography: filterStyle(for:))
             }
             let borders: [EBookBoxBorder.Side: EBookBoxBorder] = if table == nil && cellBlockSize == nil {
@@ -3226,12 +3232,12 @@ public struct EBookFixedPage {
             let padding = edges("padding", style: tableBorders?.collapses == true ? [:] : style, width: base.width, em: em)
             let contentInsets = EBookTableBorders.Insets(top: padding.top + insets.top, right: padding.right + insets.right,
                                                              bottom: padding.bottom + insets.bottom, left: padding.left + insets.left)
-            func boxLength(_ value: String?, relative: CGFloat) -> CGFloat? {
+            func boxLength(_ value: String?, relative: Double) -> Double? {
                 guard let value else { return nil }
                 return length(value, relative: relative, em: em)
                     ?? EBookCSSMeasurement(value, allowsViewportUnits: true)?.resolve(relative: relative, em: em, viewport: size)
             }
-            func inset(_ property: String, relative: CGFloat) -> CGFloat? {
+            func inset(_ property: String, relative: Double) -> Double? {
                 boxLength(css.nonInheritedValue(style[property], for: property, at: element), relative: relative)
             }
             let left = inset("left", relative: base.width)
@@ -3256,9 +3262,9 @@ public struct EBookFixedPage {
             let borderBox = style["box-sizing"] == "border-box"
             let maxWidth = max(0, base.width - (left ?? 0) - (right ?? 0) - margin.left - margin.right)
             let maxHeight = max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom)
-            let columnSpacing = (tableBorders?.spacing.width ?? 0) * CGFloat((table?.columnCount ?? 0) + 1)
+            let columnSpacing = (tableBorders?.spacing.width ?? 0) * Double((table?.columnCount ?? 0) + 1)
             let inlineInsets = vertical ? insetHeight : insetWidth
-            let columns: [CGFloat]?
+            let columns: [Double]?
             if let table, let tableBorders {
                 let inlineSize = vertical ? height : width
                 let stretch = vertical && absolute && top != nil && bottom != nil ? maxHeight : nil
@@ -3298,10 +3304,10 @@ public struct EBookFixedPage {
             let allocatedHeight = allocation?.height.map { max(insetHeight, $0) }
             let declaredHeight = height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
             let naturalImageHeight = inferredHeight.map { $0 + insetHeight }
-            let positionedHeight: CGFloat? = if absolute, let top, let bottom {
+            let positionedHeight: Double? = if absolute, let top, let bottom {
                 max(0, base.height - top - bottom - margin.top - margin.bottom)
             } else { nil }
-            let requiredHeight: CGFloat? = allocatedHeight ?? (vertical ? tableInlineSize : nil) ?? declaredHeight
+            let requiredHeight: Double? = allocatedHeight ?? (vertical ? tableInlineSize : nil) ?? declaredHeight
                 ?? naturalImageHeight ?? positionedHeight ?? alternativeHeight
             let verticalTable = vertical && columns != nil
             let fitsVerticalText = vertical && !verticalTable && !fillsPage && cellBlockSize == nil
@@ -3317,7 +3323,7 @@ public struct EBookFixedPage {
                         resources: resources, parentOpacity: parentOpacity, cellBlockSize: cellBlockSize,
                         cellInsets: cellInsets, measureOnly: true, embeddedRoot: embeddedRoot, parentMode: parentMode,
                         fixedBlock: fixedBlock, allocation: allocation).boxSize
-            } else { nil as CGSize? }
+            } else { nil as Size2D? }
             let outerWidth = (verticalTable && allocation?.width == nil) || fitsVerticalText ? (measurement?.width ?? provisionalWidth) : provisionalWidth
             let widthForText = max(0, outerWidth - insetWidth)
             let staticBox = fixed ? flow : base
@@ -3337,20 +3343,20 @@ public struct EBookFixedPage {
                 else if cellBlockSize != nil || table != nil { max(base.maxY - y, size.height) }
                 else if vertical { max(0, requiredHeight ?? (base.maxY - y - margin.bottom)) }
                 else { max(0, requiredHeight ?? max(base.maxY - y, size.height)) }
-            let frame = CGRect(x: x, y: y, width: outerWidth, height: availableHeight)
-            let contentFrame = CGRect(x: x + contentInsets.left, y: y + contentInsets.top, width: widthForText,
+            let frame = Rect2D(x: x, y: y, width: outerWidth, height: availableHeight)
+            let contentFrame = Rect2D(x: x + contentInsets.left, y: y + contentInsets.top, width: widthForText,
                                       height: max(0, availableHeight - insetHeight))
-            let transformedBox = transformedHeight.map { CGRect(x: x, y: y, width: outerWidth, height: $0) }
-            let transform: CGAffineTransform?
-            let clip: CGRect
+            let transformedBox = transformedHeight.map { Rect2D(x: x, y: y, width: outerWidth, height: $0) }
+            let transform: Affine2D?
+            let clip: Rect2D
             if let transformValue, let transformedBox {
-                let content = CGRect(x: contentFrame.minX, y: contentFrame.minY, width: widthForText,
+                let content = Rect2D(x: contentFrame.minX, y: contentFrame.minY, width: widthForText,
                                      height: max(0, transformedBox.height - insetHeight))
                 let matrix = htmlTransform(transformValue, style: style, border: transformedBox, content: content,
                                            em: filterStyle(for: element).em, viewport: size)
                 let determinant = matrix.map { $0.a * $0.d - $0.b * $0.c } ?? 0
                 guard let matrix, determinant.isFinite, determinant != 0 else {
-                    let extent = absolute ? .zero : CGSize(width: outerWidth + margin.left + margin.right,
+                    let extent = absolute ? .zero : Size2D(width: outerWidth + margin.left + margin.right,
                                                            height: transformedBox.height + margin.top + margin.bottom)
                     return BoxLayout(flowSize: extent, paint: [], boxSize: transformedBox.size)
                 }
@@ -3363,7 +3369,7 @@ public struct EBookFixedPage {
             }
             let clipsOverflow = style["overflow"] == "hidden" || style["overflow"] == "clip"
             let positioningFrame = if (establishesFixedBlock || flexContainer || gridContainer), let usedHeight {
-                CGRect(x: x, y: y, width: outerWidth, height: usedHeight)
+                Rect2D(x: x, y: y, width: outerWidth, height: usedHeight)
             } else { frame }
             let paddingFrame = insets.inset(positioningFrame)
             let drawingClip = clipsOverflow ? clip.intersection(paddingFrame) : clip
@@ -3375,13 +3381,13 @@ public struct EBookFixedPage {
             func appendContent(_ layers: [Layer]) {
                 if !layers.isEmpty { contents.append(BoxPaint(phase: .content, layers: layers)) }
             }
-            var used = CGSize.zero
+            var used = Size2D.zero
             var baselines = BoxBaselines()
-            var tableGrid: CGRect?
+            var tableGrid: Rect2D?
             let describesArtwork = resources.accessibilityArtworkPaths.contains(element.path)
             if let reference = element.image, let intrinsic {
                 let frame = !positionsObject && resources.legacyPageImage == element.path
-                    ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
+                    ? fitSVG(intrinsic, into: Rect2D(origin: .zero, size: size), attributes: [:]) : contentFrame
                 if !positionsObject {
                     var layer = Layer(content: .image(reference, frame), clip: drawingClip, link: link)
                     layer.pointerRegion = .content
@@ -3415,7 +3421,7 @@ public struct EBookFixedPage {
                 if verticalTable { tableGrid = result.grid }
             } else if flexContainer {
                 var flexFrame = contentFrame
-                if fillsPage, requiredHeight == nil { flexFrame.size.height = max(0, paddingFrame.maxY - contentFrame.minY) }
+                if fillsPage, requiredHeight == nil { flexFrame = .init(x: flexFrame.minX, y: flexFrame.minY, width: flexFrame.width, height: max(0, paddingFrame.maxY - contentFrame.minY)) }
                 let result = try flexBox(element, style: style, frame: flexFrame, widthDefinite: !fitsVerticalText,
                                          heightDefinite: requiredHeight != nil || fillsPage || vertical,
                                          containing: nextContaining, fixedBlock: nextFixedBlock, clip: drawingClip,
@@ -3432,26 +3438,26 @@ public struct EBookFixedPage {
                 baselines.append(result.baselines, shiftedBy: vertical ? contentInsets.right : contentInsets.top)
             } else {
                 var offset = element.range.lowerBound
-                func remaining() -> CGRect {
+                func remaining() -> Rect2D {
                     switch mode {
                     case .horizontal:
-                        return CGRect(x: contentFrame.minX, y: contentFrame.minY + used.height,
+                        return Rect2D(x: contentFrame.minX, y: contentFrame.minY + used.height,
                                       width: contentFrame.width, height: max(0, contentFrame.height - used.height))
                     case .verticalRightToLeft:
-                        return CGRect(x: contentFrame.minX, y: contentFrame.minY,
+                        return Rect2D(x: contentFrame.minX, y: contentFrame.minY,
                                       width: max(0, contentFrame.width - used.width), height: contentFrame.height)
                     case .verticalLeftToRight:
-                        return CGRect(x: contentFrame.minX + used.width, y: contentFrame.minY,
+                        return Rect2D(x: contentFrame.minX + used.width, y: contentFrame.minY,
                                       width: max(0, contentFrame.width - used.width), height: contentFrame.height)
                     }
                 }
-                func advance(_ extent: CGSize) {
+                func advance(_ extent: Size2D) {
                     if vertical {
-                        used.width += extent.width
-                        used.height = max(used.height, extent.height)
+                        used = .init(width: used.width + extent.width, height: used.height)
+                        used = .init(width: used.width, height: max(used.height, extent.height))
                     } else {
-                        used.height += extent.height
-                        used.width = max(used.width, extent.width)
+                        used = .init(width: used.width, height: used.height + extent.height)
+                        used = .init(width: max(used.width, extent.width), height: used.height)
                     }
                 }
                 func addText(until limit: Int) throws {
@@ -3462,26 +3468,26 @@ public struct EBookFixedPage {
                     guard first < limit else { return }
                     let range = resources.layoutRange(first..<limit)
                     guard !range.isEmpty else { return }
-                    let rect: CGRect
-                    let extent: CGSize
+                    let rect: Rect2D
+                    let extent: Size2D
                     if let hb {
                         let rows = try EBookLayout.hbLines(hb, range: range, rect: available, mode: mode)
                         guard !rows.isEmpty else { return }
-                        let occupied = rows.reduce(CGRect.null) { $0.union($1.bounds) }
+                        let occupied = rows.reduce(Rect2D.null) { $0.union($1.bounds) }
                         if vertical {
                             let used = mode == .verticalRightToLeft ? available.maxX - occupied.minX : occupied.maxX - available.minX
                             let width = min(available.width, max(1, ceil(used) + 1))
-                            rect = CGRect(x: mode == .verticalRightToLeft ? available.maxX - width : available.minX,
+                            rect = Rect2D(x: mode == .verticalRightToLeft ? available.maxX - width : available.minX,
                                           y: available.minY, width: width, height: available.height)
-                            extent = CGSize(width: width, height: min(available.height, ceil(occupied.maxY - available.minY)))
+                            extent = Size2D(width: width, height: min(available.height, ceil(occupied.maxY - available.minY)))
                         } else {
                             let height = min(available.height, ceil(occupied.maxY - available.minY) + 1)
-                            rect = CGRect(origin: available.origin, size: CGSize(width: available.width, height: height))
+                            rect = Rect2D(origin: available.origin, size: Size2D(width: available.width, height: height))
                             extent = inVerticalCell && measureOnly
-                                ? CGSize(width: min(rect.width, ceil(occupied.width) + 1), height: height) : rect.size
+                                ? Size2D(width: min(rect.width, ceil(occupied.width) + 1), height: height) : rect.size
                         }
                         if reportsInlineBaseline {
-                            func distance(_ line: EBookLayout.Line) -> CGFloat {
+                            func distance(_ line: EBookLayout.Line) -> Double {
                                 vertical ? x + outerWidth - line.baseline.x : line.baseline.y - y
                             }
                             baselines.append(.init(first: rows.first.map(distance), last: rows.last.map(distance)))
@@ -3569,11 +3575,11 @@ public struct EBookFixedPage {
                     max(used.width + insetWidth, width.map { $0 + (borderBox ? 0 : insetWidth) } ?? 0)
                 } else if fitsVerticalText && measureOnly { min(outerWidth, max(insetWidth, used.width + insetWidth)) }
                 else { outerWidth }
-            let boxSize = CGSize(width: boxWidth, height: boxHeight)
-            let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
+            let boxSize = Size2D(width: boxWidth, height: boxHeight)
+            let flowExtent = absolute ? .zero : Size2D(width: margin.left + boxWidth + margin.right,
                                                        height: margin.top + boxHeight + margin.bottom)
             if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize, baselines: baselines) }
-            let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
+            let rect = Rect2D(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
             let fittedImage = positionsObject && element.image != nil && intrinsic != nil
@@ -3607,15 +3613,15 @@ public struct EBookFixedPage {
          */
         private struct BoxSurface {
             /// @brief 盒的边框盒（border-box）矩形。
-            let rect: CGRect
+            let rect: Rect2D
             /// @brief 盒的内边距盒（padding-box）矩形。
-            let paddingBox: CGRect
+            let paddingBox: Rect2D
             /// @brief 盒的内容盒（content-box）矩形。
-            let contentBox: CGRect
+            let contentBox: Rect2D
             /// @brief 布局定位阶段使用的内边距框，用于判断内容是否超出需按最终内边距框裁切。
-            let paddingFrame: CGRect
+            let paddingFrame: Rect2D
             /// @brief 竖排表格网格体的实际外框（用于修正表格背景绘制区域）。
-            let tableGrid: CGRect?
+            let tableGrid: Rect2D?
             /// @brief 当前元素是否为表格容器。
             let isTable: Bool
             /// @brief 当前元素是否为表格单元格。
@@ -3659,10 +3665,10 @@ public struct EBookFixedPage {
          * @throws 解析蒙版、滤镜或裁剪路径失败或任务取消时抛出错误。
          */
         private func paintBox(_ element: EBookChapter.Element, style: [String: String], surface: BoxSurface,
-                              clip: CGRect, projectedClip: CGRect, drawingClip: CGRect, resources: Resources,
-                              link: EBookChapter.Link?, opacity: CGFloat, em: CGFloat, isPositioned: Bool,
+                              clip: Rect2D, projectedClip: Rect2D, drawingClip: Rect2D, resources: Resources,
+                              link: EBookChapter.Link?, opacity: Double, em: Double, isPositioned: Bool,
                               isAllocated: Bool, svgHost: Bool, embeddedRoot: Bool, fittedImage: Bool,
-                              appliesCSSFilter: Bool, transform: CGAffineTransform?, fixed: Bool, fixedPath: [Int],
+                              appliesCSSFilter: Bool, transform: Affine2D?, fixed: Bool, fixedPath: [Int],
                               contents: inout [BoxPaint]) throws -> [BoxPaint] {
             let rect = surface.rect
             let paddingBox = surface.paddingBox
@@ -3670,7 +3676,7 @@ public struct EBookFixedPage {
             let cornerStyle = !surface.isTable && !surface.isCell ? style : [:]
             let corners = EBookBoxCorners(style: cornerStyle, size: rect.size,
                 coordinates: .init(pageViewport: size, em: em, rightToLeft: false))
-            func geometry(dx: CGFloat = 0, dy: CGFloat = 0) -> EBookMaskImage.Geometry {
+            func geometry(dx: Double = 0, dy: Double = 0) -> EBookMaskImage.Geometry {
                 .html(border: rect.offsetBy(dx: dx, dy: dy), padding: paddingBox.offsetBy(dx: dx, dy: dy),
                       content: contentBox.offsetBy(dx: dx, dy: dy), corners: corners)
             }
@@ -3704,13 +3710,13 @@ public struct EBookFixedPage {
                     let positionedLink = style["position"]?.lowercased() == "absolute" && element.link != nil
                     let colorLink = backgrounds.layers.isEmpty && (contents.isEmpty || positionedLink) ? link : nil
                     var layer = Layer(content: .fill(fill, bounds), clip: clip, link: colorLink)
-                    layer.pointerRegion = .paths(fill: CGPath(rect: bounds, transform: nil), rule: .winding)
+                    layer.pointerRegion = .paths(fill: BookPath(rect: bounds, transform: nil), rule: .nonZero)
                     decoration = [layer]
                     if corners.isRounded { Layer.clip(&decoration, to: backgroundBox.path(for: backgrounds.colorClip)) }
                 }
                 let rightToLeft = clips.rightToLeft(element, style: style)
-                let pagePositioningArea: CGRect? = backgrounds.layers.contains(where: \.fixedToPage)
-                    && usesPageBackgroundPositioning(element) ? CGRect(origin: .zero, size: size) : nil
+                let pagePositioningArea: Rect2D? = backgrounds.layers.contains(where: \.fixedToPage)
+                    && usesPageBackgroundPositioning(element) ? Rect2D(origin: .zero, size: size) : nil
                 for background in backgrounds.layers.reversed() {
                     let intrinsic: EBookImageIntrinsicSize?
                     if let reference = background.source.reference {
@@ -3741,7 +3747,7 @@ public struct EBookFixedPage {
             } else {
                 canvas = []
             }
-            let overflowPath: CGPath?
+            let overflowPath: BookPath?
             if corners.isRounded, ["img", "svg"].contains(element.name) {
                 overflowPath = box.path(for: .content)
             } else if surface.clipsOverflow, corners.isRounded || paddingBox != surface.paddingFrame {
@@ -3770,7 +3776,7 @@ public struct EBookFixedPage {
             }
             for (path, color) in EBookBoxBorder.paints(for: surface.borders, in: rect, corners: corners) where !path.isEmpty {
                 let fill = Vector.Paint(path: path, source: .color(color))
-                var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
+                var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .nonZero, order: [.fill])),
                                   clip: clip, link: nil)
                 layer.pointerRegion = .content
                 decoration.append(layer)
@@ -3819,26 +3825,26 @@ public struct EBookFixedPage {
                                        resources: resources, chain: [])
                 let filter: EBookSVGFilters.Plan?
                 if appliesCSSFilter {
-                    let localInk = layers.reduce(CGRect.null) { $0.union($1.filterInkBounds) }
+                    let localInk = layers.reduce(Rect2D.null) { $0.union($1.filterInkBounds) }
                         .offsetBy(dx: -rect.minX, dy: -rect.minY)
                     let filterStyle = filterStyle(for: element)
-                    filter = try filters.plan(for: style["filter"], bounds: CGRect(origin: .zero, size: rect.size),
+                    filter = try filters.plan(for: style["filter"], bounds: Rect2D(origin: .zero, size: rect.size),
                                           ink: localInk, viewport: rect.size,
-                                          transform: CGAffineTransform(translationX: rect.minX, y: rect.minY),
+                                          transform: Affine2D(translationX: rect.minX, y: rect.minY),
                                           clip: clip, em: filterStyle.em, color: filterStyle.color) { image, frame, viewport, map in
                         try filterArtwork(image, in: frame, viewport: viewport, transform: map,
                                           owner: element, resources: resources, chain: [])
                     }
                 } else { filter = nil }
-                let pathClip: CGPath?
+                let pathClip: BookPath?
                 if let source = style["clip-path"], source != "none" {
-                    let border = CGRect(origin: .zero, size: rect.size)
+                    let border = Rect2D(origin: .zero, size: rect.size)
                     let localBox = geometry(dx: -rect.minX, dy: -rect.minY)
                     let margin = surface.margin
-                    let marginBox = CGRect(x: -margin.left, y: -margin.top, width: max(0, rect.width + margin.left + margin.right),
+                    let marginBox = Rect2D(x: -margin.left, y: -margin.top, width: max(0, rect.width + margin.left + margin.right),
                                            height: max(0, rect.height + margin.top + margin.bottom))
                     pathClip = try clipPath(for: source, bounds: border, viewport: rect.size,
-                                           transform: CGAffineTransform(translationX: rect.minX, y: rect.minY),
+                                           transform: Affine2D(translationX: rect.minX, y: rect.minY),
                                            geometry: localBox, margin: marginBox, em: filterStyle(for: element).em,
                                            rightToLeft: clips.rightToLeft(element, style: style), resources: resources)
                     if let pathClip {
@@ -3850,7 +3856,7 @@ public struct EBookFixedPage {
             }
             recordAnchor(in: &layers)
             if let transform, !layers.isEmpty {
-                let ink = layers.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                let ink = layers.reduce(Rect2D.null) { $0.union($1.paintBounds) }
                 let embedded = Embedded(transform: transform, bounds: ink, selectable: true, layers: layers)
                 layers = [Layer(content: .embedded(embedded), clip: projectedClip, link: nil)]
             }
@@ -3884,13 +3890,13 @@ public struct EBookFixedPage {
             /// @brief 原始子元素描述。
             let child: InlineChild
             /// @brief 预测量得到的边框盒尺寸。
-            let bounds: CGSize
+            let bounds: Size2D
             /// @brief 回填绘制阶段传入子盒的固定尺寸分配信息。
             let allocation: FlexAllocation
             /// @brief 子盒的四边外边距。
             let margins: EBookBoxInsets
             /// @brief 基线到外边距框行顶边的对齐距离。
-            let baseline: CGFloat
+            let baseline: Double
             /// @brief CSS `vertical-align` 对齐关键字或偏移值。
             let alignment: String
             /// @brief 该原子对象占位符（`\u{fffc}`）在投影属性字符串中的 UTF-16 偏移。
@@ -3904,7 +3910,7 @@ public struct EBookFixedPage {
              * @param mode 所在行的书写模式。
              * @return 横排时返回含上下外边距的总高度，竖排时返回含左右外边距的总宽度。
              */
-            func crossExtent(in mode: EBookWritingMode) -> CGFloat {
+            func crossExtent(in mode: EBookWritingMode) -> Double {
                 mode == .horizontal ? margins.top + bounds.height + margins.bottom : margins.left + bounds.width + margins.right
             }
         }
@@ -3984,10 +3990,10 @@ public struct EBookFixedPage {
          * @throws 测量子盒或任务取消时抛出错误。
          */
         private func layoutInline(_ children: [InlineChild], sourceRange: Range<Int>, owner: EBookChapter.Element,
-                                  in available: CGRect, mode: EBookWritingMode, widthDefinite: Bool, heightDefinite: Bool,
-                                  containing: CGRect,
-                                  fixedBlock: FixedBlock, clip: CGRect, link: EBookChapter.Link?,
-                                  resources: Resources, opacity: CGFloat, measureOnly: Bool) throws -> BoxLayout {
+                                  in available: Rect2D, mode: EBookWritingMode, widthDefinite: Bool, heightDefinite: Bool,
+                                  containing: Rect2D,
+                                  fixedBlock: FixedBlock, clip: Rect2D, link: EBookChapter.Link?,
+                                  resources: Resources, opacity: Double, measureOnly: Bool) throws -> BoxLayout {
             let projected = NSMutableAttributedString()
             var spans: [EBookLayout.InlineProjection.Span] = []
             var boxes: [InlineBox] = []
@@ -4056,19 +4062,19 @@ public struct EBookFixedPage {
                 }
             }
 
-            func authoredLength(_ value: String?, relative: CGFloat, em: CGFloat, definite: Bool = true) -> CGFloat? {
+            func authoredLength(_ value: String?, relative: Double, em: Double, definite: Bool = true) -> Double? {
                 guard let value, definite || !value.contains("%") else { return nil }
                 return length(value, relative: relative, em: em)
                     ?? EBookCSSMeasurement(value, allowsViewportUnits: true)?.resolve(relative: relative, em: em, viewport: size)
             }
 
-            func automaticInlineSize(of child: InlineChild, em: CGFloat, mode: EBookWritingMode,
-                                     resources: Resources) -> CGFloat {
+            func automaticInlineSize(of child: InlineChild, em: Double, mode: EBookWritingMode,
+                                     resources: Resources) -> Double {
                 let vertical = mode != .horizontal
                 let availableInline = vertical ? available.height : available.width
                 let style = child.style
                 let range = resources.layoutRange(child.element.range)
-                var preferred: CGFloat = 0
+                var preferred: Double = 0
                 if let hb, !range.isEmpty {
                     let size = try? hb.measure(range, extent: 32_768, mode: mode)
                     preferred = ceil((vertical ? size?.height : size?.width) ?? 0) + 1
@@ -4084,7 +4090,7 @@ public struct EBookFixedPage {
                     } else {
                     }
                 }
-                let itemSizes = self.children[child.element.path, default: []].compactMap { item -> CGFloat? in
+                let itemSizes = self.children[child.element.path, default: []].compactMap { item -> Double? in
                     let own = css.svgDeclarations(for: item)
                     guard own["display"] != "none", !["absolute", "fixed"].contains(own["position"] ?? "") else { return nil }
                     let name = vertical ? "height" : "width"
@@ -4095,7 +4101,7 @@ public struct EBookFixedPage {
                 if ["inline-flex", "-webkit-inline-flex"].contains(style["display"] ?? ""),
                    !["column", "column-reverse"].contains(style["flex-direction"] ?? "") {
                     let gap = authoredLength(style["column-gap"], relative: availableInline, em: em) ?? 0
-                    preferred = max(preferred, itemSizes.reduce(0, +) + CGFloat(max(0, itemSizes.count - 1)) * gap)
+                    preferred = max(preferred, itemSizes.reduce(0, +) + Double(max(0, itemSizes.count - 1)) * gap)
                 } else { preferred = max(preferred, itemSizes.max() ?? 0) }
                 let padding = edges("padding", style: style, width: available.width, em: em)
                 let border = EBookBoxBorder.insets(for: EBookBoxBorder.resolve(style) { filterStyle(for: child.element) })
@@ -4104,7 +4110,7 @@ public struct EBookFixedPage {
                 return min(availableInline, preferred + insets)
             }
 
-            let paragraphBox = CGRect(origin: .zero, size: available.size)
+            let paragraphBox = Rect2D(origin: .zero, size: available.size)
             for child in children {
                 try Task.checkCancellation()
                 let element = child.element
@@ -4153,7 +4159,7 @@ public struct EBookFixedPage {
                 let defaultBaseline = if let value = baselineSource, intrinsic == nil, vertical == childVertical,
                     isGrid || [nil, "visible"].contains(style["overflow"]) { value + (vertical ? margins.right : margins.top) }
                     else { vertical ? crossExtent / 2 : crossExtent }
-                let baseline: CGFloat
+                let baseline: Double
                 switch alignment {
                 case "top", "text-top": baseline = ascent
                 case "bottom", "text-bottom": baseline = crossExtent - descent
@@ -4181,34 +4187,34 @@ public struct EBookFixedPage {
             }
             appendGap(to: sourceRange.upperBound, before: nil)
             guard projected.length > 0 else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
-            let frameRect: CGRect
+            let frameRect: Rect2D
             let rawLines: [EBookLayout.Line]
             if let hb {
                 let body = try EBookHBText(projected, embedded: [], mode: mode, resources: hb.fonts)
                 rawLines = try EBookLayout.hbLines(body, range: 0..<projected.length, rect: available, mode: mode)
                 let used = (rawLines.last?.bounds.maxY ?? available.minY) - available.minY
-                frameRect = vertical ? available : CGRect(origin: available.origin, size: CGSize(
+                frameRect = vertical ? available : Rect2D(origin: available.origin, size: Size2D(
                     width: available.width, height: min(available.height, ceil(used) + 1)))
             } else {
                 throw PublicationReadError.resourceLimit
             }
             guard !rawLines.isEmpty else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
-            let textRect: CGRect
-            let extent: CGSize
+            let textRect: Rect2D
+            let extent: Size2D
             if vertical {
                 let occupied = mode == .verticalRightToLeft
                     ? available.maxX - (rawLines.map(\.bounds.minX).min() ?? available.maxX)
                     : (rawLines.map(\.bounds.maxX).max() ?? available.minX) - available.minX
                 let width = min(available.width, max(1, ceil(occupied) + 1))
                 let x = mode == .verticalRightToLeft ? available.maxX - width : available.minX
-                textRect = CGRect(x: x, y: available.minY, width: width, height: available.height)
+                textRect = Rect2D(x: x, y: available.minY, width: width, height: available.height)
                 let height = (rawLines.map(\.bounds.maxY).max() ?? available.minY) - available.minY
-                extent = CGSize(width: width, height: min(available.height, ceil(height)))
+                extent = Size2D(width: width, height: min(available.height, ceil(height)))
             } else {
                 textRect = frameRect
                 extent = frameRect.size
             }
-            func baseline(of line: EBookLayout.Line) -> CGFloat {
+            func baseline(of line: EBookLayout.Line) -> Double {
                 vertical ? available.maxX - line.baseline.x : line.baseline.y - textRect.minY
             }
             let baselines = BoxBaselines(first: rawLines.first.map(baseline), last: rawLines.last.map(baseline))
@@ -4219,23 +4225,23 @@ public struct EBookFixedPage {
             for placement in EBookLayout.inlineObjects(rawLines, offsets: Set(byOffset.keys)) {
                 guard let item = byOffset[placement.offset] else { continue }
                 let crossExtent = item.crossExtent(in: mode)
-                let origin: CGPoint
+                let origin: Point2D
                 if vertical {
                     let x = switch item.alignment {
                     case "top": placement.lineBox.maxX - crossExtent
                     case "bottom": placement.lineBox.minX
                     default: placement.baseline.x + item.baseline - crossExtent
                     }
-                    origin = CGPoint(x: x + item.margins.left, y: placement.baseline.y + item.margins.top)
+                    origin = Point2D(x: x + item.margins.left, y: placement.baseline.y + item.margins.top)
                 } else {
                     let y = switch item.alignment {
                     case "top": placement.lineBox.minY
                     case "bottom": placement.lineBox.maxY - crossExtent
                     default: placement.baseline.y - item.baseline
                     }
-                    origin = CGPoint(x: placement.baseline.x + item.margins.left, y: y + item.margins.top)
+                    origin = Point2D(x: placement.baseline.x + item.margins.left, y: y + item.margins.top)
                 }
-                let layout = try box(item.child.element, flow: CGRect(origin: origin, size: item.bounds), containing: containing,
+                let layout = try box(item.child.element, flow: Rect2D(origin: origin, size: item.bounds), containing: containing,
                                      clip: clip, link: item.child.link, resources: inlineResources(resources, trimming: item.trimmedLeadingSpace),
                                      parentOpacity: opacity, parentMode: mode, fixedBlock: fixedBlock, allocation: item.allocation)
                 paint += layout.paint
@@ -4318,10 +4324,10 @@ public struct EBookFixedPage {
          * @return Flex 容器的内容尺寸与子项图层结果。
          * @throws 布局测量出错或任务取消时抛出错误。
          */
-        private func flexBox(_ owner: EBookChapter.Element, style: [String: String], frame: CGRect,
-                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, fixedBlock: FixedBlock,
-                             clip: CGRect, link: EBookChapter.Link?, resources: Resources,
-                             mode: EBookWritingMode, em: CGFloat, opacity: CGFloat, measureOnly: Bool) throws -> BoxLayout {
+        private func flexBox(_ owner: EBookChapter.Element, style: [String: String], frame: Rect2D,
+                             widthDefinite: Bool, heightDefinite: Bool, containing: Rect2D, fixedBlock: FixedBlock,
+                             clip: Rect2D, link: EBookChapter.Link?, resources: Resources,
+                             mode: EBookWritingMode, em: Double, opacity: Double, measureOnly: Bool) throws -> BoxLayout {
             typealias Flex = EBookFlexLayout
             let axes = Flex.Axes(mode: mode, rightToLeft: clips.rightToLeft(owner, style: style), style: style)
             let contentSize = axes.transpose(frame.size)
@@ -4329,7 +4335,7 @@ public struct EBookFixedPage {
             let cross = (axes.mainIsHorizontal ? heightDefinite : widthDefinite) ? contentSize.height : nil
             let inline = axes.row ? main : cross
             let block = axes.row ? cross : main
-            func lengthValue(_ value: String?, relative: CGFloat?, font: CGFloat = 16) -> CGFloat? {
+            func lengthValue(_ value: String?, relative: Double?, font: Double = 16) -> Double? {
                 guard let value, relative != nil || !value.contains("%") else { return nil }
                 let resolved = length(value, relative: relative ?? 0, em: font)
                     ?? EBookCSSMeasurement(value, allowsViewportUnits: true)?.resolve(relative: relative ?? 0, em: font, viewport: size)
@@ -4343,36 +4349,36 @@ public struct EBookFixedPage {
                               lineAlignment: css.nonInheritedValue(style["align-content"], for: "align-content", at: owner) ?? "normal")
             let (parts, positioned) = flowItems(of: owner, properties: EBookFlexLayout.properties)
 
-            func dimensions(_ range: Range<Int>, limit: CGSize) -> CGSize {
+            func dimensions(_ range: Range<Int>, limit: Size2D) -> Size2D {
                 let actual = resources.layoutRange(range)
                 guard !actual.isEmpty, limit.width > 0, limit.height > 0 else { return .zero }
                 if let hb {
                     let measured = try? hb.measure(actual, extent: mode == .horizontal ? limit.width : limit.height, mode: mode)
-                    return CGSize(width: min(limit.width, ceil(measured?.width ?? 0) + 1),
+                    return Size2D(width: min(limit.width, ceil(measured?.width ?? 0) + 1),
                                   height: min(limit.height, ceil(measured?.height ?? 0) + 1))
                 }
                 return .zero
             }
 
-            func allocation(width: CGFloat?, height: CGFloat?) -> FlexAllocation {
+            func allocation(width: Double?, height: Double?) -> FlexAllocation {
                 .init(width: width, height: height, reference: frame.size, widthDefinite: widthDefinite, heightDefinite: heightDefinite)
             }
 
-            func measuredBox(_ part: FlowItem, width: CGFloat?, height: CGFloat?) throws -> CGSize {
+            func measuredBox(_ part: FlowItem, width: Double?, height: Double?) throws -> Size2D {
                 if let element = part.element {
                     return try box(element, flow: frame, containing: containing, clip: clip, link: link,
                                    resources: resources, parentOpacity: opacity, measureOnly: true, parentMode: mode,
                                    fixedBlock: fixedBlock, allocation: allocation(width: width, height: height)).boxSize
                 }
-                return dimensions(part.range, limit: CGSize(width: width ?? 32_768, height: height ?? 32_768))
+                return dimensions(part.range, limit: Size2D(width: width ?? 32_768, height: height ?? 32_768))
             }
 
             var items: [Flex.Item] = []
-            var preferredCross: [CGFloat?] = []
+            var preferredCross: [Double?] = []
             for part in parts {
                 try Task.checkCancellation()
                 let itemStyle = part.style
-                let metrics: (em: CGFloat, color: CGColor?) = part.element.map { filterStyle(for: $0) } ?? (em, nil)
+                let metrics: (em: Double, color: CGColor?) = part.element.map { filterStyle(for: $0) } ?? (em, nil)
                 let font = metrics.em
                 let itemMode = EBookWritingMode.authored(EBookWritingMode.cssValue(in: itemStyle)) ?? mode
                 let itemAxes = EBookTableAxes(mode: itemMode, rightToLeft: part.element.map {
@@ -4380,7 +4386,7 @@ public struct EBookFixedPage {
                 } ?? axes.logical.rightToLeft)
                 let padding = edges("padding", style: itemStyle, width: frame.width, em: font)
                 let borders = EBookBoxBorder.insets(for: EBookBoxBorder.resolve(itemStyle) { metrics })
-                let insets = axes.transpose(CGSize(width: padding.left + padding.right + borders.left + borders.right,
+                let insets = axes.transpose(Size2D(width: padding.left + padding.right + borders.left + borders.right,
                                                    height: padding.top + padding.bottom + borders.top + borders.bottom))
                 let marginNames = EBookCSS.words(in: (itemStyle["margin"] ?? "0")[...]).map(String.init)
                 let margins = EBookBoxCorners.expand((1...4).contains(marginNames.count) ? marginNames : ["0"])
@@ -4405,7 +4411,7 @@ public struct EBookFixedPage {
                     itemStyle[key] ?? itemStyle[logical] ?? part.element?.attributes[key]
                 }
                 let borderBox = itemStyle["box-sizing"] == "border-box"
-                func borderSize(_ value: String?, reference: CGFloat?, decoration: CGFloat) -> CGFloat? {
+                func borderSize(_ value: String?, reference: Double?, decoration: Double) -> Double? {
                     lengthValue(value, relative: reference, font: font).flatMap {
                         $0 >= 0 ? max(decoration, $0 + (borderBox ? 0 : decoration)) : nil
                     }
@@ -4415,9 +4421,9 @@ public struct EBookFixedPage {
                 let intrinsic = part.element.flatMap { element in
                     element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
                 }.map(axes.transpose)
-                let content = dimensions(part.range, limit: CGSize(width: 32_768, height: 32_768))
+                let content = dimensions(part.range, limit: Size2D(width: 32_768, height: 32_768))
                 let textSize = axes.transpose(content)
-                func inlineMinimum() -> CGFloat {
+                func inlineMinimum() -> Double {
                     if !sameAxis { return textSize.width }
                     if (itemStyle["white-space"] ?? style["white-space"]) == "nowrap" { return textSize.width }
                     let range = resources.layoutRange(part.range)
@@ -4425,7 +4431,7 @@ public struct EBookFixedPage {
                     let value = text.string as NSString
                     let original = value.substring(with: NSRange(range))
                     var start = range.lowerBound
-                    var longest: CGFloat = 0
+                    var longest: Double = 0
                     for word in original.components(separatedBy: .whitespacesAndNewlines) {
                         let end = start + word.utf16.count
                         if start < end, end <= range.upperBound {
@@ -4442,7 +4448,7 @@ public struct EBookFixedPage {
                 }
                 let basisValue = itemStyle["flex-basis"] ?? "auto"
                 let basisOverride = borderSize(basisValue, reference: main, decoration: insets.width)
-                let naturalMain: CGFloat
+                let naturalMain: Double
                 if let intrinsic, intrinsic.width > 0, intrinsic.height > 0 {
                     naturalMain = authoredCross.map { max(0, $0 - insets.height) * intrinsic.width / intrinsic.height } ?? intrinsic.width
                 } else if basisValue == "min-content" {
@@ -4510,7 +4516,7 @@ public struct EBookFixedPage {
                     }
                 }
             }
-            let staticFrame = CGRect(origin: frame.origin, size: extent)
+            let staticFrame = Rect2D(origin: frame.origin, size: extent)
             for child in positioned {
                 let layout = try box(child, flow: staticFrame, containing: containing, clip: clip, link: link, resources: resources,
                                      parentOpacity: opacity, parentMode: mode, fixedBlock: fixedBlock)
@@ -4524,7 +4530,7 @@ public struct EBookFixedPage {
          */
         private struct InlineGridSizing {
             /// @brief 经 `min`/`max` 约束后的边框盒内联总尺寸。
-            let borderInline: CGFloat
+            let borderInline: Double
             /// @brief 允许展开自动重复轨道的物理轴标记。
             let repeatAxes: GridRepeatAxes
         }
@@ -4543,36 +4549,36 @@ public struct EBookFixedPage {
          * @return 测量得到的内联尺寸与重复轨道轴配置；无法规划 Grid 时返回 `nil`。
          * @throws 任务取消或网格规划异常时抛出错误。
          */
-        private func measureInlineGrid(_ child: InlineChild, mode: EBookWritingMode, available: CGSize,
-                                       margins: EBookBoxInsets, preferred: CGFloat?, definite: GridRepeatAxes,
-                                       resources: Resources, em: CGFloat) throws -> InlineGridSizing? {
+        private func measureInlineGrid(_ child: InlineChild, mode: EBookWritingMode, available: Size2D,
+                                       margins: EBookBoxInsets, preferred: Double?, definite: GridRepeatAxes,
+                                       resources: Resources, em: Double) throws -> InlineGridSizing? {
             let style = child.style
             let axes = EBookTableAxes(mode: mode, rightToLeft: clips.rightToLeft(child.element, style: style))
             let reference = axes.transpose(available)
             let marginSize = axes.dimensions(margins)
             let padding = edges("padding", style: style, width: available.width, em: em)
             let borders = EBookBoxBorder.insets(for: EBookBoxBorder.resolve(style) { filterStyle(for: child.element) })
-            let decoration = axes.transpose(CGSize(width: padding.left + padding.right + borders.left + borders.right,
+            let decoration = axes.transpose(Size2D(width: padding.left + padding.right + borders.left + borders.right,
                                                    height: padding.top + padding.bottom + borders.top + borders.bottom))
             let borderBox = style["box-sizing"] == "border-box"
             let inlineProperty = axes.vertical ? "height" : "width"
             let blockProperty = axes.vertical ? "width" : "height"
             let inlineDefinite = axes.vertical ? definite.height : definite.width
             let blockDefinite = axes.vertical ? definite.width : definite.height
-            func declaredSize(_ value: String?, reference: CGFloat, definite: Bool) -> CGFloat? {
+            func declaredSize(_ value: String?, reference: Double, definite: Bool) -> Double? {
                 guard let value, definite || !value.contains("%"),
                       let result = EBookCSSMeasurement(value, nonnegative: true, allowsViewportUnits: true)?
                         .resolve(relative: reference, em: em, viewport: size), result.isFinite else { return nil }
                 return min(32_768, result)
             }
-            func borderSize(_ content: CGFloat, decoration: CGFloat) -> CGFloat {
+            func borderSize(_ content: Double, decoration: Double) -> Double {
                 max(decoration, content + (borderBox ? 0 : decoration))
             }
             let cross = declaredSize(style[blockProperty] ?? style["block-size"] ?? child.element.attributes[blockProperty],
                                      reference: reference.height, definite: blockDefinite)
             let repeatAxes = GridRepeatAxes(width: axes.vertical ? cross != nil : preferred != nil,
                                             height: axes.vertical ? preferred != nil : cross != nil)
-            let borderInline: CGFloat
+            let borderInline: Double
             if let preferred {
                 borderInline = borderSize(preferred, decoration: decoration.width)
             } else {
@@ -4583,7 +4589,7 @@ public struct EBookFixedPage {
                 let lower = plan.columns.layout(columns, contributions: plan.columnSizes, minimumContent: true).extent
                 let upper = plan.columns.layout(columns, contributions: plan.columnSizes).extent
                 let room = max(0, reference.width - marginSize.width - decoration.width)
-                let contentSize: CGFloat
+                let contentSize: Double
                 switch style[inlineProperty] ?? style["inline-size"] {
                 case "min-content": contentSize = lower
                 case "max-content": contentSize = upper
@@ -4605,7 +4611,7 @@ public struct EBookFixedPage {
          */
         private struct GridAxisSizing {
             /// @brief 该轴上确定的可用空间尺寸；不确定时为 `nil`。
-            let available: CGFloat?
+            let available: Double?
             /// @brief 显式模板轨道列表（含 `auto-fit` 信息）。
             let explicit: EBookGridLayout.TrackList
             /// @brief 隐式自动轨道模板序列。
@@ -4615,7 +4621,7 @@ public struct EBookFixedPage {
             /// @brief 网格线名称到索引列表的映射。
             let names: [String: [Int]]
             /// @brief 轨道间距（`column-gap` 或 `row-gap`）。
-            let gap: CGFloat
+            let gap: Double
             /// @brief 轨道整体对齐方式（`justify-content` 或 `align-content`）。
             let alignment: String?
 
@@ -4686,12 +4692,12 @@ public struct EBookFixedPage {
          * @throws 任务取消时抛出错误。
          */
         private func gridPlan(_ owner: EBookChapter.Element, style: [String: String], axes: EBookTableAxes,
-                              inline: CGFloat?, block: CGFloat?, repeatAxes: GridRepeatAxes?,
-                              resources: Resources, em: CGFloat) throws -> GridPlan? {
+                              inline: Double?, block: Double?, repeatAxes: GridRepeatAxes?,
+                              resources: Resources, em: Double) throws -> GridPlan? {
             typealias Grid = EBookGridLayout
             let repeatsInline = axes.vertical ? repeatAxes?.height != false : repeatAxes?.width != false
             let repeatsBlock = axes.vertical ? repeatAxes?.width != false : repeatAxes?.height != false
-            func lengthValue(_ value: String?, reference: CGFloat?, font: CGFloat) -> CGFloat? {
+            func lengthValue(_ value: String?, reference: Double?, font: Double) -> Double? {
                 guard let value, reference != nil || !value.contains("%"),
                       let length = EBookCSSMeasurement(value, allowsViewportUnits: true)?
                         .resolve(relative: reference ?? 0, em: font, viewport: size),
@@ -4760,10 +4766,10 @@ public struct EBookFixedPage {
          * @return Grid 排版结果；若网格规划失败则返回 `nil`。
          * @throws 子盒排版或任务取消时抛出错误。
          */
-        private func gridBox(_ owner: EBookChapter.Element, style: [String: String], frame: CGRect,
-                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, ownsContaining: Bool, fixedBlock: FixedBlock,
-                             clip: CGRect, link: EBookChapter.Link?, resources: Resources,
-                             mode: EBookWritingMode, em: CGFloat, opacity: CGFloat, measureOnly: Bool,
+        private func gridBox(_ owner: EBookChapter.Element, style: [String: String], frame: Rect2D,
+                             widthDefinite: Bool, heightDefinite: Bool, containing: Rect2D, ownsContaining: Bool, fixedBlock: FixedBlock,
+                             clip: Rect2D, link: EBookChapter.Link?, resources: Resources,
+                             mode: EBookWritingMode, em: Double, opacity: Double, measureOnly: Bool,
                              reportsInlineBaseline: Bool, repeatAxes: GridRepeatAxes?) throws -> BoxLayout? {
             typealias Grid = EBookGridLayout
             let axes = EBookTableAxes(mode: mode, rightToLeft: clips.rightToLeft(owner, style: style))
@@ -4776,7 +4782,7 @@ public struct EBookFixedPage {
             let placed = plan.placed
             let measurements = plan.measurements
             let columns = plan.columns.layout(placed.columns, contributions: plan.columnSizes)
-            var items: [(item: GridItem, x: CGFloat, width: CGFloat, height: CGFloat)] = []
+            var items: [(item: GridItem, x: Double, width: Double, height: Double)] = []
             var rowSizes: [Grid.Contribution] = []
             for ((part, area), measurement) in zip(zip(parts, placed.areas), measurements) {
                 try Task.checkCancellation()
@@ -4791,15 +4797,15 @@ public struct EBookFixedPage {
                     : max(item.minimumInline, min(item.preferredInline, column.size - item.inlineMargins.reduce(0) { $0 + $1.value })))
                 let width = item.constrain(proposed, alongInline: true, reference: column.size, viewport: size)
                 let x = column.origin + item.offset(in: column.size, using: width, margins: item.inlineMargins, alignment: justify)
-                let naturalBlock: CGFloat
+                let naturalBlock: Double
                 if let authoredBlock = item.borderSize(alongInline: false, reference: block, viewport: size) {
                     naturalBlock = authoredBlock
                 } else if let image = item.intrinsic, image.width > 0 {
                     naturalBlock = max(0, width - item.insets.width) * image.height / image.width + item.insets.height
                 } else if let element = part.element {
-                    let available = axes.transpose(CGSize(width: column.size, height: reference.height))
-                    let allocated = axes.transpose(CGSize(width: width, height: 0))
-                    let measured = try box(element, flow: CGRect(origin: frame.origin, size: available), containing: containing,
+                    let available = axes.transpose(Size2D(width: column.size, height: reference.height))
+                    let allocated = axes.transpose(Size2D(width: width, height: 0))
+                    let measured = try box(element, flow: Rect2D(origin: frame.origin, size: available), containing: containing,
                                            clip: clip, link: link, resources: resources, parentOpacity: opacity,
                                            measureOnly: true, parentMode: mode, fixedBlock: fixedBlock,
                                            allocation: .init(width: axes.vertical ? nil : allocated.width,
@@ -4808,7 +4814,7 @@ public struct EBookFixedPage {
                                                              heightDefinite: axes.vertical)).boxSize
                     naturalBlock = axes.transpose(measured).height
                 } else {
-                    naturalBlock = gridTextSize(part.range, limit: axes.transpose(CGSize(width: width, height: 32_768)),
+                    naturalBlock = gridTextSize(part.range, limit: axes.transpose(Size2D(width: width, height: 32_768)),
                                                 mode: mode, resources: resources).height
                 }
                 let height = item.constrain(naturalBlock, alongInline: false, reference: block, viewport: size)
@@ -4817,7 +4823,7 @@ public struct EBookFixedPage {
                 items.append((item, x, width, height))
             }
             let rows = plan.rows.layout(placed.rows, contributions: rowSizes)
-            let logicalSize = CGSize(width: columns.extent, height: rows.extent)
+            let logicalSize = Size2D(width: columns.extent, height: rows.extent)
             let extent = axes.transpose(logicalSize)
             let first = reportsInlineBaseline ? placed.areas.indices.min { lhs, rhs in
                 let a = placed.areas[lhs], b = placed.areas[rhs]
@@ -4845,12 +4851,12 @@ public struct EBookFixedPage {
                     ? max(0, row.size - item.blockMargins.reduce(0) { $0 + $1.value }) : sizes.height)
                 let height = item.constrain(proposed, alongInline: false, reference: row.size, viewport: size)
                 let y = row.origin + item.offset(in: row.size, using: height, margins: item.blockMargins, alignment: alignment)
-                let rect = axes.physical(CGRect(x: sizes.x, y: y, width: sizes.width, height: height),
+                let rect = axes.physical(Rect2D(x: sizes.x, y: y, width: sizes.width, height: height),
                                          in: logicalSize, at: frame.origin)
                 var itemBaselines = BoxBaselines()
                 if let element = part.element {
                     let allocation = FlexAllocation(width: rect.width, height: rect.height,
-                        reference: axes.transpose(CGSize(width: column.size, height: row.size)),
+                        reference: axes.transpose(Size2D(width: column.size, height: row.size)),
                         widthDefinite: true, heightDefinite: true)
                     let reports = contributes && item.ownInlineIsHorizontal == (mode == .horizontal)
                     let result = try box(element, flow: rect, containing: containing, clip: clip, link: link, resources: resources,
@@ -4875,7 +4881,7 @@ public struct EBookFixedPage {
                 }
             }
             if measureOnly { return .init(flowSize: extent, paint: [], boxSize: extent, baselines: baselines) }
-            let staticFrame = CGRect(origin: frame.origin, size: extent)
+            let staticFrame = Rect2D(origin: frame.origin, size: extent)
             let padding = axes.logical(containing, in: logicalSize, at: frame.origin)
             for element in plan.positioned {
                 let declarations = css.svgDeclarations(for: element)
@@ -4885,7 +4891,7 @@ public struct EBookFixedPage {
                         explicit: plan.columns.count, names: plan.columns.names, paddingEdges: padding.minX...padding.maxX)
                     let row = rows.positionedBounds(.init(declarations["grid-row-start"]), .init(declarations["grid-row-end"]),
                         explicit: plan.rows.count, names: plan.rows.names, paddingEdges: padding.minY...padding.maxY)
-                    childContaining = axes.physical(CGRect(x: column.origin, y: row.origin, width: column.size, height: row.size),
+                    childContaining = axes.physical(Rect2D(x: column.origin, y: row.origin, width: column.size, height: row.size),
                                                     in: logicalSize, at: frame.origin)
                 }
                 let result = try box(element, flow: staticFrame, containing: childContaining, clip: clip, link: link,
@@ -4903,14 +4909,14 @@ public struct EBookFixedPage {
          * @param mode 容器书写模式。
          * @return 首末基线距离记录。
          */
-        private func gridTextBaselines(_ range: Range<Int>, in rect: CGRect, mode: EBookWritingMode) -> BoxBaselines {
+        private func gridTextBaselines(_ range: Range<Int>, in rect: Rect2D, mode: EBookWritingMode) -> BoxBaselines {
             let lines: [EBookLayout.Line]
             if let hb {
                 lines = (try? EBookLayout.hbLines(hb, range: range, rect: rect, mode: mode)) ?? []
             } else {
                 lines = []
             }
-            func distance(_ line: EBookLayout.Line) -> CGFloat {
+            func distance(_ line: EBookLayout.Line) -> Double {
                 mode == .horizontal ? line.baseline.y - rect.minY : rect.maxX - line.baseline.x
             }
             return .init(first: lines.first.map(distance), last: lines.last.map(distance))
@@ -4923,23 +4929,23 @@ public struct EBookFixedPage {
             /// @brief 子项的样式声明字典。
             var style: [String: String]
             /// @brief 子项当前字体字号（`em`）。
-            var font: CGFloat
+            var font: Double
             /// @brief 子项在容器内联轴起止两端的外边距。
             var inlineMargins: [EBookFlexLayout.Margin]
             /// @brief 子项在容器块轴起止两端的外边距。
             var blockMargins: [EBookFlexLayout.Margin]
             /// @brief 子项内边距与边框之和在容器逻辑轴上的总厚度。
-            var insets: CGSize
+            var insets: Size2D
             /// @brief 容器内联轴是否为水平方向。
             var inlineIsHorizontal: Bool
             /// @brief 子项自身书写模式的内联轴是否为水平方向。
             var ownInlineIsHorizontal: Bool
             /// @brief 替换元素在容器逻辑轴下的固有尺寸；非替换元素为 `nil`。
-            var intrinsic: CGSize?
+            var intrinsic: Size2D?
             /// @brief 含边框与内边距的最小内容内联尺寸。
-            var minimumInline: CGFloat
+            var minimumInline: Double
             /// @brief 含边框与内边距的首选内容内联尺寸。
-            var preferredInline: CGFloat
+            var preferredInline: Double
 
             /**
              * @brief 解析子项在指定逻辑轴上的 `width`/`height`（或带 `min-`/`max-` 前缀）边框盒尺寸。
@@ -4950,7 +4956,7 @@ public struct EBookFixedPage {
              * @param viewport 页面视口尺寸。
              * @return 转换为边框盒口径后的尺寸；未声明或无法解析时返回 `nil`。
              */
-            func borderSize(alongInline: Bool, prefix: String = "", reference: CGFloat?, viewport: CGSize) -> CGFloat? {
+            func borderSize(alongInline: Bool, prefix: String = "", reference: Double?, viewport: Size2D) -> Double? {
                 let horizontal = alongInline == inlineIsHorizontal
                 let physical = horizontal ? "width" : "height"
                 let logical = horizontal == ownInlineIsHorizontal ? "inline-size" : "block-size"
@@ -4972,7 +4978,7 @@ public struct EBookFixedPage {
              * @param viewport 页面视口尺寸。
              * @return 约束后的最终尺寸。
              */
-            func constrain(_ value: CGFloat, alongInline: Bool, reference: CGFloat?, viewport: CGSize) -> CGFloat {
+            func constrain(_ value: Double, alongInline: Bool, reference: Double?, viewport: Size2D) -> Double {
                 let minimum = borderSize(alongInline: alongInline, prefix: "min-", reference: reference, viewport: viewport)
                     ?? (alongInline ? insets.width : insets.height)
                 let maximum = borderSize(alongInline: alongInline, prefix: "max-", reference: reference, viewport: viewport) ?? 32_768
@@ -5000,7 +5006,7 @@ public struct EBookFixedPage {
              * @param alignment 对齐关键字（支持 `safe` 前缀）。
              * @return 子项相对于网格区域起点的偏移量。
              */
-            func offset(in area: CGFloat, using size: CGFloat, margins: [EBookFlexLayout.Margin], alignment: String) -> CGFloat {
+            func offset(in area: Double, using size: Double, margins: [EBookFlexLayout.Margin], alignment: String) -> Double {
                 let free = area - size - margins[0].value - margins[1].value
                 if margins[0].automatic, free > 0 { return free / (margins[1].automatic ? 2 : 1) }
                 if margins[1].automatic || margins[0].automatic { return margins[0].value }
@@ -5025,8 +5031,8 @@ public struct EBookFixedPage {
          * @param defaultFont 默认字体字号（用于匿名文本项）。
          * @return 构造好的 `GridItem` 度量模型。
          */
-        private func gridItem(_ part: FlowItem, axes: EBookTableAxes, inline: CGFloat?,
-                              resources: Resources, font defaultFont: CGFloat) -> GridItem {
+        private func gridItem(_ part: FlowItem, axes: EBookTableAxes, inline: Double?,
+                              resources: Resources, font defaultFont: Double) -> GridItem {
             var style = part.style
             let mode = axes.mode
             let itemMode = EBookWritingMode.authored(EBookWritingMode.cssValue(in: style)) ?? mode
@@ -5045,7 +5051,7 @@ public struct EBookFixedPage {
             let borders = EBookBoxBorder.insets(for: EBookBoxBorder.resolve(style) { metrics })
             let padSize = axes.dimensions(padding)
             let borderSize = axes.dimensions(borders)
-            let insets = CGSize(width: padSize.width + borderSize.width, height: padSize.height + borderSize.height)
+            let insets = Size2D(width: padSize.width + borderSize.width, height: padSize.height + borderSize.height)
             let marginWords = EBookCSS.words(in: (style["margin"] ?? "0")[...]).map(String.init)
             let margins = EBookBoxCorners.expand((1...4).contains(marginWords.count) ? marginWords : ["0"])
             var edges: [EBookTableAxes.Edge: EBookFlexLayout.Margin] = [:]
@@ -5064,7 +5070,7 @@ public struct EBookFixedPage {
             let intrinsic = part.element.flatMap { element in
                 element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
             }.map(axes.transpose)
-            let natural = intrinsic?.width ?? gridTextSize(part.range, limit: CGSize(width: 32_768, height: 32_768),
+            let natural = intrinsic?.width ?? gridTextSize(part.range, limit: Size2D(width: 32_768, height: 32_768),
                                                            mode: mode, resources: resources).width
             var minimum = natural
             let range = resources.layoutRange(part.range)
@@ -5119,14 +5125,14 @@ public struct EBookFixedPage {
          * @param resources 外部资源回调集。
          * @return 逻辑坐标下的文本尺寸（`width` 为内联跨度，`height` 为块向跨度）。
          */
-        private func gridTextSize(_ range: Range<Int>, limit: CGSize, mode: EBookWritingMode, resources: Resources) -> CGSize {
+        private func gridTextSize(_ range: Range<Int>, limit: Size2D, mode: EBookWritingMode, resources: Resources) -> Size2D {
             let actual = resources.layoutRange(range)
             guard !actual.isEmpty, limit.width > 0, limit.height > 0 else { return .zero }
             if let hb {
                 let vertical = mode != .horizontal
                 guard let size = try? hb.measure(actual, extent: vertical ? limit.height : limit.width, mode: mode) else { return .zero }
                 let width = min(limit.width, ceil(size.width) + 1), height = min(limit.height, ceil(size.height) + 1)
-                return vertical ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+                return vertical ? Size2D(width: Double(height), height: Double(width)) : Size2D(width: Double(width), height: Double(height))
             }
             return .zero
         }
@@ -5176,7 +5182,7 @@ public struct EBookFixedPage {
          * @param resources 外部资源回调集。
          * @return 子树中所有可见非定位媒体的最大内联尺寸。
          */
-        private func tableMediaExtent(in element: EBookChapter.Element, vertical: Bool, resources: Resources) -> CGFloat {
+        private func tableMediaExtent(in element: EBookChapter.Element, vertical: Bool, resources: Resources) -> Double {
             let style = css.declarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden",
                   !["absolute", "fixed"].contains(style["position"]?.lowercased() ?? "") else { return 0 }
@@ -5216,10 +5222,10 @@ public struct EBookFixedPage {
          * @return 表格内容总尺寸、网格体外框矩形与绘制批次列表。
          * @throws 单元格排版出错或任务取消时抛出错误。
          */
-        private func tableBox(_ table: EBookTable, borders: EBookTableBorders, columns: [CGFloat],
-                              frame: CGRect, insets: EBookTableBorders.Insets, minimumBlock: CGFloat,
-                              containing: CGRect, fixedBlock: FixedBlock, clip: CGRect, link: EBookChapter.Link?, resources: Resources,
-                              opacity: CGFloat, measureOnly: Bool) throws -> (size: CGSize, grid: CGRect, paint: [BoxPaint]) {
+        private func tableBox(_ table: EBookTable, borders: EBookTableBorders, columns: [Double],
+                              frame: Rect2D, insets: EBookTableBorders.Insets, minimumBlock: Double,
+                              containing: Rect2D, fixedBlock: FixedBlock, clip: Rect2D, link: EBookChapter.Link?, resources: Resources,
+                              opacity: Double, measureOnly: Bool) throws -> (size: Size2D, grid: Rect2D, paint: [BoxPaint]) {
             let axes = borders.axes
             let inlineSize = axes.transpose(frame.size).width
             let inlineBefore = axes.inlineStart(insets)
@@ -5227,24 +5233,24 @@ public struct EBookFixedPage {
             let totalInsets = axes.dimensions(insets)
             let blockAfter = totalInsets.height - blockBefore
 
-            func cellBox(_ element: EBookChapter.Element, in rect: CGRect, block: CGFloat,
+            func cellBox(_ element: EBookChapter.Element, in rect: Rect2D, block: Double,
                          edges: EBookTableBorders.Insets = .init(), measure: Bool) throws -> BoxLayout {
                 var flow = rect
-                if !axes.vertical { flow.size.height = frame.height }
+                if !axes.vertical { flow = .init(x: flow.minX, y: flow.minY, width: flow.width, height: frame.height) }
                 return try box(element, flow: flow, containing: containing, clip: clip, link: link, resources: resources,
                                parentOpacity: opacity, cellBlockSize: measure ? 0 : block, cellInsets: edges,
                                measureOnly: measure, parentMode: axes.mode, fixedBlock: fixedBlock)
             }
-            func trackSpan(_ tracks: [CGFloat], _ span: Range<Int>, spacing: CGFloat) -> Range<CGFloat> {
-                let start = tracks[span.lowerBound] + CGFloat(span.lowerBound + 1) * spacing
-                let end = tracks[span.upperBound] + CGFloat(span.upperBound) * spacing
+            func trackSpan(_ tracks: [Double], _ span: Range<Int>, spacing: Double) -> Range<Double> {
+                let start = tracks[span.lowerBound] + Double(span.lowerBound + 1) * spacing
+                let end = tracks[span.upperBound] + Double(span.upperBound) * spacing
                 return start..<max(start, end)
             }
-            func measureCell(_ element: EBookChapter.Element, inline: CGFloat,
-                             edges: EBookTableBorders.Insets = .init()) throws -> CGFloat {
+            func measureCell(_ element: EBookChapter.Element, inline: Double,
+                             edges: EBookTableBorders.Insets = .init()) throws -> Double {
                 let budget = axes.vertical ? max(size.width, frame.width) : frame.height
-                let available = axes.transpose(CGSize(width: inline, height: budget))
-                let box = try cellBox(element, in: CGRect(origin: frame.origin, size: available),
+                let available = axes.transpose(Size2D(width: inline, height: budget))
+                let box = try cellBox(element, in: Rect2D(origin: frame.origin, size: available),
                                       block: 0, edges: edges, measure: true)
                 return axes.transpose(box.boxSize).height
             }
@@ -5257,7 +5263,7 @@ public struct EBookFixedPage {
             let blocks = try table.cells.map { cell in
                 let span = trackSpan(columns, cell.columns, spacing: borders.spacing.width)
                 let block = try measureCell(cell.element, inline: span.upperBound - span.lowerBound, edges: borders.insets(for: cell))
-                return max(0, block - CGFloat(cell.rowSpan - 1) * borders.spacing.height)
+                return max(0, block - Double(cell.rowSpan - 1) * borders.spacing.height)
             }
             let dimension = axes.vertical ? "width" : "height"
             let requested = table.rows.map { row in
@@ -5265,16 +5271,16 @@ public struct EBookFixedPage {
                 return max(0, length(style[dimension] ?? style["block-size"] ?? row.attributes[dimension], relative: minimumBlock) ?? 0)
             }
             var rows = EBookTableLayout.rowEdges(for: table, startingAt: captionBefore, requested: requested, cellHeights: blocks)
-            let gaps = CGFloat(table.rowCount + 1) * borders.spacing.height
+            let gaps = Double(table.rowCount + 1) * borders.spacing.height
             let gridMinimum = axes.vertical ? minimumBlock : max(0, minimumBlock - captionBlock)
             let currentGrid = rows.last! - captionBefore + gaps
-            let extra = max(0, gridMinimum - currentGrid) / CGFloat(table.rowCount)
-            for index in rows.indices { rows[index] += CGFloat(index) * extra }
+            let extra = max(0, gridMinimum - currentGrid) / Double(table.rowCount)
+            for index in rows.indices { rows[index] += Double(index) * extra }
             let gridEnd = rows.last! + gaps
-            let logicalSize = CGSize(width: inlineSize, height: gridEnd + captionAfter)
+            let logicalSize = Size2D(width: inlineSize, height: gridEnd + captionAfter)
             let resultSize = axes.transpose(logicalSize)
-            func physical(inline: CGFloat, block: CGFloat, inlineExtent: CGFloat, blockExtent: CGFloat) -> CGRect {
-                axes.physical(CGRect(x: inline, y: block, width: inlineExtent, height: blockExtent),
+            func physical(inline: Double, block: Double, inlineExtent: Double, blockExtent: Double) -> Rect2D {
+                axes.physical(Rect2D(x: inline, y: block, width: inlineExtent, height: blockExtent),
                               in: logicalSize, at: frame.origin)
             }
             let grid = physical(inline: -inlineBefore, block: captionBefore - blockBefore,
@@ -5294,7 +5300,7 @@ public struct EBookFixedPage {
                     let rect = physical(inline: borders.spacing.width, block: span.lowerBound,
                                         inlineExtent: inlineSize - 2 * borders.spacing.width, blockExtent: span.upperBound - span.lowerBound)
                     var layer = Layer(content: .fill(fill, rect), clip: clip, link: nil)
-                    layer.pointerRegion = .paths(fill: CGPath(rect: rect, transform: nil), rule: .winding)
+                    layer.pointerRegion = .paths(fill: BookPath(rect: rect, transform: nil), rule: .nonZero)
                     paint.append(BoxPaint(phase: .background, layers: [layer]))
                 }
             }
@@ -5302,7 +5308,7 @@ public struct EBookFixedPage {
                 let layers: [Layer] = paints.compactMap { path, color in
                     guard path.boundingBoxOfPath.intersects(clip) else { return nil }
                     let fill = Vector.Paint(path: path, source: .color(color))
-                    var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
+                    var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .nonZero, order: [.fill])),
                                       clip: clip, link: nil)
                     layer.pointerRegion = .content
                     return layer
@@ -5347,8 +5353,8 @@ public struct EBookFixedPage {
          * @param link 关联的超链接目标。
          * @return 构造好的 `.imageAlternative` 图层；矩形不可见或变换奇异时返回 `nil`。
          */
-        private func alternativeLayer(_ text: NSAttributedString, rect: CGRect,
-                                             transform: CGAffineTransform = .identity, clip: CGRect,
+        private func alternativeLayer(_ text: NSAttributedString, rect: Rect2D,
+                                             transform: Affine2D = .identity, clip: Rect2D,
                                              link: EBookChapter.Link?) throws -> Layer? {
             guard rect.width > 0, rect.height > 0, clip.intersects(rect.applying(transform)),
                   (transform.a * transform.d - transform.b * transform.c) != 0 else { return nil }
@@ -5356,9 +5362,9 @@ public struct EBookFixedPage {
                 let body = try EBookHBText(text, embedded: [], mode: .horizontal, resources: hb.fonts)
                 let setter = try body.setter(0..<text.length, extent: rect.width)
                 let scale = min(1, rect.height / max(1, setter.lines.first.map { $0.origin.y + $0.descent + $0.leading + 1 } ?? 1))
-                let size = CGSize(width: rect.width / scale, height: rect.height / scale)
+                let size = Size2D(width: rect.width / scale, height: rect.height / scale)
                 let rows = try setter.frame(capacity: size.height).lines
-                let map = CGAffineTransform(scaleX: scale, y: scale)
+                let map = Affine2D(scaleX: scale, y: scale)
                     .concatenating(.init(translationX: rect.minX, y: rect.minY)).concatenating(transform)
                 let alternate = ImageAlternative(rows: rows, size: size, transform: map)
                 return Layer(content: .imageAlternative(alternate), clip: clip, link: link)
@@ -5391,12 +5397,12 @@ public struct EBookFixedPage {
          * @param em 当前字体字号。
          * @return 上、右、下、左四边的解析长度元组。
          */
-        private func edges(_ key: String, style: [String: String], width: CGFloat, em: CGFloat)
-            -> (top: CGFloat, right: CGFloat, bottom: CGFloat, left: CGFloat) {
+        private func edges(_ key: String, style: [String: String], width: Double, em: Double)
+            -> (top: Double, right: Double, bottom: Double, left: Double) {
             let values = style[key]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
             let top = values.first
             let right = values.dropFirst().first ?? top
-            func edge(_ side: String, _ fallback: String?) -> CGFloat {
+            func edge(_ side: String, _ fallback: String?) -> Double {
                 length(style["\(key)-\(side)"] ?? fallback, relative: width, em: em) ?? 0
             }
             return (edge("top", top), edge("right", right), edge("bottom", values.dropFirst(2).first ?? top),
@@ -5417,9 +5423,9 @@ public struct EBookFixedPage {
          * @return 生成的 SVG 绘制图层列表。
          * @throws 资源超限或任务取消时抛出错误。
          */
-        func svg(_ element: EBookChapter.Element, in rect: CGRect, clip: CGRect,
+        func svg(_ element: EBookChapter.Element, in rect: Rect2D, clip: Rect2D,
                  link: EBookChapter.Link?, resources: Resources, stretchesViewBox: Bool = false,
-                 parentOpacity: CGFloat = 1, compositedByBox: Bool = false) throws -> [Layer] {
+                 parentOpacity: Double = 1, compositedByBox: Bool = false) throws -> [Layer] {
             let direction = clips.rightToLeft(element, style: css.svgDeclarations(for: element)) ? "rtl" : "ltr"
             return try svgNode(element, transform: .identity, clip: clip,
                            inherited: ["fill": "black", "stroke": "none", "direction": direction], link: link,
@@ -5455,12 +5461,12 @@ public struct EBookFixedPage {
          * @return 当前子树生成的有序绘制图层列表。
          * @throws 资源节点超限或任务取消时抛出错误。
          */
-        private func svgNode(_ element: EBookChapter.Element, transform: CGAffineTransform, clip: CGRect,
+        private func svgNode(_ element: EBookChapter.Element, transform: Affine2D, clip: Rect2D,
                              inherited: [String: String], link inheritedLink: EBookChapter.Link?,
-                             viewport parentViewport: CGSize, resources: Resources, needsGeometry: Bool = false,
-                             parentOpacity: CGFloat = 1, resourceChain: Set<EBookReference> = [], isMaskSource: Bool = false,
-                             rootViewport: (frame: CGRect, stretchesViewBox: Bool, compositedByBox: Bool)? = nil,
-                             parentViewBox: CGRect? = nil, isMarkerSource: Bool = false, markerClip: CGPath? = nil,
+                             viewport parentViewport: Size2D, resources: Resources, needsGeometry: Bool = false,
+                             parentOpacity: Double = 1, resourceChain: Set<EBookReference> = [], isMaskSource: Bool = false,
+                             rootViewport: (frame: Rect2D, stretchesViewBox: Bool, compositedByBox: Bool)? = nil,
+                             parentViewBox: Rect2D? = nil, isMarkerSource: Bool = false, markerClip: BookPath? = nil,
                              contextPaint: ContextPaint? = nil, instance: UseInstance? = nil,
                              measuring geometry: SVGObjectGeometry? = nil) throws -> [Layer] {
             try Task.checkCancellation()
@@ -5482,7 +5488,7 @@ public struct EBookFixedPage {
             let visible = svgVisibility(style["visibility"])
             let events = SVGPointerEvents.resolve(style["pointer-events"])
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
-            var viewBox = parentViewBox ?? CGRect(origin: .zero, size: parentViewport)
+            var viewBox = parentViewBox ?? Rect2D(origin: .zero, size: parentViewport)
             let em = style["transform"] == nil && element.name != "foreignobject" ? 16 : filterStyle(for: element).em
             let embeddedFrame = element.name == "foreignobject" ? foreignViewport(style, viewport: viewBox.size, em: em) : nil
             let naturalImageSize = element.name == "image" && !staticResource ? element.image.flatMap(resources.imageSize) : nil
@@ -5499,7 +5505,7 @@ public struct EBookFixedPage {
                     instanceRoot: instance?.root, instanceVariables: instance?.variables ?? [:])
             }
 
-            func childLayers(transform: CGAffineTransform, clip: CGRect, view: CGRect, needsGeometry: Bool,
+            func childLayers(transform: Affine2D, clip: Rect2D, view: Rect2D, needsGeometry: Bool,
                              measuring geometry: SVGObjectGeometry? = nil) throws -> [Layer] {
                 let childPaint = style.filter { svgCarriedStyles.contains($0.key) }
                 var childInstance = instance
@@ -5514,18 +5520,18 @@ public struct EBookFixedPage {
                 return layers
             }
 
-            typealias InstanceRenderer = (CGAffineTransform, CGRect, Bool, SVGObjectGeometry?) throws -> [Layer]
-            func referencedInstance() throws -> (translation: CGAffineTransform, render: InstanceRenderer)? {
+            typealias InstanceRenderer = (Affine2D, Rect2D, Bool, SVGObjectGeometry?) throws -> [Layer]
+            func referencedInstance() throws -> (translation: Affine2D, render: InstanceRenderer)? {
                 guard let target = useTarget(style["href"], from: element, in: textLayout.chapter,
                                              resources: textLayout.svgResources),
                       resourceChain.count < 32, !resourceChain.contains(target.reference) else { return nil }
-                let translation = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: viewBox.width) ?? 0,
+                let translation = Affine2D(translationX: svgGeometryLength(style["x"], relative: viewBox.width) ?? 0,
                                                     y: svgGeometryLength(style["y"], relative: viewBox.height) ?? 0)
                 let composer = if let scope = target.scope { try resources.resourceComposer(scope) } else { self }
                 let variables = css.computedVariables(for: element, instanceRoot: instance?.root,
                                                       instanceVariables: instance?.variables ?? [:])
                 var inherited = style.filter { svgCarriedStyles.contains($0.key) }
-                let frame: CGRect?
+                let frame: Rect2D?
                 if target.element.name == "svg" || target.element.name == "symbol" {
                     let own = svgProperties(target.element, css: composer.css.svgDeclarations(for: target.element,
                         instanceRoot: target.element.path, instanceVariables: variables),
@@ -5563,7 +5569,7 @@ public struct EBookFixedPage {
             }
 
             let use = element.name == "use" && objectBox != nil ? try referencedInstance() : nil
-            let referenceBox: CGRect?
+            let referenceBox: Rect2D?
             var containerGeometry: SVGObjectGeometry?
             if let objectBox, use != nil || Self.isTransformGroup(element) {
                 let measured = SVGObjectGeometry(includesStroke: objectBox == .stroke || geometry?.includesStroke == true)
@@ -5581,7 +5587,7 @@ public struct EBookFixedPage {
             }
             guard let local = svgTransform(element, style: style, view: viewBox, em: em,
                                            cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
-                                           shape: embeddedFrame.map { CGPath(rect: $0, transform: nil) },
+                                           shape: embeddedFrame.map { BookPath(rect: $0, transform: nil) },
                                            referenceBox: referenceBox, pageViewport: resources.pageViewport) else { return [] }
             var map = local.concatenating(transform)
             let determinant = map.a * map.d - map.b * map.c
@@ -5593,10 +5599,10 @@ public struct EBookFixedPage {
                       let local = SVGViewport(element, frame: frame, stretchesViewBox: rootViewport?.stretchesViewBox == true,
                                               view: element.path.isEmpty ? rootView : nil) else { return [] }
                 if isSymbol {
-                    func offset(_ value: String?, origin: CGFloat, extent: CGFloat, start: String, end: String,
-                                scale: CGFloat, translation: CGFloat, frameOrigin: CGFloat) -> CGFloat {
+                    func offset(_ value: String?, origin: Double, extent: Double, start: String, end: String,
+                                scale: Double, translation: Double, frameOrigin: Double) -> Double {
                         guard let value else { return 0 }
-                        let coordinate: CGFloat?
+                        let coordinate: Double?
                         switch value {
                         case start: coordinate = origin
                         case "center": coordinate = origin + extent / 2
@@ -5611,14 +5617,14 @@ public struct EBookFixedPage {
                     let y = offset(style["refY"] ?? style["refy"], origin: local.bounds.minY, extent: local.bounds.height,
                                    start: "top", end: "bottom", scale: local.transform.d,
                                    translation: local.transform.ty, frameOrigin: frame.minY)
-                    map = CGAffineTransform(translationX: -x, y: -y).concatenating(map)
+                    map = Affine2D(translationX: -x, y: -y).concatenating(map)
                 }
                 if rootViewport != nil, map.isIdentity {
                     clip = clip.intersection(frame)
                 } else if rootViewport != nil || !["visible", "auto", "initial", "unset"].contains(style["overflow"] ?? "hidden") {
                     // The viewport clip is in the parent space, before the viewBox fits the artwork.
-                    var frameTransform = map
-                    viewportClip = CGPath(rect: frame, transform: &frameTransform)
+                    let frameTransform = map
+                    viewportClip = BookPath(rect: frame, transform: frameTransform)
                 }
                 viewBox = local.bounds
                 map = local.transform.concatenating(map)
@@ -5630,14 +5636,14 @@ public struct EBookFixedPage {
             let usesObjectBounds = clips.usesObjectBounds(style["clip-path"]) || masks.needsObjectBounds(style)
                 || EBookSVGFilters.usesFilter(style["filter"])
             let retainGeometry = needsGeometry || usesObjectBounds
-            func finish(_ content: [Layer], in clipSpace: CGAffineTransform) throws -> [Layer] {
+            func finish(_ content: [Layer], in clipSpace: Affine2D) throws -> [Layer] {
                 var layers = content
                 var groupClip = viewportClip
-                let objectBounds: CGRect
-                var strokeBounds: CGRect = .null
+                let objectBounds: Rect2D
+                var strokeBounds: Rect2D = .null
                 if usesObjectBounds {
                     let local = clipSpace.inverted()
-                    objectBounds = layers.compactMap(\.objectGeometry).reduce(CGRect.null) { bounds, shape in
+                    objectBounds = layers.compactMap(\.objectGeometry).reduce(Rect2D.null) { bounds, shape in
                         bounds.union(EBookSVGClips.map(shape.path, through: shape.transform.concatenating(local)).boundingBoxOfPath)
                     }
                     strokeBounds = objectBounds
@@ -5669,7 +5675,7 @@ public struct EBookFixedPage {
                 }
                 if !visible, !layers.contains(where: \.svgVisible) { return layers }
                 let geometry = EBookMaskImage.Geometry.svg(fill: objectBounds, stroke: strokeBounds,
-                                                                viewport: CGRect(origin: .zero, size: viewport))
+                                                                viewport: Rect2D(origin: .zero, size: viewport))
                 let groupMask = try svgMask(style, bounds: objectBounds, geometry: geometry, viewport: viewport, transform: clipSpace,
                                             clip: clip, resources: resources, chain: resourceChain)
                 let filter: EBookSVGFilters.Plan?
@@ -5708,7 +5714,7 @@ public struct EBookFixedPage {
                 if let textGeometry {
                     try textLayout.appendGeometry(of: textGeometry, in: viewport, transform: map, to: geometry)
                 } else if let frame = embeddedFrame ?? imageFrame {
-                    geometry.fill.addRect(frame, transform: map)
+                    geometry.fill.addPath(BookPath(rect: frame, transform: map))
                 } else if let vector = svgShape(element, viewport: viewport, attributes: style) {
                     geometry.fill.addPath(vector, transform: map)
                     if geometry.includesStroke, let stroke = strokeOutline(vector, style: style, transform: map,
@@ -5743,9 +5749,9 @@ public struct EBookFixedPage {
             }
             if element.name == "foreignobject" {
                 guard let frame = embeddedFrame, !frame.isEmpty else { return [] }
-                let local = CGRect(origin: .zero, size: frame.size)
-                var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY).concatenating(map)
-                let transformedFrame = CGPath(rect: local, transform: &transform)
+                let local = Rect2D(origin: .zero, size: frame.size)
+                let transform = Affine2D(translationX: frame.minX, y: frame.minY).concatenating(map)
+                let transformedFrame = BookPath(rect: local, transform: transform)
                 let clipsContents = style["overflow"] != "visible"
                 if clipsContents {
                     viewportClip = viewportClip.map { $0.intersection(transformedFrame) } ?? transformedFrame
@@ -5757,13 +5763,13 @@ public struct EBookFixedPage {
                                         staticResource: staticResource)
                 let content = try composer.box(element, flow: local, containing: local, clip: localClip, link: link,
                                                resources: resources, parentOpacity: opacity, embeddedRoot: true).layers
-                let ink = content.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                let ink = content.reduce(Rect2D.null) { $0.union($1.paintBounds) }
                 let embedded = Embedded(transform: transform, bounds: ink, selectable: instance == nil && visible, layers: content)
                 var layer = Layer(content: .embedded(embedded), clip: clip, link: link)
                 layer.svgVisible = visible
                 layer.pointerRegion = events.admits(visible: visible)
-                    ? .paths(fill: transformedFrame, rule: .winding) : .excluded
-                if retainGeometry { layer.objectGeometry = (CGPath(rect: frame, transform: nil), map) }
+                    ? .paths(fill: transformedFrame, rule: .nonZero) : .excluded
+                if retainGeometry { layer.objectGeometry = (BookPath(rect: frame, transform: nil), map) }
                 return try finish([layer], in: map)
             }
             if element.name == "image" {
@@ -5776,18 +5782,18 @@ public struct EBookFixedPage {
                         rect: viewport, transform: map, clip: clip, link: link) else { return [] }
                     alternate.svgVisible = visible
                     alternate.pointerRegion = events.admits(visible: visible) ? .content : .excluded
-                    if retainGeometry { alternate.objectGeometry = (CGPath(rect: viewport, transform: nil), map) }
+                    if retainGeometry { alternate.objectGeometry = (BookPath(rect: viewport, transform: nil), map) }
                     return try finish([alternate], in: map)
                 }
                 let fit = style["object-fit"]
                 let position = style["object-position"]
-                let drawing: CGRect
+                let drawing: Rect2D
                 if fit != nil || position != nil {
                     let intrinsic = resources.intrinsicSize(of: ref, natural: natural)
                     let concrete = placeImage(intrinsic, in: viewport, fit: fit, position: position,
                                               em: filterStyle(for: element).em, viewport: resources.pageViewport,
                                               rightToLeft: style["direction"] == "rtl")
-                    drawing = intrinsic.ratio.map { fitSVG(CGSize(width: $0, height: 1), into: concrete,
+                    drawing = intrinsic.ratio.map { fitSVG(Size2D(width: $0, height: 1), into: concrete,
                                                            attributes: element.attributes) } ?? concrete
                 } else {
                     drawing = resources.svgImageHasAspectRatio(ref)
@@ -5801,12 +5807,12 @@ public struct EBookFixedPage {
                 if !events.admits(visible: visible) {
                     layer.pointerRegion = .excluded
                 } else if events == .boundingBox {
-                    layer.pointerRegion = .paths(fill: EBookSVGClips.map(CGPath(rect: viewport, transform: nil), through: map),
-                                                 rule: .winding)
+                    layer.pointerRegion = .paths(fill: EBookSVGClips.map(BookPath(rect: viewport, transform: nil), through: map),
+                                                 rule: .nonZero)
                 } else {
                     layer.pointerRegion = .content
                 }
-                if retainGeometry { layer.objectGeometry = (CGPath(rect: viewport, transform: nil), map) }
+                if retainGeometry { layer.objectGeometry = (BookPath(rect: viewport, transform: nil), map) }
                 return try finish([layer], in: map)
             }
             let definitions = EBookSVGMarkers.properties.compactMap { key in
@@ -5817,7 +5823,7 @@ public struct EBookFixedPage {
             var layers: [Layer] = []
             if let vector, !vector.isEmpty || markerPath != nil {
                 let bounds = vector.boundingBoxOfPath
-                func source(_ key: String, ink: CGRect, opacity: CGFloat, chain: Set<EBookReference>) throws -> Vector.Paint.Source? {
+                func source(_ key: String, ink: Rect2D, opacity: Double, chain: Set<EBookReference>) throws -> Vector.Paint.Source? {
                     guard let value = style[key] else { return nil }
                     return try resolveSVGPaint(value, color: style["color"], bounds: bounds, ink: ink,
                                                opacity: opacity, viewport: viewBox, transform: map, resources: resources,
@@ -5842,7 +5848,7 @@ public struct EBookFixedPage {
                                 try source(key, ink: ink.applying(inverse), opacity: opacity, chain: chain)
                             }
                         }
-                        let markerBounds = artwork.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                        let markerBounds = artwork.reduce(Rect2D.null) { $0.union($1.paintBounds) }
                         if !markerBounds.isEmpty {
                             painting.markers = artwork
                             painting.markerBounds = markerBounds
@@ -5890,20 +5896,20 @@ public struct EBookFixedPage {
          * @throws 资源超限或任务取消时抛出错误。
          */
         private func marker(_ definition: EBookSVGMarkers.Definition, at vertex: EBookSVGMarkers.Vertex,
-                            width: CGFloat, viewport: CGSize, transform: CGAffineTransform, nonScalingStroke: Bool, clip: CGRect,
+                            width: Double, viewport: Size2D, transform: Affine2D, nonScalingStroke: Bool, clip: Rect2D,
                             resources: Resources, chain: Set<EBookReference>, contextPaint: @escaping ContextPaint) throws -> [Layer] {
             guard chain.count < 32, !chain.contains(definition.reference),
                   let size = definition.size(in: viewport),
                   let position = definition.transform(for: vertex, strokeWidth: width, into: transform,
                                                       nonScalingStroke: nonScalingStroke) else { return [] }
-            let frame = CGRect(origin: .zero, size: size)
+            let frame = Rect2D(origin: .zero, size: size)
             guard let local = SVGViewport(definition.element, frame: frame, stretchesViewBox: false),
                   let origin = definition.origin(in: local.bounds) else { return [] }
             let reference = origin.applying(local.transform)
-            var map = CGAffineTransform(translationX: -reference.x, y: -reference.y)
+            let map = Affine2D(translationX: -reference.x, y: -reference.y)
                 .concatenating(position)
             let overflow = definition.style["overflow"] ?? "hidden"
-            let pathClip = overflow == "visible" ? nil : CGPath(rect: frame, transform: &map)
+            let pathClip = overflow == "visible" ? nil : BookPath(rect: frame, transform: map)
             let bounds = clip.intersection(pathClip?.boundingBoxOfPath ?? clip)
             guard !bounds.isEmpty else { return [] }
             let composer = definition.reference.path == textLayout.chapter.reference.path
@@ -5932,8 +5938,8 @@ public struct EBookFixedPage {
          * @return 解析得到的颜料源；颜料为 `"none"` 或无法解析时返回 `nil`。
          * @throws 图案合成失败或任务取消时抛出错误。
          */
-        private func resolveSVGPaint(_ value: String, color currentColor: String?, bounds: CGRect, ink: CGRect,
-                                     opacity: CGFloat, viewport: CGRect, transform: CGAffineTransform, resources: Resources,
+        private func resolveSVGPaint(_ value: String, color currentColor: String?, bounds: Rect2D, ink: Rect2D,
+                                     opacity: Double, viewport: Rect2D, transform: Affine2D, resources: Resources,
                                      chain: Set<EBookReference>, contextPaint: ContextPaint?,
                                      inheritedScope: PaintScope? = nil) throws -> Vector.Paint.Source? {
             if let inheritedScope {
@@ -5972,12 +5978,12 @@ public struct EBookFixedPage {
          * @return 合成成功的 `.pattern` 或 `.empty` 颜料源；地址不指向图案定义时返回 `nil`。
          * @throws 子节点合成超限或任务取消时抛出错误。
          */
-        private func patternPaint(for address: String, bounds: CGRect, viewport: CGRect, transform: CGAffineTransform,
-                                  opacity: CGFloat, resources: Resources, chain: Set<EBookReference>) throws -> Vector.Paint.Source? {
+        private func patternPaint(for address: String, bounds: Rect2D, viewport: Rect2D, transform: Affine2D,
+                                  opacity: Double, resources: Resources, chain: Set<EBookReference>) throws -> Vector.Paint.Source? {
             guard let definition = patterns.definition(for: address, inheritedKeys: svgInheritedStyles, chain: chain) else { return nil }
             guard let tile = definition.tile(in: bounds, viewport: viewport), opacity > 0 else { return .empty }
-            let canvas = CGRect(origin: .zero, size: tile.rect.size)
-            let contentTransform: CGAffineTransform
+            let canvas = Rect2D(origin: .zero, size: tile.rect.size)
+            let contentTransform: Affine2D
             if let viewBox = definition.viewBox {
                 guard let viewport = SVGViewport(viewBox, frame: canvas, attributes: definition.attributes) else { return .empty }
                 contentTransform = viewport.transform
@@ -6006,8 +6012,8 @@ public struct EBookFixedPage {
          * @return 图像资源引用或合成后的 SVG 片段图层；解析失败时返回 `nil`。
          * @throws 片段合成超限或任务取消时抛出错误。
          */
-        private func filterArtwork(_ input: EBookSVGFilters.ImageReference, in frame: CGRect, viewport: CGSize,
-                                   transform: CGAffineTransform, owner: EBookChapter.Element, resources: Resources,
+        private func filterArtwork(_ input: EBookSVGFilters.ImageReference, in frame: Rect2D, viewport: Size2D,
+                                   transform: Affine2D, owner: EBookChapter.Element, resources: Resources,
                                    chain: Set<EBookReference>) throws -> EBookSVGFilters.ImageArtwork? {
             let path = input.origin.chapter.reference.path
             guard let reference = resources.imageReference(input.href, path) ?? EBookReference(href: input.href, from: path)
@@ -6068,9 +6074,9 @@ public struct EBookFixedPage {
          * @return 解析后的裁切路径；无效或无裁切时返回 `nil`。
          * @throws 裁剪文本几何提取失败或任务取消时抛出错误。
          */
-        private func clipPath(for value: String, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
-                              geometry: EBookMaskImage.Geometry, margin: CGRect? = nil, em: CGFloat,
-                              rightToLeft: Bool, resources: Resources) throws -> CGPath? {
+        private func clipPath(for value: String, bounds: Rect2D, viewport: Size2D, transform: Affine2D,
+                              geometry: EBookMaskImage.Geometry, margin: Rect2D? = nil, em: Double,
+                              rightToLeft: Bool, resources: Resources) throws -> BookPath? {
             let coordinates = EBookClipCoordinates(pageViewport: resources.pageViewport, em: em, rightToLeft: rightToLeft)
             return try clips.path(for: value, bounds: bounds, viewport: viewport, transform: transform,
                                   geometry: geometry, margin: margin, coordinates: coordinates) { scope, text, instance, style, viewport in
@@ -6093,8 +6099,8 @@ public struct EBookFixedPage {
          * @return 构造好的 `EBookSVGMask`；未启用蒙版时返回 `nil`。
          * @throws 蒙版内容合成超限或任务取消时抛出错误。
          */
-        private func svgMask(_ style: [String: String], bounds: CGRect, geometry: EBookMaskImage.Geometry,
-                             viewport: CGSize, transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16,
+        private func svgMask(_ style: [String: String], bounds: Rect2D, geometry: EBookMaskImage.Geometry,
+                             viewport: Size2D, transform: Affine2D, clip: Rect2D, em: Double = 16,
                              resources: Resources, chain: Set<EBookReference>) throws -> EBookSVGMask? {
             guard let plans = masks.plans(for: style, objectBounds: bounds, viewport: viewport,
                                           transform: transform, visited: chain) else { return nil }
@@ -6155,7 +6161,7 @@ public struct EBookFixedPage {
             case hb(EBookHBText, NSAttributedString)
 
             func clusters(in range: Range<Int>, string: NSString,
-                          measureAdvance: Bool, vertical: Bool, justifiedTo width: CGFloat? = nil) throws
+                          measureAdvance: Bool, vertical: Bool, justifiedTo width: Double? = nil) throws
                 -> [PositionedText.Cluster] {
                 if case let .hb(body, text) = self {
                     return try body.svgClusters(range, text: text, vertical: vertical, justifiedTo: width)
@@ -6172,7 +6178,7 @@ public struct EBookFixedPage {
         }
 
         /// @brief 将文本的颜料属性值解析为矢量颜料源的回调类型。
-        typealias PaintResolver = (String, String?, CGRect, CGRect, CGFloat) throws -> Vector.Paint.Source?
+        typealias PaintResolver = (String, String?, Rect2D, Rect2D, Double) throws -> Vector.Paint.Source?
         /// @brief 所属电子书章节。
         let chapter: EBookChapter
         /// @brief 所属级联样式表。
@@ -6237,9 +6243,9 @@ public struct EBookFixedPage {
          * @throws 排版或字形追踪出错、任务取消时抛出错误。
          */
         func clipGeometry(for element: EBookChapter.Element, instance: EBookTypography.SVGInstance?, style: [String: String],
-                          viewport: CGSize) throws -> (outline: CGPath, cells: CGPath, referenceBox: CGRect?) {
-            let outline = CGMutablePath()
-            let cells = CGMutablePath()
+                          viewport: Size2D) throws -> (outline: BookPath, cells: BookPath, referenceBox: Rect2D?) {
+            let outline = BookPath()
+            let cells = BookPath()
             let variables: EBookCSS.Variables = switch instance {
             case .clip(let host): css.computedVariables(for: host)
             case .use(_, _, let variables): variables
@@ -6256,7 +6262,7 @@ public struct EBookFixedPage {
                 }
                 let (path, transform) = text.cellOutline
                 if let clip = layer.pathClip {
-                    let glyphs = CGMutablePath()
+                    let glyphs = BookPath()
                     try text.appendOutline(to: glyphs, bitmapClips: bitmapClips)
                     outline.addPath(glyphs.intersection(clip))
                     cells.addPath(EBookSVGClips.map(path, through: transform).intersection(clip))
@@ -6280,7 +6286,7 @@ public struct EBookFixedPage {
          * @return 合并后的对象外包矩形。
          * @throws 提取描边几何失败或任务取消时抛出错误。
          */
-        func bounds(of layers: [Layer], in viewport: CGSize, includingStroke: Bool) throws -> CGRect {
+        func bounds(of layers: [Layer], in viewport: Size2D, includingStroke: Bool) throws -> Rect2D {
             let geometry = SVGObjectGeometry(includesStroke: includingStroke)
             try appendGeometry(of: layers, in: viewport, transform: .identity, to: geometry)
             return geometry.bounds(includingStroke: includingStroke)
@@ -6295,7 +6301,7 @@ public struct EBookFixedPage {
          * @param geometry 目标几何收集器。
          * @throws 提取字形轮廓或任务取消时抛出错误。
          */
-        func appendGeometry(of layers: [Layer], in viewport: CGSize, transform: CGAffineTransform,
+        func appendGeometry(of layers: [Layer], in viewport: Size2D, transform: Affine2D,
                             to geometry: SVGObjectGeometry) throws {
             let paint = EBookTypography.svgPaint.rawValue
             for layer in layers {
@@ -6338,9 +6344,9 @@ public struct EBookFixedPage {
          * @return 生成的文本图层列表。
          * @throws 排版、颜料解析或任务取消时抛出错误。
          */
-        func layers(for element: EBookChapter.Element, style: [String: String], transform: CGAffineTransform,
-                    clip: CGRect, link: EBookChapter.Link?, viewport: CGSize, viewBox: CGRect? = nil,
-                    opacity: CGFloat, asClip: Bool = false,
+        func layers(for element: EBookChapter.Element, style: [String: String], transform: Affine2D,
+                    clip: Rect2D, link: EBookChapter.Link?, viewport: Size2D, viewBox: Rect2D? = nil,
+                    opacity: Double, asClip: Bool = false,
                     instance: EBookTypography.SVGInstance? = nil, instanceRoot: [Int]? = nil,
                     instanceVariables: EBookCSS.Variables = [:], resolvePaint: PaintResolver? = nil) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
@@ -6372,8 +6378,8 @@ public struct EBookFixedPage {
             }
             var positions: [(offset: Int, style: [String: String])] = [(sourceRange.lowerBound, style)]
             var nodes = [(element, sourceRange, style)]
-            var opacitySpans: [(range: Range<Int>, opacity: CGFloat)] = []
-            func collect(_ parent: EBookChapter.Element, style: [String: String], opacity: CGFloat) throws {
+            var opacitySpans: [(range: Range<Int>, opacity: Double)] = []
+            func collect(_ parent: EBookChapter.Element, style: [String: String], opacity: Double) throws {
                 try Task.checkCancellation()
                 for child in children[parent.path, default: []] {
                     let extracted = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
@@ -6403,7 +6409,7 @@ public struct EBookFixedPage {
             let styledRange = layoutRange(sourceRange)
             let mode = EBookTypography.svgWritingMode(in: text, at: styledRange.lowerBound)
             let multiline = source.range(of: "\n", options: [], range: NSRange(sourceRange)).location != NSNotFound
-            let box = viewBox ?? CGRect(origin: .zero, size: viewport)
+            let box = viewBox ?? Rect2D(origin: .zero, size: viewport)
             var wrapping: InlineWrap?
             var shape: ShapeFlow?
             if styledRange.lowerBound < text.length,
@@ -6433,7 +6439,7 @@ public struct EBookFixedPage {
             var hasInteractionStyles = false
             if styledRange.upperBound <= text.length {
                 text.enumerateAttributes(in: NSRange(styledRange)) { attributes, _, stop in
-                    shiftedBaseline = shiftedBaseline || (attributes[EBookTypography.svgBaselineOffset] as? CGFloat ?? 0) != 0
+                    shiftedBaseline = shiftedBaseline || (attributes[EBookTypography.svgBaselineOffset] as? Double ?? 0) != 0
                     hasInteractionStyles = hasInteractionStyles || attributes[EBookTypography.svgPointerDisabled] as? Bool == true
                         || attributes[EBookTypography.svgHidden] as? Bool == true
                     if shiftedBaseline && hasInteractionStyles { stop.pointee = true }
@@ -6451,7 +6457,7 @@ public struct EBookFixedPage {
                                                                    viewBox: box, mode: mode, wrapping: wrapping, shape: shape, ellipsis: ellipsis,
                                                                    bitmapClips: asClip ? bitmapClips : nil)
                 var layers = positioned
-                var opacityRanges: [(Range<Int>, CGFloat)] = []
+                var opacityRanges: [(Range<Int>, Double)] = []
                 if !opacitySpans.isEmpty {
                     let offsets = layers.map { layer in
                         if case .positionedText(let text) = layer.content { return text.cluster?.range.lowerBound ?? Int.max }
@@ -6510,7 +6516,7 @@ public struct EBookFixedPage {
                 if attributes?[EBookTypography.svgPointerDisabled.rawValue] as? Bool == true {
                     layers[index].pointerRegion = .excluded
                 } else if text.warp != nil {
-                    layers[index].pointerRegion = .paths(fill: text.cellOutline.0, rule: .winding)
+                    layers[index].pointerRegion = .paths(fill: text.cellOutline.0, rule: .nonZero)
                 } else {
                     layers[index].pointerRegion = .content
                 }
@@ -6528,11 +6534,11 @@ public struct EBookFixedPage {
          * @param resolve 颜料解析回调。
          * @throws 轮廓提取、颜料解析或任务取消时抛出错误。
          */
-        private func addPaints(to layers: inout [Layer], chunks: [Range<Int>], viewport: CGSize,
-                               transform: CGAffineTransform, splitAt boundaries: Set<Int> = [], resolve: PaintResolver) throws {
+        private func addPaints(to layers: inout [Layer], chunks: [Range<Int>], viewport: Size2D,
+                               transform: Affine2D, splitAt boundaries: Set<Int> = [], resolve: PaintResolver) throws {
             let inverse = transform.inverted()
             // Paint servers on a tspan or textPath use the entire text element's glyph cells.
-            let objectBounds = layers.reduce(CGRect.null) { bounds, layer in
+            let objectBounds = layers.reduce(Rect2D.null) { bounds, layer in
                 guard case .positionedText(let text) = layer.content else { return bounds }
                 let (cell, map) = text.cellOutline
                 return bounds.union(EBookSVGClips.map(cell, through: map.concatenating(inverse)).boundingBoxOfPath)
@@ -6556,13 +6562,13 @@ public struct EBookFixedPage {
          * @param resolve 颜料解析回调。
          * @throws 轮廓提取、颜料解析或任务取消时抛出错误。
          */
-        private func addPaints(to layers: inout [Layer], in range: Range<Int>, viewport: CGSize,
-                               transform: CGAffineTransform, inverse: CGAffineTransform, objectBounds: CGRect,
+        private func addPaints(to layers: inout [Layer], in range: Range<Int>, viewport: Size2D,
+                               transform: Affine2D, inverse: Affine2D, objectBounds: Rect2D,
                                splitAt boundaries: Set<Int>, resolve: PaintResolver) throws {
             struct GlyphGroup {
                 let style: [String: String]
-                let em: CGFloat
-                let outline = CGMutablePath()
+                let em: Double
+                let outline = BookPath()
                 let first: Int
                 var last: Int
             }
@@ -6629,15 +6635,15 @@ public struct EBookFixedPage {
             /// @brief 映射后在布局属性字符串中的起始 UTF-16 偏移。
             let layoutOffset: Int
             /// @brief 沿内联轴显式指定的绝对坐标（横排为 `x`，竖排为 `y`）。
-            var x: CGFloat?
+            var x: Double?
             /// @brief 沿交叉轴显式指定的绝对坐标（横排为 `y`，竖排为 `-x`）。
-            var y: CGFloat?
+            var y: Double?
             /// @brief 内联/交叉轴相对位移（对应 `dx`/`dy`）。
-            var delta = CGPoint.zero
+            var delta = Point2D.zero
             /// @brief 字形独立旋转角（弧度，对应 `rotate`）。
-            var angle: CGFloat = 0
+            var angle: Double = 0
             /// @brief `text-anchor` 对齐比例（0 为 start、0.5 为 middle、1 为 end）。
-            var anchor: CGFloat = 0
+            var anchor: Double = 0
             /// @brief 当前字符是否处于水平从右到左排版方向。
             var rightToLeft = false
             /// @brief 若字符位于 `<textPath>` 内，记录该 `<textPath>` 在 `nodes` 中的索引。
@@ -6653,30 +6659,30 @@ public struct EBookFixedPage {
             /// @brief 所在排版行索引。
             let lineIndex: Int
             /// @brief 当前行相对于文本块首行的块向累积偏移。
-            let blockOffset: CGFloat
+            let blockOffset: Double
             /// @brief 关联的首字符作者定位信息。
             let position: TextPosition
             /// @brief 从同一簇内后续组合记号或连字尾字符顺延过来的相对偏移量。
-            let carry: CGPoint
+            let carry: Point2D
             /// @brief 截至当前簇累计的 `dx` 相对内联位移。
-            let relativeX: CGFloat
+            let relativeX: Double
             /// @brief 由 `dominant-baseline`/`baseline-shift` 产生的基线偏移量。
-            let baselineOffset: CGFloat
+            let baselineOffset: Double
             /// @brief 是否参与行尾对齐与省略宽度统计（行末悬挂空白为 `false`）。
             let alignsLine: Bool
             /// @brief 由竖排步进校正与 `textLength` 调整引入的附加内联位移。
-            var shift: CGFloat = 0
+            var shift: Double = 0
             /// @brief 由竖排步进校正与 `spacingAndGlyphs` 引入的内联缩放比例。
-            var scale: CGFloat = 1
+            var scale: Double = 1
 
             /// @brief 簇在行内的对齐支点横坐标（RTL 取右缘，LTR 取左缘）。
-            var pivot: CGFloat { position.rightToLeft ? glyphs.bounds.maxX : glyphs.bounds.minX }
+            var pivot: Double { position.rightToLeft ? glyphs.bounds.maxX : glyphs.bounds.minX }
             /// @brief 计入相对位移与附加偏移后的簇支点横坐标。
-            var x: CGFloat { pivot + relativeX + shift }
+            var x: Double { pivot + relativeX + shift }
             /// @brief 应用当前位移与缩放后的排印单元格矩形。
-            var cell: CGRect {
+            var cell: Rect2D {
                 let bounds = glyphs.bounds
-                return CGRect(x: x + (bounds.minX - pivot) * scale, y: bounds.minY,
+                return Rect2D(x: x + (bounds.minX - pivot) * scale, y: bounds.minY,
                               width: bounds.width * scale, height: bounds.height)
             }
         }
@@ -6688,7 +6694,7 @@ public struct EBookFixedPage {
             /// @brief 受约束文本在布局字符串中的 UTF-16 范围。
             let range: Range<Int>
             /// @brief 目标内联总步进长度。
-            let advance: CGFloat
+            let advance: Double
             /// @brief 是否为 `spacingAndGlyphs` 模式（同步缩放字形宽度与间距）。
             let scaleGlyphs: Bool
             /// @brief 该范围是否采用水平从右到左方向。
@@ -6700,13 +6706,13 @@ public struct EBookFixedPage {
          */
         private struct InlineWrap {
             /// @brief 每行可用的最大内联排版宽度。
-            let width: CGFloat
+            let width: Double
             /// @brief 是否将超出内联宽度的文本裁切到包装条带内。
             let clips: Bool
             /// @brief 溢出时是否在行末绘制省略号标记（`text-overflow: ellipsis`）。
             let ellipsizes: Bool
             /// @brief 行内对齐锚点比例（0、0.5 或 1）。
-            let anchor: CGFloat
+            let anchor: Double
             /// @brief 是否为水平从右到左排版方向。
             let rightToLeft: Bool
 
@@ -6719,7 +6725,7 @@ public struct EBookFixedPage {
              * @param viewport 参考视口尺寸。
              * @param em 当前字体字号。
              */
-            init?(_ value: String, style: [String: String], mode: EBookWritingMode, viewport: CGSize, em: CGFloat) {
+            init?(_ value: String, style: [String: String], mode: EBookWritingMode, viewport: Size2D, em: Double) {
                 let axis = mode == .horizontal ? viewport.width : viewport.height
                 let size = length(value, relative: axis, em: em)
                     ?? EBookCSSMeasurement(value, nonnegative: true)?.resolve(relative: axis, em: em, viewport: viewport)
@@ -6746,9 +6752,9 @@ public struct EBookFixedPage {
             /// @brief 用于对齐与宽度测量的截止偏移（排除行尾悬挂空白）。
             let alignmentEnd: Int
             /// @brief 区域流排版为该行计算的基准起点坐标；非区域流时为 `nil`。
-            var origin: CGPoint? = nil
+            var origin: Point2D? = nil
             /// @brief 启用两端对齐（`justify`）时该行应拉伸到的目标宽度。
-            var justificationWidth: CGFloat? = nil
+            var justificationWidth: Double? = nil
             /// @brief 区域流中当前行生效的段落对齐配置。
             var alignment: FlowAlignment? = nil
         }
@@ -6768,7 +6774,7 @@ public struct EBookFixedPage {
          */
         private struct ShapeFlow {
             /// @brief 按顺序填充文本的可用矢量路径区域列表（已扣除排除区域）。
-            let areas: [CGPath]
+            let areas: [BookPath]
             /// @brief 容器默认的段落对齐与方向配置。
             let alignment: FlowAlignment
         }
@@ -6778,7 +6784,7 @@ public struct EBookFixedPage {
          */
         private struct FlowAlignment {
             /// @brief 行内起点锚点比例（0 为左/起始，0.5 为居中，1 为右/结束）。
-            let anchor: CGFloat
+            let anchor: Double
             /// @brief 是否为水平从右到左排版方向。
             let rightToLeft: Bool
             /// @brief 是否启用两端对齐（`text-align: justify`）。
@@ -6810,35 +6816,34 @@ public struct EBookFixedPage {
          */
         private struct FlowContour {
             /// @brief 原始区域路径（用于中点内外包含判定）。
-            let path: CGPath
+            let path: BookPath
             /// @brief 展平后的轮廓边集合，每条边按 `top.y <= bottom.y` 排序。
-            let edges: [(top: CGPoint, bottom: CGPoint)]
+            let edges: [(top: Point2D, bottom: Point2D)]
 
             /**
              * @brief 将指定矢量路径展平并收集其所有非退化闭合轮廓边。
              *
              * @param path 目标流区域路径。
              */
-            init(_ path: CGPath) {
+            init(_ path: BookPath) {
                 self.path = path
-                var edges: [(CGPoint, CGPoint)] = []
-                var first: CGPoint?
-                var current: CGPoint?
-                func addEdge(to point: CGPoint) {
+                var edges: [(Point2D, Point2D)] = []
+                var first: Point2D?
+                var current: Point2D?
+                func addEdge(to point: Point2D) {
                     if let current, current != point {
                         edges.append(current.y <= point.y ? (current, point) : (point, current))
                     }
                     current = point
                 }
-                path.flattened(threshold: 0.01).applyWithBlock { raw in
-                    let element = raw.pointee
-                    switch element.type {
-                    case .moveToPoint:
+                path.flattened(threshold: 0.01).forEach { element in
+                switch element {
+                    case .move(let vertex):
                         if let first { addEdge(to: first) }
-                        first = element.points[0]
+                        first = vertex
                         current = first
-                    case .addLineToPoint: addEdge(to: element.points[0])
-                    case .closeSubpath: if let first { addEdge(to: first) }
+                    case .line(let vertex): addEdge(to: vertex)
+                    case .close: if let first { addEdge(to: first) }
                     default: break
                     }
                 }
@@ -6852,10 +6857,10 @@ public struct EBookFixedPage {
              * @param band 候选文本行占据的水平带矩形。
              * @return 从左到右排列的可用水平 `x` 区间数组。
              */
-            func spans(in band: CGRect) -> [Range<CGFloat>] {
+            func spans(in band: Rect2D) -> [Range<Double>] {
                 // Between projections of the contour edges, a vertical segment stays on the same
                 // side of the boundary through the entire line band. Ignore ties at its top and bottom.
-                let cuts: [Range<CGFloat>] = edges.compactMap { top, bottom in
+                let cuts: [Range<Double>] = edges.compactMap { top, bottom in
                     guard top.y < band.maxY - 0.00001, bottom.y > band.minY + 0.00001 else { return nil }
                     if top.y == bottom.y { return min(top.x, bottom.x)..<max(top.x, bottom.x) }
                     let ratio = (bottom.x - top.x) / (bottom.y - top.y)
@@ -6864,9 +6869,9 @@ public struct EBookFixedPage {
                     return min(x1, x2)..<max(x1, x2)
                 }.sorted { $0.lowerBound < $1.lowerBound }
                 var start = band.minX
-                var spans: [Range<CGFloat>] = []
-                func append(to end: CGFloat) {
-                    if end - start > 0.00001, path.contains(CGPoint(x: (start + end) / 2, y: band.midY)) {
+                var spans: [Range<Double>] = []
+                func append(to end: Double) {
+                    if end - start > 0.00001, path.contains(Point2D(x: (start + end) / 2, y: band.midY)) {
                         spans.append(start..<end)
                     }
                 }
@@ -6889,7 +6894,7 @@ public struct EBookFixedPage {
          * @return 解析成功的 `ShapeFlow`；未声明或无有效区域时返回 `nil`。
          * @throws 任务取消时抛出错误。
          */
-        private func shapeFlow(_ style: [String: String], view: CGRect, em: CGFloat,
+        private func shapeFlow(_ style: [String: String], view: Rect2D, em: Double,
                                mode: EBookWritingMode) throws -> ShapeFlow? {
             guard let inside = style["shape-inside"], inside.utf8.count <= 16_384 else { return nil }
             let rtl = mode == .horizontal && style["direction"] == "rtl"
@@ -6897,32 +6902,32 @@ public struct EBookFixedPage {
             func shapes(_ value: String) -> [Substring] {
                 EBookCSS.components(value[...], separatedBy: ",").flatMap { EBookCSS.words(in: $0) }
             }
-            func outline(_ value: Substring) -> (CGPath, [String: String])? {
+            func outline(_ value: Substring) -> (BookPath, [String: String])? {
                 if let url = EBookCSS.address(in: value), url.rest.isEmpty {
                     guard let reference = textPathSource(url.url, in: chapter, css: css, resources: svgResources),
                           let path = svgShape(reference.element, viewport: view.size, attributes: reference.properties),
                           let map = svgTransform(reference.element, style: reference.properties, view: view,
                                                  em: em, cssTransform: reference.authoredTransform, shape: path,
                                                  pageViewport: coords.pageViewport) else { return nil }
-                    let rule: CGPathFillRule = reference.properties["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                    let rule: FillRule = reference.properties["fill-rule"] == "evenodd" ? .evenOdd : .nonZero
                     return (EBookSVGClips.map(path.normalized(using: rule), through: map), reference.properties)
                 }
                 guard let path = EBookSVGClips.basicShape(String(value), in: view, coordinates: coords) else { return nil }
                 return (path, [:])
             }
-            func inset(_ path: CGPath, by distance: CGFloat) -> CGPath {
+            func inset(_ path: BookPath, by distance: Double) -> BookPath {
                 guard distance != 0, !path.isEmpty else { return path }
                 let edge = path.copy(strokingWithWidth: abs(distance) * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
                 return distance > 0 ? path.subtracting(edge) : path.union(edge)
             }
-            var areas: [CGPath] = []
+            var areas: [BookPath] = []
             let padding = max(0, length(style["shape-padding"], em: em) ?? 0)
             for token in shapes(inside).prefix(64) {
                 try Task.checkCancellation()
                 if let (path, _) = outline(token) { areas.append(inset(path, by: padding)) }
             }
             guard !areas.isEmpty else { return nil }
-            var exclusions: CGPath = CGMutablePath()
+            var exclusions: BookPath = BookPath()
             if let subtract = style["shape-subtract"], subtract.utf8.count <= 16_384 {
                 for token in shapes(subtract).prefix(64) {
                     try Task.checkCancellation()
@@ -6948,8 +6953,8 @@ public struct EBookFixedPage {
          * @return 扣除排除区域后的有序流区域路径列表。
          * @throws 任务取消时抛出错误。
          */
-        private func legacyFlowAreas(for element: EBookChapter.Element, style: [String: String], view: CGRect,
-                                     em: CGFloat, instanceRoot: [Int]?, instanceVariables: EBookCSS.Variables) throws -> [CGPath] {
+        private func legacyFlowAreas(for element: EBookChapter.Element, style: [String: String], view: Rect2D,
+                                     em: Double, instanceRoot: [Int]?, instanceVariables: EBookCSS.Variables) throws -> [BookPath] {
             let ownScope = EBookSVGResources.Scope(chapter: chapter, css: css, children: children)
             let pageViewport = chapter.layoutPageSize ?? view.size
             typealias Element = EBookChapter.Element
@@ -6963,14 +6968,14 @@ public struct EBookFixedPage {
                 return (svgProperties(node, css: declarations, inherited: inherited), declarations["transform"] != nil)
             }
             func outline(_ node: Element, in scope: Scope, inherited: [String: String], instance: Instance,
-                         visited: Set<EBookReference>) throws -> CGPath? {
+                         visited: Set<EBookReference>) throws -> BookPath? {
                 try Task.checkCancellation()
                 let (style, cssTransform) = properties(node, in: scope, inherited: inherited, instance: instance)
                 let path = svgShape(node, viewport: view.size, attributes: style)
                 guard let map = svgTransform(node, style: style, view: view, em: em, cssTransform: cssTransform,
                                              shape: path, pageViewport: pageViewport) else { return nil }
                 if let path {
-                    let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                    let rule: FillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .nonZero
                     return EBookSVGClips.map(path.normalized(using: rule), through: map)
                 }
                 let childStyle = style.filter { svgInheritedStyles.contains($0.key) }
@@ -6980,14 +6985,14 @@ public struct EBookFixedPage {
                           !visited.contains(target.reference) else { return nil }
                     let targetScope = target.scope ?? scope
                     let variables = scope.css.computedVariables(for: node, instanceRoot: instance.root, instanceVariables: instance.variables)
-                    let translation = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: view.width, em: em) ?? 0,
+                    let translation = Affine2D(translationX: svgGeometryLength(style["x"], relative: view.width, em: em) ?? 0,
                                                         y: svgGeometryLength(style["y"], relative: view.height, em: em) ?? 0)
                     let region = try outline(target.element, in: targetScope, inherited: childStyle,
                                              instance: (target.element.path, variables), visited: visited.union([target.reference]))
                     return region.map { EBookSVGClips.map($0, through: translation.concatenating(map)) }
                 }
                 guard node.name == "g" || node.name == "flowregionexclude" else { return nil }
-                var union: CGPath = CGMutablePath()
+                var union: BookPath = BookPath()
                 for child in scope.children[node.path, default: []] {
                     if let shape = try outline(child, in: scope, inherited: childStyle, instance: instance, visited: visited) {
                         union = union.union(shape)
@@ -6998,20 +7003,20 @@ public struct EBookFixedPage {
 
             let nodes = children[element.path, default: []]
             let inherited = style.filter { svgInheritedStyles.contains($0.key) }
-            var commonExclusion: CGPath = CGMutablePath()
+            var commonExclusion: BookPath = BookPath()
             for node in nodes where node.name == "flowregionexclude" {
                 if let shape = try outline(node, in: ownScope, inherited: inherited, instance: instance, visited: []) {
                     commonExclusion = commonExclusion.union(shape)
                 }
             }
-            var areas: [CGPath] = []
+            var areas: [BookPath] = []
             for region in nodes where region.name == "flowregion" {
                 try Task.checkCancellation()
                 let (regionStyle, cssTransform) = properties(region, in: ownScope, inherited: inherited, instance: instance)
                 guard let map = svgTransform(region, style: regionStyle, view: view, em: em,
                                              cssTransform: cssTransform, pageViewport: pageViewport) else { continue }
                 let childStyle = regionStyle.filter { svgInheritedStyles.contains($0.key) }
-                var include: [CGPath] = []
+                var include: [BookPath] = []
                 var exclude = commonExclusion
                 for node in children[region.path, default: []] {
                     guard let shape = try outline(node, in: ownScope, inherited: childStyle,
@@ -7026,7 +7031,7 @@ public struct EBookFixedPage {
         }
 
         /// @brief 按给定起始偏移、目标宽度与是否允许溢出来切分下一行的断行器闭包类型。
-        private typealias LineBreaker = (Int, CGFloat, Bool) throws -> (line: LineRange, next: Int)?
+        private typealias LineBreaker = (Int, Double, Bool) throws -> (line: LineRange, next: Int)?
 
         /**
          * @brief 为指定硬换行段落预计算所有合法断行点与紧急断字点，返回可重复调用的行切分闭包。
@@ -7133,7 +7138,7 @@ public struct EBookFixedPage {
                 let nextFallback = afterStart(in: fallback)
                 // The final authored boundary is always available, even for an overlong unbreakable word.
                 let first = breaks[next]
-                var measurements: [Int: CGFloat] = [:]
+                var measurements: [Int: Double] = [:]
                 func fits(_ end: Int) throws -> Bool {
                     if let cached = measurements[end] { return cached <= width + 0.01 }
                     let line = lineRange(from: start, to: end)
@@ -7171,7 +7176,7 @@ public struct EBookFixedPage {
          * @return 换行后的行区间数组。
          * @throws 任务取消时抛出错误。
          */
-        private static func wrappedLines(_ range: Range<Int>, width: CGFloat, typesetter: SVGShaper,
+        private static func wrappedLines(_ range: Range<Int>, width: Double, typesetter: SVGShaper,
                                          text: NSAttributedString, source: NSString, vertical: Bool) throws -> [LineRange] {
             guard !range.isEmpty else { return [.init(drawing: range, alignmentEnd: range.upperBound)] }
             let nextLine = try lineBreaker(for: range, typesetter: typesetter, text: text, source: source, vertical: vertical)
@@ -7199,13 +7204,13 @@ public struct EBookFixedPage {
          * @return 排入区域内的所有定位行区间列表。
          * @throws 任务取消时抛出错误。
          */
-        private static func shapeLines(_ hardLines: [Range<Int>], shape: ShapeFlow, axes: CGAffineTransform,
+        private static func shapeLines(_ hardLines: [Range<Int>], shape: ShapeFlow, axes: Affine2D,
                                        mode: EBookWritingMode, typesetter: SVGShaper,
                                        text: NSAttributedString, source: NSString,
                                        paragraphAlignments: [Int: FlowAlignment], regionBreaks: [Int]) throws -> [LineRange] {
             let vertical = mode != .horizontal
             let reverse = mode == .verticalLeftToRight
-            let advance: CGFloat = reverse ? -1 : 1
+            let advance: Double = reverse ? -1 : 1
             var paragraph = 0
             var offset = hardLines[0].lowerBound
             var nextRegionBreak = regionBreaks.startIndex
@@ -7221,7 +7226,7 @@ public struct EBookFixedPage {
                 guard !bounds.isEmpty, !bounds.isInfinite else { continue }
                 let contour = FlowContour(area)
                 var start = reverse ? bounds.maxY : bounds.minY
-                var lastEmpty: CGFloat?
+                var lastEmpty: Double?
                 while paragraph < hardLines.count, remainingBands > 0 {
                     if nextRegionBreak < regionBreaks.endIndex, offset >= regionBreaks[nextRegionBreak] {
                         nextRegionBreak += 1
@@ -7231,14 +7236,14 @@ public struct EBookFixedPage {
                     try Task.checkCancellation()
                     let hardLine = hardLines[paragraph]
                     if let override = paragraphAlignments[hardLine.lowerBound] { alignment = override }
-                    func fitBand(at begin: CGFloat) throws -> (lines: [LineRange], end: Int, height: CGFloat)? {
+                    func fitBand(at begin: Double) throws -> (lines: [LineRange], end: Int, height: Double)? {
                         var metrics = lineMetrics(at: offset..<offset, in: text, vertical: vertical)
                         while true {
                             let height = max(1, metrics.above + metrics.below)
                             let far = begin + advance * height
                             guard far >= bounds.minY - 0.001, far <= bounds.maxY + 0.001 else { return nil }
                             guard !hardLine.isEmpty else { return ([], offset, height) }
-                            let band = CGRect(x: bounds.minX, y: min(begin, far), width: bounds.width, height: height)
+                            let band = Rect2D(x: bounds.minX, y: min(begin, far), width: bounds.width, height: height)
                             let spans = contour.spans(in: band)
                             let ordered = alignment.rightToLeft ? Array(spans.reversed()) : spans
                             var actual = metrics
@@ -7255,7 +7260,7 @@ public struct EBookFixedPage {
                                 let measure = lineMetrics(hb: hbRow, at: row.drawing, in: text, vertical: vertical)
                                 actual.above = max(actual.above, measure.above)
                                 actual.below = max(actual.below, measure.below)
-                                row.origin = CGPoint(x: span.lowerBound + width * alignment.anchor, y: begin + advance * metrics.above)
+                                row.origin = Point2D(x: span.lowerBound + width * alignment.anchor, y: begin + advance * metrics.above)
                                 row.alignment = alignment
                                 if alignment.justifies, !vertical, fitted.next < hardLine.upperBound { row.justificationWidth = width }
                                 lines.append(row)
@@ -7344,14 +7349,14 @@ public struct EBookFixedPage {
          * @throws 竖排簇塑形过程中任务取消时抛出错误。
          */
         private static func inlineAdvance(in range: Range<Int>, typesetter: SVGShaper, source: NSString,
-                                          vertical: Bool) throws -> CGFloat {
+                                          vertical: Bool) throws -> Double {
             guard !range.isEmpty else { return 0 }
             if !vertical, case let .hb(body, _) = typesetter {
                 return try body.svgRow(range).advance
             }
             let clusters = try typesetter.clusters(in: range, string: source, measureAdvance: true, vertical: vertical)
-            let bounds = clusters.reduce(CGRect.null) { $0.union($1.bounds) }
-            let extra = clusters.reduce(CGFloat.zero) { $0 + $1.bounds.width * ($1.advanceScale - 1) }
+            let bounds = clusters.reduce(Rect2D.null) { $0.union($1.bounds) }
+            let extra = clusters.reduce(Double.zero) { $0 + $1.bounds.width * ($1.advanceScale - 1) }
             return bounds.isNull ? 0 : bounds.width + extra
         }
 
@@ -7373,7 +7378,7 @@ public struct EBookFixedPage {
          * @param em 当前字体字号。
          * @return 构造成功的 `TextPath`；路径无效或无法解析时返回 `nil`。
          */
-        private func textPath(_ style: [String: String], viewBox: CGRect, em: CGFloat) -> TextPath? {
+        private func textPath(_ style: [String: String], viewBox: Rect2D, em: Double) -> TextPath? {
             if let inline = inlineTextPath(style, em: em) { return inline }
             guard let source = textPathSource(style["href"], in: chapter, css: css, resources: svgResources),
                   let shape = svgShape(source.element, viewport: viewBox.size, attributes: source.properties),
@@ -7412,16 +7417,16 @@ public struct EBookFixedPage {
         private func svgPositionedClusters(in sourceRange: Range<Int>,
                                            nodes: [(EBookChapter.Element, Range<Int>, [String: String])],
                                            typesetter: SVGShaper, source: NSString, text: NSAttributedString,
-                                           layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
-                                           link: EBookChapter.Link?, viewBox: CGRect,
+                                           layoutRange: (Range<Int>) -> Range<Int>, transform: Affine2D, clip: Rect2D,
+                                           link: EBookChapter.Link?, viewBox: Rect2D,
                                            mode: EBookWritingMode, wrapping: InlineWrap?, shape: ShapeFlow?,
                                            ellipsis: NSAttributedString?, bitmapClips: BitmapGlyphClips?)
-            throws -> ([Layer], [Range<Int>], CGPath?, [OverflowMarker]) {
+            throws -> ([Layer], [Range<Int>], BookPath?, [OverflowMarker]) {
             let viewport = viewBox.size
             let vertical = mode != .horizontal
             let automaticallyWrapped = wrapping != nil || shape != nil
             // Work in inline/cross coordinates so anchoring, text length and path layout share the same logic.
-            let axes = vertical ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+            let axes = vertical ? Affine2D(rotationAngle: .pi / 2) : .identity
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], [], nil, []) }
             let layoutSource = text.string as NSString
@@ -7462,7 +7467,7 @@ public struct EBookFixedPage {
                 let end = insertionIndex(for: bounds.upperBound)
                 let lists = svgCoordinates.map { textList(style[$0]) }
                 let rotations = textList(style["rotate"]).compactMap(textAngle)
-                var glyphPositions: [Int: CGFloat]?
+                var glyphPositions: [Int: Double]?
                 if start < end, range.contains(entries[start].layoutOffset) {
                     let value = EBookFont.read(text, at: entries[start].layoutOffset)
                     let em = value?.size ?? 16
@@ -7499,7 +7504,7 @@ public struct EBookFixedPage {
                     guard range.contains(layout) else { continue }
                     let font = EBookFont.read(text, at: layout)
                     let em = font?.size ?? 16
-                    func coordinate(_ slot: Int, relative: CGFloat) -> CGFloat? {
+                    func coordinate(_ slot: Int, relative: Double) -> Double? {
                         guard lists[slot].indices.contains(ordinal) else { return nil }
                         return length(String(lists[slot][ordinal]), relative: relative, em: em)
                     }
@@ -7511,12 +7516,12 @@ public struct EBookFixedPage {
                     if let cross, wrapping == nil || entries[index].y == nil { entries[index].y = cross }
                     if wrapping == nil {
                         if let dx = coordinate(2, relative: viewport.width) {
-                            if vertical { entries[index].delta.y = -dx }
-                            else { entries[index].delta.x = dx }
+                            if vertical { entries[index].delta = .init(x: entries[index].delta.x, y: -dx) }
+                            else { entries[index].delta = .init(x: dx, y: entries[index].delta.y) }
                         }
                         if let dy = coordinate(3, relative: viewport.height) {
-                            if vertical { entries[index].delta.x = dy }
-                            else { entries[index].delta.y = dy }
+                            if vertical { entries[index].delta = .init(x: dy, y: entries[index].delta.y) }
+                            else { entries[index].delta = .init(x: entries[index].delta.x, y: dy) }
                         }
                         if !rotations.isEmpty { entries[index].angle = rotations[min(ordinal, rotations.count - 1)] }
                     }
@@ -7531,8 +7536,8 @@ public struct EBookFixedPage {
             }
 
             var resolved: [TextCluster] = []
-            var lineOffset: CGFloat = 0
-            var previousBelow: CGFloat = 0
+            var lineOffset: Double = 0
+            var previousBelow: Double = 0
             let lines: [LineRange]
             if let shape {
                 var alignments: [Int: FlowAlignment] = [:]
@@ -7597,9 +7602,9 @@ public struct EBookFixedPage {
                         }
                     }
                 }
-                var offsets = [CGFloat](repeating: 0, count: clusters.count)
+                var offsets = [Double](repeating: 0, count: clusters.count)
                 if vertical, clusters.contains(where: { $0.advanceScale != 1 }) {
-                    var advance: CGFloat = 0
+                    var advance: Double = 0
                     for index in clusters.indices.sorted(by: { clusters[$0].bounds.minX < clusters[$1].bounds.minX }) {
                         let cluster = clusters[index]
                         offsets[index] = advance
@@ -7609,20 +7614,20 @@ public struct EBookFixedPage {
                 // A combining mark or the trailing part of a ligature can pass a relative adjustment to the next cluster.
                 var entryIndex = insertionIndex(for: actual.lowerBound, inLayout: true)
                 let endIndex = insertionIndex(for: actual.upperBound, inLayout: true)
-                var relativeX: CGFloat = 0
+                var relativeX: Double = 0
                 for (index, cluster) in clusters.enumerated() {
                     try Task.checkCancellation()
                     guard entryIndex < endIndex else { break }
-                    var carry = CGPoint.zero
+                    var carry = Point2D.zero
                     while entryIndex + 1 < endIndex, entries[entryIndex].layoutOffset < cluster.range.lowerBound {
-                        carry.x += entries[entryIndex].delta.x
-                        carry.y += entries[entryIndex].delta.y
+                        carry = .init(x: carry.x + entries[entryIndex].delta.x, y: carry.y)
+                        carry = .init(x: carry.x, y: carry.y + entries[entryIndex].delta.y)
                         entryIndex += 1
                     }
                     let entry = entries[entryIndex]
                     relativeX += carry.x + entry.delta.x
                     let baseline = text.attribute(EBookTypography.svgBaselineOffset, at: cluster.range.lowerBound,
-                                                  effectiveRange: nil) as? CGFloat ?? 0
+                                                  effectiveRange: nil) as? Double ?? 0
                     let block = mode == .verticalLeftToRight ? -lineOffset : lineOffset
                     resolved.append(TextCluster(glyphs: cluster, lineIndex: lineIndex, blockOffset: block,
                                                 position: entry, carry: carry, relativeX: relativeX,
@@ -7633,22 +7638,22 @@ public struct EBookFixedPage {
             }
             if !lengths.isEmpty { try adjustTextLengths(lengths, clusters: &resolved) }
 
-            var chunk: [(text: TextCluster, origin: CGPoint)] = []
+            var chunk: [(text: TextCluster, origin: Point2D)] = []
             var layers: [Layer] = []
             var chunks: [Range<Int>] = []
             var markers: [OverflowMarker] = []
-            var ellipsisGlyph: (cluster: PositionedText.Cluster, baseline: CGFloat)?
-            var enclosing = CGRect.null
-            var cursor = CGPoint.zero
-            var originX: CGFloat = 0
-            var lineStart: CGFloat = 0
-            var lengthShift: CGFloat = 0
-            var anchor: CGFloat = 0
+            var ellipsisGlyph: (cluster: PositionedText.Cluster, baseline: Double)?
+            var enclosing = Rect2D.null
+            var cursor = Point2D.zero
+            var originX: Double = 0
+            var lineStart: Double = 0
+            var lengthShift: Double = 0
+            var anchor: Double = 0
             var anchorDirection = false
             var activePath: Int?
             var activeLine: Int?
             // A kept line break counts in the author’s coordinate lists even though it draws no glyph.
-            var blockOrigin = CGPoint(x: entries.first?.x ?? 0, y: entries.first?.y ?? 0)
+            var blockOrigin = Point2D(x: entries.first?.x ?? 0, y: entries.first?.y ?? 0)
             func finishChunk() throws {
                 guard !chunk.isEmpty else { return }
                 let start = layers.count
@@ -7661,7 +7666,7 @@ public struct EBookFixedPage {
                             string: ellipsis.string as NSString, measureAdvance: true, vertical: vertical)
                         if let cluster = clusters.first {
                             let baseline = ellipsis.attribute(EBookTypography.svgBaselineOffset, at: 0, effectiveRange: nil)
-                                as? CGFloat ?? 0
+                                as? Double ?? 0
                             ellipsisGlyph = (cluster, baseline)
                         }
                     }
@@ -7689,7 +7694,7 @@ public struct EBookFixedPage {
                         }
                         if anchorDirection ? trailing > minimum : trailing < maximum {
                             let x = anchorDirection ? trailing - width : trailing
-                            let map = CGAffineTransform(translationX: x, y: cursor.y + token.baseline)
+                            let map = Affine2D(translationX: x, y: cursor.y + token.baseline)
                                 .scaledBy(x: token.cluster.advanceScale, y: 1)
                                 .translatedBy(x: -token.cluster.bounds.minX, y: 0)
                                 .concatenating(axes).concatenating(transform)
@@ -7714,21 +7719,21 @@ public struct EBookFixedPage {
                     let cluster = text.glyphs
                     let pivot = text.pivot
                     let angle = text.position.angle
-                    var map: CGAffineTransform
+                    var map: Affine2D
                     if let activePath {
                         let offset = (cluster.bounds.midX - pivot) * text.scale
                         let advance = origin.x + shift + offset
                         guard let placement = textPaths[activePath], let sample = placement.path.position(at: advance, anchor: anchor)
                             else { continue }
                         if placement.stretches, let subpath = placement.path.subpath(at: advance, anchor: anchor) {
-                            let strip = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
+                            let strip = Affine2D(translationX: origin.x + shift, y: origin.y)
                                 .rotated(by: angle).scaledBy(x: text.scale, y: 1).translatedBy(x: -pivot, y: 0)
                             let extent = cluster.bounds.applying(strip)
                             let warp = TextWarp(path: placement.path, subpath: subpath, stripTransform: strip,
                                                 pageTransform: transform, advanceBounds: extent.minX...extent.maxX,
                                                 readingAdvance: enclosing.isNull ? advance : enclosing.midX + shift)
                             var positioned = PositionedText(baseline: .zero, transform: .identity, cluster: cluster)
-                            var glyphs: [(CGPath, CGColor)] = []
+                            var glyphs: [(BookPath, CGColor)] = []
                             try positioned.glyphOutlines(bitmapClips: bitmapClips) { outline, attributes in
                                 let value = attributes[TextAttribute.foregroundColor] as AnyObject?
                                 let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
@@ -7741,10 +7746,10 @@ public struct EBookFixedPage {
                                 continue
                             }
                         }
-                        map = CGAffineTransform(translationX: sample.point.x, y: sample.point.y)
+                        map = Affine2D(translationX: sample.point.x, y: sample.point.y)
                             .rotated(by: sample.angle).translatedBy(x: -offset, y: origin.y)
                     } else {
-                        map = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
+                        map = Affine2D(translationX: origin.x + shift, y: origin.y)
                     }
                     map = map.rotated(by: angle).scaledBy(x: text.scale, y: 1)
                         .translatedBy(x: -pivot, y: 0)
@@ -7763,12 +7768,12 @@ public struct EBookFixedPage {
                 let beginsLine = activeLine != text.lineIndex
                 if beginsLine {
                     try finishChunk()
-                    cursor = lines[text.lineIndex].origin ?? CGPoint(x: blockOrigin.x, y: blockOrigin.y + text.blockOffset)
+                    cursor = lines[text.lineIndex].origin ?? Point2D(x: blockOrigin.x, y: blockOrigin.y + text.blockOffset)
                     activePath = nil
                     activeLine = text.lineIndex
                 }
-                cursor.x += text.carry.x
-                cursor.y += text.carry.y
+                cursor = .init(x: cursor.x + text.carry.x, y: cursor.y)
+                cursor = .init(x: cursor.x, y: cursor.y + text.carry.y)
                 let pathChanged = activePath != entry.path
                 let startsPositionedChunk = !automaticallyWrapped && (entry.x != nil || (entry.y != nil && entry.path == nil))
                 if chunk.isEmpty || pathChanged || startsPositionedChunk {
@@ -7780,7 +7785,7 @@ public struct EBookFixedPage {
                         cursor = end.map { $0.applying(axes.inverted()) } ?? .zero
                         activePath = entry.path
                     } else {
-                        cursor.x = trailing
+                        cursor = .init(x: trailing, y: cursor.y)
                     }
                     let flow = lines[text.lineIndex].alignment
                     anchorDirection = flow?.rightToLeft ?? wrapping?.rightToLeft ?? entry.rightToLeft
@@ -7789,37 +7794,37 @@ public struct EBookFixedPage {
                     lineStart = text.pivot
                     lengthShift = text.shift
                     if !automaticallyWrapped {
-                        cursor.x = entry.x ?? cursor.x
+                        cursor = .init(x: entry.x ?? cursor.x, y: cursor.y)
                         if activePath == nil, let cross = entry.y {
-                            cursor.y = cross
-                            blockOrigin.y = cursor.y - text.blockOffset
+                            cursor = .init(x: cursor.x, y: cross)
+                            blockOrigin = .init(x: blockOrigin.x, y: cursor.y - text.blockOffset)
                         }
                     }
                     originX = cursor.x + entry.delta.x
                 }
-                cursor.x += entry.delta.x
-                cursor.y += entry.delta.y
-                let origin = CGPoint(x: cursor.x + text.pivot - lineStart + text.shift - lengthShift,
+                cursor = .init(x: cursor.x + entry.delta.x, y: cursor.y)
+                cursor = .init(x: cursor.x, y: cursor.y + entry.delta.y)
+                let origin = Point2D(x: cursor.x + text.pivot - lineStart + text.shift - lengthShift,
                                      y: cursor.y + text.baselineOffset)
                 if text.alignsLine { enclosing = enclosing.union(text.cell.offsetBy(dx: origin.x - text.x, dy: origin.y)) }
                 chunk.append((text: text, origin: origin))
             }
             try finishChunk()
-            var inlineClip: CGPath?
+            var inlineClip: BookPath?
             if let shape, !layers.isEmpty {
-                let area = shape.areas.reduce(CGMutablePath() as CGPath) { $0.union($1) }
+                let area = shape.areas.reduce(BookPath() as BookPath) { $0.union($1) }
                 inlineClip = EBookSVGClips.map(area, through: transform)
             } else if let wrapping, wrapping.clips, !layers.isEmpty {
-                var map = axes.concatenating(transform)
+                let map = axes.concatenating(transform)
                 let inverse = map.inverted()
-                let crossBounds = clip.isInfinite ? layers.reduce(CGRect.null) { bounds, layer in
+                let crossBounds = clip.isInfinite ? layers.reduce(Rect2D.null) { bounds, layer in
                     guard case .positionedText(let text) = layer.content else { return bounds }
                     return bounds.union(text.cellBounds.applying(inverse))
                 }.insetBy(dx: 0, dy: -32768) : clip.applying(inverse)
                 let fraction = wrapping.rightToLeft ? 1 - wrapping.anchor : wrapping.anchor
-                let strip = CGRect(x: blockOrigin.x - wrapping.width * fraction, y: crossBounds.minY,
+                let strip = Rect2D(x: blockOrigin.x - wrapping.width * fraction, y: crossBounds.minY,
                                    width: wrapping.width, height: crossBounds.height)
-                inlineClip = CGPath(rect: strip, transform: &map)
+                inlineClip = BookPath(rect: strip, transform: map)
             }
             return (layers, chunks, inlineClip, markers)
         }
@@ -7834,16 +7839,16 @@ public struct EBookFixedPage {
          * @return 基线之上（`above`）与基线之下（`below`）的距离元组。
          */
         private static func lineMetrics(hb: HBLine? = nil, at range: Range<Int>, in text: NSAttributedString, vertical: Bool)
-            -> (above: CGFloat, below: CGFloat) {
+            -> (above: Double, below: Double) {
             let offset = min(range.lowerBound, text.length - 1)
             let heightKey = EBookTypography.svgLineHeight
-            var height = text.attribute(heightKey, at: offset, effectiveRange: nil) as? CGFloat ?? 16
+            var height = text.attribute(heightKey, at: offset, effectiveRange: nil) as? Double ?? 16
             text.enumerateAttribute(heightKey, in: NSRange(range)) { value, _, _ in
-                height = max(height, value as? CGFloat ?? 0)
+                height = max(height, value as? Double ?? 0)
             }
             guard !vertical else { return (height / 2, height / 2) }
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
+            var ascent: Double = 0
+            var descent: Double = 0
             if let hb {
                 ascent = hb.ascent
                 descent = hb.descent
@@ -7867,7 +7872,7 @@ public struct EBookFixedPage {
         private func adjustTextLengths(_ lengths: [TextLength], clusters: inout [TextCluster]) throws {
             struct Unit {
                 var range: Range<Int>
-                var bounds: CGRect
+                var bounds: Rect2D
                 let owner: Int?
             }
 
@@ -7883,7 +7888,7 @@ public struct EBookFixedPage {
             }
 
             var owners = [Int?](repeating: nil, count: clusters.count)
-            var advanceChanges = [CGFloat](repeating: 0, count: clusters.count + 1)
+            var advanceChanges = [Double](repeating: 0, count: clusters.count + 1)
             for index in lengths.indices.reversed() {
                 try Task.checkCancellation()
                 let length = lengths[index]
@@ -7891,7 +7896,7 @@ public struct EBookFixedPage {
                 guard !range.isEmpty else { continue }
 
                 var units: [Unit] = []
-                var descendantChange: CGFloat = 0
+                var descendantChange: Double = 0
                 for i in range {
                     if i > range.lowerBound {
                         descendantChange += advanceChanges[i]
@@ -7914,16 +7919,16 @@ public struct EBookFixedPage {
                     if $0.bounds.minX == $1.bounds.minX { return $0.range.lowerBound < $1.range.lowerBound }
                     return $0.bounds.minX < $1.bounds.minX
                 }
-                let bounds = units.reduce(CGRect.null) { $0.union($1.bounds) }
-                var change: CGFloat = 0
+                let bounds = units.reduce(Rect2D.null) { $0.union($1.bounds) }
+                var change: Double = 0
                 if length.scaleGlyphs {
-                    let fixedWidth = units.reduce(CGFloat.zero) { $0 + ($1.owner == nil ? 0 : $1.bounds.width) }
+                    let fixedWidth = units.reduce(Double.zero) { $0 + ($1.owner == nil ? 0 : $1.bounds.width) }
                     let adjustable = bounds.width - fixedWidth
                     if adjustable > 0 {
                         let target = max(length.advance, fixedWidth)
                         let scale = (target - fixedWidth) / adjustable
                         if scale.isFinite {
-                            var fixedPrefix: CGFloat = 0
+                            var fixedPrefix: Double = 0
                             for unit in units {
                                 let left = unit.bounds.minX
                                 let targetLeft = bounds.minX + (left - bounds.minX - fixedPrefix) * scale + fixedPrefix
@@ -7941,15 +7946,15 @@ public struct EBookFixedPage {
                 } else if units.count > 1 {
                     change = length.advance - bounds.width
                     let leading = length.rightToLeft ? units.count - 1 : 0
-                    let step = change / CGFloat(units.count - 1)
+                    let step = change / Double(units.count - 1)
                     for (ordinal, unit) in units.enumerated() {
-                        for i in unit.range { clusters[i].shift += CGFloat(ordinal - leading) * step }
+                        for i in unit.range { clusters[i].shift += Double(ordinal - leading) * step }
                     }
                 }
                 advanceChanges[range.upperBound] += descendantChange + (length.rightToLeft ? -change : change)
             }
 
-            var trailingShift: CGFloat = 0
+            var trailingShift: Double = 0
             for index in clusters.indices {
                 trailingShift += advanceChanges[index]
                 clusters[index].shift += trailingShift
@@ -7971,14 +7976,14 @@ public struct EBookFixedPage {
          * @throws 任务取消时抛出错误。
          */
         private static func authoredGlyphPositions(_ list: [Substring], in range: Range<Int>, source: NSString,
-                                                   typesetter: SVGShaper, em: CGFloat) throws -> [Int: CGFloat]? {
+                                                   typesetter: SVGShaper, em: Double) throws -> [Int: Double]? {
             let coordinates = list.compactMap { Double($0) }
             guard coordinates.count == list.count, coordinates.allSatisfy(\.isFinite) else { return nil }
             let clusters = try typesetter.clusters(in: range, string: source, measureAdvance: false, vertical: false)
             guard clusters.count == coordinates.count,
                   let first = clusters.first, first.range.lowerBound == range.lowerBound else { return nil }
             var confirmsLigature = false
-            var positions: [Int: CGFloat] = [:]
+            var positions: [Int: Double] = [:]
             let tolerance = max(0.015, em * 0.025)
             var authoredOrigin = coordinates[0]
             var shapedOrigin = first.bounds.minX
@@ -8023,16 +8028,16 @@ public struct EBookFixedPage {
      * @return 生成的 `Vector` 绘制描述与 `PointerRegion` 命中区域。
      * @throws 颜料解析失败或任务取消时抛出错误。
      */
-    private static func svgVector(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
-                                  viewport: CGSize, visible: Bool, events: SVGPointerEvents,
-                                  source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> (Vector, PointerRegion) {
+    private static func svgVector(_ path: BookPath, style: [String: String], transform: Affine2D,
+                                  viewport: Size2D, visible: Bool, events: SVGPointerEvents,
+                                  source: (String, Rect2D, Double) throws -> Vector.Paint.Source?) throws -> (Vector, PointerRegion) {
         var map = transform
         let antialiasesEdges: Bool? = switch style["shape-rendering"]?.lowercased() {
         case "crispedges", "optimizespeed": false
         case "geometricprecision": true
         default: nil
         }
-        func paint(_ key: String, outline: CGPath, inHostSpace: Bool = false) throws -> Vector.Paint? {
+        func paint(_ key: String, outline: BookPath, inHostSpace: Bool = false) throws -> Vector.Paint? {
             let opacity = svgOpacity(style["\(key)-opacity"], inheriting: 1) ?? 1
             let ink = inHostSpace ? EBookSVGClips.map(outline, through: transform.inverted()).boundingBoxOfPath
                 : outline.boundingBoxOfPath
@@ -8046,12 +8051,12 @@ public struct EBookFixedPage {
                                     includeUnpainted: includesUnpaintedStroke)
         let filled = try paint("fill", outline: path)
         let stroked = try outline.flatMap { try paint("stroke", outline: $0.path, inHostSpace: $0.inHostSpace) }
-        let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+        let rule: FillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .nonZero
         let region: PointerRegion
         if !acceptsPointer {
             region = .excluded
         } else if events == .boundingBox {
-            region = .paths(fill: CGPath(rect: path.boundingBoxOfPath, transform: &map), rule: .winding)
+            region = .paths(fill: BookPath(rect: path.boundingBoxOfPath, transform: map), rule: .nonZero)
         } else if events.requiresPaint {
             region = .paths(fill: filled?.path, rule: rule, stroke: stroked?.path)
         } else {
@@ -8081,17 +8086,17 @@ public struct EBookFixedPage {
      * @param includesDashPattern 是否应用 `stroke-dasharray`/`stroke-dashoffset`，默认为 `true`。
      * @return 生成的描边轮廓路径及该路径是否已位于宿主页面空间的标志；无需描边或变换奇异时返回 `nil`。
      */
-    private static func strokeOutline(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
-                                      viewport: CGSize, em: CGFloat = 16,
-                                      includeUnpainted: Bool = false, includesDashPattern: Bool = true) -> (path: CGPath, inHostSpace: Bool)? {
+    private static func strokeOutline(_ path: BookPath, style: [String: String], transform: Affine2D,
+                                      viewport: Size2D, em: Double = 16,
+                                      includeUnpainted: Bool = false, includesDashPattern: Bool = true) -> (path: BookPath, inHostSpace: Bool)? {
         let width = strokeWidth(style, viewport: viewport, em: em)
         guard width > 0, includeUnpainted || style["stroke"].map({ $0 != "none" }) == true else { return nil }
-        let cap: CGLineCap = switch style["stroke-linecap"] {
+        let cap: LineCap = switch style["stroke-linecap"] {
         case "round": .round
         case "square": .square
         default: .butt
         }
-        let join: CGLineJoin = switch style["stroke-linejoin"] {
+        let join: LineJoin = switch style["stroke-linejoin"] {
         case "round": .round
         case "bevel": .bevel
         default: .miter
@@ -8116,7 +8121,7 @@ public struct EBookFixedPage {
      * @param em 当前字体字号，默认为 `16`。
      * @return 非负描边线宽。
      */
-    private static func strokeWidth(_ style: [String: String], viewport: CGSize, em: CGFloat = 16) -> CGFloat {
+    private static func strokeWidth(_ style: [String: String], viewport: Size2D, em: Double = 16) -> Double {
         let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
         return strokeLength(style["stroke-width"], relative: diagonal, em: em, nonnegative: true) ?? 1
     }
@@ -8130,7 +8135,7 @@ public struct EBookFixedPage {
      * @param nonnegative 是否限制结果必须非负，默认为 `false`。
      * @return 解析后的有限长度值（绝对值不超过 `32768`）；无效时返回 `nil`。
      */
-    private static func strokeLength(_ value: String?, relative: CGFloat, em: CGFloat, nonnegative: Bool = false) -> CGFloat? {
+    private static func strokeLength(_ value: String?, relative: Double, em: Double, nonnegative: Bool = false) -> Double? {
         if let scalar = length(value, relative: relative, em: em) { return scalar }
         guard let value, let calculation = EBookCSSMeasurement(value, nonnegative: nonnegative)
             ?? EBookCSSMeasurement(value, dimension: .number, nonnegative: nonnegative) else { return nil }
@@ -8145,9 +8150,9 @@ public struct EBookFixedPage {
      * @param style 元素样式字典。
      * @param diagonal 视口归一化对角线长度（供百分比虚线长度使用）。
      * @param em 当前字体字号。
-     * @return 虚线化后的 `CGPath`；未设置虚线、参数无效或段数超过安全阈值时返回原路径。
+     * @return 虚线化后的 `BookPath`；未设置虚线、参数无效或段数超过安全阈值时返回原路径。
      */
-    private static func dashedSVGPath(_ path: CGPath, style: [String: String], diagonal: CGFloat, em: CGFloat) -> CGPath {
+    private static func dashedSVGPath(_ path: BookPath, style: [String: String], diagonal: Double, em: Double) -> BookPath {
         guard let value = style["stroke-dasharray"], value.lowercased() != "none" else { return path }
         let tokens = EBookCSS.components(value[...], separatedBy: ",").flatMap(EBookCSS.words(in:))
         guard !tokens.isEmpty else { return path }
@@ -8164,14 +8169,14 @@ public struct EBookFixedPage {
         pattern = pattern.map { $0 * scale }
         let period = pattern.reduce(0, +)
         guard period.isFinite, period > 0,
-              metric.length / period * CGFloat(pattern.count) <= 131_072 else { return path }
+              metric.length / period * Double(pattern.count) <= 131_072 else { return path }
         let offset = (strokeLength(style["stroke-dashoffset"], relative: diagonal, em: em) ?? 0) * scale
         let phase = offset.isFinite ? offset.truncatingRemainder(dividingBy: period) : 0
         return path.copy(dashingWithPhase: phase < 0 ? phase + period : phase, lengths: pattern)
     }
 
     /**
-     * @brief 将基础 SVG 形状元素（`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`path`）转换为局部 `CGPath`，并可选记录标记顶点。
+     * @brief 将基础 SVG 形状元素（`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`path`）转换为局部 `BookPath`，并可选记录标记顶点。
      *
      * @param element 目标 SVG 形状元素。
      * @param viewport 当前 SVG 视口尺寸（用于解析百分比几何属性）。
@@ -8179,49 +8184,49 @@ public struct EBookFixedPage {
      * @param markers 可选的标记路径收集器，用于记录起止与中间顶点切线方向。
      * @return 生成的矢量路径；元素不是受支持的基本形状或路径数据无效时返回 `nil`。
      */
-    static func svgShape(_ element: EBookChapter.Element, viewport: CGSize,
-                         attributes: [String: String]? = nil, markers: EBookSVGMarkers.Path? = nil) -> CGPath? {
+    static func svgShape(_ element: EBookChapter.Element, viewport: Size2D,
+                         attributes: [String: String]? = nil, markers: EBookSVGMarkers.Path? = nil) -> BookPath? {
         let attributes = attributes ?? element.attributes
-        func x(_ key: String) -> CGFloat { svgGeometryLength(attributes[key], relative: viewport.width) ?? 0 }
-        func y(_ key: String) -> CGFloat { svgGeometryLength(attributes[key], relative: viewport.height) ?? 0 }
-        let origin = CGPoint(x: x("x"), y: y("y"))
-        let size = CGSize(width: max(0, x("width")), height: max(0, y("height")))
-        let rect = CGRect(origin: origin, size: size)
-        func radii() -> (x: CGFloat, y: CGFloat) {
+        func x(_ key: String) -> Double { svgGeometryLength(attributes[key], relative: viewport.width) ?? 0 }
+        func y(_ key: String) -> Double { svgGeometryLength(attributes[key], relative: viewport.height) ?? 0 }
+        let origin = Point2D(x: x("x"), y: y("y"))
+        let size = Size2D(width: max(0, x("width")), height: max(0, y("height")))
+        let rect = Rect2D(origin: origin, size: size)
+        func radii() -> (x: Double, y: Double) {
             let rx = svgGeometryLength(attributes["rx"], relative: viewport.width).flatMap { $0 >= 0 ? $0 : nil }
             let ry = svgGeometryLength(attributes["ry"], relative: viewport.height).flatMap { $0 >= 0 ? $0 : nil }
             return (rx ?? ry ?? 0, ry ?? rx ?? 0)
         }
-        let vector: CGPath?
+        let vector: BookPath?
         switch element.name {
         case "rect":
-            guard !rect.isEmpty else { return CGMutablePath() }
+            guard !rect.isEmpty else { return BookPath() }
             let radius = radii()
             let rx = min(rect.width / 2, radius.x)
             let ry = min(rect.height / 2, radius.y)
             markers?.rectangle(rect, rx: rx, ry: ry)
             if rx == 0 || ry == 0 {
-                vector = CGPath(rect: rect, transform: nil)
+                vector = BookPath(rect: rect, transform: nil)
             } else {
-                vector = CGPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
+                vector = BookPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
             }
         case "circle", "ellipse":
             let radius = svgGeometryLength(attributes["r"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 0
             let resolvedRadii = element.name == "circle" ? (x: radius, y: radius) : radii()
-            guard resolvedRadii.x > 0, resolvedRadii.y > 0 else { return CGMutablePath() }
-            let ellipse = CGRect(x: x("cx") - resolvedRadii.x, y: y("cy") - resolvedRadii.y,
+            guard resolvedRadii.x > 0, resolvedRadii.y > 0 else { return BookPath() }
+            let ellipse = Rect2D(x: x("cx") - resolvedRadii.x, y: y("cy") - resolvedRadii.y,
                                  width: 2 * resolvedRadii.x, height: 2 * resolvedRadii.y)
             markers?.ellipse(ellipse)
-            vector = CGPath(ellipseIn: ellipse, transform: nil)
+            vector = BookPath(ellipseIn: ellipse, transform: nil)
         case "line", "polyline", "polygon":
             let points = element.name == "line" ? [x("x1"), y("y1"), x("x2"), y("y2")] : numbers(attributes["points"] ?? "")
-            let shape = CGMutablePath()
+            let shape = BookPath()
             if points.count >= 4, points.count.isMultiple(of: 2) {
-                let first = CGPoint(x: points[0], y: points[1])
+                let first = Point2D(x: points[0], y: points[1])
                 shape.move(to: first)
                 markers?.move(to: first)
                 for index in stride(from: 2, to: points.count, by: 2) {
-                    let point = CGPoint(x: points[index], y: points[index + 1])
+                    let point = Point2D(x: points[index], y: points[index + 1])
                     shape.addLine(to: point)
                     markers?.line(to: point)
                 }
@@ -8289,13 +8294,13 @@ public struct EBookFixedPage {
      */
     static func supportsSVGTransform(_ element: EBookChapter.Element, style: [String: String],
                                      outerViewport: Bool = false, allowsContainerBox: Bool = false) -> Bool {
-        let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let viewport = Rect2D(x: 0, y: 0, width: 100, height: 100)
         let frame = outerViewport ? viewport : nil
         let usesGeometry = element.name == "image" || EBookMarkup.svgTextRoots.contains(element.name)
             || (allowsContainerBox && (element.name == "use" || Composer.isTransformGroup(element)))
         return svgTransform(element, style: style, view: viewport, em: 16,
                             cssTransform: false, outerFrame: frame,
-                            shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,
+                            shape: element.name == "foreignobject" ? BookPath(rect: viewport, transform: nil) : nil,
                             referenceBox: usesGeometry ? viewport : nil,
                             pageViewport: viewport.size, checking: true) != nil
     }
@@ -8308,8 +8313,8 @@ public struct EBookFixedPage {
      * @param em 当前字体字号。
      * @return 宽高非负的局部视口矩形。
      */
-    private static func foreignViewport(_ style: [String: String], viewport: CGSize, em: CGFloat) -> CGRect {
-        CGRect(x: svgGeometryLength(style["x"], relative: viewport.width, em: em) ?? 0,
+    private static func foreignViewport(_ style: [String: String], viewport: Size2D, em: Double) -> Rect2D {
+        Rect2D(x: svgGeometryLength(style["x"], relative: viewport.width, em: em) ?? 0,
                y: svgGeometryLength(style["y"], relative: viewport.height, em: em) ?? 0,
                width: max(0, svgGeometryLength(style["width"], relative: viewport.width, em: em) ?? 0),
                height: max(0, svgGeometryLength(style["height"], relative: viewport.height, em: em) ?? 0))
@@ -8323,16 +8328,16 @@ public struct EBookFixedPage {
      * @param natural 可选的图像自然尺寸（在仅指定单边或均未指定时用于按宽高比推算）。
      * @return 有效的非空视口矩形；宽高非正或非有限时返回 `nil`。
      */
-    private static func svgImageViewport(_ style: [String: String], viewport: CGSize, natural: CGSize?) -> CGRect? {
+    private static func svgImageViewport(_ style: [String: String], viewport: Size2D, natural: Size2D?) -> Rect2D? {
         let width = svgGeometryLength(style["width"], relative: viewport.width)
         let height = svgGeometryLength(style["height"], relative: viewport.height)
-        var size = CGSize(width: width ?? 0, height: height ?? 0)
+        var size = Size2D(width: width ?? 0, height: height ?? 0)
         if let natural, natural.width > 0, natural.height > 0 {
-            size.width = width ?? height.map { $0 * natural.width / natural.height } ?? natural.width
-            size.height = height ?? width.map { $0 * natural.height / natural.width } ?? natural.height
+            size = .init(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
+                         height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
         }
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
-        return CGRect(x: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
+        return Rect2D(x: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
                       y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0,
                       width: size.width, height: size.height)
     }
@@ -8360,16 +8365,16 @@ public struct EBookFixedPage {
      * @param viewport 页面视口尺寸。
      * @return 解析后的 2D 仿射变换矩阵；语法或参考框无效时返回 `nil`。
      */
-    private static func htmlTransform(_ value: String, style: [String: String], border: CGRect, content: CGRect,
-                                      em: CGFloat, viewport: CGSize) -> CGAffineTransform? {
-        let reference: CGRect
+    private static func htmlTransform(_ value: String, style: [String: String], border: Rect2D, content: Rect2D,
+                                      em: Double, viewport: Size2D) -> Affine2D? {
+        let reference: Rect2D
         switch style["transform-box"]?.lowercased() {
         case "content-box", "fill-box": reference = content
         case nil, "border-box", "stroke-box", "view-box", "initial", "unset", "revert", "revert-layer": reference = border
         default: return nil
         }
         return transformMatrix(value, origin: style["transform-origin"], reference: reference,
-                               defaultOrigin: CGPoint(x: reference.midX, y: reference.midY), em: em, pageViewport: viewport)
+                               defaultOrigin: Point2D(x: reference.midX, y: reference.midY), em: em, pageViewport: viewport)
     }
 
     /**
@@ -8387,12 +8392,12 @@ public struct EBookFixedPage {
      * @param checking 是否处于能力检查模式（跳过真实几何求值）。
      * @return 计算出的仿射变换矩阵；无变换返回 `.identity`，语法无效返回 `nil`。
      */
-    static func svgTransform(_ element: EBookChapter.Element, style: [String: String], view: CGRect,
-                             em: CGFloat, cssTransform: Bool, outerFrame: CGRect? = nil, shape: CGPath? = nil,
-                             referenceBox: CGRect? = nil, pageViewport: CGSize? = nil, checking: Bool = false) -> CGAffineTransform? {
+    static func svgTransform(_ element: EBookChapter.Element, style: [String: String], view: Rect2D,
+                             em: Double, cssTransform: Bool, outerFrame: Rect2D? = nil, shape: BookPath? = nil,
+                             referenceBox: Rect2D? = nil, pageViewport: Size2D? = nil, checking: Bool = false) -> Affine2D? {
         guard let value = transformValue(style) else { return .identity }
         guard let box = SVGTransformBox(style["transform-box"], hasLayoutBox: outerFrame != nil) else { return nil }
-        let reference: CGRect
+        let reference: Rect2D
         switch box {
         case .viewport:
             reference = outerFrame ?? view
@@ -8413,9 +8418,9 @@ public struct EBookFixedPage {
                 } else { reference = fill.isNull ? .zero : fill }
             }
         }
-        let defaultOrigin: CGPoint
+        let defaultOrigin: Point2D
         if cssTransform, outerFrame != nil {
-            defaultOrigin = CGPoint(x: reference.midX, y: reference.midY)
+            defaultOrigin = Point2D(x: reference.midX, y: reference.midY)
         } else if cssTransform || style["transform-box"] != nil {
             defaultOrigin = reference.origin
         } else {
@@ -8437,10 +8442,10 @@ public struct EBookFixedPage {
      * @param defaultViewport 当 `pageViewport` 为 `nil` 时回退使用的默认视口尺寸。
      * @return 有限的 2D 仿射变换矩阵；语法无效或包含非零 Z 深度时返回 `nil`。
      */
-    private static func transformMatrix(_ value: String, origin: String?, reference: CGRect, defaultOrigin: CGPoint,
-                                        em: CGFloat, pageViewport: CGSize?, defaultViewport: CGSize? = nil) -> CGAffineTransform? {
+    private static func transformMatrix(_ value: String, origin: String?, reference: Rect2D, defaultOrigin: Point2D,
+                                        em: Double, pageViewport: Size2D?, defaultViewport: Size2D? = nil) -> Affine2D? {
         guard let matrix = affine(value, reference: reference.size, em: em, pageViewport: pageViewport) else { return nil }
-        let pivot: CGPoint
+        let pivot: Point2D
         if let origin, !["initial", "unset", "revert", "revert-layer"].contains(origin.lowercased()) {
             var positions = EBookCSS.words(in: origin[...])
             if positions.count == 3 {
@@ -8453,12 +8458,12 @@ public struct EBookFixedPage {
                   let position = EBookMaskImage.Position.parse(positions.joined(separator: " "), forBasicShape: true)
             else { return nil }
             let viewport = pageViewport ?? defaultViewport ?? reference.size
-            pivot = CGPoint(x: reference.minX + position.x.offset(freeSpace: reference.width, em: em, viewport: viewport),
+            pivot = Point2D(x: reference.minX + position.x.offset(freeSpace: reference.width, em: em, viewport: viewport),
                             y: reference.minY + position.y.offset(freeSpace: reference.height, em: em, viewport: viewport))
         } else {
             pivot = defaultOrigin
         }
-        let transform = CGAffineTransform(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
+        let transform = Affine2D(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
             .concatenating(.init(translationX: pivot.x, y: pivot.y))
         return [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].allSatisfy(\.isFinite)
             ? transform : nil
@@ -8470,7 +8475,7 @@ public struct EBookFixedPage {
      * @param source 变换函数列表字符串（如 `"translate(10, 20) rotate(45)"`）。
      * @return 组合后的 2D 仿射变换矩阵；语法不受支持或数值非有限时返回 `nil`。
      */
-    static func affine(_ source: String) -> CGAffineTransform? {
+    static func affine(_ source: String) -> Affine2D? {
         affine(source, reference: .zero, em: 16, pageViewport: nil)
     }
 
@@ -8483,20 +8488,20 @@ public struct EBookFixedPage {
      * @param pageViewport 可选的页面视口尺寸（用于解析视口单位）。
      * @return 组合后的有限仿射变换矩阵；存在未知函数、参数错误或非有限结果时返回 `nil`。
      */
-    private static func affine(_ source: String, reference: CGSize, em: CGFloat, pageViewport: CGSize?) -> CGAffineTransform? {
+    private static func affine(_ source: String, reference: Size2D, em: Double, pageViewport: Size2D?) -> Affine2D? {
         guard source.utf8.count <= 16_384 else { return nil }
-        var result = CGAffineTransform.identity
+        var result = Affine2D.identity
         var rest = source.drop(while: { $0.isWhitespace || $0 == "," })
-        func angle(_ value: Substring) -> CGFloat? {
-            transformAngle(value) ?? (EBookCSSMeasurement(String(value), dimension: .angle)?.resolve(relative: 0, em: em)).map { CGFloat($0) }
+        func angle(_ value: Substring) -> Double? {
+            transformAngle(value) ?? (EBookCSSMeasurement(String(value), dimension: .angle)?.resolve(relative: 0, em: em)).map { Double($0) }
         }
-        func distance(_ value: Substring, relative: CGFloat) -> CGFloat? {
+        func distance(_ value: Substring, relative: Double) -> Double? {
             length(String(value), relative: relative, em: em)
                 ?? EBookCSSMeasurement(String(value), allowsViewportUnits: pageViewport != nil)?
                     .resolve(relative: relative, em: em, viewport: pageViewport)
         }
-        func number(_ value: Substring) -> CGFloat? {
-            EBookCSSMeasurement.numberOrPercentage(String(value)).map { CGFloat($0) }
+        func number(_ value: Substring) -> Double? {
+            EBookCSSMeasurement.numberOrPercentage(String(value)).map { Double($0) }
         }
         while !rest.isEmpty {
             guard let function = EBookCSS.filterFunction(in: rest) else { return nil }
@@ -8505,7 +8510,7 @@ public struct EBookFixedPage {
             let split = parts.map(EBookCSS.words)
             guard split.allSatisfy({ !$0.isEmpty }) else { return nil }
             let arguments = split.flatMap { $0 }
-            let step: CGAffineTransform
+            let step: Affine2D
             switch (name, arguments.count) {
             case ("matrix", 6):
                 let values = arguments.compactMap(number)
@@ -8535,7 +8540,7 @@ public struct EBookFixedPage {
             case ("rotate", 3):
                 guard let value = angle(arguments[0]), let x = distance(arguments[1], relative: reference.width),
                       let y = distance(arguments[2], relative: reference.height) else { return nil }
-                step = CGAffineTransform(translationX: x, y: y).rotated(by: value).translatedBy(x: -x, y: -y)
+                step = Affine2D(translationX: x, y: y).rotated(by: value).translatedBy(x: -x, y: -y)
             case ("skew", 1...2), ("skewx", 1):
                 guard let x = angle(arguments[0]),
                       let y = arguments.count == 1 ? 0 : angle(arguments[1]) else { return nil }
@@ -8568,9 +8573,9 @@ public struct EBookFixedPage {
      * @note CSS `path()` 要求完整合法的几何定义；而 SVG `<path d="...">` 在遇错时会保留此前已解析完成的路径段。
      *
      * @param source 路径命令字符串。
-     * @return 完整解析成功的 `CGPath`；语法错误或超过大小限制时返回 `nil`。
+     * @return 完整解析成功的 `BookPath`；语法错误或超过大小限制时返回 `nil`。
      */
-    static func path(_ source: String) -> CGPath? {
+    static func path(_ source: String) -> BookPath? {
         parsePath(source, markers: nil, recover: false)
     }
 
@@ -8579,9 +8584,9 @@ public struct EBookFixedPage {
      *
      * @param source SVG 路径数据字符串。
      * @param markers 可选的标记路径收集器。
-     * @return 解析得到的 `CGPath`（遇到语法错误时截断保留此前完整段）；超出大小上限时返回 `nil`。
+     * @return 解析得到的 `BookPath`（遇到语法错误时截断保留此前完整段）；超出大小上限时返回 `nil`。
      */
-    private static func svgPath(_ source: String, markers: EBookSVGMarkers.Path?) -> CGPath? {
+    private static func svgPath(_ source: String, markers: EBookSVGMarkers.Path?) -> BookPath? {
         guard supportsPathDataSize(source), !Task.isCancelled else { return nil }
         if markers == nil, let path = try? EBookSVGReplay.path(source) { return path }
         // Marker tangents and partial recovery need the host's segment callback.
@@ -8644,9 +8649,9 @@ public struct EBookFixedPage {
         /**
          * @brief 解析一个支持符号、小数点与科学计数法的 SVG 浮点数参数。
          *
-         * @return 解析成功的有限 `CGFloat` 值；格式非法时返回 `nil`。
+         * @return 解析成功的有限 `Double` 值；格式非法时返回 `nil`。
          */
-        mutating func number() -> CGFloat? {
+        mutating func number() -> Double? {
             let start = index
             _ = consume(43) || consume(45)
             var hasDigits = skipDigits()
@@ -8657,7 +8662,7 @@ public struct EBookFixedPage {
                 guard skipDigits() else { return nil }
             }
             guard let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)), value.isFinite else { return nil }
-            return CGFloat(value)
+            return Double(value)
         }
 
         /**
@@ -8665,7 +8670,7 @@ public struct EBookFixedPage {
          *
          * @return `0` 或 `1`；当前字节不是标志位时返回 `nil`。
          */
-        mutating func flag() -> CGFloat? {
+        mutating func flag() -> Double? {
             if consume(48) { return 0 }
             if consume(49) { return 1 }
             return nil
@@ -8673,26 +8678,26 @@ public struct EBookFixedPage {
     }
 
     /**
-     * @brief 解析完整 SVG 路径命令集（`M`/`L`/`H`/`V`/`C`/`S`/`Q`/`T`/`A`/`Z` 及其相对小写变体）为 `CGPath`。
+     * @brief 解析完整 SVG 路径命令集（`M`/`L`/`H`/`V`/`C`/`S`/`Q`/`T`/`A`/`Z` 及其相对小写变体）为 `BookPath`。
      *
      * @param source 路径数据字符串。
      * @param markers 可选的标记路径收集器。
      * @param recover 遇语法错误时是否返回已成功构造的前缀路径（SVG 容错模式），为 `false` 时返回 `nil`。
-     * @return 构造好的 `CGPath` 或在错误/超限时返回 `nil`。
+     * @return 构造好的 `BookPath` 或在错误/超限时返回 `nil`。
      */
-    private static func parsePath(_ source: String, markers: EBookSVGMarkers.Path?, recover: Bool) -> CGPath? {
+    private static func parsePath(_ source: String, markers: EBookSVGMarkers.Path?, recover: Bool) -> BookPath? {
         guard supportsPathDataSize(source) else { return nil }
         var scanner = PathDataScanner(bytes: Array(source.utf8))
-        let path = CGMutablePath()
-        func invalid() -> CGPath? { recover ? path : nil }
+        let path = BookPath()
+        func invalid() -> BookPath? { recover ? path : nil }
         scanner.skipWhitespace()
         guard let firstCommand = scanner.next, firstCommand == 77 || firstCommand == 109 else { return invalid() }
-        var current = CGPoint.zero
-        var first = CGPoint.zero
+        var current = Point2D.zero
+        var first = Point2D.zero
         var command: Character = "M"
-        var lastControl: CGPoint?
+        var lastControl: Point2D?
         var previous = ""
-        var values: [CGFloat] = []
+        var values: [Double] = []
         values.reserveCapacity(7)
         while scanner.next != nil {
             let explicit = scanner.command()
@@ -8737,10 +8742,10 @@ public struct EBookFixedPage {
                 }
             }
             let base = relative ? current : .zero
-            func point(_ i: Int) -> CGPoint { CGPoint(x: base.x + values[i], y: base.y + values[i + 1]) }
-            func reflectedControl() -> CGPoint {
+            func point(_ i: Int) -> Point2D { Point2D(x: base.x + values[i], y: base.y + values[i + 1]) }
+            func reflectedControl() -> Point2D {
                 guard let lastControl else { return current }
-                return CGPoint(x: current.x * 2 - lastControl.x, y: current.y * 2 - lastControl.y)
+                return Point2D(x: current.x * 2 - lastControl.x, y: current.y * 2 - lastControl.y)
             }
             switch operation {
             case "M":
@@ -8754,11 +8759,11 @@ public struct EBookFixedPage {
                 path.addLine(to: current)
                 markers?.line(to: current)
             case "H":
-                current.x = base.x + values[0]
+                current = .init(x: base.x + values[0], y: current.y)
                 path.addLine(to: current)
                 markers?.line(to: current)
             case "V":
-                current.y = base.y + values[0]
+                current = .init(x: current.x, y: base.y + values[0])
                 path.addLine(to: current)
                 markers?.line(to: current)
             case "C", "S":
@@ -8776,7 +8781,7 @@ public struct EBookFixedPage {
                 lastControl = control
             case "A":
                 let end = point(5)
-                guard appendArc(to: path, from: current, end: end, radii: CGSize(width: values[0], height: values[1]),
+                guard appendArc(to: path, from: current, end: end, radii: Size2D(width: values[0], height: values[1]),
                                 rotation: values[2], large: values[3] == 1, sweep: values[4] == 1, markers: markers) else { return invalid() }
                 current = end
             default: return invalid()
@@ -8803,8 +8808,8 @@ public struct EBookFixedPage {
      * @param markers 可选的标记路径收集器。
      * @return 成功追加弧段（或起终点重合/退化直线）时返回 `true`；出现非有限数值时返回 `false`。
      */
-    static func appendArc(to path: CGMutablePath, from start: CGPoint, end: CGPoint, radii: CGSize,
-                          rotation: CGFloat, large: Bool, sweep: Bool, markers: EBookSVGMarkers.Path? = nil) -> Bool {
+    static func appendArc(to path: BookPath, from start: Point2D, end: Point2D, radii: Size2D,
+                          rotation: Double, large: Bool, sweep: Bool, markers: EBookSVGMarkers.Path? = nil) -> Bool {
         if start == end { return true }
         var rx = abs(radii.width)
         var ry = abs(radii.height)
@@ -8813,9 +8818,9 @@ public struct EBookFixedPage {
             markers?.line(to: end)
             return true
         }
-        let midpoint = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-        let local = CGPoint(x: start.x - midpoint.x, y: start.y - midpoint.y)
-            .applying(CGAffineTransform(rotationAngle: -rotation))
+        let midpoint = Point2D(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        let local = Point2D(x: start.x - midpoint.x, y: start.y - midpoint.y)
+            .applying(Affine2D(rotationAngle: -rotation))
         var x = local.x / rx
         var y = local.y / ry
         let scale = hypot(x, y)
@@ -8826,27 +8831,27 @@ public struct EBookFixedPage {
             x /= scale
             y /= scale
         }
-        let side: CGFloat = large == sweep ? -1 : 1
+        let side: Double = large == sweep ? -1 : 1
         let diagonal = min(1, scale)
         let distance = side * sqrt(max(0, 1 - diagonal * diagonal))
         let centerX = (y / diagonal) * distance
         let centerY = (-x / diagonal) * distance
-        let center = CGPoint(x: centerX * rx, y: centerY * ry)
-            .applying(CGAffineTransform(rotationAngle: rotation))
+        let center = Point2D(x: centerX * rx, y: centerY * ry)
+            .applying(Affine2D(rotationAngle: rotation))
         guard rx.isFinite, ry.isFinite, center.x.isFinite, center.y.isFinite else { return false }
         let begin = atan2(y - centerY, x - centerX)
         let finish = atan2(-y - centerY, -x - centerX)
         var delta = finish - begin
         if sweep && delta < 0 { delta += 2 * .pi }
         if !sweep && delta > 0 { delta -= 2 * .pi }
-        let ellipse = CGAffineTransform(translationX: midpoint.x + center.x, y: midpoint.y + center.y)
+        let ellipse = Affine2D(translationX: midpoint.x + center.x, y: midpoint.y + center.y)
             .rotated(by: rotation).scaledBy(x: rx, y: ry)
         path.addRelativeArc(center: .zero, radius: 1, startAngle: begin, delta: delta, transform: ellipse)
         if let markers {
-            func tangent(at angle: CGFloat) -> CGFloat {
-                let rotationMap = CGAffineTransform(rotationAngle: rotation)
-                let direction = sweep ? CGFloat(1) : -1
-                let point = CGPoint(x: -rx * sin(angle) * direction, y: ry * cos(angle) * direction).applying(rotationMap)
+            func tangent(at angle: Double) -> Double {
+                let rotationMap = Affine2D(rotationAngle: rotation)
+                let direction = sweep ? Double(1) : -1
+                let point = Point2D(x: -rx * sin(angle) * direction, y: ry * cos(angle) * direction).applying(rotationMap)
                 return atan2(point.y, point.x)
             }
             markers.append(to: end, outgoing: tangent(at: begin), incoming: tangent(at: finish))

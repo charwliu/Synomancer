@@ -34,7 +34,7 @@ func checkRendering(_ layout: EBookLayout, name: String, fixed: Bool) async thro
     let last = try system.pdfData(for: layout, pages: (count - 1)..<count)
     guard let lastProvider = CGDataProvider(data: last as CFData),
           let single = CGPDFDocument(lastProvider), single.numberOfPages == 1,
-          single.page(at: 1)?.getBoxRect(.mediaBox).size == layout.pages[count - 1].size
+          single.page(at: 1)?.getBoxRect(.mediaBox).size == CGSize(width: layout.pages[count - 1].size.width, height: layout.pages[count - 1].size.height)
     else { throw ProbeError.invalidPDF(name) }
     for invalid in [0..<0, -1..<1, count..<(count + 1)] {
         do {
@@ -45,7 +45,7 @@ func checkRendering(_ layout: EBookLayout, name: String, fixed: Bool) async thro
     let metal = try EBookMetalPageRenderer.makeDefault()
     var maximum = 0.0
     for index in layout.pages.indices {
-        guard let page = document.page(at: index + 1), page.getBoxRect(.mediaBox).size == layout.pages[index].size
+        guard let page = document.page(at: index + 1), page.getBoxRect(.mediaBox).size == CGSize(width: layout.pages[index].size.width, height: layout.pages[index].size.height)
         else { throw ProbeError.invalidPDF(name) }
         let input = EBookNativePage(layout: layout, index: index)
         let cpu: CGImage, gpu: CGImage

@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGMasks.swift
  * @brief 实现 SVG 与 CSS 遮罩的解析、瓦片平铺计算以及基于位图覆盖率的合成裁剪。
@@ -64,7 +68,7 @@ struct EBookSVGMask {
          * @param destination 下层已累积的边界矩形。
          * @return 合成后的有效边界矩形。
          */
-        func bounds(source: CGRect, destination: CGRect) -> CGRect {
+        func bounds(source: Rect2D, destination: Rect2D) -> Rect2D {
             switch self {
             case .add, .exclude: source.union(destination)
             case .subtract: source
@@ -86,11 +90,11 @@ struct EBookSVGMask {
             /// @brief 按平铺规则绘制的位图或外部 SVG 图像引用。
             case image(EBookMaskImage.Tiles, EBookReference)
             /// @brief 按平铺规则绘制的 CSS 渐变及其 `currentColor` 与字体字号。
-            case gradient(EBookMaskImage.Tiles, EBookCSSGradient, CGColor, em: CGFloat)
+            case gradient(EBookMaskImage.Tiles, EBookCSSGradient, CGColor, em: Double)
         }
 
         /// @brief 遮罩在页面坐标系下的有效裁剪路径。
-        let region: CGPath
+        let region: BookPath
         /// @brief 将遮罩像素转换为覆盖率时采用的模式（Alpha 或亮度）。
         let mode: Mode
         /// @brief 亮度模式下是否先将 sRGB 通道反伽马解码至线性 RGB 空间。
@@ -99,7 +103,7 @@ struct EBookSVGMask {
         let artwork: Artwork
 
         /// @brief 当前遮罩内容在页面坐标系下的外接矩形；若 SVG 图层为空则返回 `.null`。
-        var bounds: CGRect {
+        var bounds: Rect2D {
             if case .svg(let layers) = artwork, layers.isEmpty { return .null }
             return region.boundingBoxOfPath
         }
@@ -122,7 +126,7 @@ struct EBookSVGMask {
     /// @brief 绘制整个遮罩树所需的总光栅化遍数。
     private let rasterPasses: Int
     /// @brief 所有遮罩层合成后的总有效边界矩形。
-    let bounds: CGRect
+    let bounds: Rect2D
 
     /**
      * @brief 使用给定遮罩图层列表构造遮罩对象，并预先汇总嵌套深度、光栅化遍数与总边界。
@@ -133,7 +137,7 @@ struct EBookSVGMask {
         self.sources = sources
         var depth = 1
         var rasterPasses = 0
-        var bounds: CGRect = .null
+        var bounds: Rect2D = .null
         for (index, source) in sources.reversed().enumerated() {
             let content = source.content?.bounds ?? .null
             bounds = index == 0 ? content : source.composite.bounds(source: content, destination: bounds)
@@ -164,12 +168,12 @@ struct EBookSVGMask {
      * @param drawImage 绘制位图或外部图像遮罩的回调，参数依次为资源引用、目标矩形、位图上下文与解码尺寸。
      * @return 成功应用遮罩时返回 `true`；若有效交集为空或无法分配位图则返回 `false`。
      */
-    func apply(in context: CGContext, within source: CGRect, pixelLimit: Int?,
-               drawSVG: ([EBookFixedPage.Layer], CGContext, CGFloat, Int) -> Void,
-               drawImage: (EBookReference, CGRect, CGContext, CGFloat) -> Void) -> Bool {
-        let rect = source.intersection(bounds).intersection(context.boundingBoxOfClipPath)
+    func apply(in context: CGContext, within source: Rect2D, pixelLimit: Int?,
+               drawSVG: ([EBookFixedPage.Layer], CGContext, Double, Int) -> Void,
+               drawImage: (EBookReference, Rect2D, CGContext, Double) -> Void) -> Bool {
+        let rect = source.intersection(bounds).intersection(context.bookClip)
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite else { return false }
-        let transform = context.userSpaceToDeviceSpaceTransform
+        let transform = context.bookDevice
         let targetWidth = max(1, rect.width * hypot(transform.a, transform.b))
         let targetHeight = max(1, rect.height * hypot(transform.c, transform.d))
         guard targetWidth.isFinite, targetHeight.isFinite else { return false }
@@ -177,7 +181,7 @@ struct EBookSVGMask {
         // Bound concurrent storage by depth and total pixel work by the number of passes.
         let limit = pixelLimit ?? max(1, min(4_194_304, 10_000_000 / depth, 16_777_216 / max(1, rasterPasses)))
         let scale = min(1, 4096 / targetWidth, 4096 / targetHeight,
-                        sqrt(CGFloat(limit) / targetWidth / targetHeight))
+                        sqrt(Double(limit) / targetWidth / targetHeight))
         let width = max(1, Int((targetWidth * scale).rounded(.down)))
         let height = max(1, Int((targetHeight * scale).rounded(.down)))
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -196,15 +200,15 @@ struct EBookSVGMask {
                 continue
             }
             bitmap.saveGState()
-            bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            bitmap.translateBy(x: 0, y: CGFloat(height))
-            bitmap.scaleBy(x: CGFloat(width) / rect.width, y: -CGFloat(height) / rect.height)
+            bitmap.clear(Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)))
+            bitmap.translateBy(x: 0, y: Double(height))
+            bitmap.scaleBy(x: Double(width) / rect.width, y: -Double(height) / rect.height)
             bitmap.translateBy(x: -rect.minX, y: -rect.minY)
             if !single {
                 bitmap.addPath(content.region)
                 bitmap.clip()
             }
-            let scale = max(CGFloat(width) / rect.width, CGFloat(height) / rect.height)
+            let scale = max(Double(width) / rect.width, Double(height) / rect.height)
             switch content.artwork {
             case .svg(let layers):
                 drawSVG(layers, bitmap, scale, limit)
@@ -308,9 +312,9 @@ struct EBookMaskImage {
      */
     enum Geometry {
         /// @brief SVG 元素的填充盒、描边盒与视口盒。
-        case svg(fill: CGRect, stroke: CGRect, viewport: CGRect)
+        case svg(fill: Rect2D, stroke: Rect2D, viewport: Rect2D)
         /// @brief HTML 元素的边框盒、内边距盒、内容盒及圆角信息。
-        case html(border: CGRect, padding: CGRect, content: CGRect, corners: EBookBoxCorners)
+        case html(border: Rect2D, padding: Rect2D, content: Rect2D, corners: EBookBoxCorners)
 
         /**
          * @brief 返回指定参考盒类型对应的局部矩形。
@@ -318,7 +322,7 @@ struct EBookMaskImage {
          * @param box 目标参考盒类型。
          * @return 对应的局部坐标矩形。
          */
-        func rect(for box: Box) -> CGRect {
+        func rect(for box: Box) -> Rect2D {
             switch self {
             case let .svg(fill, stroke, viewport):
                 switch box {
@@ -341,10 +345,10 @@ struct EBookMaskImage {
          * @param box 目标参考盒类型。
          * @return 局部坐标系下的裁剪路径；矩形为空时返回空路径。
          */
-        func path(for box: Box) -> CGPath {
+        func path(for box: Box) -> BookPath {
             let rect = rect(for: box)
-            guard !rect.isEmpty else { return CGMutablePath() }
-            guard case let .html(border, _, _, corners) = self else { return CGPath(rect: rect, transform: nil) }
+            guard !rect.isEmpty else { return BookPath() }
+            guard case let .html(border, _, _, corners) = self else { return BookPath(rect: rect, transform: nil) }
             if rect == border { return corners.path(in: border) }
             let insets = EBookBoxInsets(top: rect.minY - border.minY, right: border.maxX - rect.maxX,
                                              bottom: border.maxY - rect.maxY, left: rect.minX - border.minX)
@@ -400,7 +404,7 @@ struct EBookMaskImage {
          */
         struct Anchor {
             /// @brief 相对剩余空间的比例位置（0 表示起点，0.5 表示居中，1 表示终点）。
-            let edge: CGFloat
+            let edge: Double
             /// @brief 相对参考边缘的额外长度或百分比偏移量。
             var length: EBookCSSMeasurement?
             /// @brief 指示偏移量是否从终点边向内计算（如 `right 10px` 或 `bottom 5%`）。
@@ -417,7 +421,7 @@ struct EBookMaskImage {
              * @param rightToLeft 是否处于从右到左的布局环境。
              * @return 从定位区域起点算起的坐标偏移量。
              */
-            func offset(freeSpace: CGFloat, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false) -> CGFloat {
+            func offset(freeSpace: Double, em: Double, viewport: Size2D? = nil, rightToLeft: Bool = false) -> Double {
                 let extra = length?.resolve(relative: freeSpace, em: em, viewport: viewport) ?? 0
                 let mirrored = rightToLeft && mirrorsInRightToLeft
                 return freeSpace * (mirrored ? 1 - edge : edge) + (fromEnd != mirrored ? -extra : extra)
@@ -564,13 +568,13 @@ struct EBookMaskImage {
          * @param cover 为 `true` 时使用 `cover` 适配，否则使用 `contain` 适配。
          * @return 适配后的瓦片尺寸。
          */
-        private func fitting(ratio: CGFloat?, in box: CGSize, cover: Bool = false) -> CGSize {
+        private func fitting(ratio: Double?, in box: Size2D, cover: Bool = false) -> Size2D {
             guard let ratio else { return box }
             let widthAtFullHeight = box.height * ratio
             if cover ? widthAtFullHeight < box.width : widthAtFullHeight > box.width {
-                return CGSize(width: box.width, height: box.width / ratio)
+                return Size2D(width: box.width, height: box.width / ratio)
             }
-            return CGSize(width: widthAtFullHeight, height: box.height)
+            return Size2D(width: widthAtFullHeight, height: box.height)
         }
 
         /**
@@ -584,9 +588,9 @@ struct EBookMaskImage {
          * @param repeatY 垂直方向重复模式。
          * @return 解析后的瓦片宽高；尺寸退化时返回 `.zero`。
          */
-        func resolve(intrinsic: EBookImageIntrinsicSize?, in box: CGRect, em: CGFloat, viewport: CGSize?,
-                     repeatX: Repeat, repeatY: Repeat) -> CGSize {
-            let size: CGSize
+        func resolve(intrinsic: EBookImageIntrinsicSize?, in box: Rect2D, em: Double, viewport: Size2D?,
+                     repeatX: Repeat, repeatY: Repeat) -> Size2D {
+            let size: Size2D
             var autoWidth = false
             var autoHeight = false
             let ratio = intrinsic?.ratio
@@ -603,11 +607,11 @@ struct EBookMaskImage {
                 let height = authoredHeight ?? (hasSpecifiedSize ? nil : intrinsic?.height)
                 switch (width, height) {
                 case let (width?, height?):
-                    size = CGSize(width: width, height: height)
+                    size = Size2D(width: width, height: height)
                 case let (width?, nil):
-                    size = CGSize(width: width, height: ratio.map { width / $0 } ?? intrinsic?.height ?? box.height)
+                    size = Size2D(width: width, height: ratio.map { width / $0 } ?? intrinsic?.height ?? box.height)
                 case let (nil, height?):
-                    size = CGSize(width: ratio.map { height * $0 } ?? intrinsic?.width ?? box.width, height: height)
+                    size = Size2D(width: ratio.map { height * $0 } ?? intrinsic?.width ?? box.width, height: height)
                 case (nil, nil):
                     size = fitting(ratio: ratio, in: box.size)
                 }
@@ -621,7 +625,7 @@ struct EBookMaskImage {
                 if repeatX == .round, repeatY != .round, autoHeight { height *= width / size.width }
                 if repeatY == .round, repeatX != .round, autoWidth { width *= height / size.height }
             }
-            return CGSize(width: width, height: height)
+            return Size2D(width: width, height: height)
         }
     }
 
@@ -658,13 +662,13 @@ struct EBookMaskImage {
      */
     struct Tiles {
         /// @brief 首个瓦片在元素局部坐标系中的位置与尺寸。
-        let first: CGRect
+        let first: Rect2D
         /// @brief 平铺周期尺寸（含 `space` 间隔）；非重复绘制时为 `.zero`。
-        let tileSize: CGSize
+        let tileSize: Size2D
         /// @brief 映射到页面坐标系后的有效绘制裁剪路径。
-        let region: CGPath
+        let region: BookPath
         /// @brief 从元素局部坐标系到页面坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
 
         /**
          * @brief 判断页面坐标系下的给定点是否落在任一有效瓦片内部。
@@ -672,11 +676,11 @@ struct EBookMaskImage {
          * @param point 页面坐标系中的测试点。
          * @return 点位于裁剪区域且命中实际瓦片绘制区时返回 `true`。
          */
-        func contains(_ point: CGPoint) -> Bool {
+        func contains(_ point: Point2D) -> Bool {
             guard region.contains(point) else { return false }
             let local = point.applying(transform.inverted())
             guard tileSize != .zero else { return first.contains(local) }
-            func offset(_ value: CGFloat, period: CGFloat) -> CGFloat {
+            func offset(_ value: Double, period: Double) -> Double {
                 let remainder = value.truncatingRemainder(dividingBy: period)
                 return remainder < 0 ? remainder + period : remainder
             }
@@ -691,11 +695,11 @@ struct EBookMaskImage {
          * @param limit 单次离屏瓦片光栅化允许的最大像素预算。
          * @param paint 实际绘制单个瓦片内容的回调，参数依次为绘制矩形、目标上下文与建议解码尺寸。
          */
-        func draw(in context: CGContext, limit: Int, paint: (CGRect, CGContext, CGFloat) -> Void) {
+        func draw(in context: CGContext, limit: Int, paint: (Rect2D, CGContext, Double) -> Void) {
             context.saveGState()
             defer { context.restoreGState() }
             context.concatenate(transform)
-            let device = context.userSpaceToDeviceSpaceTransform
+            let device = context.bookDevice
             let scaleX = hypot(device.a, device.b)
             let scaleY = hypot(device.c, device.d)
             let decodeSize = max(first.width * scaleX, first.height * scaleY)
@@ -705,30 +709,30 @@ struct EBookMaskImage {
                 return
             }
             // A period below one sample needs a raster representation at the device's sampling rate.
-            let period = CGSize(width: max(tileSize.width, 1 / scaleX), height: max(tileSize.height, 1 / scaleY))
+            let period = Size2D(width: max(tileSize.width, 1 / scaleX), height: max(tileSize.height, 1 / scaleY))
             guard period.width.isFinite, period.height.isFinite else { return }
             let targetWidth = max(1, period.width * scaleX)
             let targetHeight = max(1, period.height * scaleY)
             guard targetWidth.isFinite, targetHeight.isFinite else { return }
             let factor = min(1, 4096 / targetWidth, 4096 / targetHeight,
-                             sqrt(CGFloat(limit) / targetWidth / targetHeight))
+                             sqrt(Double(limit) / targetWidth / targetHeight))
             let width = max(1, Int((targetWidth * factor).rounded(.down)))
             let height = max(1, Int((targetHeight * factor).rounded(.down)))
             guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
                   let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                          bytesPerRow: 0, space: sRGB,
                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-            bitmap.translateBy(x: 0, y: CGFloat(height))
-            bitmap.scaleBy(x: CGFloat(width) / period.width, y: -CGFloat(height) / period.height)
+            bitmap.translateBy(x: 0, y: Double(height))
+            bitmap.scaleBy(x: Double(width) / period.width, y: -Double(height) / period.height)
             let sampleX = period.width / tileSize.width
             let sampleY = period.height / tileSize.height
             guard sampleX.isFinite, sampleY.isFinite else { return }
             bitmap.scaleBy(x: sampleX, y: sampleY)
-            paint(CGRect(origin: .zero, size: first.size), bitmap, max(1, decodeSize * factor))
+            paint(Rect2D(origin: .zero, size: first.size), bitmap, max(1, decodeSize * factor))
             guard let image = bitmap.makeImage() else { return }
             context.translateBy(x: first.minX, y: first.minY + period.height)
             context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(origin: .zero, size: period), byTiling: true)
+            context.draw(image, in: Rect2D(origin: .zero, size: period), byTiling: true)
         }
     }
 
@@ -745,9 +749,9 @@ struct EBookMaskImage {
      * @param positioningArea 可选的显式定位区域覆盖值；为 `nil` 时按 `origin` 取盒。
      * @return 计算出的平铺方案；若定位区为空、变换不可逆或无可见绘制区域则返回 `nil`。
      */
-    func tiles(intrinsic: EBookImageIntrinsicSize?, geometry: Geometry, transform: CGAffineTransform,
-               visible: CGRect, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false,
-               positioningArea: CGRect? = nil) -> Tiles? {
+    func tiles(intrinsic: EBookImageIntrinsicSize?, geometry: Geometry, transform: Affine2D,
+               visible: Rect2D, em: Double, viewport: Size2D? = nil, rightToLeft: Bool = false,
+               positioningArea: Rect2D? = nil) -> Tiles? {
         let positioning = positioningArea ?? geometry.rect(for: origin)
         let determinant = transform.a * transform.d - transform.b * transform.c
         guard !positioning.isEmpty, determinant.isFinite, determinant != 0 else { return nil }
@@ -757,8 +761,8 @@ struct EBookMaskImage {
                                 repeatX: horizontal, repeatY: vertical)
         guard tile.width > 0, tile.height > 0, tile.width.isFinite, tile.height.isFinite else { return nil }
 
-        func axis(_ repeatMode: Repeat, _ anchor: Position.Anchor, start: CGFloat, extent: CGFloat, tile: CGFloat)
-            -> (first: CGFloat, step: CGFloat?) {
+        func axis(_ repeatMode: Repeat, _ anchor: Position.Anchor, start: Double, extent: Double, tile: Double)
+            -> (first: Double, step: Double?) {
             if repeatMode == .space {
                 let count = (extent / tile).rounded(.down)
                 if count >= 2 { return (start, max(tile, (extent - tile) / (count - 1))) }
@@ -769,18 +773,18 @@ struct EBookMaskImage {
         let x = axis(horizontal, position.x, start: positioning.minX, extent: positioning.width, tile: tile.width)
         let y = axis(vertical, position.y, start: positioning.minY, extent: positioning.height, tile: tile.height)
         guard x.first.isFinite, y.first.isFinite else { return nil }
-        let first = CGRect(origin: CGPoint(x: x.first, y: y.first), size: tile)
+        let first = Rect2D(origin: Point2D(x: x.first, y: y.first), size: tile)
         if x.step == nil {
-            painting = painting.intersection(CGRect(x: first.minX, y: painting.minY, width: tile.width, height: painting.height))
+            painting = painting.intersection(Rect2D(x: first.minX, y: painting.minY, width: tile.width, height: painting.height))
         }
         if y.step == nil {
-            painting = painting.intersection(CGRect(x: painting.minX, y: first.minY, width: painting.width, height: tile.height))
+            painting = painting.intersection(Rect2D(x: painting.minX, y: first.minY, width: painting.width, height: tile.height))
         }
         guard !painting.isEmpty else { return nil }
         let repeating = !first.contains(painting) && (x.step != nil || y.step != nil)
-        let tileSize = repeating ? CGSize(width: x.step ?? tile.width, height: y.step ?? tile.height) : .zero
+        let tileSize = repeating ? Size2D(width: x.step ?? tile.width, height: y.step ?? tile.height) : .zero
         return Tiles(first: first, tileSize: tileSize,
-                     region: EBookSVGClips.map(CGPath(rect: painting, transform: nil), through: transform), transform: transform)
+                     region: EBookSVGClips.map(BookPath(rect: painting, transform: nil), through: transform), transform: transform)
     }
 }
 
@@ -809,11 +813,11 @@ final class EBookSVGMasks {
         /// @brief 对应的 `<mask>` DOM 元素。
         let element: Element
         /// @brief 映射到页面坐标系的遮罩裁剪区域路径。
-        let region: CGPath
+        let region: BookPath
         /// @brief 渲染遮罩子内容时使用的仿射变换矩阵。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 解析遮罩子内容百分比长度时使用的视口尺寸。
-        let viewport: CGSize
+        let viewport: Size2D
         /// @brief 最终生效的遮罩覆盖率提取模式。
         let mode: Mode
         /// @brief 是否依据继承的 `color-interpolation: linearRGB` 执行线性亮度转换。
@@ -892,7 +896,7 @@ final class EBookSVGMasks {
     /// @brief 可选的跨文档 SVG 资源管理器。
     private let resources: EBookSVGResources?
     /// @brief 已通过顶层校验的 `<mask>` 引用及其验证视口缓存。
-    private var validated: [EBookReference: CGSize] = [:]
+    private var validated: [EBookReference: Size2D] = [:]
     /// @brief 校验阶段剩余可遍历的节点预算。
     private var remainingValidationNodes = maximumExpandedNodes
 
@@ -941,7 +945,7 @@ final class EBookSVGMasks {
      * @param viewport 当前渲染视口尺寸。
      * @return 无遮罩或所有引用的遮罩层均受支持时返回 `true`。
      */
-    func supports(_ properties: [String: String], viewport: CGSize) -> Bool {
+    func supports(_ properties: [String: String], viewport: Size2D) -> Bool {
         supports(properties, in: page, viewport: viewport, visited: [])
     }
 
@@ -999,7 +1003,7 @@ final class EBookSVGMasks {
      * @param visited 已进入的 `<mask>` 引用集合，用于避免循环引用。
      * @return 无遮罩时返回 `nil`；语法不受支持时返回空数组；否则返回逐层 `(plan, composite)` 列表。
      */
-    func plans(for properties: [String: String], objectBounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
+    func plans(for properties: [String: String], objectBounds: Rect2D, viewport: Size2D, transform: Affine2D,
                visited: Set<EBookReference>) -> [(plan: Plan?, composite: EBookSVGMask.Composite)]? {
         switch Self.source(properties) {
         case .none: return nil
@@ -1057,32 +1061,32 @@ final class EBookSVGMasks {
      * @param visited 已访问的 `<mask>` 引用集合。
      * @return 构建成功时返回 `DefinitionPlan`；若触发循环、超深或区域为空则返回 `nil`。
      */
-    private func plan(for definition: MaskDefinition, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
-                      transform: CGAffineTransform, visited: Set<EBookReference>) -> DefinitionPlan? {
+    private func plan(for definition: MaskDefinition, mode: Mode?, objectBounds: Rect2D, viewport: Size2D,
+                      transform: Affine2D, visited: Set<EBookReference>) -> DefinitionPlan? {
         let (reference, scope, element) = definition
         guard visited.count < Self.maximumDepth, !visited.contains(reference) else { return nil }
         let objectRegion = usesObjectBounds(element)
         let objectContent = Self.usesObjectContent(element)
         guard !(objectRegion || objectContent) || !objectBounds.isEmpty else { return nil }
         let style = scope.properties(of: element)
-        let size = objectRegion ? CGSize(width: 1, height: 1) : viewport
+        let size = objectRegion ? Size2D(width: 1, height: 1) : viewport
         let x = EBookFixedPage.length(style["x"] ?? "-10%", relative: size.width) ?? 0
         let y = EBookFixedPage.length(style["y"] ?? "-10%", relative: size.height) ?? 0
         let width = EBookFixedPage.length(style["width"] ?? "120%", relative: size.width) ?? 0
         let height = EBookFixedPage.length(style["height"] ?? "120%", relative: size.height) ?? 0
         guard width > 0, height > 0 else { return nil }
         let fractionToPage = if objectRegion || objectContent {
-            CGAffineTransform(translationX: objectBounds.minX, y: objectBounds.minY)
+            Affine2D(translationX: objectBounds.minX, y: objectBounds.minY)
                 .scaledBy(x: objectBounds.width, y: objectBounds.height).concatenating(transform)
         } else { transform }
         let regionTransform = objectRegion ? fractionToPage : transform
-        let rect = CGRect(x: x, y: y, width: width, height: height)
-        let region = EBookSVGClips.map(CGPath(rect: rect, transform: nil), through: regionTransform)
+        let rect = Rect2D(x: x, y: y, width: width, height: height)
+        let region = EBookSVGClips.map(BookPath(rect: rect, transform: nil), through: regionTransform)
         let mode = mode ?? style["mask-type"].flatMap(Mode.init(rawValue:)) ?? .luminance
         let linear = inheritedColorInterpolation(at: element.path, in: scope) == "linearrgb"
         return DefinitionPlan(reference: reference, scope: scope, element: element, region: region,
                               transform: objectContent ? fractionToPage : transform,
-                              viewport: objectContent ? CGSize(width: 1, height: 1) : viewport,
+                              viewport: objectContent ? Size2D(width: 1, height: 1) : viewport,
                               mode: mode, linearLuminance: linear)
     }
 
@@ -1095,7 +1099,7 @@ final class EBookSVGMasks {
      * @param visited 已访问的 `<mask>` 引用集合，用于检测循环引用。
      * @return 所有引用遮罩均合法且受支持时返回 `true`。
      */
-    private func supports(_ properties: [String: String], in origin: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
+    private func supports(_ properties: [String: String], in origin: Scope, viewport: Size2D, visited: Set<EBookReference>) -> Bool {
         switch Self.source(properties) {
         case .none: return true
         case .unsupported: return false
@@ -1123,12 +1127,12 @@ final class EBookSVGMasks {
      * @param visited 已访问的 `<mask>` 引用集合。
      * @return 该 `<mask>` 定义及其子元素均受支持且未超预算时返回 `true`。
      */
-    private func supports(_ definition: MaskDefinition, in origin: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
+    private func supports(_ definition: MaskDefinition, in origin: Scope, viewport: Size2D, visited: Set<EBookReference>) -> Bool {
         let (reference, scope, element) = definition
         guard remainingValidationNodes > 0, visited.count < Self.maximumDepth,
               !visited.contains(reference), !Task.isCancelled else { return false }
         remainingValidationNodes -= 1
-        let contentViewport = Self.usesObjectContent(element) ? CGSize(width: 1, height: 1) : viewport
+        let contentViewport = Self.usesObjectContent(element) ? Size2D(width: 1, height: 1) : viewport
         if visited.isEmpty, validated[reference] == contentViewport { return true }
         let own = scope.properties(of: element)
         if let type = own["mask-type"], Mode(rawValue: type) == nil { return false }
@@ -1154,7 +1158,7 @@ final class EBookSVGMasks {
      * @param visited 已访问的 `<mask>` 引用集合。
      * @return 所有子节点均受支持且未超出节点预算时返回 `true`。
      */
-    private func supportsChildren(of parent: Element, in scope: Scope, viewport: CGSize, visited: Set<EBookReference>) -> Bool {
+    private func supportsChildren(of parent: Element, in scope: Scope, viewport: Size2D, visited: Set<EBookReference>) -> Bool {
         for child in scope.children[parent.path, default: []] {
             if ["defs", "mask", "clippath", "title", "desc", "metadata"].contains(child.name) { continue }
             guard remainingValidationNodes > 0 else { return false }

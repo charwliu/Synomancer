@@ -94,7 +94,7 @@ import CoreGraphics
             let first = sheets[0], second = sheets[1]
             let transform = context.ctm
             if first.origin == second.origin, first.clip == nil, let clip = second.clip,
-               first.page.layout.pages[first.page.index].continuation?.frame == clip,
+               first.page.layout.pages[first.page.index].continuation?.frame.cg == clip,
                transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) {
                 do {
                     if let spread = try EBookTextSpreadSnapshot(leading: first.page, following: second.page,

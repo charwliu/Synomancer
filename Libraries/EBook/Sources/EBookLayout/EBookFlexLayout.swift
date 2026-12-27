@@ -1,3 +1,6 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookFlexLayout.swift
  * @brief 实现基于 CSS 逻辑轴的弹性盒（Flexbox）属性展开、尺寸分配与盒模型排布算法。
@@ -32,7 +35,7 @@ struct EBookFlexLayout {
      * @param string 待解析的 CSS 数值字符串。
      * @return 解析得到的非负浮点因子；格式非法或为负值时返回 `nil`。
      */
-    private static func factor(_ string: String) -> CGFloat? {
+    private static func factor(_ string: String) -> Double? {
         guard let number = EBookCSSMeasurement(string, dimension: .number) else { return nil }
         let value = number.resolve(relative: 0, em: 16)
         return value >= 0 ? value : nil
@@ -126,13 +129,13 @@ struct EBookFlexLayout {
         /**
          * @brief 在物理尺寸与弹性逻辑尺寸之间进行转置。
          *
-         * 弹性布局中的 `CGSize` 约定以 `width` 表示主轴尺寸、`height` 表示交叉轴尺寸。
+         * 弹性布局中的 `Size2D` 约定以 `width` 表示主轴尺寸、`height` 表示交叉轴尺寸。
          *
          * @param size 待转置的尺寸。
          * @return 转置后的尺寸。
          */
-        func transpose(_ size: CGSize) -> CGSize {
-            mainIsHorizontal ? size : CGSize(width: size.height, height: size.width)
+        func transpose(_ size: Size2D) -> Size2D {
+            mainIsHorizontal ? size : Size2D(width: size.height, height: size.width)
         }
 
         /**
@@ -143,12 +146,12 @@ struct EBookFlexLayout {
          * @param origin 容器在物理坐标系下的原点位置。
          * @return 对应的物理坐标系矩形。
          */
-        func physical(_ rect: CGRect, within size: CGSize, at origin: CGPoint) -> CGRect {
+        func physical(_ rect: Rect2D, within size: Size2D, at origin: Point2D) -> Rect2D {
             let main = reverse ? size.width - rect.maxX : rect.minX
             let cross = wrapReverse ? size.height - rect.maxY : rect.minY
-            let logicalRect = row ? CGRect(x: main, y: cross, width: rect.width, height: rect.height)
-                : CGRect(x: cross, y: main, width: rect.height, height: rect.width)
-            let logicalSize = row ? size : CGSize(width: size.height, height: size.width)
+            let logicalRect = row ? Rect2D(x: main, y: cross, width: rect.width, height: rect.height)
+                : Rect2D(x: cross, y: main, width: rect.height, height: rect.width)
+            let logicalSize = row ? size : Size2D(width: size.height, height: size.width)
             return logical.physical(logicalRect, in: logicalSize, at: origin)
         }
 
@@ -181,7 +184,7 @@ struct EBookFlexLayout {
      */
     struct Margin {
         /// @brief 外边距的固定长度值，默认为 `0`。
-        var value: CGFloat = 0
+        var value: Double = 0
         /// @brief 是否为 `auto` 自动外边距，默认为 `false`。
         var automatic = false
     }
@@ -191,9 +194,9 @@ struct EBookFlexLayout {
      */
     struct Limits {
         /// @brief 允许的最小尺寸，默认为 `0`。
-        var minimum: CGFloat = 0
+        var minimum: Double = 0
         /// @brief 允许的最大尺寸，默认为 `32_768`。
-        var maximum: CGFloat = 32_768
+        var maximum: Double = 32_768
 
         /**
          * @brief 将给定尺寸裁剪到 `[minimum, maximum]` 区间内。
@@ -201,7 +204,7 @@ struct EBookFlexLayout {
          * @param value 待裁剪的原始尺寸。
          * @return 满足上下界约束后的尺寸值。
          */
-        func clamp(_ value: CGFloat) -> CGFloat { max(minimum, min(maximum, value)) }
+        func clamp(_ value: Double) -> Double { max(minimum, min(maximum, value)) }
     }
 
     /**
@@ -209,9 +212,9 @@ struct EBookFlexLayout {
      */
     struct Item {
         /// @brief 解析后的主轴基础尺寸（`flex-basis`）。
-        let basis: CGFloat
+        let basis: Double
         /// @brief 主轴方向的内边距与边框占位之和，用于计算加权收缩因子。
-        let mainPadding: CGFloat
+        let mainPadding: Double
         /// @brief 主轴方向的最小/最大尺寸限制。
         let mainLimits: Limits
         /// @brief 交叉轴方向的最小/最大尺寸限制。
@@ -221,15 +224,15 @@ struct EBookFlexLayout {
         /// @brief 交叉轴起点与终点外边距（固定长度为 2）。
         let crossMargins: [Margin]
         /// @brief 弹性增长系数（`flex-grow`）。
-        let grow: CGFloat
+        let grow: Double
         /// @brief 弹性收缩系数（`flex-shrink`）。
-        let shrink: CGFloat
+        let shrink: Double
         /// @brief 显式指定的交叉轴尺寸；为 `nil` 时由布局阶段按需测量。
-        let crossSize: CGFloat?
+        let crossSize: Double?
         /// @brief 交叉轴对齐关键字（来自 `align-self` 或容器 `align-items`）。
         let alignment: String
         /// @brief 可选的基线距交叉轴起点的偏移量，用于基线对齐计算。
-        var baseline: CGFloat? = nil
+        var baseline: Double? = nil
 
         /**
          * @brief 构造一个弹性子项描述。
@@ -243,8 +246,8 @@ struct EBookFlexLayout {
          * @param alignment 交叉轴对齐方式字符串。
          * @param style 子项计算后的 CSS 声明字典，用于提取 `flex-grow` 与 `flex-shrink`。
          */
-        init(basis: CGFloat, mainPadding: CGFloat, mainLimits: Limits, crossLimits: Limits,
-             margins: (main: [Margin], cross: [Margin]), crossSize: CGFloat?, alignment: String, style: [String: String]) {
+        init(basis: Double, mainPadding: Double, mainLimits: Limits, crossLimits: Limits,
+             margins: (main: [Margin], cross: [Margin]), crossSize: Double?, alignment: String, style: [String: String]) {
             self.basis = basis
             self.mainPadding = mainPadding
             self.mainLimits = mainLimits
@@ -258,19 +261,19 @@ struct EBookFlexLayout {
         }
 
         /// @brief 经主轴上下限裁剪后的假设主轴尺寸（hypothetical main size）。
-        var hypothetical: CGFloat { mainLimits.clamp(basis) }
+        var hypothetical: Double { mainLimits.clamp(basis) }
         /// @brief 主轴两侧固定外边距之和。
-        var mainMargin: CGFloat { mainMargins[0].value + mainMargins[1].value }
+        var mainMargin: Double { mainMargins[0].value + mainMargins[1].value }
         /// @brief 交叉轴两侧固定外边距之和。
-        var crossMargin: CGFloat { crossMargins[0].value + crossMargins[1].value }
+        var crossMargin: Double { crossMargins[0].value + crossMargins[1].value }
     }
 
     /// @brief 容器的弹性轴向与换行配置。
     let axes: Axes
     /// @brief 同一弹性行内相邻子项之间的主轴间距。
-    let mainGap: CGFloat
+    let mainGap: Double
     /// @brief 相邻弹性行之间的交叉轴间距。
-    let crossGap: CGFloat
+    let crossGap: Double
     /// @brief 主轴内容分布方式（`justify-content`）。
     let mainAlignment: String
     /// @brief 多行交叉轴分布方式（`align-content`）。
@@ -286,12 +289,12 @@ struct EBookFlexLayout {
      * @return 包含容器在弹性坐标系下总尺寸 `size` 与各子项布局矩形数组 `frames` 的元组。
      * @throws 当任务被取消或 `measureCross` 抛出错误时向外传播。
      */
-    func arrange(_ items: [Item], main: CGFloat?, cross: CGFloat?,
-                 measureCross: (Int, CGFloat) throws -> CGFloat) throws -> (size: CGSize, frames: [CGRect]) {
-        guard !items.isEmpty else { return (CGSize(width: main ?? 0, height: cross ?? 0), []) }
+    func arrange(_ items: [Item], main: Double?, cross: Double?,
+                 measureCross: (Int, Double) throws -> Double) throws -> (size: Size2D, frames: [Rect2D]) {
+        guard !items.isEmpty else { return (Size2D(width: main ?? 0, height: cross ?? 0), []) }
         var lines: [Range<Int>] = []
         var start = 0
-        var lineWidth: CGFloat = 0
+        var lineWidth: Double = 0
         for (index, item) in items.enumerated() {
             let hypothetical = item.hypothetical + item.mainMargin
             if let main, axes.wrap, index > start, lineWidth + mainGap + hypothetical > main + 0.0001 {
@@ -304,16 +307,16 @@ struct EBookFlexLayout {
         lines.append(start..<items.count)
 
         let mainExtent = main ?? max(0, lineWidth)
-        var mainSizes = Array(repeating: CGFloat.zero, count: items.count)
+        var mainSizes = Array(repeating: Double.zero, count: items.count)
         var crossSizes = mainSizes
-        var lineSizes: [CGFloat] = []
-        var lineBaselines: [CGFloat] = []
+        var lineSizes: [Double] = []
+        var lineBaselines: [Double] = []
         for line in lines {
             try Task.checkCancellation()
-            let sizes = Self.flexedSizes(items[line], available: mainExtent - mainGap * CGFloat(line.count - 1))
-            var lineSize: CGFloat = 0
-            var baseline: CGFloat = 0
-            var descent: CGFloat = 0
+            let sizes = Self.flexedSizes(items[line], available: mainExtent - mainGap * Double(line.count - 1))
+            var lineSize: Double = 0
+            var baseline: Double = 0
+            var descent: Double = 0
             for (index, width) in zip(line, sizes) {
                 let item = items[index]
                 mainSizes[index] = width
@@ -330,25 +333,25 @@ struct EBookFlexLayout {
             lineSizes.append(max(lineSize, baseline + descent))
             lineBaselines.append(baseline)
         }
-        let gapExtent = crossGap * CGFloat(lines.count - 1)
+        let gapExtent = crossGap * Double(lines.count - 1)
         let naturalCross = lineSizes.reduce(gapExtent, +)
         let crossExtent = cross ?? naturalCross
         if !axes.wrap {
             lineSizes[0] = crossExtent
         } else if ["stretch", "normal"].contains(lineAlignment), crossExtent > naturalCross {
-            let extra = (crossExtent - naturalCross) / CGFloat(lines.count)
+            let extra = (crossExtent - naturalCross) / Double(lines.count)
             lineSizes = lineSizes.map { $0 + extra }
         }
         let lineOffsets = Self.spacing(lineAlignment, free: crossExtent - lineSizes.reduce(gapExtent, +),
                                        count: lines.count, reversed: axes.wrapReverse)
         var crossCursor = lineOffsets.start
-        var frames = Array(repeating: CGRect.zero, count: items.count)
+        var frames = Array(repeating: Rect2D.zero, count: items.count)
         for (lineIndex, line) in lines.enumerated() {
-            let occupied = line.reduce(mainGap * CGFloat(line.count - 1)) { $0 + mainSizes[$1] + items[$1].mainMargin }
+            let occupied = line.reduce(mainGap * Double(line.count - 1)) { $0 + mainSizes[$1] + items[$1].mainMargin }
             let mainFree = mainExtent - occupied
             let autoCount = line.reduce(0) { $0 + items[$1].mainMargins.filter(\.automatic).count }
-            let autoMargin = autoCount > 0 ? max(0, mainFree) / CGFloat(autoCount) : 0
-            let offsets = Self.spacing(mainAlignment, free: mainFree - CGFloat(autoCount) * autoMargin,
+            let autoMargin = autoCount > 0 ? max(0, mainFree) / Double(autoCount) : 0
+            let offsets = Self.spacing(mainAlignment, free: mainFree - Double(autoCount) * autoMargin,
                                        count: line.count, reversed: axes.reverse)
             var mainCursor = offsets.start
             for index in line {
@@ -360,23 +363,23 @@ struct EBookFlexLayout {
                 let height = item.crossSize == nil && automatic == 0 && ["normal", "stretch"].contains(alignment)
                     ? item.crossLimits.clamp(available) : crossSizes[index]
                 let crossFree = available - height
-                let alignmentOffset: CGFloat
+                let alignmentOffset: Double
                 if automatic > 0 {
-                    alignmentOffset = item.crossMargins[0].automatic ? max(0, crossFree) / CGFloat(automatic) : 0
+                    alignmentOffset = item.crossMargins[0].automatic ? max(0, crossFree) / Double(automatic) : 0
                 } else if let distance = item.baseline, alignment.hasSuffix("baseline") {
                     alignmentOffset = lineBaselines[lineIndex] - min(height, distance) - item.crossMargins[0].value
                 } else {
                     alignmentOffset = Self.spacing(alignment, free: crossFree, count: 1, reversed: axes.wrapReverse).start
                 }
                 mainCursor += item.mainMargins[0].automatic ? autoMargin : item.mainMargins[0].value
-                frames[index] = CGRect(x: mainCursor, y: crossCursor + item.crossMargins[0].value + alignmentOffset,
+                frames[index] = Rect2D(x: mainCursor, y: crossCursor + item.crossMargins[0].value + alignmentOffset,
                                        width: width, height: height)
                 mainCursor += width + mainGap + offsets.between
                     + (item.mainMargins[1].automatic ? autoMargin : item.mainMargins[1].value)
             }
             crossCursor += lineSizes[lineIndex] + crossGap + lineOffsets.between
         }
-        return (CGSize(width: mainExtent, height: crossExtent), frames)
+        return (Size2D(width: mainExtent, height: crossExtent), frames)
     }
 
     /**
@@ -386,7 +389,7 @@ struct EBookFlexLayout {
      * @param available 扣除子项间距后该行可用于子项及外边距的总主轴空间。
      * @return 与 `line` 一一对应的最终主轴尺寸数组。
      */
-    private static func flexedSizes(_ line: ArraySlice<Item>, available: CGFloat) -> [CGFloat] {
+    private static func flexedSizes(_ line: ArraySlice<Item>, available: Double) -> [Double] {
         let growing = line.reduce(0) { $0 + $1.hypothetical + $1.mainMargin } < available
         let items = Array(line)
         let factors = items.map { growing ? $0.grow : $0.shrink }
@@ -403,8 +406,8 @@ struct EBookFlexLayout {
         let initial = items.reduce(available) { $0 - $1.mainMargin } - sizes.reduce(0, +)
         var remaining = initial
         while !active.isEmpty {
-            let sum = active.reduce(CGFloat.zero) { $0 + factors[$1] }
-            let totalWeight = active.reduce(CGFloat.zero) { $0 + weights[$1] }
+            let sum = active.reduce(Double.zero) { $0 + factors[$1] }
+            let totalWeight = active.reduce(Double.zero) { $0 + weights[$1] }
             let partial = initial * sum
             let space = sum < 1 && abs(partial) < abs(remaining) ? partial : remaining
             let adjustments = active.map { index in
@@ -434,7 +437,7 @@ struct EBookFlexLayout {
      * @param reversed 当前轴向是否处于反向排列状态。
      * @return 包含首项前起始偏移 `start` 与相邻项额外间隔 `between` 的元组。
      */
-    private static func spacing(_ value: String, free: CGFloat, count: Int, reversed: Bool) -> (start: CGFloat, between: CGFloat) {
+    private static func spacing(_ value: String, free: Double, count: Int, reversed: Bool) -> (start: Double, between: Double) {
         let alignment = value.replacingOccurrences(of: "unsafe ", with: "")
         if value.hasPrefix("safe "), free < 0 { return (0, 0) }
         switch alignment.replacingOccurrences(of: "safe ", with: "") {
@@ -442,9 +445,9 @@ struct EBookFlexLayout {
         case "start", "self-start": return (reversed ? free : 0, 0)
         case "end", "self-end": return (reversed ? 0 : free, 0)
         case "center": return (free / 2, 0)
-        case "space-between" where free > 0 && count > 1: return (0, free / CGFloat(count - 1))
-        case "space-around" where free > 0: return (free / CGFloat(count * 2), free / CGFloat(count))
-        case "space-evenly" where free > 0: return (free / CGFloat(count + 1), free / CGFloat(count + 1))
+        case "space-between" where free > 0 && count > 1: return (0, free / Double(count - 1))
+        case "space-around" where free > 0: return (free / Double(count * 2), free / Double(count))
+        case "space-evenly" where free > 0: return (free / Double(count + 1), free / Double(count + 1))
         default: return (0, 0)
         }
     }

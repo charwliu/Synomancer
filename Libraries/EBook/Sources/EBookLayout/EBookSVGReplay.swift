@@ -51,14 +51,14 @@ package enum EBookSVGReplay {
     }
 
     /**
-     * @brief 将 SVG `d` 路径数据字符串解析并转换为 Core Graphics `CGPath`。
+     * @brief 将 SVG `d` 路径数据字符串解析并转换为 Core Graphics `BookPath`。
      *
      * @param data SVG 路径数据文本。
-     * @return 转换生成的 `CGPath`。
+     * @return 转换生成的 `BookPath`。
      * @throws 路径语法非法或几何转换失败时抛出错误。
      */
-    static func path(_ data: String) throws -> CGPath {
-        try GraphicsCG.path(SVGDocument.pathData(data))
+    static func path(_ data: String) throws -> BookPath {
+        BookPath(try SVGDocument.pathData(data))
     }
 
     /**
@@ -93,14 +93,14 @@ package enum EBookSVGReplay {
             guard let part else { continue }
             if case .empty = part.source { continue }
             guard case .color(let color) = part.source, part.antialiasesEdges == nil else { return nil }
-            let path = try GraphicsCG.path(part.path)
+            let path = part.path.elements
             guard path.count <= budget else { return nil }
             budget -= path.count
             fills.append((path, try GraphicsCG.color(color), rule))
         }
         guard !fills.isEmpty else { return nil }
         // Pad the clip so fractional antialiased edges are covered only once.
-        let bounds = try GraphicsCG.rect(vector.bounds.integral.insetBy(dx: -1, dy: -1))
+        let bounds = vector.bounds.integral.insetBy(dx: -1, dy: -1)
         let scene = try SVGScene(source: origin.source, node: origin.node, useChain: origin.useChain,
                                  bounds: bounds, fills: fills)
         remaining = budget

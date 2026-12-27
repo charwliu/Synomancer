@@ -1,3 +1,7 @@
+import enum GraphicsCore.LineCap
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookTable.swift
  * @brief 实现 HTML 表格结构解析、书写模式逻辑轴映射、分离与合并边框解析绘制以及表格分页排版。
@@ -10,17 +14,17 @@ import Foundation
 
 extension EBookLayout {
     package enum TableGridPaint {
-        case fill(CGColor, CGRect)
-        case stroke(CGColor, CGRect, CGFloat)
+        case fill(CGColor, Rect2D)
+        case stroke(CGColor, Rect2D, Double)
     }
 
     /// Emits grid paint in the same fragment-local order for native drawing and page capture.
-    package func tableGridPaints(_ fragment: EBookTableLayout.Fragment, visible: CGRect,
+    package func tableGridPaints(_ fragment: EBookTableLayout.Fragment, visible: Rect2D,
                                 insetOuterBorder: Bool = false,
                                 paint: (TableGridPaint) throws -> Void) rethrows {
         let dark = configuration.appearance.theme == .dark
-        let bounds = CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height)
-        let lineWidth: CGFloat = 0.65
+        let bounds = Rect2D(x: 0, y: 0, width: fragment.width, height: fragment.height)
+        let lineWidth: Double = 0.65
         let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
         let header = CGColor(gray: dark ? 0.19 : 0.86, alpha: 0.48)
         let border = CGColor(gray: dark ? 0.7 : 0.2, alpha: 0.45)
@@ -256,8 +260,8 @@ struct EBookTableAxes {
      * @param size 待转置的尺寸。
      * @return 直排时交换宽高，横排时原样返回。
      */
-    func transpose(_ size: CGSize) -> CGSize {
-        vertical ? CGSize(width: size.height, height: size.width) : size
+    func transpose(_ size: Size2D) -> Size2D {
+        vertical ? Size2D(width: size.height, height: size.width) : size
     }
 
     /**
@@ -268,10 +272,10 @@ struct EBookTableAxes {
      * @param origin 容器在物理坐标系下的原点位置。
      * @return 对应的物理坐标系矩形。
      */
-    func physical(_ rect: CGRect, in logicalSize: CGSize, at origin: CGPoint) -> CGRect {
+    func physical(_ rect: Rect2D, in logicalSize: Size2D, at origin: Point2D) -> Rect2D {
         let inline = rightToLeft ? logicalSize.width - rect.maxX : rect.minX
         let block = mode == .verticalRightToLeft ? logicalSize.height - rect.maxY : rect.minY
-        return CGRect(x: origin.x + (vertical ? block : inline), y: origin.y + (vertical ? inline : block),
+        return Rect2D(x: origin.x + (vertical ? block : inline), y: origin.y + (vertical ? inline : block),
                       width: vertical ? rect.height : rect.width, height: vertical ? rect.width : rect.height)
     }
 
@@ -283,13 +287,13 @@ struct EBookTableAxes {
      * @param origin 容器在物理坐标系下的原点位置。
      * @return 对应的逻辑坐标系矩形。
      */
-    func logical(_ rect: CGRect, in logicalSize: CGSize, at origin: CGPoint) -> CGRect {
+    func logical(_ rect: Rect2D, in logicalSize: Size2D, at origin: Point2D) -> Rect2D {
         let x = rect.minX - origin.x
         let y = rect.minY - origin.y
         let size = transpose(rect.size)
         let inline = vertical ? y : x
         let block = vertical ? x : y
-        return CGRect(x: rightToLeft ? logicalSize.width - inline - size.width : inline,
+        return Rect2D(x: rightToLeft ? logicalSize.width - inline - size.width : inline,
                       y: mode == .verticalRightToLeft ? logicalSize.height - block - size.height : block,
                       width: size.width, height: size.height)
     }
@@ -319,7 +323,7 @@ struct EBookTableAxes {
      * @param value 按逻辑边返回对应厚度的闭包。
      * @return 物理坐标系下的 `EBookBoxInsets`。
      */
-    func physicalInsets(_ value: (Edge) -> CGFloat) -> EBookBoxInsets {
+    func physicalInsets(_ value: (Edge) -> Double) -> EBookBoxInsets {
         EBookBoxInsets(top: value(logical(.top)), right: value(logical(.right)),
                             bottom: value(logical(.bottom)), left: value(logical(.left)))
     }
@@ -330,7 +334,7 @@ struct EBookTableAxes {
      * @param insets 物理四边边距对象。
      * @return 行内起始边厚度。
      */
-    func inlineStart(_ insets: EBookBoxInsets) -> CGFloat {
+    func inlineStart(_ insets: EBookBoxInsets) -> Double {
         vertical ? (rightToLeft ? insets.bottom : insets.top) : (rightToLeft ? insets.right : insets.left)
     }
 
@@ -340,7 +344,7 @@ struct EBookTableAxes {
      * @param insets 物理四边边距对象。
      * @return 块起始边厚度。
      */
-    func blockStart(_ insets: EBookBoxInsets) -> CGFloat {
+    func blockStart(_ insets: EBookBoxInsets) -> Double {
         switch mode {
         case .horizontal: return insets.top
         case .verticalLeftToRight: return insets.left
@@ -352,10 +356,10 @@ struct EBookTableAxes {
      * @brief 计算物理边距在逻辑行内轴与块轴上的总占位尺寸。
      *
      * @param insets 物理四边边距对象。
-     * @return `width` 为行内总占位、`height` 为块总占位的 `CGSize`。
+     * @return `width` 为行内总占位、`height` 为块总占位的 `Size2D`。
      */
-    func dimensions(_ insets: EBookBoxInsets) -> CGSize {
-        transpose(CGSize(width: insets.left + insets.right, height: insets.top + insets.bottom))
+    func dimensions(_ insets: EBookBoxInsets) -> Size2D {
+        transpose(Size2D(width: insets.left + insets.right, height: insets.top + insets.bottom))
     }
 }
 
@@ -389,7 +393,7 @@ struct EBookTableBorders {
         let column: Int
 
         /// @brief 按 CSS 合并边框冲突解决规范构造的可比较优先级元组。
-        var priority: (Int, CGFloat, Int, Int, Int, Int) {
+        var priority: (Int, Double, Int, Int, Int, Int) {
             (border.style == .hidden ? 1 : 0, border.width, border.style.priority, origin, -row, -column)
         }
     }
@@ -399,7 +403,7 @@ struct EBookTableBorders {
     /// @brief 表格使用的逻辑与物理坐标轴映射器。
     let axes: EBookTableAxes
     /// @brief 逻辑行内与块方向的单元格间距（原始 CSS `border-spacing` 为物理顺序，此处已转置；合并模式下为零）。
-    let spacing: CGSize
+    let spacing: Size2D
     /// @brief 关联的逻辑表格模型。
     private let table: EBookTable
     /// @brief 表格根元素自身的外边框映射。
@@ -423,8 +427,8 @@ struct EBookTableBorders {
      * @param typography 查询元素当前字号 `em` 与继承文本色的回调。
      */
     init(table: EBookTable, children: [[Int]: [EBookChapter.Element]], css: EBookCSS,
-         collapses: Bool, axes: EBookTableAxes, spacing: CGSize,
-         typography: (EBookChapter.Element) -> (em: CGFloat, color: CGColor?)) {
+         collapses: Bool, axes: EBookTableAxes, spacing: Size2D,
+         typography: (EBookChapter.Element) -> (em: Double, color: CGColor?)) {
         self.table = table
         self.collapses = collapses
         self.axes = axes
@@ -432,7 +436,7 @@ struct EBookTableBorders {
         let legacy = table.element.attributes["border"].flatMap { value in
             value.isEmpty ? 1 : Border.width(value, em: 16)
         } ?? 0
-        func borders(_ element: EBookChapter.Element, fallback: CGFloat = 0) -> [Side: Border] {
+        func borders(_ element: EBookChapter.Element, fallback: Double = 0) -> [Side: Border] {
             Border.resolve(css.declarations(for: element), fallback: fallback) { typography(element) }
         }
         outer = borders(table.element, fallback: legacy)
@@ -542,7 +546,7 @@ struct EBookTableBorders {
      * @param span 查询的轨道索引区间。
      * @return 重叠区间内最大边框宽度的二分之一；无可见边框时返回 `0`。
      */
-    private func half(_ edges: [Candidate]?, across span: Range<Int>) -> CGFloat {
+    private func half(_ edges: [Candidate]?, across span: Range<Int>) -> Double {
         guard let edges else { return 0 }
         var first = 0
         var end = edges.count
@@ -577,8 +581,8 @@ struct EBookTableBorders {
         return Border.insets(for: own)
     }
 
-    /// @brief 单条边框描边绘制指令（已转换为填充轮廓的 `CGPath` 与对应填充颜色）。
-    typealias Paint = (path: CGPath, color: CGColor)
+    /// @brief 单条边框描边绘制指令（已转换为填充轮廓的 `BookPath` 与对应填充颜色）。
+    typealias Paint = (path: BookPath, color: CGColor)
 
     /**
      * @brief 生成分离边框模式下表格外框或单个单元格的边框绘制指令列表。
@@ -587,7 +591,7 @@ struct EBookTableBorders {
      * @param cell 目标单元格；为 `nil` 时绘制表格根元素的外边框。
      * @return 绘制指令数组；若当前为合并边框模式则返回空数组。
      */
-    func separatePaints(in rect: CGRect, cell: EBookTable.Cell? = nil) -> [Paint] {
+    func separatePaints(in rect: Rect2D, cell: EBookTable.Cell? = nil) -> [Paint] {
         guard !collapses else { return [] }
         let borders = cell.map { cellBorders[$0.element.path] ?? [:] } ?? outer
         return Side.allCases.flatMap { side -> [Paint] in
@@ -613,7 +617,7 @@ struct EBookTableBorders {
      * @param origin 表格在物理坐标系下的绘制原点。
      * @return 按绘制层次排序的边框绘制指令数组；非合并模式时返回空数组。
      */
-    func collapsedPaints(columns: [CGFloat], rows: [CGFloat], logicalSize: CGSize, origin: CGPoint) -> [Paint] {
+    func collapsedPaints(columns: [Double], rows: [Double], logicalSize: Size2D, origin: Point2D) -> [Paint] {
         guard collapses else { return [] }
         var edges: [(edge: Candidate, line: Int, alongInline: Bool)] = []
         for (line, list) in blockEdges { edges += list.map { ($0, line, true) } }
@@ -624,15 +628,15 @@ struct EBookTableBorders {
         }.flatMap { edge, line, alongInline in
             let start = edge.span.lowerBound
             let end = edge.span.upperBound
-            let local: CGRect
+            let local: Rect2D
             if alongInline {
                 // Only the outside corners need an overhang. Internal ends meet at the track intersection.
                 let adjacent = max(0, line - 1)..<min(table.rowCount, line + 1)
                 let first = columns[start] - (start == 0 ? half(inlineEdges[start], across: adjacent) : 0)
                 let last = columns[end] + (end == table.columnCount ? half(inlineEdges[end], across: adjacent) : 0)
-                local = CGRect(x: first, y: rows[line], width: last - first, height: 0)
+                local = Rect2D(x: first, y: rows[line], width: last - first, height: 0)
             } else {
-                local = CGRect(x: columns[line], y: rows[start], width: 0, height: rows[end] - rows[start])
+                local = Rect2D(x: columns[line], y: rows[start], width: 0, height: rows[end] - rows[start])
             }
             let segment = axes.physical(local, in: logicalSize, at: origin)
             let horizontal = alongInline != axes.vertical
@@ -650,15 +654,15 @@ struct EBookTableBorders {
      * @param horizontal 为 `true` 表示物理水平线段，为 `false` 表示物理垂直线段。
      * @return 生成的绘制指令数组。
      */
-    private static func paint(_ border: Border, along span: Range<CGFloat>, at position: CGFloat,
+    private static func paint(_ border: Border, along span: Range<Double>, at position: Double,
                               horizontal: Bool) -> [Paint] {
         guard !span.isEmpty, border.color.alpha > 0 else { return [] }
         let width = border.width
-        func stroke(_ thickness: CGFloat, offset: CGFloat = 0, cap: CGLineCap = .butt, dashes: [CGFloat] = []) -> CGPath {
-            let line = CGMutablePath()
+        func stroke(_ thickness: Double, offset: Double = 0, cap: LineCap = .butt, dashes: [Double] = []) -> BookPath {
+            let line = BookPath()
             let cross = position + offset
-            line.move(to: horizontal ? CGPoint(x: span.lowerBound, y: cross) : CGPoint(x: cross, y: span.lowerBound))
-            line.addLine(to: horizontal ? CGPoint(x: span.upperBound, y: cross) : CGPoint(x: cross, y: span.upperBound))
+            line.move(to: horizontal ? Point2D(x: span.lowerBound, y: cross) : Point2D(x: cross, y: span.lowerBound))
+            line.addLine(to: horizontal ? Point2D(x: span.upperBound, y: cross) : Point2D(x: cross, y: span.upperBound))
             let dashed = dashes.isEmpty ? line : line.copy(dashingWithPhase: 0, lengths: dashes)
             return dashed.copy(strokingWithWidth: thickness, lineCap: cap, lineJoin: .miter, miterLimit: 2)
         }
@@ -667,7 +671,7 @@ struct EBookTableBorders {
         case .solid: return [(stroke(width), border.color)]
         case .dashed, .dotted:
             let dotted = border.style == .dotted
-            let dashes: [CGFloat] = dotted ? [width * 0.01, 2 * width] : [3 * width, 2 * width]
+            let dashes: [Double] = dotted ? [width * 0.01, 2 * width] : [3 * width, 2 * width]
             // Solid coverage avoids creating an unbounded path for an extremely small dash period.
             let pattern = (span.upperBound - span.lowerBound) / (dashes[0] + dashes[1]) <= 1024 ? dashes : []
             return [(stroke(width, cap: dotted ? .round : .butt, dashes: pattern), border.color)]
@@ -697,7 +701,7 @@ public struct EBookTableLayout {
         /// @brief 对应的章节源元素（`<td>`、`<th>` 或 `<caption>`）。
         public let source: EBookChapter.Element
         /// @brief 单元格在所属表格片段局部物理坐标系下的矩形框。
-        public let rect: CGRect
+        public let rect: Rect2D
         /// @brief 单元格内已完成位置偏移的排版文本行列表。
         public let lines: [EBookLayout.Line]
         /// @brief 是否为表头单元格。
@@ -717,9 +721,9 @@ public struct EBookTableLayout {
         /// @brief 该分页片段包含的全部单元格（含可选的重复表头单元格）。
         public let cells: [PlacedCell]
         /// @brief 片段在物理坐标系下的总宽度。
-        public let width: CGFloat
+        public let width: Double
         /// @brief 片段在物理坐标系下的总高度。
-        public let height: CGFloat
+        public let height: Double
         /// @brief 对应整个 `<table>` 元素在章节文本中的 UTF-16 字符范围。
         public let source: Range<Int>
 
@@ -734,9 +738,9 @@ public struct EBookTableLayout {
      */
     private struct CellMeasure {
         /// @brief 不拆分单个长词时的最小合理宽度（含内边距）。
-        let minimum: CGFloat
+        let minimum: Double
         /// @brief 按自然换行计算的首选宽度（含内边距）。
-        let preferred: CGFloat
+        let preferred: Double
     }
 
     /// @brief 源逻辑表格模型。
@@ -746,15 +750,15 @@ public struct EBookTableLayout {
     /// @brief 未切片前整张表格的所有已定位单元格列表。
     private let cells: [PlacedCell]
     /// @brief 各逻辑行底边在块轴上的累计坐标数组（长度等于 `table.rowCount`）。
-    private let rowEdges: [CGFloat]
+    private let rowEdges: [Double]
     /// @brief 表格标题在块轴方向占用的总高度（无标题或为空时为 `0`）。
-    private let captionBlock: CGFloat
+    private let captionBlock: Double
     /// @brief 整张表格在逻辑坐标系下的总尺寸（`width` 为行内跨度，`height` 为块轴总长）。
-    private let logicalSize: CGSize
+    private let logicalSize: Size2D
     /// @brief 表格中单个文本行在块轴上的最大厚度，用于分页时预留安全切分余量。
-    private let tallestLine: CGFloat
+    private let tallestLine: Double
     /// @brief 流式排版表格单元格的默认四边内边距。
-    private let padding: CGFloat = 7
+    private let padding: Double = 7
 
     /// @brief 将整张未切分表格包装为单个完整 `Fragment`。
     var whole: Fragment { fragment(cells, block: logicalSize.height) }
@@ -773,7 +777,7 @@ public struct EBookTableLayout {
      * @throws 当排版任务被取消或底层文本排版出错时抛出异常。
      */
     init(table: EBookTable, text: NSAttributedString, chapter: EBookChapter, css: EBookCSS,
-         width available: CGFloat, fitColumn: Bool,
+         width available: Double, fitColumn: Bool,
          axes: EBookTableAxes = .init(mode: .horizontal, rightToLeft: false),
          hb: EBookHBText? = nil, layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
@@ -783,8 +787,8 @@ public struct EBookTableLayout {
         let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
                                      vertical: axes.vertical, hb: hb, layoutRange: layoutRange) { _ in 2 * padding }
         let inline = x.last!
-        func lines(_ element: EBookChapter.Element, extent: CGFloat, alignment: CGFloat) throws
-            -> (lines: [EBookLayout.Line], block: CGFloat) {
+        func lines(_ element: EBookChapter.Element, extent: Double, alignment: Double) throws
+            -> (lines: [EBookLayout.Line], block: Double) {
             let range = layoutRange(element.range)
             if let hb {
                 return try EBookLayout.hbCell(hb, range: range, extent: extent - 2 * padding,
@@ -794,11 +798,11 @@ public struct EBookTableLayout {
         }
         let caption = try table.caption.map { try lines($0, extent: inline, alignment: 0) }
         captionBlock = caption.map { $0.block > 0 ? $0.block + 2 * padding : 0 } ?? 0
-        var measured: [(lines: [EBookLayout.Line], block: CGFloat)] = []
-        var tallest: CGFloat = 1
+        var measured: [(lines: [EBookLayout.Line], block: Double)] = []
+        var tallest: Double = 1
         for cell in table.cells {
             let style = css.declarations(for: cell.element)
-            let alignment: CGFloat = switch style["text-align"] {
+            let alignment: Double = switch style["text-align"] {
             case "right": 1
             case "center": 0.5
             case "left", "start": 0
@@ -809,25 +813,25 @@ public struct EBookTableLayout {
             tallest = max(tallest, content.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
             measured.append(content)
         }
-        let rowHeights = [CGFloat](repeating: 2 * padding + 5, count: table.rowCount)
+        let rowHeights = [Double](repeating: 2 * padding + 5, count: table.rowCount)
         let heights = measured.map { $0.block > 0 ? $0.block + 2 * padding : 0 }
         let y = Self.rowEdges(for: table, startingAt: captionBlock, requested: rowHeights, cellHeights: heights)
         rowEdges = Array(y.dropFirst())
-        logicalSize = CGSize(width: inline, height: y.last!)
+        logicalSize = Size2D(width: inline, height: y.last!)
         tallestLine = max(tallest, caption?.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
 
-        func position(_ content: (lines: [EBookLayout.Line], block: CGFloat), in rect: CGRect) -> [EBookLayout.Line] {
+        func position(_ content: (lines: [EBookLayout.Line], block: Double), in rect: Rect2D) -> [EBookLayout.Line] {
             let x = axes.mode == .verticalRightToLeft ? rect.maxX - padding - content.block : rect.minX + padding
             return content.lines.map { $0.translated(x: x, y: rect.minY + padding) }
         }
         var placements: [PlacedCell] = []
         if let source = table.caption, let caption, captionBlock > 0 {
-            let rect = axes.physical(CGRect(x: 0, y: 0, width: inline, height: captionBlock), in: logicalSize, at: .zero)
+            let rect = axes.physical(Rect2D(x: 0, y: 0, width: inline, height: captionBlock), in: logicalSize, at: .zero)
             placements.append(PlacedCell(source: source, rect: rect, lines: position(caption, in: rect),
                                          header: false, repeatHeading: false, caption: true, headings: []))
         }
         for (cell, content) in zip(table.cells, measured) {
-            let rect = axes.physical(CGRect(x: x[cell.column], y: y[cell.row],
+            let rect = axes.physical(Rect2D(x: x[cell.column], y: y[cell.row],
                 width: x[cell.columns.upperBound] - x[cell.column], height: y[cell.rows.upperBound] - y[cell.row]),
                 in: logicalSize, at: .zero)
             let headings = table.headings(for: cell).filter { !$0.element.range.isEmpty }
@@ -845,8 +849,8 @@ public struct EBookTableLayout {
      * @param block 片段在块轴上的跨度。
      * @return 对应的 `Fragment` 实例。
      */
-    private func fragment(_ cells: [PlacedCell], block: CGFloat) -> Fragment {
-        let size = axes.transpose(CGSize(width: logicalSize.width, height: block))
+    private func fragment(_ cells: [PlacedCell], block: Double) -> Fragment {
+        let size = axes.transpose(Size2D(width: logicalSize.width, height: block))
         return Fragment(cells: cells, width: size.width, height: size.height, source: table.element.range)
     }
 
@@ -871,16 +875,16 @@ public struct EBookTableLayout {
      * @throws 当任务被取消时抛出 `CancellationError`。
      */
     static func columnEdges(for table: EBookTable, text: NSAttributedString, css: EBookCSS,
-                            available: CGFloat, fitColumn: Bool, fixed: Bool = false, vertical: Bool = false,
-                            authoredWidth: CGFloat? = nil, inlineSpacing: CGFloat = 0, hb: EBookHBText? = nil,
+                            available: Double, fitColumn: Bool, fixed: Bool = false, vertical: Bool = false,
+                            authoredWidth: Double? = nil, inlineSpacing: Double = 0, hb: EBookHBText? = nil,
                             layoutRange: (Range<Int>) -> Range<Int>,
-                            mediaWidth: (EBookChapter.Element) -> CGFloat = { _ in 0 },
-                            horizontalPadding: (EBookTable.Cell) -> CGFloat) throws -> [CGFloat] {
+                            mediaWidth: (EBookChapter.Element) -> Double = { _ in 0 },
+                            horizontalPadding: (EBookTable.Cell) -> Double) throws -> [Double] {
         let string = text.string as NSString
-        let minimumTrack: CGFloat = fixed ? 1 : 44
+        let minimumTrack: Double = fixed ? 1 : 44
         let dimension = vertical ? "height" : "width"
         let minDimension = vertical ? "min-height" : "min-width"
-        var minimum = [CGFloat](repeating: minimumTrack, count: table.columnCount)
+        var minimum = [Double](repeating: minimumTrack, count: table.columnCount)
         if vertical {
             // Column group dimensions supply the default for their individual tracks.
             for column in table.columns.reversed() {
@@ -898,7 +902,7 @@ public struct EBookTableLayout {
             let range = layoutRange(cell.element.range)
             let metrics = try measure(range, text: text, string: string, hb: hb,
                                   minimumTrack: minimumTrack, padding: padding)
-            let minimumGlyph: CGFloat
+            let minimumGlyph: Double
             if vertical, !range.isEmpty,
                let font = EBookFont.read(text, at: range.lowerBound) {
                 minimumGlyph = ceil(font.size) + padding
@@ -907,7 +911,7 @@ public struct EBookTableLayout {
             let minWidth = width(style[minDimension] ?? style["min-inline-size"], available: available) ?? 0
             let requested = fixed && style["box-sizing"] != "border-box" && declared > 0 ? declared + padding : declared
             let media = mediaWidth(cell.element) + (fixed ? padding : 0)
-            let spannedGaps = CGFloat(cell.columnSpan - 1) * inlineSpacing
+            let spannedGaps = Double(cell.columnSpan - 1) * inlineSpacing
             extend(&minimum, in: cell.columns, to: max(metrics.minimum, minimumGlyph, media, minWidth, fitColumn ? 0 : requested) - spannedGaps)
             extend(&preferred, in: cell.columns, to: max(metrics.preferred, media, minWidth, requested) - spannedGaps)
         }
@@ -923,9 +927,9 @@ public struct EBookTableLayout {
         let desire = natural - base
         let widths = minimum.indices.map { index in
             minimum[index] + (desire > 0 ? (preferred[index] - minimum[index]) * min(room, desire) / desire : 0)
-                + max(0, room - desire) / CGFloat(minimum.count)
+                + max(0, room - desire) / Double(minimum.count)
         }
-        return widths.reduce(into: [CGFloat(0)]) { $0.append($0.last! + $1) }
+        return widths.reduce(into: [Double(0)]) { $0.append($0.last! + $1) }
     }
 
     /**
@@ -939,8 +943,8 @@ public struct EBookTableLayout {
      * @param cellHeights 与 `table.cells` 一一对应的单元格测量高度数组。
      * @return 长度为 `rowCount + 1` 的行边界累计坐标数组。
      */
-    static func rowEdges(for table: EBookTable, startingAt top: CGFloat, requested: [CGFloat],
-                         cellHeights: [CGFloat]) -> [CGFloat] {
+    static func rowEdges(for table: EBookTable, startingAt top: Double, requested: [Double],
+                         cellHeights: [Double]) -> [Double] {
         var heights = requested
         for (cell, height) in zip(table.cells, cellHeights) where cell.rowSpan == 1 {
             heights[cell.row] = max(heights[cell.row], height)
@@ -961,7 +965,7 @@ public struct EBookTableLayout {
      * @return 按阅读顺序排列的 `Fragment` 数组。
      * @throws 当任务被取消或分页片段数超过 4096 上限时抛出错误。
      */
-    func fragments(height available: CGFloat) throws -> [Fragment] {
+    func fragments(height available: Double) throws -> [Fragment] {
         let headerEnd = table.headerCount > 0 ? rowEdges[table.headerCount - 1] : captionBlock
         let headerExtent = headerEnd - captionBlock
         let repeatable = headerExtent > 0 && headerExtent <= available * 0.4
@@ -969,7 +973,7 @@ public struct EBookTableLayout {
         let lineEnds = cells.flatMap(\.lines).map { blockBounds(of: $0.bounds).upperBound }.sorted()
         let tableEnd = logicalSize.height
         var nextLine = 0
-        var start: CGFloat = 0
+        var start: Double = 0
         var fragments: [Fragment] = []
         while start < tableEnd {
             try Task.checkCancellation()
@@ -1006,11 +1010,11 @@ public struct EBookTableLayout {
         /// @brief 对应的原始已定位单元格。
         let cell: PlacedCell
         /// @brief 单元格在当前片段内经平移与裁剪后的块轴区间。
-        let block: Range<CGFloat>
+        let block: Range<Double>
         /// @brief 归属于当前片段的完整文本行列表。
         let lines: [EBookLayout.Line]
         /// @brief 文本行沿块轴的累计平移量。
-        let move: CGFloat
+        let move: Double
         /// @brief 该切片是否为续页自动重复的表头单元格。
         let repeated: Bool
     }
@@ -1021,7 +1025,7 @@ public struct EBookTableLayout {
      * @param rect 整张表格物理局部坐标系下的矩形。
      * @return 块轴方向上的坐标区间。
      */
-    private func blockBounds(of rect: CGRect) -> Range<CGFloat> {
+    private func blockBounds(of rect: Rect2D) -> Range<Double> {
         switch axes.mode {
         case .horizontal: return rect.minY..<rect.maxY
         case .verticalLeftToRight: return rect.minX..<rect.maxX
@@ -1038,7 +1042,7 @@ public struct EBookTableLayout {
      * @param repeated 是否标记为重复表头切片。
      * @return 提取得到的中间 `CellSlice` 数组。
      */
-    private func strip(_ band: Range<CGFloat>, top: CGFloat, capacity: CGFloat, repeated: Bool) -> [CellSlice] {
+    private func strip(_ band: Range<Double>, top: Double, capacity: Double, repeated: Bool) -> [CellSlice] {
         cells.prefix(while: { blockBounds(of: $0.rect).lowerBound < band.upperBound }).compactMap { cell in
             let bounds = blockBounds(of: cell.rect)
             let first = max(band.lowerBound, bounds.lowerBound)
@@ -1064,21 +1068,21 @@ public struct EBookTableLayout {
      * @param extent 目标片段最终确定的块轴总跨度（用于 `vertical-rl` 镜像计算）。
      * @return 完成坐标变换后的 `PlacedCell`。
      */
-    private func materialize(_ slice: CellSlice, extent: CGFloat) -> PlacedCell {
+    private func materialize(_ slice: CellSlice, extent: Double) -> PlacedCell {
         let cell = slice.cell
-        let rect: CGRect
-        let move: CGPoint
+        let rect: Rect2D
+        let move: Point2D
         switch axes.mode {
         case .horizontal:
-            rect = CGRect(x: cell.rect.minX, y: slice.block.lowerBound, width: cell.rect.width, height: slice.block.upperBound - slice.block.lowerBound)
-            move = CGPoint(x: 0, y: slice.move)
+            rect = Rect2D(x: cell.rect.minX, y: slice.block.lowerBound, width: cell.rect.width, height: slice.block.upperBound - slice.block.lowerBound)
+            move = Point2D(x: 0, y: slice.move)
         case .verticalLeftToRight:
-            rect = CGRect(x: slice.block.lowerBound, y: cell.rect.minY, width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
-            move = CGPoint(x: slice.move, y: 0)
+            rect = Rect2D(x: slice.block.lowerBound, y: cell.rect.minY, width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
+            move = Point2D(x: slice.move, y: 0)
         case .verticalRightToLeft:
-            rect = CGRect(x: extent - slice.block.upperBound, y: cell.rect.minY,
+            rect = Rect2D(x: extent - slice.block.upperBound, y: cell.rect.minY,
                           width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
-            move = CGPoint(x: extent - logicalSize.height - slice.move, y: 0)
+            move = Point2D(x: extent - logicalSize.height - slice.move, y: 0)
         }
         return PlacedCell(source: cell.source, rect: rect, lines: slice.lines.map { $0.translated(x: move.x, y: move.y) },
                           header: cell.header, repeatHeading: slice.repeated, caption: cell.caption, headings: cell.headings)
@@ -1091,7 +1095,7 @@ public struct EBookTableLayout {
      * @param available 百分比换算所依据的可用基准宽度。
      * @return 解析得到的正有限宽度；无效或非正数时返回 `nil`。
      */
-    private static func width(_ value: String?, available: CGFloat) -> CGFloat? {
+    private static func width(_ value: String?, available: Double) -> Double? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
         let number = value.hasSuffix("%") ? Double(value.dropLast()).map { $0 * available / 100 }
             : Double(value.hasSuffix("px") ? String(value.dropLast(2)) : value)
@@ -1106,8 +1110,8 @@ public struct EBookTableLayout {
      * @param range 跨列或跨行覆盖的轨道索引区间。
      * @param extent 目标总跨度。
      */
-    private static func extend(_ values: inout [CGFloat], in range: Range<Int>, to extent: CGFloat) {
-        let extra = max(0, extent - values[range].reduce(0, +)) / CGFloat(range.count)
+    private static func extend(_ values: inout [Double], in range: Range<Int>, to extent: Double) {
+        let extra = max(0, extent - values[range].reduce(0, +)) / Double(range.count)
         for index in range { values[index] += extra }
     }
 
@@ -1122,11 +1126,11 @@ public struct EBookTableLayout {
      * @return 包含最小宽度与首选宽度的 `CellMeasure`。
      */
     private static func measure(_ range: Range<Int>, text: NSAttributedString, string: NSString,
-                                hb: EBookHBText?, minimumTrack: CGFloat, padding: CGFloat) throws -> CellMeasure {
+                                hb: EBookHBText?, minimumTrack: Double, padding: Double) throws -> CellMeasure {
         guard !range.isEmpty else { return CellMeasure(minimum: minimumTrack, preferred: minimumTrack) }
         let value = string.substring(with: NSRange(range))
         let sample = String(value.prefix(512))
-        func measure(_ part: Substring) throws -> CGFloat {
+        func measure(_ part: Substring) throws -> Double {
             if let hb {
                 let start = range.lowerBound + part.startIndex.utf16Offset(in: sample)
                 return try hb.measure(start..<(start + part.utf16.count), extent: 1_000_000).width

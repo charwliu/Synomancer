@@ -168,7 +168,7 @@ struct EBookPageView: View {
 
     var body: some View {
         if layout.pages.indices.contains(index) {
-            let size = viewportCrop?.size ?? layout.pages[index].size
+            let size = viewportCrop?.size ?? layout.pages[index].size.platformSize
             if let table {
                 ZStack(alignment: .topLeading) {
                     // The table surface stays fragment-local for gestures and accessibility.
@@ -179,7 +179,7 @@ struct EBookPageView: View {
                         }
                         .allowsHitTesting(false)
                     } else if usesContinuousTableSnapshot, let viewportCrop {
-                        let offset = table.contentOffset(tableViewport)
+                        let offset = table.contentOffset(tableViewport.bookRect)
                         Canvas { graphics, _ in
                             graphics.withCGContext { context in
                                 let page = EBookNativePage(layout: layout, index: index, selection: selection,
@@ -236,7 +236,7 @@ struct EBookPageView: View {
     @ViewBuilder
     private func accessibleBody(size: CGSize) -> some View {
         let viewport = viewportCrop ?? CGRect(origin: .zero, size: size)
-        let blocks = layout.accessibilityBlocks(onPage: index, in: viewport)
+        let blocks = layout.accessibilityBlocks(onPage: index, in: viewport.bookRect)
         if blocks.isEmpty {
             Color.clear
                 .frame(width: size.width, height: size.height)
@@ -371,15 +371,15 @@ struct EBookPageView: View {
             }
             .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { old, visible in
                 tableViewport = visible
-                let previous = table.contentOffset(old)
+                let previous = table.contentOffset(old.bookRect)
                 guard onTablePan != nil, tableScroll.isPositionedByUser, tableScrollPhase == .idle,
-                      old.size == visible.size, previous != table.contentOffset(visible) else { return }
+                      old.size == visible.size, previous != table.contentOffset(visible.bookRect) else { return }
                 if tablePanOrigin == nil { tablePanOrigin = previous }
                 tableScrollSettling?.cancel()
                 tableScrollSettling = Task { @MainActor in
                     do { try await Task.sleep(for: .milliseconds(160)) }
                     catch { return }
-                    finishTablePan(at: table.contentOffset(tableViewport))
+                    finishTablePan(at: table.contentOffset(tableViewport.bookRect))
                 }
             }
             .onScrollPhaseChange { old, phase, context in
@@ -388,11 +388,11 @@ struct EBookPageView: View {
                 case .tracking, .interacting:
                     tableScrollSettling?.cancel()
                     if tablePanOrigin == nil, onTablePan != nil {
-                        tablePanOrigin = table.contentOffset(context.geometry.visibleRect)
+                        tablePanOrigin = table.contentOffset(context.geometry.visibleRect.bookRect)
                     }
                 case .idle:
                     if old == .interacting || old == .decelerating {
-                        finishTablePan(at: table.contentOffset(context.geometry.visibleRect))
+                        finishTablePan(at: table.contentOffset(context.geometry.visibleRect.bookRect))
                     }
                     else { clearTablePan() }
                 case .decelerating:
@@ -405,7 +405,7 @@ struct EBookPageView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
                 guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
-                finishTablePan(at: table.contentOffset(tableViewport))
+                finishTablePan(at: table.contentOffset(tableViewport.bookRect))
             }
             .onChange(of: onTablePan != nil) { _, active in if !active { clearTablePan() } }
             .onDisappear { clearTablePan() }
@@ -478,8 +478,8 @@ struct EBookPageView: View {
         }
         let original = uncroppedPoint(point)
         let hit = textHit(point)
-        let pagePoint = layout.imagePoint(at: original, onPage: index)
-        if let onOpenTable, let table = layout.tablePreview(at: original, onPage: index) {
+        let pagePoint = layout.imagePoint(at: original.bookPoint, onPage: index)
+        if let onOpenTable, let table = layout.tablePreview(at: original.bookPoint, onPage: index) {
             if let hit, layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil {
                 onTextHit?(hit, pagePoint)
             } else {
@@ -487,8 +487,8 @@ struct EBookPageView: View {
             }
             return
         }
-        if table == nil, let image = layout.imagePreview(at: original, onPage: index) {
-            if let link = layout.graphicalLink(at: original, onPage: index) {
+        if table == nil, let image = layout.imagePreview(at: original.bookPoint, onPage: index) {
+            if let link = layout.graphicalLink(at: original.bookPoint, onPage: index) {
                 onGraphicalLink?(link, pagePoint)
             } else {
                 onOpenImage?(image)
@@ -502,7 +502,7 @@ struct EBookPageView: View {
             return
         }
         if let hit { onTextHit?(hit, pagePoint) }
-        else if let link = layout.graphicalLink(at: original, onPage: index) { onGraphicalLink?(link, pagePoint) }
+        else if let link = layout.graphicalLink(at: original.bookPoint, onPage: index) { onGraphicalLink?(link, pagePoint) }
         else if let pagePoint { onImageHit?(pagePoint) }
         else { onBlankHit?() }
     }
@@ -530,24 +530,24 @@ struct EBookPageView: View {
     #endif
 
     fileprivate func textHit(_ point: CGPoint) -> EBookLayout.Hit? {
-        table == nil ? layout.hit(at: uncroppedPoint(point), onPage: index) : layout.tableHit(at: point, onPage: index)
+        table == nil ? layout.hit(at: uncroppedPoint(point).bookPoint, onPage: index) : layout.tableHit(at: point.bookPoint, onPage: index)
     }
 
     private func formula(at point: CGPoint) -> EBookLayout.EmbeddedFormula? {
-        table == nil ? layout.formula(at: uncroppedPoint(point), onPage: index) : layout.tableFormula(at: point, onPage: index)
+        table == nil ? layout.formula(at: uncroppedPoint(point).bookPoint, onPage: index) : layout.tableFormula(at: point.bookPoint, onPage: index)
     }
 
     func word(at point: CGPoint) -> Range<Int>? { word(at: point, character: sourceCharacter(at: point)) }
 
     func sourceCharacter(at point: CGPoint) -> Range<Int>? {
-        layout.sourceCharacter(at: uncroppedPoint(point), onPage: index, inTableFragment: table != nil)
+        layout.sourceCharacter(at: uncroppedPoint(point).bookPoint, onPage: index, inTableFragment: table != nil)
     }
 
     func word(at point: CGPoint, character: Range<Int>?) -> Range<Int>? {
         if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
-        let cell = table == nil ? layout.inlineTableCell(at: uncroppedPoint(point), onPage: index)
-            : layout.tableCell(at: point, onPage: index)
+        let cell = table == nil ? layout.inlineTableCell(at: uncroppedPoint(point).bookPoint, onPage: index)
+            : layout.tableCell(at: point.bookPoint, onPage: index)
         let bounds = cell?.source.range ?? 0..<layout.chapter.text.length
         guard !bounds.isEmpty else { return nil }
         let position = min(character?.lowerBound ?? hit.logicalOffset, bounds.upperBound - 1)
@@ -568,17 +568,17 @@ struct EBookPageView: View {
         let origin = table == nil ? viewportCrop?.origin ?? .zero : .zero
         let rects = table == nil ? layout.selectionRects(for: word, onPage: index)
             : layout.tableSelectionRects(for: word, onPage: index)
-        guard let rect = rects.first(where: { $0.contains(uncroppedPoint(point)) }) ?? rects.first else { return nil }
+        guard let rect = rects.first(where: { $0.contains(uncroppedPoint(point).bookPoint) }) ?? rects.first else { return nil }
         let text = (layout.chapter.text.string as NSString).substring(with: NSRange(word))
         let presentation = layout.dictionaryPresentation(for: word, word: text, onPage: index,
-                                                         at: uncroppedPoint(point), inTableFragment: table != nil)
+                                                         at: uncroppedPoint(point).bookPoint, inTableFragment: table != nil)
         let localPresentation = presentation.map {
             EBookLayout.DictionaryPresentation(
                 string: $0.string,
-                baseline: CGPoint(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y)
+                baseline: .init(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y)
             )
         }
-        return DictionaryWord(range: word, text: text, rect: rect.offsetBy(dx: -origin.x, dy: -origin.y),
+        return DictionaryWord(range: word, text: text, rect: rect.platformRect.offsetBy(dx: -origin.x, dy: -origin.y),
                               presentation: localPresentation)
     }
     #endif
@@ -766,9 +766,9 @@ private struct EBookPlatformPage: NSViewRepresentable {
             guard !rect.isNull, !rect.isEmpty else { return }
             let query: NSAttributedString
             let baseline: CGPoint
-            if let presentation = word.presentation, bounds.contains(presentation.baseline) {
+            if let presentation = word.presentation, bounds.contains(presentation.baseline.platformPoint) {
                 query = presentation.string
-                baseline = presentation.baseline
+                baseline = presentation.baseline.platformPoint
             } else {
                 // AppKit lays out its indicator horizontally. Keep the anchor inside a
                 // selected fragment when the rendered word spans lines or runs vertically.

@@ -169,9 +169,9 @@ struct EBookGridLayout {
      */
     enum Breadth {
         /// @brief 固定确定长度值。
-        case fixed(CGFloat)
+        case fixed(Double)
         /// @brief 弹性权重值（`fr` 单位）。
-        case flex(CGFloat)
+        case flex(Double)
         /// @brief 按最小内容尺寸收缩（`min-content`）。
         case minContent
         /// @brief 按最大内容尺寸伸展（`max-content`）。
@@ -189,7 +189,7 @@ struct EBookGridLayout {
         /// @brief 轨道最大尺寸函数，默认为 `.auto`。
         var maximum: Breadth = .auto
         /// @brief 当轨道由 `fit-content(...)` 定义时记录的上限长度；否则为 `nil`。
-        var fitContentLimit: CGFloat?
+        var fitContentLimit: Double?
 
         /**
          * @brief 将单个 CSS 轨道尺寸词元解析为 `Breadth`。
@@ -198,7 +198,7 @@ struct EBookGridLayout {
          * @param length 将长度或百分比词元解析为点值的回调。
          * @return 解析得到的 `Breadth`；无法识别时返回 `nil`。
          */
-        private static func breadth(_ token: String, length: (String) -> CGFloat?) -> Breadth? {
+        private static func breadth(_ token: String, length: (String) -> Double?) -> Breadth? {
             switch token.lowercased() {
             case "auto": return .auto
             case "min-content": return .minContent
@@ -232,7 +232,7 @@ struct EBookGridLayout {
         }
 
         /// @brief 若轨道包含确定的固定长度（用于估算 `auto-fill`/`auto-fit` 重复次数），返回其确定宽度；否则返回 `nil`。
-        var definiteBreadth: CGFloat? {
+        var definiteBreadth: Double? {
             switch (minimum, maximum) {
             case let (.fixed(min), .fixed(max)): return Swift.max(min, max)
             case let (.fixed(value), _), let (_, .fixed(value)): return value
@@ -246,7 +246,7 @@ struct EBookGridLayout {
          * @param token CSS 轨道定义词元。
          * @param length 解析绝对或相对长度的回调。
          */
-        init?(_ token: String, length: (String) -> CGFloat?) {
+        init?(_ token: String, length: (String) -> Double?) {
             if token.lowercased().hasPrefix("minmax("), token.hasSuffix(")") {
                 let args = EBookCSS.components(token.dropFirst(7).dropLast(), separatedBy: ",")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -302,8 +302,8 @@ struct EBookGridLayout {
             }
 
             /// @brief 若片段内每条轨道均有确定宽度，返回用于计算重复次数的总宽度（每条至少按 1 点计）；否则为 `nil`。
-            var countingBreadth: CGFloat? {
-                var sum: CGFloat = 0
+            var countingBreadth: Double? {
+                var sum: Double = 0
                 for track in tracks {
                     guard let size = track.definiteBreadth else { return nil }
                     sum += max(1, size)
@@ -350,12 +350,12 @@ struct EBookGridLayout {
          * @param permitsRepeat 是否允许包含 `repeat()` 函数。
          * @param length 将 CSS 长度词元转换为点值的回调。
          */
-        init(_ value: String?, available: CGFloat? = nil, gap: CGFloat = 0, permitsRepeat: Bool = true,
-             length: (String) -> CGFloat?) {
+        init(_ value: String?, available: Double? = nil, gap: Double = 0, permitsRepeat: Bool = true,
+             length: (String) -> Double?) {
             guard let value, value.lowercased() != "none",
                   let parts = Self.parse(value[...], length: length, permitsRepeat: permitsRepeat) else { return }
             var fixedCount = 0
-            var fixedBreadth: CGFloat? = 0
+            var fixedBreadth: Double? = 0
             var automatic: Pattern?
             for part in parts {
                 switch part.repetition {
@@ -363,7 +363,7 @@ struct EBookGridLayout {
                     fixedCount += part.pattern.tracks.count * count
                     guard fixedCount <= trackLimit else { return }
                     if let sum = fixedBreadth, let width = part.pattern.countingBreadth {
-                        fixedBreadth = sum + width * CGFloat(count)
+                        fixedBreadth = sum + width * Double(count)
                     } else { fixedBreadth = nil }
                 case .fill, .fit:
                     guard automatic == nil else { return }
@@ -375,9 +375,9 @@ struct EBookGridLayout {
                 let limit = (trackLimit - fixedCount) / automatic.tracks.count
                 guard limit > 0 else { return }
                 if let available, let fixedBreadth, let width = automatic.countingBreadth {
-                    let remaining = available + gap - fixedBreadth - CGFloat(fixedCount) * gap
-                    let increment = width + CGFloat(automatic.tracks.count) * gap
-                    repetitions = Int(min(CGFloat(limit), max(1, floor((remaining + 0.000001) / increment))))
+                    let remaining = available + gap - fixedBreadth - Double(fixedCount) * gap
+                    let increment = width + Double(automatic.tracks.count) * gap
+                    repetitions = Int(min(Double(limit), max(1, floor((remaining + 0.000001) / increment))))
                 }
             }
             var combined = Pattern()
@@ -405,7 +405,7 @@ struct EBookGridLayout {
          * @param permitsRepeat 是否允许解析 `repeat()`。
          * @return 解析得到的分片数组；语法错误或超出轨道上限时返回 `nil`。
          */
-        private static func parse(_ source: Substring, length: (String) -> CGFloat?, permitsRepeat: Bool) -> [Part]? {
+        private static func parse(_ source: Substring, length: (String) -> Double?, permitsRepeat: Bool) -> [Part]? {
             var pattern = Pattern()
             var parts: [Part] = []
             var inNames = false
@@ -821,9 +821,9 @@ struct EBookGridLayout {
         /// @brief 网格项跨越的轨道索引范围。
         var span: Range<Int>
         /// @brief 最小内容尺寸贡献（`min-content`）。
-        var minimum: CGFloat
+        var minimum: Double
         /// @brief 首选最大内容尺寸贡献（`max-content`）。
-        var preferred: CGFloat
+        var preferred: Double
     }
 
     /**
@@ -831,13 +831,13 @@ struct EBookGridLayout {
      */
     struct Axis {
         /// @brief 各轨道起点相对于容器内容区起点的偏移数组。
-        var offsets: [CGFloat]
+        var offsets: [Double]
         /// @brief 各轨道最终计算得到的尺寸数组。
-        var sizes: [CGFloat]
+        var sizes: [Double]
         /// @brief 轨道索引偏移基址（对应 `offsets[0]` 的网格轨道编号，可为负值）。
         var start: Int
         /// @brief 该轴最终总跨度（包含轨道尺寸与沟槽间距，或等于指定可用空间）。
-        var extent: CGFloat
+        var extent: Double
 
         /**
          * @brief 计算连续轨道范围在该轴上的起始坐标与总跨度。
@@ -845,7 +845,7 @@ struct EBookGridLayout {
          * @param range 网格轨道索引范围。
          * @return 包含起点偏移 `origin` 与总尺寸 `size` 的元组。
          */
-        func bounds(_ range: Range<Int>) -> (origin: CGFloat, size: CGFloat) {
+        func bounds(_ range: Range<Int>) -> (origin: Double, size: Double) {
             let first = range.lowerBound - start
             let last = range.upperBound - start - 1
             return (offsets[first], offsets[last] + sizes[last] - offsets[first])
@@ -862,9 +862,9 @@ struct EBookGridLayout {
          * @return 包含起点偏移 `origin` 与非负跨度 `size` 的元组。
          */
         func positionedBounds(_ first: Line, _ last: Line, explicit: Int, names: [String: [Int]],
-                              paddingEdges: ClosedRange<CGFloat>) -> (origin: CGFloat, size: CGFloat) {
+                              paddingEdges: ClosedRange<Double>) -> (origin: Double, size: Double) {
             let lines = AxisPlacement.lines(first, last, explicit: explicit, names: names)
-            func edge(_ line: Int?, leading: Bool) -> CGFloat? {
+            func edge(_ line: Int?, leading: Bool) -> Double? {
                 guard let line else { return nil }
                 let index = line - start
                 guard (0...sizes.count).contains(index) else { return nil }
@@ -897,8 +897,8 @@ struct EBookGridLayout {
      * @param minimumContent 是否仅按最小内容尺寸求解（用于外部最小宽度测算），默认为 `false`。
      * @return 求解完成的 `Axis` 坐标与尺寸结果。
      */
-    static func size(_ range: Range<Int>, explicit: [Track], explicitCount: Int, automatic: [Track], gap: CGFloat,
-                     available: CGFloat?, alignment: String?, contributions: [Contribution],
+    static func size(_ range: Range<Int>, explicit: [Track], explicitCount: Int, automatic: [Track], gap: Double,
+                     available: Double?, alignment: String?, contributions: [Contribution],
                      autoFit: Range<Int>? = nil, minimumContent: Bool = false) -> Axis {
         // Auto-fit preserves every explicit line. Only the sizes and adjoining gutters collapse.
         var unused = Set(autoFit ?? 0..<0)
@@ -909,7 +909,7 @@ struct EBookGridLayout {
         }
         let collapsed = range.map { unused.contains($0) }
         let activeCount = collapsed.count { !$0 }
-        let trackGap = gap * CGFloat(max(0, activeCount - 1))
+        let trackGap = gap * Double(max(0, activeCount - 1))
         let tracks = range.map { index -> Track in
             if unused.contains(index) { return .collapsed }
             if explicit.indices.contains(index) { return explicit[index] }
@@ -918,12 +918,12 @@ struct EBookGridLayout {
             return automatic[position]
         }
         let sorted = contributions.sorted { $0.span.count < $1.span.count }
-        var bases = tracks.map { track -> CGFloat in
+        var bases = tracks.map { track -> Double in
             if case .fixed(let value) = track.minimum { return value }
             return 0
         }
 
-        func grow(_ values: inout [CGFloat], for item: Contribution, preferred: Bool) {
+        func grow(_ values: inout [Double], for item: Contribution, preferred: Bool) {
             let indices = item.span.map { $0 - range.lowerBound }
             let requested = indices.reduce(0.0) { amount, index in
                 switch preferred ? tracks[index].maximum : tracks[index].minimum {
@@ -941,13 +941,13 @@ struct EBookGridLayout {
                 default: return true
                 }
             }
-            let gaps = gap * CGFloat(max(0, indices.count { !collapsed[$0] } - 1))
+            let gaps = gap * Double(max(0, indices.count { !collapsed[$0] } - 1))
             var missing = requested - gaps - indices.reduce(0) { $0 + values[$1] }
             while missing > 0.001, !candidates.isEmpty {
-                let share = missing / CGFloat(candidates.count)
+                let share = missing / Double(candidates.count)
                 var open: [Int] = []
                 for index in candidates {
-                    let limit: CGFloat
+                    let limit: Double
                     if case .fixed(let max) = tracks[index].maximum { limit = max }
                     else if preferred, let cap = tracks[index].fitContentLimit { limit = cap }
                     else { limit = .infinity }
@@ -973,7 +973,7 @@ struct EBookGridLayout {
             var extra = max(0, available - trackGap - sizes.reduce(0, +))
             var grows = sizes.indices.filter { preferred[$0] > sizes[$0] }
             while extra > 0.001, !grows.isEmpty {
-                let share = extra / CGFloat(grows.count)
+                let share = extra / Double(grows.count)
                 for index in grows {
                     let addition = min(share, preferred[index] - sizes[index])
                     sizes[index] += addition
@@ -981,7 +981,7 @@ struct EBookGridLayout {
                 }
                 grows.removeAll { preferred[$0] <= sizes[$0] }
             }
-            let weights = tracks.map { track -> CGFloat in
+            let weights = tracks.map { track -> Double in
                 if case .flex(let weight) = track.maximum { return weight }
                 return 0
             }
@@ -999,7 +999,7 @@ struct EBookGridLayout {
             }
         } else if !minimumContent {
             sizes = preferred
-            var fraction: CGFloat = 0
+            var fraction: Double = 0
             for index in tracks.indices {
                 if case .flex(let weight) = tracks[index].maximum, weight > 0 {
                     fraction = max(fraction, sizes[index] / weight)
@@ -1011,29 +1011,29 @@ struct EBookGridLayout {
         }
         let size = sizes.reduce(0, +) + trackGap
         let free = activeCount > 0 ? max(0, (available ?? size) - size) : 0
-        var origin: CGFloat = 0
+        var origin: Double = 0
         var gutter = gap
         switch alignment ?? "normal" {
         case "normal", "stretch":
             let stretch = tracks.indices.filter { if case .auto = tracks[$0].maximum { return true }; return false }
             if !stretch.isEmpty {
-                for index in stretch { sizes[index] += free / CGFloat(stretch.count) }
+                for index in stretch { sizes[index] += free / Double(stretch.count) }
             }
         case "end", "flex-end": origin = free
         case "center": origin = free / 2
         case "space-between":
-            if activeCount > 1 { gutter += free / CGFloat(activeCount - 1) }
+            if activeCount > 1 { gutter += free / Double(activeCount - 1) }
         case "space-around":
             if activeCount > 0 {
-                origin = free / CGFloat(activeCount) / 2
+                origin = free / Double(activeCount) / 2
                 gutter += origin * 2
             }
         case "space-evenly":
-            origin = free / CGFloat(activeCount + 1)
+            origin = free / Double(activeCount + 1)
             gutter += origin
         default: break
         }
-        var offsets: [CGFloat] = []
+        var offsets: [Double] = []
         var seenTrack = false
         for index in sizes.indices {
             if !collapsed[index] {

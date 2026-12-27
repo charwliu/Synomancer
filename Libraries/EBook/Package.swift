@@ -36,10 +36,10 @@ let package = Package(
         .target(name: "KindleKF8", dependencies: ["GraphicsCore", "PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
         .target(name: "EBookLayout", dependencies: layoutDependencies),
-        .executableTarget(name: "HBLayoutProbe", dependencies: ["EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore"],
+        .executableTarget(name: "HBLayoutProbe", dependencies: ["GraphicsCore", "EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore"],
                           path: "Tests/HBLayoutProbe"),
         .executableTarget(name: "HBRenderProbe", dependencies: [
-            "EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore", "EBook",
+            "GraphicsCore", "EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore", "EBook",
             "EBookSystemRenderer", "EBookMVGRenderer"
         ], path: "Tests/HBRenderProbe", swiftSettings: [.define("HB_RENDER_PROBE")]),
         .target(name: "EBook", dependencies: bookDependencies + ["GraphicsCore", "EBookLayout"]),

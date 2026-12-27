@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 // Shared attributed-string keys for HarfBuzz layout.
@@ -29,37 +28,37 @@ enum EBookFont {
         }
     }
 
-    func resized(_ size: CGFloat) -> Self {
+    func resized(_ size: Double) -> Self {
         switch self {
         case .hb(let font): .hb(font.resized(size))
         }
     }
 
-    var size: CGFloat {
+    var size: Double {
         switch self {
         case .hb(let font): font.size
         }
     }
 
-    var ascent: CGFloat {
+    var ascent: Double {
         switch self {
         case .hb(let font): font.size * (font.metrics?.ascent ?? 0.8)
         }
     }
 
-    var descent: CGFloat {
+    var descent: Double {
         switch self {
         case .hb(let font): font.size * (font.metrics?.descent ?? 0.2)
         }
     }
 
-    var leading: CGFloat {
+    var leading: Double {
         switch self {
         case .hb(let font): font.size * (font.metrics?.leading ?? 0)
         }
     }
 
-    var xHeight: CGFloat {
+    var xHeight: Double {
         switch self {
         case .hb(let font): font.size * (font.metrics?.xHeight ?? 0.5)
         }

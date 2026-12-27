@@ -64,7 +64,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance()
         appearance.fixedZoom = .actualSize
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 140, height: 100), appearance: appearance))
+                               configuration: .init(viewport: .init(width: 140, height: 100), appearance: appearance))
     }
 
     private func rgba(_ width: Int, _ height: Int, draw: (CGContext) throws -> Void) throws -> [UInt8] {
@@ -126,17 +126,17 @@ extension LayoutTests {
                 XCTAssertEqual(full.link(at: probe), destination, name)
                 XCTAssertEqual(cropped.link(at: local), destination, name)
                 XCTAssertNil(cropped.link(at: CGPoint(x: -1, y: 1)), name)
-                XCTAssertEqual(full.imagePoint(at: probe), layout.imagePoint(at: probe, onPage: 0), name)
+                XCTAssertEqual(full.imagePoint(at: probe), layout.imagePoint(at: probe.bookPoint, onPage: 0), name)
                 XCTAssertEqual(cropped.imagePoint(at: local), full.imagePoint(at: probe), name)
                 let empty = CGPoint(x: 4, y: 4)
                 XCTAssertNil(full.imagePoint(at: empty), name)
                 if name == "static-svg" {
                     for point in [CGPoint(x: 16, y: 16), CGPoint(x: 65, y: 50), CGPoint(x: 40, y: 69)] {
                         XCTAssertNil(full.link(at: point), "clip, even-odd hole or top-level occlusion")
-                        XCTAssertNil(layout.graphicalLink(at: point, onPage: 0))
+                        XCTAssertNil(layout.graphicalLink(at: point.bookPoint, onPage: 0))
                     }
                 }
-                XCTAssertEqual(full.link(at: probe), layout.graphicalLink(at: probe, onPage: 0), name)
+                XCTAssertEqual(full.link(at: probe), layout.graphicalLink(at: probe.bookPoint, onPage: 0), name)
                 let native = try rgba(140, 100) { context in
                     context.translateBy(x: 0, y: 100)
                     context.scaleBy(x: 1, y: -1)
@@ -189,15 +189,15 @@ extension LayoutTests {
             """
             let chapter = try source.chapter(at: 0) { _ in Data(svg.utf8) }
             let layout = try EBookLayout(package: source, chapter: chapter,
-                                         configuration: .init(viewport: viewport, appearance: .init()))
+                                         configuration: .init(viewport: viewport.bookSize, appearance: .init()))
             let page = EBookNativePage(layout: layout, index: 0)
-            XCTAssertNotNil(layout.imagePoint(at: CGPoint(x: 48, y: 32), onPage: 0), sampling)
+            XCTAssertNotNil(layout.imagePoint(at: .init(x: 48, y: 32), onPage: 0), sampling)
             XCTAssertEqual(try EBookFixedPageSnapshot(page) != nil, sampling == "auto", sampling)
         }
         do {
             let book = try LayoutBook(["<img alt=\"Missing\" src=\"absent.png\"/>"], fixed: viewport)
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                         configuration: .init(viewport: viewport, appearance: .init()))
+                                         configuration: .init(viewport: viewport.bookSize, appearance: .init()))
             XCTAssertNil(try EBookFixedPageSnapshot(EBookNativePage(layout: layout, index: 0)))
         }
     }
@@ -223,7 +223,7 @@ extension LayoutTests {
         let (full, cropped, unspoken, advanced, legacy): (EBookTextPageSnapshot, EBookTextPageSnapshot,
             EBookTextPageSnapshot, EBookTextPageSnapshot, [UInt8]) = try {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                                         configuration: .init(viewport: size, appearance: .init()))
+                                         configuration: .init(viewport: size.bookSize, appearance: .init()))
             func page(speaking range: Range<Int>?) -> EBookNativePage {
                 let highlights: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
                 return .init(layout: layout, index: 0, selection: selection, highlights: highlights)
@@ -235,7 +235,7 @@ extension LayoutTests {
             let unspoken = try XCTUnwrap(EBookTextPageSnapshot(page(speaking: nil)))
             let advanced = try XCTUnwrap(EBookTextPageSnapshot(page(speaking: next)))
             XCTAssertEqual(full.selectionRange, selection)
-            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0))
+            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0).map(\.platformRect))
             XCTAssertFalse(full.selectionRects.isEmpty)
             XCTAssertEqual(full.selectionCFI, chapter.selector(for: selection))
             let cfi = try XCTUnwrap(full.selectionCFI)
@@ -248,12 +248,12 @@ extension LayoutTests {
             XCTAssertEqual(cropped.selectionRects,
                            full.selectionRects.map { $0.intersection(crop) }.filter { !$0.isEmpty }
                                .map { $0.offsetBy(dx: -crop.minX, dy: -crop.minY) })
-            XCTAssertEqual(full.highlightRects, [layout.selectionRects(for: spoken, onPage: 0)])
-            XCTAssertEqual(advanced.highlightRects, [layout.selectionRects(for: next, onPage: 0)])
+            XCTAssertEqual(full.highlightRects, [layout.selectionRects(for: spoken, onPage: 0).map(\.platformRect)])
+            XCTAssertEqual(advanced.highlightRects, [layout.selectionRects(for: next, onPage: 0).map(\.platformRect)])
             XCTAssertEqual(advanced.selectionCFI, cfi)
             XCTAssertTrue(unspoken.highlightRects.isEmpty)
             let narrower = try EBookLayout(package: book, chapter: chapter,
-                                           configuration: .init(viewport: CGSize(width: 290, height: 330),
+                                           configuration: .init(viewport: .init(width: 290, height: 330),
                                                                 appearance: .init()))
             let resolved = try XCTUnwrap(chapter.logicalRange(for: cfi))
             let reflowed = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: narrower, index: 0, selection: resolved)))
@@ -364,7 +364,7 @@ extension LayoutTests {
         let chapter = try book.chapter(at: 0)
         var appearance = LayoutAppearance()
         appearance.columns = .double
-        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 840, height: 330), appearance: appearance)
+        let configuration = EBookLayout.Configuration(viewport: .init(width: 840, height: 330), appearance: appearance)
         let layout = try EBookLayout.paginatedSection(package: book, chapter: chapter,
                                                       configuration: configuration, imageDimensions: [:])
         let index = try XCTUnwrap(layout.pages.indices.last)
@@ -670,17 +670,17 @@ extension LayoutTests {
             if let window = native.tableViewport, native.layout.pages[native.index].table?.needsScroll == true {
                 XCTAssertEqual(leaf.tableViewport?.offset, window.offset)
                 actual = native.layout.tableSelectionRects(for: range, onPage: native.index)
-                    .map(window.pageRect).filter { !$0.isEmpty }
+                    .map(window.pageRect).filter { !$0.isEmpty }.map(\.platformRect)
                 let mark = try XCTUnwrap((i == 0 ? full : advanced).leaves[i].highlightRects.first?.first)
                 let position = try XCTUnwrap(cropped.locate(CGPoint(x: mark.midX - crop.minX, y: mark.midY - crop.minY)))
                 let local = try XCTUnwrap(position.tablePoint)
-                let offset = try XCTUnwrap(native.layout.tableHit(at: local, onPage: native.index)).logicalOffset
+                let offset = try XCTUnwrap(native.layout.tableHit(at: local.bookPoint, onPage: native.index)).logicalOffset
                 XCTAssertTrue((i == 0 ? leadingSpeech : followingSpeech).contains(offset))
                 let cfi = try XCTUnwrap(nativeChapter.pointSelector(at: offset, affinity: .after))
                 XCTAssertEqual(native.layout.pageIndex(forSelector: cfi), native.index)
                 XCTAssertEqual(nativeChapter.logicalPoint(for: cfi, affinity: .after), offset)
             } else {
-                actual = native.layout.selectionRects(for: range, onPage: native.index)
+                actual = native.layout.selectionRects(for: range, onPage: native.index).map(\.platformRect)
             }
             XCTAssertEqual(leaf.selectionRects, actual.map { $0.intersection(leaf.frame) }.filter { !$0.isEmpty })
             let anchorRect = try XCTUnwrap(leaf.selectionRects.first)
@@ -690,8 +690,8 @@ extension LayoutTests {
             XCTAssertEqual(hit.leaf.pageIndex, native.index)
             XCTAssertEqual(hit.pagePoint.x, point.x, accuracy: 0.01)
             XCTAssertEqual(hit.pagePoint.y, point.y, accuracy: 0.01)
-            let text = try XCTUnwrap(hit.tablePoint.map { native.layout.tableHit(at: $0, onPage: native.index) }
-                                     ?? native.layout.hit(at: hit.pagePoint, onPage: hit.leaf.pageIndex))
+            let text = try XCTUnwrap(hit.tablePoint.map { native.layout.tableHit(at: $0.bookPoint, onPage: native.index) }
+                                     ?? native.layout.hit(at: hit.pagePoint.bookPoint, onPage: hit.leaf.pageIndex))
             XCTAssertTrue(range.contains(text.logicalOffset))
         }
         XCTAssertFalse(full.leaves[0].highlightRects.flatMap { $0 }.isEmpty)
@@ -707,13 +707,13 @@ extension LayoutTests {
                 XCTAssertEqual(block.bounds.width, 228, accuracy: 0.01)
                 XCTAssertEqual(block.bounds.midX < (try XCTUnwrap(verticalColumn.lines.first)).bounds.midX, rtl)
                 let mark = try XCTUnwrap(leaf.highlightRects.first?.first)
-                XCTAssertTrue(block.bounds.contains(mark))
+                XCTAssertTrue(block.bounds.contains(mark.bookRect))
                 XCTAssertGreaterThan(mark.width, mark.height)
                 let point = CGPoint(x: mark.midX, y: mark.midY)
                 XCTAssertTrue(leaf.selectionRects.contains { $0.contains(point) })
                 let position = try XCTUnwrap(cropped.locate(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)))
                 XCTAssertEqual(position.leaf.spineIndex, index)
-                let offset = try XCTUnwrap(native.layout.hit(at: position.pagePoint, onPage: native.index)).logicalOffset
+                let offset = try XCTUnwrap(native.layout.hit(at: position.pagePoint.bookPoint, onPage: native.index)).logicalOffset
                 XCTAssertTrue((index == 0 ? leadingSpeech : followingSpeech).contains(offset))
             }
         }
@@ -727,7 +727,7 @@ extension LayoutTests {
             context.scaleBy(x: 1, y: -1)
             XCTAssertTrue(nativeDraw.draw([EBookRenderSheet(page: readingFirst),
                                            EBookRenderSheet(page: following,
-                                                            clip: leading.layout.pages[leading.index].continuation?.frame)],
+                                                            clip: leading.layout.pages[leading.index].continuation?.frame.platformRect)],
                                          in: context))
         }
         XCTAssertEqual(viaSheets, systemBytes)
@@ -771,7 +771,7 @@ extension LayoutTests {
     }
 
     private func spreadSection(_ book: LayoutBook, _ index: Int) throws -> EBookLayout {
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 840, height: 330),
+        let config = EBookLayout.Configuration(viewport: .init(width: 840, height: 330),
                                                 appearance: .init(columns: .double))
         return try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: index),
                                                 configuration: config, imageDimensions: [:])
@@ -876,7 +876,7 @@ extension LayoutTests {
         let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: paths)
         var appearance = LayoutAppearance()
         appearance.flow = .scrolled
-        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 390, height: 138), appearance: appearance)
+        let configuration = EBookLayout.Configuration(viewport: .init(width: 390, height: 138), appearance: appearance)
         return try book.spine.indices.map { index in
             try EBookLayout(package: book, chapter: book.chapter(at: index), configuration: configuration)
         }
@@ -968,7 +968,7 @@ extension LayoutTests {
                 let chapter = original.layout.chapter
                 XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(page.selectionCFI)), original.selection)
                 let offset = try XCTUnwrap(original.layout.continuousAnchorOffset(onPage: page.pageIndex,
-                                                                                in: fragment.visiblePageRect))
+                                                                                in: fragment.visiblePageRect.bookRect))
                 let anchor = try XCTUnwrap(chapter.pointSelector(at: offset, affinity: .after))
                 XCTAssertEqual(chapter.logicalPoint(for: anchor, affinity: .after), offset)
                 let pageStart = try XCTUnwrap(original.layout.logicalRange(onPage: page.pageIndex)).lowerBound
@@ -986,7 +986,7 @@ extension LayoutTests {
                 let point = try XCTUnwrap(initial.locate(CGPoint(x: rect.midX, y: rect.midY)))
                 XCTAssertEqual(point.page.pageIndex, page.pageIndex)
                 XCTAssertEqual(point.page.spineIndex, page.spineIndex)
-                let hit = try XCTUnwrap(original.layout.hit(at: point.pagePoint, onPage: page.pageIndex))
+                let hit = try XCTUnwrap(original.layout.hit(at: point.pagePoint.bookPoint, onPage: page.pageIndex))
                 XCTAssertTrue(try XCTUnwrap(original.selection).contains(hit.logicalOffset))
             }
 
@@ -1123,7 +1123,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance()
         appearance.theme = .paper
         let viewport = CGSize(width: 500, height: direction == nil ? 250 : 480)
-        let configuration = EBookLayout.Configuration(viewport: viewport, appearance: appearance)
+        let configuration = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: appearance)
         var images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         if pendingImage { images[.init(path: "flag.png")] = .pending }
         return try EBookLayout(package: book, chapter: chapter, configuration: configuration, imageDimensions: images)
@@ -1148,8 +1148,8 @@ extension LayoutTests {
         XCTAssertEqual(layout.pages.count, 1)
         let chapter = layout.chapter
         let size = layout.pages[0].size
-        let bounds = CGRect(origin: .zero, size: size)
-        let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds)
+        let bounds = CGRect(origin: .zero, size: size.platformSize)
+        let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds.bookRect)
         let flag = try XCTUnwrap(blocks.first { $0.isImage && $0.label == "Signal flag" })
         let dial = try XCTUnwrap(blocks.first { $0.isImage && $0.label == "Tide dial" })
         let formula = try XCTUnwrap(blocks.first { $0.formula != nil && $0.label == "Root fraction" })
@@ -1161,11 +1161,11 @@ extension LayoutTests {
         }
         for (image, filename) in [(flag, "flag.png"), (dial, "dial.svg")] {
             let point = CGPoint(x: image.frame.midX, y: image.frame.midY)
-            XCTAssertEqual(layout.imagePreview(at: point, onPage: 0)?.reference.path, filename)
+            XCTAssertEqual(layout.imagePreview(at: point.bookPoint, onPage: 0)?.reference.path, filename)
         }
         for item in [formula, fallbackImage] {
             let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
-            let hit = try XCTUnwrap(layout.formula(at: point, onPage: 0))
+            let hit = try XCTUnwrap(layout.formula(at: point.bookPoint, onPage: 0))
             XCTAssertEqual(hit.formula.range, item.source)
         }
 
@@ -1182,9 +1182,9 @@ extension LayoutTests {
         let selectionCFI = try XCTUnwrap(full.selectionCFI)
         XCTAssertEqual(chapter.logicalRange(for: selectionCFI), selection)
         XCTAssertEqual(cropped.selectionCFI, selectionCFI)
-        XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0))
-        XCTAssertTrue(full.selectionRects.contains { $0.intersects(formula.frame) })
-        XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: formula.source, onPage: 0))
+        XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: 0).map(\.platformRect))
+        XCTAssertTrue(full.selectionRects.contains { $0.intersects(formula.frame.platformRect) })
+        XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: formula.source, onPage: 0).map(\.platformRect))
         XCTAssertEqual(chapter.logicalPoint(for: try XCTUnwrap(full.pageStartCFI), affinity: .after),
                        layout.logicalRange(onPage: 0)?.lowerBound)
 
@@ -1212,7 +1212,7 @@ extension LayoutTests {
         if let direction {
             // Check the formula regions independently so blank paper cannot hide rotation errors.
             for object in [formula, fallbackImage] {
-                let detail = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: object.frame.integral, pixelsPerPoint: 2))
+                let detail = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: object.frame.integral.platformRect, pixelsPerPoint: 2))
                 let output = try await coordinator.render(detail)
                 guard case .mvg = output.path else { return XCTFail("Unexpected formula fallback") }
                 assertFixedPixels(try rgba(system.render(detail)), try rgba(output.output),
@@ -1266,7 +1266,7 @@ extension LayoutTests {
                     let ink = stride(from: 0, to: bytes.count, by: 4).filter { offset in
                         let pixel = offset / 4
                         let point = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
-                        return object.frame.contains(point) && color(bytes[offset], bytes[offset + 1], bytes[offset + 2])
+                        return object.frame.contains(point.bookPoint) && color(bytes[offset], bytes[offset + 1], bytes[offset + 2])
                     }
                     XCTAssertGreaterThan(ink.count, 5, "Missing ink for \(object.label)")
                 }
@@ -1313,15 +1313,15 @@ extension LayoutTests {
         guard case .fallback(.budget) = result.path else { return XCTFail("Expected a complete page fallback") }
         XCTAssertTrue(try rgba(result.output) == expected)
 
-        let bounds = CGRect(origin: .zero, size: layout.pages[0].size)
-        let objects = layout.accessibilityBlocks(onPage: 0, in: bounds)
+        let bounds = CGRect(origin: .zero, size: layout.pages[0].size.platformSize)
+        let objects = layout.accessibilityBlocks(onPage: 0, in: bounds.bookRect)
         let picture = try XCTUnwrap(objects.first(where: \.isImage))
         let equation = try XCTUnwrap(objects.first { $0.formula != nil })
         let available = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
         for object in [picture, equation] {
             let otherObject = object.isImage ? equation : picture
             let partial = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0),
-                                                             crop: otherObject.frame, pixelsPerPoint: 2))
+                                                             crop: otherObject.frame.platformRect, pixelsPerPoint: 2))
             let error: EBookFallbackReason = object.isImage ? .missingResource : .unsupported
             let recovered = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
                 _ = try await available.render(partial)
@@ -1342,7 +1342,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance(columns: .single)
         appearance.theme = .paper
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 480, height: 285), appearance: appearance))
+                               configuration: .init(viewport: .init(width: 480, height: 285), appearance: appearance))
     }
 
     private func ordinaryTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated) throws -> EBookLayout {
@@ -1370,7 +1370,7 @@ extension LayoutTests {
         appearance.flow = flow
         appearance.theme = .paper
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 340, height: 480), appearance: appearance))
+                               configuration: .init(viewport: .init(width: 340, height: 480), appearance: appearance))
     }
 
     @MainActor
@@ -1449,12 +1449,12 @@ extension LayoutTests {
         for (index, table, cell, selection) in [(inlineIndex, inline, inlineCell, inlineCell.source.range),
                                                  (first, firstTable, upper, span), (continuation, nextTable, lower, span)] {
             let size = layout.pages[index].size
-            let bounds = CGRect(origin: .zero, size: size)
+            let bounds = CGRect(origin: .zero, size: size.platformSize)
             let speech = EBookLayout.Highlight(markID: nil, range: cell.source.range, color: .blue)
             let marked = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech])
             let quiet = EBookNativePage(layout: layout, index: index, selection: selection)
             let full = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: marked))
-            let crop = table.frame.insetBy(dx: -4, dy: -4).intersection(bounds)
+            let crop = table.frame.insetBy(dx: -4, dy: -4).intersection(bounds.bookRect).platformRect
             let cropped = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: crop, pixelsPerPoint: 2))
             let unspoken = try XCTUnwrap(EBookTextPageSnapshot(quiet))
             let selectionCFI = try XCTUnwrap(full.selectionCFI)
@@ -1462,13 +1462,13 @@ extension LayoutTests {
             XCTAssertEqual(cropped.selectionCFI, selectionCFI)
             XCTAssertEqual(chapter.logicalPoint(for: try XCTUnwrap(full.pageStartCFI), affinity: .after),
                            layout.logicalRange(onPage: index)?.lowerBound)
-            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: index))
-            XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: speech.range, onPage: index))
+            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: index).map(\.platformRect))
+            XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: speech.range, onPage: index).map(\.platformRect))
             XCTAssertFalse(full.selectionRects.isEmpty)
             XCTAssertFalse(full.highlightRects.flatMap { $0 }.isEmpty)
             let line = try XCTUnwrap(cell.lines.first)
             let point = CGPoint(x: table.frame.minX + line.bounds.midX, y: table.frame.minY + line.bounds.midY)
-            let hit = try XCTUnwrap(layout.hit(at: point, onPage: index))
+            let hit = try XCTUnwrap(layout.hit(at: point.bookPoint, onPage: index))
             XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
             let pointCFI = try XCTUnwrap(chapter.pointSelector(at: hit.logicalOffset, affinity: .after))
             XCTAssertEqual(chapter.logicalPoint(for: pointCFI, affinity: .after), hit.logicalOffset)
@@ -1514,8 +1514,8 @@ extension LayoutTests {
                 let tableOnly = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech],
                                                 tableOnly: true)
                 let fragment = try XCTUnwrap(EBookTextPageSnapshot(tableOnly))
-                XCTAssertEqual(fragment.crop, table.frame)
-                XCTAssertEqual(fragment.selectionRects, layout.tableSelectionRects(for: selection, onPage: index))
+                XCTAssertEqual(fragment.crop, table.frame.platformRect)
+                XCTAssertEqual(fragment.selectionRects, layout.tableSelectionRects(for: selection, onPage: index).map(\.platformRect))
                 XCTAssertEqual(fragment.selectionCFI, full.selectionCFI)
                 let image = try system.render(fragment)
                 let local = try rgba(image.width, image.height) { context in
@@ -1543,7 +1543,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance(columns: .single)
         appearance.flow = flow
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 420, height: 340), appearance: appearance))
+                               configuration: .init(viewport: .init(width: 420, height: 340), appearance: appearance))
     }
 
     @MainActor
@@ -1556,7 +1556,7 @@ extension LayoutTests {
         let prose = String(repeating: "Harbor and hills across the water. ", count: 22)
         let book = try LayoutBook(["<div style='margin:6px;padding:10px;background-color:#ccc;border-top:5px solid black;border-bottom:6px solid black'><p>\(prose)</p></div>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 340, height: 290),
+            configuration: .init(viewport: .init(width: 340, height: 290),
                                  appearance: .init(columns: .single)))
         XCTAssertGreaterThan(layout.pages.count, 2)
         for index in layout.pages.indices {
@@ -1565,7 +1565,7 @@ extension LayoutTests {
             XCTAssertEqual(box.borders[.bottom] != nil, index == layout.pages.count - 1)
             let start = try XCTUnwrap(layout.logicalRange(onPage: index)).lowerBound
             let range = start..<(start + 2)
-            try await checkVerticalInlinePage(layout: layout, frames: [box.rect], selection: range,
+            try await checkVerticalInlinePage(layout: layout, frames: [box.rect].map(\.platformRect), selection: range,
                                               spoken: range, label: "box \(index)", index: index)
         }
     }
@@ -1579,15 +1579,15 @@ extension LayoutTests {
         """], images: ["art.svg": image])
         let chapter = try linked.chapter(at: 0)
         let pair = try EBookLayout(package: linked, chapter: chapter, configuration: .init(
-            viewport: CGSize(width: 520, height: 340), appearance: .init(columns: .single)))
+            viewport: .init(width: 520, height: 340), appearance: .init(columns: .single)))
         let images = pair.pages[0].floatingImages
         XCTAssertEqual(images.count, 2)
         let first = try XCTUnwrap(images.first).rect
-        XCTAssertEqual(pair.graphicalLink(at: CGPoint(x: first.midX, y: first.midY), onPage: 0),
+        XCTAssertEqual(pair.graphicalLink(at: .init(x: first.midX, y: first.midY), onPage: 0),
                        .web(try XCTUnwrap(URL(string: "https://example.invalid/map"))))
         let harbor = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Harbor")))
         let summer = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "summer")))
-        try await checkVerticalInlinePage(layout: pair, frames: images.map(\.rect), selection: harbor, spoken: summer,
+        try await checkVerticalInlinePage(layout: pair, frames: images.map(\.rect.platformRect), selection: harbor, spoken: summer,
                                          label: "two floats")
         for side in ["left", "right", "span"] {
             let span = side == "span"
@@ -1598,7 +1598,7 @@ extension LayoutTests {
             """], images: ["art.svg": image])
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: span ? 680 : 460, height: 420),
+                configuration: .init(viewport: .init(width: span ? 680 : 460, height: 420),
                                      appearance: .init(columns: span ? .double : .single)))
             let page = layout.pages[0]
             let art = try XCTUnwrap(span ? page.spanningImages.first?.rect : page.floatingImages.first?.rect)
@@ -1606,7 +1606,7 @@ extension LayoutTests {
             let rect = try XCTUnwrap(layout.selectionRects(for: name, onPage: 0).first)
             XCTAssertGreaterThanOrEqual(rect.minY, art.maxY - 1)
             let prose = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Near")))
-            try await checkVerticalInlinePage(layout: layout, frames: [art], selection: name,
+            try await checkVerticalInlinePage(layout: layout, frames: [art].map(\.platformRect), selection: name,
                                              spoken: prose, label: "figure \(side)")
         }
     }
@@ -1624,7 +1624,7 @@ extension LayoutTests {
         let next = EBookNativePage(layout: continuation.layout, index: 0, fillsPaper: false)
         let snapshot = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: next))
         let rect = layout.pages[0].illustrationBounds
-        XCTAssertTrue(snapshot.leaves[0].frame.contains(rect))
+        XCTAssertTrue(snapshot.leaves[0].frame.contains(rect.platformRect))
         XCTAssertFalse(continuation.frame.intersects(rect))
         let system = SystemPageRenderer()
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
@@ -1655,7 +1655,7 @@ extension LayoutTests {
                 appearance.flow = scroll ? .scrolled : .paginated
                 let size = CGSize(width: scroll ? 420 : 840, height: 330)
                 return try EBookLayout.paginatedSection(package: book, chapter: chapter,
-                    configuration: .init(viewport: size, appearance: appearance),
+                    configuration: .init(viewport: size.bookSize, appearance: appearance),
                     imageDimensions: EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book))
             }
             let host = try layout(0, scroll: false)
@@ -1709,7 +1709,7 @@ extension LayoutTests {
             let book = try LayoutBook([markup], fixed: size)
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                                         configuration: .init(viewport: size, appearance: .init()))
+                                         configuration: .init(viewport: size.bookSize, appearance: .init()))
             let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Native")))
             let spoken = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "text")))
             let page = EBookNativePage(layout: layout, index: 0, selection: range,
@@ -1717,11 +1717,11 @@ extension LayoutTests {
             for scale: CGFloat in [1, 2] {
                 let snap = try XCTUnwrap(EBookFixedPageSnapshot(page, pixelsPerPoint: scale), markup)
                 XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(snap.selectionCFI)), range)
-                XCTAssertEqual(snap.selectionRects, layout.selectionRects(for: range, onPage: 0))
-                XCTAssertEqual(snap.highlightRects, [layout.selectionRects(for: spoken, onPage: 0)])
+                XCTAssertEqual(snap.selectionRects, layout.selectionRects(for: range, onPage: 0).map(\.platformRect))
+                XCTAssertEqual(snap.highlightRects, [layout.selectionRects(for: spoken, onPage: 0).map(\.platformRect)])
                 let cell = try XCTUnwrap(snap.selectionRects.first)
                 let point = try XCTUnwrap(snap.pagePoint(at: CGPoint(x: cell.midX, y: cell.midY)))
-                let hit = try XCTUnwrap(layout.hit(at: point, onPage: 0))
+                let hit = try XCTUnwrap(layout.hit(at: point.bookPoint, onPage: 0))
                 XCTAssertTrue(range.contains(hit.logicalOffset))
                 let cpu = try system.render(snap)
                 let reference = try rgba(cpu.width, cpu.height) { context in
@@ -1753,7 +1753,7 @@ extension LayoutTests {
             """
             let book = try LayoutBook([markup], fixed: size)
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                         configuration: .init(viewport: size, appearance: .init()))
+                                         configuration: .init(viewport: size.bookSize, appearance: .init()))
             let native = EBookNativePage(layout: layout, index: 0)
             guard let snapshot = try EBookFixedPageSnapshot(native, crop: crop) else { return nil }
             if crop == nil {
@@ -1807,7 +1807,7 @@ extension LayoutTests {
     func testQuartzPositionedGlyphsWithTransparentCrop() throws {
         let book = try LayoutBook(["<p style='font-family:Helvetica;color:#145589'>office e\u{301} <u>AVATAR</u> test</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 420, height: 330),
+            configuration: .init(viewport: .init(width: 420, height: 330),
                                  appearance: .init(columns: .single)))
         let native = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
         let system = SystemPageRenderer()
@@ -1837,7 +1837,7 @@ extension LayoutTests {
             if mode == "horizontal-tb" {
                 let book = try LayoutBook(["<p>office e\u{301} 中文 😀 café A\u{30A}x</p>"])
                 layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                    configuration: .init(viewport: CGSize(width: 420, height: 340),
+                    configuration: .init(viewport: .init(width: 420, height: 340),
                                          appearance: .init(columns: .single)))
             } else {
                 layout = try verticalProseLayout(mode)
@@ -1877,7 +1877,7 @@ extension LayoutTests {
         let chapter = try book.chapter(at: 0)
         let appearance = LayoutAppearance(columns: .single)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 480, height: 320), appearance: appearance))
+            configuration: .init(viewport: .init(width: 480, height: 320), appearance: appearance))
         let engine = try EBookMetalPageRenderer.makeDefault()
         let system = SystemPageRenderer()
         let plain = EBookNativePage(layout: layout, index: 0)
@@ -1924,7 +1924,7 @@ extension LayoutTests {
         let engine = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device))
         for width in [512, 513] {
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
-                viewport: CGSize(width: width, height: 320), appearance: appearance))
+                viewport: .init(width: Double(width), height: 320), appearance: appearance))
             let sheet = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 1))
             let before = engine.statistics
             let image = try await engine.render(sheet)
@@ -1973,7 +1973,7 @@ extension LayoutTests {
             XCTAssertEqual(font.size, 24, accuracy: 0.01)
             print("Matched font HB size=\(font.size)")
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: size, appearance: appearance))
+                configuration: .init(viewport: size.bookSize, appearance: appearance))
             XCTAssertGreaterThan(layout.pages.count, 1)
             let lines = try XCTUnwrap(layout.pages.first).columns.flatMap(\.lines)
             XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
@@ -2087,7 +2087,7 @@ extension LayoutTests {
         let size = CGSize(width: 1032, height: 1376)
         let appearance = LayoutAppearance(columns: .single)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: appearance), imageDimensions: dimensions)
+            configuration: .init(viewport: size.bookSize, appearance: appearance), imageDimensions: dimensions)
         let index = name == "English" ? 1 : 0
         XCTAssertNil(try EBookTextPageSnapshot(paginatedInline: EBookNativePage(layout: layout, index: index)))
         let lines = try XCTUnwrap(layout.pages.dropFirst(index).first).columns.flatMap(\.lines)
@@ -2143,7 +2143,7 @@ extension LayoutTests {
             var appearance = LayoutAppearance(columns: .single)
             if scrolling { appearance.flow = .scrolled }
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: size, appearance: appearance), imageDimensions: dimensions)
+                configuration: .init(viewport: size.bookSize, appearance: appearance), imageDimensions: dimensions)
             print("RealBook \(name) scroll=\(scrolling) pages=\(layout.pages.count) images=\(dimensions.count)")
             XCTAssertGreaterThanOrEqual(layout.pages.count, 3)
             return try (0..<3).map { index in
@@ -2246,7 +2246,7 @@ extension LayoutTests {
             var appearance = LayoutAppearance(columns: .single)
             appearance.theme = paper ? .paper : .light
             return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                configuration: .init(viewport: CGSize(width: 340, height: 290), appearance: appearance))
+                configuration: .init(viewport: .init(width: 340, height: 290), appearance: appearance))
         }
         let day = try layout(paper: false), paper = try layout(paper: true)
         func page(_ layout: EBookLayout, _ index: Int, scale: CGFloat = 2,
@@ -2307,7 +2307,7 @@ extension LayoutTests {
             var appearance = LayoutAppearance(columns: .single)
             if scrolling { appearance.flow = .scrolled }
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                         configuration: .init(viewport: size, appearance: appearance))
+                                         configuration: .init(viewport: size.bookSize, appearance: appearance))
             XCTAssertGreaterThan(layout.pages.count, 2)
             return try [0, 1, 2, 0].enumerated().map { n, index in
                 let input = EBookNativePage(layout: layout, index: index, selection: n == 3 ? 0..<3 : nil)
@@ -2421,7 +2421,7 @@ extension LayoutTests {
         let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         for theme in [LayoutAppearance.Theme.paper, .light] {
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
-                viewport: CGSize(width: 440, height: 420),
+                viewport: .init(width: 440, height: 420),
                 appearance: .init(theme: theme, columns: .single)), imageDimensions: dimensions)
             let pages = layout.pages.indices.filter { !layout.flowBoxFragments(onPage: $0).isEmpty }
             XCTAssertGreaterThan(pages.count, 2)
@@ -2431,7 +2431,7 @@ extension LayoutTests {
                 let word = try XCTUnwrap(range.first { offset in
                     !layout.selectionRects(for: offset..<(offset + 1), onPage: index).isEmpty
                 })
-                try await checkVerticalInlinePage(layout: layout, frames: [box.rect], selection: word..<(word + 1),
+                try await checkVerticalInlinePage(layout: layout, frames: [box.rect].map(\.platformRect), selection: word..<(word + 1),
                     spoken: word..<(word + 1), label: "original \(theme) HB \(index)", index: index)
             }
         }
@@ -2445,7 +2445,7 @@ extension LayoutTests {
         let chapter = try book.chapter(at: 0)
         let end = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Anchor")))
         let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
-            viewport: CGSize(width: 640, height: 290), appearance: .init(columns: .double)))
+            viewport: .init(width: 640, height: 290), appearance: .init(columns: .double)))
         let last = try XCTUnwrap(layout.pageIndex(forLogicalOffset: end.lowerBound))
         XCTAssertGreaterThan(last, 0)
         XCTAssertEqual(layout.pages.flatMap(\.spanningImages).count, 1)
@@ -2478,21 +2478,21 @@ extension LayoutTests {
         let anchor = CGPoint(x: 37, y: 33)
         let screen = CGPoint(x: 60, y: 40)
         let normal = try fixedFixture("static-svg", page: "page.svg")
-        let point = try XCTUnwrap(normal.imagePoint(at: anchor, onPage: 0))
+        let point = try XCTUnwrap(normal.imagePoint(at: anchor.bookPoint, onPage: 0))
         let renderer = try EBookMetalPageRenderer.makeDefault()
         let system = SystemPageRenderer()
         for zoom: CGFloat in [3, 5, 3] {
             let layout = try EBookLayout(package: source, chapter: chapter, configuration: .init(
-                viewport: size, appearance: .init(), fixedScale: zoom))
-            let pan = try XCTUnwrap(layout.imagePanOffset(for: point, onPage: 0, viewport: size, at: screen))
+                viewport: size.bookSize, appearance: .init(), fixedScale: zoom))
+            let pan = try XCTUnwrap(layout.imagePanOffset(for: point, onPage: 0, viewport: size.bookSize, at: screen.bookPoint))
             let sheet = try XCTUnwrap(EBookFixedPageSnapshot(.init(layout: layout, index: 0)))
             let frame = try EBookFixedViewportSnapshot(placements: [.init(page: sheet, origin: .zero)],
-                viewport: CGRect(origin: pan, size: size), pixelsPerPoint: 2)
+                viewport: CGRect(origin: pan.platformPoint, size: size), pixelsPerPoint: 2)
             let hit = try XCTUnwrap(frame.locate(screen))
-            let restored = try XCTUnwrap(layout.imagePoint(at: hit.pagePoint, onPage: 0))
+            let restored = try XCTUnwrap(layout.imagePoint(at: hit.pagePoint.bookPoint, onPage: 0))
             XCTAssertEqual(restored.x, point.x, accuracy: 0.00001)
             XCTAssertEqual(restored.y, point.y, accuracy: 0.00001)
-            XCTAssertEqual(sheet.link(at: hit.pagePoint), normal.graphicalLink(at: anchor, onPage: 0))
+            XCTAssertEqual(sheet.link(at: hit.pagePoint), normal.graphicalLink(at: anchor.bookPoint, onPage: 0))
             let output = try await renderer.render(frame)
             assertFixedPixels(try rgba(system.render(frame)), try rgba(output), label: "panel zoom \(zoom)")
         }
@@ -2521,7 +2521,7 @@ extension LayoutTests {
             let book = try LayoutBook([markup], standalone: true)
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 280, height: 320), appearance: .init(columns: .single)))
+                configuration: .init(viewport: .init(width: 280, height: 320), appearance: .init(columns: .single)))
             XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
             XCTAssertEqual(layout.writingMode, horizontal ? .horizontal : (direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight))
             XCTAssertEqual(layout.pages.count, 1)
@@ -2544,15 +2544,15 @@ extension LayoutTests {
                     XCTAssertGreaterThan(frame.midX, base.midX)
                     XCTAssertEqual(frame.midY, base.midY, accuracy: 1)
                 }
-                let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: frame.midX, y: frame.midY), onPage: 0))
+                let hit = try XCTUnwrap(layout.hit(at: .init(x: frame.midX, y: frame.midY), onPage: 0))
                 XCTAssertTrue(hit.isRuby)
                 XCTAssertTrue(hit.source.path.starts(with: reading.path))
                 XCTAssertEqual(hit.logicalOffset, reading.base.lowerBound)
-                frames.append(frame)
+                frames.append(frame.platformRect)
             }
             if horizontal { XCTAssertLessThan(frames[0].midY, frames[1].midY) }
             else { XCTAssertEqual(frames[0].midX > frames[1].midX, direction == "vertical-rl") }
-            XCTAssertTrue(frames[1].insetBy(dx: -0.01, dy: -0.01).contains(partial))
+            XCTAssertTrue(frames[1].insetBy(dx: -0.01, dy: -0.01).contains(partial.platformRect))
             if horizontal { XCTAssertLessThan(partial.width, frames[1].width) }
             else { XCTAssertLessThan(partial.height, frames[1].height) }
             try await checkVerticalInlinePage(layout: layout, frames: frames, selection: selection,
@@ -2579,7 +2579,7 @@ extension LayoutTests {
             let book = try LayoutBook([markup], standalone: true)
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 440, height: 340), appearance: .init(columns: .single)))
+                configuration: .init(viewport: .init(width: 440, height: 340), appearance: .init(columns: .single)))
             XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
             XCTAssertEqual(layout.writingMode, direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
             XCTAssertEqual(layout.pages.count, 1)
@@ -2596,7 +2596,7 @@ extension LayoutTests {
                 if let previous = frames.last {
                     XCTAssertEqual(previous.midX > cell.midX, direction == "vertical-rl")
                 }
-                frames.append(cell)
+                frames.append(cell.platformRect)
                 var lastEdge: CGFloat?
                 for offset in group {
                     let part = try XCTUnwrap(layout.selectionRects(for: offset..<(offset + 1), onPage: 0).first)
@@ -2607,7 +2607,7 @@ extension LayoutTests {
                         let caret = try XCTUnwrap(layout.selectionCaret(at: offset, edge: .start, onPage: 0))
                         XCTAssertEqual(caret.bar.midX, lastEdge, accuracy: 0.1)
                         XCTAssertGreaterThan(caret.bar.height, caret.bar.width)
-                        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: lastEdge, y: cell.midY), onPage: 0))
+                        let hit = try XCTUnwrap(layout.hit(at: .init(x: lastEdge, y: cell.midY), onPage: 0))
                         XCTAssertEqual(hit.logicalOffset, offset)
                     }
                     lastEdge = part.maxX
@@ -2640,7 +2640,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance(columns: .single)
         appearance.flow = flow
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 490, height: 390), appearance: appearance))
+                               configuration: .init(viewport: .init(width: 490, height: 390), appearance: appearance))
     }
 
     @MainActor
@@ -2664,7 +2664,7 @@ extension LayoutTests {
             XCTAssertLessThan((rtl ? end : start).midX, block.bounds.minX)
             let rect = try XCTUnwrap(layout.selectionRects(for: word, onPage: 0).first)
             XCTAssertTrue(block.bounds.contains(rect))
-            let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+            let hit = try XCTUnwrap(layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
             XCTAssertTrue(word.contains(hit.logicalOffset))
             let caret = try XCTUnwrap(layout.selectionCaret(at: word.lowerBound, edge: .start, onPage: 0))
             let next = try XCTUnwrap(layout.selectionCaret(at: after.lowerBound, edge: .start, onPage: 0))
@@ -2678,7 +2678,7 @@ extension LayoutTests {
             let ruby = try XCTUnwrap(layout.rubySearchRects(for: match, onPage: 0).first)
             XCTAssertGreaterThan(ruby.width, ruby.height)
             XCTAssertTrue(block.bounds.contains(ruby))
-            try await checkVerticalInlinePage(layout: layout, frames: [start, rect, ruby, end],
+            try await checkVerticalInlinePage(layout: layout, frames: [start, rect, ruby, end].map(\.platformRect),
                                               selection: before.lowerBound..<after.upperBound, spoken: word,
                                               label: "mixed \(direction)", match: match)
 
@@ -2693,7 +2693,7 @@ extension LayoutTests {
             let phrase = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "river", range: NSRange(range))))
             let detail = try XCTUnwrap(layout.selectionRects(for: phrase, onPage: index).first)
             XCTAssertEqual(layout.pageIndex(forSelector: try XCTUnwrap(chapter.selector(for: phrase))), index)
-            try await checkVerticalInlinePage(layout: layout, frames: [detail], selection: phrase,
+            try await checkVerticalInlinePage(layout: layout, frames: [detail].map(\.platformRect), selection: phrase,
                                               spoken: phrase, label: "continuation \(direction)", index: index)
         }
     }
@@ -2715,8 +2715,8 @@ extension LayoutTests {
         for scale: CGFloat in [1, 2] {
             let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
             XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
-            XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index))
-            XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index)])
+            XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index).map(\.platformRect))
+            XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index).map(\.platformRect)])
             let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
             guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
             let width = normal.output.width, height = normal.output.height
@@ -2758,7 +2758,7 @@ extension LayoutTests {
                 var variants = [(silent, snapshot.highlightRects[0])]
                 if match != nil {
                     let noMatch = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech])
-                    variants.append((noMatch, searchRects))
+                    variants.append((noMatch, searchRects.map(\.platformRect)))
                 }
                 for (quiet, expected) in variants {
                     let plain = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
@@ -2810,8 +2810,8 @@ extension LayoutTests {
                 let first = try XCTUnwrap(lines.first)
                 let second = try XCTUnwrap(lines.dropFirst().first)
                 XCTAssertTrue(rtl ? first.baseline.x > second.baseline.x : first.baseline.x < second.baseline.x)
-                let start = try XCTUnwrap(layout.hit(at: CGPoint(x: first.bounds.midX, y: first.bounds.midY), onPage: index))
-                let end = try XCTUnwrap(layout.hit(at: CGPoint(x: second.bounds.midX, y: second.bounds.midY), onPage: index))
+                let start = try XCTUnwrap(layout.hit(at: .init(x: first.bounds.midX, y: first.bounds.midY), onPage: index))
+                let end = try XCTUnwrap(layout.hit(at: .init(x: second.bounds.midX, y: second.bounds.midY), onPage: index))
                 XCTAssertLessThan(start.logicalOffset, end.logicalOffset)
                 guard start.logicalOffset < end.logicalOffset else { continue }
                 let selection = start.logicalOffset..<end.logicalOffset
@@ -2821,9 +2821,9 @@ extension LayoutTests {
                 let quiet = EBookNativePage(layout: layout, index: index, selection: selection)
                 for scale: CGFloat in [1, 2] {
                     let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
-                    XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index))
+                    XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index).map(\.platformRect))
                     XCTAssertGreaterThanOrEqual(snapshot.selectionRects.count, 2)
-                    XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index)])
+                    XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index).map(\.platformRect)])
                     XCTAssertEqual(layout.chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
                     let cfi = try XCTUnwrap(snapshot.pageStartCFI)
                     XCTAssertEqual(layout.chapter.logicalPoint(for: cfi, affinity: .after), range.lowerBound)
@@ -2904,7 +2904,7 @@ extension LayoutTests {
                         ? [.init(markID: nil, range: spoken, color: .blue)] : []
                     let native = EBookNativePage(layout: layout, index: index, selection: selection, highlights: marks)
                     let page = try XCTUnwrap(EBookTextPageSnapshot(continuous: native))
-                    XCTAssertEqual(page.crop, layout.continuousFrame(onPage: index, mode: mode))
+                    XCTAssertEqual(page.crop, layout.continuousFrame(onPage: index, mode: mode).platformRect)
                     let left = (index == first) != rtl
                     let x = seam - (left ? page.crop.maxX : page.crop.minX)
                     return .init(page: page, origin: CGPoint(x: x, y: 0))
@@ -2925,9 +2925,9 @@ extension LayoutTests {
                 let rect = try XCTUnwrap(fragment.selectionRects.first)
                 let position = try XCTUnwrap(initial.locate(CGPoint(x: rect.midX, y: rect.midY)))
                 XCTAssertEqual(position.page.pageIndex, page.pageIndex)
-                let hit = try XCTUnwrap(layout.hit(at: position.pagePoint, onPage: page.pageIndex))
+                let hit = try XCTUnwrap(layout.hit(at: position.pagePoint.bookPoint, onPage: page.pageIndex))
                 XCTAssertTrue(selection.contains(hit.logicalOffset))
-                let offset = try XCTUnwrap(layout.continuousAnchorOffset(onPage: page.pageIndex, in: fragment.visiblePageRect))
+                let offset = try XCTUnwrap(layout.continuousAnchorOffset(onPage: page.pageIndex, in: fragment.visiblePageRect.bookRect))
                 let anchor = try XCTUnwrap(layout.chapter.pointSelector(at: offset, affinity: .after))
                 XCTAssertEqual(layout.chapter.logicalPoint(for: anchor, affinity: .after), offset)
                 if page.pageIndex == first {
@@ -2995,7 +2995,7 @@ extension LayoutTests {
                 XCTAssertTrue(fragment.selectionRects.contains { $0.contains(point) })
                 let hit = try XCTUnwrap(view.locate(point))
                 XCTAssertEqual(hit.page.pageIndex, index)
-                let offset = try XCTUnwrap(layout.hit(at: hit.pagePoint, onPage: index)).logicalOffset
+                let offset = try XCTUnwrap(layout.hit(at: hit.pagePoint.bookPoint, onPage: index)).logicalOffset
                 XCTAssertTrue((index == 0 ? word : phrase).contains(offset))
                 let glyph = try XCTUnwrap(layout.selectionRects(for: offset..<(offset + 1), onPage: index).first)
                 let clip = glyph.insetBy(dx: glyph.width / 4, dy: glyph.height / 4)
@@ -3068,13 +3068,13 @@ extension LayoutTests {
                 let crop = layout.continuousFrame(onPage: index, mode: mode)
                 XCTAssertTrue(crop.contains(table.frame))
                 XCTAssertFalse(table.needsScroll)
-                XCTAssertEqual(length(crop), length(table.frame) + 64, accuracy: 0.01)
-                compact = compact || length(crop) < length(CGRect(origin: .zero, size: layout.pages[index].size))
+                XCTAssertEqual(length(crop.platformRect), length(table.frame.platformRect) + 64, accuracy: 0.01)
+                compact = compact || length(crop.platformRect) < length(CGRect(origin: .zero, size: layout.pages[index].size.platformSize))
                 let edge = rtl ? table.frame.minX : table.frame.maxX - 0.25
                 let padding = horizontal
                     ? CGRect(x: table.frame.minX, y: table.frame.maxY - 0.25, width: table.frame.width, height: 0.25)
                     : CGRect(x: edge, y: table.frame.minY, width: 0.25, height: table.frame.height)
-                XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding))
+                XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding.bookRect))
                 if index != first {
                     let header = try XCTUnwrap(table.fragment.cells.first { $0.repeatHeading })
                     let rect = header.rect.offsetBy(dx: table.frame.minX, dy: table.frame.minY)
@@ -3127,7 +3127,7 @@ extension LayoutTests {
                     XCTAssertTrue(fragment.selectionRects.contains { $0.contains(point) })
                     let position = try XCTUnwrap(view.locate(point))
                     XCTAssertEqual(position.page.pageIndex, index)
-                    let hit = try XCTUnwrap(layout.hit(at: position.pagePoint, onPage: index))
+                    let hit = try XCTUnwrap(layout.hit(at: position.pagePoint.bookPoint, onPage: index))
                     XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
                     let glyph = try XCTUnwrap(layout.selectionRects(for: hit.logicalOffset..<(hit.logicalOffset + 1),
                                                                     onPage: index).first)
@@ -3223,7 +3223,7 @@ extension LayoutTests {
         var appearance = LayoutAppearance(columns: .single)
         appearance.flow = flow
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                               configuration: .init(viewport: CGSize(width: 420, height: 320),
+                               configuration: .init(viewport: .init(width: 420, height: 320),
                                                     appearance: appearance))
     }
 
@@ -3313,7 +3313,7 @@ extension LayoutTests {
                     let window = try XCTUnwrap(reading.tableViewport)
                     XCTAssertEqual(window.offset, offset)
                     XCTAssertEqual(first.frame.minX > 0, rtl)
-                    XCTAssertEqual(first.visibleTableContentRect?.origin, table.displacement(offset))
+                    XCTAssertEqual(first.visibleTableContentRect?.origin, table.displacement(offset).platformPoint)
                     let clipped = try XCTUnwrap(partial.fragments.first?.visibleTableContentRect)
                     if horizontal {
                         XCTAssertLessThan(clipped.height, table.frame.height)
@@ -3323,8 +3323,8 @@ extension LayoutTests {
                         let padding = vertical
                             ? CGRect(x: table.frame.minX, y: table.frame.minY, width: 0.25, height: table.frame.height)
                             : CGRect(x: table.frame.minX, y: table.frame.maxY - 0.25, width: table.frame.width, height: 0.25)
-                        XCTAssertNil(layout.firstVisibleTextOffset(onPage: index, in: padding, tableOffset: offset))
-                        XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding, tableOffset: offset))
+                        XCTAssertNil(layout.firstVisibleTextOffset(onPage: index, in: padding.bookRect, tableOffset: offset))
+                        XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding.bookRect, tableOffset: offset))
                     } else {
                         XCTAssertLessThan(clipped.width, table.frame.width)
                         XCTAssertEqual(clipped.minX, table.displacement(offset).x + (rtl ? 0 : 4.5), accuracy: 0.01)
@@ -3340,17 +3340,17 @@ extension LayoutTests {
                         XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(position.page.selectionCFI)), selection)
                         if speaking == 1 {
                             XCTAssertNil(position.tablePoint)
-                            let hit = try XCTUnwrap(layout.hit(at: position.pagePoint, onPage: after))
+                            let hit = try XCTUnwrap(layout.hit(at: position.pagePoint.bookPoint, onPage: after))
                             XCTAssertTrue(text.contains(hit.logicalOffset))
                             continue
                         }
                         let local = try XCTUnwrap(position.tablePoint)
                         XCTAssertTrue(try XCTUnwrap(fragment.visibleTableContentRect).contains(local))
-                        let hit = try XCTUnwrap(layout.tableHit(at: local, onPage: index))
+                        let hit = try XCTUnwrap(layout.tableHit(at: local.bookPoint, onPage: index))
                         XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
                         let glyph = try XCTUnwrap(layout.tableSelectionRects(for: hit.logicalOffset..<(hit.logicalOffset + 1),
                                                                              onPage: index).first)
-                        let visible = window.pageRect(glyph).intersection(fragment.visiblePageRect)
+                        let visible = window.pageRect(glyph).intersection(fragment.visiblePageRect.bookRect)
                         let exposure = visible.insetBy(dx: visible.width / 4, dy: visible.height / 4)
                         let saved = try XCTUnwrap(layout.continuousAnchorOffset(onPage: index, in: exposure,
                                                                                tableOffset: window.offset))
@@ -3442,7 +3442,7 @@ extension LayoutTests {
         guard case .mvg = result.path else { return XCTFail("Expected complete Metal backing") }
         assertFixedPixels(try rgba(image), try rgba(result.output), label: "\(label) backing system/Metal")
         let end = table.maximumScrollOffset
-        let viewport = CGRect(origin: .zero, size: table.frame.size)
+        let viewport = CGRect(origin: .zero, size: table.frame.size.platformSize)
         #if os(macOS)
         let scroll = NSScrollView(frame: viewport)
         final class TableImageView: NSImageView {
@@ -3464,11 +3464,11 @@ extension LayoutTests {
             else if cell.source.path == last.source.path { XCTAssertEqual(offset, end) }
             else { XCTAssertTrue(offset > 0 && offset < end) }
             #if os(macOS)
-            scroll.contentView.scroll(to: table.displacement(offset))
-            let actual = table.contentOffset(scroll.documentVisibleRect)
+            scroll.contentView.scroll(to: table.displacement(offset).platformPoint)
+            let actual = table.contentOffset(scroll.documentVisibleRect.bookRect)
             #else
-            scroll.setContentOffset(table.displacement(offset), animated: false)
-            let actual = table.contentOffset(scroll.bounds)
+            scroll.setContentOffset(table.displacement(offset).platformPoint, animated: false)
+            let actual = table.contentOffset(scroll.bounds.bookRect)
             #endif
             XCTAssertEqual(actual, offset, accuracy: 1)
             let delta = table.displacement(actual)
@@ -3476,12 +3476,12 @@ extension LayoutTests {
             let line = try XCTUnwrap(cell.lines.first)
             let local = CGPoint(x: line.bounds.midX - delta.x, y: line.bounds.midY - delta.y)
             XCTAssertTrue(viewport.contains(local))
-            let hit = try XCTUnwrap(layout.tableHit(at: CGPoint(x: local.x + delta.x, y: local.y + delta.y), onPage: index))
+            let hit = try XCTUnwrap(layout.tableHit(at: .init(x: local.x + delta.x, y: local.y + delta.y), onPage: index))
             XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
             let point = try XCTUnwrap(layout.chapter.pointSelector(at: hit.logicalOffset, affinity: .after))
             XCTAssertEqual(layout.chapter.logicalPoint(for: point, affinity: .after), hit.logicalOffset)
             for scale: CGFloat in [1, 2] {
-                let visible = try XCTUnwrap(EBookTextPageSnapshot(page, crop: crop, pixelsPerPoint: scale))
+                let visible = try XCTUnwrap(EBookTextPageSnapshot(page, crop: crop.platformRect, pixelsPerPoint: scale))
                 XCTAssertEqual(layout.chapter.logicalRange(for: try XCTUnwrap(visible.selectionCFI)), selection)
                 XCTAssertTrue(visible.selectionRects.contains { $0.contains(local) })
                 let ink = visible.highlightRects.flatMap { $0 }
@@ -3498,7 +3498,7 @@ extension LayoutTests {
                                         highlights: [mark], tableOffset: actual)
             let window = try XCTUnwrap(moved.tableViewport)
             let pagePoint = CGPoint(x: local.x + table.frame.minX, y: local.y + table.frame.minY)
-            let mapped = try XCTUnwrap(window.contentPoint(pagePoint))
+            let mapped = try XCTUnwrap(window.contentPoint(pagePoint.bookPoint))
             XCTAssertEqual(layout.tableHit(at: mapped, onPage: index)?.logicalOffset, hit.logicalOffset)
             XCTAssertNil(window.contentPoint(.zero))
             XCTAssertEqual(layout.pageIndex(forSelector: point), index)
@@ -3514,10 +3514,10 @@ extension LayoutTests {
                 XCTAssertEqual(snapshot.selectionCFI, backing.selectionCFI)
                 XCTAssertEqual(snapshot.pageStartCFI, backing.pageStartCFI)
                 XCTAssertTrue(snapshot.selectionRects.contains { $0.contains(pagePoint) })
-                XCTAssertTrue(snapshot.selectionRects.allSatisfy { table.frame.contains($0) })
+                XCTAssertTrue(snapshot.selectionRects.allSatisfy { table.frame.contains($0.bookRect) })
                 let ink = snapshot.highlightRects.flatMap { $0 }
                 XCTAssertTrue(ink.contains { $0.contains(pagePoint) })
-                XCTAssertTrue(ink.allSatisfy { table.frame.contains($0) })
+                XCTAssertTrue(ink.allSatisfy { table.frame.contains($0.bookRect) })
                 let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
                 guard case .system = normal.path else { return XCTFail("Expected system by default") }
                 let expected = try rgba(normal.output)
@@ -3585,7 +3585,7 @@ extension LayoutTests {
         let backing = try XCTUnwrap(EBookTextPageSnapshot(page))
         let delta = table.displacement(table.maximumScrollOffset)
         let trailing = table.frame.offsetBy(dx: delta.x, dy: delta.y)
-        let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: trailing))
+        let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: trailing.platformRect))
         let system = SystemPageRenderer()
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
@@ -3639,7 +3639,7 @@ extension LayoutTests {
 
             let header = try XCTUnwrap(table.fragment.cells.first { $0.repeatHeading } ?? table.fragment.cells.first)
             let headRect = header.rect.offsetBy(dx: table.frame.minX, dy: table.frame.minY)
-            let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: headRect))
+            let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: headRect.platformRect))
             let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
                 _ = try await metal.render(partial)
                 throw EBookFallbackReason.missingResource
@@ -3685,7 +3685,7 @@ final class LayoutTests: XCTestCase {
             "<p>Third.</p>",
             "<h1 style='page-break-before:always'>New section.</h1>"
         ])
-        var config = EBookLayout.Configuration(viewport: CGSize(width: 960, height: 640),
+        var config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
                                                appearance: .init(columns: .double))
         func layout(_ index: Int) throws -> EBookLayout {
             try .paginatedSection(package: book, chapter: book.chapter(at: index), configuration: config, imageDimensions: [:])
@@ -3708,7 +3708,7 @@ final class LayoutTests: XCTestCase {
             + String(repeating: "directory entry ", count: 16) + "</a></p>"
         ])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 390, height: 640), appearance: .init()), imageDimensions: [:])
+            configuration: .init(viewport: .init(width: 390, height: 640), appearance: .init()), imageDimensions: [:])
         let column = try XCTUnwrap(layout.pages.first?.columns.first)
         XCTAssertGreaterThan(column.lines.count, 1)
         XCTAssertEqual(column.lines[0].baseline.x, column.bounds.minX, accuracy: 0.5)
@@ -3728,7 +3728,7 @@ final class LayoutTests: XCTestCase {
         let book = FileLayoutBook(source: .archive(try Archive(file: URL(fileURLWithPath: path))),
                                      paths: ["text/part0000.html", "text/part0001.html"])
         for columns in [LayoutAppearance.Columns.single, .double] {
-            let config = EBookLayout.Configuration(viewport: CGSize(width: 1100, height: 760),
+            let config = EBookLayout.Configuration(viewport: .init(width: 1100, height: 760),
                                                    appearance: .init(columns: columns))
             func layout(_ index: Int) throws -> EBookLayout {
                 let chapter = try book.chapter(at: index)
@@ -3777,10 +3777,10 @@ final class LayoutTests: XCTestCase {
         let chapter = try book.chapter(at: 0)
         let size = CGSize(width: 460, height: 540)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: [:])
+            configuration: .init(viewport: size.bookSize, appearance: .init(columns: .single)), imageDimensions: [:])
         XCTAssertEqual(layout.pages.count, 1)
         let bounds = try XCTUnwrap(layout.pages.first?.columns.first?.bounds)
-        let images = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: size)).filter(\.isImage)
+        let images = layout.accessibilityBlocks(onPage: 0, in: .init(origin: .zero, size: size.bookSize)).filter(\.isImage)
         XCTAssertEqual(images.map(\.label), ["One", "Two", "Pair left", "Pair right"])
         guard images.count == 4 else { return }
         for image in images.prefix(2) {
@@ -3815,10 +3815,10 @@ final class LayoutTests: XCTestCase {
         // Leave room for both drawings and their neighboring paragraphs.
         let size = CGSize(width: 1100, height: 3000)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: images)
+            configuration: .init(viewport: size.bookSize, appearance: .init(columns: .single)), imageDimensions: images)
         let column = try XCTUnwrap(layout.pages.first?.columns.first?.bounds)
         let excerpt = chapter.text.string as NSString
-        let visible = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: size))
+        let visible = layout.accessibilityBlocks(onPage: 0, in: .init(origin: .zero, size: size.bookSize))
         let ink = CharacterSet.whitespacesAndNewlines.inverted
         var frames: [CGRect] = []
         for name in ["00003.jpeg", "00004.jpeg"] {
@@ -3835,7 +3835,7 @@ final class LayoutTests: XCTestCase {
             let after = try XCTUnwrap(layout.selectionRects(for: following.location..<NSMaxRange(following), onPage: 0).first)
             XCTAssertLessThanOrEqual(before.maxY, graphic.frame.minY + 1, name)
             XCTAssertLessThanOrEqual(graphic.frame.maxY, after.minY + 1, name)
-            frames.append(graphic.frame)
+            frames.append(graphic.frame.platformRect)
         }
         XCTAssertLessThan(frames[0].maxY, frames[1].minY)
     }
@@ -3866,7 +3866,7 @@ final class LayoutTests: XCTestCase {
                                                         at: titleRange.location, effectiveRange: nil) as? Bool, true)
 
         let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
-        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance),
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size.bookSize, appearance: appearance),
                                      imageDimensions: dimensions)
         let pages = layout.pages.indices.filter { !layout.flowBoxFragments(onPage: $0).isEmpty }
         XCTAssertGreaterThan(pages.count, 2)
@@ -3911,7 +3911,7 @@ final class LayoutTests: XCTestCase {
 
         let titlePage = try XCTUnwrap(layout.pageIndex(forLogicalOffset: titleRange.location))
         let titleRects = layout.selectionRects(for: titleRange.location..<NSMaxRange(titleRange), onPage: titlePage)
-        let titleBounds = titleRects.reduce(CGRect.null) { $0.union($1) }
+        let titleBounds = titleRects.reduce(CGRect.null) { $0.union($1.platformRect) }
         let titleBox = try XCTUnwrap(layout.flowBoxFragments(onPage: titlePage).first)
         XCTAssertEqual(titleBounds.midX, titleBox.rect.midX, accuracy: 1)
         // The original decorative image has an empty alt, so inspect its actual hit target.
@@ -3919,7 +3919,7 @@ final class LayoutTests: XCTestCase {
             layout.pages[page].columns.flatMap { column in
                 column.lines.compactMap { line in
                     guard page < titlePage || line.bounds.maxY <= titleBounds.minY + 1 else { return nil as EBookLayout.ImagePreview? }
-                    return layout.imagePreview(at: CGPoint(x: titleBox.rect.midX, y: line.bounds.midY), onPage: page)
+                    return layout.imagePreview(at: .init(x: titleBox.rect.midX, y: line.bounds.midY), onPage: page)
                 }
             }
         }.first { $0.reference.path.hasSuffix("/00005.jpeg") }
@@ -3974,7 +3974,7 @@ final class LayoutTests: XCTestCase {
         let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         for viewport in [CGSize(width: 1376, height: 1032), CGSize(width: 1032, height: 1376)] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(columns: .double), singleColumnInPortrait: true),
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(columns: .double), singleColumnInPortrait: true),
                 imageDimensions: dimensions)
             let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: anchor))
             let range = try XCTUnwrap(layout.logicalRange(onPage: page))
@@ -4003,7 +4003,7 @@ final class LayoutTests: XCTestCase {
         let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: .init(), publication: book)
         XCTAssertEqual(items.compactMap { typography.listMarkers[$0.path] }, Array(repeating: "•", count: items.count))
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: [:])
+            configuration: .init(viewport: size.bookSize, appearance: .init(columns: .single)), imageDimensions: [:])
         let column = try XCTUnwrap(layout.pages.first?.columns.first)
         var itemTop: CGFloat = 0
         var bodyIndent: CGFloat?
@@ -4041,7 +4041,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(authoredStyle["padding-left"], "0.8em")
         XCTAssertEqual(authoredStyle["text-indent"], "-0.8em")
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 480, height: 740), appearance: .init()), imageDimensions: [:])
+            configuration: .init(viewport: .init(width: 480, height: 740), appearance: .init()), imageDimensions: [:])
         let start = entry.range.lowerBound
         let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: start))
         let initial = try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: page).first)
@@ -4053,7 +4053,7 @@ final class LayoutTests: XCTestCase {
         let book = try LayoutBook(["<p>" + String(repeating: "Chapter 漢字 😀 example. ", count: 220) + "</p>"])
         let chapter = try book.chapter(at: 0)
         for columns in [LayoutAppearance.Columns.single, .double] {
-            let config = EBookLayout.Configuration(viewport: CGSize(width: 800, height: 420),
+            let config = EBookLayout.Configuration(viewport: .init(width: 800, height: 420),
                                                     appearance: .init(columns: columns))
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             XCTAssertGreaterThan(layout.pages.count, 1)
@@ -4068,14 +4068,14 @@ final class LayoutTests: XCTestCase {
             }
             XCTAssertEqual(next, chapter.text.length)
             let rect = try XCTUnwrap(layout.selectionRects(for: 0..<1, onPage: 0).first)
-            let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+            let hit = try XCTUnwrap(layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
             XCTAssertTrue((0...1).contains(hit.logicalOffset))
         }
     }
 
     func testDoubleColumnContinuationRespectsReopeningBoundary() throws {
         let book = try LayoutBook(["<p>First chapter.</p>", "<p>Second chapter.</p>"])
-        var config = EBookLayout.Configuration(viewport: CGSize(width: 960, height: 640),
+        var config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
                                                appearance: .init(columns: .double))
         func section(_ index: Int) throws -> EBookLayout {
             try .paginatedSection(package: book, chapter: book.chapter(at: index),
@@ -4093,7 +4093,7 @@ final class LayoutTests: XCTestCase {
         let rows = (0..<48).map { "<tr><td>Row \($0)</td><td>Value</td></tr>" }.joined()
         let book = try LayoutBook(["<table><tbody>\(rows)</tbody></table>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: CGSize(width: 480, height: 360),
+                                     configuration: .init(viewport: .init(width: 480, height: 360),
                                                           appearance: .init(columns: .single)))
         let fragments = layout.pages.compactMap { $0.table?.fragment }
         XCTAssertGreaterThan(fragments.count, 1)
@@ -4102,7 +4102,7 @@ final class LayoutTests: XCTestCase {
             for cell in fragment.cells where !cell.repeatHeading {
                 let line = try XCTUnwrap(cell.lines.first)
                 let point = CGPoint(x: line.bounds.midX, y: line.bounds.midY)
-                let hit = try XCTUnwrap(layout.tableHit(at: point, in: fragment))
+                let hit = try XCTUnwrap(layout.tableHit(at: point.bookPoint, in: fragment))
                 XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
                 XCTAssertTrue(offsets.insert(cell.source.range.lowerBound).inserted)
             }
@@ -4114,14 +4114,14 @@ final class LayoutTests: XCTestCase {
         let size = CGSize(width: 480, height: 640)
         let book = try LayoutBook(["<p style=\"position:absolute;left:80px;top:100px\">Fixed</p>"], fixed: size)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: size, appearance: .init()))
+                                     configuration: .init(viewport: size.bookSize, appearance: .init()))
         XCTAssertEqual(layout.pages.count, 1)
         let point = try XCTUnwrap(layout.fixedTextPoint(for: 0, onPage: 0))
         XCTAssertTrue((0...1).contains(point.x) && (0...1).contains(point.y))
         let corner = LayoutPagePoint(x: 1, y: 1)
-        XCTAssertEqual(corner.panOffset(in: CGRect(origin: .zero, size: size), canvas: size,
-                                        viewport: CGSize(width: 300, height: 400), at: .zero),
-                       CGPoint(x: 180, y: 240))
+        XCTAssertEqual(corner.panOffset(in: .init(origin: .zero, size: size.bookSize), canvas: size.bookSize,
+                                        viewport: .init(width: 300, height: 400), at: .zero),
+                       .init(x: 180, y: 240))
     }
 }
 
@@ -4129,7 +4129,7 @@ extension LayoutTests {
     func testDisplayUnitPreflightAndPlacement() throws {
         let book = try LayoutBook(["<p>Native page</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: CGSize(width: 400, height: 600),
+                                     configuration: .init(viewport: .init(width: 400, height: 600),
                                                           appearance: .init(columns: .single)))
         let context = try XCTUnwrap(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8,
                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
@@ -4180,7 +4180,7 @@ extension LayoutTests {
         for standalone in [true, false] {
             let book = try LayoutBook([svg], fixed: size, standalone: standalone)
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                         configuration: .init(viewport: size, appearance: .init()))
+                                         configuration: .init(viewport: size.bookSize, appearance: .init()))
             let page = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
             let renderer = SystemPageRenderer()
             let target = try canvas(), original = try canvas(), normal = try canvas()
@@ -4213,7 +4213,7 @@ extension LayoutTests {
         let context = try canvas()
         EBookSVGReplay.$draw.withValue(probe.render) {
             for width in [100, 200, 100] {
-                XCTAssertTrue(images.draw(.init(path: "art.svg"), in: CGRect(x: 10, y: 20, width: width, height: 100),
+                XCTAssertTrue(images.draw(.init(path: "art.svg"), in: .init(x: 10, y: 20, width: Double(width), height: 100),
                                           context: context, svgImageElement: false))
             }
         }
@@ -4236,7 +4236,7 @@ extension LayoutTests {
         let size = CGSize(width: 240, height: 240)
         let book = try LayoutBook([svg], fixed: size, standalone: true)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: size, appearance: .init()))
+                                     configuration: .init(viewport: size.bookSize, appearance: .init()))
         let page = EBookNativePage(layout: layout, index: 0, fillsPaper: false)
         let renderer = SystemPageRenderer()
         let probe = SceneProbe(), target = try canvas(), cancelled = try canvas()
@@ -4271,11 +4271,11 @@ extension LayoutTests {
             let images = EBookSVGImages(publication: try LayoutBook([], images: ["same.svg": Data(svg.utf8)]))
             let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
             EBookSVGReplay.$draw.withValue(probe.render) {
-                XCTAssertTrue(images.draw(.init(path: "same.svg"), in: CGRect(x: 0, y: 0, width: 200, height: 100),
+                XCTAssertTrue(images.draw(.init(path: "same.svg"), in: .init(x: 0, y: 0, width: 200, height: 100),
                                           context: context, svgImageElement: false))
                 XCTAssertEqual(bytes[20 * 960 + 20 * 4 + (color == "red" ? 0 : 2)], 255)
                 XCTAssertTrue(images.draw(.init(path: "same.svg", fragment: "right"),
-                                          in: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                          in: .init(x: 0, y: 0, width: 100, height: 100),
                                           context: context, svgImageElement: false))
                 XCTAssertEqual(bytes[20 * 960 + 20 * 4 + 1], 255)
             }
@@ -4350,7 +4350,7 @@ extension LayoutTests {
         let book = try LayoutBook([svg], fixed: size, standalone: true)
         let chapter = try book.chapter(at: 0)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init()))
+            configuration: .init(viewport: size.bookSize, appearance: .init()))
         let lines = layout.pages[0].columns.flatMap(\.lines)
         XCTAssertFalse(lines.isEmpty)
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
@@ -4403,7 +4403,7 @@ extension LayoutTests {
             XCTAssertEqual(matches.count, 1, token)
             let hit = try XCTUnwrap(matches.first).bounds(for: page)
             let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: token)))
-            let cell = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            let cell = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
             XCTAssertFalse(cell.isEmpty)
             let ink = try XCTUnwrap(contours.highlight(in: hit), token)
             XCTAssertTrue(ink.boundingBoxOfPath.intersects(hit), token)
@@ -4456,7 +4456,7 @@ extension LayoutTests {
         let prose = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 60)
         let book = try LayoutBook(["<p style='line-height:1.35'>\(prose)</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 640, height: 800),
+            configuration: .init(viewport: .init(width: 640, height: 800),
                                  appearance: .init(columns: .single)))
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0)))
         let metal = try EBookMetalPageRenderer.makeDefault()
@@ -4477,7 +4477,7 @@ extension LayoutTests {
     func testHBMetalFailureKeepsLayoutAndSystemPixels() async throws {
         let book = try LayoutBook(["<p>HarfBuzz 中文 العربية</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 480, height: 320),
+            configuration: .init(viewport: .init(width: 480, height: 320),
                                  appearance: .init(columns: .single)))
         let page = EBookNativePage(layout: layout, index: 0)
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
@@ -4506,7 +4506,7 @@ extension LayoutTests {
         let word = "العربية"
         let book = try LayoutBook(["<p>Latin \(word)</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 500, height: 300),
+            configuration: .init(viewport: .init(width: 500, height: 300),
                                  appearance: .init(columns: .single)))
         let data = try SystemPageRenderer().pdfData(for: layout)
         let document = try XCTUnwrap(PDFDocument(data: data))
@@ -4515,7 +4515,7 @@ extension LayoutTests {
         let matches = document.findString(word, withOptions: [])
         XCTAssertEqual(matches.count, 1)
         let bounds = try XCTUnwrap(matches.first).bounds(for: page)
-        let selection = layout.selectionRects(for: 6..<13, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        let selection = layout.selectionRects(for: 6..<13, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
         XCTAssertEqual(bounds.minX, selection.minX, accuracy: 2)
         XCTAssertEqual(bounds.maxX, selection.maxX, accuracy: 2)
     }
@@ -4525,7 +4525,7 @@ extension LayoutTests {
         for word in ["لا", "سلام", "لَا", "السَّلَامُ", "عَلَيْكُمْ", "السَّلَامُ عَلَيْكُمْ"] {
             let book = try LayoutBook(["<p>Latin \(word) end</p>"])
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                configuration: .init(viewport: size, appearance: .init(columns: .single)))
+                configuration: .init(viewport: size.bookSize, appearance: .init(columns: .single)))
             let data = try SystemPageRenderer().pdfData(for: layout)
             let document = try XCTUnwrap(PDFDocument(data: data))
             let page = try XCTUnwrap(document.page(at: 0))
@@ -4537,7 +4537,7 @@ extension LayoutTests {
             let matches = document.findString(word, withOptions: [])
             XCTAssertEqual(matches.count, 1, word)
             let expected = layout.selectionRects(for: 6..<(6 + word.utf16.count), onPage: 0)
-                .reduce(CGRect.null) { $0.union($1) }
+                .reduce(CGRect.null) { $0.union($1.platformRect) }
             try checkPDFInk(page, size: size, in: expected)
             for selection in [selected, try XCTUnwrap(matches.first)] {
                 XCTAssertEqual(selection.string, word)
@@ -4553,7 +4553,7 @@ extension LayoutTests {
         let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
         let size = CGSize(width: 500, height: 300)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: size, appearance: .init(columns: .single)))
+            configuration: .init(viewport: size.bookSize, appearance: .init(columns: .single)))
         let lines = layout.pages[0].columns.flatMap(\.lines)
         XCTAssertFalse(lines.isEmpty)
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
@@ -4567,7 +4567,7 @@ extension LayoutTests {
         let selected = try XCTUnwrap(layout.selectionRects(for: 7..<12, onPage: 0).first)
         XCTAssertEqual(bounds.midX, selected.midX, accuracy: 2)
         XCTAssertEqual(size.height - bounds.midY, selected.midY, accuracy: 4)
-        try checkPDFInk(page, size: size, in: selected)
+        try checkPDFInk(page, size: size, in: selected.platformRect)
     }
 
     @MainActor
@@ -4577,7 +4577,7 @@ extension LayoutTests {
         appearance.columns = .double
         let book = try LayoutBook([String(repeating: "<p>Hello <strong>world</strong> Cafe\u{301} 你好 بالعربية.</p>", count: 24)])
         let chapter = try book.chapter(at: 0)
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 640, height: 270), appearance: appearance)
+        let config = EBookLayout.Configuration(viewport: .init(width: 640, height: 270), appearance: appearance)
         for old in ["coreText", "harfBuzz"] {
             var values = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
             values["textLayoutBackend"] = old
@@ -4603,7 +4603,7 @@ extension LayoutTests {
         XCTAssertEqual(offset, chapter.text.string.utf16.count)
         let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Hello")))
         let rect = try XCTUnwrap(layout.selectionRects(for: range, onPage: 0).first)
-        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.minX + 0.1, y: rect.midY), onPage: 0))
+        let hit = try XCTUnwrap(layout.hit(at: .init(x: rect.minX + 0.1, y: rect.midY), onPage: 0))
         XCTAssertEqual(hit.logicalOffset, range.lowerBound)
         let native = EBookNativePage(layout: layout, index: 0, selection: nil, highlights: [])
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(native))
@@ -4627,20 +4627,20 @@ extension LayoutTests {
         """], standalone: true)
         let chapter = try book.chapter(at: 0)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 280, height: 320),
+            configuration: .init(viewport: .init(width: 280, height: 320),
                                  appearance: .init(columns: .single)))
         XCTAssertEqual(layout.textBackend, .harfBuzz)
         let reading = try XCTUnwrap(chapter.rubyReadings.first)
         let match = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
         let frame = try XCTUnwrap(layout.rubySearchRects(for: match, onPage: 0).first)
-        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: frame.midX, y: frame.midY), onPage: 0))
+        let hit = try XCTUnwrap(layout.hit(at: .init(x: frame.midX, y: frame.midY), onPage: 0))
         XCTAssertTrue(hit.isRuby)
         XCTAssertEqual(hit.logicalOffset, reading.base.lowerBound)
         XCTAssertNotNil(try EBookTextPageSnapshot(.init(layout: layout, index: 0, selection: reading.base)))
     }
 
     func testHBVerticalAndTablePagination() throws {
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 360, height: 300),
+        let config = EBookLayout.Configuration(viewport: .init(width: 360, height: 300),
                                                 appearance: .init(columns: .single))
         for direction in ["vertical-rl", "vertical-lr"] {
             let prose = String(repeating: "<p>清晨的渡口，薄雾沿着河岸慢慢散去。</p>", count: 10)
@@ -4655,7 +4655,7 @@ extension LayoutTests {
             let second = try XCTUnwrap(lines.dropFirst().first)
             XCTAssertEqual(first.baseline.x > second.baseline.x, direction == "vertical-rl")
             let point = CGPoint(x: first.bounds.midX, y: first.bounds.midY)
-            let hit = try XCTUnwrap(layout.hit(at: point, onPage: 0))
+            let hit = try XCTUnwrap(layout.hit(at: point.bookPoint, onPage: 0))
             XCTAssertFalse(layout.selectionRects(for: hit.logicalOffset..<(hit.logicalOffset + 1), onPage: 0).isEmpty)
         }
         let rows = String(repeating: "<tr><td>Cell</td><td>Value</td></tr>", count: 32)
@@ -4669,7 +4669,7 @@ extension LayoutTests {
             XCTAssertFalse(lines.isEmpty)
             XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
             let first = try XCTUnwrap(lines.first)
-            let hit = try XCTUnwrap(layout.tableHit(at: CGPoint(x: first.bounds.midX, y: first.bounds.midY), in: fragment))
+            let hit = try XCTUnwrap(layout.tableHit(at: .init(x: first.bounds.midX, y: first.bounds.midY), in: fragment))
             XCTAssertTrue(fragment.source.contains(hit.logicalOffset))
         }
         XCTAssertGreaterThan(layout.pages.compactMap { $0.table?.fragment }.count, 1)
@@ -4687,7 +4687,7 @@ extension LayoutTests {
             XCTAssertEqual(mixed.pages.indices.map { mixed.visibleText(onPage: $0) }.joined(), mixed.chapter.text.string)
             let word = try XCTUnwrap(mixed.chapter.element(withFragment: "word")?.range)
             let rect = try XCTUnwrap(mixed.selectionRects(for: word, onPage: 0).first)
-            let hit = try XCTUnwrap(mixed.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+            let hit = try XCTUnwrap(mixed.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
             XCTAssertTrue(word.contains(hit.logicalOffset))
             let table = try ordinaryTableLayout(direction)
             let cells = table.pages.compactMap(\.table).flatMap(\.fragment.cells)
@@ -4705,13 +4705,13 @@ extension LayoutTests {
         <div style="position:absolute;left:40px;top:220px">Before <span style="display:inline-block;width:90px">box</span> after</div>
         """], fixed: size)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: size, appearance: .init()))
+            configuration: .init(viewport: size.bookSize, appearance: .init()))
         let lines = layout.pages[0].columns.flatMap(\.lines)
         XCTAssertGreaterThan(lines.count, 1)
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
         XCTAssertNotNil(layout.fixedTextPoint(for: 0, onPage: 0))
         let rect = try XCTUnwrap(layout.selectionRects(for: 0..<5, onPage: 0).first)
-        XCTAssertNotNil(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+        XCTAssertNotNil(layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
         let page = EBookNativePage(layout: layout, index: 0, selection: nil)
         let pixels = try rgba(480, 640) { context in
             context.translateBy(x: 0, y: 640)
@@ -4728,7 +4728,7 @@ extension LayoutTests {
             let book = try LayoutBook(["<p><img src='art.svg' style='float:\(side);width:100px'/>\(prose)</p>"],
                                       images: ["art.svg": art])
             let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                configuration: .init(viewport: CGSize(width: 420, height: 390),
+                configuration: .init(viewport: .init(width: 420, height: 390),
                                      appearance: .init(columns: .single)))
             let image = try XCTUnwrap(layout.pages.first?.floatingImages.first)
             let lines = layout.pages[0].columns.flatMap(\.lines)
@@ -4740,7 +4740,7 @@ extension LayoutTests {
         let book = try LayoutBook(["<p>Before</p><figure style='column-span:all'><img src='art.svg'/><figcaption>Caption</figcaption></figure><p>\(prose)</p>"],
                                   images: ["art.svg": art])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: CGSize(width: 680, height: 410),
+            configuration: .init(viewport: .init(width: 680, height: 410),
                                  appearance: .init(columns: .double)))
         XCTAssertEqual(layout.pages.flatMap(\.spanningImages).count, 1)
         XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
@@ -4766,7 +4766,7 @@ extension LayoutTests {
         let chapter = try book.chapter(at: 0)
         let source = chapter.text.string as NSString
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init()))
+            configuration: .init(viewport: size.bookSize, appearance: .init()))
         XCTAssertTrue(layout.pages[0].columns.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
         let pixels = try rgba(320, 300) { context in
             context.translateBy(x: 0, y: 300)
@@ -4778,11 +4778,11 @@ extension LayoutTests {
             let range = try XCTUnwrap(Range(source.range(of: word)))
             for i in range {
                 let rect = try XCTUnwrap(layout.selectionRects(for: i..<(i + 1), onPage: 0).first, "HB \(word)")
-                cells.append(rect)
+                cells.append(rect.platformRect)
                 let center = CGPoint(x: rect.midX, y: rect.midY)
-                let hit = try XCTUnwrap(layout.hit(at: center, onPage: 0))
+                let hit = try XCTUnwrap(layout.hit(at: center.bookPoint, onPage: 0))
                 XCTAssertTrue((i...i + 1).contains(hit.logicalOffset), "HB \(word) \(i)")
-                let box = rect.integral.intersection(CGRect(origin: .zero, size: size))
+                let box = rect.integral.intersection(.init(origin: .zero, size: size.bookSize))
                 XCTAssertFalse(box.isEmpty)
                 guard !box.isEmpty else { continue }
                 var ink = false
@@ -4819,11 +4819,11 @@ extension LayoutTests {
         let book = try LayoutBook([svg], fixed: size, standalone: true)
         let chapter = try book.chapter(at: 0)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init()))
+            configuration: .init(viewport: size.bookSize, appearance: .init()))
         XCTAssertTrue(layout.pages[0].columns.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
         func bounds(_ token: String) throws -> CGRect {
             let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: token)))
-            let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
             XCTAssertFalse(box.isEmpty, token)
             return box
         }
@@ -4855,15 +4855,15 @@ extension LayoutTests {
         let book = try LayoutBook([svg], fixed: size, standalone: true)
         let chapter = try book.chapter(at: 0)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init()))
+            configuration: .init(viewport: size.bookSize, appearance: .init()))
         let lines = layout.pages[0].columns.flatMap(\.lines)
         XCTAssertGreaterThanOrEqual(lines.count, 3)
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
         let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Book")))
-        let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
         XCTAssertFalse(rect.isEmpty)
         XCTAssertEqual(rect.midX, 120, accuracy: 2)
-        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+        let hit = try XCTUnwrap(layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
         XCTAssertTrue(range.contains(hit.logicalOffset))
         let pixels = try rgba(240, 240) { context in
             context.translateBy(x: 0, y: 240)
@@ -4881,11 +4881,11 @@ extension LayoutTests {
         """], images: ["art.svg": image])
         let chapter = try book.chapter(at: 0)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 480, height: 420),
+            configuration: .init(viewport: .init(width: 480, height: 420),
                                  appearance: .init(columns: .single)))
         let placed = try XCTUnwrap(layout.pages.first?.floatingImages.first)
         let caption = try XCTUnwrap(layout.pages[0].columns.flatMap(\.lines).first {
-            $0.bounds.midY > placed.rect.maxY && placed.exclusion.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
+            $0.bounds.midY > placed.rect.maxY && placed.exclusion.contains(.init(x: $0.bounds.midX, y: $0.bounds.midY))
         })
         XCTAssertEqual(caption.textBackend, .harfBuzz)
         XCTAssertGreaterThanOrEqual(caption.bounds.minY, placed.rect.maxY)
@@ -4968,3 +4968,26 @@ extension LayoutTests {
     }
 }
 #endif
+
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Size2D
+
+extension CGSize {
+    var bookSize: Size2D { .init(width: width, height: height) }
+}
+extension CGRect {
+    var bookRect: Rect2D { .init(origin: origin.bookPoint, size: size.bookSize) }
+}
+extension Rect2D {
+    var platformRect: CGRect { .init(x: origin.x, y: origin.y, width: size.width, height: size.height) }
+}
+extension CGPoint {
+    var bookPoint: Point2D { .init(x: x, y: y) }
+}
+extension Point2D {
+    var platformPoint: CGPoint { .init(x: x, y: y) }
+}
+extension Size2D {
+    var platformSize: CGSize { .init(width: width, height: height) }
+}

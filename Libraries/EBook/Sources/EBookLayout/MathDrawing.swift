@@ -48,7 +48,7 @@ extension EBookMathLayout {
      */
     private func draw(_ item: Drawing, in context: CGContext) {
         switch item {
-        case let .shaped(line, baseline): EBookHBText.draw(line, at: CGPoint(x: baseline.x, y: baseline.y), in: context)
+        case let .shaped(line, baseline): EBookHBText.draw(line, at: baseline, in: context)
         case .rule(let rect):
             if let box = try? GraphicsCG.rect(rect) { context.fill(box) }
         case let .stroke(points, thickness):

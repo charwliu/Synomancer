@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookCSSBox.swift
  * @brief 实现 CSS 盒模型四边内缩量、圆角半径几何以及多样式边框解析与路径绘制。
@@ -13,13 +17,13 @@ import Foundation
  */
 struct EBookBoxInsets {
     /// @brief 顶部边内缩量。
-    var top: CGFloat = 0
+    var top: Double = 0
     /// @brief 右侧边内缩量。
-    var right: CGFloat = 0
+    var right: Double = 0
     /// @brief 底部边内缩量。
-    var bottom: CGFloat = 0
+    var bottom: Double = 0
     /// @brief 左侧边内缩量。
-    var left: CGFloat = 0
+    var left: Double = 0
 
     /**
      * @brief 将当前四边内缩量应用到给定矩形，宽高不小于 `0`。
@@ -27,8 +31,8 @@ struct EBookBoxInsets {
      * @param rect 原始外部矩形。
      * @return 内缩后的矩形。
      */
-    func inset(_ rect: CGRect) -> CGRect {
-        CGRect(x: rect.minX + left, y: rect.minY + top,
+    func inset(_ rect: Rect2D) -> Rect2D {
+        Rect2D(x: rect.minX + left, y: rect.minY + top,
                width: max(0, rect.width - left - right), height: max(0, rect.height - top - bottom))
     }
 
@@ -38,7 +42,7 @@ struct EBookBoxInsets {
      * @param factor 缩放系数。
      * @return 缩放后的内缩量实例。
      */
-    func scaled(by factor: CGFloat) -> Self {
+    func scaled(by factor: Double) -> Self {
         Self(top: top * factor, right: right * factor, bottom: bottom * factor, left: left * factor)
     }
 }
@@ -47,7 +51,7 @@ struct EBookBoxInsets {
  * @brief 表示 CSS 盒子的四个椭圆圆角半径（顺时针顺序：左上、右上、右下、左下）。
  *
  * 自动遵循 CSS Backgrounds 规范在相邻半径之和超过边长时执行等比缩放，
- * 并支持内缩圆角、阴影扩展圆角以及 `CGPath` 轮廓生成。
+ * 并支持内缩圆角、阴影扩展圆角以及 `BookPath` 轮廓生成。
  */
 struct EBookBoxCorners {
     /// @brief 四个角落对应的 `border-*-radius` 长写 CSS 属性名（顺时针排列）。
@@ -56,9 +60,9 @@ struct EBookBoxCorners {
     static let properties = Set(names + ["border-radius"])
 
     /// @brief 四个角经边界约束缩放后的水平半轴长度数组。
-    private let horizontal: [CGFloat]
+    private let horizontal: [Double]
     /// @brief 四个角经边界约束缩放后的垂直半轴长度数组。
-    private let vertical: [CGFloat]
+    private let vertical: [Double]
 
     /**
      * @brief 根据四角水平/垂直半径与目标盒尺寸初始化圆角几何，并自动防止相邻圆角重叠。
@@ -67,10 +71,10 @@ struct EBookBoxCorners {
      * @param vertical 四个角的垂直半轴长度（左上、右上、右下、左下）。
      * @param size 所属矩形的宽高尺寸。
      */
-    init(horizontal: [CGFloat], vertical: [CGFloat], size: CGSize) {
+    init(horizontal: [Double], vertical: [Double], size: Size2D) {
         let sides = [(size.width, horizontal[0] + horizontal[1]), (size.width, horizontal[3] + horizontal[2]),
                      (size.height, vertical[0] + vertical[3]), (size.height, vertical[1] + vertical[2])]
-        let factor = sides.reduce(CGFloat(1)) { $1.1 > 0 ? min($0, $1.0 / $1.1) : $0 }
+        let factor = sides.reduce(Double(1)) { $1.1 > 0 ? min($0, $1.0 / $1.1) : $0 }
         self.horizontal = horizontal.map { $0 * factor }
         self.vertical = vertical.map { $0 * factor }
     }
@@ -82,8 +86,8 @@ struct EBookBoxCorners {
      * @param size 目标参考盒尺寸（用于解析百分比半径）。
      * @param coordinates 长度与视口单位解析上下文。
      */
-    init(style: [String: String], size: CGSize, coordinates: EBookClipCoordinates) {
-        let radii = Self.names.map { name -> (CGFloat, CGFloat) in
+    init(style: [String: String], size: Size2D, coordinates: EBookClipCoordinates) {
+        let radii = Self.names.map { name -> (Double, Double) in
             let values = EBookCSS.words(in: (style[name] ?? "")[...])
             let lengths = values.compactMap { EBookCSSMeasurement(String($0), nonnegative: true, allowsViewportUnits: true) }
             guard lengths.count == values.count, (1...2).contains(lengths.count) else { return (0, 0) }
@@ -119,9 +123,9 @@ struct EBookBoxCorners {
      *
      * @param insets 四边内缩量。
      * @param rect 原始外部矩形。
-     * @return 内缩后的圆角矩形 `CGPath`。
+     * @return 内缩后的圆角矩形 `BookPath`。
      */
-    func inset(_ insets: EBookBoxInsets, in rect: CGRect) -> CGPath {
+    func inset(_ insets: EBookBoxInsets, in rect: Rect2D) -> BookPath {
         let inner = insetGeometry(insets, in: rect)
         return inner.corners.path(in: inner.rect)
     }
@@ -133,7 +137,7 @@ struct EBookBoxCorners {
      * @param rect 原始外部矩形。
      * @return 元组 `(rect, corners)`，分别为内缩后的矩形与缩减半径后的圆角结构。
      */
-    func insetGeometry(_ insets: EBookBoxInsets, in rect: CGRect) -> (rect: CGRect, corners: Self) {
+    func insetGeometry(_ insets: EBookBoxInsets, in rect: Rect2D) -> (rect: Rect2D, corners: Self) {
         let inner = insets.inset(rect)
         let fromX = [insets.left, insets.right, insets.right, insets.left]
         let fromY = [insets.top, insets.top, insets.bottom, insets.bottom]
@@ -150,12 +154,12 @@ struct EBookBoxCorners {
      * @param distance 阴影扩展距离（正值向外扩张，负值向内收缩）。
      * @param rect 参考基准矩形。
      * @param offset 路径平移偏移量。
-     * @return 计算生成的阴影形状 `CGPath`。
+     * @return 计算生成的阴影形状 `BookPath`。
      */
-    func spreadPath(by distance: CGFloat, in rect: CGRect, offset: CGSize) -> CGPath {
+    func spreadPath(by distance: Double, in rect: Rect2D, offset: Size2D) -> BookPath {
         let spread = EBookBoxInsets(top: -distance, right: -distance, bottom: -distance, left: -distance)
         let bounds = spread.inset(rect).offsetBy(dx: offset.width, dy: offset.height)
-        func adjusted(_ radius: CGFloat) -> CGFloat {
+        func adjusted(_ radius: Double) -> Double {
             if distance > 0, radius < distance {
                 let ratio = radius / distance - 1
                 return radius + distance * (1 + ratio * ratio * ratio)
@@ -171,9 +175,9 @@ struct EBookBoxCorners {
      * @param rect 目标矩形。
      * @return 包含 4 个顶点坐标的数组。
      */
-    static func vertices(of rect: CGRect) -> [CGPoint] {
-        [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
-         CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+    static func vertices(of rect: Rect2D) -> [Point2D] {
+        [Point2D(x: rect.minX, y: rect.minY), Point2D(x: rect.maxX, y: rect.minY),
+         Point2D(x: rect.maxX, y: rect.maxY), Point2D(x: rect.minX, y: rect.maxY)]
     }
 
     /**
@@ -182,11 +186,11 @@ struct EBookBoxCorners {
      * @param rect 目标矩形。
      * @return 顺时针排列的 4 个圆心坐标数组。
      */
-    func centers(in rect: CGRect) -> [CGPoint] {
+    func centers(in rect: Rect2D) -> [Point2D] {
         Self.vertices(of: rect).enumerated().map { index, point in
             let x = horizontal[index], y = vertical[index]
             guard x > 0, y > 0 else { return point }
-            return CGPoint(x: point.x + (index == 0 || index == 3 ? x : -x),
+            return Point2D(x: point.x + (index == 0 || index == 3 ? x : -x),
                            y: point.y + (index < 2 ? y : -y))
         }
     }
@@ -195,23 +199,23 @@ struct EBookBoxCorners {
      * @brief 生成当前圆角配置在指定矩形内的闭合矢量轮廓路径。
      *
      * @param rect 目标矩形区域。
-     * @return 对应的 `CGPath`；矩形为空时返回空路径，无圆角时返回普通矩形路径。
+     * @return 对应的 `BookPath`；矩形为空时返回空路径，无圆角时返回普通矩形路径。
      */
-    func path(in rect: CGRect) -> CGPath {
-        guard !rect.isEmpty else { return CGMutablePath() }
-        guard isRounded else { return CGPath(rect: rect, transform: nil) }
+    func path(in rect: Rect2D) -> BookPath {
+        guard !rect.isEmpty else { return BookPath() }
+        guard isRounded else { return BookPath(rect: rect, transform: nil) }
         let points = Self.vertices(of: rect)
         let centers = self.centers(in: rect)
-        let path = CGMutablePath()
+        let path = BookPath()
         let start = vertical[0] > 0 ? horizontal[0] : 0
-        path.move(to: CGPoint(x: rect.minX + start, y: rect.minY))
+        path.move(to: Point2D(x: rect.minX + start, y: rect.minY))
         for (order, index) in [1, 2, 3, 0].enumerated() {
             let point = points[index]
             let x = horizontal[index], y = vertical[index]
             guard x > 0, y > 0 else { path.addLine(to: point); continue }
             let center = centers[index]
-            let transform = CGAffineTransform(a: x, b: 0, c: 0, d: y, tx: center.x, ty: center.y)
-            path.addRelativeArc(center: .zero, radius: 1, startAngle: CGFloat(order - 1) * .pi / 2,
+            let transform = Affine2D(a: x, b: 0, c: 0, d: y, tx: center.x, ty: center.y)
+            path.addRelativeArc(center: .zero, radius: 1, startAngle: Double(order - 1) * .pi / 2,
                                 delta: .pi / 2, transform: transform)
         }
         path.closeSubpath()
@@ -267,14 +271,14 @@ struct EBookBoxBorder: Equatable {
     }
 
     /// @brief 解析后的边框宽度（单位：点）。
-    let width: CGFloat
+    let width: Double
     /// @brief 边框线型。
     let style: Style
     /// @brief 边框颜色。
     let color: CGColor
 
     /// @brief 实际参与布局占位与绘制的可见宽度（`hidden` 线型返回 `0`）。
-    var visibleWidth: CGFloat { style == .hidden ? 0 : width }
+    var visibleWidth: Double { style == .hidden ? 0 : width }
 
     /**
      * @brief 单边边框的三个组成属性类别。
@@ -331,7 +335,7 @@ struct EBookBoxBorder: Equatable {
      * @param em 当前字体 `em` 基准尺寸。
      * @return 解析得到的边框宽度（单位：点）；不支持百分比或负值，无效时返回 `nil`。
      */
-    static func width(_ token: String, em: CGFloat) -> CGFloat? {
+    static func width(_ token: String, em: Double) -> Double? {
         switch token.lowercased() {
         case "thin": return 1
         case "medium": return 3
@@ -349,10 +353,10 @@ struct EBookBoxBorder: Equatable {
      * @param typography 按需延迟获取当前字号 `em` 与文本前景色 `color` 的闭包。
      * @return 有效边框的方位映射表；元素不可见或无边框时返回空字典。
      */
-    static func resolve(_ style: [String: String], fallback: CGFloat = 0,
-                        typography: () -> (em: CGFloat, color: CGColor?)) -> [Side: Self] {
+    static func resolve(_ style: [String: String], fallback: Double = 0,
+                        typography: () -> (em: Double, color: CGColor?)) -> [Side: Self] {
         guard style["display"] != "none", style["visibility"] != "hidden" else { return [:] }
-        var metrics: (em: CGFloat, color: CGColor?)?
+        var metrics: (em: Double, color: CGColor?)?
         var result: [Side: Self] = [:]
         for side in Side.allCases {
             let authored = style[Self.key(side, .style)].flatMap { Style(rawValue: $0.lowercased()) }
@@ -386,10 +390,10 @@ struct EBookBoxBorder: Equatable {
      * @param fraction 混色比例（正值向白色提亮，负值向黑色变暗）。
      * @return 调色后的 sRGB `CGColor`；色彩空间转换失败时返回原色。
      */
-    func shade(_ fraction: CGFloat) -> CGColor {
+    func shade(_ fraction: Double) -> CGColor {
         guard let rgb = color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)?.components
         else { return color }
-        func mix(_ value: CGFloat) -> CGFloat { fraction > 0 ? value + (1 - value) * fraction : value * (1 + fraction) }
+        func mix(_ value: Double) -> Double { fraction > 0 ? value + (1 - value) * fraction : value * (1 + fraction) }
         return CGColor(srgbRed: mix(rgb[0]), green: mix(rgb[1]), blue: mix(rgb[2]), alpha: color.alpha)
     }
 
@@ -403,8 +407,8 @@ struct EBookBoxBorder: Equatable {
      * @param corners 元素的圆角定义。
      * @return 待依次填充的 `(path, color)` 绘制项数组。
      */
-    static func paints(for sides: [Side: Self], in rect: CGRect, corners: EBookBoxCorners)
-        -> [(path: CGPath, color: CGColor)] {
+    static func paints(for sides: [Side: Self], in rect: Rect2D, corners: EBookBoxCorners)
+        -> [(path: BookPath, color: CGColor)] {
         guard !sides.isEmpty, !rect.isEmpty else { return [] }
         let insets = insets(for: sides)
         let outer = corners.path(in: rect)
@@ -419,14 +423,14 @@ struct EBookBoxBorder: Equatable {
         let outside = EBookBoxCorners.vertices(of: rect)
         // Divide the entire curved ring. The padding rectangle's vertices can lie in the ring.
         let inside = padding.corners.centers(in: padding.rect)
-        func edge(at fraction: CGFloat) -> CGPath { corners.inset(insets.scaled(by: fraction), in: rect) }
-        let pieces = Side.allCases.enumerated().flatMap { index, side -> [(path: CGPath, color: CGColor)] in
+        func edge(at fraction: Double) -> BookPath { corners.inset(insets.scaled(by: fraction), in: rect) }
+        let pieces = Side.allCases.enumerated().flatMap { index, side -> [(path: BookPath, color: CGColor)] in
             guard let border = sides[side], border.visibleWidth > 0, border.color.alpha > 0 else { return [] }
             let next = (index + 1) % outside.count
-            let region = CGMutablePath()
+            let region = BookPath()
             region.addLines(between: [outside[index], outside[next], inside[next], inside[index]])
             region.closeSubpath()
-            func part(_ lower: CGFloat, _ upper: CGFloat) -> CGPath {
+            func part(_ lower: Double, _ upper: Double) -> BookPath {
                 let start = lower == 0 ? outer : edge(at: lower)
                 let end = upper == 1 ? inner : edge(at: upper)
                 return start.subtracting(end).intersection(region)
@@ -456,7 +460,7 @@ struct EBookBoxBorder: Equatable {
                 return [(outline.intersection(borderRing).intersection(region), border.color)]
             }
         }
-        var paints: [(path: CGPath, color: CGColor)] = []
+        var paints: [(path: BookPath, color: CGColor)] = []
         for piece in pieces where !piece.path.isEmpty {
             if let index = paints.firstIndex(where: { $0.color == piece.color }) {
                 paints[index].path = paints[index].path.union(piece.path)

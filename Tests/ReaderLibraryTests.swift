@@ -3967,7 +3967,7 @@ struct ReaderLibraryTests {
         let book = try EPUBPackage(file: file)
         var box = CGRect(x: 0, y: 0, width: 400, height: 260)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: box.size, appearance: .init()))
+                                     configuration: .init(viewport: box.size.bookSize, appearance: .init()))
         let url = root.appending(path: "Curved search.pdf")
         let context = CGContext(url as CFURL, mediaBox: &box, nil)!
         for _ in 0..<3 {
@@ -13448,7 +13448,7 @@ struct ReaderLibraryTests {
         for columns: ReaderWebAppearance.Columns in [.single, .double] {
             let width: CGFloat = columns == .double ? 630 : 270
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: width, height: 240), appearance: .init(columns: columns)))
+                configuration: .init(viewport: .init(width: width, height: 240), appearance: .init(columns: columns)))
             let start = long.location + 1
             precondition(layout.pageIndex(forLogicalOffset: start)! < layout.pageIndex(forLogicalOffset: end)!)
             precondition(text.translationText(in: start..<end) == String(longParagraph.dropFirst()) + "\n丙在记")
@@ -13522,18 +13522,18 @@ struct ReaderLibraryTests {
         let last = try await rest.segment(after: lastCharacter)
         precondition(last?.text == "。" && last?.end.offset == second.text.length)
         let layout = try EBookLayout(package: publication, chapter: second,
-            configuration: .init(viewport: CGSize(width: 420, height: 360), appearance: .init(columns: .single)))
+            configuration: .init(viewport: .init(width: 420, height: 360), appearance: .init(columns: .single)))
         let bank = (second.text.string as NSString).range(of: "岸")
         for cluster in [bank.location..<NSMaxRange(bank), (second.text.length - 1)..<second.text.length] {
             let rect = layout.selectionRects(for: cluster, onPage: 0).first!
             for proportion in [0.2, 0.8] {
                 let point = CGPoint(x: rect.minX + rect.width * proportion, y: rect.midY)
-                precondition(layout.sourceCharacter(at: point, onPage: 0) == cluster,
+                precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0) == cluster,
                              "Narration point must select the same grapheme on either side of its center")
             }
         }
         let bankRect = layout.selectionRects(for: bank.location..<NSMaxRange(bank), onPage: 0).first!
-        let hit = layout.sourceCharacter(at: CGPoint(x: bankRect.maxX - 1, y: bankRect.midY), onPage: 0)!
+        let hit = layout.sourceCharacter(at: .init(x: bankRect.maxX - 1, y: bankRect.midY), onPage: 0)!
         let fromHit = try await rest.segment(after: .init(section: 1, offset: hit.lowerBound))
         precondition(fromHit?.text == "岸。")
         try await checkNarrationViewport(file: url, root: root)
@@ -15378,7 +15378,7 @@ struct ReaderLibraryTests {
         precondition(current != before && locationEvents == initialEvents)
         let layout = session.layout!
         let page = layout.pages[session.pageIndex]
-        let pageBounds = CGRect(origin: .zero, size: page.size)
+        let pageBounds = CGRect(origin: .zero, size: page.size.platformSize)
         session.showReadingViewport(pageBounds, for: before)
         session.showReadingViewport(.zero, for: current)
         precondition(!session.canGoBack && session.displayedHighlights(in: layout).isEmpty)
@@ -15546,7 +15546,7 @@ struct ReaderLibraryTests {
                   session.readingOffset == scenario.offset else {
                 throw ReaderFailure.storage("Incorrect EPUB resume for \(scenario.name).")
             }
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             precondition(confirmed == scenario.exact && readingWrites == 0, scenario.name)
         }
         let beginning = EBookAnchor.location(in: first, range: 0..<0, revision: imported.id,
@@ -15580,7 +15580,7 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("Incorrect active EPUB resume for \(scenario.name).")
             }
             precondition(locations.isEmpty && !session.canGoBack, scenario.name)
-            let visible = CGRect(origin: .zero, size: layout.pages[session.pageIndex].size)
+            let visible = CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize)
             session.showReadingViewport(visible, for: origin)
             await Task.yield()
             precondition(locations.isEmpty && !session.canGoBack, scenario.name)
@@ -15667,7 +15667,7 @@ struct ReaderLibraryTests {
                            restored: {}, external: { _ in })
         func expose() {
             guard let layout = session.layout else { return }
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
         }
         expose()
         precondition(session.chapterNavigation?.hasPrevious == false)
@@ -15743,7 +15743,7 @@ struct ReaderLibraryTests {
         guard let layout = session.layout, layout.chapter.spineIndex == 1, session.readingOffset == range.lowerBound else {
             throw ReaderFailure.storage("A displaced legacy CFI resolved to the wrong chapter despite the unique saved title path.")
         }
-        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
         precondition(confirmed && emitted?.chapterPath == titlePath && readingWrites == 0)
         await session.reloadMarks()
         let displayed = session.displayedHighlights(in: layout)
@@ -15784,7 +15784,7 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("The legacy bookmark did not navigate to its saved chapter path.")
         }
         precondition(destination.chapter.spineIndex == 1 && other.readingOffset == range.lowerBound && readingWrites == 0)
-        other.showReadingViewport(CGRect(origin: .zero, size: destination.pages[other.pageIndex].size), for: other.presentation)
+        other.showReadingViewport(CGRect(origin: .zero, size: destination.pages[other.pageIndex].size.platformSize), for: other.presentation)
         let jumped = await jump.value
         precondition(jumped?.chapterPath == titlePath && readingWrites == 1 && other.canGoBack)
         print("Native EPUB chapter paths restored a legacy resume, bookmark and highlight with verified quotes")
@@ -15855,7 +15855,7 @@ struct ReaderLibraryTests {
         precondition(session.displayedHighlights(in: layout).contains {
             $0.markID == mark.id && $0.range == (selected.location..<NSMaxRange(selected))
         })
-        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
         let resolved = await jump.value
         precondition(resolved?.publicationRevision == book.id && readingWrites == 1)
 
@@ -16078,7 +16078,7 @@ struct ReaderLibraryTests {
                 preconditionFailure("The corrected \(entry) target did not mount the second chapter")
             }
             precondition(writes.count == initialWrites)
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where writes.count == initialWrites { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == initialWrites + 1)
             precondition(writes.last?.selector.flatMap(chapter.logicalRange(for:)) == point)
@@ -16223,7 +16223,7 @@ struct ReaderLibraryTests {
             let chapter = try book.chapter(at: 0)
             for width in [940, 2560] {
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: .init(width: width, height: 980), appearance: .init(columns: .double)))
+                    configuration: .init(viewport: .init(width: Double(width), height: 980), appearance: .init(columns: .double)))
                 let texts = layout.pages.indices.map { layout.visibleText(onPage: $0) }
                 precondition(texts.first?.contains(title) == true && texts.joined() == chapter.text.string)
                 let images = layout.pages.indices.flatMap { layout.illustrationsToDecode(onPage: $0) }
@@ -16280,7 +16280,7 @@ struct ReaderLibraryTests {
                                  + "html > body p { line-height: 1.4; }", pageDirection: "rtl")
         let book = try EPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 385, height: 365), appearance: ReaderWebAppearance(columns: .single))
+        let config = EBookLayout.Configuration(viewport: .init(width: 385, height: 365), appearance: ReaderWebAppearance(columns: .single))
         let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
         precondition(layout.writingMode == .horizontal && layout.pages.count > 3)
         precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
@@ -16288,7 +16288,7 @@ struct ReaderLibraryTests {
         let range = match.location..<NSMaxRange(match)
         guard let selector = chapter.selector(for: range), let index = layout.pageIndex(forSelector: selector),
               let rect = layout.selectionRects(for: range, onPage: index).first,
-              let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index) else {
+              let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: index) else {
             preconditionFailure("Native reflow selection was not hittable")
         }
         precondition(range.contains(hit.logicalOffset) && chapter.text.logicalOffset(of: hit.source, affinity: hit.affinity) == hit.logicalOffset)
@@ -16304,7 +16304,7 @@ struct ReaderLibraryTests {
         var large = config.appearance
         large.textSize = 155
         let reflow = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 520, height: 430), appearance: large))
+            configuration: .init(viewport: .init(width: 520, height: 430), appearance: large))
         guard let newIndex = reflow.pageIndex(forSelector: selector) else { preconditionFailure("CFI lost after reflow") }
         precondition(reflow.visibleText(onPage: newIndex).contains("原文定位測試"))
         for page in reflow.pages.indices {
@@ -16319,7 +16319,7 @@ struct ReaderLibraryTests {
         precondition(rtlStart.knob.x > rtlEnd.knob.x)
 
         let columns = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 840, height: 370), appearance: ReaderWebAppearance(columns: .double)))
+            configuration: .init(viewport: .init(width: 840, height: 370), appearance: ReaderWebAppearance(columns: .double)))
         let spread = columns.pages[0].columns
         precondition(spread.count == 2 && spread[0].bounds.minX > spread[1].bounds.minX)
         let verticalChapter = try book.chapter(at: 1)
@@ -16331,7 +16331,7 @@ struct ReaderLibraryTests {
         let word = (verticalChapter.text.string as NSString).range(of: "天地玄黃")
         guard let verticalPage = verticalLayout.pageIndex(forLogicalOffset: word.location),
               let verticalRect = verticalLayout.selectionRects(for: word.location..<NSMaxRange(word), onPage: verticalPage).first,
-              let verticalHit = verticalLayout.hit(at: CGPoint(x: verticalRect.midX, y: verticalRect.midY), onPage: verticalPage) else {
+              let verticalHit = verticalLayout.hit(at: .init(x: verticalRect.midX, y: verticalRect.midY), onPage: verticalPage) else {
             preconditionFailure("Missing vertical hit")
         }
         precondition((word.location...NSMaxRange(word)).contains(verticalHit.logicalOffset))
@@ -16403,7 +16403,7 @@ struct ReaderLibraryTests {
         var appearance = ReaderWebAppearance(columns: .single)
         for section in 0...1 {
             let chapter = try book.chapter(at: section)
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             let first = layout.pages[0]
             precondition(first.floatingImages.count == 1)
             let float = first.floatingImages[0]
@@ -16423,16 +16423,16 @@ struct ReaderLibraryTests {
             precondition(layout.pages.flatMap(\.floatingImages).count == 1)
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             let center = CGPoint(x: float.rect.midX, y: float.rect.midY)
-            precondition(layout.hit(at: center, onPage: 0) == nil)
+            precondition(layout.hit(at: center.bookPoint, onPage: 0) == nil)
             if section == 0 {
-                precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
+                precondition(layout.graphicalLink(at: center.bookPoint, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
                 let caption = chapter.element(withFragment: "caption")!.range
                 let selector = chapter.selector(for: caption)!
                 let marked = layout.selectionRects(for: caption, onPage: 0)
                 precondition(!marked.isEmpty && marked.allSatisfy { !$0.intersects(float.rect) })
                 appearance.textSize = 140
                 let resized = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 275, height: 285), appearance: appearance))
+                    configuration: .init(viewport: .init(width: 275, height: 285), appearance: appearance))
                 let page = resized.pageIndex(forSelector: selector)!
                 precondition(resized.visibleText(onPage: page).contains("The caption"))
                 precondition(chapter.logicalRange(for: selector) == caption)
@@ -16459,7 +16459,7 @@ struct ReaderLibraryTests {
         let boundaryBook = try EPUBPackage(file: boundaryURL)
         let chapter = try boundaryBook.chapter(at: 0)
         let boundary = try EBookLayout(package: boundaryBook, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 350, height: 260), appearance: appearance))
+            configuration: .init(viewport: .init(width: 350, height: 260), appearance: appearance))
         precondition(boundary.pages[0].floatingImages.isEmpty)
         precondition(boundary.pages[1].floatingImages.count == 1)
         precondition(boundary.visibleText(onPage: 1).contains("Text after the postponed illustration."))
@@ -16473,7 +16473,7 @@ struct ReaderLibraryTests {
         let spreadChapter = try spreadBook.chapter(at: 0)
         appearance.columns = .double
         let spread = try EBookLayout(package: spreadBook, chapter: spreadChapter,
-            configuration: .init(viewport: CGSize(width: 660, height: 330), appearance: appearance))
+            configuration: .init(viewport: .init(width: 660, height: 330), appearance: appearance))
         let first = spread.pages[0]
         precondition(first.columns.count == 2 && first.floatingImages.count == 2)
         let leftImage = first.floatingImages[0]
@@ -16513,7 +16513,7 @@ struct ReaderLibraryTests {
         for section in 0...1 {
             let chapter = try book.chapter(at: section)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: appearance))
+                configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             let range = chapter.element(withFragment: "label")!.range
             let selector = chapter.selector(for: range)!
             let index = layout.pageIndex(forSelector: selector)!
@@ -16522,7 +16522,7 @@ struct ReaderLibraryTests {
             precondition(page.floatingImages.count == 2 && layout.pages.flatMap(\.floatingImages).count == 2)
             let first = page.floatingImages[0]
             let last = page.floatingImages[1]
-            let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: page.size))
+            let blocks = layout.accessibilityBlocks(onPage: index, in: .init(origin: .zero, size: page.size))
             let firstImage = blocks.firstIndex { $0.label == "Western atlas" }!
             precondition(blocks[firstImage + 1].label == "Eastern atlas" && blocks[firstImage + 2].label == "Paired atlas")
             let imageLink = blocks[firstImage].link
@@ -16546,20 +16546,20 @@ struct ReaderLibraryTests {
                 last.exclusion.contains($0) && $0.minY >= last.rect.maxY
             }, "The caption should have one visible selection below the images")
             let label = highlighted[0]
-            let hit = layout.hit(at: CGPoint(x: label.midX, y: label.midY), onPage: index)!
+            let hit = layout.hit(at: .init(x: label.midX, y: label.midY), onPage: index)!
             precondition(range.contains(hit.logicalOffset) && chapter.logicalRange(for: selector) == range)
             let caret = layout.selectionCaret(at: range.lowerBound, edge: .start, onPage: index)!
             precondition(last.exclusion.insetBy(dx: -1, dy: 0).contains(caret.bar))
             let imagePoint = CGPoint(x: first.rect.midX, y: first.rect.midY)
             let target = EBookReference(path: section == 0 ? "chapter.xhtml" : "notes.xhtml", fragment: "following")
-            precondition(layout.hit(at: imagePoint, onPage: index) == nil)
-            precondition(layout.graphicalLink(at: imagePoint, onPage: index) == .book(target))
+            precondition(layout.hit(at: imagePoint.bookPoint, onPage: index) == nil)
+            precondition(layout.graphicalLink(at: imagePoint.bookPoint, onPage: index) == .book(target))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
 
             var larger = appearance
             larger.textSize = 140
             let resized = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 320, height: 400), appearance: larger))
+                configuration: .init(viewport: .init(width: 320, height: 400), appearance: larger))
             let newPage = resized.pageIndex(forSelector: selector)!
             precondition(resized.pages[newPage].floatingImages.count == 2)
             precondition(resized.visibleText(onPage: newPage).contains("Paired atlas see notes."))
@@ -16582,19 +16582,19 @@ struct ReaderLibraryTests {
         let preceding = try package.chapter(at: 0)
         let illustration = try package.chapter(at: 1)
         precondition(illustration.text.length == 0 && illustration.standaloneIllustration?.image?.path == "cover.png")
-        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 960, height: 630),
+        let configuration = EBookLayout.Configuration(viewport: .init(width: 960, height: 630),
                                                            appearance: .init(columns: .double))
         let spread = try EBookLayout(package: package, chapter: preceding, configuration: configuration)
         let point = CGPoint(x: 240, y: 150)
         precondition(spread.pages.count == 1 && spread.followingIllustrationSection == 1)
-        let preview = spread.imagePreview(at: point, onPage: 0)
+        let preview = spread.imagePreview(at: point.bookPoint, onPage: 0)
         precondition(preview?.description == "Balance sheet")
-        let blocks = spread.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: spread.pages[0].size))
+        let blocks = spread.accessibilityBlocks(onPage: 0, in: .init(origin: .zero, size: spread.pages[0].size))
         precondition(blocks.map(\.label) == ["Text before the illustration.", "Balance sheet"]
                      && blocks.last?.id == .followingIllustration(1))
         let decoded = await preview?.load()
         precondition(decoded?.width == 80 && decoded?.height == 160)
-        precondition(spread.hit(at: point, onPage: 0) == nil)
+        precondition(spread.hit(at: point.bookPoint, onPage: 0) == nil)
         let continuation = spread.followingContinuation!
         precondition(continuation.frame.minX > configuration.viewport.width / 2)
         precondition(spread.positionPageCenters(onPage: 0).count == 2)
@@ -16606,14 +16606,14 @@ struct ReaderLibraryTests {
         precondition(followingLayout.pages.indices.map { followingLayout.visibleText(onPage: $0) }.joined()
                      == followingLayout.chapter.text.string)
         var shorter = configuration
-        shorter.viewport.height = 230
+        shorter.viewport = .init(width: shorter.viewport.width, height: 230)
         let fitted = try EBookLayout(package: package, chapter: preceding, configuration: shorter)
-        precondition(fitted.imagePreview(at: point, onPage: 0) == nil)
-        precondition(fitted.imagePreview(at: CGPoint(x: 720, y: 110), onPage: 0)?.description == "Balance sheet")
+        precondition(fitted.imagePreview(at: point.bookPoint, onPage: 0) == nil)
+        precondition(fitted.imagePreview(at: .init(x: 720, y: 110), onPage: 0)?.description == "Balance sheet")
         precondition(fitted.followingContinuation == nil)
 
         var portrait = configuration
-        portrait.viewport = CGSize(width: 430, height: 680)
+        portrait.viewport = .init(width: 430, height: 680)
         portrait.singleColumnInPortrait = true
         let singleColumn = try EBookLayout(package: package, chapter: preceding, configuration: portrait)
         precondition(singleColumn.followingIllustrationSection == 1)
@@ -16622,9 +16622,9 @@ struct ReaderLibraryTests {
 
         let separate = try EBookLayout(package: package, chapter: illustration, configuration: configuration)
         let previewPoints = separate.pages[0].columns.flatMap(\.lines).map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) }
-        let center = previewPoints.first { separate.imagePreview(at: $0, onPage: 0) != nil }!
-        precondition(separate.hit(at: center, onPage: 0) == nil)
-        precondition(separate.imagePreview(at: center, onPage: 0)?.description == "Balance sheet")
+        let center = previewPoints.first { separate.imagePreview(at: $0.bookPoint, onPage: 0) != nil }!
+        precondition(separate.hit(at: center.bookPoint, onPage: 0) == nil)
+        precondition(separate.imagePreview(at: center.bookPoint, onPage: 0)?.description == "Balance sheet")
 
         let library = ReaderLibrary(root: root.appending(path: "Illustration library"))
         let entry = try await library.importBook(from: file)
@@ -16632,7 +16632,7 @@ struct ReaderLibraryTests {
         defer { shortSession.stop() }
         let imageSession = EBookSession(library: library, readingLease: nil, readOnly: false)
         defer { imageSession.stop() }
-        imageSession.setViewport(configuration.viewport)
+        imageSession.setViewport(configuration.viewport.platformSize)
         await imageSession.open(file: file, book: entry, edition: nil,
                                 initialPosition: ReaderLocation(resource: illustration.reference.path, sectionProgression: 0),
                                 appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -16640,7 +16640,7 @@ struct ReaderLibraryTests {
         precondition(imageSession.layout?.chapter.spineIndex == 1 && imageSession.layout?.openingLeaf == nil)
         precondition(imageSession.ebookFooter?.pages.map(\.number) == [2, 3])
 
-        shortSession.setViewport(shorter.viewport)
+        shortSession.setViewport(shorter.viewport.platformSize)
         await shortSession.open(file: file, book: entry, edition: nil, initialPosition: nil,
                                 appearance: shorter.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         let beforeInsert = shortSession.layout!
@@ -16661,13 +16661,13 @@ struct ReaderLibraryTests {
         let backToInsert = try await shortSession.previewPageTurn(right: false)
         precondition(backToInsert?.layout === beforeInsert && shortSession.commitPageTurn(backToInsert!))
         let session = EBookSession(library: library, readingLease: nil, readOnly: false)
-        session.setViewport(configuration.viewport)
+        session.setViewport(configuration.viewport.platformSize)
         await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
                            appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
         defer { session.stop() }
         for _ in 0..<300 where session.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
-        precondition(session.ebookFooter?.pages.map(\.center) == spread.positionPageCenters(onPage: 0))
+        precondition(session.ebookFooter?.pages.map { Double($0.center) } == spread.positionPageCenters(onPage: 0))
         let followingBookmark = EBookAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
                                                            revision: entry.id, spineID: package.spine[2].resource.id,
                                                            sectionCount: package.spine.count)!
@@ -16706,7 +16706,7 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Page updates", chapterMarkup: "<html><body>\(text)</body></html>")
         let book = try EPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
-        let settings = EBookLayout.Configuration(viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single))
+        let settings = EBookLayout.Configuration(viewport: .init(width: 480, height: 640), appearance: .init(columns: .single))
         let layout = try EBookLayout(package: book, chapter: chapter, configuration: settings)
         let page = EBookPageView(layout: layout, index: 0)
         precondition(page.updateKind(comparedTo: nil) == .content && layout.pages.count > 1)
@@ -16792,11 +16792,11 @@ struct ReaderLibraryTests {
         let host = session.layout!
         precondition(host.bookmarkLeaves(onPage: 0).map(\.section) == [0])
         let leaf = opening.layout.bookmarkLeaves(onPage: 0).first!
-        let spread = CGRect(origin: .zero, size: host.pages[0].size)
+        let spread = CGRect(origin: .zero, size: host.pages[0].size.platformSize)
         let left = try expect(host.bookmarkLeaves(onPage: 0).first)
         guard opening.frame.minY > 0, opening.frame.maxX < spread.maxX,
-              host.bookmarkEdge(for: left, in: spread) == spread.midX,
-              opening.layout.bookmarkEdge(for: leaf, in: spread) == spread.maxX else {
+              host.bookmarkEdge(for: left, in: spread.bookRect) == spread.midX,
+              opening.layout.bookmarkEdge(for: leaf, in: spread.bookRect) == spread.maxX else {
             print("Chapter-opening bookmarks must use the full spread edges")
             exit(EXIT_FAILURE)
         }
@@ -16821,7 +16821,7 @@ struct ReaderLibraryTests {
         }
         precondition(session.layout?.chapter.spineIndex == 0 && session.ebookFooter?.pages.map(\.number) == [1, 2])
         if let layout = session.layout {
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size),
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize),
                                         for: session.presentation)
         }
         #if os(macOS)
@@ -16922,7 +16922,7 @@ struct ReaderLibraryTests {
         guard let layout = session.layout, layout.chapter.spineIndex == 2 else {
             preconditionFailure("The readable chapter should remain reachable from the progress bar")
         }
-        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
         for _ in 0..<300 where writes.isEmpty && session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.positionError == nil && writes.count == 1 && writes.first?.resource == "chapter-3.xhtml"
             && session.canGoBack && session.ebookPageCount == nil)
@@ -16945,7 +16945,7 @@ struct ReaderLibraryTests {
             """, notesLinear: true)
         let package = try EPUBPackage(file: url)
         let chapter = try package.chapter(at: 0)
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 400, height: 370), appearance: .init(columns: .single))
+        let config = EBookLayout.Configuration(viewport: .init(width: 400, height: 370), appearance: .init(columns: .single))
         let images = EBookLayout.reflowImages(in: chapter)
         precondition(images.map(\.path) == ["cover.png"])
         let pending = try EBookLayout(package: package, chapter: chapter, configuration: config,
@@ -16957,7 +16957,7 @@ struct ReaderLibraryTests {
         precondition(!pending.selectionRects(for: caption, onPage: beforePage).isEmpty)
 
         let measured = try EBookLayout.measureImages(images, in: package)
-        precondition(measured == [.init(path: "cover.png"): .measured(CGSize(width: 80, height: 160))])
+        precondition(measured == [.init(path: "cover.png"): .measured(.init(width: 80, height: 160))])
         let updated = try pending.updatingImageDimensions(measured)
         let eager = try EBookLayout(package: package, chapter: chapter, configuration: config)
         precondition(updated.pages.map(\.layoutRange) == eager.pages.map(\.layoutRange))
@@ -16981,7 +16981,7 @@ struct ReaderLibraryTests {
         let declared = try EBookLayout(package: package, chapter: notes, configuration: config,
                                             imageDimensions: [.init(path: "cover.png"): .pending])
         let placed = declared.pages[0].floatingImages[0].rect
-        precondition(placed.size == CGSize(width: 80, height: 160))
+        precondition(placed.size.platformSize == CGSize(width: 80, height: 160))
         let finished = try declared.updatingImageDimensions(measured)
         precondition(finished.pages[0].floatingImages[0].rect == placed)
         let missing = try declared.updatingImageDimensions([.init(path: "cover.png"): .unavailable])
@@ -17024,16 +17024,16 @@ struct ReaderLibraryTests {
         let chapter = try book.chapter(at: 0)
         let appearance = ReaderWebAppearance(columns: .double)
         let viewport = CGSize(width: 660, height: 540)
-        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
         precondition(layout.pages.flatMap(\.spanningImages).count == 1 && layout.pages[0].spanningImages.count == 1)
         let first = layout.pages[0]
         let image = first.spanningImages[0]
-        let blocks = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: first.size))
+        let blocks = layout.accessibilityBlocks(onPage: 0, in: .init(origin: .zero, size: first.size))
         let imageIndex = blocks.firstIndex { $0.isImage }!
         precondition(blocks[imageIndex].label == "Atlas" && blocks[imageIndex + 1].label == captionText,
                      "Unexpected spanning illustration speech: \(blocks.map(\.label))")
         precondition(blocks[imageIndex].link?.destination == .book(.init(path: "chapter.xhtml", fragment: "after")))
-        precondition(blocks[imageIndex].frame == image.rect.intersection(CGRect(origin: .zero, size: first.size)))
+        precondition(blocks[imageIndex].frame == image.rect.intersection(.init(origin: .zero, size: first.size)))
         let leading = first.columns.filter { $0.lines.allSatisfy { $0.bounds.maxY <= image.rect.minY } }
         precondition(leading.count == 2 && image.rect.width > leading[0].bounds.width * 2)
         precondition(abs(image.rect.height / image.rect.width - 0.3) < 0.001)
@@ -17049,12 +17049,12 @@ struct ReaderLibraryTests {
         let lowerColumns = first.columns.filter { $0.bounds.minY > captionBottom }
         precondition(lowerColumns.count == 2 && abs(lowerColumns[0].lines[0].baseline.y - lowerColumns[1].lines[0].baseline.y) < 0.5)
         let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
-        precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "after")))
-        precondition(layout.hit(at: center, onPage: 0) == nil)
+        precondition(layout.graphicalLink(at: center.bookPoint, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "after")))
+        precondition(layout.hit(at: center.bookPoint, onPage: 0) == nil)
         precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
 
         let tight = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 660, height: 485), appearance: appearance))
+            configuration: .init(viewport: .init(width: 660, height: 485), appearance: appearance))
         precondition(tight.pages[0].spanningImages.count == 1)
         precondition(tight.pageIndex(forLogicalOffset: afterOffset) == 1)
         precondition(tight.visibleText(onPage: 1).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("The following paragraph"))
@@ -17072,7 +17072,7 @@ struct ReaderLibraryTests {
         var narrow = appearance
         narrow.textSize = 145
         let single = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 310, height: 365), appearance: narrow))
+            configuration: .init(viewport: .init(width: 310, height: 365), appearance: narrow))
         precondition(single.pages.flatMap(\.spanningImages).isEmpty)
         let restored = single.pageIndex(forSelector: selector)!
         precondition(single.visibleText(onPage: restored).contains("A full-width atlas caption"))
@@ -17080,7 +17080,7 @@ struct ReaderLibraryTests {
 
         let long = try book.chapter(at: 1)
         let shortPages = try EBookLayout(package: book, chapter: long,
-            configuration: .init(viewport: CGSize(width: 590, height: 220), appearance: appearance))
+            configuration: .init(viewport: .init(width: 590, height: 220), appearance: appearance))
         precondition(shortPages.pages.flatMap(\.spanningImages).count == 1 && shortPages.pages[0].spanningImages.count == 1)
         precondition(shortPages.visibleText(onPage: 0).hasPrefix("A long atlas caption"))
         precondition(shortPages.pages[1].columns[0].bounds.width > 400)
@@ -17111,7 +17111,7 @@ struct ReaderLibraryTests {
             let chapter = try book.chapter(at: 0)
             let viewport = CGSize(width: 660, height: 420)
             let appearance = ReaderWebAppearance(columns: .double)
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             precondition(layout.pages[0].spanningImages.count == 1 && layout.pages[0].floatingImages.isEmpty,
                          "The large plate must keep its original position before the float")
             let places = layout.pages.enumerated().flatMap { index, page in page.floatingImages.map { (index, $0) } }
@@ -17125,9 +17125,9 @@ struct ReaderLibraryTests {
             precondition(layout.pages[..<pageIndex].indices.allSatisfy { layout.selectionRects(for: caption, onPage: $0).isEmpty })
             precondition(layout.pageIndex(forSelector: selector) == pageIndex && chapter.logicalRange(for: selector) == caption)
             let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
-            precondition(layout.graphicalLink(at: center, onPage: pageIndex) == .book(.init(path: "chapter.xhtml", fragment: "destination")))
+            precondition(layout.graphicalLink(at: center.bookPoint, onPage: pageIndex) == .book(.init(path: "chapter.xhtml", fragment: "destination")))
             let page = layout.pages[pageIndex]
-            let bitmap = FormulaBitmap.make(size: page.size)
+            let bitmap = FormulaBitmap.make(size: page.size.platformSize)
             layout.draw(page: pageIndex, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             let leftInk = image.rect.minX + image.rect.width * 0.08
@@ -17163,7 +17163,7 @@ struct ReaderLibraryTests {
             for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
                 let viewport = CGSize(width: 445, height: 460)
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: viewport, appearance: .init(flow: flow, columns: .single)))
+                    configuration: .init(viewport: viewport.bookSize, appearance: .init(flow: flow, columns: .single)))
                 let floats = layout.pages[0].floatingImages
                 precondition(floats.count == 2)
                 let short = floats[0].exclusion
@@ -17171,7 +17171,7 @@ struct ReaderLibraryTests {
                 func box(_ id: String) -> CGRect {
                     let range = chapter.element(withFragment: id)!.range
                     precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
-                    return layout.selectionRects(for: range, onPage: 0).first!
+                    return layout.selectionRects(for: range, onPage: 0).first!.platformRect
                 }
                 let before = box("before")
                 let one = box("one")
@@ -17183,7 +17183,7 @@ struct ReaderLibraryTests {
                 precondition(both.minY >= long.maxY - 0.1)
                 let columnStart = layout.pages[0].columns[0].bounds.minX
                 precondition(abs(both.minX - columnStart) < 0.1)
-                precondition(layout.sourceCharacter(at: CGPoint(x: both.midX, y: both.midY), onPage: 0) != nil)
+                precondition(layout.sourceCharacter(at: .init(x: both.midX, y: both.midY), onPage: 0) != nil)
                 precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             }
         }
@@ -17228,7 +17228,7 @@ struct ReaderLibraryTests {
         for columns in [ReaderWebAppearance.Columns.single, .double] {
             let viewport = CGSize(width: columns == .single ? 445 : 700, height: 300)
             let layout = try EBookLayout(package: boundaryBook, chapter: boundaryChapter,
-                configuration: .init(viewport: viewport, appearance: .init(columns: columns)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(columns: columns)))
             let index = layout.pageIndex(forSelector: locator)!
             let placed = layout.selectionRects(for: resume, onPage: index).first!
             precondition(layout.pages.flatMap(\.floatingImages).count == 1)
@@ -17267,7 +17267,7 @@ struct ReaderLibraryTests {
             for viewport in [CGSize(width: 440, height: 490), CGSize(width: 730, height: 490)] {
                 let appearance = ReaderWebAppearance(columns: viewport.width > 600 ? .double : .single)
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: viewport, appearance: appearance))
+                    configuration: .init(viewport: viewport.bookSize, appearance: appearance))
                 let page = layout.pages[0]
                 let image = page.floatingImages.first!
                 let col = page.columns[0].bounds
@@ -17284,8 +17284,8 @@ struct ReaderLibraryTests {
                     equal(box.maxY - image.rect.maxY, 18)
                     let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
                     let gap = CGPoint(x: image.rect.maxX + 10, y: image.rect.midY)
-                    precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
-                    precondition(layout.graphicalLink(at: gap, onPage: 0) == nil && layout.sourceCharacter(at: gap, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: center.bookPoint, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
+                    precondition(layout.graphicalLink(at: gap.bookPoint, onPage: 0) == nil && layout.sourceCharacter(at: gap.bookPoint, onPage: 0) == nil)
                     precondition(col.width > box.width)
                     precondition(page.columns[0].lines.contains { $0.bounds.intersection(box).isEmpty && $0.bounds.minX >= box.maxX
                         && $0.bounds.minY < box.maxY })
@@ -17314,12 +17314,12 @@ struct ReaderLibraryTests {
                     let start = chapter.element(withFragment: "overlap")!.range.lowerBound
                     let glyph = layout.selectionRects(for: start..<(start + 1), onPage: 0).first!
                     let ink = CGPoint(x: glyph.midX, y: glyph.midY)
-                    precondition(image.rect.contains(ink) && !box.contains(ink))
-                    precondition(layout.sourceCharacter(at: ink, onPage: 0) == start..<(start + 1))
-                    precondition(layout.graphicalLink(at: ink, onPage: 0) == nil && layout.imagePreview(at: ink, onPage: 0) == nil)
-                    precondition(layout.graphicalLink(at: CGPoint(x: image.rect.midX, y: image.rect.midY), onPage: 0)
+                    precondition(image.rect.contains(ink.bookPoint) && !box.contains(ink.bookPoint))
+                    precondition(layout.sourceCharacter(at: ink.bookPoint, onPage: 0) == start..<(start + 1))
+                    precondition(layout.graphicalLink(at: ink.bookPoint, onPage: 0) == nil && layout.imagePreview(at: ink.bookPoint, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: .init(x: image.rect.midX, y: image.rect.midY), onPage: 0)
                                  == .book(.init(path: "chapter-4.xhtml", fragment: "end")))
-                    let bitmap = FormulaBitmap.make(size: page.size)
+                    let bitmap = FormulaBitmap.make(size: page.size.platformSize)
                     layout.draw(page: 0, in: bitmap)
                     let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                     let overlap = glyph.intersection(image.rect)
@@ -17354,7 +17354,7 @@ struct ReaderLibraryTests {
         let chapter = try book.chapter(at: 0)
         let appearance = ReaderWebAppearance(theme: .dark, columns: .single)
         let large = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 360, height: 320), appearance: appearance))
+            configuration: .init(viewport: .init(width: 360, height: 320), appearance: appearance))
         let original = large.pages.indices.map { large.visibleText(onPage: $0) }.joined()
         precondition(original == chapter.text.string && !original.contains("Bridge g̈"))
         let audible = large.pages.indices.map { large.accessibilityText(onPage: $0) }.joined()
@@ -17363,7 +17363,7 @@ struct ReaderLibraryTests {
         precondition(audible.components(separatedBy: "Existing image label").count == 2 && !audible.contains("Hidden image label"))
         func readBlocks(_ layout: EBookLayout) -> [EBookLayout.AccessibilityBlock] {
             layout.pages.indices.flatMap { index in
-                let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: layout.pages[index].size))
+                let blocks = layout.accessibilityBlocks(onPage: index, in: .init(origin: .zero, size: layout.pages[index].size))
                 precondition(Set(blocks.map(\.id)).count == blocks.count)
                 return blocks
             }
@@ -17378,19 +17378,19 @@ struct ReaderLibraryTests {
         var linked: [CGPoint] = []
         for x in stride(from: line.bounds.minX + 1, to: line.bounds.maxX - 1, by: 1) {
             let point = CGPoint(x: x, y: line.bounds.midY)
-            if large.graphicalLink(at: point, onPage: 0) == target { linked.append(point) }
+            if large.graphicalLink(at: point.bookPoint, onPage: 0) == target { linked.append(point) }
         }
         precondition(linked.count > 8)
         let middle = linked[linked.count / 2]
-        precondition(large.hit(at: middle, onPage: 0) == nil)
+        precondition(large.hit(at: middle.bookPoint, onPage: 0) == nil)
         let inline = chapter.element(withFragment: "inline")!.range
         let selections = large.selectionRects(for: inline, onPage: 0)
-        precondition(!selections.isEmpty && selections.allSatisfy { !$0.contains(middle) })
+        precondition(!selections.isEmpty && selections.allSatisfy { !$0.contains(middle.bookPoint) })
         let selected = (chapter.text.string as NSString).substring(with: NSRange(inline))
         precondition(selected == "Before after.")
         let after = (chapter.text.string as NSString).range(of: "after.")
         let afterRect = large.selectionRects(for: after.location..<NSMaxRange(after), onPage: 0).first!
-        let hit = large.hit(at: CGPoint(x: afterRect.midX, y: afterRect.midY), onPage: 0)!
+        let hit = large.hit(at: .init(x: afterRect.midX, y: afterRect.midY), onPage: 0)!
         precondition((after.location...NSMaxRange(after)).contains(hit.logicalOffset))
 
         let caption = chapter.element(withFragment: "caption")!.range
@@ -17398,7 +17398,7 @@ struct ReaderLibraryTests {
         var larger = appearance
         larger.textSize = 145
         let narrow = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 228, height: 235), appearance: larger))
+            configuration: .init(viewport: .init(width: 228, height: 235), appearance: larger))
         let captionPage = narrow.pageIndex(forSelector: cfi)!
         precondition(captionPage > 1 && narrow.visibleText(onPage: captionPage).contains("Caption"))
         precondition(chapter.logicalRange(for: cfi) == caption)
@@ -17417,7 +17417,7 @@ struct ReaderLibraryTests {
         let damagedBook = try EPUBPackage(file: damaged)
         let damagedChapter = try damagedBook.chapter(at: 0)
         let vertical = try EBookLayout(package: damagedBook, chapter: damagedChapter,
-            configuration: .init(viewport: CGSize(width: 280, height: 260), appearance: appearance))
+            configuration: .init(viewport: .init(width: 280, height: 260), appearance: appearance))
         precondition(vertical.writingMode == .verticalRightToLeft && vertical.visibleText(onPage: 0).isEmpty)
         precondition(vertical.accessibilityText(onPage: 0) == altOnly)
         precondition(readBlocks(vertical).map(\.label) == [altOnly] && readBlocks(vertical).first?.isImage == true)
@@ -17481,7 +17481,7 @@ struct ReaderLibraryTests {
         func render(_ theme: ReaderWebAppearance.Theme) throws -> (paper: [UInt8], edge: [UInt8], gray: [UInt8], center: [UInt8],
                                                                     preview: EBookLayout.ImagePreview) {
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(theme: theme, columns: .single)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(theme: theme, columns: .single)))
             let rect = layout.pages[0].floatingImages.first!.rect
             let page = FormulaBitmap.make(size: viewport)
             page.interpolationQuality = .none
@@ -17492,7 +17492,7 @@ struct ReaderLibraryTests {
             }
             return (pixel(x: 2, y: 2), pixel(x: rect.minX + 5, y: rect.midY),
                     pixel(x: rect.minX + 15, y: rect.midY), pixel(x: rect.midX, y: rect.midY),
-                    layout.imagePreview(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)!)
+                    layout.imagePreview(at: .init(x: rect.midX, y: rect.midY), onPage: 0)!)
         }
         let light = try render(.light)
         let paper = try render(.paper)
@@ -17649,7 +17649,7 @@ struct ReaderLibraryTests {
         let size = CGSize(width: 360, height: 480)
         var appearance = ReaderWebAppearance(columns: .single)
         func layout(_ publication: EPUBPackage, _ chapter: EBookChapter) throws -> EBookLayout {
-            try EBookLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+            try EBookLayout(package: publication, chapter: chapter, configuration: .init(viewport: size.bookSize, appearance: appearance))
         }
         let css = EBookCSS(chapter: chapter, publication: book)
         precondition(css.fontFaces.count == 11)
@@ -17750,7 +17750,7 @@ struct ReaderLibraryTests {
         }
         precondition(svg.selector(for: subset).flatMap(svg.logicalRange(for:)) == subset)
         let glyph = svgLayout.selectionRects(for: caption.range.lowerBound..<(caption.range.lowerBound + 1), onPage: 0).first!
-        let hit = svgLayout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)!
+        let hit = svgLayout.hit(at: .init(x: glyph.midX, y: glyph.midY), onPage: 0)!
         precondition(svg.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: svg.reference.path, fragment: "caption")))
         let xml = String(decoding: try book.data(for: svg.reference)!, as: UTF8.self)
         let plainXML = xml.split(separator: "\n", omittingEmptySubsequences: false)
@@ -17838,7 +17838,7 @@ struct ReaderLibraryTests {
             let reference = css.fontFaces.flatMap(\.sources).first!
             let decoded = try book.fontData(for: reference, limit: original.count)
             precondition(decoded == original && reference.path.hasPrefix("kindle:embed:"))
-            let config = EBookLayout.Configuration(viewport: CGSize(width: 430, height: 510), appearance: .init(columns: .single))
+            let config = EBookLayout.Configuration(viewport: .init(width: 430, height: 510), appearance: .init(columns: .single))
             let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: config.appearance, publication: book)
             let offset = (chapter.text.string as NSString).range(of: passage).location
             let text = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
@@ -17907,7 +17907,7 @@ struct ReaderLibraryTests {
         var fractionHeight: CGFloat?
         for (size, font) in [(CGSize(width: 320, height: 250), 100), (CGSize(width: 440, height: 300), 145)] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
+                configuration: .init(viewport: size.bookSize, appearance: .init(textSize: font, columns: .single)))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             let oversized = layout.pages.indices.flatMap { layout.expandableFormulas(onPage: $0) }
             precondition(oversized.filter { $0.formula.range == range("large") }.count == 1)
@@ -17915,22 +17915,22 @@ struct ReaderLibraryTests {
                 let textRange = range(id)
                 guard let page = layout.pageIndex(forLogicalOffset: textRange.lowerBound),
                       let rect = layout.selectionRects(for: textRange, onPage: page).first,
-                      let formula = layout.formula(at: CGPoint(x: rect.midX, y: rect.midY), onPage: page) else {
+                      let formula = layout.formula(at: .init(x: rect.midX, y: rect.midY), onPage: page) else {
                     preconditionFailure("Formula \(id) has no native bounds at \(font)%")
                 }
                 precondition(formula.formula.range == textRange, "Hit returned a different formula at \(id)")
-                let viewport = CGRect(origin: .zero, size: layout.pages[page].size)
-                let matching = layout.accessibilityBlocks(onPage: page, in: viewport).filter { $0.source.overlaps(textRange) }
+                let viewport = CGRect(origin: .zero, size: layout.pages[page].size.platformSize)
+                let matching = layout.accessibilityBlocks(onPage: page, in: viewport.bookRect).filter { $0.source.overlaps(textRange) }
                 precondition(matching.count == 1 && matching[0].source == textRange, "Formula repeated in paragraph speech at \(id)")
                 let accessible = matching[0]
                 precondition(accessible.formula?.id == formula.id && accessible.label == formula.formula.description)
                 precondition(accessible.formula?.canExpand == (id == "large"))
-                precondition(accessible.frame.contains(CGPoint(x: rect.midX, y: rect.midY)))
+                precondition(accessible.frame.contains(.init(x: rect.midX, y: rect.midY)))
                 let crop = CGRect(x: rect.midX, y: rect.midY, width: rect.width, height: rect.height)
-                let cropped = layout.accessibilityBlocks(onPage: page, in: crop).first { $0.formula?.id == formula.id }
-                precondition(cropped?.frame == accessible.frame.intersection(crop))
-                let start = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.2, y: rect.midY), onPage: page)
-                let end = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.8, y: rect.midY), onPage: page)
+                let cropped = layout.accessibilityBlocks(onPage: page, in: crop.bookRect).first { $0.formula?.id == formula.id }
+                precondition(cropped?.frame == accessible.frame.intersection(crop.bookRect))
+                let start = layout.hit(at: .init(x: rect.minX + rect.width * 0.2, y: rect.midY), onPage: page)
+                let end = layout.hit(at: .init(x: rect.minX + rect.width * 0.8, y: rect.midY), onPage: page)
                 precondition(start?.logicalOffset == textRange.lowerBound && end?.logicalOffset == textRange.upperBound)
                 if id == "diagram" || id == "static" {
                     guard case .image = formula.drawing else { preconditionFailure("Static formula image fell back to text") }
@@ -17938,9 +17938,9 @@ struct ReaderLibraryTests {
                 if id == "frac" {
                     if let fractionHeight { precondition(rect.height > fractionHeight * 1.25) }
                     fractionHeight = rect.height
-                    let bitmap = FormulaBitmap.make(size: layout.pages[page].size)
+                    let bitmap = FormulaBitmap.make(size: layout.pages[page].size.platformSize)
                     layout.draw(page: page, in: bitmap)
-                    precondition(FormulaBitmap.hasRule(in: rect, buffer: bitmap), "Fraction bar missing from page bitmap")
+                    precondition(FormulaBitmap.hasRule(in: rect.platformRect, buffer: bitmap), "Fraction bar missing from page bitmap")
                 }
             }
             let large = oversized.first { $0.formula.range == range("large") }!
@@ -17999,32 +17999,32 @@ struct ReaderLibraryTests {
         var fractionInAuthorSpace: CGRect?
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
             let layout = try EBookLayout(package: book, chapter: chapter, configuration:
-                .init(viewport: CGSize(width: 460, height: 380), appearance: .init(fixedZoom: zoom)))
+                .init(viewport: .init(width: 460, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas)
             func bounds(_ id: String) -> CGRect {
                 guard let rect = layout.selectionRects(for: range(id), onPage: 0).first else {
                     preconditionFailure("Missing fixed formula or text bounds for \(id) at \(zoom)")
                 }
-                return rect
+                return rect.platformRect
             }
             for id in ["fraction", "matrix", "fallback", "oversized"] {
                 let rect = bounds(id)
                 func point(_ f: CGFloat) -> CGPoint { CGPoint(x: rect.minX + rect.width * f, y: rect.midY) }
-                guard let item = layout.formula(at: point(0.5), onPage: 0) else {
+                guard let item = layout.formula(at: point(0.5).bookPoint, onPage: 0) else {
                     preconditionFailure("Fixed formula \(id) cannot be hit at \(zoom)")
                 }
                 let expected = range(id)
                 precondition(item.formula.range == expected)
                 let exposed = layout.accessibilityBlocks(onPage: 0, in: page).filter { $0.formula?.id == item.id }
-                precondition(exposed.count == 1 && exposed[0].source == expected && exposed[0].frame == rect)
-                precondition(layout.hit(at: point(0.2), onPage: 0)?.logicalOffset == expected.lowerBound)
-                precondition(layout.hit(at: point(0.8), onPage: 0)?.logicalOffset == expected.upperBound)
+                precondition(exposed.count == 1 && exposed[0].source == expected && exposed[0].frame == rect.bookRect)
+                precondition(layout.hit(at: point(0.2).bookPoint, onPage: 0)?.logicalOffset == expected.lowerBound)
+                precondition(layout.hit(at: point(0.8).bookPoint, onPage: 0)?.logicalOffset == expected.upperBound)
                 let interior = expected.lowerBound + 1
-                precondition(layout.selectionRects(for: interior..<(interior + 1), onPage: 0) == [rect])
-                if id == "fraction", let hit = layout.hit(at: point(0.5), onPage: 0) {
+                precondition(layout.selectionRects(for: interior..<(interior + 1), onPage: 0) == [rect.bookRect])
+                if id == "fraction", let hit = layout.hit(at: point(0.5).bookPoint, onPage: 0) {
                     let target = EBookReference(path: "chapter-2.xhtml", fragment: "target")
                     precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(target))
                     precondition(exposed[0].link?.destination == .book(target))
@@ -18078,10 +18078,10 @@ struct ReaderLibraryTests {
         let chapter = try package.chapter(at: 0)
         let source = chapter.element(withFragment: "formula")!.range
         let layout = try EBookLayout(package: package, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 470, height: 360), appearance: .init(columns: .single)))
+            configuration: .init(viewport: .init(width: 470, height: 360), appearance: .init(columns: .single)))
         guard let table = layout.pages[0].inlineTables.first else { preconditionFailure("Inline table did not fit") }
-        let viewport = CGRect(origin: .zero, size: layout.pages[0].size)
-        let inline = layout.accessibilityBlocks(onPage: 0, in: viewport).filter { $0.formula != nil }
+        let viewport = CGRect(origin: .zero, size: layout.pages[0].size.platformSize)
+        let inline = layout.accessibilityBlocks(onPage: 0, in: viewport.bookRect).filter { $0.formula != nil }
         let enlarged = layout.accessibilityTableBlocks(table.whole).filter { $0.formula != nil }
         precondition(inline.count == 1 && enlarged.count == 1)
         let inlineFormula = inline[0]
@@ -18092,8 +18092,8 @@ struct ReaderLibraryTests {
         precondition(enlargedFormula.link?.destination == inlineFormula.link?.destination)
         let inlinePoint = CGPoint(x: inlineFormula.frame.midX, y: inlineFormula.frame.midY)
         let enlargedPoint = CGPoint(x: enlargedFormula.frame.midX, y: enlargedFormula.frame.midY)
-        precondition(layout.formula(at: inlinePoint, onPage: 0)?.formula.range == source)
-        precondition(layout.tableFormula(at: enlargedPoint, in: table.whole)?.formula.range == source)
+        precondition(layout.formula(at: inlinePoint.bookPoint, onPage: 0)?.formula.range == source)
+        precondition(layout.tableFormula(at: enlargedPoint.bookPoint, in: table.whole)?.formula.range == source)
         print("Native EPUB table formulas retained headings, link targets and pointer geometry in the page and detail")
     }
 
@@ -18147,13 +18147,13 @@ struct ReaderLibraryTests {
         var previous: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
             func element(_ id: String) -> EBookChapter.Element { chapter.element(withFragment: id)! }
             func rect(_ id: String) -> CGRect {
                 guard let bounds = layout.selectionRects(for: element(id).range, onPage: 0).first else {
                     preconditionFailure("Fixed table missing the text bounds for \(id)")
                 }
-                return bounds
+                return bounds.platformRect
             }
             precondition(layout.pages.count == 1 && layout.pages[0].table == nil)
             let table = layout.fixedPageBounds(onPage: 0)!
@@ -18162,9 +18162,9 @@ struct ReaderLibraryTests {
             precondition(rect("site").minX < rect("fraction").minX && rect("fraction").maxY < rect("label").minY)
             precondition(rect("label").maxY < rect("after").minY)
             let fraction = rect("fraction")
-            precondition(layout.formula(at: CGPoint(x: fraction.midX, y: fraction.midY), onPage: 0)?.formula.range == element("fraction").range)
+            precondition(layout.formula(at: .init(x: fraction.midX, y: fraction.midY), onPage: 0)?.formula.range == element("fraction").range)
             let site = rect("site")
-            let hit = layout.hit(at: CGPoint(x: site.midX, y: site.midY), onPage: 0)!
+            let hit = layout.hit(at: .init(x: site.midX, y: site.midY), onPage: 0)!
             let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
             precondition(element("site").range.contains(hit.logicalOffset))
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
@@ -18175,9 +18175,9 @@ struct ReaderLibraryTests {
             previous = location
             let photo = layout.fixedGraphicPoint(for: element("photo"))!
             let photoCenter = CGPoint(x: table.minX + photo.x * table.width, y: table.minY + photo.y * table.height)
-            precondition(layout.imagePreview(at: photoCenter, onPage: 0) != nil)
-            precondition(layout.graphicalLink(at: photoCenter, onPage: 0) == target)
-            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            precondition(layout.imagePreview(at: photoCenter.bookPoint, onPage: 0) != nil)
+            precondition(layout.graphicalLink(at: photoCenter.bookPoint, onPage: 0) == target)
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: buffer)
             func pixel(x: CGFloat, y: CGFloat) -> [UInt8] {
                 let bytes = buffer.data!.assumingMemoryBound(to: UInt8.self)
@@ -18276,7 +18276,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter, configuration: configuration)
             let sheet = layout.fixedPageBounds(onPage: 0)!
             let scale = sheet.width / 640
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func pixel(_ x: Int, _ y: Int) -> [Int] {
@@ -18328,12 +18328,12 @@ struct ReaderLibraryTests {
             precondition(matches(Int((following.minX + first.maxX) / 2), Int(first.midY), [220, 233, 240]))
             func selection(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
-                return layout.selectionRects(for: range, onPage: 0).first!
+                return layout.selectionRects(for: range, onPage: 0).first!.platformRect
             }
             precondition(selection("capBefore").midX > mint.maxX && selection("capAfter").midX > following.maxX)
             let link = selection("jump")
             precondition(link.height > link.width * 2)
-            let hit = layout.hit(at: CGPoint(x: link.midX, y: link.minY + 7 * scale), onPage: 0)
+            let hit = layout.hit(at: .init(x: link.midX, y: link.minY + 7 * scale), onPage: 0)
             precondition(hit.map { jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "destination")) } == true)
             precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical-table", requiringExactAnchor: true) == jump)
@@ -18394,13 +18394,13 @@ struct ReaderLibraryTests {
         let table = EBookTable(element: element("shared"), children: children)!
         let model = EBookTableBorders(table: table, children: children, css: css, collapses: true,
                                            axes: .init(mode: .horizontal, rightToLeft: false),
-                                           spacing: CGSize(width: 10, height: 12)) {
+                                           spacing: .init(width: 10, height: 12)) {
             (em: 16, color: EBookCSSColor.resolve(css.declarations(for: $0)["color"]))
         }
         let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134],
-                                           logicalSize: CGSize(width: 308, height: 134), origin: .zero)
+                                           logicalSize: .init(width: 308, height: 134), origin: .zero)
         func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
-            paints.last(where: { $0.path.contains(CGPoint(x: x, y: y)) })?.color
+            paints.last(where: { $0.path.contains(.init(x: x, y: y)) })?.color
         }
         let purple = EBookCSSColor.resolve("#840096")
         precondition(model.spacing == .zero && paint(130, 61) == purple)
@@ -18419,15 +18419,15 @@ struct ReaderLibraryTests {
         let viewport = CGSize(width: 420, height: 385)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
             func textBounds(_ id: String) -> CGRect {
-                layout.selectionRects(for: element(id).range, onPage: 0).first!
+                layout.selectionRects(for: element(id).range, onPage: 0).first!.platformRect
             }
             precondition(textBounds("rtl-first").minX > textBounds("rtl-second").maxX)
             let first = textBounds("first")
-            let hit = layout.hit(at: CGPoint(x: first.midX, y: first.midY), onPage: 0)!
+            let hit = layout.hit(at: .init(x: first.midX, y: first.midY), onPage: 0)!
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: buffer)
             let canvas = layout.fixedPageBounds(onPage: 0)!
             let scale = canvas.width / 550
@@ -18549,7 +18549,7 @@ struct ReaderLibraryTests {
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                     CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
                 }
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
@@ -18563,7 +18563,7 @@ struct ReaderLibraryTests {
                 check(480, 140, [255, 255, 255])
                 check(80, 200, [104, 35, 152])
                 let target: EBookChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
-                precondition(layout.graphicalLink(at: point(60, 35), onPage: 0) == (active == "english" ? target : nil))
+                precondition(layout.graphicalLink(at: point(60, 35).bookPoint, onPage: 0) == (active == "english" ? target : nil))
                 let label = chapter.elements.first { $0.name == "text" && chapter.element(at: Array($0.path.dropLast()))?.id == active }!
                 precondition(!layout.selectionRects(for: label.range, onPage: 0).isEmpty)
             }
@@ -18630,7 +18630,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             for (x, expected) in [(40, [20, 120, 37]), (140, [71, 60, 160]), (230, [187, 96, 17]), (280, [255, 255, 255])] {
@@ -18639,8 +18639,8 @@ struct ReaderLibraryTests {
                 precondition((0..<3).map { Int(pixels[offset + $0]) } == expected, "Incorrect base-state artwork at x=\(x)")
             }
             let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
-            precondition(layout.graphicalLink(at: point(40, 35), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(140, 35), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(40, 35).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(140, 35).bookPoint, onPage: 0) == nil)
             precondition(!layout.selectionRects(for: inscription.range, onPage: 0).isEmpty)
             let inline = try EBookLayout(package: book, chapter: second, configuration: configuration)
             precondition(!inline.selectionRects(for: secondRange, onPage: 0).isEmpty)
@@ -18708,7 +18708,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
@@ -18736,10 +18736,10 @@ struct ReaderLibraryTests {
             check(245, 250, [254, 243, 200])
             check(355, 258, [0, 0, 255])
             check(367, 258, [255, 0, 0])
-            precondition(layout.graphicalLink(at: point(264, 92), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(290, 92), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: point(264, 92), onPage: 0)?.reference.path == "art/checker.svg")
-            precondition(layout.imagePreview(at: point(290, 92), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(264, 92).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(290, 92).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(264, 92).bookPoint, onPage: 0)?.reference.path == "art/checker.svg")
+            precondition(layout.imagePreview(at: point(290, 92).bookPoint, onPage: 0) == nil)
         }
         print("Fixed XHTML backgrounds preserved CSS cascade, layer and clip lists, gradient geometry, tile gaps and book-local links")
     }
@@ -18817,7 +18817,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 529, height: 375), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -18852,7 +18852,7 @@ struct ReaderLibraryTests {
             check(250, 225, [0, 0, 255])
             check(360, 225, [0, 150, 0])
             let region = layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0)
-                .reduce(CGRect.null) { $0.union($1) }.integral
+                .reduce(CGRect.null) { $0.union($1.platformRect) }.integral
             precondition(!region.isEmpty && region.width > 20)
             let containsScarlet = (Int(region.minY)..<Int(region.maxY)).contains { y in
                 (Int(region.minX)..<Int(region.maxX)).contains { x in
@@ -18860,7 +18860,7 @@ struct ReaderLibraryTests {
                 }
             }
             precondition(containsScarlet, "Selectable text must retain its authored color")
-            precondition(layout.graphicalLink(at: point(65, 161), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(65, 161).bookPoint, onPage: 0) ==
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Fixed ebook colors matched names, wide and linear RGB, translucent paint, gradients, filters, borders and selectable text")
@@ -18915,16 +18915,16 @@ struct ReaderLibraryTests {
         let destination = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 640, height: 560), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 640, height: 560), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 740
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func textRect(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
                 precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
-                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 precondition(!rect.isEmpty, "Missing vertical text \(id)")
                 return rect
             }
@@ -18958,13 +18958,13 @@ struct ReaderLibraryTests {
                              "Image did not consume the inline space between the original characters")
                 precondition(abs(start.midX - mid.midX) < 1.1 && abs(mid.midX - tail.midX) < 1.1)
                 let point = CGPoint(x: photo.midX, y: photo.midY)
-                precondition(layout.graphicalLink(at: point, onPage: 0) == destination && layout.hit(at: point, onPage: 0) == nil)
-                precondition(layout.imagePoint(at: point, onPage: 0) != nil)
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == destination && layout.hit(at: point.bookPoint, onPage: 0) == nil)
+                precondition(layout.imagePoint(at: point.bookPoint, onPage: 0) != nil)
                 let label = textRect(name + "-label")
                 let badge = swatch([190, 16, 48], in: region)
                 verifySize(badge, width: 84, height: 36, name: name + " horizontal label box")
                 precondition(label.width > label.height && badge.intersects(label) && badge.minY > mid.midY && badge.maxY < tail.midY)
-                let sourceHit = layout.hit(at: CGPoint(x: label.midX, y: label.midY), onPage: 0)
+                let sourceHit = layout.hit(at: .init(x: label.midX, y: label.midY), onPage: 0)
                 precondition(sourceHit.map { chapter.element(withFragment: name + "-label")!.range.contains($0.logicalOffset) } == true)
 
                 let second = textRect(name + "-second"), end = textRect(name + "-end")
@@ -18973,7 +18973,7 @@ struct ReaderLibraryTests {
                 verifySize(green, width: 36, height: 37, name: name + " inline-flex child")
                 precondition(green.minY > second.midY && orange.minY > green.maxY && end.midY > orange.maxY)
                 precondition(abs(green.minX - orange.minX) < 1.1)
-                precondition(layout.graphicalLink(at: CGPoint(x: green.midX, y: green.midY), onPage: 0) == destination)
+                precondition(layout.graphicalLink(at: .init(x: green.midX, y: green.midY), onPage: 0) == destination)
                 let svg = swatch([184, 0, 224], in: region)
                 verifySize(svg, width: 26, height: 43, name: name + " directly embedded SVG")
                 precondition(svg.minY > end.midY)
@@ -19032,7 +19032,7 @@ struct ReaderLibraryTests {
         let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 530, height: 675), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 530, height: 675), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 610
             func textRect(_ name: String, content: String) -> CGRect {
@@ -19041,13 +19041,13 @@ struct ReaderLibraryTests {
                 precondition(match.location != NSNotFound)
                 let range = match.location..<NSMaxRange(match)
                 precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
-                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 precondition(!rect.isEmpty, "Missing text at \(name)")
                 return rect
             }
             let unit = (textRect("ref-z", content: "Z").minX - textRect("ref-a", content: "A").maxX) / scale
             precondition(unit > 4, "Expected a visible reference space")
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func swatch(_ color: [UInt8], rows: ClosedRange<CGFloat>) -> CGRect {
@@ -19078,7 +19078,7 @@ struct ReaderLibraryTests {
                 expect(z.minX - image.maxX, spaces: right, at: name + " right")
                 if name == "both" {
                     let point = CGPoint(x: image.midX, y: image.midY)
-                    precondition(layout.graphicalLink(at: point, onPage: 0) == link && layout.hit(at: point, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link && layout.hit(at: point.bookPoint, onPage: 0) == nil)
                 }
             }
             for (name, top, middle) in [("pair", 282.0, 1.0), ("touch", 334.0, 0.0)] {
@@ -19139,14 +19139,14 @@ struct ReaderLibraryTests {
         let destination = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 570, height: 492), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 570, height: 492), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
             func textRect(_ name: String) -> CGRect {
                 let source = chapter.element(withFragment: name)!.range
                 let selector = chapter.selector(for: source)!
                 precondition(chapter.logicalRange(for: selector) == source)
-                let rect = layout.selectionRects(for: source, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rect = layout.selectionRects(for: source, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 precondition(!rect.isNull && !rect.isEmpty, "Missing inline text for \(name)")
                 return rect
             }
@@ -19154,7 +19154,7 @@ struct ReaderLibraryTests {
             precondition(abs(before.minY - between.minY) < 1 && abs(before.minY - after.minY) < 1)
             precondition(between.minX - before.maxX >= 52 * scale && after.minX - between.maxX >= 90 * scale)
             precondition(badge.minX >= between.maxX - 0.5 && badge.maxX <= after.minX)
-            let badgeHit = layout.hit(at: CGPoint(x: badge.midX, y: badge.midY), onPage: 0)
+            let badgeHit = layout.hit(at: .init(x: badge.midX, y: badge.midY), onPage: 0)
             precondition(badgeHit.map { chapter.element(withFragment: "badge-text")!.range.contains($0.logicalOffset) } == true)
             let left = textRect("lead"), right = textRect("trail")
             precondition(abs(left.minY - right.minY) < 1 && right.minX - left.maxX >= 105 * scale)
@@ -19162,7 +19162,7 @@ struct ReaderLibraryTests {
             let above = textRect("above"), below = textRect("below")
             precondition(below.minY > above.minY)
 
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func color(at point: CGPoint) -> [UInt8] {
@@ -19180,11 +19180,11 @@ struct ReaderLibraryTests {
             }
             let imageRegion = CGRect(x: before.maxX, y: before.minY - 3, width: between.minX - before.maxX, height: 35 * scale)
             let diagram = solid([0, 0, 255], near: imageRegion)
-            precondition(diagram != nil && layout.graphicalLink(at: diagram!, onPage: 0) == destination)
-            precondition(layout.imagePoint(at: diagram!, onPage: 0) != nil && layout.hit(at: diagram!, onPage: 0) == nil)
+            precondition(diagram != nil && layout.graphicalLink(at: diagram!.bookPoint, onPage: 0) == destination)
+            precondition(layout.imagePoint(at: diagram!.bookPoint, onPage: 0) != nil && layout.hit(at: diagram!.bookPoint, onPage: 0) == nil)
             let flexRegion = CGRect(x: left.maxX, y: left.minY - 10, width: right.minX - left.maxX, height: 44 * scale)
             let swatch = solid([0, 128, 0], near: flexRegion)
-            precondition(swatch != nil && layout.graphicalLink(at: swatch!, onPage: 0) == destination)
+            precondition(swatch != nil && layout.graphicalLink(at: swatch!.bookPoint, onPage: 0) == destination)
             let belowHasInk = (Int(below.minY)..<Int(below.maxY)).contains { y in
                 (Int(below.minX)..<Int(below.maxX)).contains { x in color(at: CGPoint(x: x, y: y)).allSatisfy { $0 < 70 } }
             }
@@ -19282,7 +19282,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 710, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 880
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -19294,7 +19294,7 @@ struct ReaderLibraryTests {
                 let byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[byte + $0] }
                 let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                if actual != rgb || layout.graphicalLink(at: p, onPage: 0) != target {
+                if actual != rgb || layout.graphicalLink(at: p.bookPoint, onPage: 0) != target {
                     failures.append("\(x),\(y): \(actual), expected \(rgb), link \(String(describing: target))")
                 }
             }
@@ -19414,8 +19414,8 @@ struct ReaderLibraryTests {
         func paintBounds(in layout: EBookLayout, selection: Range<Int>? = nil,
                          highlights: [EBookLayout.Highlight] = []) -> CGRect {
             let size = layout.pages[0].size
-            let base = FormulaBitmap.make(size: size)
-            let colored = FormulaBitmap.make(size: size)
+            let base = FormulaBitmap.make(size: size.platformSize)
+            let colored = FormulaBitmap.make(size: size.platformSize)
             layout.draw(page: 0, in: base)
             layout.draw(page: 0, in: colored, selection: selection, highlights: highlights)
             let a = base.data!.assumingMemoryBound(to: UInt8.self)
@@ -19438,22 +19438,22 @@ struct ReaderLibraryTests {
 
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 742, height: 590), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 742, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 840
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func textRect(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
                 precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
-                let bounds = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let bounds = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 precondition(!bounds.isEmpty, "Missing source text \(id)")
                 let line = sourceLine(id)
                 let point = line.mode == .horizontal
                     ? CGPoint(x: bounds.midX, y: page.minY + (line.baseline.y - 7) * scale)
                     : CGPoint(x: page.minX + line.baseline.x * scale, y: bounds.midY)
-                let character = layout.sourceCharacter(at: point, onPage: 0)
+                let character = layout.sourceCharacter(at: point.bookPoint, onPage: 0)
                 precondition(character.map(range.overlaps) == true,
                              "Inline grid glyph \(id) at \(point) expected \(range), targeted \(String(describing: character))")
                 return bounds
@@ -19468,7 +19468,7 @@ struct ReaderLibraryTests {
                 precondition(line != nil, "Missing baseline for \(id)")
                 return line!
             }
-            func baseline(_ id: String) -> CGPoint { sourceLine(id).baseline }
+            func baseline(_ id: String) -> CGPoint { sourceLine(id).baseline.platformPoint }
             func regions(_ color: [UInt8], _ source: CGRect) -> [CGRect] {
                 let bounds = CGRect(x: page.minX + source.minX * scale, y: page.minY + source.minY * scale,
                                     width: source.width * scale, height: source.height * scale).integral
@@ -19490,7 +19490,7 @@ struct ReaderLibraryTests {
             }
             func checkLink(_ swatch: CGRect, _ fragment: String) {
                 let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: fragment))
-                precondition(layout.graphicalLink(at: CGPoint(x: swatch.midX, y: swatch.midY), onPage: 0) == target,
+                precondition(layout.graphicalLink(at: .init(x: swatch.midX, y: swatch.midY), onPage: 0) == target,
                              "Inline grid artwork lost its link to \(fragment)")
             }
             func checkSize(_ swatch: CGRect, _ width: CGFloat, _ height: CGFloat, _ id: String) {
@@ -19550,15 +19550,15 @@ struct ReaderLibraryTests {
                 let span = preceding.lowerBound..<following.upperBound
                 let selected = layout.selectionRects(for: span, onPage: 0)
                 let artwork = CGPoint(x: art.midX, y: art.midY)
-                precondition(selected.contains { $0.contains(CGPoint(x: label.midX, y: label.midY)) }
-                    && selected.contains { $0.contains(CGPoint(x: nextColumn.midX, y: nextColumn.midY)) }
-                    && selected.allSatisfy { !$0.contains(artwork) }, "Cross-grid selection must reach the text in both columns")
+                precondition(selected.contains { $0.contains(.init(x: label.midX, y: label.midY)) }
+                    && selected.contains { $0.contains(.init(x: nextColumn.midX, y: nextColumn.midY)) }
+                    && selected.allSatisfy { !$0.contains(artwork.bookPoint) }, "Cross-grid selection must reach the text in both columns")
                 let painted = paintBounds(in: layout, selection: preceding)
                 precondition(!painted.isNull && before.insetBy(dx: -1.2, dy: -1.2).contains(painted)
                     && painted.width > before.width - 3, "The actual painted selection left the glyph band: \(painted) vs \(before)")
                 for fraction in [0.22, 0.78] {
                     let point = CGPoint(x: page.minX + beforeX * scale, y: before.minY + before.height * fraction)
-                    precondition(layout.sourceCharacter(at: point, onPage: 0).map(preceding.overlaps) == true,
+                    precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0).map(preceding.overlaps) == true,
                                  "Lost caret on one side of a single glyph touching the grid marker")
                 }
             }
@@ -19602,7 +19602,7 @@ struct ReaderLibraryTests {
         let reopenedPage = reopened.layout!
         let highlights = reopened.displayedHighlights(in: reopenedPage)
         precondition(highlights.count == 1 && highlights[0].markID == marks[0].id && highlights[0].range == selected)
-        let expectedBand = reopenedPage.selectionRects(for: selected, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        let expectedBand = reopenedPage.selectionRects(for: selected, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
         let marked = paintBounds(in: reopenedPage, highlights: highlights)
         precondition(!marked.isNull && expectedBand.width < 30 && expectedBand.insetBy(dx: -1.2, dy: -1.2).contains(marked))
         print("Fixed XHTML inline grid used intrinsic tracks, generated baselines, wrap, source hits, and glyph-sized selection and saved highlighting")
@@ -19684,7 +19684,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 720, height: 590), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 800
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -19696,7 +19696,7 @@ struct ReaderLibraryTests {
                 let actual = (0..<3).map { pixels[byte + $0] }
                 precondition(actual == rgb, "Grid pixel \(x), \(y) was \(actual), expected \(rgb)")
                 let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Grid link at \(x), \(y) did not follow artwork")
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == target, "Grid link at \(x), \(y) did not follow artwork")
             }
             let blue: [UInt8] = [0, 0, 255], white: [UInt8] = [255, 255, 255]
             check(28, 32, blue, id: "heading")
@@ -19794,7 +19794,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [UInt8], _ id: String? = nil) {
@@ -19803,7 +19803,7 @@ struct ReaderLibraryTests {
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == rgb, "Positioned grid pixel \(x), \(y) was \(actual), expected \(rgb)")
                 let link = id.map { EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: p, onPage: 0) == link, "Positioned grid link at \(x), \(y) did not follow artwork")
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == link, "Positioned grid link at \(x), \(y) did not follow artwork")
             }
             let white: [UInt8] = [255, 255, 255]
             check(111, 63, white)
@@ -19898,7 +19898,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, id: String? = nil) {
@@ -19907,7 +19907,7 @@ struct ReaderLibraryTests {
                 precondition(rgb == (id == nil ? [255, 255, 255] : [0, 0, 255]),
                              "Unexpected flex item pixel at \(x), \(y): \(rgb), wanted \(id ?? "empty")")
                 let target: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Flex link at \(x), \(y) did not follow the artwork")
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == target, "Flex link at \(x), \(y) did not follow the artwork")
             }
             check(182, 60, id: "two")
             check(191, 60)
@@ -20003,7 +20003,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 490, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -20015,7 +20015,7 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { Int(bytes[offset + $0]) }
                 precondition(zip(rgb, color).allSatisfy { abs($0 - $1) <= 5 },
                              "Fixed position at \(x), \(y) in \(zoom): \(rgb), expected \(color)")
-                precondition(layout.graphicalLink(at: p, onPage: 0) == (linked ? link : nil))
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == (linked ? link : nil))
             }
             check(18, 13, white)
             check(50, 40, [25, 141, 25])
@@ -20141,7 +20141,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 570, height: 395), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 620
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -20172,9 +20172,9 @@ struct ReaderLibraryTests {
             check(306, 261, halfCyan)
             check(412, 261, halfCyan)
             check(535, 261, [64, 16, 32])
-            precondition(layout.graphicalLink(at: point(65, 70), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(52, 261), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(91, 261), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(65, 70).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(52, 261).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(91, 261).bookPoint, onPage: 0) == nil)
             precondition(!layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0).isEmpty)
         }
         print("Fixed ebook blending matched SVG and XHTML backdrops, clipping, opacity, masks, images and cyclic background layer lists")
@@ -20231,7 +20231,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
@@ -20266,9 +20266,9 @@ struct ReaderLibraryTests {
             check(510, 102, [127, 127, 255])
             check(525, 102, white)
             check(501, 247, [105, 51, 160])
-            precondition(layout.graphicalLink(at: point(460, 237), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(501, 247), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: point(501, 247), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(460, 237).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(501, 247).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(501, 247).bookPoint, onPage: 0) == nil)
             let anchor = layout.fixedGraphicPoint(for: image)!
             precondition(abs(anchor.x - 456.0 / 540) < 0.001 && abs(anchor.y - 241.0 / 360) < 0.001)
         }
@@ -20322,7 +20322,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
@@ -20353,11 +20353,11 @@ struct ReaderLibraryTests {
             precondition(dashColors.filter { $0 == white }.count > 10 && dashColors.filter { $0 == [98, 52, 148] }.count > 10)
             let selection = layout.selectionRects(for: label.range, onPage: 0).first!
             precondition(abs(selection.minX - point(58, 60).x) < 1.5 && selection.minY >= point(58, 60).y - 1.5)
-            precondition(layout.graphicalLink(at: point(355, 94), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(283, 52), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(435, 94), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: point(355, 94), onPage: 0) != nil)
-            precondition(layout.imagePreview(at: point(283, 52), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(355, 94).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(283, 52).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(435, 94).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(355, 94).bookPoint, onPage: 0) != nil)
+            precondition(layout.imagePreview(at: point(283, 52).bookPoint, onPage: 0) == nil)
             let anchor = layout.fixedGraphicPoint(for: image)!
             precondition(abs(anchor.x - 355.0 / 540) < 0.002 && abs(anchor.y - 94.0 / 360) < 0.002)
         }
@@ -20416,7 +20416,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
@@ -20435,16 +20435,16 @@ struct ReaderLibraryTests {
             check(72, 224, white)
             check(173, 239, [0, 0, 255])
             check(20, 251, [0, 204, 221])
-            precondition(layout.graphicalLink(at: point(115, 145), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(115, 134), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(115, 165), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(115, 145).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(115, 134).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(115, 165).bookPoint, onPage: 0) == nil)
             let anchor = layout.fixedGraphicPoint(for: photo)!
             precondition(abs(anchor.x - 115.0 / 600) < 0.001 && abs(anchor.y - 147.5 / 360) < 0.001)
             let selection = layout.selectionRects(for: rotated.range, onPage: 0).first!
             precondition(selection.height > selection.width * 2)
             let lastWord = (rotated.range.lowerBound + "Rotated ".utf16.count)..<rotated.range.upperBound
             precondition(!layout.selectionRects(for: lastWord, onPage: 0).isEmpty)
-            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: 0)!
+            let hit = layout.hit(at: .init(x: selection.midX, y: selection.midY), onPage: 0)!
             precondition(rotated.range.contains(hit.logicalOffset))
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == link)
         }
@@ -20504,7 +20504,7 @@ struct ReaderLibraryTests {
         var sourcePoint: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let view = CGSize(width: 460, height: 360)
-            let config = EBookLayout.Configuration(viewport: view, appearance: .init(fixedZoom: zoom))
+            let config = EBookLayout.Configuration(viewport: view.bookSize, appearance: .init(fixedZoom: zoom))
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let canvas = layout.fixedPageBounds(onPage: 0)!
             let scale = canvas.width / 560
@@ -20515,23 +20515,23 @@ struct ReaderLibraryTests {
                 let first = layout.selectionRects(for: range, onPage: 0).first!
                 return CGPoint(x: first.midX, y: first.midY)
             }
-            let hit = layout.hit(at: center(link), onPage: 0)!
+            let hit = layout.hit(at: center(link).bookPoint, onPage: 0)!
             let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
             precondition(link.contains(hit.logicalOffset) && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
             let anchor = layout.fixedTextPoint(for: link.lowerBound, onPage: 0)!
             if let sourcePoint { precondition(abs(sourcePoint.x - anchor.x) < 0.0001 && abs(sourcePoint.y - anchor.y) < 0.0001) }
             sourcePoint = anchor
             let equation = element("equation").range
-            precondition(layout.formula(at: center(equation), onPage: 0)?.formula.range == equation)
+            precondition(layout.formula(at: center(equation).bookPoint, onPage: 0)?.formula.range == equation)
             precondition(layout.selectionRects(for: element("overflow").range, onPage: 0).isEmpty)
             let photo = project(layout.fixedGraphicPoint(for: element("linked-photo"))!)
             let dot = project(layout.fixedGraphicPoint(for: element("sample-dot"))!)
-            precondition(layout.graphicalLink(at: photo, onPage: 0) == target)
-            precondition(layout.imagePreview(at: photo, onPage: 0)?.reference.path == "cover.png")
+            precondition(layout.graphicalLink(at: photo.bookPoint, onPage: 0) == target)
+            precondition(layout.imagePreview(at: photo.bookPoint, onPage: 0)?.reference.path == "cover.png")
             let expected = CGPoint(x: 10 + 35 + 22, y: 14 + 109 + 13)
                 .applying(CGAffineTransform(translationX: 128, y: 52).rotated(by: 13 * .pi / 180))
             precondition(abs((photo.x - canvas.minX) / scale - expected.x) < 1 && abs((photo.y - canvas.minY) / scale - expected.y) < 1)
-            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: buffer)
             func pixel(_ point: CGPoint, in buffer: CGContext) -> [Int] {
                 let bytes = buffer.data!.assumingMemoryBound(to: UInt8.self)
@@ -20542,7 +20542,7 @@ struct ReaderLibraryTests {
             precondition(green[1] > green[0] + 80 && green[1] > green[2] + 55)
             let plate = try EBookLayout(package: book, chapter: second, configuration: config)
             let plateBounds = plate.fixedPageBounds(onPage: 0)!
-            let plateBuffer = FormulaBitmap.make(size: plate.pages[0].size)
+            let plateBuffer = FormulaBitmap.make(size: plate.pages[0].size.platformSize)
             plate.draw(page: 0, in: plateBuffer)
             let area = CGRect(x: plateBounds.minX + 45 * scale, y: plateBounds.minY + 117 * scale,
                               width: 156 * scale, height: 47 * scale).integral
@@ -20636,9 +20636,9 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("Manual horizontal scrolling must save one table reading location.")
             }
             precondition(right.contains(anchor) && !session.canGoBack && session.presentation == presentation)
-            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible, tableOffset: 0) == false)
-            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible, tableOffset: offset) == true)
-            precondition(layout.continuousAnchorOffset(onPage: index, in: visible, tableOffset: offset) == anchor)
+            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible.bookRect, tableOffset: 0) == false)
+            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible.bookRect, tableOffset: offset) == true)
+            precondition(layout.continuousAnchorOffset(onPage: index, in: visible.bookRect, tableOffset: offset) == anchor)
 
             let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { reopened.stop() }
@@ -20691,7 +20691,7 @@ struct ReaderLibraryTests {
             let visible = CGRect(origin: .zero, size: viewport)
             let appearance = ReaderWebAppearance(columns: .single)
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: appearance))
+                configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             func pageIndex(_ id: String) -> Int { layout.pageIndex(forLogicalOffset: source(id).lowerBound)! }
             let inlineIndex = pageIndex("near")
             let inlinePage = layout.pages[inlineIndex]
@@ -20706,7 +20706,7 @@ struct ReaderLibraryTests {
             precondition(rightToLeft ? near.rect.minX > row2.rect.minX : near.rect.minX < row2.rect.minX)
             precondition(!near.lines.isEmpty && near.lines.allSatisfy { $0.mode != .horizontal })
             let selection = layout.selectionRects(for: source("near"), onPage: inlineIndex).first!
-            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: inlineIndex)!
+            let hit = layout.hit(at: .init(x: selection.midX, y: selection.midY), onPage: inlineIndex)!
             precondition(hit.logicalOffset >= source("near").lowerBound && hit.logicalOffset <= source("near").upperBound)
             let canvas = FormulaBitmap.make(size: viewport)
             layout.draw(page: inlineIndex, in: canvas)
@@ -20725,7 +20725,7 @@ struct ReaderLibraryTests {
                 let heading = chapter.element(withFragment: "heading")!
                 let blocks = layout.accessibilityTableBlocks(fragment)
                 precondition(!blocks.contains { $0.id == .cell(table: fragment.source, path: heading.path) })
-                precondition(blocks.allSatisfy { CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height).contains($0.frame) })
+                precondition(blocks.allSatisfy { CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height).contains($0.frame.platformRect) })
                 precondition(fragment.cells.allSatisfy { cell in
                     cell.lines.allSatisfy {
                         $0.bounds.minX >= cell.rect.minX - 0.01 && $0.bounds.maxX <= cell.rect.maxX + 0.01
@@ -20749,8 +20749,8 @@ struct ReaderLibraryTests {
                 let bottom = source("bottom")
                 let offset = reading.tableScrollOffset(for: bottom.lowerBound, onPage: index)!
                 precondition(offset > 0)
-                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible, tableOffset: 0) == false)
-                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible, tableOffset: offset) == true)
+                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible.bookRect, tableOffset: 0) == false)
+                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible.bookRect, tableOffset: offset) == true)
                 session.showReadingViewport(visible, tableOffset: offset, for: session.presentation)
                 session.tablePanned(on: reading, index: index, in: visible, tableOffset: offset, for: session.presentation)
                 session.tablePanned(on: reading, index: index, in: visible, tableOffset: offset, for: session.presentation)
@@ -20810,7 +20810,7 @@ struct ReaderLibraryTests {
                                location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
             let layout = session.layout!
             let page = session.pageIndex
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[page].size), tableOffset: 0, for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[page].size.platformSize), tableOffset: 0, for: session.presentation)
             let tables = layout.pages.compactMap(\.table)
             let inline = layout.pages.flatMap(\.inlineTables)
             precondition(wide ? tables.count > 1 && inline.isEmpty : tables.isEmpty && inline.count == 1)
@@ -20826,13 +20826,13 @@ struct ReaderLibraryTests {
             for block in links {
                 guard case .text(let hit) = block.link!.activation else { preconditionFailure("Expected a text link in the cell") }
                 let center = CGPoint(x: block.frame.midX, y: block.frame.midY)
-                let pointer = layout.tableHit(at: center, in: whole)
+                let pointer = layout.tableHit(at: center.bookPoint, in: whole)
                 precondition(pointer.flatMap { layout.chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == block.link?.destination)
                 precondition(layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == block.link?.destination)
                 let crop = CGRect(x: center.x - 0.5, y: center.y - 0.5, width: 1, height: 1)
-                let displayed = layout.accessibilityTableBlocks(whole, viewport: crop).filter { $0.link != nil }
+                let displayed = layout.accessibilityTableBlocks(whole, viewport: crop.bookRect).filter { $0.link != nil }
                 precondition(displayed.map(\.id) == [block.id] && displayed[0].label == "Reference, North, Details")
-                precondition(displayed[0].frame == crop)
+                precondition(displayed[0].frame.platformRect == crop)
             }
             if wide {
                 let fragments = tables.map { layout.accessibilityTableBlocks($0.fragment) }
@@ -20841,7 +20841,7 @@ struct ReaderLibraryTests {
                 precondition(fragments.flatMap { $0 }.filter { $0.label == "Reference" }.count == 1)
                 precondition(fragments.flatMap { $0 }.filter { $0.link != nil }.map(\.source) == [paper, web])
             } else {
-                let inPage = layout.accessibilityBlocks(onPage: page, in: CGRect(origin: .zero, size: layout.pages[page].size))
+                let inPage = layout.accessibilityBlocks(onPage: page, in: .init(origin: .zero, size: layout.pages[page].size))
                 precondition(inPage.filter { $0.link != nil }.map(\.source) == [paper, web])
                 precondition(inPage.filter { $0.link != nil }.allSatisfy { inline[0].frame.contains($0.frame) })
             }
@@ -20854,7 +20854,7 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
             guard let destination = session.layout, destination.chapter.spineIndex == 1 else { preconditionFailure("Table link did not navigate") }
             precondition(locations.count == writes)
-            session.showReadingViewport(CGRect(origin: .zero, size: destination.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: destination.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -20862,7 +20862,7 @@ struct ReaderLibraryTests {
             session.navigate("back", "")
             for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
             guard let returned = session.layout, returned.chapter.spineIndex == 0 else { preconditionFailure("Back lost the table location") }
-            session.showReadingViewport(CGRect(origin: .zero, size: returned.pages[session.pageIndex].size),
+            session.showReadingViewport(CGRect(origin: .zero, size: returned.pages[session.pageIndex].size.platformSize),
                                         tableOffset: 0, for: session.presentation)
             for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
@@ -20915,7 +20915,7 @@ struct ReaderLibraryTests {
 
         for (size, font) in [(CGSize(width: 310, height: 330), 100), (CGSize(width: 460, height: 350), 140)] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
+                configuration: .init(viewport: size.bookSize, appearance: .init(textSize: font, columns: .single)))
             let previewPages = layout.progressPages()
             precondition(previewPages.count == layout.pages.count)
             for offset in 0...chapter.text.length {
@@ -20956,7 +20956,7 @@ struct ReaderLibraryTests {
             let selection = layout.tableSelectionRects(for: second, onPage: secondPage).first!
             let hitPoint = CGPoint(x: selection.midX, y: selection.midY)
             precondition(selection.minX > page.frame.width)
-            let whole = layout.tablePreview(at: hitPoint, onPage: secondPage)!
+            let whole = layout.tablePreview(at: hitPoint.bookPoint, onPage: secondPage)!
             let firstTable = layout.pages[pageIndices[0]].table!
             precondition(whole.source == firstTable.whole.source && whole.height > page.fragment.height)
             precondition(whole.cells.allSatisfy { !$0.repeatHeading })
@@ -20976,22 +20976,22 @@ struct ReaderLibraryTests {
             let tableText = whole.cells.map(layout.tableCellText).joined(separator: "\n")
             precondition(tableText.contains("Ledger line 001") && tableText.contains("Ledger line 054"))
             precondition(tableText.contains("Single row continuation"))
-            precondition(layout.tablePreview(at: CGPoint(x: -1, y: hitPoint.y), onPage: secondPage) == nil)
-            precondition(layout.tableHit(at: hitPoint, onPage: secondPage).map { second.contains($0.logicalOffset) || $0.logicalOffset == second.upperBound } == true)
-            precondition(layout.tableCell(at: hitPoint, onPage: secondPage)?.source.id == "second")
+            precondition(layout.tablePreview(at: .init(x: -1, y: hitPoint.y), onPage: secondPage) == nil)
+            precondition(layout.tableHit(at: hitPoint.bookPoint, onPage: secondPage).map { second.contains($0.logicalOffset) || $0.logicalOffset == second.upperBound } == true)
+            precondition(layout.tableCell(at: hitPoint.bookPoint, onPage: secondPage)?.source.id == "second")
             let offset = layout.tableScrollOffset(for: second.lowerBound, onPage: secondPage)!
             precondition(offset > 0 && (offset..<offset + page.frame.width).contains(hitPoint.x))
             let viewport = CGRect(origin: .zero, size: size)
             precondition(layout.hasReadingAnchor(at: second.lowerBound, onPage: secondPage))
             precondition(!layout.hasReadingAnchor(at: second.lowerBound, onPage: firstPage))
-            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport) != true)
-            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: 0) != true)
-            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: offset) == true)
-            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: firstPage, in: viewport, tableOffset: offset) != true)
-            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport) == false)
-            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: 0) == false)
-            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: offset) == true)
-            precondition(layout.searchTargetVisibility(.body(second), onPage: firstPage, in: viewport, tableOffset: offset) == nil)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport.bookRect) != true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport.bookRect, tableOffset: 0) != true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport.bookRect, tableOffset: offset) == true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: firstPage, in: viewport.bookRect, tableOffset: offset) != true)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport.bookRect) == false)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport.bookRect, tableOffset: 0) == false)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport.bookRect, tableOffset: offset) == true)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: firstPage, in: viewport.bookRect, tableOffset: offset) == nil)
             let digit = layout.tableSelectionRects(for: second.lowerBound..<(second.lowerBound + 1), onPage: secondPage).first!
             let exposedDigit = digit.insetBy(dx: digit.width * 0.22, dy: digit.height * 0.22)
                 .offsetBy(dx: page.frame.minX - offset, dy: page.frame.minY)
@@ -21018,7 +21018,7 @@ struct ReaderLibraryTests {
             }
         }
         let spreadSize = CGSize(width: 960, height: 620)
-        let spreadConfiguration = EBookLayout.Configuration(viewport: spreadSize, appearance: .init(columns: .double),
+        let spreadConfiguration = EBookLayout.Configuration(viewport: spreadSize.bookSize, appearance: .init(columns: .double),
                                                                  singleColumnInPortrait: true)
         let wideSpread = try EBookLayout(package: package, chapter: chapter, configuration: spreadConfiguration)
         let wideTables = wideSpread.pages.compactMap(\.table)
@@ -21059,14 +21059,14 @@ struct ReaderLibraryTests {
         precondition(firstTable.maxY <= betweenLine.minY && betweenLine.maxY <= secondTable.minY)
         let selection = spread.selectionRects(for: target, onPage: index).first!
         let point = CGPoint(x: selection.midX, y: selection.midY)
-        precondition(firstTable.contains(point) && spread.inlineTableCell(at: point, onPage: index)?.source.id == "target")
-        precondition(spread.tablePreview(at: point, onPage: index)?.cells.contains { $0.source.id == "target" } == true)
+        precondition(firstTable.contains(point.bookPoint) && spread.inlineTableCell(at: point.bookPoint, onPage: index)?.source.id == "target")
+        precondition(spread.tablePreview(at: point.bookPoint, onPage: index)?.cells.contains { $0.source.id == "target" } == true)
         let secondTablePoint = CGPoint(x: secondTable.midX, y: secondTable.midY)
-        precondition(spread.tablePreview(at: secondTablePoint, onPage: index)?.source != spread.tablePreview(at: point, onPage: index)?.source)
-        precondition(spread.tablePreview(at: CGPoint(x: betweenLine.midX, y: betweenLine.midY), onPage: index) == nil)
-        precondition(spread.hit(at: point, onPage: index).map { target.contains($0.logicalOffset) } == true)
+        precondition(spread.tablePreview(at: secondTablePoint.bookPoint, onPage: index)?.source != spread.tablePreview(at: point.bookPoint, onPage: index)?.source)
+        precondition(spread.tablePreview(at: .init(x: betweenLine.midX, y: betweenLine.midY), onPage: index) == nil)
+        precondition(spread.hit(at: point.bookPoint, onPage: index).map { target.contains($0.logicalOffset) } == true)
         precondition(spread.accessibilityText(onPage: index).contains("Industrial company, Revenue, 100 million"))
-        let blocks = spread.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: spreadSize))
+        let blocks = spread.accessibilityBlocks(onPage: index, in: .init(origin: .zero, size: spreadSize.bookSize))
         let tableID = spreadPage.inlineTables[0].whole.source
         let targetID = EBookLayout.AccessibilityBlock.ID.cell(table: tableID,
                                                                   path: inlineChapter.element(withFragment: "target")!.path)
@@ -21075,22 +21075,22 @@ struct ReaderLibraryTests {
         precondition(blocks.first?.id == .text(leading.lowerBound))
         precondition(blocks[1].label == "Different accounting = Different results" && targetOrder < betweenOrder)
         precondition(blocks[targetOrder].label == "Industrial company, Revenue, 100 million"
-                     && blocks[targetOrder].source == target && blocks[targetOrder].frame.contains(point))
+                     && blocks[targetOrder].source == target && blocks[targetOrder].frame.contains(point.bookPoint))
         precondition(blocks[betweenOrder + 1].label == "Operating costs" && Set(blocks.map(\.id)).count == blocks.count)
         let crop = CGRect(x: point.x - 0.5, y: point.y - 0.5, width: 1, height: 1)
-        let cropped = spread.accessibilityBlocks(onPage: index, in: crop)
-        precondition(cropped.map(\.id) == [targetID] && cropped[0].frame == crop)
+        let cropped = spread.accessibilityBlocks(onPage: index, in: crop.bookRect)
+        precondition(cropped.map(\.id) == [targetID] && cropped[0].frame.platformRect == crop)
         let bitmap = FormulaBitmap.make(size: spreadSize)
         spread.draw(page: index, in: bitmap, selection: target)
         precondition(FormulaBitmap.hasInk(buffer: bitmap))
         var shallow = spreadConfiguration
-        shallow.viewport.height = ceil(firstTable.height / 0.74) + 7
+        shallow.viewport = .init(width: shallow.viewport.width, height: ceil(firstTable.height / 0.74) + 7)
         let trailingTable = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: shallow)
         let trailingIndex = trailingTable.pageIndex(forLogicalOffset: target.lowerBound)!
         precondition(trailingTable.pages[trailingIndex].inlineTables.first!.frame.minX > spreadSize.width / 2)
         precondition(trailingTable.positionPageCenters(onPage: trailingIndex).count == 2)
         var portrait = spreadConfiguration
-        portrait.viewport = CGSize(width: 820, height: 1120)
+        portrait.viewport = .init(width: 820, height: 1120)
         precondition(portrait.columnCount == 1 && portrait.appearance.columns == .double)
         let portraitLayout = try EBookLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
         let portraitIndex = portraitLayout.pageIndex(forLogicalOffset: target.lowerBound)!
@@ -21103,7 +21103,7 @@ struct ReaderLibraryTests {
         precondition(rotated.pages[rotatedIndex].columns.first!.lines.first!.bounds.minY < 45)
         precondition(rotated.pageIndex(forLogicalOffset: target.lowerBound) == rotatedIndex - 1)
         precondition(rotated.progressPages().pageIndex(at: between.lowerBound) == rotatedIndex)
-        portrait.viewport = spreadSize
+        portrait.viewport = spreadSize.bookSize
         precondition(portrait.columnCount == 2)
         print("Native EPUB tables follow text in available columns and rotation anchors start a page")
         print("Native EPUB table grid, multi-row headings, merged cells, oversized row fragments, right-column hits and CFI round-trip passed")
@@ -21184,7 +21184,7 @@ struct ReaderLibraryTests {
                 let range = layout.chapter.element(withFragment: id)!.range
                 let rects = layout.selectionRects(for: range, onPage: 0)
                 precondition(!rects.isEmpty, "Missing fixed text geometry for \(id) at \(zoom)")
-                return rects
+                return rects.map(\.platformRect)
             }
             let title = rects("title", in: layout)
             precondition(title[0].width > title[0].height * 4)
@@ -21196,7 +21196,7 @@ struct ReaderLibraryTests {
             let followingLeft = rects("leftNext", in: layout)
             let rightLink = rects("jump", in: layout)
             precondition(followingLeft[0].midX > left.last!.midX && rightLink[0].midX < right.last!.midX)
-            let hit = layout.hit(at: CGPoint(x: rightLink[0].midX, y: rightLink[0].minY + 6 * scale), onPage: 0)
+            let hit = layout.hit(at: .init(x: rightLink[0].midX, y: rightLink[0].minY + 6 * scale), onPage: 0)
             precondition(hit.map {
                 jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) == destination
             } == true)
@@ -21222,8 +21222,8 @@ struct ReaderLibraryTests {
             let caption = rects("horizontal", in: second)[0]
             precondition(inheritedColumn.midX < nextColumn.midX && caption.width > caption.height * 4)
             precondition(abs(caption.minX - (b.minX + b.width * 270 / 600)) < 3)
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
-            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             layout.draw(page: 0, in: selected, selection: jump)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -21277,7 +21277,7 @@ struct ReaderLibraryTests {
         var previousTextFrame: CGRect?
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
             var appearance = ReaderWebAppearance(theme: .dark, font: .sansSerif, textSize: 160, fixedZoom: zoom)
-            let configuration = EBookLayout.Configuration(viewport: size, appearance: appearance)
+            let configuration = EBookLayout.Configuration(viewport: size.bookSize, appearance: appearance)
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
             guard let page = layout.fixedPageBounds(onPage: 0), let frame = layout.selectionRects(for: range, onPage: 0).first else {
                 preconditionFailure("Missing authored page or selectable text")
@@ -21288,32 +21288,32 @@ struct ReaderLibraryTests {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
             let marker = project(250, 900)
-            let focus = layout.imagePoint(at: marker, onPage: 0)
+            let focus = layout.imagePoint(at: marker.bookPoint, onPage: 0)
             precondition(focus.map { abs($0.x - 0.25) < 0.0001 && abs($0.y - 0.6) < 0.0001 } == true)
-            precondition(layout.graphicalLink(at: marker, onPage: 0) == .book(EBookReference(path: "chapter.xhtml", fragment: "caption")))
-            precondition(layout.graphicalLink(at: project(310, 900), onPage: 0) == nil)
-            if zoom == .fitPage { precondition(layout.imagePoint(at: CGPoint(x: 20, y: 20), onPage: 0) == nil) }
+            precondition(layout.graphicalLink(at: marker.bookPoint, onPage: 0) == .book(EBookReference(path: "chapter.xhtml", fragment: "caption")))
+            precondition(layout.graphicalLink(at: project(310, 900).bookPoint, onPage: 0) == nil)
+            if zoom == .fitPage { precondition(layout.imagePoint(at: .init(x: 20, y: 20), onPage: 0) == nil) }
             let authorText = CGRect(x: (frame.minX - page.minX) / scale, y: (frame.minY - page.minY) / scale,
                                     width: frame.width / scale, height: frame.height / scale)
             precondition(abs(authorText.minX - 112) < 1 && abs(authorText.minY - 312) < 4)
             if let previousTextFrame { precondition(abs(previousTextFrame.width - authorText.width) < 0.01) }
             previousTextFrame = authorText
-            guard let hit = layout.hit(at: CGPoint(x: frame.midX, y: frame.midY), onPage: 0) else {
+            guard let hit = layout.hit(at: .init(x: frame.midX, y: frame.midY), onPage: 0) else {
                 preconditionFailure("Text hit was lost after zoom")
             }
             precondition(range.contains(hit.logicalOffset))
             precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: frame) == true)
             let away = CGRect(x: marker.x - 4, y: marker.y - 4, width: 8, height: 8)
-            precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: away) == false)
+            precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: away.bookRect) == false)
             let caption = (chapter.text.string as NSString).range(of: "text")
             let letter = layout.selectionRects(for: caption.location..<(caption.location + 1), onPage: 0).first!
             let visibleLetter = letter.insetBy(dx: letter.width * 0.22, dy: letter.height * 0.22)
             precondition(layout.firstVisibleTextOffset(onPage: 0, in: visibleLetter, tableOffset: nil) == caption.location)
-            precondition(layout.firstVisibleTextOffset(onPage: 0, in: away, tableOffset: nil) == nil)
+            precondition(layout.firstVisibleTextOffset(onPage: 0, in: away.bookRect, tableOffset: nil) == nil)
             let anchor = EBookAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
             precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
             appearance.restorePublicationTypography()
-            let defaults = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+            let defaults = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size.bookSize, appearance: appearance))
             precondition(defaults.selectionRects(for: range, onPage: 0) == layout.selectionRects(for: range, onPage: 0))
             let bitmap = CGContext(data: nil, width: Int(layout.pages[0].size.width), height: Int(layout.pages[0].size.height),
                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -21334,10 +21334,10 @@ struct ReaderLibraryTests {
             let bounds = raster.fixedPageBounds(onPage: 0)!
             let imageFocus = ReaderPagePoint(x: 0.25, y: 0.60)
             let imagePoint = CGPoint(x: bounds.minX + bounds.width * imageFocus.x, y: bounds.minY + bounds.height * imageFocus.y)
-            let resolved = raster.imagePoint(at: imagePoint, onPage: 0)!
+            let resolved = raster.imagePoint(at: imagePoint.bookPoint, onPage: 0)!
             precondition(abs(resolved.x - 0.25) < 0.0001 && abs(resolved.y - 0.60) < 0.0001)
-            let pan = layout.imagePanOffset(for: focus!, onPage: 0, viewport: size)!
-            precondition(CGRect(origin: pan, size: size).contains(marker))
+            let pan = layout.imagePanOffset(for: focus!, onPage: 0, viewport: size.bookSize)!
+            precondition(CGRect(origin: pan.platformPoint, size: size).contains(marker))
             if page.height > size.height { precondition(abs(pan.y + size.height / 2 - marker.y) < 0.01) }
         }
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
@@ -21433,23 +21433,23 @@ struct ReaderLibraryTests {
         let sizes: [CGSize] = [.init(width: 800, height: 400), .init(width: 680, height: 520),
                                .init(width: 600, height: 450), .init(width: 660, height: 420)]
         for (chapter, size) in zip(chapters, sizes) {
-            let actual = try EBookLayout.fixedDimensions(chapter, in: book, viewport: viewport)
-            precondition(actual == size, "\(chapter.reference.path) has dimensions \(String(describing: actual)), expected \(size)")
+            let actual = try EBookLayout.fixedDimensions(chapter, in: book, viewport: viewport.bookSize)
+            precondition(actual?.platformSize == size, "\(chapter.reference.path) has dimensions \(String(describing: actual)), expected \(size)")
         }
         precondition(!chapters[4].isFixedPage && chapters[4].fixedPageSize == nil)
         let imageSize = try EBookLayout.imageSize(.init(path: "art.svg"), in: book)
-        precondition(imageSize == CGSize(width: 900, height: 900))
+        precondition(imageSize == .init(width: 900, height: 900))
         let spread = try EBookFixedSpread(plan: .init(left: 0, right: 1, joinsArtwork: true),
             chapters: Array(chapters.prefix(2)), package: book,
-            configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .actualSize)))
+            configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: .actualSize)))
         precondition(spread?.geometry.rect(for: 0)?.size == sizes[0] && spread?.geometry.rect(for: 1)?.size == sizes[1])
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             for index in 0...1 {
                 let layout = try EBookLayout(package: book, chapter: chapters[index],
-                    configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                    configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let scale = frame.width / sizes[index].width
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
                 layout.draw(page: 0, in: bitmap)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -21462,7 +21462,7 @@ struct ReaderLibraryTests {
                 }
                 if index == 0 {
                     precondition(pixel(220, 120) == [255, 0, 0] && pixel(15, 15) == [0, 255, 0])
-                    precondition(layout.graphicalLink(at: point(220, 120), onPage: 0)
+                    precondition(layout.graphicalLink(at: point(220, 120).bookPoint, onPage: 0)
                         == .book(.init(path: "override.xhtml", fragment: "target")))
                     let anchor = layout.fixedGraphicPoint(for: chapters[0].element(withFragment: "panel")!)
                     precondition(anchor.map { abs($0.x - 0.275) < 0.001 && abs($0.y - 0.30) < 0.001 } == true)
@@ -21470,7 +21470,7 @@ struct ReaderLibraryTests {
                 } else {
                     // A square image viewport letterboxes the same SVG artwork.
                     precondition(pixel(43, 125) == [255, 255, 255] && pixel(43, 200) == [0, 255, 0])
-                    precondition(layout.graphicalLink(at: point(410, 180), onPage: 0)
+                    precondition(layout.graphicalLink(at: point(410, 180).bookPoint, onPage: 0)
                         == .book(.init(path: "art.svg", fragment: "panel")))
                     precondition(layout.visibleText(onPage: 0).contains("Packaged viewport"))
                 }
@@ -21514,7 +21514,7 @@ struct ReaderLibraryTests {
                 let scale = page.width / 600
                 precondition(abs(page.height / scale - 480) < 0.01)
                 func selected(_ id: String) -> CGRect {
-                    layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1) }
+                    layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1.platformRect) }
                 }
                 func author(_ id: String) -> CGRect {
                     selected(id).offsetBy(dx: -page.minX, dy: -page.minY)
@@ -21531,18 +21531,18 @@ struct ReaderLibraryTests {
 
                 let rotated = selected("rotated")
                 let point = CGPoint(x: rotated.midX, y: rotated.midY)
-                guard let hit = layout.hit(at: point, onPage: 0), source("rotated").contains(hit.logicalOffset) else {
+                guard let hit = layout.hit(at: point.bookPoint, onPage: 0), source("rotated").contains(hit.logicalOffset) else {
                     preconditionFailure("Unable to hit the transformed SVG text")
                 }
                 precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                     == .book(EBookReference(path: chapter.reference.path, fragment: "centered")))
-                precondition(layout.hit(at: CGPoint(x: rotated.minX + 1, y: rotated.maxY - 1), onPage: 0) == nil)
+                precondition(layout.hit(at: .init(x: rotated.minX + 1, y: rotated.maxY - 1), onPage: 0) == nil)
                 let anchor = EBookAnchor.location(in: chapter, range: source("rotated"), revision: "fixture",
                                                         spineID: book.spine[0].resource.id, sectionCount: 1)!
                 precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture",
                                                        requiringExactAnchor: true) == source("rotated"))
 
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func matchingPixels(in rect: CGRect, _ predicate: (UInt8, UInt8, UInt8) -> Bool) -> Int {
@@ -21591,7 +21591,7 @@ struct ReaderLibraryTests {
             let scale = page.width / 600
             func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
             func rect(_ id: String) -> CGRect {
-                layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1) }
+                layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1.platformRect) }
             }
             func author(_ id: String) -> CGRect {
                 rect(id).offsetBy(dx: -page.minX, dy: -page.minY).applying(.init(scaleX: 1 / scale, y: 1 / scale))
@@ -21615,19 +21615,19 @@ struct ReaderLibraryTests {
                 let glyph = offset..<(offset + 1)
                 let cell = layout.selectionRects(for: glyph, onPage: 0).first!
                 near((cell.minX - page.minX) / scale, x, "authored position within a potential ligature")
-                precondition(layout.sourceCharacter(at: CGPoint(x: cell.midX, y: cell.midY), onPage: 0) == glyph)
+                precondition(layout.sourceCharacter(at: .init(x: cell.midX, y: cell.midY), onPage: 0) == glyph)
                 precondition(chapter.selector(for: glyph).flatMap(chapter.logicalRange(for:)) == glyph)
             }
 
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
-            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             layout.draw(page: 0, in: selected, selection: source("second"))
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             let selectedPixels = selected.data!.assumingMemoryBound(to: UInt8.self)
             for id in ["a", "b", "c", "first", "second", "third", "accent", "after"] {
                 let box = rect(id).integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
-                let hit = layout.hit(at: CGPoint(x: box.midX, y: box.midY), onPage: 0)
+                let hit = layout.hit(at: .init(x: box.midX, y: box.midY), onPage: 0)
                 precondition(hit.map { (source(id).lowerBound...source(id).upperBound).contains($0.logicalOffset) } == true,
                              "Unable to hit \(id) at \(box)")
                 var ink = 0
@@ -21690,7 +21690,7 @@ struct ReaderLibraryTests {
         let publication = try EPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let layout = try EBookLayout(package: publication, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 300, height: 240), appearance: .init(fixedZoom: .actualSize)))
+            configuration: .init(viewport: .init(width: 300, height: 240), appearance: .init(fixedZoom: .actualSize)))
         func check(_ range: Range<Int>, x: CGFloat, line: UInt = #line) {
             guard let rect = layout.selectionRects(for: range, onPage: 0).first else {
                 preconditionFailure("Missing drawing range for \(range)")
@@ -21764,7 +21764,7 @@ struct ReaderLibraryTests {
         var stablePoint: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: canvas, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: canvas.bookSize, appearance: .init(fixedZoom: zoom)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 480
             func pageRect(_ rect: CGRect) -> CGRect {
@@ -21775,7 +21775,7 @@ struct ReaderLibraryTests {
             func bounds(_ id: String) -> CGRect {
                 let rectangles = layout.selectionRects(for: source(id), onPage: 0)
                 precondition(!rectangles.isEmpty, "Missing SVG selection for \(id)")
-                return pageRect(rectangles.reduce(CGRect.null) { $0.union($1) })
+                return pageRect(rectangles.reduce(CGRect.null) { $0.union($1.platformRect) })
             }
             let kanji = bounds("kanji")
             let letter = bounds("sideways")
@@ -21797,13 +21797,13 @@ struct ReaderLibraryTests {
 
             let range = source("kanji")
             let rect = layout.selectionRects(for: range, onPage: 0).first!
-            let char = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            let char = layout.sourceCharacter(at: .init(x: rect.midX, y: rect.midY), onPage: 0)
             precondition(char == range)
             let anchor = layout.fixedTextPoint(for: range.lowerBound, onPage: 0)!
             if let stablePoint { precondition(abs(anchor.x - stablePoint.x) < 0.001 && abs(anchor.y - stablePoint.y) < 0.001) }
             stablePoint = anchor
 
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func ink(in box: CGRect, matching accept: (Int, Int, Int) -> Bool) -> CGRect {
@@ -21871,12 +21871,12 @@ struct ReaderLibraryTests {
             let a = layout.selectionRects(for: first, onPage: 0).first!
             let b = layout.selectionRects(for: last, onPage: 0).first!
             precondition(chapter.selector(for: last).flatMap(chapter.logicalRange(for:)) == last)
-            precondition(layout.sourceCharacter(at: CGPoint(x: b.midX, y: b.midY), onPage: 0) == last)
+            precondition(layout.sourceCharacter(at: .init(x: b.midX, y: b.midY), onPage: 0) == last)
             return vertical ? b.minY - a.minY : b.maxX - a.maxX
         }
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 480
             let base = gap("base", in: chapter, layout: layout)
@@ -21916,7 +21916,7 @@ struct ReaderLibraryTests {
             let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(textSize: 125)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(textSize: 125)))
             let scale = layout.fixedPageBounds(onPage: 0).map { $0.width / 480 } ?? 1.25
             let size = layout.pages[0].size
             let bitmap = FormulaBitmap.make(size: CGSize(width: size.width * 2, height: size.height * 2))
@@ -21925,7 +21925,7 @@ struct ReaderLibraryTests {
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func rightmostInk(_ id: String) -> CGFloat {
                 let range = chapter.element(withFragment: id)!.range
-                let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 let rows = max(0, Int(box.minY * 2))..<min(bitmap.height, Int(ceil(box.maxY * 2)))
                 let last = (0..<bitmap.width).reversed().first { x in
                     rows.contains { y in pixels[y * bitmap.bytesPerRow + x * 4] < 120 }
@@ -21979,7 +21979,7 @@ struct ReaderLibraryTests {
                     let span = chapter.element(withFragment: id)!.range
                     let last = (span.upperBound - 1)..<span.upperBound
                     let rect = layout.selectionRects(for: last, onPage: 0).first!
-                    precondition(layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0) == last)
+                    precondition(layout.sourceCharacter(at: .init(x: rect.midX, y: rect.midY), onPage: 0) == last)
                     precondition(chapter.selector(for: last).flatMap(chapter.logicalRange(for:)) == last)
                     let rows = max(0, Int(rect.minY * 2))..<min(bitmap.height, Int(ceil(rect.maxY * 2)))
                     precondition((max(0, Int(rect.minX * 2))..<min(bitmap.width, Int(ceil(rect.maxX * 2)))).contains { x in
@@ -22043,7 +22043,7 @@ struct ReaderLibraryTests {
                 precondition(row.blob.runs.reduce(0) { $0 + $1.glyphs.count } == count, id)
             }
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 320, height: 460), appearance: appearance))
+                configuration: .init(viewport: .init(width: 320, height: 460), appearance: appearance))
             func span(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
                 let cells = layout.selectionRects(for: range, onPage: 0)
@@ -22052,9 +22052,9 @@ struct ReaderLibraryTests {
                              "Incorrect source range for \(id)")
                 let last = (range.upperBound - 1)..<range.upperBound
                 let glyph = layout.selectionRects(for: last, onPage: 0).first!
-                precondition(layout.sourceCharacter(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0) == last,
+                precondition(layout.sourceCharacter(at: .init(x: glyph.midX, y: glyph.midY), onPage: 0) == last,
                              "Incorrect hit for \(id)")
-                return cells.reduce(CGRect.null) { $0.union($1) }
+                return cells.reduce(CGRect.null) { $0.union($1.platformRect) }
             }
             precondition(span("tabular").width - span("proportional").width > 10)
         }
@@ -22137,9 +22137,9 @@ struct ReaderLibraryTests {
             }
             let paper = layout.fixedPageBounds(onPage: 0)!
             let hit = CGPoint(x: paper.minX + paper.width * 90 / 360, y: paper.minY + paper.height * 145 / 240)
-            precondition(layout.graphicalLink(at: hit, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "route")))
+            precondition(layout.graphicalLink(at: hit.bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "route")))
             precondition(!layout.selectionRects(for: second.range, onPage: 0).isEmpty)
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixel = Int(hit.y) * bitmap.bytesPerRow + Int(hit.x) * 4
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -22220,7 +22220,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(fixedZoom: zoom)))
             func bounds(_ id: String) -> CGRect {
-                layout.selectionRects(for: range(id), onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                layout.selectionRects(for: range(id), onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
             }
             let a = bounds("a"), b = bounds("b"), c = bounds("c")
             let d = bounds("d"), e = bounds("e"), f = bounds("f")
@@ -22229,7 +22229,7 @@ struct ReaderLibraryTests {
             precondition(abs(a.minX - c.minX) < 1 && c.midY > a.midY + 15)
             precondition(abs(d.minX - f.minX) < 1 && f.midY > d.midY + 15)
             let target = CGPoint(x: c.midX, y: c.midY)
-            let hit = layout.hit(at: target, onPage: 0)!
+            let hit = layout.hit(at: target.bookPoint, onPage: 0)!
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "target")))
         }
@@ -22290,11 +22290,11 @@ struct ReaderLibraryTests {
         let viewport = CGSize(width: 620, height: 470)
         var anchor: ReaderPagePoint?
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let config = EBookLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let config = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom))
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 500
-            func boxes(_ range: Range<Int>) -> [CGRect] { layout.selectionRects(for: range, onPage: 0) }
+            func boxes(_ range: Range<Int>) -> [CGRect] { layout.selectionRects(for: range, onPage: 0).map(\.platformRect) }
             func relative(_ rect: CGRect) -> CGRect {
                 CGRect(x: (rect.minX - paper.minX) / scale, y: (rect.minY - paper.minY) / scale,
                        width: rect.width / scale, height: rect.height / scale)
@@ -22327,7 +22327,7 @@ struct ReaderLibraryTests {
                     let logical = (range.location + index)..<(range.location + index + 1)
                     let site = boxes(logical).first!
                     guard abs(relative(site).minX - x) < 1,
-                          layout.sourceCharacter(at: CGPoint(x: site.midX, y: site.midY), onPage: 0) == logical else {
+                          layout.sourceCharacter(at: .init(x: site.midX, y: site.midY), onPage: 0) == logical else {
                         throw NSError(domain: "SVG tspan spacing test", code: 1, userInfo: [NSLocalizedDescriptionKey:
                             "The SVG glyph at \(id) offset \(index) moved from authored x=\(x) to \(relative(site).minX)"])
                     }
@@ -22338,13 +22338,13 @@ struct ReaderLibraryTests {
             precondition(extent("xmlLast").minX > extent("xmlFirst").maxX + 24)
             let character = source("second").lowerBound..<(source("second").lowerBound + 1)
             let rect = boxes(character).first!
-            let hit = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            let hit = layout.sourceCharacter(at: .init(x: rect.midX, y: rect.midY), onPage: 0)
             precondition(hit == character)
             let point = layout.fixedTextPoint(for: hit!.lowerBound, onPage: 0)!
             if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
             anchor = point
 
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas, selection: source("second"))
             let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
             func hasOrange(at y: CGFloat, height: CGFloat = 20) -> Bool {
@@ -22411,7 +22411,7 @@ struct ReaderLibraryTests {
             func extent(_ id: String) -> CGRect {
                 let rects = layout.selectionRects(for: source(id), onPage: 0)
                 precondition(!rects.isEmpty, "Missing wrapped SVG geometry for \(id)")
-                let union = rects.reduce(CGRect.null) { $0.union($1) }
+                let union = rects.reduce(CGRect.null) { $0.union($1.platformRect) }
                 return CGRect(x: (union.minX - page.minX) / scale, y: (union.minY - page.minY) / scale,
                               width: union.width / scale, height: union.height / scale)
             }
@@ -22445,13 +22445,13 @@ struct ReaderLibraryTests {
             precondition(firstLetter != NSNotFound)
             let character = firstLetter..<(firstLetter + 1)
             let rect = layout.selectionRects(for: character, onPage: 0).first!
-            let hit = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            let hit = layout.sourceCharacter(at: .init(x: rect.midX, y: rect.midY), onPage: 0)
             precondition(hit == character)
             let point = layout.fixedTextPoint(for: character.lowerBound, onPage: 0)!
             if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
             anchor = point
 
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas)
             let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
             func hasRed(x: Range<Int>, y: Range<Int>) -> Bool {
@@ -22510,7 +22510,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 646, height: 419), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 520
-            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0) }
+            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0).map(\.platformRect) }
             func extent(_ id: String) -> CGRect {
                 let rect = boxes(id).reduce(CGRect.null) { $0.union($1) }
                 return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
@@ -22534,19 +22534,19 @@ struct ReaderLibraryTests {
                 precondition(boxes(id).isEmpty, "Elided text remained visually selectable at \(id)")
             }
             let first = source("lead").lowerBound
-            precondition(layout.sourceCharacter(at: screen(.init(x: 54, y: extent("lead").midY)), onPage: 0) == first..<(first + 1))
-            precondition(layout.sourceCharacter(at: screen(.init(x: 79, y: extent("lead").midY)), onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: screen(.init(x: 54, y: extent("lead").midY)).bookPoint, onPage: 0) == first..<(first + 1))
+            precondition(layout.sourceCharacter(at: screen(.init(x: 79, y: extent("lead").midY)).bookPoint, onPage: 0) == nil)
             let markerOrigin = screen(.init(x: 72, y: 36))
             let marker = CGRect(origin: markerOrigin, size: CGSize(width: 14 * scale, height: 24 * scale))
             let target = EBookChapter.SearchTarget.body(hidden)
-            precondition(layout.searchTargetVisibility(target, onPage: 0, in: marker) == true)
+            precondition(layout.searchTargetVisibility(target, onPage: 0, in: marker.bookRect) == true)
             let anchor = layout.fixedTextPoint(for: hidden.lowerBound, onPage: 0)!
-            precondition(layout.showsFixedPoint(anchor, onPage: 0, in: marker))
+            precondition(layout.showsFixedPoint(anchor, onPage: 0, in: marker.bookRect))
             precondition(layout.hasReadingAnchor(at: hidden.lowerBound, onPage: 0))
             let spoken = layout.accessibilityText(onPage: 0)
             precondition(spoken.contains("ABCDEFG") && spoken.contains("山水東西南北") && !spoken.contains("…") && !spoken.contains("⋮"))
 
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas)
             let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
             func redBounds(x: Range<Int>, y: Range<Int>) -> CGRect {
@@ -22645,7 +22645,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 659, height: 469), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 550
-            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0) }
+            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0).map(\.platformRect) }
             func extent(_ id: String) -> CGRect {
                 let rect = boxes(id).reduce(CGRect.null) { $0.union($1) }
                 return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
@@ -22677,15 +22677,15 @@ struct ReaderLibraryTests {
 
             let letter = selection.lowerBound..<(selection.lowerBound + 1)
             let cell = layout.selectionRects(for: letter, onPage: 0).first!
-            let hit = layout.sourceCharacter(at: CGPoint(x: cell.midX, y: cell.midY), onPage: 0)
+            let hit = layout.sourceCharacter(at: .init(x: cell.midX, y: cell.midY), onPage: 0)
             precondition(hit == letter)
             let point = layout.fixedTextPoint(for: letter.lowerBound, onPage: 0)!
             if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
             anchor = point
             let hole = CGPoint(x: page.minX + 166 * scale, y: cell.midY)
-            precondition(layout.sourceCharacter(at: hole, onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: hole.bookPoint, onPage: 0) == nil)
 
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas)
             let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
             func blue(in interval: Range<Int>) -> Bool {
@@ -22767,7 +22767,7 @@ struct ReaderLibraryTests {
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 530
             func extent(_ range: Range<Int>) -> CGRect {
-                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 precondition(!rect.isNull, "Missing bounds for \(plain.substring(with: NSRange(range)))")
                 return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
                               width: rect.width / scale, height: rect.height / scale)
@@ -22795,13 +22795,13 @@ struct ReaderLibraryTests {
             let firstC = sought.lowerBound..<(sought.lowerBound + 1)
             let cell = layout.selectionRects(for: firstC, onPage: 0).first!
             let point = CGPoint(x: cell.midX, y: cell.midY)
-            precondition(layout.sourceCharacter(at: point, onPage: 0) == firstC)
+            precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0) == firstC)
             let location = layout.fixedTextPoint(for: firstC.lowerBound, onPage: 0)!
             if let anchor { precondition(abs(location.x - anchor.x) < 0.001 && abs(location.y - anchor.y) < 0.001) }
             anchor = location
-            precondition(layout.sourceCharacter(at: CGPoint(x: page.minX + 125 * scale, y: cell.midY), onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: .init(x: page.minX + 125 * scale, y: cell.midY), onPage: 0) == nil)
 
-            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: canvas)
             let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
             func hasColor(x: Range<Int>, y: Range<Int>, color: (UInt8, UInt8, UInt8) -> Bool) -> Bool {
@@ -22833,7 +22833,7 @@ struct ReaderLibraryTests {
         let embeddedLayout = try EBookLayout(package: embeddedBook, chapter: embeddedChapter,
             configuration: .init(viewport: .init(width: 550, height: 360), appearance: .init(fixedZoom: .actualSize)))
         let paper = embeddedLayout.fixedPageBounds(onPage: 0)!
-        let bitmap = FormulaBitmap.make(size: embeddedLayout.pages[0].size)
+        let bitmap = FormulaBitmap.make(size: embeddedLayout.pages[0].size.platformSize)
         embeddedLayout.draw(page: 0, in: bitmap)
         let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
         let inlineInk = (38..<63).contains { row in
@@ -22886,7 +22886,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func count(_ xs: Range<Int>, _ ys: Range<Int>, _ sample: [Int], tolerance: Int = 12) -> Int {
@@ -22920,7 +22920,7 @@ struct ReaderLibraryTests {
                 let rects = layout.selectionRects(for: range, onPage: 0)
                 precondition(!rects.isEmpty)
                 precondition(rects.contains { rect in
-                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                    guard let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0),
                           range.contains(hit.logicalOffset) else { return false }
                     return fragment != "below" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "above"))
@@ -22983,7 +22983,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func count(_ xs: Range<Int>, _ ys: Range<Int>, rgb: [Int], tolerance: Int = 12) -> Int {
@@ -23017,7 +23017,7 @@ struct ReaderLibraryTests {
                 let range = chapter.element(withFragment: fragment)!.range
                 let rects = layout.selectionRects(for: range, onPage: 0)
                 precondition(rects.contains { rect in
-                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                    guard let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0),
                           range.contains(hit.logicalOffset) else { return false }
                     return !["left-ink", "right-ink"].contains(fragment) || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "fallback"))
@@ -23100,7 +23100,7 @@ struct ReaderLibraryTests {
                 let range = chapter.element(withFragment: fragment)!.range
                 let selection = layout.selectionRects(for: range, onPage: 0)
                 precondition(selection.contains { rect in
-                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                    guard let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0),
                           range.contains(hit.logicalOffset) else { return false }
                     return fragment != "scaled" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
                         == .book(.init(path: chapter.reference.path, fragment: "nested"))
@@ -23109,7 +23109,7 @@ struct ReaderLibraryTests {
                                                         spineID: publication.spine[0].resource.id, sectionCount: 1)!
                 precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func ink(_ x: Int, _ y: Int, _ color: [Int]) -> Bool {
@@ -23207,7 +23207,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 510, height: 356), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -23236,10 +23236,10 @@ struct ReaderLibraryTests {
             check(439, 188, [255, 255, 255])
             check(439, 215, [255, 255, 255])
             check(451, 257, [38, 124, 67])
-            precondition(layout.graphicalLink(at: point(39, 35), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(374, 240), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(18, 37), onPage: 0) == nil)
-            precondition(layout.hit(at: point(63, 67), onPage: 0) == nil, "Artwork text must not select unrelated source text")
+            precondition(layout.graphicalLink(at: point(39, 35).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(374, 240).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(18, 37).bookPoint, onPage: 0) == nil)
+            precondition(layout.hit(at: point(63, 67).bookPoint, onPage: 0) == nil, "Artwork text must not select unrelated source text")
             let large = layout.fixedGraphicPoint(for: chapter.element(withFragment: "large")!)!
             precondition(abs(large.x * 600 - 104) < 0.1 && abs(large.y * 352 - 64) < 0.1)
             precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "card")!) == nil)
@@ -23300,7 +23300,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 530, height: 370), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -23320,9 +23320,9 @@ struct ReaderLibraryTests {
             check(96, 242, [255, 255, 255])
             check(138, 242, [255, 0, 255])
             check(483, 290, [0, 0, 255])
-            precondition(layout.graphicalLink(at: point(82, 66), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(82, 88), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(336, 113), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(82, 66).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(82, 88).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(336, 113).bookPoint, onPage: 0) == target)
             let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "panel")!)!
             precondition(abs(anchor.x * 600 - 335) < 1 && abs(anchor.y * 350 - 115) < 1)
         }
@@ -23389,7 +23389,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
             func box(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
-                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
                 return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
                               width: rect.width / scale, height: rect.height / scale)
             }
@@ -23421,7 +23421,7 @@ struct ReaderLibraryTests {
             let cell = box("middle")
             for fraction: CGFloat in [0.25, 0.75] {
                 let linkPosition = point(cell.minX + cell.width * fraction, cell.midY)
-                let hit = layout.hit(at: linkPosition, onPage: 0)!
+                let hit = layout.hit(at: linkPosition.bookPoint, onPage: 0)!
                 precondition(original.contains(hit.logicalOffset)
                              || (hit.logicalOffset == original.upperBound && hit.affinity == .before))
                 precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
@@ -23430,7 +23430,7 @@ struct ReaderLibraryTests {
             let anchor = EBookAnchor.location(in: chapter, range: original, revision: "fixture",
                                                     spineID: publication.spine[0].resource.id, sectionCount: 2)!
             precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == original)
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap, selection: original)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func color(_ x: Int, _ y: Int, _ rgb: [Int]) -> Bool {
@@ -23540,7 +23540,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 510, height: 362), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
@@ -23566,9 +23566,9 @@ struct ReaderLibraryTests {
             check(315, 132, [150, 81, 40])
             check(415, 132, [33, 81, 129])
             check(500, 127, [38, 115, 79])
-            precondition(layout.graphicalLink(at: point(44, 45), onPage: 0)
+            precondition(layout.graphicalLink(at: point(44, 45).bookPoint, onPage: 0)
                          == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
-            precondition(layout.graphicalLink(at: point(87, 45), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(87, 45).bookPoint, onPage: 0) == nil)
             precondition(!layout.selectionRects(for: literal.range, onPage: 0).isEmpty)
         }
         print("Native CSS variables preserved inheritance, cycles, shorthands, resource bases, SVG instance styles and hit geometry")
@@ -23627,7 +23627,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -23648,9 +23648,9 @@ struct ReaderLibraryTests {
             check(140, 110, [169, 64, 32])
             check(250, 110, [173, 82, 32])
             check(320, 110, [22, 132, 76])
-            precondition(layout.graphicalLink(at: point(250, 110), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(250, 110).bookPoint, onPage: 0) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            precondition(layout.graphicalLink(at: point(190, 110), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(190, 110).bookPoint, onPage: 0) == nil)
         }
         precondition(chapter.searchPassages() == ["Readable caption"])
 
@@ -23754,7 +23754,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -23775,9 +23775,9 @@ struct ReaderLibraryTests {
             check(140, 110, [134, 83, 176])
             check(250, 110, [173, 82, 32])
             check(320, 110, [22, 132, 76])
-            precondition(layout.graphicalLink(at: point(250, 110), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(250, 110).bookPoint, onPage: 0) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            precondition(layout.graphicalLink(at: point(190, 110), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(190, 110).bookPoint, onPage: 0) == nil)
         }
         precondition(chapter.searchPassages() == ["Readable caption"])
 
@@ -23872,7 +23872,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -23896,9 +23896,9 @@ struct ReaderLibraryTests {
             check(46, 142, [37, 141, 144])
             check(130, 142, [40, 135, 89])
             check(214, 142, [37, 141, 144])
-            precondition(layout.graphicalLink(at: point(300, 100), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(300, 100).bookPoint, onPage: 0) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            precondition(layout.graphicalLink(at: point(274, 100), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(274, 100).bookPoint, onPage: 0) == nil)
         }
         precondition(chapter.searchPassages() == ["Harbor lantern"])
         let destination = try package.chapter(at: 1)
@@ -23999,7 +23999,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -24018,9 +24018,9 @@ struct ReaderLibraryTests {
             check(52, 127, [173, 82, 32])
             check(148, 127, [22, 132, 76])
             check(244, 127, [36, 123, 185])
-            precondition(layout.graphicalLink(at: point(244, 127), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(244, 127).bookPoint, onPage: 0) ==
                 .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            precondition(layout.graphicalLink(at: point(52, 127), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(52, 127).bookPoint, onPage: 0) == nil)
         }
         precondition(chapter.searchPassages() == ["Kept annotation"])
 
@@ -24136,7 +24136,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -24157,9 +24157,9 @@ struct ReaderLibraryTests {
             check(151, 125, [22, 132, 76])
             check(255, 125, [36, 123, 185])
             for x in [55.0, 155.0, 255.0] {
-                precondition(layout.graphicalLink(at: point(x, 42), onPage: 0) ==
+                precondition(layout.graphicalLink(at: point(x, 42).bookPoint, onPage: 0) ==
                     .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-                precondition(layout.graphicalLink(at: point(x, 125), onPage: 0) == nil)
+                precondition(layout.graphicalLink(at: point(x, 125).bookPoint, onPage: 0) == nil)
             }
         }
 
@@ -24254,7 +24254,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 240, height: 180), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 300
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -24271,9 +24271,9 @@ struct ReaderLibraryTests {
             check(95, 47, [255, 255, 255])
             check(140, 47, [40, 90, 150])
             check(200, 47, [98, 80, 160])
-            precondition(layout.graphicalLink(at: point(40, 47), onPage: 0)
+            precondition(layout.graphicalLink(at: point(40, 47).bookPoint, onPage: 0)
                          == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
-            precondition(layout.graphicalLink(at: point(95, 47), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(95, 47).bookPoint, onPage: 0) == nil)
         }
         let textChapter = try publication.chapter(at: 1)
         let css = EBookCSS(chapter: textChapter, publication: publication)
@@ -24447,7 +24447,7 @@ struct ReaderLibraryTests {
             precondition(style["font-size"] == font && style["letter-spacing"] == spacing && style["text-align"] == alignment,
                          "Unexpected media styles at \(viewport): \(style)")
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(columns: .single)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(columns: .single)))
             widths.append(layout.selectionRects(for: caption.range, onPage: 0).first!.width)
             precondition(layout.chapter.logicalRange(for: locator) == caption.range)
         }
@@ -24478,9 +24478,9 @@ struct ReaderLibraryTests {
         let fixedChapter = try fixedPublication.chapter(at: 0)
         for viewport in [CGSize(width: 230, height: 360), CGSize(width: 700, height: 320)] {
             let layout = try EBookLayout(package: fixedPublication, chapter: fixedChapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .fitPage)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: .fitPage)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -24497,8 +24497,8 @@ struct ReaderLibraryTests {
             check(100, 26, [255, 255, 255])
             check(45, 125, [41, 99, 173])
             check(170, 110, [172, 89, 39])
-            precondition(layout.graphicalLink(at: point(35, 26), onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-            precondition(layout.graphicalLink(at: point(100, 26), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(35, 26).bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            precondition(layout.graphicalLink(at: point(100, 26).bookPoint, onPage: 0) == nil)
         }
         print("Native EPUB media queries reflowed text, preserved fixed paper geometry and selected independent SVG image styles")
     }
@@ -24543,7 +24543,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 390, height: 730), appearance: settings))
             func rect(_ element: EBookChapter.Element) -> CGRect {
-                layout.selectionRects(for: element.range, onPage: 0).first!
+                layout.selectionRects(for: element.range, onPage: 0).first!.platformRect
             }
             let one = rect(first), two = rect(second), three = rect(third), four = rect(fourth)
             let indent = 18 * CGFloat(scale) / 100
@@ -24553,8 +24553,8 @@ struct ReaderLibraryTests {
             precondition(abs(one.minX - three.minX) < 0.1)
             let ink = CGPoint(x: two.midX, y: two.midY)
             let inset = CGPoint(x: two.minX - indent / 2, y: two.midY)
-            precondition(layout.sourceCharacter(at: ink, onPage: 0).map { second.range.contains($0.lowerBound) } == true)
-            precondition(layout.sourceCharacter(at: inset, onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: ink.bookPoint, onPage: 0).map { second.range.contains($0.lowerBound) } == true)
+            precondition(layout.sourceCharacter(at: inset.bookPoint, onPage: 0) == nil)
             let lines = layout.selectionRects(for: story.range, onPage: 0).sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
             let firstLine = lines.first!
             let continued = lines.first { $0.minY > firstLine.minY + 1 }!
@@ -24592,8 +24592,8 @@ struct ReaderLibraryTests {
                 precondition(range == target.range)
                 let rect = layout.selectionRects(for: range, onPage: 0).first!
                 let point = CGPoint(x: rect.midX, y: rect.midY)
-                precondition(layout.sourceCharacter(at: point, onPage: 0).map { range.contains($0.lowerBound) } == true)
-                return rect
+                precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0).map { range.contains($0.lowerBound) } == true)
+                return rect.platformRect
             }
             precondition(abs(selection("ltr-indent").minX - selection("ltr").minX - 24 * scale) < 0.1)
             precondition(abs(selection("rtl").maxX - selection("rtl-indent").maxX - 24 * scale) < 0.1)
@@ -24627,7 +24627,7 @@ struct ReaderLibraryTests {
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + (20 + x) * scale, y: page.minY + (20 + y) * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func color(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
@@ -24636,7 +24636,7 @@ struct ReaderLibraryTests {
                 return Array(UnsafeBufferPointer(start: pixels.advanced(by: byte), count: 3))
             }
             func link(_ x: CGFloat, _ y: CGFloat) -> EBookChapter.Link? {
-                layout.graphicalLink(at: project(x, y), onPage: 0)
+                layout.graphicalLink(at: project(x, y).bookPoint, onPage: 0)
             }
             for (x, y, id, expected) in [(100.0, 92.0, "disc", [255, 0, 0]), (100, 148, "disc", [255, 0, 0]),
                                           (290, 186, "ellipse", [0, 0, 255]), (450, 133, "major", [0, 128, 0]),
@@ -24690,7 +24690,7 @@ struct ReaderLibraryTests {
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func checkEdges(_ x: CGFloat, _ y: CGFloat, soft: Bool) {
@@ -24712,10 +24712,10 @@ struct ReaderLibraryTests {
             checkEdges(120, 112, soft: true)
             checkEdges(250, 112, soft: true)
             for point in [project(58, 48), project(57.95, 162.55)] {
-                precondition(layout.graphicalLink(at: point, onPage: 0)
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0)
                     == .book(.init(path: chapter.reference.path, fragment: "destination")))
             }
-            precondition(layout.graphicalLink(at: project(15, 85), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(15, 85).bookPoint, onPage: 0) == nil)
             let caption = (chapter.text.string as NSString).range(of: "Searchable SVG caption")
             precondition(caption.location != NSNotFound)
             let selection = layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0)
@@ -24765,10 +24765,10 @@ struct ReaderLibraryTests {
         let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 380, height: 310), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 380, height: 310), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 460
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: sRGB)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
@@ -24786,9 +24786,9 @@ struct ReaderLibraryTests {
             check(102, 85, [255, 255, 255])
             check(215, 57, [0, 0, 255])
             check(200, 65, [255, 255, 255])
-            precondition(layout.graphicalLink(at: point(80, 45), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(102, 85), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: point(215, 57), onPage: 0)?.reference.path == "swatch.svg")
+            precondition(layout.graphicalLink(at: point(80, 45).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(102, 85).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(215, 57).bookPoint, onPage: 0)?.reference.path == "swatch.svg")
             let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "vector")!)!
             precondition(abs(anchor.x - 256.0 / 460) < 0.003 && abs(anchor.y - 76.0 / 320) < 0.003)
             precondition(layout.accessibilityText(onPage: 0).contains("Moved image alternative"))
@@ -24845,13 +24845,13 @@ struct ReaderLibraryTests {
         let chapter = try publication.chapter(at: 0)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 400, height: 144), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 400, height: 144), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 480
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func sample(_ x: Int, _ y: Int) -> UInt8 { pixels[y * bitmap.bytesPerRow + x * 4] }
@@ -24879,7 +24879,7 @@ struct ReaderLibraryTests {
             check(414, 34, width: 61, isSharp: false, narrowTransition: true)
             check(12, 95, isSharp: true)
             check(72, 95, isSharp: false)
-            precondition(layout.graphicalLink(at: project(25, 34), onPage: 0)
+            precondition(layout.graphicalLink(at: project(25, 34).bookPoint, onPage: 0)
                 == .book(.init(path: chapter.reference.path, fragment: "destination")))
         }
         print("Native SVG image sampling preserved sharp and smoothed raster edges, nested SVG styling, and links")
@@ -24951,13 +24951,13 @@ struct ReaderLibraryTests {
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, chapter: Int, rgb: [UInt8]? = nil) {
                 let point = project(x, y)
                 let expected = EBookChapter.Link.book(.init(path: "chapter-\(chapter).xhtml"))
-                let link = layout.graphicalLink(at: point, onPage: 0)
+                let link = layout.graphicalLink(at: point.bookPoint, onPage: 0)
                 precondition(link == expected, "Wrong SVG target at \(x), \(y): \(String(describing: link))")
                 if let rgb {
                     let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
@@ -24986,8 +24986,8 @@ struct ReaderLibraryTests {
             check(400, 120, chapter: 2, rgb: blue)
             check(45, 180, chapter: 2)
             check(105, 180, chapter: 3)
-            precondition(layout.imagePreview(at: project(45, 180), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: project(105, 180), onPage: 0) != nil)
+            precondition(layout.imagePreview(at: project(45, 180).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: project(105, 180).bookPoint, onPage: 0) != nil)
             check(250, 195, chapter: 2)
             check(400, 195, chapter: 3)
 
@@ -24999,14 +24999,14 @@ struct ReaderLibraryTests {
                 return (match.location..<NSMaxRange(match), CGPoint(x: cell.midX, y: cell.midY))
             }
             let (_, ignored) = textCell("Untargetable")
-            precondition(layout.sourceCharacter(at: ignored, onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: ignored, onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
+            precondition(layout.sourceCharacter(at: ignored.bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: ignored.bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
             for word in ["Targetable", "Unpainted link", "Active caption"] {
                 let (range, point) = textCell(word)
-                precondition(layout.sourceCharacter(at: point, onPage: 0).map(range.overlaps) == true, word)
+                precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0).map(range.overlaps) == true, word)
             }
             let (_, embedded) = textCell("Embedded caption")
-            precondition(layout.sourceCharacter(at: embedded, onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: embedded.bookPoint, onPage: 0) == nil)
             check(23, 303, chapter: 3, rgb: blue)
         }
         let embedded = try makeEPUB(in: root, name: "Native SVG and XHTML pointer order", chapterMarkup: """
@@ -25042,15 +25042,15 @@ struct ReaderLibraryTests {
             return CGPoint(x: rect.midX, y: rect.midY)
         }
         let covered = point(in: "Covered text")
-        precondition(mixed.sourceCharacter(at: covered, onPage: 0) == nil)
-        precondition(mixed.graphicalLink(at: covered, onPage: 0) == .book(.init(path: page.reference.path, fragment: "end")))
+        precondition(mixed.sourceCharacter(at: covered.bookPoint, onPage: 0) == nil)
+        precondition(mixed.graphicalLink(at: covered.bookPoint, onPage: 0) == .book(.init(path: page.reference.path, fragment: "end")))
         let exposed = point(in: "Exposed text")
-        precondition(mixed.sourceCharacter(at: exposed, onPage: 0) != nil)
+        precondition(mixed.sourceCharacter(at: exposed.bookPoint, onPage: 0) != nil)
         let raised = point(in: "Raised text")
-        precondition(mixed.sourceCharacter(at: raised, onPage: 0) != nil)
-        precondition(mixed.imagePreview(at: raised, onPage: 0) == nil)
-        precondition(mixed.graphicalLink(at: raised, onPage: 0) == nil)
-        precondition(mixed.imagePreview(at: CGPoint(x: 245, y: 190), onPage: 0) != nil)
+        precondition(mixed.sourceCharacter(at: raised.bookPoint, onPage: 0) != nil)
+        precondition(mixed.imagePreview(at: raised.bookPoint, onPage: 0) == nil)
+        precondition(mixed.graphicalLink(at: raised.bookPoint, onPage: 0) == nil)
+        precondition(mixed.imagePreview(at: .init(x: 245, y: 190), onPage: 0) != nil)
         print("Fixed SVG pointer events matched painted, unpainted and clipped geometry while preserving the artwork and source text")
     }
 
@@ -25083,7 +25083,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, link id: String? = nil) {
@@ -25093,7 +25093,7 @@ struct ReaderLibraryTests {
                 let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
                 precondition(rgb == expected, "Wrong shape pixel at \(x), \(y): \(rgb)")
                 let link: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong shape link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link, "Wrong shape link at \(x), \(y)")
             }
             check(25, 25)
             check(42, 27, link: "rounded")
@@ -25147,7 +25147,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, link id: String? = nil) {
@@ -25157,7 +25157,7 @@ struct ReaderLibraryTests {
                 let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
                 precondition(rgb == expected, "Wrong calculated SVG shape pixel at \(x), \(y): \(rgb)")
                 let link: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong SVG link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link, "Wrong SVG link at \(x), \(y)")
             }
             check(202, 42)
             check(240, 86, link: "panel")
@@ -25218,7 +25218,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, id: String?, rgb: [Int]) {
@@ -25228,7 +25228,7 @@ struct ReaderLibraryTests {
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) < 12 },
                              "Unexpected stroke color at \(x), \(y): \(color)")
                 let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: point, onPage: 0) == expected,
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == expected,
                              "Stroke hit did not match the painted path at \(x), \(y)")
             }
             check(26, 60, id: "scaled", rgb: [0, 0, 255])
@@ -25302,7 +25302,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25338,9 +25338,9 @@ struct ReaderLibraryTests {
             check(402, 224, [248, 218, 142])
             check(375, 224, [127, 204, 127])
             let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
-            precondition(layout.graphicalLink(at: point(117, 69), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(122, 69), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(124, 125), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(117, 69).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(122, 69).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(124, 125).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG stroke effects preserved host line widths, marker scale, paint order, gradients and hit geometry")
     }
@@ -25415,7 +25415,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 315), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25451,8 +25451,8 @@ struct ReaderLibraryTests {
             check(263, 216, [0, 0, 0])
             let soft = sample(289.9, 216)
             precondition((35...220).contains(soft[0]), "Subpixel Gaussian: \(soft)")
-            precondition(layout.graphicalLink(at: point(165, 93), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(185, 93), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(165, 93).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(185, 93).bookPoint, onPage: 0) ==
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Native SVG blur preserved transparent, duplicate and wrapped edges, subpixel kernels and original links")
@@ -25505,7 +25505,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 365, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 410
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25535,8 +25535,8 @@ struct ReaderLibraryTests {
             check(70, 190, [255, 0, 0])
             check(98, 190, [127, 127, 255], tolerance: 9)
             check(104, 190, [255, 255, 255])
-            precondition(layout.graphicalLink(at: point(36, 70), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(46, 70), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "sharp")))
+            precondition(layout.graphicalLink(at: point(36, 70).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(46, 70).bookPoint, onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "sharp")))
             let range = caption.location..<(caption.location + caption.length)
             let selection = layout.selectionRects(for: range, onPage: 0)
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
@@ -25625,7 +25625,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25658,8 +25658,8 @@ struct ReaderLibraryTests {
             check(169, 204, white)
             check(275, 203, red)
             check(249, 205, white)
-            precondition(layout.graphicalLink(at: point(54, 62), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(65, 62), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(54, 62).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(65, 62).bookPoint, onPage: 0) ==
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
             let range = caption.location..<(caption.location + caption.length)
             precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
@@ -25751,7 +25751,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 495, height: 325), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25781,8 +25781,8 @@ struct ReaderLibraryTests {
             check(312, 160, white)
             check(377, 220, white)
             check(399, 220, blue)
-            precondition(layout.graphicalLink(at: point(63, 60), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(79, 60), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(63, 60).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(79, 60).bookPoint, onPage: 0) ==
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Native SVG convolution matched asymmetric kernels, region clipping, three edge modes, premultiplied alpha and fixed page links")
@@ -25876,7 +25876,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 520, height: 330), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -25905,8 +25905,8 @@ struct ReaderLibraryTests {
             check(383, 246, [27, 112, 89])
             check(372, 246, [255, 255, 255])
             check(420, 211, [255, 255, 255])
-            precondition(layout.graphicalLink(at: point(420, 246), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(505, 246), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(420, 246).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(505, 246).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG lighting matched distant, point and spot lighting, Sobel slopes, specular alpha, color spaces and clipped links")
     }
@@ -26035,7 +26035,7 @@ struct ReaderLibraryTests {
                 return CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
             func render(_ result: EBookLayout) -> CGContext {
-                let bitmap = FormulaBitmap.make(size: result.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: result.pages[0].size.platformSize)
                 result.draw(page: 0, in: bitmap)
                 return bitmap
             }
@@ -26075,8 +26075,8 @@ struct ReaderLibraryTests {
             check(480, 280, blue)
             check(69, 106, red, onDestination: true)
             check(117, 106, blue, onDestination: true)
-            precondition(layout.graphicalLink(at: point(334, 88, in: layout), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(374, 96, in: layout), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(334, 88, in: layout).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(374, 96, in: layout).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG filter images preserved raster and SVG placement, fragment units, template paths, transparent failures and original links")
     }
@@ -26148,7 +26148,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -26199,8 +26199,8 @@ struct ReaderLibraryTests {
             check(534, 181, white)
             check(73, 297, white)
             check(83, 304, [0, 128, 0])
-            precondition(layout.graphicalLink(at: point(27, 62), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(62, 62), onPage: 0) ==
+            precondition(layout.graphicalLink(at: point(27, 62).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(62, 62).bookPoint, onPage: 0) ==
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Native SVG textures matched seeded noise, alternate modes, stitched and colored tiles, displacement and original hit geometry")
@@ -26277,7 +26277,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 390, height: 310), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 460
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 5) {
@@ -26354,7 +26354,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 430, height: 330), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 460
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -26384,8 +26384,8 @@ struct ReaderLibraryTests {
                     let softened = pixel(372, 153)
                     precondition(softened[0] > 249 && (165...228).contains(softened[1]) && softened[1] == softened[2],
                                  "Unexpected CSS blur sample \(softened)")
-                    precondition(layout.graphicalLink(at: point(80, 153), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "caption")))
-                    precondition(layout.graphicalLink(at: point(108, 153), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(80, 153).bookPoint, onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "caption")))
+                    precondition(layout.graphicalLink(at: point(108, 153).bookPoint, onPage: 0) == nil)
                 } else {
                     check(68, 66, [0, 255, 255])
                     check(90, 88, [0, 255, 0])
@@ -26481,7 +26481,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 440, height: 330), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 480
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
@@ -26502,7 +26502,7 @@ struct ReaderLibraryTests {
                     for x in [52.0, 145, 225, 315] { check(x, 138, [255, 0, 0]) }
                     check(400, 138, [255, 255, 255])
                     let point = CGPoint(x: page.minX + 52 * scale, y: page.minY + 48 * scale)
-                    precondition(layout.graphicalLink(at: point, onPage: 0) ==
+                    precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) ==
                         .book(.init(path: "chapter-2.xhtml", fragment: "caption")))
                 }
                 let phrase = chapterIndex == 0 ? "Packaged filters" : "Selectable packaged filter caption"
@@ -26564,7 +26564,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, rgb: [Int], link id: String? = nil, tolerance: Int = 15) {
@@ -26574,7 +26574,7 @@ struct ReaderLibraryTests {
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) <= tolerance },
                              "Unexpected gradient at \(x), \(y): \(color), expected \(rgb)")
                 let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: point, onPage: 0) == expected)
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == expected)
             }
             check(55, 60, rgb: [191, 0, 64], link: "primary")
             check(125, 60, rgb: [64, 0, 191], link: "primary")
@@ -26632,7 +26632,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 322), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -26662,8 +26662,8 @@ struct ReaderLibraryTests {
             check(302, 195, [255, 255, 255])
             check(520, 249, [255, 255, 255])
             let link = EBookChapter.Link.book(.init(path: focusedChapter.reference.path, fragment: "detail"))
-            precondition(layout.graphicalLink(at: point(145, 70), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(275, 70), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(145, 70).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(275, 70).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG gradients preserved local templates, color stops, coordinates, spread, paths and link geometry")
     }
@@ -26704,7 +26704,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -26731,7 +26731,7 @@ struct ReaderLibraryTests {
             // Average red and blue in linear RGB before compositing the combined alpha onto white.
             check(382, 195, [238, 191, 238])
             let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
-            precondition(layout.graphicalLink(at: point(175, 70), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(175, 70).bookPoint, onPage: 0) == link)
         }
         print("Native SVG tangent gradients preserved repeated and reflected circles, weighted average, clipping and link geometry")
     }
@@ -26832,7 +26832,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 500, height: 316), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 540
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -26876,9 +26876,9 @@ struct ReaderLibraryTests {
                     let textPixels = (194..<252).flatMap { y in (350..<520).map { x in pixel(CGFloat(x), CGFloat(y)) } }
                     precondition(textPixels.contains(where: { $0[0] < 100 && $0[2] > 200 }))
                     let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
-                    precondition(layout.graphicalLink(at: point(27, 29), onPage: 0) == link)
-                    precondition(layout.graphicalLink(at: point(37, 29), onPage: 0) == link)
-                    precondition(layout.graphicalLink(at: point(130, 29), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(27, 29).bookPoint, onPage: 0) == link)
+                    precondition(layout.graphicalLink(at: point(37, 29).bookPoint, onPage: 0) == link)
+                    precondition(layout.graphicalLink(at: point(130, 29).bookPoint, onPage: 0) == nil)
                     precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "invisible")!) == nil)
                 } else {
                     check(32, 42, blue)
@@ -26961,7 +26961,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -27000,8 +27000,8 @@ struct ReaderLibraryTests {
             }
             precondition(showsDecorativeText)
             let target = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
-            precondition(layout.graphicalLink(at: point(82, 60), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: point(47, 60), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(82, 60).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(47, 60).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG markers preserved authored vertices, orientation, contextual paint, viewport clipping and reading targets")
     }
@@ -27076,7 +27076,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 525, height: 340), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int], linked: Bool = false) {
@@ -27086,7 +27086,7 @@ struct ReaderLibraryTests {
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) <= 13 },
                              "Unexpected packaged gradient at \(x), \(y): \(color), expected \(rgb)")
                 let target: EBookChapter.Link? = linked ? .book(.init(path: chapter.reference.path, fragment: "destination")) : nil
-                precondition(layout.graphicalLink(at: point, onPage: 0) == target)
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == target)
             }
             check(55, 54, [191, 0, 64], linked: true)
             check(125, 54, [64, 0, 191], linked: true)
@@ -27164,7 +27164,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, rgb: [Int], link id: String? = nil) {
@@ -27173,7 +27173,7 @@ struct ReaderLibraryTests {
                 let color = (0..<3).map { Int(pixels[offset + $0]) }
                 precondition(zip(color, rgb).allSatisfy { abs($0 - $1) < 12 }, "Unexpected clip pixel at \(x), \(y): \(color)")
                 let expected: EBookChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
-                precondition(layout.graphicalLink(at: sample, onPage: 0) == expected, "Unexpected link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: sample.bookPoint, onPage: 0) == expected, "Unexpected link at \(x), \(y)")
             }
             let white = [255, 255, 255]
             check(35, 44, rgb: [255, 0, 0], link: "union")
@@ -27191,10 +27191,10 @@ struct ReaderLibraryTests {
             check(472, 185, rgb: white)
             check(614, 192, rgb: white)
             check(54, 215, rgb: white)
-            precondition(layout.imagePreview(at: point(560, 350), onPage: 0)?.reference.path == "cover.png")
-            precondition(layout.imagePreview(at: point(510, 318), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(510, 318), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(560, 350), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "image")))
+            precondition(layout.imagePreview(at: point(560, 350).bookPoint, onPage: 0)?.reference.path == "cover.png")
+            precondition(layout.imagePreview(at: point(510, 318).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(510, 318).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(560, 350).bookPoint, onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "image")))
             for id in ["left-edge", "gone", "empty-target"] {
                 precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: id)!) == nil, "Hidden anchor \(id)")
             }
@@ -27206,10 +27206,10 @@ struct ReaderLibraryTests {
             precondition(layout.selectionRects(for: hidden, onPage: 0).isEmpty)
             let selected = layout.selectionRects(for: visible, onPage: 0)
             precondition(!selected.isEmpty && selected.allSatisfy { $0.minX >= point(134, 0).x - 0.01 })
-            precondition(layout.hit(at: point(60, 331), onPage: 0) == nil)
-            precondition(layout.hit(at: point(167, 331), onPage: 0).map { visible.contains($0.logicalOffset) } == true)
+            precondition(layout.hit(at: point(60, 331).bookPoint, onPage: 0) == nil)
+            precondition(layout.hit(at: point(167, 331).bookPoint, onPage: 0).map { visible.contains($0.logicalOffset) } == true)
             let words = CGRect(origin: point(35, 300), size: CGSize(width: 240 * scale, height: 70 * scale))
-            precondition(layout.firstVisibleOffset(onPage: 0, in: words).map { visible.contains($0) } == true)
+            precondition(layout.firstVisibleOffset(onPage: 0, in: words.bookRect).map { visible.contains($0) } == true)
         }
         for (name, definitions, value) in [
             ("cyclic SVG clip", "<clipPath id=\"crop\" clip-path=\"url(#crop)\"><rect width=\"30\" height=\"30\"/></clipPath>", "url(#crop)"),
@@ -27291,7 +27291,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 520
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -27324,10 +27324,10 @@ struct ReaderLibraryTests {
                     check(475, 179, orange)
                     check(475, 198, white)
                     check(300, 280, white)
-                    precondition(layout.graphicalLink(at: point(70, 45), onPage: 0) ==
+                    precondition(layout.graphicalLink(at: point(70, 45).bookPoint, onPage: 0) ==
                                  .book(.init(path: "chapter-2.xhtml", fragment: "copy")))
-                    precondition(layout.graphicalLink(at: point(36, 45), onPage: 0) == nil)
-                    precondition(layout.graphicalLink(at: point(70, 178), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(36, 45).bookPoint, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(70, 178).bookPoint, onPage: 0) == nil)
                     precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "hidden")!) == nil)
                 } else {
                     check(80, 62, white)
@@ -27342,8 +27342,8 @@ struct ReaderLibraryTests {
                 let visibleRects = layout.selectionRects(for: visible.location..<(visible.location + visible.length), onPage: 0)
                 precondition(!visibleRects.isEmpty)
                 let sample = visibleRects[0]
-                precondition(layout.hit(at: CGPoint(x: sample.midX, y: sample.midY), onPage: 0) != nil)
-                precondition(layout.hit(at: CGPoint(x: point(23, 0).x, y: sample.midY), onPage: 0) == nil)
+                precondition(layout.hit(at: .init(x: sample.midX, y: sample.midY), onPage: 0) != nil)
+                precondition(layout.hit(at: .init(x: point(23, 0).x, y: sample.midY), onPage: 0) == nil)
             }
         }
         print("Native CSS clip shapes preserved the SVG viewport and box geometry, holes, XHTML selection, links and anchors")
@@ -27387,7 +27387,7 @@ struct ReaderLibraryTests {
         for (expression, dimension, expected) in calculations {
             let measurement = EBookCSSMeasurement(expression, dimension: dimension, allowsViewportUnits: true)
             let actual = measurement?.resolve(relative: dimension == .length ? 100 : 0, em: 20,
-                                              viewport: CGSize(width: 300, height: 300))
+                                              viewport: .init(width: 300, height: 300))
             precondition(actual.map { abs($0 - expected) < 0.0001 } == true, "Unexpected result for \(expression): \(String(describing: actual))")
         }
         precondition(EBookCSSMeasurement.numberOrPercentage("sign(10% - 50%)") == -1)
@@ -27459,10 +27459,10 @@ struct ReaderLibraryTests {
             precondition(hidden.location != NSNotFound && visible.location != NSNotFound)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
                 let layout = try EBookLayout(package: publication, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
+                    configuration: .init(viewport: .init(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 540
-                let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+                let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: canvas)
                 let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -27508,9 +27508,9 @@ struct ReaderLibraryTests {
                     check(288, 249, white)
                     check(329, 249, blue)
                     check(485, 249, blue)
-                    precondition(layout.graphicalLink(at: point(45, 55), onPage: 0) == destination)
-                    precondition(layout.graphicalLink(at: point(80, 75), onPage: 0) == nil)
-                    precondition(layout.graphicalLink(at: point(490, 185), onPage: 0) == destination)
+                    precondition(layout.graphicalLink(at: point(45, 55).bookPoint, onPage: 0) == destination)
+                    precondition(layout.graphicalLink(at: point(80, 75).bookPoint, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(490, 185).bookPoint, onPage: 0) == destination)
                 } else {
                     check(106, 65, blue)
                     check(81, 65, white)
@@ -27587,9 +27587,9 @@ struct ReaderLibraryTests {
             let chapter = try publication.chapter(at: index)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
                 let layout = try EBookLayout(package: publication, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
+                    configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
-                let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+                let canvas = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: canvas)
                 let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -27622,9 +27622,9 @@ struct ReaderLibraryTests {
                     check(113, 270, white)
                     check(207, 270, red)
                     check(227, 270, white)
-                    precondition(layout.graphicalLink(at: point(106, 55), onPage: 0) ==
+                    precondition(layout.graphicalLink(at: point(106, 55).bookPoint, onPage: 0) ==
                                  .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
-                    precondition(layout.graphicalLink(at: point(91, 55), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(91, 55).bookPoint, onPage: 0) == nil)
                 } else {
                     check(150, 54, blue)
                     check(50, 54, white)
@@ -27707,7 +27707,7 @@ struct ReaderLibraryTests {
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: page.minX + x * scale, y: page.minY + y * scale) }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func rgb(_ sample: CGPoint) -> [Int] {
@@ -27718,7 +27718,7 @@ struct ReaderLibraryTests {
                 let sample = point(x, y)
                 let actual = rgb(sample)
                 precondition(zip(actual, color).allSatisfy { abs($0 - $1) <= 10 }, "Unexpected clip pixel at \(x), \(y): \(actual)")
-                precondition(layout.graphicalLink(at: sample, onPage: 0) == (linked ? link : nil))
+                precondition(layout.graphicalLink(at: sample.bookPoint, onPage: 0) == (linked ? link : nil))
             }
             let white = [255, 255, 255]
             check(65, 60, [255, 0, 0], linked: true)
@@ -27740,16 +27740,16 @@ struct ReaderLibraryTests {
             precondition(outlineInk.count > 380)
             let glyphCenter = CGPoint(x: (outlineInk.map(\.x).min()! + outlineInk.map(\.x).max()!) / 2,
                                       y: (outlineInk.map(\.y).min()! + outlineInk.map(\.y).max()!) / 2)
-            precondition(rgb(glyphCenter) == white && layout.graphicalLink(at: glyphCenter, onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: outlineInk[outlineInk.count / 2], onPage: 0) == link)
+            precondition(rgb(glyphCenter) == white && layout.graphicalLink(at: glyphCenter.bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: outlineInk[outlineInk.count / 2].bookPoint, onPage: 0) == link)
             precondition((154..<269).contains { y in (205..<378).contains { x in rgb(point(CGFloat(x), CGFloat(y))) == [136, 0, 255] } })
             precondition(layout.selectionRects(for: hidden, onPage: 0).isEmpty)
             precondition(!layout.selectionRects(for: visible, onPage: 0).isEmpty)
-            precondition(layout.hit(at: point(55, 343), onPage: 0) == nil)
-            precondition(layout.hit(at: point(203, 343), onPage: 0).map { visible.contains($0.logicalOffset) } == true)
-            precondition(layout.imagePreview(at: point(500, 327), onPage: 0)?.reference.path == "cover.png")
-            precondition(layout.imagePreview(at: point(530, 350), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: point(530, 350), onPage: 0) == nil)
+            precondition(layout.hit(at: point(55, 343).bookPoint, onPage: 0) == nil)
+            precondition(layout.hit(at: point(203, 343).bookPoint, onPage: 0).map { visible.contains($0.logicalOffset) } == true)
+            precondition(layout.imagePreview(at: point(500, 327).bookPoint, onPage: 0)?.reference.path == "cover.png")
+            precondition(layout.imagePreview(at: point(530, 350).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(530, 350).bookPoint, onPage: 0) == nil)
             let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "window")!)!
             precondition(abs(anchor.x - 105.0 / 640) < 0.001 && abs(anchor.y - 80.0 / 430) < 0.001)
         }
@@ -27815,7 +27815,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 480, height: 280), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -27828,7 +27828,7 @@ struct ReaderLibraryTests {
             func check(_ x: Int, _ y: Int, _ color: [Int]) {
                 let p = point(x, y)
                 precondition(rgb(p) == color, "Unexpected clip at \(x), \(y): \(rgb(p)), expected \(color)")
-                precondition(layout.graphicalLink(at: p, onPage: 0) == (color == white ? nil : link))
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == (color == white ? nil : link))
             }
             check(85, 45, [255, 0, 0])
             check(120, 45, white)
@@ -27841,8 +27841,8 @@ struct ReaderLibraryTests {
             precondition(glyph.count > 500, "The external glyph did not inherit the referencing text style")
             let center = CGPoint(x: (glyph.map(\.x).min()! + glyph.map(\.x).max()!) / 2,
                                  y: (glyph.map(\.y).min()! + glyph.map(\.y).max()!) / 2)
-            precondition(rgb(center) == white && layout.graphicalLink(at: center, onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: glyph[glyph.count / 2], onPage: 0) == link)
+            precondition(rgb(center) == white && layout.graphicalLink(at: center.bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: glyph[glyph.count / 2].bookPoint, onPage: 0) == link)
         }
         print("Native SVG clips retained valid silhouettes around cycles and resolved packaged shapes and glyphs with source styles")
     }
@@ -27882,7 +27882,7 @@ struct ReaderLibraryTests {
         for (zoom, size) in [(ReaderWebAppearance.FixedZoom.fitPage, CGSize(width: 256, height: 200)),
                              (.actualSize, CGSize(width: 320, height: 250))] {
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: size.bookSize, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 320
             let observed = layout.selectionRects(for: remaining, onPage: 0)
@@ -27970,13 +27970,13 @@ struct ReaderLibraryTests {
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let viewport = zoom == .actualSize ? CGSize(width: 540, height: 790) : CGSize(width: 450, height: 660)
             let layout = try EBookLayout(package: publication, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 540
             func point(_ x: Int, _ y: Int) -> CGPoint {
                 CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func green(_ x: Int, _ y: Int) -> Int {
@@ -28000,7 +28000,7 @@ struct ReaderLibraryTests {
                         guard filled || !insideColumn || reference.allSatisfy({ $0 > 245 }) else { continue }
                         if filled { ink += 1 }
                         if (filled ? green(x, y) > 25 : green(x, y) < 230) { mismatches += 1 }
-                        let link = layout.graphicalLink(at: point(x, y), onPage: 0)
+                        let link = layout.graphicalLink(at: point(x, y).bookPoint, onPage: 0)
                         if link != (filled ? target : nil) { mismatches += 1 }
                     }
                 }
@@ -28008,9 +28008,9 @@ struct ReaderLibraryTests {
                 precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: name)!) != nil)
             }
             precondition(green(71, 95) < 20 && green(71, 83) > 235)
-            precondition(layout.graphicalLink(at: point(71, 95), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "ink")))
-            precondition(layout.graphicalLink(at: point(71, 83), onPage: 0) == nil)
-            precondition(layout.sourceCharacter(at: point(71, 95), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(71, 95).bookPoint, onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "ink")))
+            precondition(layout.graphicalLink(at: point(71, 83).bookPoint, onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: point(71, 95).bookPoint, onPage: 0) == nil)
         }
         print("Native SVG glyph clips matched visible outlines, nested intersections, text instances, inherited visibility, object units and link holes")
     }
@@ -28066,7 +28066,7 @@ struct ReaderLibraryTests {
             let layout = try EBookLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: .init(width: 500, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: Int, _ y: Int) -> CGPoint {
@@ -28077,11 +28077,11 @@ struct ReaderLibraryTests {
                 let i = Int(p.y) * bitmap.bytesPerRow + 4 * Int(p.x)
                 return (0..<3).map { Int(bytes[i + $0]) }
             }
-            precondition(pixel(87, 79) == [255, 255, 255] && layout.graphicalLink(at: point(87, 79), onPage: 0) == nil,
+            precondition(pixel(87, 79) == [255, 255, 255] && layout.graphicalLink(at: point(87, 79).bookPoint, onPage: 0) == nil,
                          "The clear center of the bitmap glyph must remain outside the clip")
-            precondition(pixel(87, 112)[1] < 16 && layout.graphicalLink(at: point(87, 112), onPage: 0) == link,
+            precondition(pixel(87, 112)[1] < 16 && layout.graphicalLink(at: point(87, 112).bookPoint, onPage: 0) == link,
                          "The painted ring must retain its link")
-            precondition(layout.sourceCharacter(at: point(87, 112), onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: point(87, 112).bookPoint, onPage: 0) == nil)
             for (name, rows) in [("first", 29..<142), ("second", 150..<266), ("third", 282..<385)] {
                 var visible = 0
                 var mismatches = 0
@@ -28094,7 +28094,7 @@ struct ReaderLibraryTests {
                         guard filled || nearby.allSatisfy({ $0 < 6 }) else { continue }
                         if filled { visible += 1 }
                         if filled ? pixel(x, y)[1] > 26 : pixel(x, y)[1] < 230 { mismatches += 1 }
-                        if layout.graphicalLink(at: point(x, y), onPage: 0) != (filled ? link : nil) { mismatches += 1 }
+                        if layout.graphicalLink(at: point(x, y).bookPoint, onPage: 0) != (filled ? link : nil) { mismatches += 1 }
                     }
                 }
                 precondition(visible >= 240 && mismatches < 30,
@@ -28157,7 +28157,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
@@ -28200,7 +28200,7 @@ struct ReaderLibraryTests {
             check(91, 319, [255, 255, 255])
             check(165, 319, [255, 255, 0])
             check(260, 332, [245, 218, 148])
-            precondition(layout.graphicalLink(at: point(91, 319), onPage: 0)
+            precondition(layout.graphicalLink(at: point(91, 319).bookPoint, onPage: 0)
                          == .book(.init(path: chapter.reference.path, fragment: "transparent")))
             precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "transparent")!) != nil)
             func ink(for offset: Int) -> (frame: CGRect, darkest: Int) {
@@ -28211,7 +28211,7 @@ struct ReaderLibraryTests {
                         darkest = min(darkest, Int(bytes[y * bitmap.bytesPerRow + x * 4]))
                     }
                 }
-                return (frame, darkest)
+                return (frame.platformRect, darkest)
             }
             for index in 0..<3 {
                 let solid = ink(for: reference.lowerBound + index)
@@ -28258,20 +28258,20 @@ struct ReaderLibraryTests {
         let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 490, height: 340), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 490, height: 340), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
             func bounds(_ id: String) -> CGRect {
                 let range = chapter.element(withFragment: id)!.range
-                return layout.selectionRects(for: range, onPage: 0).reduce(.null) { $0.union($1) }
+                return layout.selectionRects(for: range, onPage: 0).reduce(.null) { $0.union($1.platformRect) }
             }
             let plain = bounds("plain"), turned = bounds("turned")
             precondition(abs(turned.midX - plain.midX - 160 * scale) < 1 && abs(turned.midY - plain.midY) < 1)
             precondition(abs(turned.width - plain.height) < 1 && abs(turned.height - plain.width) < 1)
             let turnedRange = chapter.element(withFragment: "turned")!.range
             let center = CGPoint(x: turned.midX, y: turned.midY)
-            precondition(layout.sourceCharacter(at: center, onPage: 0).map(turnedRange.overlaps) == true)
-            let hit = layout.hit(at: center, onPage: 0)
+            precondition(layout.sourceCharacter(at: center.bookPoint, onPage: 0).map(turnedRange.overlaps) == true)
+            let hit = layout.hit(at: center.bookPoint, onPage: 0)
             precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link)
             precondition(chapter.selector(for: turnedRange).flatMap(chapter.logicalRange(for:)) == turnedRange)
 
@@ -28279,7 +28279,7 @@ struct ReaderLibraryTests {
             precondition(solid.minX - control.minX - 170 * scale > control.width + 8 * scale)
             precondition(abs(dashed.minX - solid.minX - 180 * scale) < 1)
 
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             let area = CGRect(x: page.minX + 30 * scale, y: page.minY + 295 * scale,
@@ -28343,13 +28343,13 @@ struct ReaderLibraryTests {
         let link = EBookChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 530, height: 380), appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: .init(width: 530, height: 380), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func pixel(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
@@ -28360,8 +28360,8 @@ struct ReaderLibraryTests {
             precondition(pixel(105, 40) == [255, 0, 0], "The rotation must use the union of both child bounds")
             precondition(pixel(105, 127) == [0, 0, 255] && pixel(105, 117) == [255, 255, 255],
                          "Clipping must affect painting without changing the rotation origin")
-            precondition(layout.graphicalLink(at: point(105, 40), onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(105, 117), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(105, 40).bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(105, 117).bookPoint, onPage: 0) == nil)
             precondition(pixel(88, 220) == [255, 0, 255] && pixel(88, 290) == [255, 255, 255])
             precondition(pixel(146, 220) == [255, 255, 255] && pixel(146, 290) == [255, 0, 255],
                          "The stroke box must account for the full transparent dashed outline")
@@ -28370,10 +28370,10 @@ struct ReaderLibraryTests {
 
             let plainRange = chapter.element(withFragment: "plain")!.range
             let movedRange = chapter.element(withFragment: "moved")!.range
-            let plain = layout.selectionRects(for: plainRange, onPage: 0).reduce(CGRect.null) { $0.union($1) }
-            let moved = layout.selectionRects(for: movedRange, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            let plain = layout.selectionRects(for: plainRange, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
+            let moved = layout.selectionRects(for: movedRange, onPage: 0).reduce(CGRect.null) { $0.union($1.platformRect) }
             precondition(abs(moved.minX - plain.maxX) < 1 && abs(moved.midY - plain.midY - 60 * scale) < 1)
-            precondition(layout.sourceCharacter(at: CGPoint(x: moved.midX, y: moved.midY), onPage: 0).map(movedRange.overlaps) == true)
+            precondition(layout.sourceCharacter(at: .init(x: moved.midX, y: moved.midY), onPage: 0).map(movedRange.overlaps) == true)
             precondition(chapter.selector(for: movedRange).flatMap(chapter.logicalRange(for:)) == movedRange)
         }
         print("Native SVG groups used unclipped descendant geometry for transform boxes, links and selection")
@@ -28440,7 +28440,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
                 let scale = page.width / 600
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -28468,8 +28468,8 @@ struct ReaderLibraryTests {
                     check(382, 173, red)
                     check(493, 173, white)
                     check(503, 212, white)
-                    precondition(layout.graphicalLink(at: point(217, 70), onPage: 0) == link)
-                    precondition(layout.graphicalLink(at: point(193, 70), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(217, 70).bookPoint, onPage: 0) == link)
+                    precondition(layout.graphicalLink(at: point(193, 70).bookPoint, onPage: 0) == nil)
                     let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "sliding")!)!
                     precondition(abs(anchor.x - 216.5 / 600) < 0.004 && abs(anchor.y - 72.0 / 350) < 0.004)
                     precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "zero")!) == nil)
@@ -28550,7 +28550,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
                 let frame = layout.fixedPageBounds(onPage: 0)!
                 let scale = frame.width / 600
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
                 layout.draw(page: 0, in: bitmap)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -28571,8 +28571,8 @@ struct ReaderLibraryTests {
                     check(545, 55, color: white)
                     check(465, 135, color: blue)
                     check(455, 135, color: white)
-                    precondition(layout.graphicalLink(at: point(290, 165), onPage: 0) == .book(target))
-                    precondition(layout.graphicalLink(at: point(290, 200), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(290, 165).bookPoint, onPage: 0) == .book(target))
+                    precondition(layout.graphicalLink(at: point(290, 200).bookPoint, onPage: 0) == nil)
                     let graphic = layout.fixedGraphicPoint(for: chapter.element(withFragment: "moved")!)
                     precondition(graphic.map { abs($0.x - 290 / 600) < 0.003 && abs($0.y - 165 / 400) < 0.003 } == true)
                     let text = layout.selectionRects(for: chapter.element(withFragment: "text")!.range, onPage: 0)
@@ -28586,7 +28586,7 @@ struct ReaderLibraryTests {
                     check(90, 100, color: blue)
                     check(43, 65, color: white)
                     check(90, 180, color: white)
-                    precondition(layout.graphicalLink(at: point(90, 100), onPage: 0) == .book(target))
+                    precondition(layout.graphicalLink(at: point(90, 100).bookPoint, onPage: 0) == .book(target))
                 }
             }
         }
@@ -28655,7 +28655,7 @@ struct ReaderLibraryTests {
                 let layout = try EBookLayout(package: publication, chapter: chapter,
                     configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
                 let page = layout.fixedPageBounds(onPage: 0)!
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -28679,7 +28679,7 @@ struct ReaderLibraryTests {
                     check(67, 170, blueOnWhite)
                     check(154, 170, [255, 255, 255])
                     check(264, 170, [0, 128, 0])
-                    precondition(layout.graphicalLink(at: point(60, 68), onPage: 0) ==
+                    precondition(layout.graphicalLink(at: point(60, 68).bookPoint, onPage: 0) ==
                                  .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
                 } else {
                     check(65, 62, redOnWhite)
@@ -28771,7 +28771,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
@@ -28801,7 +28801,7 @@ struct ReaderLibraryTests {
             check(600, 204, [255, 255, 255])
             check(51, 326, [0, 128, 0])
             for (source, target) in [(point(60, 45), "first"), (point(600, 204), "missing")] {
-                precondition(layout.graphicalLink(at: source, onPage: 0)
+                precondition(layout.graphicalLink(at: source.bookPoint, onPage: 0)
                              == .book(.init(path: chapter.reference.path, fragment: target)))
                 precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: target)!) != nil)
             }
@@ -28885,7 +28885,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 480, height: 360), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 560
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             for (index, rule) in rules.enumerated() {
@@ -28896,7 +28896,7 @@ struct ReaderLibraryTests {
                     let actual = (0..<3).map { Int(pixels[offset + $0]) }
                     precondition(zip(actual, [255, value, value]).allSatisfy { abs($0 - $1) <= 7 },
                                  "\(rule.0) at \(dx): expected red on white with green \(value), got \(actual)")
-                    precondition(layout.graphicalLink(at: CGPoint(x: x, y: y), onPage: 0) == target)
+                    precondition(layout.graphicalLink(at: .init(x: x, y: y), onPage: 0) == target)
                 }
             }
         }
@@ -29004,7 +29004,7 @@ struct ReaderLibraryTests {
                 func point(_ x: Int, _ y: Int) -> CGPoint {
                     CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
                 }
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 for (x, y, expected) in samples {
@@ -29015,7 +29015,7 @@ struct ReaderLibraryTests {
                                  "CSS image mask at \(x),\(y) (SVG: \(isSVG), \(zoom)): \(actual), expected green \(expected)")
                 }
                 if isSVG {
-                    precondition(layout.graphicalLink(at: point(90, 62), onPage: 0)
+                    precondition(layout.graphicalLink(at: point(90, 62).bookPoint, onPage: 0)
                                  == .book(.init(path: chapter.reference.path, fragment: "target")))
                 }
             }
@@ -29098,7 +29098,7 @@ struct ReaderLibraryTests {
                 func point(_ x: Int, _ y: Int) -> CGPoint {
                     CGPoint(x: page.minX + (CGFloat(x) + 0.5) * scale, y: page.minY + (CGFloat(y) + 0.5) * scale)
                 }
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 for sample in samples {
@@ -29109,7 +29109,7 @@ struct ReaderLibraryTests {
                                  "Gradient (\(sample.x), \(sample.y)) SVG \(isSVG) \(zoom): \(actual), expected green \(sample.green)")
                 }
                 if isSVG {
-                    precondition(layout.graphicalLink(at: point(45, 70), onPage: 0)
+                    precondition(layout.graphicalLink(at: point(45, 70).bookPoint, onPage: 0)
                                  == .book(.init(path: chapter.reference.path, fragment: "target")))
                 }
             }
@@ -29164,7 +29164,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 455, height: 425), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 500
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func rgb(_ x: Int, _ y: Int) -> [Int] {
@@ -29287,7 +29287,7 @@ struct ReaderLibraryTests {
                 func point(_ x: Int, _ y: Int) -> CGPoint {
                     CGPoint(x: page.minX + (CGFloat(x) + 0.5) * scale, y: page.minY + (CGFloat(y) + 0.5) * scale)
                 }
-                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
                 layout.draw(page: 0, in: bitmap)
                 let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 for sample in samples {
@@ -29298,7 +29298,7 @@ struct ReaderLibraryTests {
                                  "SVG mask image (\(sample.x), \(sample.y)) SVG \(isSVG) \(zoom): \(rgb), expected green \(sample.green)")
                 }
                 if isSVG {
-                    precondition(layout.graphicalLink(at: point(91, 77), onPage: 0)
+                    precondition(layout.graphicalLink(at: point(91, 77).bookPoint, onPage: 0)
                                  == .book(.init(path: chapter.reference.path, fragment: "target")))
                 }
             }
@@ -29406,7 +29406,7 @@ struct ReaderLibraryTests {
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 660
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: page.minX + x * scale, y: page.minY + y * scale) }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func rgb(_ sample: CGPoint) -> [Int] {
@@ -29448,8 +29448,8 @@ struct ReaderLibraryTests {
             let hole = CGPoint(x: (ink.map(\.x).min()! + ink.map(\.x).max()!) / 2,
                                y: (ink.map(\.y).min()! + ink.map(\.y).max()!) / 2)
             precondition(rgb(hole) == white)
-            precondition(layout.graphicalLink(at: hole, onPage: 0) == link)
-            precondition(layout.graphicalLink(at: point(65, 72), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: hole.bookPoint, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(65, 72).bookPoint, onPage: 0) == link)
             let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "chip")!)!
             precondition(abs(anchor.x - 100.0 / 660) < 0.001 && abs(anchor.y - 80.0 / 440) < 0.001)
         }
@@ -29529,7 +29529,7 @@ struct ReaderLibraryTests {
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
             }
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], linked: Bool = false) {
@@ -29538,7 +29538,7 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { Int(bytes[offset + $0]) }
                 precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) < 11 },
                              "Nested SVG paint at \(x), \(y): \(rgb) versus \(expected)")
-                precondition(layout.graphicalLink(at: sample, onPage: 0) == (linked ? link : nil),
+                precondition(layout.graphicalLink(at: sample.bookPoint, onPage: 0) == (linked ? link : nil),
                              "Nested SVG hit at \(x), \(y)")
             }
             check(84, 57, [255, 0, 0], linked: true)
@@ -29609,8 +29609,8 @@ struct ReaderLibraryTests {
         let layout = try EBookLayout(package: publication, chapter: chapter,
             configuration: .init(viewport: .init(width: 420, height: 310), appearance: .init(fixedZoom: .actualSize)))
         let page = layout.fixedPageBounds(onPage: 0)!
-        precondition(page.size == CGSize(width: 420, height: 310))
-        let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+        precondition(page.size.platformSize == CGSize(width: 420, height: 310))
+        let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
         layout.draw(page: 0, in: bitmap)
         let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
         func green(_ x: Int, _ y: Int) -> Int {
@@ -29631,9 +29631,9 @@ struct ReaderLibraryTests {
             precondition(ink > 500 && mismatches < 40, "SVG mask text differs from shaped reference: \(ink) ink, \(mismatches) pixels")
         }
         let graphicPoint = CGPoint(x: page.minX + 60, y: page.minY + 68)
-        precondition(layout.graphicalLink(at: graphicPoint, onPage: 0)
+        precondition(layout.graphicalLink(at: graphicPoint.bookPoint, onPage: 0)
                      == .book(.init(path: chapter.reference.path, fragment: "graphic")))
-        precondition(layout.sourceCharacter(at: graphicPoint, onPage: 0) == nil)
+        precondition(layout.sourceCharacter(at: graphicPoint.bookPoint, onPage: 0) == nil)
         print("Native SVG text masks reused shaped glyphs, rotation, styled spans and path text without entering reading order")
     }
 
@@ -29673,7 +29673,7 @@ struct ReaderLibraryTests {
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
             }
-            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0) }
+            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0).map(\.platformRect) }
             func author(_ id: String) -> CGRect {
                 rects(id).reduce(CGRect.null) { $0.union($1) }.offsetBy(dx: -page.minX, dy: -page.minY)
                     .applying(.init(scaleX: 1 / scale, y: 1 / scale))
@@ -29688,11 +29688,11 @@ struct ReaderLibraryTests {
             near(author("reverse").maxX, 491.25, "reversed percentage startOffset")
             precondition(author("reverse").midY > 350, "Reversal must also flip the glyph tangent")
             precondition(rects("closed").count == 3 && rects("clipped").isEmpty)
-            precondition(layout.graphicalLink(at: project(104, 174.4), onPage: 0) == .book(.init(path: reference, fragment: "diagonal")))
-            precondition(layout.graphicalLink(at: project(104, 186.4), onPage: 0) == nil, "Definition was drawn")
+            precondition(layout.graphicalLink(at: project(104, 174.4).bookPoint, onPage: 0) == .book(.init(path: reference, fragment: "diagonal")))
+            precondition(layout.graphicalLink(at: project(104, 186.4).bookPoint, onPage: 0) == nil, "Definition was drawn")
             let overlapping = project(143, 198)
-            precondition(layout.graphicalLink(at: overlapping, onPage: 0) == nil)
-            let upperLink = layout.hit(at: overlapping, onPage: 0).flatMap {
+            precondition(layout.graphicalLink(at: overlapping.bookPoint, onPage: 0) == nil)
+            let upperLink = layout.hit(at: overlapping.bookPoint, onPage: 0).flatMap {
                 chapter.link(at: $0.logicalOffset, affinity: $0.affinity)
             }
             precondition(upperLink == .book(.init(path: reference, fragment: "calibrated")))
@@ -29700,7 +29700,7 @@ struct ReaderLibraryTests {
             precondition(glyphs.count >= 5 && glyphs.last!.midY > glyphs.first!.midY + 24 * scale)
             for rect in glyphs {
                 let point = CGPoint(x: rect.midX, y: rect.midY)
-                let hit = layout.hit(at: point, onPage: 0)
+                let hit = layout.hit(at: point.bookPoint, onPage: 0)
                 precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) }
                     == .book(.init(path: reference, fragment: "calibrated")))
             }
@@ -29708,8 +29708,8 @@ struct ReaderLibraryTests {
                                                    spineID: publication.spine[0].resource.id, sectionCount: 1)!
             precondition(EBookAnchor.resolve(anchor, in: chapter, revision: "path-fixture",
                                                    requiringExactAnchor: true) == range("slope"))
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
-            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             layout.draw(page: 0, in: selected, selection: range("slope"))
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -29786,7 +29786,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 610, height: 440), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 610
-            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0) }
+            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0).map(\.platformRect) }
             func checkX(_ id: String, _ expected: CGFloat) {
                 let x = (rects(id).first!.minX - page.minX) / scale
                 precondition(abs(x - expected) < 1, "\(id): \(x), expected \(expected)")
@@ -29801,11 +29801,11 @@ struct ReaderLibraryTests {
             let glyphs = rects("slope")
             precondition(glyphs.count == 6 && glyphs.last!.midY > glyphs.first!.midY + 20 * scale)
             let link = EBookChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             for glyph in glyphs {
-                let hit = layout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)
+                let hit = layout.hit(at: .init(x: glyph.midX, y: glyph.midY), onPage: 0)
                 precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link)
                 let area = glyph.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
                 precondition(!area.isEmpty && (Int(area.minY)..<Int(area.maxY)).contains { y in
@@ -29851,14 +29851,14 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 540, height: 480), appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 620
-            func rect(_ id: String) -> CGRect { layout.selectionRects(for: range(id), onPage: 0).first! }
+            func rect(_ id: String) -> CGRect { layout.selectionRects(for: range(id), onPage: 0).first!.platformRect }
             let straight = rect("straight").offsetBy(dx: 240 * scale, dy: 0)
             let aligned = rect("straight-aligned")
             precondition(abs(straight.minX - aligned.minX) < 0.5 && abs(straight.minY - aligned.minY) < 0.5
                          && abs(straight.width - aligned.width) < 0.5 && abs(straight.height - aligned.height) < 0.5)
 
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
-            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             layout.draw(page: 0, in: selected, selection: range("warped"))
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -29889,7 +29889,7 @@ struct ReaderLibraryTests {
             let alignedInk = ink(in: rect("aligned"))
             precondition(alignedInk.count > 200 && bend(alignedInk) < 1.5 * scale, "The aligned glyph must keep its straight edge")
             for point in warpedInk.enumerated().filter({ $0.offset.isMultiple(of: 30) }).map(\.element) {
-                let hit = layout.hit(at: point, onPage: 0)
+                let hit = layout.hit(at: point.bookPoint, onPage: 0)
                 precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link,
                              "Painted glyph must link at \(point)")
             }
@@ -29902,10 +29902,10 @@ struct ReaderLibraryTests {
             precondition(highlighted)
             let clipArea = CGRect(x: page.minX + 50 * scale, y: page.minY + 297 * scale, width: 225 * scale, height: 108 * scale)
             let clipped = ink(in: clipArea, green: true)
-            precondition(clipped.count > 100 && layout.graphicalLink(at: clipped[clipped.count / 2], onPage: 0) == link)
+            precondition(clipped.count > 100 && layout.graphicalLink(at: clipped[clipped.count / 2].bookPoint, onPage: 0) == link)
             let hole = CGPoint(x: (clipped.map(\.x).min()! + clipped.map(\.x).max()!) / 2,
                                y: (clipped.map(\.y).min()! + clipped.map(\.y).max()!) / 2)
-            precondition(layout.graphicalLink(at: hole, onPage: 0) == nil, "Clipped glyph counters must stay hollow")
+            precondition(layout.graphicalLink(at: hole.bookPoint, onPage: 0) == nil, "Clipped glyph counters must stay hollow")
         }
         print("Native SVG stretched path text warped glyph pixels, selection, links and vector clipping")
     }
@@ -29965,10 +29965,10 @@ struct ReaderLibraryTests {
 
         for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                configuration: .init(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom)))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 640
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ label: String, _ x: CGFloat, _ y: CGFloat, _ matrix: CGAffineTransform = .identity,
@@ -29979,9 +29979,9 @@ struct ReaderLibraryTests {
                 let rgb = (0..<3).map { pixels[pixel + $0] }
                 precondition(zip(rgb, color).allSatisfy { abs(Int($0.0) - Int($0.1)) < 8 },
                              "\(label) had pixels \(rgb), expected \(color)")
-                precondition(layout.graphicalLink(at: point, onPage: 0) == (linked ? target : nil), label)
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == (linked ? target : nil), label)
                 if linked {
-                    let anchor = layout.imagePoint(at: point, onPage: 0)!
+                    let anchor = layout.imagePoint(at: point.bookPoint, onPage: 0)!
                     precondition(abs(anchor.x - (position.x - 10) / 640) < 0.0001
                                  && abs(anchor.y - (position.y - 20) / 610) < 0.0001, label)
                 }
@@ -30040,14 +30040,14 @@ struct ReaderLibraryTests {
         let chapter = try book.chapter(at: 0)
         for canvas in [CGSize(width: 500, height: 420), CGSize(width: 800, height: 520)] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: canvas, appearance: .init(fixedZoom: .fitPage)))
+                configuration: .init(viewport: canvas.bookSize, appearance: .init(fixedZoom: .fitPage)))
             let paper = layout.fixedPageBounds(onPage: 0)!
             let scale = paper.width / 500
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: paper.minX + x * scale, y: paper.minY + y * scale)
             }
-            let bounds = CGRect(origin: .zero, size: layout.pages[0].size)
-            let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds)
+            let bounds = CGRect(origin: .zero, size: layout.pages[0].size.platformSize)
+            let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds.bookRect)
             let labels = ["Harbour map, A map of the entrance.", "Dock entrance, Open the berth label.",
                           "Berth 3", "Temperature chart, A sharp rise after noon.", "Outer buoy",
                           "Ferry crossing", "Visible sailing directions"]
@@ -30055,13 +30055,13 @@ struct ReaderLibraryTests {
             precondition(layout.accessibilityText(onPage: 0).components(separatedBy: .newlines) == labels)
             precondition(blocks.filter(\.isImage).count == 5)
             let dock = blocks[1]
-            precondition(dock.frame.contains(point(90, 114)) && !dock.frame.contains(point(150, 114)))
+            precondition(dock.frame.platformRect.contains(point(90, 114)) && !dock.frame.platformRect.contains(point(150, 114)))
             precondition(dock.link?.destination == .book(.init(path: "chapter.svg", fragment: "panel-text")))
             guard case .graphic? = dock.link?.activation else { preconditionFailure("Missing SVG group link action") }
-            precondition(layout.graphicalLink(at: point(90, 114), onPage: 0) == dock.link?.destination)
-            precondition(blocks[4].frame.contains(point(390, 95)) && blocks[5].frame.contains(point(240, 200)))
+            precondition(layout.graphicalLink(at: point(90, 114).bookPoint, onPage: 0) == dock.link?.destination)
+            precondition(blocks[4].frame.platformRect.contains(point(390, 95)) && blocks[5].frame.platformRect.contains(point(240, 200)))
             let outsideDock = CGRect(origin: point(120, 105), size: CGSize(width: 6 * scale, height: 6 * scale))
-            let outside = layout.accessibilityBlocks(onPage: 0, in: outsideDock)
+            let outside = layout.accessibilityBlocks(onPage: 0, in: outsideDock.bookRect)
             precondition(!outside.contains { $0.id == dock.id })
             let axis = chapter.element(withFragment: "axis")!.range
             precondition(!layout.selectionRects(for: axis, onPage: 0).isEmpty)
@@ -30115,22 +30115,22 @@ struct ReaderLibraryTests {
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .fitWidth, .actualSize] {
             let appearance = ReaderWebAppearance(theme: .dark, textSize: 155, fixedZoom: zoom)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: appearance))
+                configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 600
             let projection = CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(translationX: page.minX, y: page.minY))
             func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y).applying(projection) }
-            let focus = layout.imagePoint(at: project(160, 135), onPage: 0)!
+            let focus = layout.imagePoint(at: project(160, 135).bookPoint, onPage: 0)!
             precondition(abs(focus.x - 160.0 / 600) < 0.0001 && abs(focus.y - 135.0 / 800) < 0.0001)
-            precondition(layout.graphicalLink(at: project(160, 135), onPage: 0) == target)
-            precondition(layout.hit(at: project(110, 112), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(160, 135).bookPoint, onPage: 0) == target)
+            precondition(layout.hit(at: project(110, 112).bookPoint, onPage: 0) == nil)
             let rotated = CGPoint(x: 72, y: 32).applying(svg).applying(projection)
-            precondition(layout.graphicalLink(at: rotated, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: rotated.bookPoint, onPage: 0) == target)
             let outsideRotated = CGPoint(x: -5, y: 30).applying(svg).applying(projection)
-            precondition(layout.graphicalLink(at: outsideRotated, onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: project(90, 259), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: project(165, 259), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: outsideRotated.bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(90, 259).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: project(165, 259).bookPoint, onPage: 0) == nil)
             precondition(layout.pageIndex(forSelector: selector) == 0 && chapter.logicalRange(for: selector) == caption)
             precondition(layout.selectionRects(for: caption, onPage: 0).first.map { abs($0.minY - project(0, 400).y) < 3 } == true)
             let spoken = layout.accessibilityText(onPage: 0)
@@ -30140,8 +30140,8 @@ struct ReaderLibraryTests {
             precondition(spoken.contains("Existing image description") && !spoken.contains("Hidden image description"))
             precondition(spoken.contains("Mounted plate, Blue and yellow quadrants.") && !spoken.contains("Hidden SVG illustration"))
             precondition(!layout.visibleText(onPage: 0).contains("Diagram in the original box."))
-            let viewportBounds = CGRect(origin: .zero, size: layout.pages[0].size)
-            let blocks = layout.accessibilityBlocks(onPage: 0, in: viewportBounds)
+            let viewportBounds = CGRect(origin: .zero, size: layout.pages[0].size.platformSize)
+            let blocks = layout.accessibilityBlocks(onPage: 0, in: viewportBounds.bookRect)
             precondition(blocks.map(\.label) == ["Before the illustrations.", "Diagram in the original box.", "Rotated chart",
                                                 "Mounted plate, Blue and yellow quadrants.", "Clipped image text in a fixed rectangle.",
                                                 "Mini", "Existing image description", "Caption keeps its original source."])
@@ -30154,9 +30154,9 @@ struct ReaderLibraryTests {
                 guard case .graphic = action.activation else { preconditionFailure("Missing fixed graphic link action") }
             }
             let clipped = graphicBlocks.first { $0.label.hasPrefix("Clipped image") }!
-            precondition(clipped.frame.contains(project(90, 259)) && !clipped.frame.contains(project(165, 259)))
+            precondition(clipped.frame.platformRect.contains(project(90, 259)) && !clipped.frame.platformRect.contains(project(165, 259)))
             let svgCrop = CGRect(origin: project(510, 270), size: CGSize(width: 8 * scale, height: 8 * scale))
-            let exposed = layout.accessibilityBlocks(onPage: 0, in: svgCrop)
+            let exposed = layout.accessibilityBlocks(onPage: 0, in: svgCrop.bookRect)
             precondition(exposed.count == 1 && exposed[0].id == graphicBlocks[2].id,
                          "Expected only the cropped SVG image, got \(exposed.map(\.label))")
             let focusFrame = exposed[0].frame
@@ -30263,7 +30263,7 @@ struct ReaderLibraryTests {
         let chapters = try [book.chapter(at: 1), book.chapter(at: 2)]
         let focus = ReaderPagePoint(x: 0.25, y: 0.60)
         for (zoom, magnification) in [(ReaderWebAppearance.FixedZoom.fitPage, 1.0), (.actualSize, 1.0), (.fitWidth, 1.8)] {
-            let settings = EBookLayout.Configuration(viewport: landscape, appearance: .init(fixedZoom: zoom),
+            let settings = EBookLayout.Configuration(viewport: landscape.bookSize, appearance: .init(fixedZoom: zoom),
                                                           fixedMagnification: magnification)
             let spread = try EBookFixedSpread(plan: plan, chapters: chapters, package: book, configuration: settings)!
             let canvas = spread.geometry
@@ -30280,10 +30280,10 @@ struct ReaderLibraryTests {
                 precondition(page.section == section)
                 precondition(abs(page.point.x - focus.x) * rect.width < 0.5 && abs(page.point.y - focus.y) * rect.height < 0.5)
                 let local = CGPoint(x: marker.x - rect.minX, y: marker.y - rect.minY)
-                precondition(layout.graphicalLink(at: local, onPage: 0) == .book(.init(path: destination, fragment: "caption")))
+                precondition(layout.graphicalLink(at: local.bookPoint, onPage: 0) == .book(.init(path: destination, fragment: "caption")))
                 let excerpt = layout.chapter.element(withFragment: "caption")!.range
                 let text = layout.selectionRects(for: excerpt, onPage: 0)[0]
-                let hit = layout.hit(at: CGPoint(x: text.midX, y: text.midY), onPage: 0)!
+                let hit = layout.hit(at: .init(x: text.midX, y: text.midY), onPage: 0)!
                 precondition(excerpt.contains(hit.logicalOffset))
                 let panel = layout.chapter.element(withFragment: "panel")!
                 let graphic = layout.fixedGraphicPoint(for: panel)
@@ -30320,17 +30320,17 @@ struct ReaderLibraryTests {
         precondition(book.fixedSection(for: decoded, revision: "fixture") == 2 && book.fixedSection(for: decoded, revision: "different") == nil)
         precondition(book.spine[2].fixedLocationID != book.spine[3].fixedLocationID)
         let single = try EBookLayout(package: book, chapter: chapters[1],
-            configuration: .init(viewport: portrait, appearance: .init(columns: .single, fixedZoom: .actualSize)))
+            configuration: .init(viewport: portrait.bookSize, appearance: .init(columns: .single, fixedZoom: .actualSize)))
         let canvas = single.fixedPageBounds(onPage: 0)!
         let marker = CGPoint(x: canvas.minX + canvas.width * focus.x, y: canvas.minY + canvas.height * focus.y)
-        let pan = single.imagePanOffset(for: decoded.pagePoint!, onPage: 0, viewport: portrait)!
-        precondition(CGRect(origin: pan, size: portrait).contains(marker))
-        precondition(single.graphicalLink(at: marker, onPage: 0) == .book(.init(path: "left.xhtml", fragment: "caption")))
-        precondition(single.showsFixedPoint(focus, onPage: 0, in: CGRect(origin: pan, size: portrait)))
+        let pan = single.imagePanOffset(for: decoded.pagePoint!, onPage: 0, viewport: portrait.bookSize)!
+        precondition(CGRect(origin: pan.platformPoint, size: portrait).contains(marker))
+        precondition(single.graphicalLink(at: marker.bookPoint, onPage: 0) == .book(.init(path: "left.xhtml", fragment: "caption")))
+        precondition(single.showsFixedPoint(focus, onPage: 0, in: .init(origin: pan, size: portrait.bookSize)))
         let bottom = ReaderPagePoint(x: 0.25, y: 0.95)
-        precondition(!single.showsFixedPoint(bottom, onPage: 0, in: CGRect(origin: .zero, size: portrait)))
-        let bottomPan = single.imagePanOffset(for: bottom, onPage: 0, viewport: portrait)!
-        precondition(single.showsFixedPoint(bottom, onPage: 0, in: CGRect(origin: bottomPan, size: portrait)))
+        precondition(!single.showsFixedPoint(bottom, onPage: 0, in: .init(origin: .zero, size: portrait.bookSize)))
+        let bottomPan = single.imagePanOffset(for: bottom, onPage: 0, viewport: portrait.bookSize)!
+        precondition(single.showsFixedPoint(bottom, onPage: 0, in: .init(origin: bottomPan, size: portrait.bookSize)))
         let frame = single.continuousFrame(onPage: 0, mode: .horizontal)
         precondition(single.continuousLeadingOffset(forFixedPoint: bottom, onPage: 0, mode: .horizontal)
             == canvas.minY + canvas.height * bottom.y - frame.minY)
@@ -30497,8 +30497,8 @@ struct ReaderLibraryTests {
         let openPresentation = session.presentation
         let initialLayout = session.layout!
         let page = initialLayout.fixedPageBounds(onPage: 0)!
-        precondition(page.size == viewport)
-        let link = initialLayout.graphicalLink(at: CGPoint(x: page.minX + 100, y: page.minY + 80), onPage: 0)!
+        precondition(page.size == viewport.bookSize)
+        let link = initialLayout.graphicalLink(at: .init(x: page.minX + 100, y: page.minY + 80), onPage: 0)!
         let panels = session.outline.filter { $0.label == "Panel 1" || $0.label == "Orange panel" }
         precondition(panels.count == 2 && panels.allSatisfy { $0.depth == 1 })
         func present(_ action: () -> Void, region expected: CGRect?, verifyPartial: Bool = false, line: UInt = #line) async throws {
@@ -30510,10 +30510,10 @@ struct ReaderLibraryTests {
             guard let layout = session.layout, session.presentation != initial, let pan = session.fixedPanOffset() else {
                 preconditionFailure("The fixed region did not reach the reading surface")
             }
-            precondition(layout.configuration.focusedRegion == expected && writes.count == count, line: line)
+            precondition(layout.configuration.focusedRegion == expected?.bookRect && writes.count == count, line: line)
             let visible = CGRect(origin: pan, size: viewport)
             if let expected {
-                precondition(layout.showsFixedRegion(expected, onPage: session.pageIndex, in: visible))
+                precondition(layout.showsFixedRegion(expected.bookRect, onPage: session.pageIndex, in: visible.bookRect))
                 if verifyPartial {
                     let part = CGRect(x: visible.midX - 1, y: visible.midY - 1, width: 2, height: 2)
                     session.showReadingViewport(part, for: session.presentation)
@@ -30530,9 +30530,9 @@ struct ReaderLibraryTests {
         }
         try await present({ session.tapLink(link, on: initialLayout, point: nil) }, region: region, verifyPartial: true)
         precondition(session.presentation != openPresentation && session.progress?.chapterID == panels[0].id && !session.isReadingPanels)
-        precondition(session.layout?.fixedPageBounds(onPage: 0)?.size == CGSize(width: 2000, height: 1600))
+        precondition(session.layout?.fixedPageBounds(onPage: 0)?.size == .init(width: 2000, height: 1600))
         try await present({ session.navigate("back", "") }, region: nil)
-        precondition(session.layout?.chapter.spineIndex == 0 && session.layout?.fixedPageBounds(onPage: 0)?.size == viewport)
+        precondition(session.layout?.chapter.spineIndex == 0 && session.layout?.fixedPageBounds(onPage: 0)?.size == viewport.bookSize)
         try await present({ session.navigate("forward", "") }, region: region)
         try await present({ session.navigate("location", session.pages.first!.href!) }, region: clipped)
         precondition(session.progress?.page == "42" && session.progress?.chapterID == panels[1].id)
@@ -30544,7 +30544,7 @@ struct ReaderLibraryTests {
         viewport = CGSize(width: 450, height: 650)
         session.setViewport(viewport)
         let resized = CGRect(origin: session.fixedPanOffset()!, size: viewport)
-        precondition(session.layout!.showsFixedRegion(clipped, onPage: session.pageIndex, in: resized))
+        precondition(session.layout!.showsFixedRegion(clipped.bookRect, onPage: session.pageIndex, in: resized.bookRect))
         precondition(writes.count == count)
         try await present({ session.navigate("location", panels[0].href!) }, region: region)
         session.resetMagnification()
@@ -30577,7 +30577,7 @@ struct ReaderLibraryTests {
         let panelPresentation = session.presentation
         let beforePreview = writes.count
         let preview = try await session.previewPageTurn(right: false)!
-        precondition(preview.layout.configuration.focusedRegion == clipped && preview.viewportOffset != nil)
+        precondition(preview.layout.configuration.focusedRegion?.platformRect == clipped && preview.viewportOffset != nil)
         precondition(writes.count == beforePreview && session.presentation == panelPresentation)
         precondition(session.commitPageTurn(preview))
         let cancelledPresentation = session.presentation
@@ -30714,8 +30714,8 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
             precondition(session.presentation != previous && writes.count == count, line: line)
             let visible = CGRect(origin: session.fixedPanOffset()!, size: viewport)
-            precondition(session.layout!.configuration.focusedRegion == region &&
-                         session.layout!.showsFixedRegion(region, onPage: session.pageIndex, in: visible), line: line)
+            precondition(session.layout!.configuration.focusedRegion?.platformRect == region &&
+                         session.layout!.showsFixedRegion(region.bookRect, onPage: session.pageIndex, in: visible.bookRect), line: line)
             session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == count + 1 && writes.last?.pagePoint == EBookPageRegion.center(of: region.bookRect)
@@ -31146,7 +31146,7 @@ struct ReaderLibraryTests {
             let visible = if layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
                 CGRect(origin: offset, size: viewport)
             } else {
-                CGRect(origin: .zero, size: layout.pages[session.pageIndex].size)
+                CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize)
             }
             session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
@@ -31166,7 +31166,7 @@ struct ReaderLibraryTests {
         let cover = session.layout!
         let coverBounds = cover.fixedPageBounds(onPage: 0)!
         func coverLink(_ x: CGFloat) -> EBookChapter.Link {
-            cover.graphicalLink(at: CGPoint(x: coverBounds.minX + x, y: coverBounds.minY + 165), onPage: 0)!
+            cover.graphicalLink(at: .init(x: coverBounds.minX + x, y: coverBounds.minY + 165), onPage: 0)!
         }
         try await verifyNoJump { navigate("Ambiguous plate") }
         try await verifyNoJump { session.tapLink(coverLink(120), on: cover, point: nil) }
@@ -31180,7 +31180,7 @@ struct ReaderLibraryTests {
         try await verifyNoJump { navigate("Ambiguous plate") }
         let repeated = session.layout!
         let bounds = repeated.fixedPageBounds(onPage: 0)!
-        let selfLink = repeated.graphicalLink(at: CGPoint(x: bounds.minX + 130, y: bounds.minY + 140), onPage: 0)!
+        let selfLink = repeated.graphicalLink(at: .init(x: bounds.minX + 130, y: bounds.minY + 140), onPage: 0)!
         try await arrive(2) { session.tapLink(selfLink, on: repeated, point: nil) }
         precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == point)
         try await arrive(1) { navigate("First occurrence") }
@@ -31211,7 +31211,7 @@ struct ReaderLibraryTests {
         try await arrive(0) { navigate("Cover") }
         let returning = session.layout!
         let coverRect = returning.fixedPageBounds(onPage: 0)!
-        let bodyLink = returning.graphicalLink(at: CGPoint(x: coverRect.minX + 400, y: coverRect.minY + 290), onPage: 0)!
+        let bodyLink = returning.graphicalLink(at: .init(x: coverRect.minX + 400, y: coverRect.minY + 290), onPage: 0)!
         try await arrive(2) { session.tapLink(bodyLink, on: returning, point: nil) }
         let transformed = ReaderPagePoint(x: 230.0 / 600, y: 275.0 / 400)
         precondition(writes.last?.pagePoint == transformed && writes.last?.spineID == saved.spineID)
@@ -31228,13 +31228,13 @@ struct ReaderLibraryTests {
 
         let sourcePage = session.layout!
         let sourceBounds = sourcePage.fixedPageBounds(onPage: 0)!
-        let regionLink = sourcePage.graphicalLink(at: CGPoint(x: sourceBounds.minX + 270, y: sourceBounds.minY + 140), onPage: 0)!
+        let regionLink = sourcePage.graphicalLink(at: .init(x: sourceBounds.minX + 270, y: sourceBounds.minY + 140), onPage: 0)!
         try await arrive(2) { session.tapLink(regionLink, on: sourcePage, point: nil) }
         let focused = session.layout!.configuration.focusedRegion!
-        precondition(focused == CGRect(x: 365.0 / 600, y: 210.0 / 400, width: 90.0 / 600, height: 70.0 / 400))
+        precondition(focused.platformRect == CGRect(x: 365.0 / 600, y: 210.0 / 400, width: 90.0 / 600, height: 70.0 / 400))
         let fittedViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
-        precondition(session.layout!.showsFixedRegion(focused, onPage: session.pageIndex, in: fittedViewport))
-        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == EBookPageRegion.center(of: focused.bookRect))
+        precondition(session.layout!.showsFixedRegion(focused, onPage: session.pageIndex, in: fittedViewport.bookRect))
+        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == EBookPageRegion.center(of: focused))
 
         let htmlFile = try makeEPUB(in: root, name: "Unnamed fixed XHTML image", chapterMarkup: """
             <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
@@ -31246,7 +31246,7 @@ struct ReaderLibraryTests {
         let htmlChapter = try htmlBook.chapter(at: 0)
         let picture = htmlChapter.elements.first { $0.name == "img" }!
         let imageLayout = try EBookLayout(package: htmlBook, chapter: htmlChapter,
-            configuration: .init(viewport: viewport, appearance: .init(), fixedAnchorPaths: [0: [picture.path]]))
+            configuration: .init(viewport: viewport.bookSize, appearance: .init(), fixedAnchorPaths: [0: [picture.path]]))
         precondition(imageLayout.fixedGraphicPoint(for: picture) == .init(x: 360.0 / 600, y: 150.0 / 400))
         print("Native fixed targets resolved named and unnamed artwork, clipped geometry, repeated spine entries and history")
     }
@@ -31343,7 +31343,7 @@ struct ReaderLibraryTests {
             guard let layout = session.layout, layout.chapter.spineIndex == section else {
                 preconditionFailure("Expected section \(section), reached \(String(describing: session.layout?.chapter.spineIndex))")
             }
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<160 where positions.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(positions.count == count + 1 && positions.last?.resource == "\(paths[section]).xhtml")
         }
@@ -31357,7 +31357,7 @@ struct ReaderLibraryTests {
         precondition(!session.canGoToPreviousPage)
         let cover = session.layout!
         let frame = cover.fixedPageBounds(onPage: 0)!
-        let link = cover.graphicalLink(at: CGPoint(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.44), onPage: 0)!
+        let link = cover.graphicalLink(at: .init(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.44), onPage: 0)!
         try await arrive(3) { session.tapLink(link, on: cover, point: .init(x: 0.3, y: 0.44)) }
         let answer = positions.last!
         precondition(session.pageNumber(for: answer) == nil && session.ebookFooter?.pages.isEmpty == true)
@@ -31395,7 +31395,7 @@ struct ReaderLibraryTests {
                          location: { _, _, _ in }, restored: nil, external: { _ in })
         let mixedPackage = try EPUBPackage(file: mixedFile)
         let reflow = try EBookLayout(package: mixedPackage, chapter: mixedPackage.chapter(at: 4),
-            configuration: .init(viewport: mixedViewport, appearance: appearance))
+            configuration: .init(viewport: mixedViewport.bookSize, appearance: appearance))
         let count = reflow.progressPages().leafCount + 3
         for _ in 0..<160 where mixed.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
@@ -31406,7 +31406,7 @@ struct ReaderLibraryTests {
         for _ in 0..<160 where mixed.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
         precondition(mixed.layout?.chapter.spineIndex == 4 && mixed.ebookFooter?.pages.map(\.number) == [count - 1])
         if let layout = mixed.layout {
-            mixed.showReadingViewport(CGRect(origin: .zero, size: layout.pages[mixed.pageIndex].size), for: mixed.presentation)
+            mixed.showReadingViewport(CGRect(origin: .zero, size: layout.pages[mixed.pageIndex].size.platformSize), for: mixed.presentation)
         }
 
         let directions: [(EBookWritingMode, String)] = [
@@ -31449,7 +31449,7 @@ struct ReaderLibraryTests {
             let id = EBookContinuousPageID(section: 5, page: 0)
             let presentation = scrolled.presentation
             for exposure in [first, second] {
-                let focus = page.visibleFixedPoint(onPage: 0, in: exposure)!
+                let focus = page.visibleFixedPoint(onPage: 0, in: exposure.bookRect)!
                 scrolled.pageScrolled(to: id, visibleOffset: nil, visibleFixedPoint: focus, reachedScrollEnd: false)
                 precondition(scrolled.fixedPagePoint == focus && saved.last?.pagePoint == focus)
                 precondition(scrolled.presentation == presentation && scrolled.continuousWritingMode == mode)
@@ -31466,7 +31466,7 @@ struct ReaderLibraryTests {
             precondition(restarted.fixedSpread == nil && restarted.continuousWritingMode == mode)
             precondition(restarted.layout?.chapter.spineIndex == 5 && restarted.fixedPagePoint == position.pagePoint)
             let restoredPaper = restarted.layout!.fixedPageBounds(onPage: 0)!
-            restarted.showReadingViewport(restoredPaper, for: restarted.presentation)
+            restarted.showReadingViewport(restoredPaper.platformRect, for: restarted.presentation)
             precondition(restored)
             for _ in 0..<200 where !restarted.continuousLayouts.contains(where: { $0.chapter.spineIndex == 4 }) {
                 try await Task.sleep(for: .milliseconds(5))
@@ -31521,16 +31521,16 @@ struct ReaderLibraryTests {
         let diagram = try publication.chapter(at: 2)
         let viewport = CGSize(width: 640, height: 490)
         let paginated = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
-        let configuration = EBookLayout.Configuration(viewport: viewport, appearance: paginated)
+        let configuration = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: paginated)
         let page = try EBookLayout(package: publication, chapter: art, configuration: configuration)
         let second = try EBookLayout(package: publication, chapter: diagram, configuration: configuration)
         let bounds = page.fixedPageBounds(onPage: 0)!
         let spot = CGPoint(x: bounds.minX + 85, y: bounds.minY + 70)
-        precondition(bounds.size == CGSize(width: 360, height: 240) &&
-                     second.fixedPageBounds(onPage: 0)?.size == CGSize(width: 300, height: 180))
-        precondition(page.graphicalLink(at: spot, onPage: 0) ==
+        precondition(bounds.size.platformSize == CGSize(width: 360, height: 240) &&
+                     second.fixedPageBounds(onPage: 0)?.size == .init(width: 300, height: 180))
+        precondition(page.graphicalLink(at: spot.bookPoint, onPage: 0) ==
                      .book(.init(path: "chapter-2.xhtml", fragment: "continuation")))
-        let bitmap = FormulaBitmap.make(size: page.pages[0].size)
+        let bitmap = FormulaBitmap.make(size: page.pages[0].size.platformSize)
         page.draw(page: 0, in: bitmap)
         let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
         let pixel = Int(spot.y) * bitmap.bytesPerRow + Int(spot.x) * 4
@@ -31635,9 +31635,9 @@ struct ReaderLibraryTests {
         precondition(middle.text.string == "Café on the western pier")
         precondition(!last.text.string.contains("Inactive MOBI text"))
         let viewport = CGSize(width: 450, height: 520)
-        let firstSize = try EBookLayout.fixedDimensions(first, in: package, viewport: viewport)
-        let lastSize = try EBookLayout.fixedDimensions(last, in: package, viewport: viewport)
-        precondition(firstSize == CGSize(width: 640, height: 480) && lastSize == CGSize(width: 520, height: 430))
+        let firstSize = try EBookLayout.fixedDimensions(first, in: package, viewport: viewport.bookSize)
+        let lastSize = try EBookLayout.fixedDimensions(last, in: package, viewport: viewport.bookSize)
+        precondition(firstSize == .init(width: 640, height: 480) && lastSize == .init(width: 520, height: 430))
         let spread = package.fixedSpreads(viewport: CGSize(width: 940, height: 620), columns: .automatic)
         precondition(spread[0] == nil && spread[1]?.right == 1 && spread[1]?.left == 2 && spread[1] == spread[2])
         let portrait = package.fixedSpreads(viewport: viewport, columns: .automatic)
@@ -31646,16 +31646,16 @@ struct ReaderLibraryTests {
         let caption = middle.element(withFragment: "caption")!
         precondition(middle.offset(for: expectedTarget) == caption.range.lowerBound)
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-            let configuration = EBookLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let configuration = EBookLayout.Configuration(viewport: viewport.bookSize, appearance: .init(fixedZoom: zoom))
             let cover = try EBookLayout(package: package, chapter: first, configuration: configuration)
             let bounds = cover.fixedPageBounds(onPage: 0)!
             let scale = bounds.width / 640
             func coverPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                 CGPoint(x: bounds.minX + x * scale, y: bounds.minY + y * scale)
             }
-            precondition(cover.graphicalLink(at: coverPoint(220, 40), onPage: 0) == .book(expectedTarget))
-            precondition(cover.graphicalLink(at: coverPoint(60, 40), onPage: 0) == nil)
-            let bitmap = FormulaBitmap.make(size: cover.pages[0].size)
+            precondition(cover.graphicalLink(at: coverPoint(220, 40).bookPoint, onPage: 0) == .book(expectedTarget))
+            precondition(cover.graphicalLink(at: coverPoint(60, 40).bookPoint, onPage: 0) == nil)
+            let bitmap = FormulaBitmap.make(size: cover.pages[0].size.platformSize)
             cover.draw(page: 0, in: bitmap)
             let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
             func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
@@ -31670,7 +31670,7 @@ struct ReaderLibraryTests {
             let selection = positioned.selectionRects(for: caption.range, onPage: 0).first!
             precondition(abs((selection.minX - sheet.minX) / scale - 110) < 1)
             precondition(abs((selection.minY - sheet.minY) / scale - 116) < 4)
-            precondition(positioned.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: 0)
+            precondition(positioned.hit(at: .init(x: selection.midX, y: selection.midY), onPage: 0)
                 .map { caption.range.contains($0.logicalOffset) } == true)
 
             let vectorPage = try EBookLayout(package: package, chapter: last, configuration: configuration)
@@ -31683,7 +31683,7 @@ struct ReaderLibraryTests {
             precondition(vertical.count >= 2 && vertical[0].midX < vertical.last!.midX)
             precondition(vectorPage.pages[0].columns.flatMap(\.lines).contains { $0.mode == .verticalLeftToRight })
             let vectorScale = vectorBounds.width / 520
-            let vectorBitmap = FormulaBitmap.make(size: vectorPage.pages[0].size)
+            let vectorBitmap = FormulaBitmap.make(size: vectorPage.pages[0].size.platformSize)
             vectorPage.draw(page: 0, in: vectorBitmap)
             let vectorBytes = vectorBitmap.data!.assumingMemoryBound(to: UInt8.self)
             func vectorPixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
@@ -31960,9 +31960,9 @@ struct ReaderLibraryTests {
             precondition(cover.text.length == 0 && leading.text.string.contains("Copper harbor passage"))
             precondition(!leading.text.string.contains("Inactive Kindle text"))
             precondition(leading.fixedMarkup && trailing.fixedMarkup)
-            let coverSize = try EBookLayout.fixedDimensions(cover, in: package, viewport: portrait)
-            let trailingSize = try EBookLayout.fixedDimensions(trailing, in: package, viewport: portrait)
-            precondition(coverSize == CGSize(width: 640, height: 480) && trailingSize == CGSize(width: 520, height: 430))
+            let coverSize = try EBookLayout.fixedDimensions(cover, in: package, viewport: portrait.bookSize)
+            let trailingSize = try EBookLayout.fixedDimensions(trailing, in: package, viewport: portrait.bookSize)
+            precondition(coverSize == .init(width: 640, height: 480) && trailingSize == .init(width: 520, height: 430))
             let spreads = package.fixedSpreads(viewport: landscape, columns: .automatic)
             precondition(spreads[0] == nil && spreads[1] == spreads[2])
             let authored = spreads[1]!
@@ -31974,7 +31974,7 @@ struct ReaderLibraryTests {
                                                          sectionCount: 3)!
             precondition(textBookmark.kf8Source != nil)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
-                let config = EBookLayout.Configuration(viewport: portrait, appearance: .init(fixedZoom: zoom))
+                let config = EBookLayout.Configuration(viewport: portrait.bookSize, appearance: .init(fixedZoom: zoom))
                 let sheet = try EBookLayout(package: package, chapter: leading, configuration: config)
                 let rect = sheet.fixedPageBounds(onPage: 0)!
                 let tableFirst = sheet.selectionRects(for: leading.element(withFragment: "tableFirst")!.range, onPage: 0).first!
@@ -31988,10 +31988,10 @@ struct ReaderLibraryTests {
                 let scale = rect.width / 640
                 precondition(abs((text.minX - rect.minX) / scale - 110) < 1)
                 precondition(abs((text.minY - rect.minY) / scale - 116) < 4)
-                let hit = sheet.hit(at: CGPoint(x: text.midX, y: text.midY), onPage: 0)!
+                let hit = sheet.hit(at: .init(x: text.midX, y: text.midY), onPage: 0)!
                 precondition(range.contains(hit.logicalOffset))
-                let bitmap = FormulaBitmap.make(size: sheet.pages[0].size)
-                let selected = FormulaBitmap.make(size: sheet.pages[0].size)
+                let bitmap = FormulaBitmap.make(size: sheet.pages[0].size.platformSize)
+                let selected = FormulaBitmap.make(size: sheet.pages[0].size.platformSize)
                 sheet.draw(page: 0, in: bitmap)
                 sheet.draw(page: 0, in: selected, selection: range)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
@@ -32008,7 +32008,7 @@ struct ReaderLibraryTests {
                 precondition([pixels[wrappedBlur], pixels[wrappedBlur + 1], pixels[wrappedBlur + 2]] == [169, 52, 113])
                 let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
                 precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
-                let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                let region = text.platformRect.integral.intersection(.init(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
                 var red = 0
                 var changed = 0
                 for y in Int(region.minY)..<Int(region.maxY) {
@@ -32020,7 +32020,7 @@ struct ReaderLibraryTests {
                 }
                 precondition(red > 25 && changed > 25, "Positioned text or selection was not drawn")
                 let picture = try EBookLayout(package: package, chapter: cover, configuration: config)
-                let image = FormulaBitmap.make(size: picture.pages[0].size)
+                let image = FormulaBitmap.make(size: picture.pages[0].size.platformSize)
                 picture.draw(page: 0, in: image)
                 let bounds = picture.fixedPageBounds(onPage: 0)!
                 let sample = Int(bounds.minY + 6) * image.bytesPerRow + Int(bounds.minX + 6) * 4
@@ -32095,7 +32095,7 @@ struct ReaderLibraryTests {
         let point = ReaderPagePoint(x: 0.31, y: 0.72)
         let viewport = CGSize(width: 360, height: 340)
         let appearance = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
-        let sheet = try EBookLayout(package: package, chapter: svg, configuration: .init(viewport: viewport, appearance: appearance))
+        let sheet = try EBookLayout(package: package, chapter: svg, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
         precondition(svg.text.string.hasPrefix("Accessible title") && sheet.fixedTextPoint(for: 0, onPage: 0) == nil)
         let hidden = svg.element(withFragment: "hidden")!.range
         let removed = svg.element(withFragment: "removed")!.range
@@ -32154,10 +32154,10 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("A fixed SVG viewport bookmark resolved to metadata that has no drawn glyph.")
         }
         let page = session.layout!.fixedPageBounds(onPage: 0)!
-        session.showReadingViewport(page, for: presentation)
+        session.showReadingViewport(page.platformRect, for: presentation)
         session.showReadingViewport(CGRect(x: page.minX, y: page.minY, width: 10, height: 10), for: session.presentation)
         precondition(writes.isEmpty && !session.canGoBack)
-        session.showReadingViewport(page, for: session.presentation)
+        session.showReadingViewport(page.platformRect, for: session.presentation)
         let jumped = await jump.value
         precondition(jumped?.spineID == package.spine[0].fixedLocationID && jumped?.pagePoint == point)
         precondition(writes.count == 1 && session.canGoBack && session.positionError == nil)
@@ -32184,7 +32184,7 @@ struct ReaderLibraryTests {
                 precondition(published?.spineID == package.spine[0].fixedLocationID && published?.selector == nil)
             }
             precondition(!confirmed)
-            reopened.showReadingViewport(page, for: reopened.presentation)
+            reopened.showReadingViewport(page.platformRect, for: reopened.presentation)
             precondition(confirmed == (saved != nil))
         }
 
@@ -32220,7 +32220,7 @@ struct ReaderLibraryTests {
         }
         session.showReadingViewport(CGRect(x: 0, y: 0, width: 10, height: 10), for: session.presentation)
         precondition(session.selection == nil && writes.count == 1)
-        session.showReadingViewport(visible, for: session.presentation)
+        session.showReadingViewport(visible.platformRect, for: session.presentation)
         for _ in 0..<200 where session.selection == nil { try await Task.sleep(for: .milliseconds(5)) }
         precondition(session.selection == expected && writes.count == 2 && session.searchNavigationError == nil)
 
@@ -32235,7 +32235,7 @@ struct ReaderLibraryTests {
         let embeddedPackage = try EPUBPackage(file: embeddedFile)
         let embedded = try embeddedPackage.chapter(at: 0)
         let embeddedSheet = try EBookLayout(package: embeddedPackage, chapter: embedded,
-            configuration: .init(viewport: viewport, appearance: appearance))
+            configuration: .init(viewport: viewport.bookSize, appearance: appearance))
         let embeddedSearch = embedded.searchPassages().joined(separator: "\n")
         let embeddedSpeech = embeddedSheet.accessibilityText(onPage: 0)
         for visibleText in [embeddedSearch, embeddedSpeech] {
@@ -32261,7 +32261,7 @@ struct ReaderLibraryTests {
                            appearance: .init(columns: .double, fixedZoom: .actualSize),
                            location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
         guard let left = session.layout, left.chapter.spineIndex == 1,
-              let link = left.graphicalLink(at: CGPoint(x: 130, y: 360), onPage: 0) else {
+              let link = left.graphicalLink(at: .init(x: 130, y: 360), onPage: 0) else {
             throw ReaderFailure.storage("The graphical link fixture did not open on the left page.")
         }
         precondition(link == .book(.init(path: "right.xhtml", fragment: "panel")))
@@ -32274,7 +32274,7 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.storage("The graphic fragment did not move to the drawn target.")
             }
             let visible = CGRect(origin: pan, size: viewport).offsetBy(dx: -slot.minX, dy: -slot.minY)
-            precondition(writes.count == previousWrites && page.showsFixedPoint(point, onPage: 0, in: visible))
+            precondition(writes.count == previousWrites && page.showsFixedPoint(point, onPage: 0, in: visible.bookRect))
             session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<100 where writes.count == previousWrites { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == previousWrites + 1 && writes.last?.resource == page.chapter.reference.path
@@ -32382,7 +32382,7 @@ struct ReaderLibraryTests {
             }
             let origin = session.fixedSpread?.geometry.rect(for: section)?.origin ?? .zero
             let visible = CGRect(origin: pan, size: viewport).offsetBy(dx: -origin.x, dy: -origin.y)
-            precondition(layout.showsFixedPoint(point, onPage: 0, in: visible) && updates.count == readingWrites)
+            precondition(layout.showsFixedPoint(point, onPage: 0, in: visible.bookRect) && updates.count == readingWrites)
         }
 
         let spreadPresentation = session.presentation
@@ -32431,7 +32431,7 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("The saved fixed page did not reopen in portrait.")
         }
         precondition(reopenedPage.chapter.spineIndex == 1 && reopened.fixedSpread == nil)
-        precondition(reopenedPage.showsFixedPoint(savedPoint, onPage: 0, in: CGRect(origin: pan, size: portrait)))
+        precondition(reopenedPage.showsFixedPoint(savedPoint, onPage: 0, in: .init(origin: pan.bookPoint, size: portrait.bookSize)))
 
         session.imagePanned(in: finalViewport)
         guard let final = updates.last, final.location.resource == "right.xhtml", final.finished,
@@ -32489,7 +32489,7 @@ struct ReaderLibraryTests {
             let vertical = mode != "horizontal-tb"
             precondition(collected == (vertical ? ["12", "23", "8", "1842", "AB", "56"] : []), "\(mode): \(collected)")
             let viewport = CGSize(width: 360, height: 360)
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
             guard vertical else { continue }
             let pair = chapter.element(withFragment: "pair")!.range
@@ -32504,10 +32504,10 @@ struct ReaderLibraryTests {
             precondition(abs(left.midY - right.midY) < 0.1 && left.width + right.width <= cell.width + 0.1)
             let caret = layout.selectionCaret(at: middle, edge: .start, onPage: page)!
             precondition(caret.bar.height > caret.bar.width && abs(caret.bar.midX - left.maxX) < 0.1)
-            let hit = layout.hit(at: CGPoint(x: caret.bar.midX, y: cell.midY), onPage: page)!
+            let hit = layout.hit(at: .init(x: caret.bar.midX, y: cell.midY), onPage: page)!
             let target = EBookChapter.Link.book(.init(path: "chapter.xhtml", fragment: "target"))
             precondition(hit.logicalOffset == middle && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
-            let edge = layout.hit(at: CGPoint(x: cell.maxX - 0.25, y: cell.midY), onPage: page)!
+            let edge = layout.hit(at: .init(x: cell.maxX - 0.25, y: cell.midY), onPage: page)!
             precondition(edge.logicalOffset == pair.upperBound && chapter.link(at: edge.logicalOffset, affinity: edge.affinity) == target)
 
             let scale = 2
@@ -32528,11 +32528,11 @@ struct ReaderLibraryTests {
                 }
                 return result
             }
-            precondition(ink(in: left.insetBy(dx: 1, dy: 3)).rows.intersection(ink(in: right.insetBy(dx: 1, dy: 3)).rows).count > 3,
+            precondition(ink(in: left.platformRect.insetBy(dx: 1, dy: 3)).rows.intersection(ink(in: right.platformRect.insetBy(dx: 1, dy: 3)).rows).count > 3,
                          "Both glyphs must draw side by side on the same horizontal rows")
             let previous = layout.selectionRects(for: (pair.lowerBound - 1)..<pair.lowerBound, onPage: page)[0]
-            let digits = ink(in: cell.insetBy(dx: 0, dy: 3)).columns
-            let ideograph = ink(in: previous.insetBy(dx: 0, dy: 1)).columns
+            let digits = ink(in: cell.platformRect.insetBy(dx: 0, dy: 3)).columns
+            let ideograph = ink(in: previous.platformRect.insetBy(dx: 0, dy: 1)).columns
             let digitCenter = (digits.min()! + digits.max()!) / 2
             let ideographCenter = (ideograph.min()! + ideograph.max()!) / 2
             precondition(abs(digitCenter - ideographCenter) < 6 * scale, "The combined glyphs should align with the column center")
@@ -32540,7 +32540,7 @@ struct ReaderLibraryTests {
             var larger = appearance
             larger.textSize = 150
             let resized = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 275, height: 230), appearance: larger))
+                configuration: .init(viewport: .init(width: 275, height: 230), appearance: larger))
             let late = chapter.element(withFragment: "late")!.range
             let lateSelector = chapter.selector(for: late)!
             let relocated = resized.pageIndex(forSelector: lateSelector)!
@@ -32575,7 +32575,7 @@ struct ReaderLibraryTests {
             for height: CGFloat in [75, 84, 135, 168] {
                 let appearance = ReaderWebAppearance(columns: .single)
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 225, height: height), appearance: appearance))
+                    configuration: .init(viewport: .init(width: 225, height: height), appearance: appearance))
                 let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
                 let content = lines.map { text.substring(with: NSRange($0.layoutRange)) }
                 precondition(content.joined() == chapter.text.string && layout.pages.count > 2)
@@ -32597,7 +32597,7 @@ struct ReaderLibraryTests {
 
             let mixed = try book.chapter(at: 1)
             let combined = try EBookLayout(package: book, chapter: mixed,
-                configuration: .init(viewport: CGSize(width: 225, height: 75), appearance: .init(columns: .single)))
+                configuration: .init(viewport: .init(width: 225, height: 75), appearance: .init(columns: .single)))
             for (fragment, previous) in [("before-comma", false), ("after-quote", true)] {
                 let number = mixed.element(withFragment: fragment)!.range
                 let punctuation = previous ? number.lowerBound - 1 : number.upperBound
@@ -32636,7 +32636,7 @@ struct ReaderLibraryTests {
             let chapter = try book.chapter(at: 0)
             let appearance = ReaderWebAppearance(columns: .single)
             let viewport = CGSize(width: 490, height: 390)
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport.bookSize, appearance: appearance))
             let source = chapter.element(withFragment: "source")!.range
             let note = chapter.element(withFragment: "note")!.range
             let after = chapter.element(withFragment: "after")!.range
@@ -32661,7 +32661,7 @@ struct ReaderLibraryTests {
             let textViewport = selection.insetBy(dx: -1, dy: -1)
             precondition(layout.readingAnchorVisibility(at: back.lowerBound, onPage: page, in: textViewport) == true)
             precondition(layout.readingAnchorVisibility(at: back.lowerBound, onPage: page, in: textViewport.offsetBy(dx: 0, dy: viewport.height)) != true)
-            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: page)!
+            let hit = layout.hit(at: .init(x: selection.midX, y: selection.midY), onPage: page)!
             precondition(back.contains(hit.logicalOffset))
             let sourceWord = (chapter.text.string as NSString).range(of: "source", options: [], range: NSRange(back))
             let firstVisible = sourceWord.location
@@ -32688,7 +32688,7 @@ struct ReaderLibraryTests {
             reading.textSize = 150
             reading.flow = .scrolled
             let narrow = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 280, height: 300), appearance: reading))
+                configuration: .init(viewport: .init(width: 280, height: 300), appearance: reading))
             let restored = narrow.pageIndex(forSelector: saved)!
             precondition(chapter.logicalRange(for: saved) == back && !narrow.selectionRects(for: back, onPage: restored).isEmpty)
             precondition(narrow.selectionCaret(at: back.lowerBound, edge: .start, onPage: restored)!.bar.height > 2)
@@ -32701,10 +32701,10 @@ struct ReaderLibraryTests {
             let visibleMode = narrow.writingMode
             let frame = narrow.continuousFrame(onPage: visiblePage, mode: visibleMode)
             let leading = narrow.continuousLeadingOffset(forLogicalOffset: firstVisible, onPage: visiblePage, mode: visibleMode) ?? 0
-            var exposure = frame
+            var exposure = frame.platformRect
             if visibleMode == .verticalLeftToRight { exposure.origin.x += leading }
             exposure.size.width -= leading
-            precondition(narrow.readingAnchorVisibility(at: firstVisible, onPage: visiblePage, in: exposure) == true,
+            precondition(narrow.readingAnchorVisibility(at: firstVisible, onPage: visiblePage, in: exposure.bookRect) == true,
                          "The clipped note anchor must be visible after changing text size and viewport")
             precondition(narrow.pages.indices.map { narrow.visibleText(onPage: $0) }.joined() == chapter.text.string)
         }
@@ -32728,7 +32728,7 @@ struct ReaderLibraryTests {
         let size = CGSize(width: 320, height: 320)
         let appearance = ReaderWebAppearance(columns: .single)
         let layout = try EBookLayout(package: book, chapter: chapter,
-                                         configuration: .init(viewport: size, appearance: appearance))
+                                         configuration: .init(viewport: size.bookSize, appearance: appearance))
         let scale = 4
         func bitmap() -> CGContext {
             let context = CGContext(data: nil, width: Int(size.width) * scale, height: Int(size.height) * scale,
@@ -32763,8 +32763,8 @@ struct ReaderLibraryTests {
             let l = NSMaxRange(pair) - 1
             let descenderRect = layout.selectionRects(for: descender..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let descenderInk = ink(in: after, rect: descenderRect)
-            let uprightInk = ink(in: after, rect: lRect)
+            let descenderInk = ink(in: after, rect: descenderRect.platformRect)
+            let uprightInk = ink(in: after, rect: lRect.platformRect)
             precondition(!descenderInk.isEmpty && !uprightInk.isEmpty, "Missing vertical glyphs in \(writingMode)")
             precondition(descenderRect.midY < lRect.midY)
             precondition(abs(descenderRect.midX - lRect.midX) < 0.5)
@@ -33226,7 +33226,7 @@ struct ReaderLibraryTests {
             guard let layout = session.layout, session.presentation != original, layout.chapter.spineIndex == index else {
                 preconditionFailure("Expected spine item \(index), got \(String(describing: session.layout?.chapter.spineIndex))")
             }
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == count + 1)
         }
@@ -33316,7 +33316,7 @@ struct ReaderLibraryTests {
                 preconditionFailure("\(example.name): navigation did not mount the second chapter")
             }
             if entry != nil { precondition(writes.count == originalWrites, "\(example.name): a jump requires viewport confirmation") }
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where writes.count == originalWrites { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == originalWrites + 1 && writes.last?.resource == "chapter-2.xhtml", example.name)
             if let entry {
@@ -33887,7 +33887,7 @@ struct ReaderLibraryTests {
         precondition(EBookAnchor.resolve(restoredBookmark.location, in: restoredChapter, revision: book.id) == range)
         precondition(EBookAnchor.resolve(marks[0].location, in: restoredChapter, revision: book.id) == range)
         let layout = try EBookLayout(package: parsed, chapter: restoredChapter,
-            configuration: .init(viewport: CGSize(width: 410, height: 460), appearance: .init(textSize: 150, columns: .single)))
+            configuration: .init(viewport: .init(width: 410, height: 460), appearance: .init(textSize: 150, columns: .single)))
         let page = layout.pageIndex(forLogicalOffset: point.lowerBound)!
         precondition(layout.visibleText(onPage: page).contains(phrase))
         precondition(!layout.selectionRects(for: range, onPage: page).isEmpty)
@@ -34649,7 +34649,7 @@ struct ReaderLibraryTests {
             let package = try EPUBPackage(file: file)
             let chapter = try package.chapter(at: 0)
             let layout = try EBookLayout(package: package, chapter: chapter,
-                                              configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled)))
+                                              configuration: .init(viewport: viewport.bookSize, appearance: .init(flow: .scrolled)))
             precondition(layout.writingMode == mode && layout.pages.count == 1)
             let progressPages = layout.progressPages()
             precondition(progressPages.count == layout.pages.count)
@@ -34670,7 +34670,7 @@ struct ReaderLibraryTests {
             }
             precondition(offset > 0)
             precondition(layout.continuousLeadingOffset(forLogicalOffset: 0, onPage: 0, mode: mode) == nil)
-            var view = compact
+            var view = compact.platformRect
             switch mode {
             case .horizontal:
                 view.origin.y += offset
@@ -34681,7 +34681,7 @@ struct ReaderLibraryTests {
             case .verticalRightToLeft:
                 view.size.width -= offset
             }
-            precondition(layout.continuousAnchorOffset(onPage: 0, in: view) == saved)
+            precondition(layout.continuousAnchorOffset(onPage: 0, in: view.bookRect) == saved)
             let nextCharacter = saved + 1
             let box = layout.selectionRects(for: nextCharacter..<(nextCharacter + 1), onPage: 0).first!
             let exposed = box.insetBy(dx: box.width * 0.22, dy: box.height * 0.22)
@@ -34695,7 +34695,7 @@ struct ReaderLibraryTests {
             case .verticalRightToLeft:
                 trailingMargin = CGRect(x: compact.minX, y: 0, width: 2, height: compact.height)
             }
-            precondition(layout.continuousAnchorOffset(onPage: 0, in: trailingMargin) == nil)
+            precondition(layout.continuousAnchorOffset(onPage: 0, in: trailingMargin.bookRect) == nil)
         }
 
         let artwork = try makeEPUB(in: root, name: "Continuous Fixed Paper", chapterMarkup: """
@@ -34708,7 +34708,7 @@ struct ReaderLibraryTests {
             let chapter = try publication.chapter(at: section)
             for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
                 let layout = try EBookLayout(package: publication, chapter: chapter,
-                    configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled, fixedZoom: zoom)))
+                    configuration: .init(viewport: viewport.bookSize, appearance: .init(flow: .scrolled, fixedZoom: zoom)))
                 let paper = layout.fixedPageBounds(onPage: 0)!
                 let canvas = layout.pages[0].size
                 let anchor = ReaderPagePoint(x: 0.42, y: 0.56)
@@ -34730,13 +34730,13 @@ struct ReaderLibraryTests {
                     }
                     let offset = layout.continuousLeadingOffset(forFixedPoint: anchor, onPage: 0, mode: mode)!
                     precondition(abs(offset - expected) < 0.001)
-                    let exposure = CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4).intersection(crop)
-                    guard let found = layout.visibleFixedPoint(onPage: 0, in: exposure) else {
+                    let exposure = CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4).intersection(crop.platformRect)
+                    guard let found = layout.visibleFixedPoint(onPage: 0, in: exposure.bookRect) else {
                         preconditionFailure("The same page point must be visible through the continuous crop")
                     }
                     precondition(abs(found.x - anchor.x) < 0.001 && abs(found.y - anchor.y) < 0.001)
                     if section == 0 {
-                        precondition(layout.graphicalLink(at: point, onPage: 0) == .book(.init(path: chapter.reference.path,
+                        precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == .book(.init(path: chapter.reference.path,
                                                                                             fragment: "inset")))
                     }
                 }
@@ -35294,7 +35294,7 @@ struct ReaderLibraryTests {
             for size in [100, 140] {
                 appearance.textSize = size
                 let layout = try EBookLayout(package: package, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 340, height: 360), appearance: appearance))
+                    configuration: .init(viewport: .init(width: 340, height: 360), appearance: appearance))
                 for (offset, id) in ["first", "second"].enumerated() {
                     guard case .ruby(let match) = chapter.searchTarget(for: partial[offset]),
                           case .ruby(let whole) = chapter.searchTarget(for: full[offset]),
@@ -35310,15 +35310,15 @@ struct ReaderLibraryTests {
                     let fullRect = wholeRects[0]
                     precondition(fullRect.insetBy(dx: -0.01, dy: -0.01).contains(matchRect))
                     precondition(mode == "horizontal-tb" ? matchRect.width < fullRect.width : matchRect.height < fullRect.height)
-                    let hit = layout.hit(at: CGPoint(x: matchRect.midX, y: matchRect.midY), onPage: page)
+                    let hit = layout.hit(at: .init(x: matchRect.midX, y: matchRect.midY), onPage: page)
                     precondition(hit?.isRuby == true && hit?.source.path.starts(with: match.path) == true)
                     precondition(layout.searchTargetVisibility(.ruby(match), onPage: page, in: matchRect) == true)
                     guard let body = layout.selectionRects(for: bodyRange, onPage: page).first else {
                         preconditionFailure("Missing ruby base rectangles")
                     }
                     let baseViewport = CGRect(x: body.midX - 0.25, y: body.midY - 0.25, width: 0.5, height: 0.5)
-                    precondition(layout.searchTargetVisibility(.body(bodyRange), onPage: page, in: baseViewport) == true)
-                    precondition(layout.searchTargetVisibility(.ruby(match), onPage: page, in: baseViewport) == false)
+                    precondition(layout.searchTargetVisibility(.body(bodyRange), onPage: page, in: baseViewport.bookRect) == true)
+                    precondition(layout.searchTargetVisibility(.ruby(match), onPage: page, in: baseViewport.bookRect) == false)
                 }
             }
         }
@@ -35363,9 +35363,9 @@ struct ReaderLibraryTests {
                 }
             }
             let index = session.pageIndex
-            let visible = CGRect(origin: .zero, size: layout.pages[index].size)
+            let visible = CGRect(origin: .zero, size: layout.pages[index].size.platformSize)
             session.showReadingViewport(visible, for: session.presentation)
-            let blocks = layout.accessibilityBlocks(onPage: index, in: visible)
+            let blocks = layout.accessibilityBlocks(onPage: index, in: visible.bookRect)
             precondition(blocks.map(\.label) == ["Notes index", "Before", "chapter note", "then", "chapter note", "and", "online reference", "."])
             let links = blocks.filter { $0.link != nil }
             precondition(links.count == 4 && links[0].headingLevel == 1)
@@ -35381,7 +35381,7 @@ struct ReaderLibraryTests {
             }
             let linkFrame = links[1].frame
             let crop = CGRect(x: linkFrame.midX - 1, y: linkFrame.midY - 1, width: 2, height: 2)
-            let cropped = layout.accessibilityBlocks(onPage: index, in: crop).filter { $0.link != nil }
+            let cropped = layout.accessibilityBlocks(onPage: index, in: crop.bookRect).filter { $0.link != nil }
             precondition(cropped.map(\.id) == [links[1].id])
             let web = links[3].link!
             guard case .text(let webHit) = web.activation else { preconditionFailure("Missing external text link action") }
@@ -35397,7 +35397,7 @@ struct ReaderLibraryTests {
                 preconditionFailure("Activating the link did not open the note")
             }
             precondition(locations.count == initialWrites)
-            session.showReadingViewport(CGRect(origin: .zero, size: noteLayout.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: noteLayout.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -35407,7 +35407,7 @@ struct ReaderLibraryTests {
             guard let restored = session.layout, restored.chapter.spineIndex == 0 else {
                 preconditionFailure("The history action did not return to the source")
             }
-            session.showReadingViewport(CGRect(origin: .zero, size: restored.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: restored.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -35442,9 +35442,9 @@ struct ReaderLibraryTests {
                                location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
             let layout = session.layout!
             let page = session.pageIndex
-            let visible = CGRect(origin: .zero, size: layout.pages[page].size)
+            let visible = CGRect(origin: .zero, size: layout.pages[page].size.platformSize)
             session.showReadingViewport(visible, for: session.presentation)
-            let images = layout.accessibilityBlocks(onPage: page, in: visible).filter(\.isImage)
+            let images = layout.accessibilityBlocks(onPage: page, in: visible.bookRect).filter(\.isImage)
             precondition(images.map(\.label) == ["Reference plate", "Online plate"] && images[0].id != images[1].id,
                          "Missing the two separately linked image roles, fixed \(fixed): \(images.map(\.label))")
             precondition(images.compactMap { $0.link?.destination } == [target, .web(external)])
@@ -35453,7 +35453,7 @@ struct ReaderLibraryTests {
                 guard case .graphic = link.activation else { preconditionFailure("Missing graphic action") }
                 precondition((link.point != nil) == fixed)
                 let center = CGPoint(x: graphic.frame.midX, y: graphic.frame.midY)
-                precondition(layout.graphicalLink(at: center, onPage: page) == link.destination)
+                precondition(layout.graphicalLink(at: center.bookPoint, onPage: page) == link.destination)
             }
             let online = images[1].link!
             session.tapLink(online.destination, on: layout, point: online.point)
@@ -35464,7 +35464,7 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
             guard let note = session.layout, note.chapter.spineIndex == 1 else { preconditionFailure("Graphic link did not open the note") }
             precondition(locations.count == initialWrites)
-            session.showReadingViewport(CGRect(origin: .zero, size: note.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: note.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -35472,7 +35472,7 @@ struct ReaderLibraryTests {
             session.navigate("back", "")
             for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
             guard let source = session.layout, source.chapter.spineIndex == 0 else { preconditionFailure("Graphic link history did not return") }
-            session.showReadingViewport(CGRect(origin: .zero, size: source.pages[session.pageIndex].size), for: session.presentation)
+            session.showReadingViewport(CGRect(origin: .zero, size: source.pages[session.pageIndex].size.platformSize), for: session.presentation)
             for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -35495,12 +35495,12 @@ struct ReaderLibraryTests {
             let chapter = try book.chapter(at: 0)
             for size in [100, 155] {
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 270, height: 280), appearance: .init(textSize: size, columns: .single)))
+                    configuration: .init(viewport: .init(width: 270, height: 280), appearance: .init(textSize: size, columns: .single)))
                 let blocks = layout.pages.indices.flatMap { index in
-                    let viewport = CGRect(origin: .zero, size: layout.pages[index].size)
-                    let blocks = layout.accessibilityBlocks(onPage: index, in: viewport)
+                    let viewport = CGRect(origin: .zero, size: layout.pages[index].size.platformSize)
+                    let blocks = layout.accessibilityBlocks(onPage: index, in: viewport.bookRect)
                     precondition(!blocks.isEmpty, "Missing blocks in \(mode) at \(size), page \(index)")
-                    precondition(blocks.allSatisfy { viewport.contains($0.frame) })
+                    precondition(blocks.allSatisfy { viewport.bookRect.contains($0.frame) })
                     return blocks
                 }
                 let headings = blocks.filter { $0.headingLevel != nil }
@@ -35517,8 +35517,8 @@ struct ReaderLibraryTests {
                 precondition(spoken == wholePageText && spoken.contains("東京(とうきょう)"))
                 let first = blocks[0]
                 let crop = CGRect(x: first.frame.midX - 0.5, y: first.frame.midY - 0.5, width: 1, height: 1)
-                let clipped = layout.accessibilityBlocks(onPage: 0, in: crop)
-                precondition(clipped.count == 1 && clipped[0].source == first.source && clipped[0].frame == crop)
+                let clipped = layout.accessibilityBlocks(onPage: 0, in: crop.bookRect)
+                precondition(clipped.count == 1 && clipped[0].source == first.source && clipped[0].frame == crop.bookRect)
             }
         }
         print("Native EPUB accessibility exposes source-order paragraphs, heading levels, ruby and clipped focus frames")
@@ -35568,7 +35568,7 @@ struct ReaderLibraryTests {
             let bodyHits = try await library.searchIndexedText("京都市", in: index, unit: nil, limit: 8)
             precondition(bodyHits.count == 1)
             let layout = try EBookLayout(package: package, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 370, height: 420), appearance: .init(columns: .single)))
+                configuration: .init(viewport: .init(width: 370, height: 420), appearance: .init(columns: .single)))
             for (reading, id, base) in expected {
                 let hits = try await library.searchIndexedText(ReaderSearchText.normalize(reading), in: index, unit: nil, limit: 8)
                 guard hits.count == 1, case .ruby(let match) = chapter.searchTarget(for: hits[0]),
@@ -35606,7 +35606,7 @@ struct ReaderLibraryTests {
                 .replacingOccurrences(of: "甲重乙重丙。", with: "甲重 (chóng)乙重 (zhòng)丙。")
             for size in [100, 155] {
                 let layout = try EBookLayout(package: book, chapter: chapter,
-                    configuration: .init(viewport: CGSize(width: 265, height: 275), appearance: .init(textSize: size, columns: .single)))
+                    configuration: .init(viewport: .init(width: 265, height: 275), appearance: .init(textSize: size, columns: .single)))
                 precondition(layout.pages.count > 1)
                 let labels = layout.pages.indices.map { layout.accessibilityText(onPage: $0) }.joined()
                 precondition(labels == expected, "Ruby speech order in \(mode) at \(size)")
@@ -35624,7 +35624,7 @@ struct ReaderLibraryTests {
         let fixedFile = try makeEPUB(in: root, name: "Fixed ruby speech", chapterMarkup: fixedMarkup, fixedLayout: true)
         let fixedBook = try EPUBPackage(file: fixedFile)
         let fixedChapter = try fixedBook.chapter(at: 0)
-        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 340, height: 380), appearance: .init(columns: .single))
+        let configuration = EBookLayout.Configuration(viewport: .init(width: 340, height: 380), appearance: .init(columns: .single))
         let fixed = try EBookLayout(package: fixedBook, chapter: fixedChapter, configuration: configuration)
         precondition(fixed.accessibilityText(onPage: 0) == "\(spoken)\nDiagram\n終頁")
         precondition(fixed.visibleText(onPage: 0) == fixedChapter.text.string)
@@ -35648,7 +35648,7 @@ struct ReaderLibraryTests {
         let match = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
         let index = table.pageIndex(forLogicalOffset: reading.base.lowerBound)!
         let rect = table.rubySearchRects(for: match, onPage: index).first!
-        let hit = table.tableHit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
+        let hit = table.tableHit(at: .init(x: rect.midX, y: rect.midY), onPage: index)
         precondition(hit?.isRuby == true && hit?.source.path.starts(with: reading.path) == true)
         print("Native ruby accessibility retained reading order across pagination, fixed-page alternatives and table continuations")
     }
@@ -35860,8 +35860,8 @@ struct ReaderLibraryTests {
         func render(_ chapter: EBookChapter, in book: EPUBPackage, size: CGSize,
                     zoom: ReaderWebAppearance.FixedZoom) throws -> (EBookLayout, CGContext) {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
-            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                configuration: .init(viewport: size.bookSize, appearance: .init(fixedZoom: zoom)))
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
             layout.draw(page: 0, in: bitmap)
             return (layout, bitmap)
         }
@@ -35881,18 +35881,18 @@ struct ReaderLibraryTests {
                                    (45,285,red), (115,285,paper)] {
                 check(bitmap, point(CGFloat(x), CGFloat(y)), color)
             }
-            precondition(layout.graphicalLink(at: point(30,20), onPage: 0) == expectedLink)
-            precondition(layout.graphicalLink(at: point(150,76), onPage: 0) == expectedLink)
-            precondition(layout.imagePreview(at: point(220,28), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: point(208,140), onPage: 0) == nil)
-            let image = layout.imagePreview(at: point(150,76), onPage: 0)
+            precondition(layout.graphicalLink(at: point(30,20).bookPoint, onPage: 0) == expectedLink)
+            precondition(layout.graphicalLink(at: point(150,76).bookPoint, onPage: 0) == expectedLink)
+            precondition(layout.imagePreview(at: point(220,28).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(208,140).bookPoint, onPage: 0) == nil)
+            let image = layout.imagePreview(at: point(150,76).bookPoint, onPage: 0)
             precondition(image?.reference.path == imagePath)
             if mode == .actualSize {
                 let preview = await image?.load()
                 precondition(preview?.width == 2048 && preview?.height == 1024)
             }
             precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "wide")!) != nil)
-            precondition(layout.sourceCharacter(at: point(40,52), onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: point(40,52).bookPoint, onPage: 0) == nil)
         }
 
         let xhtml = """
@@ -36027,9 +36027,9 @@ struct ReaderLibraryTests {
             func draw(_ index: Int) throws -> (EBookLayout, CGPoint, CGFloat, CGContext) {
                 let layout = try EBookLayout(package: package, chapter: package.chapter(at: index), configuration: configuration)
                 let frame = layout.fixedPageBounds(onPage: 0)!
-                let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+                let image = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: sRGB)
                 layout.draw(page: 0, in: image)
-                return (layout, frame.origin, frame.width / 600, image)
+                return (layout, frame.origin.platformPoint, CGFloat(frame.width / 600), image)
             }
             func color(_ drawing: (EBookLayout, CGPoint, CGFloat, CGContext), _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
                 let (_, origin, scale, image) = drawing
@@ -36053,14 +36053,14 @@ struct ReaderLibraryTests {
             precondition(color(first, 436, 55) == red)
             precondition(color(first, 514, 55) == green, "A data SVG should not resolve relative archive paths")
             let target = EBookChapter.Link.book(.init(path: "chapter-2.xhtml"))
-            precondition(layout.graphicalLink(at: project(60, 60), onPage: 0) == target)
-            precondition(layout.graphicalLink(at: project(60, 30), onPage: 0) == nil)
-            precondition(layout.graphicalLink(at: project(50, 318), onPage: 0) == nil)
-            let rasterPreview = await layout.imagePreview(at: project(60, 60), onPage: 0)?.load()
-            let vectorPreview = await layout.imagePreview(at: project(514, 55), onPage: 0)?.load()
+            precondition(layout.graphicalLink(at: project(60, 60).bookPoint, onPage: 0) == target)
+            precondition(layout.graphicalLink(at: project(60, 30).bookPoint, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(50, 318).bookPoint, onPage: 0) == nil)
+            let rasterPreview = await layout.imagePreview(at: project(60, 60).bookPoint, onPage: 0)?.load()
+            let vectorPreview = await layout.imagePreview(at: project(514, 55).bookPoint, onPage: 0)?.load()
             precondition(rasterPreview?.width == 16 && vectorPreview != nil)
-            precondition(layout.imagePreview(at: project(50, 175), onPage: 0) == nil)
-            precondition(layout.imagePreview(at: project(50, 240), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: project(50, 175).bookPoint, onPage: 0) == nil)
+            precondition(layout.imagePreview(at: project(50, 240).bookPoint, onPage: 0) == nil)
             precondition(layout.accessibilityText(onPage: 0).contains("Inline image unavailable"))
             precondition(layout.accessibilityText(onPage: 0).contains("Wrong image type"))
             let second = try draw(1)
@@ -36079,7 +36079,7 @@ struct ReaderLibraryTests {
             precondition(chapter.elements.compactMap(\.image).contains(ref))
             let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: .init(width: 640, height: 480), appearance: .init(fixedZoom: .actualSize)))
-            let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+            let image = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: sRGB)
             layout.draw(page: 0, in: image)
             let offset = 240 * image.bytesPerRow + 320 * 4
             let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
@@ -36178,7 +36178,7 @@ struct ReaderLibraryTests {
                 func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                     CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
                 }
-                let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+                let image = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: sRGB)
                 layout.draw(page: 0, in: image)
                 let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
                 func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: Bool? = nil) {
@@ -36188,9 +36188,9 @@ struct ReaderLibraryTests {
                     precondition(actual == expected, "Page \(index + 1) at \(x), \(y): \(actual), expected \(expected)")
                     if let link {
                         let target = EBookChapter.Link.book(.init(path: index == 0 ? "chapter-2.xhtml" : "chapter.svg"))
-                        precondition(layout.graphicalLink(at: point, onPage: 0) == (link ? target : nil),
+                        precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == (link ? target : nil),
                                      "Unexpected link on page \(index + 1) at \(x), \(y)")
-                        precondition((layout.imagePreview(at: point, onPage: 0) != nil) == link,
+                        precondition((layout.imagePreview(at: point.bookPoint, onPage: 0) != nil) == link,
                                      "Unexpected preview on page \(index + 1) at \(x), \(y)")
                     }
                 }
@@ -36239,9 +36239,9 @@ struct ReaderLibraryTests {
                     let caption = chapter.element(withFragment: "caption")!.range
                     let cell = layout.selectionRects(for: caption.lowerBound..<(caption.lowerBound + 1), onPage: 0).first!
                     let point = CGPoint(x: cell.midX, y: cell.midY)
-                    precondition(layout.sourceCharacter(at: point, onPage: 0).map(caption.overlaps) == true)
-                    precondition(layout.graphicalLink(at: point, onPage: 0) == nil)
-                    precondition(layout.imagePreview(at: point, onPage: 0) == nil)
+                    precondition(layout.sourceCharacter(at: point.bookPoint, onPage: 0).map(caption.overlaps) == true)
+                    precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == nil)
+                    precondition(layout.imagePreview(at: point.bookPoint, onPage: 0) == nil)
                 }
             }
         }
@@ -36326,7 +36326,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 510, height: 375), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], target: Int?) {
@@ -36335,7 +36335,7 @@ struct ReaderLibraryTests {
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == color, "Unexpected paint at \(x), \(y): \(actual), expected \(color)")
                 let link = target.map { EBookChapter.Link.book(.init(path: "chapter-\($0).xhtml")) }
-                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link, "Unexpected link at \(x), \(y)")
             }
             let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255]
             check(83, 60, color: red, target: 2)
@@ -36414,7 +36414,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 540, height: 315), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -36437,9 +36437,9 @@ struct ReaderLibraryTests {
             check(280, 180, color: green)
             check(370, 205, color: white)
             check(495, 160, color: blue)
-            precondition(layout.graphicalLink(at: point(75, 75), onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
+            precondition(layout.graphicalLink(at: point(75, 75).bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
             precondition(layout.visibleText(onPage: 0).contains("Atlas image views"))
-            if let preview = layout.imagePreview(at: point(205, 75), onPage: 0) {
+            if let preview = layout.imagePreview(at: point(205, 75).bookPoint, onPage: 0) {
                 precondition(preview.reference.fragment == "mountains")
                 guard let image = await preview.load() else { preconditionFailure("SVG view preview failed") }
                 precondition(image.width == image.height)
@@ -36471,8 +36471,8 @@ struct ReaderLibraryTests {
             precondition(EBookFixedPage.path(source) == nil)
         }
         let numbers = EBookFixedPage.path("M.5.6 L2e1+4e0 30-3 L4. 2.")!
-        precondition(numbers.currentPoint == CGPoint(x: 4, y: 2))
-        precondition(numbers.boundingBoxOfPath == CGRect(x: 0.5, y: -3, width: 29.5, height: 7))
+        precondition(numbers.currentPoint == .init(x: 4, y: 2))
+        precondition(numbers.boundingBoxOfPath.platformRect == CGRect(x: 0.5, y: -3, width: 29.5, height: 7))
         let packedArc = EBookFixedPage.path("M2 8a10 6 0 0119-4")!
         precondition(abs(packedArc.currentPoint.x - 21) < 0.001 && abs(packedArc.currentPoint.y - 4) < 0.001)
         precondition(EBookFixedPage.path(String(repeating: " ", count: 256 * 1024 + 1)) == nil)
@@ -36531,7 +36531,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 480, height: 300), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 560
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: EBookChapter.Link? = nil) {
@@ -36539,7 +36539,7 @@ struct ReaderLibraryTests {
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == expected, "Unexpected path pixel at \(x), \(y): \(actual), expected \(expected)")
-                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link, "Unexpected link at \(x), \(y)")
             }
             check(80, 65, red, link: destinationLink)
             check(175, 65, white)
@@ -36632,7 +36632,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 528, height: 330), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 640
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: EBookChapter.Link? = nil) {
@@ -36640,7 +36640,7 @@ struct ReaderLibraryTests {
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == expected, "Unexpected styled path pixel at \(x), \(y): \(actual), expected \(expected)")
-                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected styled path link at \(x), \(y)")
+                precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link, "Unexpected styled path link at \(x), \(y)")
             }
             check(65, 60, red, link: target)
             check(65, 115, white)
@@ -36757,7 +36757,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 510, height: 357), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -36768,13 +36768,13 @@ struct ReaderLibraryTests {
                 let offset = Int(p.y) * context.bytesPerRow + Int(p.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == color, "Unexpected object pixel at \(x), \(y): \(actual), expected \(color)")
-                precondition(layout.graphicalLink(at: p, onPage: 0) == destination)
+                precondition(layout.graphicalLink(at: p.bookPoint, onPage: 0) == destination)
             }
             check(80, 57, color: [0, 255, 0], destination: link)
             check(218, 57, color: [255, 0, 0])
             check(350, 57, color: [0, 255, 0])
             check(77, 287, color: [0, 255, 0])
-            let preview = layout.imagePreview(at: point(80, 57), onPage: 0)!
+            let preview = layout.imagePreview(at: point(80, 57).bookPoint, onPage: 0)!
             precondition(preview.reference == reference && preview.description == "Green illustration")
             let image = await preview.load()
             precondition(image != nil)
@@ -36868,7 +36868,7 @@ struct ReaderLibraryTests {
                 configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
             let frame = layout.fixedPageBounds(onPage: 0)!
             let scale = frame.width / 600
-            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let context = FormulaBitmap.make(size: layout.pages[0].size.platformSize, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             layout.draw(page: 0, in: context)
             let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
             func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], linked: Bool = false) {
@@ -36876,7 +36876,7 @@ struct ReaderLibraryTests {
                 let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
                 let actual = (0..<3).map { pixels[offset + $0] }
                 precondition(actual == color, "Unexpected SVG effect at \(x), \(y): \(actual), expected \(color)")
-                if linked { precondition(layout.graphicalLink(at: point, onPage: 0) == link) }
+                if linked { precondition(layout.graphicalLink(at: point.bookPoint, onPage: 0) == link) }
             }
             check(55, 65, color: red, linked: true)
             check(105, 65, color: white)
@@ -36943,9 +36943,9 @@ struct ReaderLibraryTests {
         let native = await EBookSession.canOpenNative(file: file, format: .epub)
         precondition(native)
         precondition(chapter.searchPassages() == ["Packaged artwork"])
-        let config = EBookLayout.Configuration(viewport: CGSize(width: 420, height: 340), appearance: .init(fixedZoom: .actualSize))
+        let config = EBookLayout.Configuration(viewport: .init(width: 420, height: 340), appearance: .init(fixedZoom: .actualSize))
         let layout = try EBookLayout(package: package, chapter: chapter, configuration: config)
-        let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+        let buffer = FormulaBitmap.make(size: layout.pages[0].size.platformSize)
         layout.draw(page: 0, in: buffer)
         let artwork = CGPoint(x: 24, y: 56)
         let paper = [246, 229, 241]
@@ -36964,8 +36964,8 @@ struct ReaderLibraryTests {
                    position: CGPoint(x: artwork.x + CGFloat(x), y: artwork.y + CGFloat(y)), expected: color)
         }
         let tap = CGPoint(x: artwork.x + 133, y: artwork.y + 36)
-        precondition(layout.graphicalLink(at: tap, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-        let preview = await layout.imagePreview(at: tap, onPage: 0)?.load()
+        precondition(layout.graphicalLink(at: tap.bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+        let preview = await layout.imagePreview(at: tap.bookPoint, onPage: 0)?.load()
         let bitmap = preview!
         let previewData = bitmap.dataProvider!.data!
         let bytes = CFDataGetBytePtr(previewData)!
@@ -36979,10 +36979,10 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let session = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { session.stop() }
-        session.setViewport(config.viewport)
+        session.setViewport(config.viewport.platformSize)
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: config.appearance,
                            location: { _, _, _ in }, restored: nil, external: { _ in })
-        precondition(session.layout?.imagePreview(at: tap, onPage: 0)?.reference.path == "art/composite.svg")
+        precondition(session.layout?.imagePreview(at: tap.bookPoint, onPage: 0)?.reference.path == "art/composite.svg")
         print("Nested packaged SVG and XHTML images preserved raster references, repeated children, clipping, cyclic gaps, previews and host links")
     }
 

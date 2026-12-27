@@ -30,14 +30,14 @@ extension EBookLayout {
         let page = pages[index]
         context.saveGState()
         defer { context.restoreGState() }
-        let sheet = CGRect(origin: .zero, size: page.size)
+        let sheet = CGRect(origin: .zero, size: page.size.cg)
         context.clip(to: sheet)
         if fillsPaper {
             context.setFillColor(EBookTypography.background(configuration.appearance.theme))
             context.fill(sheet)
         }
         if let table = page.table {
-            context.clip(to: table.frame)
+            context.clip(to: table.frame.cg)
             let origin = tableViewport?.contentOrigin ?? table.frame.origin
             context.translateBy(x: origin.x, y: origin.y)
             drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch, screen: screen)
@@ -51,7 +51,7 @@ extension EBookLayout {
         drawFlowBoxes(onPage: index, in: context)
         for table in page.inlineTables {
             context.saveGState()
-            context.clip(to: table.frame)
+            context.clip(to: table.frame.cg)
             context.translateBy(x: table.frame.minX, y: table.frame.minY)
             drawTableGrid(table.fragment, in: context)
             context.restoreGState()
@@ -132,15 +132,15 @@ extension EBookLayout {
     private func drawTableGrid(_ fragment: EBookTableLayout.Fragment, in context: CGContext,
                                insetOuterBorder: Bool = false) {
         let visible = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
-        tableGridPaints(fragment, visible: visible, insetOuterBorder: insetOuterBorder) { paint in
+        tableGridPaints(fragment, visible: visible.pageRect, insetOuterBorder: insetOuterBorder) { paint in
             switch paint {
             case .fill(let color, let rect):
                 context.setFillColor(color)
-                context.fill(rect)
+                context.fill(rect.cg)
             case .stroke(let color, let rect, let width):
                 context.setStrokeColor(color)
                 context.setLineWidth(width)
-                context.stroke(rect)
+                context.stroke(rect.cg)
             }
         }
     }
@@ -155,7 +155,7 @@ extension EBookLayout {
     private func drawRubyMatch(_ match: EBookChapter.RubySearchMatch?, page: Int, in context: CGContext) {
         guard let match else { return }
         context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
-        context.fill(rubySearchRects(for: match, onPage: page))
+        context.fill(rubySearchRects(for: match, onPage: page).map(\.cg))
     }
 }
 

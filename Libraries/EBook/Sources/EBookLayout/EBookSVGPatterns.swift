@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGPatterns.swift
  * @brief 解析 SVG `<pattern>` 重复图案绘制服务器并执行光栅化平铺绘制。
@@ -45,13 +49,13 @@ final class EBookSVGPatterns {
         /// @brief 沿模板链合并后的图案几何与变换属性字典。
         let attributes: [String: String]
         /// @brief 可选的 `viewBox` 矩形。
-        let viewBox: CGRect?
+        let viewBox: Rect2D?
         /// @brief 平铺单元格的位置与尺寸单位（`patternUnits`）。
         fileprivate let units: Units
         /// @brief 图案内部图形坐标单位（`patternContentUnits`）。
         fileprivate let contentUnits: Units
         /// @brief 解析后的 `patternTransform` 仿射变换矩阵。
-        let transform: CGAffineTransform
+        let transform: Affine2D
 
         /**
          * @brief 计算图案在指定宿主边界盒和视口下的单个平铺单元几何配置。
@@ -60,12 +64,12 @@ final class EBookSVGPatterns {
          * @param viewport 当前 SVG 视口矩形。
          * @return 合法的平铺单元 `Tile`；若宽高非正、边界退化或变换出现非有限值则返回 `nil`。
          */
-        func tile(in bounds: CGRect, viewport: CGRect) -> Tile? {
+        func tile(in bounds: Rect2D, viewport: Rect2D) -> Tile? {
             let objectUnits = units == .objectBoundingBox
-            let basis = objectUnits ? CGRect(x: 0, y: 0, width: 1, height: 1) : viewport
+            let basis = objectUnits ? Rect2D(x: 0, y: 0, width: 1, height: 1) : viewport
             guard !basis.isEmpty, !objectUnits || !bounds.isEmpty,
                   viewBox != nil || contentUnits != .objectBoundingBox || !bounds.isEmpty else { return nil }
-            func position(_ key: String, extent: CGFloat, origin: CGFloat) -> CGFloat {
+            func position(_ key: String, extent: Double, origin: Double) -> Double {
                 guard let value = attributes[key] else { return 0 }
                 let offset = EBookFixedPage.length(value, relative: extent) ?? 0
                 return offset + (value.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("%") ? origin : 0)
@@ -73,19 +77,19 @@ final class EBookSVGPatterns {
             let width = EBookFixedPage.length(attributes["width"], relative: basis.width) ?? 0
             let height = EBookFixedPage.length(attributes["height"], relative: basis.height) ?? 0
             guard width > 0, height > 0 else { return nil }
-            let raw = CGRect(x: position("x", extent: basis.width, origin: basis.minX),
+            let raw = Rect2D(x: position("x", extent: basis.width, origin: basis.minX),
                              y: position("y", extent: basis.height, origin: basis.minY), width: width, height: height)
             let basisTransform = objectUnits
-                ? CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
+                ? Affine2D(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
                 : .identity
             let rect = raw.applying(basisTransform)
             let paint = basisTransform.inverted().concatenating(transform).concatenating(basisTransform)
             guard !rect.isEmpty, [rect.minX, rect.minY, rect.width, rect.height,
                                   paint.a, paint.b, paint.c, paint.d, paint.tx, paint.ty].allSatisfy(\.isFinite) else { return nil }
             let objectContent = contentUnits == .objectBoundingBox
-            let contentViewport = viewBox ?? (objectContent ? CGRect(x: 0, y: 0, width: 1, height: 1) : viewport)
+            let contentViewport = viewBox ?? (objectContent ? Rect2D(x: 0, y: 0, width: 1, height: 1) : viewport)
             let contentTransform = viewBox == nil && objectContent
-                ? CGAffineTransform(scaleX: bounds.width, y: bounds.height) : .identity
+                ? Affine2D(scaleX: bounds.width, y: bounds.height) : .identity
             return Tile(rect: rect, transform: paint, contentViewport: contentViewport, contentTransform: contentTransform)
         }
     }
@@ -95,13 +99,13 @@ final class EBookSVGPatterns {
      */
     struct Tile {
         /// @brief 图案单元在宿主坐标系下的矩形位置与尺寸。
-        let rect: CGRect
+        let rect: Rect2D
         /// @brief 应用到整个平铺网格的图案变换矩阵。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 图案内部内容排版所使用的参考视口。
-        let contentViewport: CGRect
+        let contentViewport: Rect2D
         /// @brief 无 `viewBox` 且内容使用 `objectBoundingBox` 时的内容缩放变换。
-        let contentTransform: CGAffineTransform
+        let contentTransform: Affine2D
     }
 
     /**
@@ -109,13 +113,13 @@ final class EBookSVGPatterns {
      */
     struct Paint {
         /// @brief 单个平铺单元的逻辑矩形。
-        let rect: CGRect
+        let rect: Rect2D
         /// @brief 从图案局部坐标系映射到目标绘制坐标系的仿射变换。
-        let transform: CGAffineTransform
+        let transform: Affine2D
         /// @brief 构成单个图案单元的固定页面绘制图层数组。
         let layers: [EBookFixedPage.Layer]
         /// @brief 应用于平铺填充的整体不透明度。
-        let opacity: CGFloat
+        let opacity: Double
 
         /**
          * @brief 将图案单元按当前设备像素密度光栅化并在裁切区域内平铺绘制。
@@ -127,7 +131,7 @@ final class EBookSVGPatterns {
         func draw(in context: CGContext, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             guard !layers.isEmpty, opacity > 0 else { return }
-            let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
+            let device = transform.concatenating(context.bookDevice)
             let densityX = hypot(device.a, device.b)
             let densityY = hypot(device.c, device.d)
             let targetWidth = max(1, rect.width * densityX)
@@ -135,20 +139,20 @@ final class EBookSVGPatterns {
             guard densityX.isFinite, densityY.isFinite, densityX > 0, densityY > 0,
                   targetWidth.isFinite, targetHeight.isFinite else { return }
             let limit = max(1, min(pixelLimit ?? 1_048_576, 1_048_576))
-            let reduction = min(1, 2048 / targetWidth, 2048 / targetHeight, sqrt(CGFloat(limit) / targetWidth / targetHeight))
+            let reduction = min(1, 2048 / targetWidth, 2048 / targetHeight, sqrt(Double(limit) / targetWidth / targetHeight))
             let width = max(1, Int((targetWidth * reduction).rounded(.down)))
             let height = max(1, Int((targetHeight * reduction).rounded(.down)))
             guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
                   let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                          space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                                              | CGBitmapInfo.byteOrder32Big.rawValue) else { return }
-            bitmap.translateBy(x: 0, y: CGFloat(height))
-            bitmap.scaleBy(x: CGFloat(width) / rect.width, y: -CGFloat(height) / rect.height)
-            EBookFixedPage.drawLayers(layers, in: bitmap, scale: max(CGFloat(width) / rect.width, CGFloat(height) / rect.height),
+            bitmap.translateBy(x: 0, y: Double(height))
+            bitmap.scaleBy(x: Double(width) / rect.width, y: -Double(height) / rect.height)
+            EBookFixedPage.drawLayers(layers, in: bitmap, scale: max(Double(width) / rect.width, Double(height) / rect.height),
                                           maskPixels: max(1, limit / 2), drawImage: drawImage)
             guard let image = bitmap.makeImage() else { return }
             // Minified cells are averaged along the subpixel axes before tiling.
-            let step = CGSize(width: max(rect.width, 1 / densityX), height: max(rect.height, 1 / densityY))
+            let step = Size2D(width: max(rect.width, 1 / densityX), height: max(rect.height, 1 / densityY))
             guard step.width.isFinite, step.height.isFinite else { return }
             context.concatenate(transform)
             context.translateBy(x: rect.minX, y: rect.minY + step.height)
@@ -167,8 +171,8 @@ final class EBookSVGPatterns {
          * @param step 逻辑坐标系中的水平与垂直重复步长。
          * @param context 已设置图案变换与不透明度的目标上下文。
          */
-        private func fill(with image: CGImage, step: CGSize, in context: CGContext) {
-            let visible = context.boundingBoxOfClipPath
+        private func fill(with image: CGImage, step: Size2D, in context: CGContext) {
+            let visible = context.bookClip
             guard !visible.isEmpty, [visible.minX, visible.minY, visible.maxX, visible.maxY].allSatisfy(\.isFinite) else { return }
             var tile = image
             var period = step
@@ -180,7 +184,7 @@ final class EBookSVGPatterns {
                 let down = Int(min(1024, max(1, ceil(rows / 64))))
                 let cellWidth = min(image.width, 1024 / across)
                 let cellHeight = min(image.height, 1024 / down)
-                let cell = CGRect(x: 0, y: 0, width: cellWidth, height: cellHeight)
+                let cell = Rect2D(x: 0, y: 0, width: Double(cellWidth), height: Double(cellHeight))
                 if let atlas = CGContext(data: nil, width: cellWidth * across, height: cellHeight * down,
                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
@@ -188,7 +192,7 @@ final class EBookSVGPatterns {
                     atlas.draw(image, in: cell, byTiling: true)
                     if let shelf = atlas.makeImage() {
                         tile = shelf
-                        period = CGSize(width: step.width * CGFloat(across), height: step.height * CGFloat(down))
+                        period = Size2D(width: step.width * Double(across), height: step.height * Double(down))
                     }
                 }
             }
@@ -200,17 +204,17 @@ final class EBookSVGPatterns {
             guard countX.isFinite, countY.isFinite, countX > 0, countY > 0 else { return }
             if countX * countY > 16_384 {
                 // Keep drawing bounded for extreme transforms that expose an unusually large tile grid.
-                context.draw(tile, in: CGRect(origin: CGPoint(x: firstX * period.width, y: firstY * period.height),
+                context.draw(tile, in: Rect2D(origin: Point2D(x: firstX * period.width, y: firstY * period.height),
                                               size: period), byTiling: true)
                 return
             }
             context.setShouldAntialias(false)
             // Place each repeat at its authored coordinate so fractional device spacing never accumulates drift.
             for row in 0..<Int(countY) {
-                let y = (firstY + CGFloat(row)) * period.height
+                let y = (firstY + Double(row)) * period.height
                 for column in 0..<Int(countX) {
-                    let x = (firstX + CGFloat(column)) * period.width
-                    context.draw(tile, in: CGRect(origin: CGPoint(x: x, y: y), size: period))
+                    let x = (firstX + Double(column)) * period.width
+                    context.draw(tile, in: Rect2D(origin: Point2D(x: x, y: y), size: period))
                 }
             }
         }
@@ -240,12 +244,12 @@ final class EBookSVGPatterns {
      * @param inheritedKeys 需要沿图案祖先继承的属性名集合。
      * @return 若无需外部校验或图案内容完全受支持则返回 `true`，否则返回 `false`。
      */
-    func supportsPaint(_ value: String?, viewport: CGSize, inheritedKeys: Set<String>) -> Bool {
+    func supportsPaint(_ value: String?, viewport: Size2D, inheritedKeys: Set<String>) -> Bool {
         guard let value, let address = EBookCSS.address(in: value[...]),
               let definition = definition(for: address.url, inheritedKeys: inheritedKeys, chain: []) else { return true }
         guard definition.scope.chapter.reference.path != page.chapter.reference.path else { return true }
         let size = definition.viewBox?.size ?? (definition.contentUnits == .objectBoundingBox
-                                                ? CGSize(width: 1, height: 1) : viewport)
+                                                ? Size2D(width: 1, height: 1) : viewport)
         if size.width == 0 || size.height == 0 { return true }
         return EBookFixedPage.supportsMaskContent(in: definition.scope, root: definition.source, viewport: size)
     }
@@ -291,7 +295,7 @@ final class EBookSVGPatterns {
         }
         guard let units = Units(rawValue: attributes["patternUnits"] ?? "objectBoundingBox"),
               let contentUnits = Units(rawValue: attributes["patternContentUnits"] ?? "userSpaceOnUse") else { return nil }
-        let transform: CGAffineTransform
+        let transform: Affine2D
         if let raw = attributes["patternTransform"], raw != "none" {
             guard let value = EBookFixedPage.affine(raw), value.a * value.d != value.b * value.c else { return nil }
             transform = value

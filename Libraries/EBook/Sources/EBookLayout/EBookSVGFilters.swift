@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGFilters.swift
  * @brief 实现 SVG 滤镜图元链与 CSS 滤镜函数的解析、执行计划生成以及离屏光栅化求值。
@@ -58,7 +62,7 @@ final class EBookSVGFilters {
      */
     enum ImageArtwork {
         /// @brief 外部位图或图像资源及其绘制矩形。
-        case resource(EBookReference, CGRect)
+        case resource(EBookReference, Rect2D)
         /// @brief 内联 SVG 元素片段展开后的矢量图层列表与文本排布器。
         case fragment([EBookFixedPage.Layer])
 
@@ -70,7 +74,7 @@ final class EBookSVGFilters {
          * @param budget 内部嵌套遮罩允许使用的最大像素预算。
          * @param drawImage 绘制图像资源的回调闭包。
          */
-        func draw(in context: CGContext, scale: CGFloat, budget: Int, drawImage: EBookFixedPage.DrawImage?) {
+        func draw(in context: CGContext, scale: Double, budget: Int, drawImage: EBookFixedPage.DrawImage?) {
             switch self {
             case let .resource(reference, frame):
                 drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true, .auto)
@@ -83,7 +87,7 @@ final class EBookSVGFilters {
     }
 
     /// @brief 加载 `feImage` 引用内容的回调类型（参数依次为图像引用、目标框、视口尺寸与坐标变换）。
-    typealias LoadImage = (ImageReference, CGRect, CGSize, CGAffineTransform) throws -> ImageArtwork?
+    typealias LoadImage = (ImageReference, Rect2D, Size2D, Affine2D) throws -> ImageArtwork?
 
     /**
      * @brief 单个滤镜步骤对应的具体像素运算操作。
@@ -92,19 +96,19 @@ final class EBookSVGFilters {
         /// @brief 原样透传输入图像（用于退化或无效卷积回退）。
         case passthrough
         /// @brief CSS `blur()` 使用的全画布盒式近似模糊。
-        case blur(CGSize)
+        case blur(Size2D)
         /// @brief SVG `feGaussianBlur` 高斯模糊（支持边缘采样模式）。
-        case gaussianBlur(CGSize, RasterEdge)
+        case gaussianBlur(Size2D, RasterEdge)
         /// @brief SVG `feConvolveMatrix` 空间卷积矩阵滤波。
         case convolution(Convolution)
         /// @brief SVG `feDiffuseLighting` / `feSpecularLighting` 光照着色。
         case lighting(Lighting)
         /// @brief SVG `feMorphology` 形态学膨胀（`dilate`）或腐蚀（`erode`）。
-        case morphology(radius: CGSize, dilates: Bool)
+        case morphology(radius: Size2D, dilates: Bool)
         /// @brief SVG `feDisplacementMap` 基于通道的像素置换映射。
-        case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
+        case displacement(scale: Size2D, horizontal: Channel, vertical: Channel)
         /// @brief SVG `feOffset` 像素平移偏移。
-        case offset(CGSize)
+        case offset(Size2D)
         /// @brief SVG `feFlood` 纯色填充。
         case flood(CGColor)
         /// @brief SVG `feImage` 图像导入。
@@ -124,7 +128,7 @@ final class EBookSVGFilters {
         /// @brief SVG `feMerge` 多输入图层叠加合并。
         case merge
         /// @brief SVG `feDropShadow` 或 CSS `drop-shadow()` 投影效果。
-        case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
+        case shadow(offset: Size2D, deviation: Size2D, color: CGColor)
 
         /// @brief 估算该操作在每个像素上的相对计算开销权重，用于动态缩放离屏光栅像素预算。
         var pixelWork: Int {
@@ -185,10 +189,10 @@ final class EBookSVGFilters {
              * @param range 有效像素索引范围。
              * @param edge 越界时的边缘扩展策略。
              */
-            init(_ position: CGFloat, within range: Range<Int>, edge: RasterEdge) {
-                let start = CGFloat(range.lowerBound)
-                let end = CGFloat(range.upperBound)
-                let local: CGFloat
+            init(_ position: Double, within range: Range<Int>, edge: RasterEdge) {
+                let start = Double(range.lowerBound)
+                let end = Double(range.upperBound)
+                let local: Double
                 switch edge {
                 case .duplicate:
                     local = min(end - 1, max(start, position))
@@ -203,7 +207,7 @@ final class EBookSVGFilters {
                 let next = index + 1
                 lower = range.contains(index) ? index : (edge == .wrap ? range.lowerBound : -1)
                 upper = range.contains(next) ? next : (edge == .wrap ? range.lowerBound : -1)
-                fraction = Float(local - CGFloat(index))
+                fraction = Float(local - Double(index))
             }
         }
 
@@ -224,7 +228,7 @@ final class EBookSVGFilters {
         /// @brief 是否仅对 RGB 执行卷积并保留原始 Alpha（`preserveAlpha`）。
         let preserveAlpha: Bool
         /// @brief 可选的自定义卷积步长（`kernelUnitLength`）。
-        var spacing: CGSize?
+        var spacing: Size2D?
     }
 
     /**
@@ -274,9 +278,9 @@ final class EBookSVGFilters {
         /// @brief 镜面高光指数（`specularExponent`）；漫反射光照时为 `nil`。
         let specularExponent: Double?
         /// @brief 可选的法线差分采样步长（`kernelUnitLength`）。
-        let spacing: CGSize?
+        let spacing: Size2D?
         /// @brief 当 `primitiveUnits` 为 `objectBoundingBox` 时记录的目标对象包围盒。
-        var objectBounds: CGRect?
+        var objectBounds: Rect2D?
 
         /**
          * @brief 将三维双精度向量归一化为单位向量；零向量或非有限值时返回 `.zero`。
@@ -324,9 +328,9 @@ final class EBookSVGFilters {
         /// @brief 是否启用平铺无缝拼接模式（`stitchTiles="stitch"`）。
         let stitches: Bool
         /// @brief 基础空间频率（水平与垂直方向）。
-        var frequency: CGSize
+        var frequency: Size2D
         /// @brief 噪声采样坐标原点（`objectBoundingBox` 模式下对齐对象包围盒原点）。
-        var origin = CGPoint.zero
+        var origin = Point2D.zero
 
         /**
          * @brief 按 SVG 规范的伪随机序列初始化噪声排列表与四通道梯度向量表。
@@ -337,7 +341,7 @@ final class EBookSVGFilters {
          * @param fractal 是否采用 `fractalNoise` 模式。
          * @param stitches 是否启用瓦片边缘无缝拼接。
          */
-        init(frequency: CGSize, seed: Int64, octaves: Int, fractal: Bool, stitches: Bool) {
+        init(frequency: Size2D, seed: Int64, octaves: Int, fractal: Bool, stitches: Bool) {
             self.frequency = frequency
             // Beyond 12 octaves the remaining amplitude is below one step of the raster's 8-bit channels.
             self.octaves = min(12, octaves)
@@ -388,12 +392,12 @@ final class EBookSVGFilters {
          * @param frequency 当前轴的基础噪声频率。
          * @return 按倍频程索引组织的一维采样数组表。
          */
-        func samples(count: Int, first: CGFloat, spacing: CGFloat, start: CGFloat, size: CGFloat,
-                     frequency: CGFloat) -> [[AxisSample]] {
+        func samples(count: Int, first: Double, spacing: Double, start: Double, size: Double,
+                     frequency: Double) -> [[AxisSample]] {
             let cycles = frequency * size
             let lowCycles = floor(cycles)
             let highCycles = ceil(cycles)
-            let period: CGFloat
+            let period: Double
             if stitches, cycles.isFinite, cycles > 0, size > 0 {
                 period = lowCycles > 0 && cycles / lowCycles < highCycles / cycles ? lowCycles : highCycles
             } else {
@@ -401,18 +405,18 @@ final class EBookSVGFilters {
             }
             let base = period > 0 ? period / size : frequency
             return (0..<octaves).map { octave in
-                let multiplier = CGFloat(1 << octave)
+                let multiplier = Double(1 << octave)
                 let density = base * multiplier
                 let repeatLength = period * multiplier
                 let endOfTile = floor(start * density + repeatLength)
-                func index(_ coordinate: CGFloat) -> Int {
+                func index(_ coordinate: Double) -> Int {
                     let wrapped = repeatLength > 0 && coordinate >= endOfTile ? coordinate - repeatLength : coordinate
-                    let residue = wrapped.truncatingRemainder(dividingBy: CGFloat(Self.latticeSize))
+                    let residue = wrapped.truncatingRemainder(dividingBy: Double(Self.latticeSize))
                     guard residue.isFinite else { return 0 }
                     return Int(residue) & (Self.latticeSize - 1)
                 }
                 return (0..<count).map { offset in
-                    let position = (first + CGFloat(offset) * spacing) * density
+                    let position = (first + Double(offset) * spacing) * density
                     guard position.isFinite else { return AxisSample(lower: 0, upper: 0, fraction: 0) }
                     let lower = floor(position)
                     return AxisSample(lower: index(lower), upper: index(lower + 1), fraction: Float(position - lower))
@@ -575,13 +579,13 @@ final class EBookSVGFilters {
          * @param defaults 属性缺省时使用的默认矩形。
          * @return 解算后的有效矩形；宽高非正或非有限值时返回 `.null`。
          */
-        func resolve(in extent: CGRect, units: Units, defaults: CGRect) -> CGRect {
+        func resolve(in extent: Rect2D, units: Units, defaults: Rect2D) -> Rect2D {
             let left = x.flatMap { Self.length($0, extent: extent.width, units: units) }.map { $0 + extent.minX } ?? defaults.minX
             let top = y.flatMap { Self.length($0, extent: extent.height, units: units) }.map { $0 + extent.minY } ?? defaults.minY
             let width = width.flatMap { Self.length($0, extent: extent.width, units: units) } ?? defaults.width
             let height = height.flatMap { Self.length($0, extent: extent.height, units: units) } ?? defaults.height
             guard [left, top, width, height].allSatisfy(\.isFinite), width > 0, height > 0 else { return .null }
-            return CGRect(x: left, y: top, width: width, height: height)
+            return Rect2D(x: left, y: top, width: width, height: height)
         }
 
         /**
@@ -592,7 +596,7 @@ final class EBookSVGFilters {
          * @param units 单位空间类型。
          * @return 解析后的长度数值；格式无效时返回 `nil`。
          */
-        private static func length(_ source: String, extent: CGFloat, units: Units) -> CGFloat? {
+        private static func length(_ source: String, extent: Double, units: Units) -> Double? {
             let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
             if units == .objectBoundingBox, !value.hasSuffix("%") {
                 return EBookSVGFilters.number(value).map { $0 * extent }
@@ -672,7 +676,7 @@ final class EBookSVGFilters {
             /// @brief 针对 `feImage` 预加载好的图像载体；其他步骤为 `nil`。
             let artwork: ImageArtwork?
             /// @brief 根据默认子区域计算当前步骤实际子区域的闭包。
-            let region: (CGRect) -> CGRect
+            let region: (Rect2D) -> Rect2D
         }
 
         /**
@@ -680,7 +684,7 @@ final class EBookSVGFilters {
          */
         fileprivate struct Pass {
             /// @brief 当前阶段在元素局部坐标系下的滤镜作用区域。
-            let region: CGRect
+            let region: Rect2D
             /// @brief 当前阶段内部按顺序执行的图元步骤列表。
             let steps: [Step]
             /// @brief 当前阶段输入准备使用的色彩插值空间是否为线性 RGB。
@@ -688,13 +692,13 @@ final class EBookSVGFilters {
         }
 
         /// @brief 所有滤镜阶段区域的并集，决定统一离屏光栅网格的覆盖范围。
-        fileprivate let region: CGRect
+        fileprivate let region: Rect2D
         /// @brief 从元素局部坐标系到页面坐标系的仿射变换。
-        fileprivate let transform: CGAffineTransform
+        fileprivate let transform: Affine2D
         /// @brief 串联执行的滤镜阶段列表。
         fileprivate let passes: [Pass]
         /// @brief 最终滤镜输出在页面坐标系下与裁剪区求交后的可见边界。
-        let bounds: CGRect
+        let bounds: Rect2D
 
         /**
          * @brief 光栅化源内容、依次执行所有滤镜阶段并将结果绘制回目标图形上下文。
@@ -705,9 +709,9 @@ final class EBookSVGFilters {
          * @param source 在离屏位图上绘制原始被滤镜元素的回调（参数为位图上下文、缩放倍率与像素预算）。
          */
         func draw(in context: CGContext, limit: Int?, drawImage: EBookFixedPage.DrawImage?,
-                  source: (CGContext, CGFloat, Int) -> Void) {
-            guard !bounds.isEmpty, bounds.intersects(context.boundingBoxOfClipPath), let first = passes.first else { return }
-            let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
+                  source: (CGContext, Double, Int) -> Void) {
+            guard !bounds.isEmpty, bounds.intersects(context.bookClip), let first = passes.first else { return }
+            let device = transform.concatenating(context.bookDevice)
             // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
             let work = passes.reduce(0) { total, pass in
                 total + max(1, pass.steps.reduce(0) { $0 + $1.operation.pixelWork })
@@ -766,11 +770,11 @@ final class EBookSVGFilters {
                     case .result(let index): return results[index]
                     }
                 }
-                let defaultRegion: CGRect
+                let defaultRegion: Rect2D
                 if case .tile = step.operation {
                     defaultRegion = pass.region
                 } else {
-                    let inputRegion = inputs.reduce(CGRect.null) { $0.union($1.region) }
+                    let inputRegion = inputs.reduce(Rect2D.null) { $0.union($1.region) }
                     defaultRegion = inputRegion.isNull ? pass.region : inputRegion
                 }
                 let primitive = step.region(defaultRegion)
@@ -799,7 +803,7 @@ final class EBookSVGFilters {
         /// @brief 光栅化结果位图；区域为空或输出透明时为 `nil`。
         let image: CGImage?
         /// @brief 该光栅图像对应的有效局部坐标矩形。
-        let region: CGRect
+        let region: Rect2D
     }
 
     /**
@@ -812,17 +816,17 @@ final class EBookSVGFilters {
      * @param region 离屏光栅化覆盖的局部坐标区域。
      * @param limit 可选的外部离屏像素预算上限。
      */
-    static func drawBlurredShape(_ path: CGPath, color: CGColor, deviation: CGFloat, in context: CGContext,
-                                 region: CGRect, limit: Int?) {
+    static func drawBlurredShape(_ path: BookPath, color: CGColor, deviation: Double, in context: CGContext,
+                                 region: Rect2D, limit: Int?) {
         let budget = min(limit ?? 2_097_152, 2_097_152)
-        guard let raster = RasterGrid.bounded(region: region, device: context.userSpaceToDeviceSpaceTransform,
+        guard let raster = RasterGrid.bounded(region: region, device: context.bookDevice,
                                               budget: budget, linearRGB: false) else { return }
         let source = raster.render(in: region) { bitmap in
             bitmap.setFillColor(color)
             bitmap.addPath(path)
             bitmap.fillPath()
         }
-        let result = raster.blur(source, deviation: CGSize(width: deviation, height: deviation))
+        let result = raster.blur(source, deviation: Size2D(width: deviation, height: deviation))
         raster.draw(result, in: context)
     }
 
@@ -831,7 +835,7 @@ final class EBookSVGFilters {
      */
     private struct RasterGrid {
         /// @brief 网格覆盖的局部坐标矩形。
-        let region: CGRect
+        let region: Rect2D
         /// @brief 离屏位图像素宽度。
         let width: Int
         /// @brief 离屏位图像素高度。
@@ -839,11 +843,11 @@ final class EBookSVGFilters {
         /// @brief 是否使用线性 sRGB 工作色彩空间。
         let linearRGB: Bool
         /// @brief 水平方向每局部坐标单位对应的像素数。
-        var scaleX: CGFloat { CGFloat(width) / region.width }
+        var scaleX: Double { Double(width) / region.width }
         /// @brief 垂直方向每局部坐标单位对应的像素数。
-        var scaleY: CGFloat { CGFloat(height) / region.height }
+        var scaleY: Double { Double(height) / region.height }
         /// @brief 像素空间下的完整位图矩形 `(0, 0, width, height)`。
-        private var pixels: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+        private var pixels: Rect2D { Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)) }
         /// @brief 与 `linearRGB` 对应的 Core Graphics 工作色彩空间。
         private var colorSpace: CGColorSpace {
             CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
@@ -858,11 +862,11 @@ final class EBookSVGFilters {
          * @param linearRGB 初始工作空间是否为线性 RGB。
          * @return 区域与预算合法时返回 `RasterGrid`，否则返回 `nil`。
          */
-        static func bounded(region: CGRect, device: CGAffineTransform, budget: Int, linearRGB: Bool) -> Self? {
+        static func bounded(region: Rect2D, device: Affine2D, budget: Int, linearRGB: Bool) -> Self? {
             let width = region.width * hypot(device.a, device.b)
             let height = region.height * hypot(device.c, device.d)
             guard width.isFinite, height.isFinite, width > 0, height > 0, budget > 0 else { return nil }
-            let density = min(1, 4096 / width, 4096 / height, sqrt(CGFloat(budget) / width / height))
+            let density = min(1, 4096 / width, 4096 / height, sqrt(Double(budget) / width / height))
             return Self(region: region, width: max(1, Int(width * density)), height: max(1, Int(height * density)),
                         linearRGB: linearRGB)
         }
@@ -895,9 +899,9 @@ final class EBookSVGFilters {
          * @param content 在配置好变换的位图上下文中执行的绘制闭包。
          * @return 绘制生成的 `CGImage`；区域为空或无法分配位图时返回 `nil`。
          */
-        func render(in output: CGRect, _ content: (CGContext) -> Void) -> CGImage? {
+        func render(in output: Rect2D, _ content: (CGContext) -> Void) -> CGImage? {
             guard !output.isEmpty, let bitmap = bitmap() else { return nil }
-            bitmap.translateBy(x: 0, y: CGFloat(height))
+            bitmap.translateBy(x: 0, y: Double(height))
             bitmap.scaleBy(x: scaleX, y: -scaleY)
             bitmap.translateBy(x: -region.minX, y: -region.minY)
             bitmap.clip(to: output)
@@ -912,12 +916,12 @@ final class EBookSVGFilters {
          * @param context 目标 Core Graphics 上下文。
          * @param offset 可选的局部坐标系平移偏移量。
          */
-        func draw(_ image: CGImage?, in context: CGContext, offset: CGSize = .zero) {
+        func draw(_ image: CGImage?, in context: CGContext, offset: Size2D = .zero) {
             guard let image else { return }
             context.saveGState()
             context.translateBy(x: region.minX + offset.width, y: region.maxY + offset.height)
             context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(origin: .zero, size: region.size))
+            context.draw(image, in: Rect2D(origin: .zero, size: region.size))
             context.restoreGState()
         }
 
@@ -947,7 +951,7 @@ final class EBookSVGFilters {
          * @param primitive 图元自身声明的完整子区域（供湍流平铺等使用）。
          * @return 求值生成的 `CGImage`；无输出时返回 `nil`。
          */
-        func evaluate(_ operation: Operation, inputs: [Raster], output: CGRect, primitive: CGRect) -> CGImage? {
+        func evaluate(_ operation: Operation, inputs: [Raster], output: Rect2D, primitive: Rect2D) -> CGImage? {
             switch operation {
             case .passthrough:
                 return render(in: output) { draw(inputs[0].image, in: $0) }
@@ -1032,7 +1036,7 @@ final class EBookSVGFilters {
          * @param adjust 接收非预乘 RGBA 向量并返回变换后向量的闭包。
          * @return 颜色调整后的 `CGImage`。
          */
-        private func adjustColor(_ input: Raster, output: CGRect, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
+        private func adjustColor(_ input: Raster, output: Rect2D, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
             mapPixels(input.image, output: output) { premultiplied, _ in
                 // SVG color transforms take straight channel values. Transparent samples have no color.
                 let alpha = premultiplied.w
@@ -1054,7 +1058,7 @@ final class EBookSVGFilters {
          * @param transform 逐像素变换函数，输入两个归一化预乘 RGBA 向量并返回输出向量。
          * @return 生成的位图图像；分配失败或输出为空时返回 `nil`。
          */
-        private func mapPixels(_ first: CGImage?, second: CGImage? = nil, output: CGRect,
+        private func mapPixels(_ first: CGImage?, second: CGImage? = nil, output: Rect2D,
                                _ transform: (SIMD4<Float>, SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
             guard !output.isEmpty, let target = bitmap(), let data = target.data else { return nil }
             if let first { target.draw(first, in: pixels) }
@@ -1094,8 +1098,8 @@ final class EBookSVGFilters {
          * @param rect 局部坐标系下的矩形。
          * @return 像素坐标系下的浮点矩形。
          */
-        private func pixelBounds(_ rect: CGRect) -> CGRect {
-            CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
+        private func pixelBounds(_ rect: Rect2D) -> Rect2D {
+            Rect2D(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
                    width: rect.width * scaleX, height: rect.height * scaleY)
         }
 
@@ -1105,7 +1109,7 @@ final class EBookSVGFilters {
          * @param rect 局部坐标系下的矩形。
          * @return 像素空间内的整数有效矩形。
          */
-        private func pixelRect(_ rect: CGRect) -> CGRect {
+        private func pixelRect(_ rect: Rect2D) -> Rect2D {
             pixelBounds(rect).integral.intersection(pixels)
         }
 
@@ -1117,7 +1121,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 卷积后的位图图像；无法分配或区域为空时返回 `nil`。
          */
-        private func convolve(_ input: Raster, kernel: Convolution, output: CGRect) -> CGImage? {
+        private func convolve(_ input: Raster, kernel: Convolution, output: Rect2D) -> CGImage? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
                   let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -1126,14 +1130,14 @@ final class EBookSVGFilters {
             let inputExtent = input.region.isEmpty ? .null : pixelRect(input.region)
             let stepX = kernel.spacing.map { $0.width * scaleX } ?? 1
             let stepY = kernel.spacing.map { $0.height * scaleY } ?? 1
-            guard (stepX * CGFloat(kernel.columns)).isFinite, (stepY * CGFloat(kernel.rows)).isFinite else {
+            guard (stepX * Double(kernel.columns)).isFinite, (stepY * Double(kernel.rows)).isFinite else {
                 return render(in: output) { draw(input.image, in: $0) }
             }
             if let image = input.image { source.draw(image, in: pixels) }
             let xRange = Int(extent.minX)..<Int(extent.maxX)
             let yRange = Int(extent.minY)..<Int(extent.maxY)
-            func samples(_ range: Range<Int>, in inputRange: Range<Int>, offset: Int, spacing: CGFloat) -> [Convolution.Sample] {
-                range.map { Convolution.Sample(CGFloat($0) + CGFloat(offset) * spacing, within: inputRange, edge: kernel.edge) }
+            func samples(_ range: Range<Int>, in inputRange: Range<Int>, offset: Int, spacing: Double) -> [Convolution.Sample] {
+                range.map { Convolution.Sample(Double($0) + Double(offset) * spacing, within: inputRange, edge: kernel.edge) }
             }
             let horizontal: [[Convolution.Sample]]
             let vertical: [[Convolution.Sample]]
@@ -1213,12 +1217,12 @@ final class EBookSVGFilters {
              * @param step 差分步长（像素单位）。
              * @param range 输入图像在当前轴上的有效像素范围。
              */
-            init(_ index: Int, step: CGFloat, within range: Range<Int>) {
+            init(_ index: Int, step: Double, within range: Range<Int>) {
                 let inside = range.contains(index)
                 let edge: RasterEdge = inside ? .duplicate : .none
-                center = Convolution.Sample(CGFloat(index), within: range, edge: edge)
-                before = Convolution.Sample(CGFloat(index) - step, within: range, edge: edge)
-                after = Convolution.Sample(CGFloat(index) + step, within: range, edge: edge)
+                center = Convolution.Sample(Double(index), within: range, edge: edge)
+                before = Convolution.Sample(Double(index) - step, within: range, edge: edge)
+                after = Convolution.Sample(Double(index) + step, within: range, edge: edge)
                 beforeWeight = inside && index == range.lowerBound ? 0 : 1
                 afterWeight = inside && index == range.upperBound - 1 ? 0 : 1
                 let sides = beforeWeight + afterWeight
@@ -1241,7 +1245,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 光照着色生成的位图图像。
          */
-        private func illuminate(_ input: Raster, light: Lighting, output: CGRect) -> CGImage? {
+        private func illuminate(_ input: Raster, light: Lighting, output: Rect2D) -> CGImage? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
                   let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self),
@@ -1249,11 +1253,11 @@ final class EBookSVGFilters {
             else { return nil }
             let extent = pixelRect(output)
             guard !extent.isEmpty else { return nil }
-            let basis = light.objectBounds ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            let basis = light.objectBounds ?? Rect2D(x: 0, y: 0, width: 1, height: 1)
             guard !basis.isEmpty else { return render(in: output) { draw(input.image, in: $0) } }
             let densityX = basis.width * scaleX
             let densityY = basis.height * scaleY
-            let spacing = light.spacing ?? CGSize(width: 1 / densityX, height: 1 / densityY)
+            let spacing = light.spacing ?? Size2D(width: 1 / densityX, height: 1 / densityY)
             let stepX = spacing.width * densityX
             let stepY = spacing.height * densityY
             guard stepX.isFinite, stepY.isFinite else { return render(in: output) { draw(input.image, in: $0) } }
@@ -1288,7 +1292,7 @@ final class EBookSVGFilters {
             let rgb = SIMD3<Double>(Double(components[0]), Double(components[1]), Double(components[2]))
             for (row, y) in yRange.enumerated() {
                 let targetRow = targetBytes.advanced(by: y * target.bytesPerRow)
-                let pointY = Double((region.minY - basis.minY) / basis.height + (CGFloat(y) + 0.5) / densityY)
+                let pointY = Double((region.minY - basis.minY) / basis.height + (Double(y) + 0.5) / densityY)
                 for (column, x) in xRange.enumerated() {
                     var normal = eye
                     var depth = 0.0
@@ -1311,7 +1315,7 @@ final class EBookSVGFilters {
                             -light.surfaceScale * dy * v.derivative / h.smoothingWeight / Double(spacing.height), 1))
                         depth = light.surfaceScale * alpha(x, y)
                     }
-                    let pointX = Double((region.minX - basis.minX) / basis.width + (CGFloat(x) + 0.5) / densityX)
+                    let pointX = Double((region.minX - basis.minX) / basis.width + (Double(x) + 0.5) / densityX)
                     let ray = light.source.ray(at: SIMD3(pointX, pointY, depth))
                     let response: Double
                     if let exponent = light.specularExponent {
@@ -1342,7 +1346,7 @@ final class EBookSVGFilters {
          * @param tile 无缝拼接计算所依据的图元子区域。
          * @return 生成的噪声位图图像。
          */
-        private func texture(_ noise: Noise, output: CGRect, tile: CGRect) -> CGImage? {
+        private func texture(_ noise: Noise, output: Rect2D, tile: Rect2D) -> CGImage? {
             guard !output.isEmpty, let bitmap = bitmap(),
                   let buffer = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
             let extent = pixelRect(output)
@@ -1378,7 +1382,7 @@ final class EBookSVGFilters {
          * @param output 目标填充区域矩形。
          * @return 平铺后的位图图像。
          */
-        private func tile(_ input: Raster, output: CGRect) -> CGImage? {
+        private func tile(_ input: Raster, output: Rect2D) -> CGImage? {
             guard !input.region.isEmpty, !output.isEmpty, let image = input.image,
                   let source = bitmap(), let target = bitmap(),
                   let sourcePixels = source.data?.assumingMemoryBound(to: UInt32.self),
@@ -1386,14 +1390,14 @@ final class EBookSVGFilters {
             let extent = pixelRect(output)
             guard !extent.isEmpty else { return nil }
             source.draw(image, in: pixels)
-            func sampleIndices(_ range: Range<Int>, tileStart: CGFloat, tileLength: CGFloat, limit: Int) -> [Int] {
+            func sampleIndices(_ range: Range<Int>, tileStart: Double, tileLength: Double, limit: Int) -> [Int] {
                 let tileEnd = tileStart + tileLength
                 let firstFull = min(limit - 1, max(0, Int(ceil(tileStart))))
                 let lastFull = min(limit - 1, max(0, Int(floor(tileEnd)) - 1))
                 let center = min(limit - 1, max(0, Int(floor(tileStart + tileLength / 2))))
                 guard tileLength > 0, firstFull <= lastFull else { return Array(repeating: center, count: range.count) }
                 return range.map { index in
-                    let distance = (CGFloat(index) + 0.5 - tileStart).truncatingRemainder(dividingBy: tileLength)
+                    let distance = (Double(index) + 0.5 - tileStart).truncatingRemainder(dividingBy: tileLength)
                     let local = distance < 0 ? distance + tileLength : distance
                     // Discard fractional edge coverage from the input primitive's raster clip.
                     // Repeating those partially covered boundary pixels creates seams at non-integral zoom.
@@ -1428,18 +1432,18 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 形态学处理后的位图图像。
          */
-        private func morphology(_ image: CGImage?, radius: CGSize, dilates: Bool, output: CGRect) -> CGImage? {
+        private func morphology(_ image: CGImage?, radius: Size2D, dilates: Bool, output: Rect2D) -> CGImage? {
             guard let image, !output.isEmpty else { return nil }
-            let horizontal = Int(min(CGFloat(width - 1), floor(max(0, radius.width) * scaleX)))
-            let vertical = Int(min(CGFloat(height - 1), floor(max(0, radius.height) * scaleY)))
+            let horizontal = Int(min(Double(width - 1), floor(max(0, radius.width) * scaleX)))
+            let vertical = Int(min(Double(height - 1), floor(max(0, radius.height) * scaleY)))
             // A disabled primitive still converts the input to its working space and clips it.
             guard radius.width > 0, radius.height > 0, horizontal > 0 || vertical > 0 else {
                 return render(in: output) { draw(image, in: $0) }
             }
             // Samples beyond the finite source grid are transparent black. They only affect erosion.
             if !dilates, width <= 2 * horizontal || height <= 2 * vertical { return nil }
-            let valid = dilates ? output : output.intersection(region.insetBy(dx: CGFloat(horizontal) / scaleX,
-                                                                              dy: CGFloat(vertical) / scaleY))
+            let valid = dilates ? output : output.intersection(region.insetBy(dx: Double(horizontal) / scaleX,
+                                                                              dy: Double(vertical) / scaleY))
             guard !valid.isEmpty, let first = bitmap(), let second = bitmap(),
                   let firstData = first.data, let secondData = second.data else { return nil }
             first.draw(image, in: pixels)
@@ -1467,8 +1471,8 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 置换重采样后的位图图像。
          */
-        private func displace(_ image: CGImage?, using map: CGImage?, scale: CGSize,
-                              horizontal: Channel, vertical: Channel, output: CGRect) -> CGImage? {
+        private func displace(_ image: CGImage?, using map: CGImage?, scale: Size2D,
+                              horizontal: Channel, vertical: Channel, output: Rect2D) -> CGImage? {
             guard let image, !output.isEmpty else { return nil }
             // Only the displacement map uses color-interpolation-filters. Preserve the artwork's samples.
             let sourceGrid = workingSpace(linearRGB: image.colorSpace?.name == CGColorSpace.linearSRGB)
@@ -1516,11 +1520,11 @@ final class EBookSVGFilters {
          * @param deviation 像素单位的高斯标准差。
          * @return 长度为 3 的奇数窗口宽度数组。
          */
-        private static func blurBoxWidths(_ deviation: CGFloat) -> [Int] {
+        private static func blurBoxWidths(_ deviation: Double) -> [Int] {
             let sigma = min(1024, max(0, deviation))
             let ideal = sqrt(4 * sigma * sigma + 1)
             let lower = max(1, Int(ideal) | 1)
-            let low = CGFloat(lower > Int(ideal) ? lower - 2 : lower)
+            let low = Double(lower > Int(ideal) ? lower - 2 : lower)
             let smallCount = Int(((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4)).rounded())
             return (0..<3).map { max(1, Int(low) + ($0 < smallCount ? 0 : 2)) }
         }
@@ -1548,7 +1552,7 @@ final class EBookSVGFilters {
              * @param output 输出图像在当前轴上的整数像素范围。
              * @param edge 采样越界时的边缘扩展模式。
              */
-            init(deviation: CGFloat, input: Range<CGFloat>, output: Range<Int>, edge: RasterEdge) {
+            init(deviation: Double, input: Range<Double>, output: Range<Int>, edge: RasterEdge) {
                 let radius: Int
                 if deviation < 2 {
                     radius = Int(ceil(deviation * 3))
@@ -1583,7 +1587,7 @@ final class EBookSVGFilters {
                     case .duplicate:
                         return min(upper, max(lower, index))
                     case .wrap:
-                        let phase = (CGFloat(index) + 0.5 - input.lowerBound).truncatingRemainder(dividingBy: period)
+                        let phase = (Double(index) + 0.5 - input.lowerBound).truncatingRemainder(dividingBy: period)
                         let wrapped = input.lowerBound + (phase < 0 ? period + phase : phase)
                         return min(upper, max(lower, Int(floor(wrapped))))
                     }
@@ -1638,7 +1642,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 模糊后的位图图像。
          */
-        private func gaussianBlur(_ input: Raster, deviation: CGSize, edge: RasterEdge, output: CGRect) -> CGImage? {
+        private func gaussianBlur(_ input: Raster, deviation: Size2D, edge: RasterEdge, output: Rect2D) -> CGImage? {
             guard let image = input.image, !input.region.isEmpty, !output.isEmpty else { return nil }
             if deviation == .zero { return render(in: output) { draw(image, in: $0) } }
             let sourceBounds = pixelBounds(input.region).intersection(pixels)
@@ -1692,7 +1696,7 @@ final class EBookSVGFilters {
          * @param deviation 局部坐标系下的水平与垂直模糊标准差。
          * @return 模糊后的位图图像；无需模糊时直接返回原图。
          */
-        func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
+        func blur(_ image: CGImage?, deviation: Size2D) -> CGImage? {
             guard let image else { return nil }
             // The drop shadow and CSS blur operate on the full filter canvas.
             let horizontal = Self.blurBoxWidths(deviation.width * scaleX)
@@ -1781,8 +1785,8 @@ final class EBookSVGFilters {
      * @return 滤镜链有效且非空时返回 `Plan`，否则返回 `nil`。
      * @throws 当 `loadImage` 加载外部资源失败时重新抛出错误。
      */
-    func plan(for value: String?, bounds: CGRect, ink: CGRect? = nil, viewport: CGSize,
-              transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16, color: CGColor? = nil,
+    func plan(for value: String?, bounds: Rect2D, ink: Rect2D? = nil, viewport: Size2D,
+              transform: Affine2D, clip: Rect2D, em: Double = 16, color: CGColor? = nil,
               loadImage: LoadImage) throws -> Plan? {
         guard let effects = effects(value, em: em, color: color), !effects.isEmpty else { return nil }
         var previous = ink ?? bounds
@@ -1800,7 +1804,7 @@ final class EBookSVGFilters {
             previous = pass.region
             passes.append(pass)
         }
-        let region = passes.reduce(CGRect.null) { $0.union($1.region) }
+        let region = passes.reduce(Rect2D.null) { $0.union($1.region) }
         let determinant = transform.a * transform.d - transform.b * transform.c
         let valid = !previous.isEmpty && determinant.isFinite && determinant != 0
         let output = valid ? previous.applying(transform).intersection(clip) : .null
@@ -1817,20 +1821,20 @@ final class EBookSVGFilters {
      * @return 构建完成的 `Plan.Pass`。
      * @throws 当 `loadImage` 抛出错误时向外传递。
      */
-    private static func pass(for filter: Definition, bounds: CGRect, viewport: CGSize,
+    private static func pass(for filter: Definition, bounds: Rect2D, viewport: Size2D,
                              loadImage: LoadImage) throws -> Plan.Pass {
-        let sheet = CGRect(origin: .zero, size: viewport)
+        let sheet = Rect2D(origin: .zero, size: viewport)
         let basis = filter.units == .objectBoundingBox ? bounds : sheet
         let defaultRegion = basis.insetBy(dx: -0.1 * basis.width, dy: -0.1 * basis.height)
         let region = basis.isEmpty ? .null : filter.region.resolve(in: basis, units: filter.units, defaults: defaultRegion)
         let primitiveBasis = filter.primitiveUnits == .objectBoundingBox ? bounds : sheet
-        func dimensions(_ size: CGSize) -> CGSize {
+        func dimensions(_ size: Size2D) -> Size2D {
             guard filter.primitiveUnits == .objectBoundingBox else { return size }
             guard !bounds.isNull else { return .zero }
-            return CGSize(width: size.width * bounds.width, height: size.height * bounds.height)
+            return Size2D(width: size.width * bounds.width, height: size.height * bounds.height)
         }
         let steps = try filter.primitives.map { item -> Plan.Step in
-            let stepRegion: (CGRect) -> CGRect = {
+            let stepRegion: (Rect2D) -> Rect2D = {
                 item.region.resolve(in: primitiveBasis.isNull ? .zero : primitiveBasis,
                                     units: filter.primitiveUnits, defaults: $0)
             }
@@ -1851,7 +1855,7 @@ final class EBookSVGFilters {
             case .turbulence(var noise):
                 if filter.primitiveUnits == .objectBoundingBox {
                     noise.frequency = bounds.isEmpty ? .zero
-                        : CGSize(width: noise.frequency.width / bounds.width, height: noise.frequency.height / bounds.height)
+                        : Size2D(width: noise.frequency.width / bounds.width, height: noise.frequency.height / bounds.height)
                     noise.origin = bounds.isNull ? .zero : bounds.origin
                 }
                 operation = .turbulence(noise)
@@ -1865,8 +1869,8 @@ final class EBookSVGFilters {
                 let frame = stepRegion(region)
                 if frame.intersects(region) {
                     let usesBounds = filter.primitiveUnits == .objectBoundingBox
-                    let imageViewport = usesBounds ? CGSize(width: 1, height: 1) : viewport
-                    let map = usesBounds ? CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height,
+                    let imageViewport = usesBounds ? Size2D(width: 1, height: 1) : viewport
+                    let map = usesBounds ? Affine2D(a: bounds.width, b: 0, c: 0, d: bounds.height,
                                                               tx: bounds.minX, ty: bounds.minY) : .identity
                     artwork = try loadImage(reference, frame, imageViewport, map)
                 } else { artwork = nil }
@@ -1885,7 +1889,7 @@ final class EBookSVGFilters {
      * @param input 前一阶段输出的局部坐标矩形。
      * @return 考虑模糊半径或投影偏移后的输出区域矩形。
      */
-    private static func functionBounds(_ operation: Operation, input: CGRect) -> CGRect {
+    private static func functionBounds(_ operation: Operation, input: Rect2D) -> Rect2D {
         guard !input.isEmpty else { return .null }
         switch operation {
         case .blur(let deviation):
@@ -1908,7 +1912,7 @@ final class EBookSVGFilters {
      * @return 成功时返回效果列表（若存在缺失的 `<filter>` 引用则按规范返回空数组以禁用滤镜）；
      *         若语法非法、包含不支持的滤镜或超出步骤上限则返回 `nil`。
      */
-    private func effects(_ value: String?, em: CGFloat, color: CGColor?) -> [Effect]? {
+    private func effects(_ value: String?, em: Double, color: CGColor?) -> [Effect]? {
         guard let value, Self.usesFilter(value) else { return [] }
         guard value.utf8.count <= 16_384 else { return nil }
         var remaining = value.drop(while: \.isWhitespace)
@@ -1952,12 +1956,12 @@ final class EBookSVGFilters {
      * @param color 当前元素的 `currentColor`。
      * @return 对应的 `Operation`；函数名不受支持或参数非法时返回 `nil`。
      */
-    private static func cssOperation(_ name: String, arguments: Substring, em: CGFloat, color: CGColor?) -> Operation? {
+    private static func cssOperation(_ name: String, arguments: Substring, em: Double, color: CGColor?) -> Operation? {
         let argument = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         switch name {
         case "blur":
             guard let radius = argument.isEmpty ? 0 : cssLength(argument, em: em), radius >= 0 else { return nil }
-            return .blur(CGSize(width: radius, height: radius))
+            return .blur(Size2D(width: radius, height: radius))
         case "drop-shadow":
             return cssShadow(arguments, em: em, color: color)
         case "opacity":
@@ -2029,10 +2033,10 @@ final class EBookSVGFilters {
      * @param em 当前字体字号。
      * @return 换算后的 CSS 像素长度；格式无效或越界时返回 `nil`。
      */
-    private static func cssLength(_ source: String, em: CGFloat) -> CGFloat? {
+    private static func cssLength(_ source: String, em: Double) -> Double? {
         if number(source) == 0 { return 0 }
         let lower = source.lowercased()
-        let units: [(String, CGFloat)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("pc", 16),
+        let units: [(String, Double)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("pc", 16),
                                          ("in", 96), ("cm", 96 / 2.54), ("mm", 96 / 25.4), ("q", 96 / 101.6)]
         guard let unit = units.first(where: { lower.hasSuffix($0.0) }),
               let magnitude = number(String(lower.dropLast(unit.0.count))) else { return nil }
@@ -2046,10 +2050,10 @@ final class EBookSVGFilters {
      * @param source 角度参数字符串；空字符串或 `0` 返回 `0`。
      * @return 模 360 度后的角度值；语法无效时返回 `nil`。
      */
-    private static func cssDegrees(_ source: String) -> CGFloat? {
+    private static func cssDegrees(_ source: String) -> Double? {
         if source.isEmpty || number(source) == 0 { return 0 }
         let lower = source.lowercased()
-        let units: [(String, CGFloat)] = [("grad", 0.9), ("rad", 180 / .pi), ("deg", 1), ("turn", 360)]
+        let units: [(String, Double)] = [("grad", 0.9), ("rad", 180 / .pi), ("deg", 1), ("turn", 360)]
         guard let unit = units.first(where: { lower.hasSuffix($0.0) }),
               let magnitude = number(String(lower.dropLast(unit.0.count))) else { return nil }
         return (magnitude * unit.1).truncatingRemainder(dividingBy: 360)
@@ -2063,9 +2067,9 @@ final class EBookSVGFilters {
      * @param color 当前元素的 `currentColor`；为 `nil` 时默认不透明黑色。
      * @return 解析成功时返回 `.shadow` 操作，否则返回 `nil`。
      */
-    private static func cssShadow(_ source: Substring, em: CGFloat, color: CGColor?) -> Operation? {
+    private static func cssShadow(_ source: Substring, em: Double, color: CGColor?) -> Operation? {
         let current = color ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
-        var lengths: [CGFloat] = []
+        var lengths: [Double] = []
         var paint: CGColor?
         for word in EBookCSS.words(in: source) {
             let token = String(word)
@@ -2079,8 +2083,8 @@ final class EBookSVGFilters {
         guard (2...3).contains(lengths.count) else { return nil }
         let radius = lengths.count == 3 ? lengths[2] : 0
         guard radius >= 0 else { return nil }
-        return .shadow(offset: CGSize(width: lengths[0], height: lengths[1]),
-                       deviation: CGSize(width: radius, height: radius), color: paint ?? current)
+        return .shadow(offset: Size2D(width: lengths[0], height: lengths[1]),
+                       deviation: Size2D(width: radius, height: radius), color: paint ?? current)
     }
 
     /**
@@ -2248,7 +2252,7 @@ final class EBookSVGFilters {
                           let horizontal = Channel(values["xChannelSelector"] ?? values["xchannelselector"] ?? "A"),
                           let vertical = Channel(values["yChannelSelector"] ?? values["ychannelselector"] ?? "A") else { return nil }
                     inputs.append(other)
-                    operation = .displacement(scale: CGSize(width: scale, height: scale), horizontal: horizontal, vertical: vertical)
+                    operation = .displacement(scale: Size2D(width: scale, height: scale), horizontal: horizontal, vertical: vertical)
                 case "feoffset":
                     guard let offset = Self.offset(values, defaultValue: 0) else { return nil }
                     operation = .offset(offset)
@@ -2366,7 +2370,7 @@ final class EBookSVGFilters {
         } else {
             exponent = nil
         }
-        let spacing: CGSize?
+        let spacing: Size2D?
         if let length = values["kernelUnitLength"] ?? values["kernelunitlength"] {
             guard let size = sizePair(length, defaultValue: 0) else { return nil }
             spacing = size.width > 0 && size.height > 0 ? size : nil
@@ -2537,12 +2541,12 @@ final class EBookSVGFilters {
      * @brief 解析有限且绝对值不超过 `32_768` 的 SVG 数值字符串。
      *
      * @param value 待解析的数字字符串。
-     * @return 合法的 `CGFloat` 数值，否则返回 `nil`。
+     * @return 合法的 `Double` 数值，否则返回 `nil`。
      */
-    private static func number(_ value: String) -> CGFloat? {
+    private static func number(_ value: String) -> Double? {
         guard let number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)),
               number.isFinite, abs(number) <= 32_768 else { return nil }
-        return CGFloat(number)
+        return Double(number)
     }
 
     /**
@@ -2550,9 +2554,9 @@ final class EBookSVGFilters {
      *
      * @param value 属性原始字符串；为 `nil` 时使用默认值。
      * @param defaultValue 属性缺失时的水平与垂直默认标准差。
-     * @return 非负标准差 `CGSize`；格式非法或存在负值时返回 `nil`。
+     * @return 非负标准差 `Size2D`；格式非法或存在负值时返回 `nil`。
      */
-    private static func deviation(_ value: String?, defaultValue: CGFloat) -> CGSize? {
+    private static func deviation(_ value: String?, defaultValue: Double) -> Size2D? {
         guard let result = sizePair(value, defaultValue: defaultValue), result.width >= 0, result.height >= 0 else { return nil }
         return result
     }
@@ -2562,14 +2566,14 @@ final class EBookSVGFilters {
      *
      * @param value 属性原始字符串；为 `nil` 时使用默认值填充宽和高。
      * @param defaultValue 缺省数值。
-     * @return 解析得到的 `CGSize`；元素个数不在 `1...2` 或数值无效时返回 `nil`。
+     * @return 解析得到的 `Size2D`；元素个数不在 `1...2` 或数值无效时返回 `nil`。
      */
-    private static func sizePair(_ value: String?, defaultValue: CGFloat) -> CGSize? {
-        guard let value else { return CGSize(width: defaultValue, height: defaultValue) }
+    private static func sizePair(_ value: String?, defaultValue: Double) -> Size2D? {
+        guard let value else { return Size2D(width: defaultValue, height: defaultValue) }
         let parts = value.split(whereSeparator: { $0.isWhitespace || $0 == "," })
         guard (1...2).contains(parts.count), let first = parts.first, let last = parts.last,
               let width = number(String(first)), let height = number(String(last)) else { return nil }
-        return CGSize(width: width, height: height)
+        return Size2D(width: width, height: height)
     }
 
     /**
@@ -2577,12 +2581,12 @@ final class EBookSVGFilters {
      *
      * @param values 图元属性字典。
      * @param defaultValue `dx` 或 `dy` 缺失时使用的默认偏移量。
-     * @return 解析得到的偏移 `CGSize`，数值非法时返回 `nil`。
+     * @return 解析得到的偏移 `Size2D`，数值非法时返回 `nil`。
      */
-    private static func offset(_ values: [String: String], defaultValue: CGFloat) -> CGSize? {
+    private static func offset(_ values: [String: String], defaultValue: Double) -> Size2D? {
         guard let width = number(values["dx"] ?? String(Double(defaultValue))),
               let height = number(values["dy"] ?? String(Double(defaultValue))) else { return nil }
-        return CGSize(width: width, height: height)
+        return Size2D(width: width, height: height)
     }
 
     /**

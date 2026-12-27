@@ -146,9 +146,9 @@ struct EPUBPackage: ReaderReflowPublication, ChapterFlowPublication {
             if let target = child.attributes["refines"] {
                 guard let reference = EBookReference(href: target, from: path), reference.path == path,
                       let id = reference.fragment else { continue }
-                if spineViewports[id] == nil { spineViewports[id] = size }
+                if spineViewports[id] == nil { spineViewports[id] = size.platformSize }
             } else if renditionViewport == nil {
-                renditionViewport = size
+                renditionViewport = size.platformSize
             }
         }
         self.renditionViewport = renditionViewport

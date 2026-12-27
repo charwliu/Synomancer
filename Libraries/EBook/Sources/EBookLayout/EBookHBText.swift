@@ -25,12 +25,12 @@ final class EBookHBParagraph: NSObject {
 
 final class EBookHBFont: NSObject {
     let families: [String]
-    let size: CGFloat
+    let size: Double
     let bold, italic: Bool
     let features: [String: Int]
     let metrics: FontMetrics?
 
-    init(families: [String], size: CGFloat, bold: Bool = false, italic: Bool = false,
+    init(families: [String], size: Double, bold: Bool = false, italic: Bool = false,
          features: [String: Int] = [:], metrics: FontMetrics? = nil) {
         self.families = families
         self.size = size
@@ -40,7 +40,7 @@ final class EBookHBFont: NSObject {
         self.metrics = metrics
     }
 
-    func resized(_ size: CGFloat) -> EBookHBFont {
+    func resized(_ size: Double) -> EBookHBFont {
         EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, metrics: metrics)
     }
 }
@@ -118,7 +118,7 @@ struct EBookHBText {
         return style
     }
 
-    private func input(_ range: Range<Int>, extent: CGFloat, mode: EBookWritingMode?, alignment: CGFloat? = nil)
+    private func input(_ range: Range<Int>, extent: Double, mode: EBookWritingMode?, alignment: Double? = nil)
         throws -> (GraphicsCore.TextRange, HBTextStyle, [HBSpan]) {
         let orientation: WritingOrientation = switch mode {
         case .horizontal: .horizontal
@@ -160,8 +160,8 @@ struct EBookHBText {
         return try (input, oriented(base), styles)
     }
 
-    func setter(_ range: Range<Int>, extent: CGFloat, mode: EBookWritingMode? = nil,
-                alignment: CGFloat? = nil) throws -> HBFramesetter {
+    func setter(_ range: Range<Int>, extent: Double, mode: EBookWritingMode? = nil,
+                alignment: Double? = nil) throws -> HBFramesetter {
         let (input, style, spans) = try input(range, extent: extent, mode: mode, alignment: alignment)
         return try HBFramesetter(fonts: fonts, input: input, defaultStyle: style, spans: spans, extent: extent)
     }
@@ -173,13 +173,13 @@ struct EBookHBText {
         return try fonts.frame(input, defaultStyle: style, spans: spans, path: path).lines
     }
 
-    func measure(_ range: Range<Int>, extent: CGFloat, mode: EBookWritingMode = .horizontal) throws -> CGSize {
+    func measure(_ range: Range<Int>, extent: Double, mode: EBookWritingMode = .horizontal) throws -> Size2D {
         guard !range.isEmpty else { return .zero }
         let rows = try setter(range, extent: max(1, extent), mode: mode).lines
         let inline = rows.map(\.advance).max() ?? 0
         let block = rows.last.map { (mode == .horizontal ? $0.origin.y : abs($0.origin.x))
             + (mode == .verticalRightToLeft ? $0.ascent : $0.descent) + $0.leading } ?? 0
-        return mode == .horizontal ? CGSize(width: inline, height: block) : CGSize(width: block, height: inline)
+        return mode == .horizontal ? Size2D(width: inline, height: block) : Size2D(width: block, height: inline)
     }
 }
 
@@ -195,11 +195,11 @@ extension EBookHBText {
         let style: HBTextStyle
         let underline: Rect2D?
         let attributes: NSDictionary
-        let axis: CGAffineTransform
-        let stops: [(index: Int, offset: CGFloat)]
+        let axis: Affine2D
+        let stops: [(index: Int, offset: Double)]
     }
 
-    func svgRow(_ range: Range<Int>, nativeVertical: Bool = false, justifiedTo width: CGFloat? = nil) throws -> HBLine {
+    func svgRow(_ range: Range<Int>, nativeVertical: Bool = false, justifiedTo width: Double? = nil) throws -> HBLine {
         let (input, style, spans) = try input(range, extent: .greatestFiniteMagnitude,
             mode: nativeVertical ? .verticalRightToLeft : .horizontal, alignment: 0)
         return try fonts.shapeLine(input, defaultStyle: style, spans: spans, justifiedTo: width.map { Double($0) })
@@ -207,10 +207,10 @@ extension EBookHBText {
 
     /// SVG uses a horizontal local inline axis even when the page axes turn it vertically.
     func svgClusters(_ range: Range<Int>, text: NSAttributedString, vertical: Bool,
-                     justifiedTo width: CGFloat?) throws -> [EBookFixedPage.PositionedText.Cluster] {
+                     justifiedTo width: Double?) throws -> [EBookFixedPage.PositionedText.Cluster] {
         var result: [EBookFixedPage.PositionedText.Cluster] = []
         var start = range.lowerBound
-        var cursor: CGFloat = 0
+        var cursor: Double = 0
         while start < range.upperBound {
             var segment = NSRange(start..<range.upperBound)
             let native = vertical && text.attribute(.ebookVertical, at: start,
@@ -218,7 +218,7 @@ extension EBookHBText {
             let end = NSMaxRange(segment)
             let row = try svgRow(start..<end, nativeVertical: native,
                                  justifiedTo: segment == NSRange(range) ? width : nil)
-            var leading: [Int: CGFloat] = [:], trailing: [Int: CGFloat] = [:]
+            var leading: [Int: Double] = [:], trailing: [Int: Double] = [:]
             for caret in row.mapping.carets {
                 let x = cursor + (native ? caret.position.y : caret.position.x)
                 let index = caret.point.bounds.lowerBound
@@ -232,43 +232,43 @@ extension EBookHBText {
                 let span = cluster.source.bounds
                 guard let fragment = fragments[cluster.runIndex],
                       let a = leading[span.lowerBound], let b = trailing[span.upperBound] else { continue }
-                var stops: [(Int, CGFloat)] = [(span.lowerBound, a)]
+                var stops: [(Int, Double)] = [(span.lowerBound, a)]
                 for index in span.dropFirst() {
                     if let x = leading[index] { stops.append((index, x)) }
                 }
                 stops.append((span.upperBound, b))
                 let attributes = text.attributes(at: span.lowerBound, effectiveRange: nil) as NSDictionary
-                let box = try GraphicsCG.rect(fragment.bounds)
-                var bounds = CGRect(x: min(a, b), y: box.minY, width: abs(b - a), height: box.height)
-                var axis = CGAffineTransform(translationX: cursor, y: 0)
-                var scale: CGFloat = 1
+                let box = fragment.bounds
+                var bounds = Rect2D(x: min(a, b), y: box.minY, width: abs(b - a), height: box.height)
+                var axis = Affine2D(translationX: cursor, y: 0)
+                var scale: Double = 1
                 if vertical {
                     if native {
                         axis = axis.rotated(by: -.pi / 2)
-                        bounds.size.height = box.width
+                        bounds = .init(x: bounds.minX, y: bounds.minY, width: bounds.width, height: box.width)
                     } else if attributes[EBookTypography.svgUprightGlyph.rawValue] as? Bool == true {
                         let center = bounds.midX
                         let em = fragment.style.font.size
                         if bounds.width > 0 { scale = em / bounds.width }
-                        axis = CGAffineTransform(translationX: center, y: 0).scaledBy(x: 1 / scale, y: 1)
+                        axis = Affine2D(translationX: center, y: 0).scaledBy(x: 1 / scale, y: 1)
                             .rotated(by: -.pi / 2).translatedBy(x: cursor - center, y: -box.midY)
-                        bounds.size.height = max(em, bounds.width)
+                        bounds = .init(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(em, bounds.width))
                     } else {
                         axis = axis.translatedBy(x: 0, y: -box.midY)
                     }
-                    bounds.origin.y = -bounds.height / 2
+                    bounds = .init(x: bounds.minX, y: -bounds.height / 2, width: bounds.width, height: bounds.height)
                 }
                 // The run decoration must follow this cell alone through rotation or stretching.
-                let underline = try fragment.underlineBounds.map { value in
-                    var rect = try GraphicsCG.rect(value)
+                let underline = fragment.underlineBounds.map { value in
+                    var rect = value
                     if native {
-                        rect.origin.y = min(a, b) - cursor
-                        rect.size.height = abs(b - a)
+                        rect = .init(x: rect.minX, y: min(a, b) - cursor, width: rect.width, height: rect.height)
+                        rect = .init(x: rect.minX, y: rect.minY, width: rect.width, height: abs(b - a))
                     } else {
-                        rect.origin.x = min(a, b) - cursor
-                        rect.size.width = abs(b - a)
+                        rect = .init(x: min(a, b) - cursor, y: rect.minY, width: rect.width, height: rect.height)
+                        rect = .init(x: rect.minX, y: rect.minY, width: abs(b - a), height: rect.height)
                     }
-                    return try GraphicsCG.rect(rect)
+                    return rect
                 }
                 let cell = SVGCell(row: row, runIndex: cluster.runIndex, glyphRange: cluster.glyphRange,
                                    style: fragment.style, underline: underline, attributes: attributes,
@@ -281,20 +281,19 @@ extension EBookHBText {
         return result.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
-    static func draw(_ line: HBLine, at baseline: CGPoint, in context: CGContext, cell: SVGCell? = nil) {
-        try? paint(line, at: baseline.pagePoint, bitmapContext: context, cell: cell) { path, ink in
+    static func draw(_ line: HBLine, at baseline: Point2D, in context: CGContext, cell: SVGCell? = nil) {
+        try? paint(line, at: baseline, bitmapContext: context, cell: cell) { path, ink in
             context.setFillColor(try GraphicsCG.color(ink))
             context.beginPath()
-            context.addPath(try GraphicsCG.path(path))
+            context.addPath(BookPath(path))
             context.fillPath()
         }
     }
 
     static func recordText(_ blob: TextBlob, run index: Int, glyphRange: Range<Int>,
-                           at baseline: CGPoint, transform: CGAffineTransform = .identity, in context: CGContext) {
-        guard let emit = LayoutTextRecording.emit, context.width == 0,
-              let point = try? GraphicsCG.point(baseline), let matrix = try? GraphicsCG.transform(transform) else { return }
-        emit(blob, index, glyphRange, point, matrix, context)
+                           at baseline: Point2D, transform: Affine2D = .identity, in context: CGContext) {
+        guard let emit = LayoutTextRecording.emit, context.width == 0 else { return }
+        emit(blob, index, glyphRange, baseline, transform, context)
     }
 
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
@@ -313,7 +312,7 @@ extension EBookHBText {
             var path = [PathElement2D]()
             let range = cell?.glyphRange ?? run.glyphs.indices
             if let context = bitmapContext {
-                recordText(blob, run: index, glyphRange: range, at: try GraphicsCG.point(baseline), in: context)
+                recordText(blob, run: index, glyphRange: range, at: baseline, in: context)
             }
             var containsBitmap = false
             for glyph in run.glyphs[range] {
@@ -333,16 +332,16 @@ extension EBookHBText {
                         containsBitmap = true
                         continue
                     }
-                    let rect = try GraphicsCG.rect(target)
+                    let rect = target
                     if geometryOnly {
                         guard pixels.format == .premultipliedSRGBA8 else { continue }
-                        let map = CGAffineTransform(translationX: rect.minX, y: rect.minY)
-                            .scaledBy(x: rect.width / CGFloat(pixels.width), y: rect.height / CGFloat(pixels.height))
+                        let map = Affine2D(translationX: rect.minX, y: rect.minY)
+                            .scaledBy(x: rect.width / Double(pixels.width), y: rect.height / Double(pixels.height))
                         try pixels.bytes.withUnsafeBufferPointer { buffer in
                             guard let base = buffer.baseAddress else { return }
                             if let outline = try EBookFixedPage.BitmapGlyphClips.traceAlpha(base, width: pixels.width,
                                 height: pixels.height, stride: pixels.width * 4, map: map) {
-                                path += try GraphicsCG.path(outline)
+                                path += outline.elements
                             }
                         }
                         continue
@@ -358,7 +357,7 @@ extension EBookHBText {
                     context.saveGState()
                     context.translateBy(x: rect.minX, y: rect.maxY)
                     context.scaleBy(x: 1, y: -1)
-                    context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                    context.draw(image, in: Rect2D(origin: .zero, size: rect.size))
                     context.restoreGState()
                 }
             }

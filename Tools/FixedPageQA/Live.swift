@@ -22,7 +22,7 @@ struct LiveProse {
               let device = MTLCreateSystemDefaultDevice() else { throw CocoaError(.fileReadNoSuchFile) }
         let (book, chapter) = try FileLayoutBook.matched(root: root, name: name)
         func snapshot() throws -> EBookTextPageSnapshot {
-            let configuration = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376),
+            let configuration = EBookLayout.Configuration(viewport: .init(width: 1032, height: 1376),
                 appearance: LayoutAppearance(columns: .single))
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
             guard let page = layout.pages.first, !page.columns.isEmpty,

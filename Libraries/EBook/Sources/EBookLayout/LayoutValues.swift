@@ -1,3 +1,6 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file LayoutValues.swift
  * @brief 定义排版外观偏好、页面归一化坐标、批注样式、章节分页进度与选区边界值类型。
@@ -74,7 +77,7 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
          * @param publicationLineHeight 出版商声明的绝对行高；缺省时按字号的 1.24 倍估算。
          * @return 需附加在基准行高之上的额外行间距（单位：点）。
          */
-        public func additionalLeading(at fontSize: CGFloat, publicationLineHeight: CGFloat? = nil) -> CGFloat {
+        public func additionalLeading(at fontSize: Double, publicationLineHeight: Double? = nil) -> Double {
             switch self {
             case .publication: max(0, (publicationLineHeight ?? fontSize * 1.24) - fontSize * 1.14)
             case .compact: 0
@@ -412,9 +415,9 @@ public extension LayoutPagePoint {
      * @param viewportPoint 期望页面点落位到的视口坐标。
      * @return 钳制后的画布滚动偏移点。
      */
-    func panOffset(in rect: CGRect, canvas: CGSize, viewport: CGSize,
-                   at viewportPoint: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(0, canvas.width - viewport.width), max(0, rect.minX + rect.width * x - viewportPoint.x)),
+    func panOffset(in rect: Rect2D, canvas: Size2D, viewport: Size2D,
+                   at viewportPoint: Point2D) -> Point2D {
+        Point2D(x: min(max(0, canvas.width - viewport.width), max(0, rect.minX + rect.width * x - viewportPoint.x)),
                 y: min(max(0, canvas.height - viewport.height), max(0, rect.minY + rect.height * y - viewportPoint.y)))
     }
 }

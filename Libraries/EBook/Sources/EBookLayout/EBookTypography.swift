@@ -1,3 +1,5 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
 /**
  * @file EBookTypography.swift
  * @brief 实现电子书书写模式解析、字形与嵌入字体回退、竖排混排与纵中横、注音（Ruby）、SVG 文本属性及主题配色构建。
@@ -211,9 +213,9 @@ public struct EBookTypography {
         /// @brief 使用字体默认行高（上升部 + 下降部 + 行间距）。
         case normal
         /// @brief 绝对点值行高。
-        case points(CGFloat)
+        case points(Double)
         /// @brief 相对字号的倍率行高。
-        case multiple(CGFloat)
+        case multiple(Double)
 
         /**
          * @brief 在给定字体下解析实际行高点值。
@@ -221,7 +223,7 @@ public struct EBookTypography {
          * @param font 当前使用的 HarfBuzz 字体。
          * @return 最终行高（点）。
          */
-        func points(in font: EBookFont) -> CGFloat {
+        func points(in font: EBookFont) -> Double {
             switch self {
             case .normal: return font.ascent + font.descent + font.leading
             case .points(let height): return height
@@ -243,11 +245,11 @@ public struct EBookTypography {
         /// @brief 当前节点的行高设置，用于解析百分比 `baseline-shift`。
         var lineHeight = SVGLineHeight.normal
         /// @brief 节点自身产生的基线偏移量（供子节点 `baseline-shift: inherit` 继承）。
-        var ownShift: CGFloat = 0
+        var ownShift: Double = 0
         /// @brief 从文本根向下累计的总 `baseline-shift` 偏移量。
-        var shift: CGFloat = 0
+        var shift: Double = 0
         /// @brief 综合基线对齐差与累计位移后最终应用的垂直偏移量。
-        var offset: CGFloat = 0
+        var offset: Double = 0
     }
 
     /**
@@ -255,7 +257,7 @@ public struct EBookTypography {
      */
     private struct Style: Equatable {
         /// @brief 未叠加阅读器缩放倍率前的基准字号（点）。
-        var size: CGFloat = 18
+        var size: Double = 18
         /// @brief 按优先级排列的 CSS `font-family` 字体族列表。
         var fontFamilies: [String] = []
         /// @brief 是否粗体。
@@ -275,23 +277,23 @@ public struct EBookTypography {
         /// @brief 由 `font-feature-settings` 解析出的底层 OpenType 字体特性字典。
         var fontFeatures: [String: Int] = [:]
         /// @brief 字符间距（`letter-spacing`）；为 `nil` 时采用常规间距。
-        var letterSpacing: CGFloat?
+        var letterSpacing: Double?
         /// @brief 单词间距附加量（`word-spacing`）。
-        var wordSpacing: CGFloat = 0
+        var wordSpacing: Double = 0
         /// @brief 出版商声明的行高点值；为 `nil` 时采用默认行高。
-        var lineHeight: CGFloat?
+        var lineHeight: Double?
         /// @brief 段落水平对齐方式。
         var alignment: ParagraphAlignment = .natural
         /// @brief 嵌套列表项累计的起始侧缩进量。
-        var listInset: CGFloat = 0
-        var listMarkerWidth: CGFloat?
-        var boxLeft: CGFloat = 0
-        var boxRight: CGFloat = 0
-        var marginBefore: CGFloat?
-        var marginAfter: CGFloat?
+        var listInset: Double = 0
+        var listMarkerWidth: Double?
+        var boxLeft: Double = 0
+        var boxRight: Double = 0
+        var marginBefore: Double?
+        var marginAfter: Double?
         var uppercase = false
         /// @brief 段落首行缩进（`text-indent`）。
-        var firstLineIndent: CGFloat = 0
+        var firstLineIndent: Double = 0
         /// @brief 基础双向文本书写方向。
         var direction: ParagraphDirection = .natural
         /// @brief 文本书写模式。
@@ -305,7 +307,7 @@ public struct EBookTypography {
         /// @brief SVG 文本填充色或绘制服务引用（`fill`）。
         var svgFill: String?
         /// @brief SVG 文本填充不透明度（`fill-opacity`）。
-        var svgFillOpacity: CGFloat = 1
+        var svgFillOpacity: Double = 1
         /// @brief SVG 文本描边属性字典。
         var svgStroke: [String: String] = [:]
         /// @brief SVG 文本指针事件命中策略。
@@ -342,16 +344,16 @@ public struct EBookTypography {
         /// @brief 已应用字体与回退的注音文本行。
         let line: EBookLayout.Line
         /// @brief 基准正文字体的上升部高度。
-        let baseAscent: CGFloat
+        let baseAscent: Double
         /// @brief 注音文本使用的字号（点）。
-        let readingSize: CGFloat
+        let readingSize: Double
 
         /// @brief 被注音正文在章节文本中的 UTF-16 范围。
         var base: Range<Int> { source.base }
         /// @brief 注音读音文本对象。
         var reading: EBookText { source.text }
         /// @brief 为避免与上一行重叠而需要预留的合并上升部总高度。
-        var reservedAscent: CGFloat { baseAscent + readingSize * 1.2 }
+        var reservedAscent: Double { baseAscent + readingSize * 1.2 }
     }
 
     /**
@@ -365,15 +367,15 @@ public struct EBookTypography {
         /// @brief 横排合成后的排版行。
         let line: EBookLayout.Line
         /// @brief 所处竖排正文的基准字号（em）。
-        let em: CGFloat
+        let em: Double
         /// @brief 将合成行居中对齐到竖排中心线所需的绘制原点偏移。
-        let origin: CGPoint
+        let origin: Point2D
         /// @brief 当合成宽度或高度超出 1em 时应用的压缩缩放比例。
-        let scale: CGSize
+        let scale: Size2D
 
         // HarfBuzz places upright glyphs around the vertical column's baseline.
         /// @brief 合成单元相对竖排基线的下行占位半径（等于 `em / 2`）。
-        var descent: CGFloat { em / 2 }
+        var descent: Double { em / 2 }
     }
 
     /**
@@ -389,7 +391,7 @@ public struct EBookTypography {
         /// @brief CSS `max-width` 声明原文。
         let maxWidth: String?
         /// @brief 元素缩放后的当前 `em` 基准字号。
-        let em: CGFloat
+        let em: Double
 
         /**
          * @brief 结合元素的 `width`/`min-width`/`max-width` 约束与可用空间计算横排块最终宽度。
@@ -398,7 +400,7 @@ public struct EBookTypography {
          * @param available 页面或容器提供的最大可用宽度。
          * @return 裁剪后的正有限宽度。
          */
-        func fittedWidth(natural: CGFloat, available: CGFloat) -> CGFloat {
+        func fittedWidth(natural: Double, available: Double) -> Double {
             let requested = EBookFixedPage.length(width, relative: available, em: em) ?? natural
             let lower = EBookFixedPage.length(minWidth, relative: available, em: em) ?? 0
             let upper = EBookFixedPage.length(maxWidth, relative: available, em: em) ?? available
@@ -462,11 +464,11 @@ public struct EBookTypography {
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         let padding: EBookBoxInsets
         let margin: EBookBoxInsets
-        let left: CGFloat
-        let right: CGFloat
+        let left: Double
+        let right: Double
 
-        var topSpace: CGFloat { margin.top + padding.top + (borders[.top]?.visibleWidth ?? 0) }
-        var bottomSpace: CGFloat { margin.bottom + padding.bottom + (borders[.bottom]?.visibleWidth ?? 0) }
+        var topSpace: Double { margin.top + padding.top + (borders[.top]?.visibleWidth ?? 0) }
+        var bottomSpace: Double { margin.bottom + padding.bottom + (borders[.bottom]?.visibleWidth ?? 0) }
     }
 
     let flowBoxes: [[Int]: FlowBox]
@@ -510,7 +512,7 @@ public struct EBookTypography {
     init(chapter: EBookChapter, stylesheet: EBookCSS, appearance: LayoutAppearance,
          publication: (any LayoutPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
-        let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
+        let textScale = Double(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
@@ -625,7 +627,7 @@ public struct EBookTypography {
             if !chapter.fixedMarkup, !hidden.contains(element.path), !tableContent.contains(parent),
                style.mode == .horizontal, declarations["visibility"] != "hidden" {
                 func insets(_ property: String) -> EBookBoxInsets {
-                    func side(_ side: String) -> CGFloat {
+                    func side(_ side: String) -> Double {
                         let points = declarations[property + "-" + side].flatMap {
                             Self.spacingLength($0, em: style.size, rem: baseSize)
                         } ?? 0
@@ -715,7 +717,7 @@ public struct EBookTypography {
             }
             if !chapter.fixedMarkup, documentMode != .horizontal, !element.range.isEmpty, style.mode == .horizontal,
                display == "block" || (display == nil && element.isBlock) {
-                let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
+                let scale = Double(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
                 horizontalCandidates.append(.init(element: element, width: declarations["width"], minWidth: declarations["min-width"],
                                                    maxWidth: declarations["max-width"], em: style.size * scale))
             }
@@ -890,7 +892,7 @@ public struct EBookTypography {
             if instanceChildren == nil {
                 instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
             }
-            var wordSpacings: [[Int]: CGFloat] = [:]
+            var wordSpacings: [[Int]: Double] = [:]
             func format(_ element: EBookChapter.Element, inherited: Style, paragraph: Style?) throws {
                 try Task.checkCancellation()
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
@@ -953,7 +955,7 @@ public struct EBookTypography {
 
     private struct FontKey: Hashable {
         /// @brief 缩放后的字号（点）。
-        let size: CGFloat
+        let size: Double
         /// @brief 按优先级排列的字体族名称列表。
         let families: [String]
         /// @brief 是否粗体。
@@ -1174,8 +1176,8 @@ public struct EBookTypography {
         guard advance.isFinite, advance > 0, !ink.isEmpty, !ink.isInfinite else { return nil }
         let left = min(0, ink.minX)
         let right = max(advance, ink.maxX)
-        let scale = CGSize(width: min(1, em / (right - left)), height: min(1, em / ink.height))
-        let origin = CGPoint(x: -(left + right) * scale.width / 2, y: ink.midY * scale.height)
+        let scale = Size2D(width: min(1, em / (right - left)), height: min(1, em / ink.height))
+        let origin = Point2D(x: -(left + right) * scale.width / 2, y: ink.midY * scale.height)
         return .init(source: range, string: text.string, line: line, em: em, origin: origin, scale: scale)
     }
 
@@ -1226,7 +1228,7 @@ public struct EBookTypography {
      * @throws 当任务被取消时抛出 `CancellationError`。
      */
     private static func applyWordSpacing(to text: NSMutableAttributedString, source: EBookText, offset: Int = 0,
-                                         spacings: [[Int]: CGFloat], scale: CGFloat) throws {
+                                         spacings: [[Int]: Double], scale: Double) throws {
         guard !spacings.isEmpty else { return }
         let string = text.string as NSString
         var start = 0
@@ -1238,9 +1240,9 @@ public struct EBookTypography {
             // A collapsed space can be emitted inside the next element while belonging to the preceding source text.
             guard let point = source.sourcePoint(at: offset + space.location, affinity: .after),
                   let spacing = spacings[Array(point.path.dropLast())] else { continue }
-            let kern = text.attribute(kernAttribute, at: space.location, effectiveRange: nil) as? CGFloat
+            let kern = text.attribute(kernAttribute, at: space.location, effectiveRange: nil) as? Double
             let key = kern == 0 ? trackingAttribute : kernAttribute
-            let existing = text.attribute(key, at: space.location, effectiveRange: nil) as? CGFloat ?? 0
+            let existing = text.attribute(key, at: space.location, effectiveRange: nil) as? Double ?? 0
             text.addAttribute(key, value: existing + spacing * scale, range: space)
         }
     }
@@ -1305,7 +1307,7 @@ public struct EBookTypography {
      * @return 解析完成的元素样式。
      */
     private static func resolvedStyle(for element: EBookChapter.Element, declarations: [String: String],
-                                      inherited: Style, fixed: Bool, baseSize: CGFloat) -> Style {
+                                      inherited: Style, fixed: Bool, baseSize: Double) -> Style {
         let svg = fixed && element.namespace == EBookMarkup.svgNamespace
         var style = defaultStyle(for: element, inherited: inherited)
         var values = declarations
@@ -1438,9 +1440,9 @@ public struct EBookTypography {
      * @param value 待解析的数值字符串。
      * @return 绝对值不超过 32768 的偏移量；非法或越界时返回 `nil`。
      */
-    private static func svgShiftInUserUnits(_ value: String) -> CGFloat? {
+    private static func svgShiftInUserUnits(_ value: String) -> Double? {
         guard let points = Double(value), abs(points) <= 32_768 else { return nil }
-        return CGFloat(points)
+        return Double(points)
     }
 
     /**
@@ -1455,7 +1457,7 @@ public struct EBookTypography {
      */
     private static func resolveSVGBaseline(for element: EBookChapter.Element, declarations: [String: String],
                                            inherited: Style, style: inout Style, font: (Style) -> EBookFont,
-                                           height: (SVGBaseline, EBookFont) -> CGFloat) {
+                                           height: (SVGBaseline, EBookFont) -> Double) {
         func property(_ key: String) -> String? {
             (declarations[key] ?? element.attributes[key])?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
@@ -1463,7 +1465,7 @@ public struct EBookTypography {
             if ["normal", "initial", "revert", "revert-layer"].contains(lineHeight) {
                 style.svgBaseline.lineHeight = .normal
             } else if let multiple = Double(lineHeight), multiple.isFinite, multiple >= 0 {
-                style.svgBaseline.lineHeight = .multiple(min(CGFloat(multiple), 64))
+                style.svgBaseline.lineHeight = .multiple(min(Double(multiple), 64))
             } else if let length = EBookCSSMeasurement(lineHeight, nonnegative: true) {
                 style.svgBaseline.lineHeight = .points(length.resolve(relative: style.size, em: style.size))
             }
@@ -1485,7 +1487,7 @@ public struct EBookTypography {
         let automatic: SVGBaseline = style.mode == .horizontal ? .alphabetic : .central
         let alignment = style.svgBaseline.alignment ?? style.svgBaseline.dominant ?? automatic
         let shift = property("baseline-shift")
-        let own: CGFloat
+        let own: Double
         switch shift {
         case "inherit":
             own = inherited.svgBaseline.ownShift
@@ -1553,7 +1555,7 @@ public struct EBookTypography {
      * @param inherited 父元素继承样式（用于计算相对 `em` 字号）。
      * @param baseSize 根字号（`rem` 基准点值）。
      */
-    private static func apply(_ declarations: [String: String], to style: inout Style, inherited: Style, baseSize: CGFloat) {
+    private static func apply(_ declarations: [String: String], to style: inout Style, inherited: Style, baseSize: Double) {
         if let family = declarations["font-family"] {
             style.fontFamilies = EBookCSS.families(family)
             style.monospace = false
@@ -1629,7 +1631,7 @@ public struct EBookTypography {
      * @param rem 文档根元素的 `rem` 点值。
      * @return 换算后的点值；格式无效时返回 `nil`。
      */
-    private static func length(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
+    private static func length(_ value: String, em: Double, rem: Double) -> Double? {
         for (suffix, scale) in [("rem", rem), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", em / 100)] where value.hasSuffix(suffix) {
             guard let number = Double(value.dropLast(suffix.count)), number.isFinite else { return nil }
             return number * scale
@@ -1645,10 +1647,10 @@ public struct EBookTypography {
      * @param rem 文档根元素的 `rem` 点值。
      * @return 换算后的点值；含百分号或语法无效时返回 `nil`。
      */
-    private static func spacingLength(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
+    private static func spacingLength(_ value: String, em: Double, rem: Double) -> Double? {
         guard !value.contains("%") else { return nil }
         if let points = length(value, em: em, rem: rem) { return points }
-        return (EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)).map { CGFloat($0) }
+        return (EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)).map { Double($0) }
     }
 
     /**
@@ -1662,7 +1664,7 @@ public struct EBookTypography {
      */
     private static func styledFont(for style: Style, appearance: LayoutAppearance,
                                    fonts: inout [FontKey: ResolvedFamily], embedded: inout EmbeddedFonts) -> ResolvedFamily {
-        let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
+        let scale = Double(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
         if style.monospace { families = ["monospace"] }
@@ -1697,11 +1699,11 @@ public struct EBookTypography {
     private static func attributes(for style: Style, mode: EBookWritingMode, appearance: LayoutAppearance,
                                    paragraph: EBookHBParagraph, fonts: inout [FontKey: ResolvedFamily],
                                    embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
-        let scale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
+        let scale = Double(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let family = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
         let font = family.primary
         let size = font.size
-        let spacing: CGFloat? = switch appearance.letterSpacing {
+        let spacing: Double? = switch appearance.letterSpacing {
         case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
         case .tight: -size * 0.025
         case .regular: 0
@@ -1780,18 +1782,18 @@ public struct EBookTypography {
         /// @brief 段落基础书写方向。
         let direction: ParagraphDirection
         /// @brief 段落基准字号（未叠加外观缩放）。
-        let size: CGFloat
+        let size: Double
         /// @brief 出版商声明的行高点值。
-        let lineHeight: CGFloat?
+        let lineHeight: Double?
         /// @brief 列表悬挂缩进基准量。
-        let listInset: CGFloat
+        let listInset: Double
         /// @brief 首行缩进基准量。
-        let firstLineIndent: CGFloat
-        let listMarkerWidth: CGFloat?
-        let boxLeft: CGFloat
-        let boxRight: CGFloat
-        let marginBefore: CGFloat?
-        let marginAfter: CGFloat?
+        let firstLineIndent: Double
+        let listMarkerWidth: Double?
+        let boxLeft: Double
+        let boxRight: Double
+        let marginBefore: Double?
+        let marginAfter: Double?
     }
 
     /**
@@ -1802,7 +1804,7 @@ public struct EBookTypography {
      * @return 构建完成的 `EBookHBParagraph` 对象。
      */
     private static func paragraph(_ style: ParagraphKey, appearance: LayoutAppearance) -> EBookHBParagraph {
-        let textScale = CGFloat(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
+        let textScale = Double(min(max(appearance.textSize, LayoutAppearance.textSizes.lowerBound), LayoutAppearance.textSizes.upperBound)) / 100
         let alignment = style.alignment
         let direction = style.direction
         let rtl = direction == .rightToLeft

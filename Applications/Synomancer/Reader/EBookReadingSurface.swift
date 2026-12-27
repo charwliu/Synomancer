@@ -130,7 +130,7 @@ struct EBookReadingSurface: View {
             for (key, rect) in pageFrames where !key.tableContent && key.presentation == session.presentation {
                 guard let item = layouts[key.layout], item.pages.indices.contains(key.page) else { return nil }
                 let frame = mode == .fixed ? rect : item.continuousFrame(onPage: key.page, mode: item.writingMode)
-                    .offsetBy(dx: rect.minX, dy: rect.minY)
+                    .offsetBy(dx: rect.minX, dy: rect.minY).platformRect
                 if frame.intersects(bounds) { sheets.append(sheet(item, key.page, origin: rect.origin)) }
             }
             sheets.sort {
@@ -314,7 +314,7 @@ struct EBookReadingSurface: View {
                         ZStack(alignment: .topLeading) {
                             pageContent(layout, index: session.pageIndex, spreadCompanion: companion)
                             if let continuation {
-                                pageContent(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true,
+                                pageContent(continuation.layout, index: 0, crop: continuation.frame.platformRect, joinsSpread: true,
                                             artworkDrawnBySpread: companion != nil)
                                     .position(x: continuation.frame.midX, y: continuation.frame.midY)
                             }
@@ -580,7 +580,7 @@ struct EBookReadingSurface: View {
         guard let continuation else { return nil }
         let next = continuation.layout
         let markup = pageMarkup(in: next)
-        return .init(layout: next, crop: continuation.frame, selection: markup.selection,
+        return .init(layout: next, crop: continuation.frame.platformRect, selection: markup.selection,
                      highlights: next.pageHighlights(markup.highlights, onPage: 0),
                      tableOffset: tableOffset(for: pageAddress(in: next, index: 0), in: next) ?? 0)
     }
@@ -621,7 +621,7 @@ struct EBookReadingSurface: View {
             page.readingOffset = cursor.offset
             if layout.pages[index].table == nil,
                let caret = layout.selectionCaret(at: cursor.offset, edge: .start, onPage: index) {
-                page.readingCaret = caret.bar
+                page.readingCaret = caret.bar.platformRect
             } else if cursor.offset < layout.chapter.text.length {
                 let cluster = (layout.chapter.text.string as NSString).rangeOfComposedCharacterSequence(at: cursor.offset)
                 let range = cluster.location..<NSMaxRange(cluster)
@@ -799,7 +799,7 @@ struct EBookReadingSurface: View {
                     let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
                     let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
                     Color.clear.preference(key: EBookPageFrames.self, value: [
-                        address: CGRect(origin: uncropped, size: layout.pages[index].size)
+                        address: CGRect(origin: uncropped, size: layout.pages[index].size.platformSize)
                     ])
                 }
             }
@@ -808,13 +808,13 @@ struct EBookReadingSurface: View {
     @ViewBuilder
     private func bookmarkCorners(in layout: EBookLayout, page index: Int, crop: CGRect?) -> some View {
         if let pageBookmarks {
-            let surface = crop ?? CGRect(origin: .zero, size: layout.pages[index].size)
+            let surface = crop ?? CGRect(origin: .zero, size: layout.pages[index].size.platformSize)
             let size = ReaderPageBookmarkButton.size
             let leaves = layout.bookmarkLeaves(onPage: index)
             let idsByLeaf = session.bookmarkIDs(on: leaves, in: layout, page: index, bookmarks: pageBookmarks.bookmarks)
             ZStack {
                 ForEach(leaves, id: \.right) { leaf in
-                    if let edge = layout.bookmarkEdge(for: leaf, in: surface), edge >= size.width + 8 {
+                    if let edge = layout.bookmarkEdge(for: leaf, in: surface.bookRect), edge >= size.width + 8 {
                         let ids = idsByLeaf[leaf] ?? []
                         if pageBookmarks.showsUnmarked || !ids.isEmpty {
                             ReaderPageBookmarkButton(ids: ids, enabled: pageBookmarks.canChange, remove: pageBookmarks.remove) {
@@ -848,7 +848,7 @@ struct EBookReadingSurface: View {
     private func tableOffset(for address: EBookPageFrames.Address, in layout: EBookLayout) -> CGFloat? {
         guard layout.pages.indices.contains(address.page), let table = layout.pages[address.page].table,
               let content = pageFrames[address.table] else { return nil }
-        return -table.contentOffset(content)
+        return -table.contentOffset(content.bookRect)
     }
 
     private func pageMarkup(in layout: EBookLayout)
@@ -881,7 +881,7 @@ struct EBookReadingSurface: View {
         guard let frame = pageFrames[address] else { return }
         var visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
         if let mode = session.continuousWritingMode, !pageMode, !usesFixedPageViewport {
-            visible = visible.intersection(layout.continuousFrame(onPage: address.page, mode: mode))
+            visible = visible.intersection(layout.continuousFrame(onPage: address.page, mode: mode).platformRect)
         }
         let tableOffset = tableOffset(for: address, in: layout)
         session.showReadingViewport(visible, tableOffset: tableOffset, for: address.presentation)
@@ -907,9 +907,9 @@ struct EBookReadingSurface: View {
             guard !key.tableContent, key.presentation == presentation, let page = active[key.layout],
                   page.pages.indices.contains(key.page) else { return nil }
             let viewport = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
-            let content = mode.map { page.continuousFrame(onPage: key.page, mode: $0) }
-                ?? (session.visibleContinuation?.layout === page ? session.visibleContinuation?.frame : nil)
-                ?? CGRect(origin: .zero, size: page.pages[key.page].size)
+            let content = mode.map { page.continuousFrame(onPage: key.page, mode: $0).platformRect }
+                ?? (session.visibleContinuation?.layout === page ? session.visibleContinuation?.frame.platformRect : nil)
+                ?? CGRect(origin: .zero, size: page.pages[key.page].size.platformSize)
             let visible = viewport.intersection(content)
             guard !visible.isEmpty else { return nil }
             return .init(layout: page, index: key.page)
@@ -1188,9 +1188,9 @@ struct EBookReadingSurface: View {
             let rects: [CGRect]
             if let table = page.table {
                 let window = table.viewport(at: tableOffset(for: address, in: layout) ?? 0)
-                rects = layout.tableSelectionRects(for: range, onPage: address.page).map(window.pageRect).filter { !$0.isEmpty }
+                rects = layout.tableSelectionRects(for: range, onPage: address.page).map(window.pageRect).filter { !$0.isEmpty }.map(\.platformRect)
             } else {
-                rects = layout.selectionRects(for: range, onPage: address.page)
+                rects = layout.selectionRects(for: range, onPage: address.page).map(\.platformRect)
             }
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: frame.minX, ty: frame.minY)
             let visible = rects.reduce(CGRect.null) { bounds, rect in
@@ -1285,7 +1285,7 @@ struct EBookReadingSurface: View {
         var rect = highlight.hit.rect
         if let table = page.table {
             let window = table.viewport(at: tableOffset(for: highlight.address, in: highlight.layout) ?? 0)
-            rect = window.pageRect(rect)
+            rect = window.pageRect(rect.bookRect).platformRect
             guard !rect.isEmpty else { return nil }
         }
         let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: frame.minX, ty: frame.minY)
@@ -1546,7 +1546,7 @@ struct EBookReadingSurface: View {
                         }
                         .accessibilityHidden(grabbedHandle != nil)
                         .allowsHitTesting(active || grabbedHandle == nil)
-                        .position(caret?.knob ?? .zero)
+                        .position(caret?.knob.platformPoint ?? .zero)
                 }
             }
         }
@@ -1563,8 +1563,8 @@ struct EBookReadingSurface: View {
               let layout = visibleLayout(for: point.section) else { return nil }
         let identity = ObjectIdentifier(layout)
         for (key, rect) in pageFrames where key.layout == identity && rect.intersects(viewport) {
-            if let caret = layout.selectionCaret(at: point.offset, edge: edge, onPage: key.page)?.translated(by: rect.origin),
-               viewport.contains(caret.knob) { return caret }
+            if let caret = layout.selectionCaret(at: point.offset, edge: edge, onPage: key.page)?.translated(by: rect.origin.bookPoint),
+               viewport.contains(caret.knob.platformPoint) { return caret }
         }
         return nil
     }
@@ -1599,7 +1599,7 @@ struct EBookReadingSurface: View {
             // A cropped table's uncropped page can overlap the next page.
             guard let mode = session.continuousWritingMode else { return true }
             return layout.continuousFrame(onPage: key.page, mode: mode)
-                .offsetBy(dx: frame.minX, dy: frame.minY).contains(position)
+                .offsetBy(dx: frame.minX, dy: frame.minY).contains(position.bookPoint)
         }) else { return nil }
         return (key.page, CGPoint(x: position.x - frame.minX, y: position.y - frame.minY))
     }
@@ -1611,10 +1611,10 @@ struct EBookReadingSurface: View {
             let continuousTable = session.continuousWritingMode == .horizontal && layout.writingMode == .horizontal
             guard continuation?.isChapterOpening == true || continuousTable else { return nil }
             let offset = tableOffset(for: pageAddress(in: layout, index: index), in: layout) ?? 0
-            return table.viewport(at: offset).contentPoint(point)
+            return table.viewport(at: offset).contentPoint(point.bookPoint)?.platformPoint
         }
         if let continuation, let hit = pagePoint(at: position, in: continuation.layout),
-           continuation.frame.contains(hit.point) {
+           continuation.frame.contains(hit.point.bookPoint) {
             return selectionPoint(hit.point, in: continuation.layout, index: hit.index).map {
                 (continuation.layout, hit.index, $0)
             }
@@ -1638,9 +1638,9 @@ struct EBookReadingSurface: View {
     // selectionPage already maps table points into the scrolled fragment.
     private func selectionHit(_ target: (layout: EBookLayout, index: Int, point: CGPoint)) -> EBookLayout.Hit? {
         if target.layout.pages[target.index].table != nil {
-            return target.layout.tableHit(at: target.point, onPage: target.index)
+            return target.layout.tableHit(at: target.point.bookPoint, onPage: target.index)
         }
-        return target.layout.hit(at: target.point, onPage: target.index)
+        return target.layout.hit(at: target.point.bookPoint, onPage: target.index)
     }
 
     private func updateDrag(from origin: CGPoint, to current: CGPoint, beginsAtWord: Bool) {
@@ -1807,10 +1807,10 @@ struct EBookReadingSurface: View {
                 let center = (horizontal ? surfaceSize.width : surfaceSize.height) / 2
                 leading = current.continuousLeadingOffset(forFixedPoint: point, onPage: page.page, mode: mode).map { $0 - center }
             } else if let rubyMatch = session.rubySearchMatch {
-                leading = current.continuousLeadingOffset(forRubyMatch: rubyMatch, onPage: page.page, mode: mode)
+                leading = current.continuousLeadingOffset(forRubyMatch: rubyMatch, onPage: page.page, mode: mode).map { CGFloat($0) }
             } else {
                 leading = session.readingOffset.flatMap {
-                    current.continuousLeadingOffset(forLogicalOffset: $0, onPage: page.page, mode: mode)
+                    current.continuousLeadingOffset(forLogicalOffset: $0, onPage: page.page, mode: mode).map { CGFloat($0) }
                 }
             }
             if let leading {
@@ -1858,7 +1858,7 @@ struct EBookReadingSurface: View {
               let mode = session.continuousWritingMode, let geometry = continuousGeometry,
               let page = pageFrames[pageAddress(in: layout, index: restore.page.page)] else { return }
         // The lazy stack may estimate the positions of pages it has not measured yet.
-        let frame = layout.continuousFrame(onPage: restore.page.page, mode: mode).offsetBy(dx: page.minX, dy: page.minY)
+        let frame = layout.continuousFrame(onPage: restore.page.page, mode: mode).offsetBy(dx: page.minX, dy: page.minY).platformRect
         let pageLeading: CGFloat
         switch mode {
         case .horizontal: pageLeading = frame.minY
@@ -1909,7 +1909,7 @@ struct EBookReadingSurface: View {
     }
 
     private func continuousPage(_ item: ContinuousPage, mode: EBookWritingMode) -> some View {
-        page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode))
+        page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode).platformRect)
     }
 
     private func updateContinuousViewport(recording: Bool, whileSuspending: Bool = false) {
@@ -1920,7 +1920,7 @@ struct EBookReadingSurface: View {
         let visible = pageFrames.compactMap { key, rect -> Exposure? in
             guard !key.tableContent, key.presentation == session.presentation,
                   let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
-            let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
+            let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY).platformRect
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
             let page = ContinuousPage(layout: layout, id: .init(section: layout.chapter.spineIndex, page: key.page))
@@ -1939,10 +1939,10 @@ struct EBookReadingSurface: View {
         func anchor(in item: Exposure) -> (offset: Int?, point: ReaderPagePoint?) {
             let layout = item.page.layout
             if layout.chapter.isFixedPage {
-                return (nil, layout.visibleFixedPoint(onPage: item.page.id.page, in: item.local))
+                return (nil, layout.visibleFixedPoint(onPage: item.page.id.page, in: item.local.bookRect))
             }
-            return (layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local,
-                                                  tableOffset: item.tableOffset), nil)
+            return (layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local.bookRect,
+                                                  tableOffset: item.tableOffset.map { Double($0) }), nil)
         }
         if atEnd, let last = ordered.last, last.page.id == session.continuousLastPage {
             let position = anchor(in: last)
@@ -1984,11 +1984,11 @@ struct EBookReadingSurface: View {
             return (spread.geometry.canvas, pages)
         }
         let page = layout.pages[index]
-        let size = page.size
+        let size = page.size.platformSize
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         var pages = [PagePlacement(layout: layout, index: index, center: center)]
         if let continuation = page.continuation {
-            pages.append(PagePlacement(layout: continuation.layout, index: 0, center: center, clip: continuation.frame))
+            pages.append(PagePlacement(layout: continuation.layout, index: 0, center: center, clip: continuation.frame.platformRect))
         }
         return (size, pages)
     }
@@ -2035,8 +2035,8 @@ struct EBookReadingSurface: View {
             let size = page.layout.pages[page.index].size
             let origin = CGPoint(x: canvasOrigin.x + page.center.x - size.width / 2,
                                  y: canvasOrigin.y + page.center.y - size.height / 2)
-            paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)
-                ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
+            paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)?.platformRect
+                ?? CGRect(origin: .zero, size: size.platformSize)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
             let markup = pageMarkup(in: page.layout)
             let input = EBookNativePage(layout: page.layout, index: page.index, selection: markup.selection,
@@ -2306,11 +2306,11 @@ private struct EBookTableDetail: View {
         .contentShape(Rectangle())
         .onTapGesture { location in
             let point = CGPoint(x: location.x / scale, y: y + location.y / scale)
-            if let formula = layout.tableFormula(at: point, in: table), formula.canExpand {
+            if let formula = layout.tableFormula(at: point.bookPoint, in: table), formula.canExpand {
                 openFormula(formula)
                 return
             }
-            guard let hit = layout.tableHit(at: point, in: table),
+            guard let hit = layout.tableHit(at: point.bookPoint, in: table),
                   layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil else { return }
             onLink(hit)
         }

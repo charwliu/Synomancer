@@ -1,3 +1,5 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookCSSShadow.swift
  * @brief 实现 CSS `box-shadow` 声明的解析、几何裁切计算与高斯模糊渲染。
@@ -97,15 +99,15 @@ struct EBookBoxShadow {
     /// @brief 当前阴影是否为内阴影。
     let inset: Bool
     /// @brief 阴影裁切区域的包围盒，用于可见性剔除。
-    let bounds: CGRect
+    let bounds: Rect2D
     /// @brief 待填充或模糊绘制的阴影主体路径。
-    private let shape: CGPath
+    private let shape: BookPath
     /// @brief 绘制阴影前施加的裁切路径（外阴影排除边框盒内部，内阴影限制在内边距盒内部）。
-    private let clip: CGPath
+    private let clip: BookPath
     /// @brief 最终解析得到的阴影颜色。
     private let color: CGColor
     /// @brief 模糊高斯标准差（等于模糊半径的一半）。
-    private let deviation: CGFloat
+    private let deviation: Double
 
     /**
      * @brief 按元素几何与排版上下文将 `box-shadow` 声明解析为可绘制阴影列表。
@@ -121,35 +123,35 @@ struct EBookBoxShadow {
      * @param currentColor 元素当前的 `currentcolor`；缺省时回退为不透明黑色。
      * @return 按从底层到顶层排列的可绘制阴影实例数组。
      */
-    static func resolve(_ value: String?, border: CGRect, insets: EBookBoxInsets, corners: EBookBoxCorners,
-                        em: CGFloat, viewport: CGSize, currentColor: CGColor?) -> [Self] {
+    static func resolve(_ value: String?, border: Rect2D, insets: EBookBoxInsets, corners: EBookBoxCorners,
+                        em: Double, viewport: Size2D, currentColor: CGColor?) -> [Self] {
         guard let value, !border.isEmpty, let declarations = declarations(value) else { return [] }
         let padding = corners.insetGeometry(insets, in: border)
         let defaultColor = currentColor ?? CGColor(gray: 0, alpha: 1)
-        func resolve(_ length: EBookCSSMeasurement?) -> CGFloat {
+        func resolve(_ length: EBookCSSMeasurement?) -> Double {
             let value = length?.resolve(relative: 0, em: em, viewport: viewport) ?? 0
             return min(32_768, max(-32_768, value))
         }
         return declarations.reversed().compactMap { declaration in
             let color = declaration.color ?? defaultColor
             guard color.alpha > 0 else { return nil }
-            let offset = CGSize(width: resolve(declaration.offsetX), height: resolve(declaration.offsetY))
+            let offset = Size2D(width: resolve(declaration.offsetX), height: resolve(declaration.offsetY))
             let spread = resolve(declaration.spread)
             let sigma = resolve(declaration.blur) / 2
             let halo = ceil(4 * sigma)
-            let shape: CGPath
-            let clip: CGPath
+            let shape: BookPath
+            let clip: BookPath
             if declaration.inset {
                 guard !padding.rect.isEmpty else { return nil }
                 let hole = padding.corners.spreadPath(by: -spread, in: padding.rect, offset: offset)
-                let source = CGPath(rect: padding.rect.insetBy(dx: -halo, dy: -halo), transform: nil)
+                let source = BookPath(rect: padding.rect.insetBy(dx: -halo, dy: -halo), transform: nil)
                 shape = source.subtracting(hole)
                 clip = padding.corners.path(in: padding.rect)
             } else {
                 shape = corners.spreadPath(by: spread, in: border, offset: offset)
                 guard !shape.isEmpty else { return nil }
                 let extent = shape.boundingBoxOfPath.insetBy(dx: -halo, dy: -halo)
-                clip = CGPath(rect: extent, transform: nil).subtracting(corners.path(in: border))
+                clip = BookPath(rect: extent, transform: nil).subtracting(corners.path(in: border))
             }
             guard !shape.isEmpty, !clip.isEmpty else { return nil }
             return Self(inset: declaration.inset, bounds: clip.boundingBoxOfPath, shape: shape, clip: clip, color: color, deviation: sigma)
@@ -165,7 +167,7 @@ struct EBookBoxShadow {
      * @param limit 可选的离屏模糊位图像素预算上限。
      */
     func draw(in context: CGContext, limit: Int?) {
-        let visible = bounds.intersection(context.boundingBoxOfClipPath)
+        let visible = bounds.intersection(context.bookClip)
         guard !visible.isEmpty, !visible.isInfinite else { return }
         context.saveGState()
         defer { context.restoreGState() }

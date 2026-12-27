@@ -1,3 +1,7 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookSVGMarkers.swift
  * @brief 解析 SVG `<marker>` 定义并记录原始路径顶点与切线朝向，用于计算标记的摆放变换。
@@ -5,7 +9,6 @@
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -54,11 +57,11 @@ struct EBookSVGMarkers {
          * @param viewport 百分比换算所相对的父级 SVG 视口尺寸。
          * @return 宽高均为正数时的标记尺寸；若无效或非正则返回 `nil`。
          */
-        func size(in viewport: CGSize) -> CGSize? {
+        func size(in viewport: Size2D) -> Size2D? {
             let width = EBookFixedPage.length(style["markerWidth"] ?? style["markerwidth"] ?? "3", relative: viewport.width)
             let height = EBookFixedPage.length(style["markerHeight"] ?? style["markerheight"] ?? "3", relative: viewport.height)
             guard let width, let height, width > 0, height > 0 else { return nil }
-            return CGSize(width: width, height: height)
+            return Size2D(width: width, height: height)
         }
 
         /**
@@ -69,8 +72,8 @@ struct EBookSVGMarkers {
          * @param box 标记自身的视口或 `viewBox` 参考矩形。
          * @return 锚点坐标；属性无法解析时返回 `nil`。
          */
-        func origin(in box: CGRect) -> CGPoint? {
-            func coordinate(_ value: String, origin: CGFloat, extent: CGFloat, start: String, end: String) -> CGFloat? {
+        func origin(in box: Rect2D) -> Point2D? {
+            func coordinate(_ value: String, origin: Double, extent: Double, start: String, end: String) -> Double? {
                 switch value {
                 case start: return origin
                 case "center": return origin + extent / 2
@@ -85,7 +88,7 @@ struct EBookSVGMarkers {
                                      start: "left", end: "right"),
                   let y = coordinate(style["refY"] ?? style["refy"] ?? "0", origin: box.minY, extent: box.height,
                                      start: "top", end: "bottom") else { return nil }
-            return CGPoint(x: x, y: y)
+            return Point2D(x: x, y: y)
         }
 
         /**
@@ -100,17 +103,17 @@ struct EBookSVGMarkers {
          * @param nonScalingStroke 宿主路径是否启用了非缩放描边。
          * @return 标记绘制所需的仿射变换；单位、角度无效或缩放非正时返回 `nil`。
          */
-        func transform(for vertex: Vertex, strokeWidth: CGFloat, into host: CGAffineTransform,
-                       nonScalingStroke: Bool) -> CGAffineTransform? {
+        func transform(for vertex: Vertex, strokeWidth: Double, into host: Affine2D,
+                       nonScalingStroke: Bool) -> Affine2D? {
             let units = style["markerUnits"] ?? style["markerunits"] ?? "strokeWidth"
-            let scale: CGFloat
+            let scale: Double
             switch units {
             case "strokeWidth": scale = strokeWidth
             case "userSpaceOnUse": scale = 1
             default: return nil
             }
             let orientation = style["orient"] ?? "0"
-            let angle: CGFloat
+            let angle: Double
             switch orientation {
             case "auto": angle = vertex.angle
             case "auto-start-reverse": angle = vertex.angle + (vertex.property == "marker-start" ? .pi : 0)
@@ -123,11 +126,11 @@ struct EBookSVGMarkers {
                 let origin = vertex.point.applying(host)
                 let heading = atan2(host.b * cos(angle) + host.d * sin(angle),
                                     host.a * cos(angle) + host.c * sin(angle))
-                let handedness: CGFloat = host.a * host.d - host.b * host.c < 0 ? -1 : 1
-                return CGAffineTransform(translationX: origin.x, y: origin.y)
+                let handedness: Double = host.a * host.d - host.b * host.c < 0 ? -1 : 1
+                return Affine2D(translationX: origin.x, y: origin.y)
                     .rotated(by: heading).scaledBy(x: scale, y: scale * handedness)
             }
-            return CGAffineTransform(translationX: vertex.point.x, y: vertex.point.y)
+            return Affine2D(translationX: vertex.point.x, y: vertex.point.y)
                 .rotated(by: angle).scaledBy(x: scale, y: scale).concatenating(host)
         }
     }
@@ -164,9 +167,9 @@ struct EBookSVGMarkers {
      */
     struct Vertex {
         /// @brief 顶点在路径局部坐标系中的位置。
-        let point: CGPoint
+        let point: Point2D
         /// @brief 顶点处计算得到的角平分线或切线朝向弧度。
-        let angle: CGFloat
+        let angle: Double
         /// @brief 该顶点对应的标记属性名（`"marker-start"`、`"marker-mid"` 或 `"marker-end"`）。
         let property: String
     }
@@ -175,7 +178,7 @@ struct EBookSVGMarkers {
      * @brief 在解析 SVG 路径命令时记录原始作者定义的顶点与出入切线方向。
      *
      * Core Graphics 会将圆弧细分为多段三次贝塞尔曲线，但这些细分产生的人造节点不应
-     * 触发标记绘制，因此需要独立于 `CGPath` 追踪作者原始段与顶点。
+     * 触发标记绘制，因此需要独立于 `BookPath` 追踪作者原始段与顶点。
      */
     final class Path {
         /**
@@ -183,18 +186,18 @@ struct EBookSVGMarkers {
          */
         private struct Segment {
             /// @brief 当前段的终点坐标。
-            let end: CGPoint
+            let end: Point2D
             /// @brief 段起点处的出射切线弧度；退化为零长度时为 `nil`。
-            let outgoing: CGFloat?
+            let outgoing: Double?
             /// @brief 段终点处的入射切线弧度；退化为零长度时为 `nil`。
-            let incoming: CGFloat?
+            let incoming: Double?
         }
         /**
          * @brief 由一次 `move(to:)` 开启的连续子路径。
          */
         private struct Subpath {
             /// @brief 子路径的起始点。
-            let start: CGPoint
+            let start: Point2D
             /// @brief 组成子路径的几何段序列。
             var segments: [Segment] = []
             /// @brief 标记该子路径是否已显式闭合。
@@ -203,14 +206,14 @@ struct EBookSVGMarkers {
         /// @brief 已记录的所有子路径集合。
         private var subpaths: [Subpath] = []
         /// @brief 当前活动子路径的末端位置。
-        private var current: CGPoint { subpaths.last!.segments.last?.end ?? subpaths.last!.start }
+        private var current: Point2D { subpaths.last!.segments.last?.end ?? subpaths.last!.start }
 
         /**
          * @brief 以给定起点开启一段新的子路径。
          *
          * @param point 新子路径的起始点。
          */
-        func move(to point: CGPoint) { subpaths.append(Subpath(start: point)) }
+        func move(to point: Point2D) { subpaths.append(Subpath(start: point)) }
 
         /**
          * @brief 向当前子路径追加一段具有显式出射与入射切线角的几何段。
@@ -219,7 +222,7 @@ struct EBookSVGMarkers {
          * @param outgoing 起点出射切线弧度。
          * @param incoming 终点入射切线弧度。
          */
-        func append(to end: CGPoint, outgoing: CGFloat?, incoming: CGFloat?) {
+        func append(to end: Point2D, outgoing: Double?, incoming: Double?) {
             if let last = subpaths.last, last.closed { move(to: last.start) }
             subpaths[subpaths.count - 1].segments.append(Segment(end: end, outgoing: outgoing, incoming: incoming))
         }
@@ -229,7 +232,7 @@ struct EBookSVGMarkers {
          *
          * @param end 直线段终点坐标。
          */
-        func line(to end: CGPoint) {
+        func line(to end: Point2D) {
             let direction = Self.direction(from: current, to: end)
             append(to: end, outgoing: direction, incoming: direction)
         }
@@ -240,7 +243,7 @@ struct EBookSVGMarkers {
          * @param end 曲线终点坐标。
          * @param controls 按序排列的控制点列表。
          */
-        func curve(to end: CGPoint, controls: [CGPoint]) {
+        func curve(to end: Point2D, controls: [Point2D]) {
             let start = current
             let outgoing = (controls + [end]).lazy.compactMap { Self.direction(from: start, to: $0) }.first
             let incoming = (Array(controls.reversed()) + [start]).lazy.compactMap { Self.direction(from: $0, to: end) }.first
@@ -261,13 +264,13 @@ struct EBookSVGMarkers {
          *
          * @param box 椭圆的外接矩形；为空时忽略。
          */
-        func ellipse(_ box: CGRect) {
+        func ellipse(_ box: Rect2D) {
             guard !box.isEmpty else { return }
-            let first = CGPoint(x: box.maxX, y: box.midY)
+            let first = Point2D(x: box.maxX, y: box.midY)
             move(to: first)
-            append(to: CGPoint(x: box.midX, y: box.maxY), outgoing: .pi / 2, incoming: .pi)
-            append(to: CGPoint(x: box.minX, y: box.midY), outgoing: .pi, incoming: -.pi / 2)
-            append(to: CGPoint(x: box.midX, y: box.minY), outgoing: -.pi / 2, incoming: 0)
+            append(to: Point2D(x: box.midX, y: box.maxY), outgoing: .pi / 2, incoming: .pi)
+            append(to: Point2D(x: box.minX, y: box.midY), outgoing: .pi, incoming: -.pi / 2)
+            append(to: Point2D(x: box.midX, y: box.minY), outgoing: -.pi / 2, incoming: 0)
             append(to: first, outgoing: 0, incoming: .pi / 2)
             subpaths[subpaths.count - 1].closed = true
         }
@@ -279,25 +282,25 @@ struct EBookSVGMarkers {
          * @param rx 水平圆角半径。
          * @param ry 垂直圆角半径。
          */
-        func rectangle(_ box: CGRect, rx: CGFloat, ry: CGFloat) {
+        func rectangle(_ box: Rect2D, rx: Double, ry: Double) {
             guard !box.isEmpty else { return }
             if rx == 0 || ry == 0 {
                 move(to: box.origin)
-                line(to: CGPoint(x: box.maxX, y: box.minY))
-                line(to: CGPoint(x: box.maxX, y: box.maxY))
-                line(to: CGPoint(x: box.minX, y: box.maxY))
+                line(to: Point2D(x: box.maxX, y: box.minY))
+                line(to: Point2D(x: box.maxX, y: box.maxY))
+                line(to: Point2D(x: box.minX, y: box.maxY))
                 close()
                 return
             }
-            let first = CGPoint(x: box.minX + rx, y: box.minY)
+            let first = Point2D(x: box.minX + rx, y: box.minY)
             move(to: first)
-            line(to: CGPoint(x: box.maxX - rx, y: box.minY))
-            append(to: CGPoint(x: box.maxX, y: box.minY + ry), outgoing: 0, incoming: .pi / 2)
-            line(to: CGPoint(x: box.maxX, y: box.maxY - ry))
-            append(to: CGPoint(x: box.maxX - rx, y: box.maxY), outgoing: .pi / 2, incoming: .pi)
-            line(to: CGPoint(x: box.minX + rx, y: box.maxY))
-            append(to: CGPoint(x: box.minX, y: box.maxY - ry), outgoing: .pi, incoming: -.pi / 2)
-            line(to: CGPoint(x: box.minX, y: box.minY + ry))
+            line(to: Point2D(x: box.maxX - rx, y: box.minY))
+            append(to: Point2D(x: box.maxX, y: box.minY + ry), outgoing: 0, incoming: .pi / 2)
+            line(to: Point2D(x: box.maxX, y: box.maxY - ry))
+            append(to: Point2D(x: box.maxX - rx, y: box.maxY), outgoing: .pi / 2, incoming: .pi)
+            line(to: Point2D(x: box.minX + rx, y: box.maxY))
+            append(to: Point2D(x: box.minX, y: box.maxY - ry), outgoing: .pi, incoming: -.pi / 2)
+            line(to: Point2D(x: box.minX, y: box.minY + ry))
             append(to: first, outgoing: -.pi / 2, incoming: 0)
             subpaths[subpaths.count - 1].closed = true
         }
@@ -309,7 +312,7 @@ struct EBookSVGMarkers {
          * @param end 终点坐标。
          * @return 两点不重合时返回 `atan2` 角度，重合时返回 `nil`。
          */
-        private static func direction(from start: CGPoint, to end: CGPoint) -> CGFloat? {
+        private static func direction(from start: Point2D, to end: Point2D) -> Double? {
             start == end ? nil : atan2(end.y - start.y, end.x - start.x)
         }
 
@@ -322,21 +325,21 @@ struct EBookSVGMarkers {
          * @return 按路径顺序排列的标记顶点列表。
          */
         func vertices() -> [Vertex] {
-            var points: [(CGPoint, CGFloat)] = []
+            var points: [(Point2D, Double)] = []
             for subpath in subpaths {
                 let segments = subpath.segments
-                var following = Array<CGFloat?>(repeating: nil, count: segments.count)
-                var next: CGFloat?
+                var following = Array<Double?>(repeating: nil, count: segments.count)
+                var next: Double?
                 for index in segments.indices.reversed() {
                     following[index] = next
                     next = segments[index].outgoing ?? next
                 }
                 let initial = next
                 let final = segments.reversed().lazy.compactMap(\.incoming).first
-                var preceding: CGFloat?
+                var preceding: Double?
                 var incoming = subpath.closed ? final : nil
                 var point = subpath.start
-                func angle(_ incoming: CGFloat?, _ outgoing: CGFloat?) -> CGFloat {
+                func angle(_ incoming: Double?, _ outgoing: Double?) -> Double {
                     guard let incoming, let outgoing else { return incoming ?? outgoing ?? 0 }
                     let change = outgoing - incoming
                     return incoming + atan2(sin(change), cos(change)) / 2

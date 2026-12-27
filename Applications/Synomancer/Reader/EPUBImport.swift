@@ -44,7 +44,7 @@ enum EPUBImport {
     private static func preview(_ reference: EBookReference, in package: EPUBPackage) -> Data? {
         if package.isSVGImage(reference) {
             return EBookSVGImages(publication: package).preview(reference,
-                fitting: ReaderPublicationMetadata.maximumCoverSize, background: CGColor(gray: 1, alpha: 1))
+                fitting: ReaderPublicationMetadata.maximumCoverSize.bookSize, background: CGColor(gray: 1, alpha: 1))
                 .flatMap(ReaderPublicationMetadata.encodeCoverPreview)
         }
         if let document = package.resources.values.first(where: {
@@ -69,20 +69,20 @@ enum EPUBImport {
         if let fragment = reference.fragment, chapter.element(withFragment: fragment) == nil { return nil }
 
         let viewport = ReaderPublicationMetadata.maximumCoverSize
-        if EBookFixedPage.dimensions(chapter, viewport: viewport) == nil {
+        if EBookFixedPage.dimensions(chapter, viewport: viewport.bookSize) == nil {
             // A legacy wrapper often supplies its paper size through the illustration itself.
             chapter.fixedPageSize = chapter.elements.lazy.compactMap { element -> CGSize? in
                 if element.namespace == EBookMarkup.svgNamespace, element.name == "svg",
-                   let box = EBookFixedPage.viewBox(element), !box.isEmpty { return box.size }
+                   let box = EBookFixedPage.viewBox(element), !box.isEmpty { return box.size.platformSize }
                 guard let image = element.image else { return nil }
-                return try? EBookLayout.imageSize(image, in: package)
+                return try? EBookLayout.imageSize(image, in: package)?.platformSize
             }.first.map { .init(width: $0.width, height: $0.height) }
         }
-        guard let size = EBookFixedPage.dimensions(chapter, viewport: viewport),
+        guard let size = EBookFixedPage.dimensions(chapter, viewport: viewport.bookSize),
               EBookLayout.supportsFixedMarkup(chapter, in: package) else { return nil }
         let settings = EBookLayout.Configuration(viewport: size, appearance: .init(fixedZoom: .actualSize))
         let layout = try EBookLayout(package: package, chapter: chapter, configuration: settings)
-        let thumbnail = ReaderPublicationMetadata.fittedCoverSize(size)
+        let thumbnail = ReaderPublicationMetadata.fittedCoverSize(size.platformSize)
         guard let canvas = CGContext(data: nil, width: Int(thumbnail.width), height: Int(thumbnail.height),
                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }

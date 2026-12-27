@@ -1,3 +1,5 @@
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookSVGImages.swift
  * @brief 以独立视口和样式作用域解析、缓存并绘制作为图像引用的 SVG 文档及其嵌套光栅采样。
@@ -31,14 +33,14 @@ public final class EBookSVGImages {
      */
     private final class RasterSize {
         /// @brief 解析得到的光栅尺寸；无法读取时为 `nil`。
-        let value: CGSize?
+        let value: Size2D?
 
         /**
          * @brief 使用可选尺寸初始化缓存容器。
          *
          * @param value 光栅图像尺寸。
          */
-        init(_ value: CGSize?) { self.value = value }
+        init(_ value: Size2D?) { self.value = value }
     }
 
     /**
@@ -110,7 +112,7 @@ public final class EBookSVGImages {
      * @param reference 目标 SVG 资源引用。
      * @return 若资源成功加载为有效 SVG 文档则返回其尺寸，否则返回 `nil`。
      */
-    func size(of reference: EBookReference) -> CGSize? {
+    func size(of reference: EBookReference) -> Size2D? {
         guard case .document(_, let size) = resources.image(for: reference) else { return nil }
         return size
     }
@@ -148,7 +150,7 @@ public final class EBookSVGImages {
      * @return 成功完成绘制返回 `true`；资源无效、不可见或任务取消返回 `false`。
      */
     @discardableResult
-    func draw(_ reference: EBookReference, in rect: CGRect, context: CGContext, svgImageElement: Bool) -> Bool {
+    func draw(_ reference: EBookReference, in rect: Rect2D, context: CGContext, svgImageElement: Bool) -> Bool {
         drawSVG(reference, in: rect, context: context, svgImageElement: svgImageElement, traversal: ImageTraversal())
     }
 
@@ -163,9 +165,9 @@ public final class EBookSVGImages {
      * @return 成功绘制返回 `true`，被循环保护、裁切剔除或加载失败拦截时返回 `false`。
      */
     @discardableResult
-    private func drawSVG(_ reference: EBookReference, in rect: CGRect, context: CGContext,
+    private func drawSVG(_ reference: EBookReference, in rect: Rect2D, context: CGContext,
                          svgImageElement: Bool, traversal: ImageTraversal) -> Bool {
-        guard !Task.isCancelled, rect.intersects(context.boundingBoxOfClipPath), traversal.active.count < 16,
+        guard !Task.isCancelled, rect.intersects(context.bookClip), traversal.active.count < 16,
               traversal.active.insert(reference.path).inserted else { return false }
         defer { traversal.active.remove(reference.path) }
         guard case .document(let document, _) = resources.image(for: reference) else { return false }
@@ -181,7 +183,7 @@ public final class EBookSVGImages {
                                   svgImageElement: svgImageElement) else { return false }
         let drawText: EBookFixedPage.DrawText? = nil
         layout.page.draw(in: context, scale: Self.density(in: context), drawText: drawText) { reference, frame, canvas, _, isSVGImageElement, sampling in
-            guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
+            guard !Task.isCancelled, frame.intersects(canvas.bookClip),
                   traversal.remainingImages > 0 else { return }
             traversal.remainingImages -= 1
             if self.publication.isSVGImage(reference) {
@@ -193,7 +195,7 @@ public final class EBookSVGImages {
         return true
     }
 
-    func sharedArtwork(for reference: EBookReference, viewport: CGSize) -> SVGScene? {
+    func sharedArtwork(for reference: EBookReference, viewport: Size2D) -> SVGScene? {
         guard !Task.isCancelled, reference.fragment == nil,
               case .document(let document, _) = resources.image(for: reference), document.view == nil,
               let source = document.artwork else { return nil }
@@ -211,8 +213,8 @@ public final class EBookSVGImages {
      * @param context Core Graphics 上下文。
      * @return X/Y 两轴基向量长度中的较大值。
      */
-    private static func density(in context: CGContext) -> CGFloat {
-        let transform = context.ctm
+    private static func density(in context: CGContext) -> Double {
+        let transform = context.bookMatrix
         return max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
     }
 
@@ -222,7 +224,7 @@ public final class EBookSVGImages {
      * @param reference 光栅图像引用（须不含片段标识）。
      * @return 图像尺寸；无效引用、读取失败或任务取消时返回 `nil`。
      */
-    private func rasterSize(_ reference: EBookReference) -> CGSize? {
+    private func rasterSize(_ reference: EBookReference) -> Size2D? {
         guard reference.fragment == nil, !Task.isCancelled else { return nil }
         let key = reference.path as NSString
         if let cached = rasterSizes.object(forKey: key) { return cached.value }
@@ -239,7 +241,7 @@ public final class EBookSVGImages {
      * @param context 目标图形上下文。
      * @param sampling 图像缩放采样策略。
      */
-    private func drawRaster(_ reference: EBookReference, in rect: CGRect, context: CGContext,
+    private func drawRaster(_ reference: EBookReference, in rect: Rect2D, context: CGContext,
                             sampling: EBookImageSampling) {
         guard let size = rasterSize(reference) else { return }
         let pixels = max(rect.width, rect.height) * Self.density(in: context)
@@ -266,7 +268,7 @@ public final class EBookSVGImages {
      * @param background 可选的背景填充色；为 `nil` 时保留透明背景。
      * @return 渲染生成的预览位图；若资源不可用、尺寸非法或任务已取消则返回 `nil`。
      */
-    public func preview(_ reference: EBookReference, fitting limit: CGSize = CGSize(width: 2048, height: 2048),
+    public func preview(_ reference: EBookReference, fitting limit: Size2D = Size2D(width: 2048, height: 2048),
                  background: CGColor? = nil) -> CGImage? {
         guard let size = size(of: reference), size.width > 0, size.height > 0 else { return nil }
         let scale = min(limit.width / size.width, limit.height / size.height)
@@ -278,11 +280,11 @@ public final class EBookSVGImages {
                                      space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         if let background {
             bitmap.setFillColor(background)
-            bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            bitmap.fill(Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)))
         }
-        bitmap.translateBy(x: 0, y: CGFloat(height))
+        bitmap.translateBy(x: 0, y: Double(height))
         bitmap.scaleBy(x: scale, y: -scale)
-        guard draw(reference, in: CGRect(origin: .zero, size: size), context: bitmap, svgImageElement: false),
+        guard draw(reference, in: Rect2D(origin: .zero, size: size), context: bitmap, svgImageElement: false),
               !Task.isCancelled else { return nil }
         return bitmap.makeImage()
     }
@@ -296,7 +298,7 @@ public final class EBookSVGImages {
      * @param svgImageElement 是否由 SVG `<image>` 元素发起嵌入。
      * @return 构建或命中的 `Layout` 实例；视口无效、排版失败或任务取消时返回 `nil`。
      */
-    private func layout(for document: EBookSVGResources.Document, reference: EBookReference, viewport: CGSize,
+    private func layout(for document: EBookSVGResources.Document, reference: EBookReference, viewport: Size2D,
                         svgImageElement: Bool) -> Layout? {
         guard viewport.width.isFinite, viewport.height.isFinite, viewport.width > 0, viewport.height > 0,
               !Task.isCancelled else { return nil }
@@ -378,12 +380,12 @@ enum EBookImageSampling: String {
      * @param rect 目标绘制矩形（上原点坐标系）。
      * @param context 目标 Core Graphics 上下文。
      */
-    func draw(_ image: CGImage, in rect: CGRect, context: CGContext) {
+    func draw(_ image: CGImage, in rect: Rect2D, context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
-        let target = CGRect(origin: .zero, size: rect.size)
+        let target = Rect2D(origin: .zero, size: rect.size)
         switch self {
         case .auto: break
         case .smooth: context.interpolationQuality = .low
@@ -403,13 +405,13 @@ enum EBookImageSampling: String {
      * @param target 已翻转坐标系下的目标矩形。
      * @param context 目标 Core Graphics 上下文。
      */
-    private func drawPixelated(_ image: CGImage, in target: CGRect, context: CGContext) {
-        let transform = context.ctm
+    private func drawPixelated(_ image: CGImage, in target: Rect2D, context: CGContext) {
+        let transform = context.bookMatrix
         let width = target.width * hypot(transform.a, transform.b)
         let height = target.height * hypot(transform.c, transform.d)
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
-        let stepWidth = max(1, (width / CGFloat(image.width)).rounded()) * CGFloat(image.width)
-        let stepHeight = max(1, (height / CGFloat(image.height)).rounded()) * CGFloat(image.height)
+        let stepWidth = max(1, (width / Double(image.width)).rounded()) * Double(image.width)
+        let stepHeight = max(1, (height / Double(image.height)).rounded()) * Double(image.height)
         context.interpolationQuality = .none
         // Skip the intermediate at integral enlargement. Bound it for oversized authored images.
         if (abs(stepWidth - width) < 0.001 && abs(stepHeight - height) < 0.001)
@@ -418,7 +420,7 @@ enum EBookImageSampling: String {
             return
         }
         context.interpolationQuality = .low
-        if stepWidth == CGFloat(image.width), stepHeight == CGFloat(image.height) {
+        if stepWidth == Double(image.width), stepHeight == Double(image.height) {
             context.draw(image, in: target)
             return
         }
@@ -431,7 +433,7 @@ enum EBookImageSampling: String {
             return
         }
         intermediate.interpolationQuality = .none
-        intermediate.draw(image, in: CGRect(x: 0, y: 0, width: stepWidth, height: stepHeight))
+        intermediate.draw(image, in: Rect2D(x: 0, y: 0, width: stepWidth, height: stepHeight))
         context.draw(intermediate.makeImage() ?? image, in: target)
     }
 }

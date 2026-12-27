@@ -11,7 +11,7 @@ struct MOBI6Publication: KindleLayoutPublication {
 
     func chapter(at index: Int) throws -> EBookChapter {
         var chapter = try readKindle { try source.parsedChapter(at: index) }
-        if chapter.isFixedPage, EBookFixedPage.dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) == nil,
+        if chapter.isFixedPage, EBookFixedPage.dimensions(chapter, viewport: .init(width: 1024, height: 768)) == nil,
            let reference = Self.singlePageImage(in: chapter)?.image {
             chapter.fixedPageSize = (try? EBookLayout.imageSize(reference, in: self)).map { .init(width: $0.width, height: $0.height) }
         }

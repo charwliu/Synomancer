@@ -1,3 +1,6 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookCSSGradient.swift
  * @brief 实现 CSS 线性、径向与圆锥渐变（含重复模式与现代色彩空间插值）的解析及原生绘制。
@@ -58,13 +61,13 @@ struct EBookCSSGradient {
      */
     private enum Shape {
         /// @brief 按指定弧度角方向延展的线性渐变。
-        case linear(angle: CGFloat)
+        case linear(angle: Double)
         /// @brief 朝向目标边或角（如 `to bottom right`）延展的线性渐变。
-        case corner(x: CGFloat, y: CGFloat)
+        case corner(x: Double, y: Double)
         /// @brief 径向渐变，包含尺寸模式、是否为正圆以及中心点位置。
         case radial(RadialSize, circle: Bool, center: EBookMaskImage.Position)
         /// @brief 圆锥渐变，包含起始角度（弧度）与中心点位置。
-        case conic(angle: CGFloat, center: EBookMaskImage.Position)
+        case conic(angle: Double, center: EBookMaskImage.Position)
     }
 
     /**
@@ -100,7 +103,7 @@ struct EBookCSSGradient {
          * @param em 当前字体 `em` 基准尺寸。
          * @return 归一化到渐变轴的浮点位置。
          */
-        func position(distance: CGFloat, em: CGFloat) -> Double {
+        func position(distance: Double, em: Double) -> Double {
             switch self {
             case .fraction(let fraction): fraction
             case .length(let token): Double((EBookFixedPage.length(token, em: em) ?? 0) / distance)
@@ -455,8 +458,8 @@ struct EBookCSSGradient {
      * @param token 角度记号字符串。
      * @return 对应的弧度值；语法不合法或超出安全范围时返回 `nil`。
      */
-    private static func angle(_ token: String) -> CGFloat? {
-        CSSSyntax.gradientAngle(token).map { CGFloat($0) }
+    private static func angle(_ token: String) -> Double? {
+        CSSSyntax.gradientAngle(token).map { Double($0) }
     }
 
     /**
@@ -588,7 +591,7 @@ struct EBookCSSGradient {
          * @param color 预乘 RGBA 分量向量。
          * @return 长度为 4 的非关联 `[R, G, B, A]` 数组。
          */
-        static func unassociated(_ color: SIMD4<Double>) -> [CGFloat] {
+        static func unassociated(_ color: SIMD4<Double>) -> [Double] {
             let alpha = min(1, max(0, color.w))
             guard alpha > 0 else { return [0, 0, 0, 0] }
             return [min(1, max(0, color.x / alpha)), min(1, max(0, color.y / alpha)),
@@ -647,7 +650,7 @@ struct EBookCSSGradient {
      * @param currentColor 当前元素的 `currentcolor`。
      * @return 构建完成的色带求值器。
      */
-    private func ramp(distance: CGFloat, em: CGFloat, currentColor: CGColor) -> Ramp {
+    private func ramp(distance: Double, em: Double, currentColor: CGColor) -> Ramp {
         var offsets = stops.map { $0.position?.position(distance: distance, em: em) }
         CSSSyntax.distributeStops(&offsets)
         let space = interpolation.inputSpace
@@ -676,34 +679,34 @@ struct EBookCSSGradient {
      * @param currentColor 当前元素的 `currentcolor`。
      * @param pixelLimit 圆锥渐变光栅化允许的最大像素总数预算。
      */
-    func draw(in context: CGContext, rect: CGRect, em: CGFloat, currentColor: CGColor, pixelLimit: Int) {
+    func draw(in context: CGContext, rect: Rect2D, em: Double, currentColor: CGColor, pixelLimit: Int) {
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite, !Task.isCancelled else { return }
         let space = interpolation.outputSpace
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
-        let device = context.userSpaceToDeviceSpaceTransform
+        let device = context.bookDevice
         let scaleX = hypot(device.a, device.b)
         let scaleY = hypot(device.c, device.d)
-        func origin(_ center: EBookMaskImage.Position) -> CGPoint {
-            CGPoint(x: rect.minX + center.x.offset(freeSpace: rect.width, em: em),
+        func origin(_ center: EBookMaskImage.Position) -> Point2D {
+            Point2D(x: rect.minX + center.x.offset(freeSpace: rect.width, em: em),
                     y: rect.minY + center.y.offset(freeSpace: rect.height, em: em))
         }
         func paint(_ color: SIMD4<Double>) {
-            guard let fill = CGColor(colorSpace: space, components: Ramp.unassociated(color)) else { return }
+            guard let fill = CGColor(colorSpace: space, components: Ramp.unassociated(color).map { CGFloat($0) }) else { return }
             context.setFillColor(fill)
             context.fill(rect)
         }
         switch shape {
         case .linear, .corner:
-            let direction: CGPoint
+            let direction: Point2D
             switch shape {
-            case .linear(let angle): direction = CGPoint(x: sin(angle), y: -cos(angle))
+            case .linear(let angle): direction = Point2D(x: sin(angle), y: -cos(angle))
             case .corner(let x, let y):
                 let dx = x * rect.height
                 let dy = y * rect.width
                 let magnitude = hypot(dx, dy)
-                direction = CGPoint(x: dx / magnitude, y: dy / magnitude)
+                direction = Point2D(x: dx / magnitude, y: dy / magnitude)
             default: return
             }
             let distance = abs(rect.width * direction.x) + abs(rect.height * direction.y)
@@ -745,9 +748,9 @@ struct EBookCSSGradient {
             let radius = hypot(max(abs(rect.minX - focus.x), abs(rect.maxX - focus.x)),
                                max(abs(rect.minY - focus.y), abs(rect.maxY - focus.y)))
             if repeats && ramp.period * radius * max(scaleX, scaleY) * 2 * .pi < 0.5 { paint(ramp.average); return }
-            Self.drawConic(ramp, in: rect.intersection(context.boundingBoxOfClipPath), focus: focus,
+            Self.drawConic(ramp, in: rect.intersection(context.bookClip), focus: focus,
                            angle: angle, context: context, space: space,
-                           deviceScale: CGSize(width: scaleX, height: scaleY), limit: pixelLimit)
+                           deviceScale: Size2D(width: scaleX, height: scaleY), limit: pixelLimit)
         }
     }
 
@@ -761,13 +764,13 @@ struct EBookCSSGradient {
      * @param em 当前字体 `em` 基准尺寸。
      * @return 计算得到的 `(rx, ry)` 半径尺寸。
      */
-    private static func radii(_ size: RadialSize, circle: Bool, center: CGPoint, box: CGRect, em: CGFloat) -> CGSize {
+    private static func radii(_ size: RadialSize, circle: Bool, center: Point2D, box: Rect2D, em: Double) -> Size2D {
         switch size {
         case .circle(let value):
             let radius = EBookFixedPage.length(value, em: em) ?? 0
-            return CGSize(width: radius, height: radius)
+            return Size2D(width: radius, height: radius)
         case let .ellipse(x, y):
-            return CGSize(width: EBookFixedPage.length(x, relative: box.width, em: em) ?? 0,
+            return Size2D(width: EBookFixedPage.length(x, relative: box.width, em: em) ?? 0,
                           height: EBookFixedPage.length(y, relative: box.height, em: em) ?? 0)
         case .extent(let extent):
             let x = [abs(center.x - box.minX), abs(box.maxX - center.x)]
@@ -778,10 +781,10 @@ struct EBookCSSGradient {
             let dy = closest ? y.min()! : y.max()!
             if circle {
                 let radius = corner ? hypot(dx, dy) : closest ? min(dx, dy) : max(dx, dy)
-                return CGSize(width: radius, height: radius)
+                return Size2D(width: radius, height: radius)
             }
-            let scale: CGFloat = corner ? sqrt(2) : 1
-            return CGSize(width: dx * scale, height: dy * scale)
+            let scale: Double = corner ? sqrt(2) : 1
+            return Size2D(width: dx * scale, height: dy * scale)
         }
     }
 
@@ -797,26 +800,26 @@ struct EBookCSSGradient {
      * @param deviceScale 当前上下文沿 X/Y 轴的设备缩放比例。
      * @param limit 允许分配的最大总像素数上限。
      */
-    private static func drawConic(_ ramp: Ramp, in rect: CGRect, focus: CGPoint, angle: CGFloat, context: CGContext,
-                                  space: CGColorSpace, deviceScale: CGSize, limit: Int) {
+    private static func drawConic(_ ramp: Ramp, in rect: Rect2D, focus: Point2D, angle: Double, context: CGContext,
+                                  space: CGColorSpace, deviceScale: Size2D, limit: Int) {
         guard !rect.isEmpty else { return }
         let targetWidth = max(1, rect.width * deviceScale.width)
         let targetHeight = max(1, rect.height * deviceScale.height)
         guard targetWidth.isFinite, targetHeight.isFinite else { return }
         let scale = min(1, 4096 / targetWidth, 4096 / targetHeight,
-                        sqrt(CGFloat(limit) / targetWidth / targetHeight))
+                        sqrt(Double(limit) / targetWidth / targetHeight))
         let width = max(1, Int((targetWidth * scale).rounded(.down)))
         let height = max(1, Int((targetHeight * scale).rounded(.down)))
-        let stepX = rect.width / CGFloat(width)
-        let stepY = rect.height / CGFloat(height)
+        let stepX = rect.width / Double(width)
+        let stepY = rect.height / Double(height)
         let turn = angle.truncatingRemainder(dividingBy: 2 * .pi) / (2 * .pi)
         var bytes = Data(count: width * height * 4)
         bytes.withUnsafeMutableBytes { raw in
             let pixels = raw.bindMemory(to: UInt8.self)
             for row in 0..<height {
-                let y = rect.minY + (CGFloat(row) + 0.5) * stepY - focus.y
+                let y = rect.minY + (Double(row) + 0.5) * stepY - focus.y
                 for column in 0..<width {
-                    let x = rect.minX + (CGFloat(column) + 0.5) * stepX - focus.x
+                    let x = rect.minX + (Double(column) + 0.5) * stepX - focus.x
                     let direction = atan2(x, -y) / (2 * .pi) - turn
                     let color = ramp.sample(at: direction - floor(direction))
                     let index = (row * width + column) * 4
@@ -833,6 +836,6 @@ struct EBookCSSGradient {
                                  shouldInterpolate: true, intent: .defaultIntent) else { return }
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        context.draw(image, in: Rect2D(origin: .zero, size: rect.size))
     }
 }

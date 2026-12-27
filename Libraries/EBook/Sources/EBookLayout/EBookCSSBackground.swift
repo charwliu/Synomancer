@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 /**
  * @file EBookCSSBackground.swift
  * @brief 实现多图层 CSS 背景属性与 `background` 简写的解析、校验及平铺绘制。
@@ -84,7 +85,7 @@ struct EBookCSSBackground {
         /// @brief 计算完毕的平铺网格与裁切区域。
         let tiles: EBookMaskImage.Tiles
         /// @brief 渐变长度解析使用的 `em` 基准字号。
-        let em: CGFloat
+        let em: Double
         /// @brief 渐变中解析 `currentcolor` 时使用的当前前景色。
         let currentColor: CGColor
 
@@ -95,7 +96,7 @@ struct EBookCSSBackground {
          * @param limit 可选的像素绘制预算上限（最大钳制为 2,097,152 像素）。
          * @param drawImage 绘制位图或矢量引用图像的回调，依次传入资源引用、目标矩形、上下文和建议解码尺寸。
          */
-        func draw(in context: CGContext, limit: Int?, drawImage: (EBookReference, CGRect, CGContext, CGFloat) -> Void) {
+        func draw(in context: CGContext, limit: Int?, drawImage: (EBookReference, Rect2D, CGContext, Double) -> Void) {
             let budget = min(limit ?? 2_097_152, 2_097_152)
             guard budget > 0 else { return }
             context.saveGState()

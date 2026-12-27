@@ -1,3 +1,4 @@
+import struct GraphicsCore.Rect2D
 import CoreGraphics
 import EBookLayout
 import EBookStyles
@@ -77,16 +78,16 @@ private struct Book: LayoutPublication {
     let size = CGSize(width: 640, height: 800)
     let chapter = try book.chapter(at: 0)
     let layout = try EBookLayout(package: book, chapter: chapter,
-        configuration: .init(viewport: size, appearance: .init(columns: .single)))
+        configuration: .init(viewport: .init(width: size.width, height: size.height), appearance: .init(columns: .single)))
     let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
     guard layout.textBackend == .harfBuzz, !lines.isEmpty, lines.allSatisfy({ $0.textBackend == .harfBuzz }),
           let canvas = CGContext(data: nil, width: 640, height: 800, bitsPerComponent: 8, bytesPerRow: 2560,
                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { throw PublicationReadError.resourceLimit }
     if book.fixed != nil {
-        let rect = layout.selectionRects(for: 0..<4, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        let rect = layout.selectionRects(for: 0..<4, onPage: 0).reduce(Rect2D.null) { $0.union($1) }
         guard !rect.isEmpty, abs(rect.midX - 320) < 2,
-              let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+              let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0),
               (0..<4).contains(hit.logicalOffset) else { throw CocoaError(.fileReadCorruptFile) }
     }
     for (index, page) in layout.pages.enumerated() where !page.columns.isEmpty {

@@ -18,7 +18,7 @@ final class CSSValuesTests: XCTestCase {
 
     func testReaderMeasurementsPreserveContextAndLimits() throws {
         let width = try XCTUnwrap(EBookCSSMeasurement("calc(50% - 1em + 1rem + 10vw)", allowsViewportUnits: true))
-        XCTAssertEqual(width.resolve(relative: 300, em: 20, rem: 18, viewport: CGSize(width: 500, height: 600)), 198)
+        XCTAssertEqual(width.resolve(relative: 300, em: 20, rem: 18, viewport: .init(width: 500, height: 600)), 198)
         XCTAssertNil(EBookCSSMeasurement("1vw"))
         XCTAssertNil(EBookCSSMeasurement("1ex"))
         XCTAssertNil(EBookCSSMeasurement("-1px", nonnegative: true))

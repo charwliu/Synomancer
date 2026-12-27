@@ -1,10 +1,14 @@
+import enum GraphicsCore.FillRule
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Affine2D
 /**
  * @file EBookCSSShape.swift
  * @brief 实现裁切坐标解析上下文与 CSS `shape()` 函数路径的语法解析和矢量路径求值。
  */
 
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -12,9 +16,9 @@ import Foundation
  */
 struct EBookClipCoordinates {
     /// @brief 当前页面视口尺寸（用于解析 `vw`/`vh` 等视口单位）。
-    let pageViewport: CGSize
+    let pageViewport: Size2D
     /// @brief 当前元素的字体 `em` 基准尺寸。
-    let em: CGFloat
+    let em: Double
     /// @brief 书写方向是否为从右到左（影响逻辑锚点映射）。
     let rightToLeft: Bool
 
@@ -25,7 +29,7 @@ struct EBookClipCoordinates {
      * @param relative 百分比计算所相对的参考轴长度。
      * @return 解析得到的逻辑点数值。
      */
-    func length(_ value: EBookCSSMeasurement, relative: CGFloat) -> CGFloat {
+    func length(_ value: EBookCSSMeasurement, relative: Double) -> Double {
         value.resolve(relative: relative, em: em, viewport: pageViewport)
     }
 
@@ -36,7 +40,7 @@ struct EBookClipCoordinates {
      * @param relative 该轴方向上的可用参考长度。
      * @return 沿该轴的偏移坐标。
      */
-    func position(_ anchor: EBookMaskImage.Position.Anchor, relative: CGFloat) -> CGFloat {
+    func position(_ anchor: EBookMaskImage.Position.Anchor, relative: Double) -> Double {
         anchor.offset(freeSpace: relative, em: em, viewport: pageViewport, rightToLeft: rightToLeft)
     }
 
@@ -47,8 +51,8 @@ struct EBookClipCoordinates {
      * @param box 参考盒尺寸。
      * @return 参考盒局部坐标系下的二维点。
      */
-    func position(_ position: EBookMaskImage.Position, in box: CGSize) -> CGPoint {
-        CGPoint(x: self.position(position.x, relative: box.width),
+    func position(_ position: EBookMaskImage.Position, in box: Size2D) -> Point2D {
+        Point2D(x: self.position(position.x, relative: box.width),
                 y: self.position(position.y, relative: box.height))
     }
 }
@@ -102,7 +106,7 @@ struct EBookCSSShape {
         }
 
         /**
-         * @brief 在参考盒内将当前点求值为具体 `CGPoint`。
+         * @brief 在参考盒内将当前点求值为具体 `Point2D`。
          *
          * @param box 参考盒尺寸。
          * @param coordinates 单位与位置解析上下文。
@@ -110,17 +114,17 @@ struct EBookCSSShape {
          * @param end 当前命令终止点（供 `from end` 控制点引用），默认为 `.zero`。
          * @return 求值后的局部坐标点。
          */
-        func resolve(in box: CGSize, coordinates: EBookClipCoordinates, start: CGPoint, end: CGPoint = .zero) -> CGPoint {
+        func resolve(in box: Size2D, coordinates: EBookClipCoordinates, start: Point2D, end: Point2D = .zero) -> Point2D {
             switch self {
             case .position(let position):
                 return coordinates.position(position, in: box)
             case let .offset(x, y, origin):
-                let reference: CGPoint = switch origin {
+                let reference: Point2D = switch origin {
                 case .start: start
                 case .end: end
                 case .origin: .zero
                 }
-                return CGPoint(x: reference.x + coordinates.length(x, relative: box.width),
+                return Point2D(x: reference.x + coordinates.length(x, relative: box.width),
                                y: reference.y + coordinates.length(y, relative: box.height))
             }
         }
@@ -196,12 +200,12 @@ struct EBookCSSShape {
          * @param coordinates 单位解析上下文。
          * @return 椭圆半轴尺寸。
          */
-        func radii(in box: CGSize, coordinates: EBookClipCoordinates) -> CGSize {
+        func radii(in box: Size2D, coordinates: EBookClipCoordinates) -> Size2D {
             guard let vertical else {
                 let radius = coordinates.length(horizontal, relative: hypot(box.width, box.height) / sqrt(2))
-                return CGSize(width: radius, height: radius)
+                return Size2D(width: radius, height: radius)
             }
-            return CGSize(width: coordinates.length(horizontal, relative: box.width),
+            return Size2D(width: coordinates.length(horizontal, relative: box.width),
                           height: coordinates.length(vertical, relative: box.height))
         }
     }
@@ -295,9 +299,9 @@ struct EBookCSSShape {
      */
     private enum Control {
         /// @brief 二次贝塞尔曲线的控制点。
-        case quadratic(CGPoint)
+        case quadratic(Point2D)
         /// @brief 三次贝塞尔曲线的第二个控制点。
-        case cubic(CGPoint)
+        case cubic(Point2D)
     }
 
     /// @brief 路径起始点（由 `from` 子句声明）。
@@ -305,7 +309,7 @@ struct EBookCSSShape {
     /// @brief 依次执行的路径绘制命令列表（最多 512 条）。
     private let commands: [Command]
     /// @brief 路径规范化使用的填充规则（非零环绕或奇偶规则）。
-    private let fillRule: CGPathFillRule
+    private let fillRule: FillRule
 
     /**
      * @brief 解析 `shape(...)` 括号内的参数列表。
@@ -317,7 +321,7 @@ struct EBookCSSShape {
         let pieces = EBookCSS.components(arguments, separatedBy: ",")
         guard (2...513).contains(pieces.count) else { return nil }
         var header = EBookCSS.words(in: pieces[0]).map { $0.lowercased() }[...]
-        let rule: CGPathFillRule = header.first == "evenodd" ? .evenOdd : .winding
+        let rule: FillRule = header.first == "evenodd" ? .evenOdd : .nonZero
         if header.first == "nonzero" || header.first == "evenodd" { header = header.dropFirst() }
         guard header.popFirst() == "from", let start = Point(Array(header), relative: false) else { return nil }
         var commands: [Command] = []
@@ -331,14 +335,14 @@ struct EBookCSSShape {
     }
 
     /**
-     * @brief 按给定参考盒与坐标上下文求值并生成平移到参考盒坐标系的规范化 `CGPath`。
+     * @brief 按给定参考盒与坐标上下文求值并生成平移到参考盒坐标系的规范化 `BookPath`。
      *
      * @param box 目标参考盒矩形。
      * @param coordinates 单位与位置解析上下文。
-     * @return 求值并按填充规则规范化后的 `CGPath`；圆弧构造失败时返回空路径。
+     * @return 求值并按填充规则规范化后的 `BookPath`；圆弧构造失败时返回空路径。
      */
-    func path(in box: CGRect, coordinates: EBookClipCoordinates) -> CGPath {
-        let path = CGMutablePath()
+    func path(in box: Rect2D, coordinates: EBookClipCoordinates) -> BookPath {
+        let path = BookPath()
         var current = start.resolve(in: box.size, coordinates: coordinates, start: .zero)
         var subpathStart = current
         var previous: Control?
@@ -347,11 +351,11 @@ struct EBookCSSShape {
             let start = current
             let control = previous
             previous = nil
-            func resolve(_ point: Point, end: CGPoint = .zero) -> CGPoint {
+            func resolve(_ point: Point, end: Point2D = .zero) -> Point2D {
                 point.resolve(in: box.size, coordinates: coordinates, start: start, end: end)
             }
-            func reflect(_ point: CGPoint) -> CGPoint {
-                CGPoint(x: 2 * start.x - point.x, y: 2 * start.y - point.y)
+            func reflect(_ point: Point2D) -> Point2D {
+                Point2D(x: 2 * start.x - point.x, y: 2 * start.y - point.y)
             }
             switch command {
             case .move(let point):
@@ -362,8 +366,8 @@ struct EBookCSSShape {
                 current = resolve(point)
                 path.addLine(to: current)
             case let .axis(anchor, horizontal, relative):
-                if horizontal { current.x = (relative ? start.x : 0) + coordinates.position(anchor, relative: box.width) }
-                else { current.y = (relative ? start.y : 0) + coordinates.position(anchor, relative: box.height) }
+                if horizontal { current = .init(x: (relative ? start.x : 0) + coordinates.position(anchor, relative: box.width), y: current.y) }
+                else { current = .init(x: current.x, y: (relative ? start.y : 0) + coordinates.position(anchor, relative: box.height)) }
                 path.addLine(to: current)
             case let .curve(end, first, second):
                 current = resolve(end)
@@ -393,7 +397,7 @@ struct EBookCSSShape {
                 let rotation = arc.rotation?.resolve(relative: 0, em: coordinates.em, viewport: coordinates.pageViewport) ?? 0
                 guard EBookFixedPage.appendArc(to: path, from: start, end: current, radii: arc.radii(in: box.size, coordinates: coordinates),
                     rotation: rotation, large: arc.large, sweep: arc.sweep) else {
-                    return CGMutablePath()
+                    return BookPath()
                 }
             case .close:
                 path.closeSubpath()
@@ -401,6 +405,6 @@ struct EBookCSSShape {
             }
         }
         return EBookSVGClips.map(path.normalized(using: fillRule),
-                                      through: CGAffineTransform(translationX: box.minX, y: box.minY))
+                                      through: Affine2D(translationX: box.minX, y: box.minY))
     }
 }

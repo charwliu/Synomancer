@@ -447,7 +447,7 @@ import EBookLayout
         init?(_ frame: Frame, continuous: Bool = false) {
             guard case .page(let page) = frame, continuous || page.staticPaper else { return nil }
             capture = page.staticContent ? nil : page.captureID
-            tableOrigin = page.tableViewport?.contentOrigin.pagePoint
+            tableOrigin = page.tableViewport?.contentOrigin
             let art = page.surface.artwork
             scope = art.body?.layoutScope ?? art.resources.scope
             index = page.pageIndex

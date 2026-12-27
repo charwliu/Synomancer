@@ -5,11 +5,11 @@ import EBookStyles
 @_spi(Reader) import EBook
 
 // Convert at the host view boundary. Page capture and hit testing use GraphicsCore.
-private extension Point2D {
+extension Point2D {
     var cg: CGPoint { .init(x: x, y: y) }
 }
 
-private extension Rect2D {
+extension Rect2D {
     var cg: CGRect { .init(origin: origin.cg, size: .init(width: width, height: height)) }
 }
 
@@ -96,4 +96,17 @@ private extension Rect2D {
     var origin: CGPoint { anchor.cg }
     init(page: EBookFixedPageSnapshot, origin: CGPoint) { self.init(page: page, anchor: origin.pagePoint) }
     var frame: CGRect { region.cg }
+}
+
+extension Size2D {
+    var cg: CGSize { .init(width: width, height: height) }
+}
+extension CGPoint {
+    var pagePoint: Point2D { .init(x: x, y: y) }
+}
+extension CGSize {
+    var pageSize: Size2D { .init(width: width, height: height) }
+}
+extension CGRect {
+    var pageRect: Rect2D { isNull ? .zero : .init(origin: origin.pagePoint, size: size.pageSize) }
 }

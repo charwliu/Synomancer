@@ -23,9 +23,9 @@ package struct EBookPageArtwork: Sendable {
         let link: EBookChapter.Link?
         let contains: @Sendable (Point2D) -> Bool
 
-        init(link: EBookChapter.Link?, contains: @escaping @Sendable (CGPoint) -> Bool) {
+        init(link: EBookChapter.Link?, contains: @escaping @Sendable (Point2D) -> Bool) {
             self.link = link
-            self.contains = { contains(CGPoint(x: $0.x, y: $0.y)) }
+            self.contains = { contains(Point2D(x: $0.x, y: $0.y)) }
         }
     }
 
@@ -144,13 +144,13 @@ package struct EBookPageArtwork: Sendable {
             self.scope = scope ?? withUnsafeBytes(of: UUID().uuid) { $0.loadUnaligned(as: SIMD2<UInt64>.self) }
         }
 
-        mutating func clip(_ path: CGPath) throws {
-            commands.append(.clip(try GraphicsCG.path(path)))
+        mutating func clip(_ path: BookPath) throws {
+            commands.append(.clip(path.elements))
         }
 
-        mutating func fill(_ color: CGColor, in rect: CGRect) throws {
+        mutating func fill(_ color: CGColor, in rect: Rect2D) throws {
             guard !rect.isEmpty else { return }
-            commands.append(.fill(try Self.ink(color), rect.pageRect))
+            commands.append(.fill(try Self.ink(color), rect))
         }
 
         static func ink(_ color: CGColor) throws -> SRGBA {
@@ -183,7 +183,7 @@ package struct EBookPageArtwork: Sendable {
                                          bytesPerRow: source.width * 4, space: space, bitmapInfo: Self.rgbaBitmapInfo),
                   let data = bitmap.data else { throw ArtworkError.capacity }
             let byteCount = source.width * source.height * 4
-            bitmap.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+            bitmap.draw(source, in: Rect2D(x: 0, y: 0, width: Double(source.width), height: Double(source.height)))
             try Task.checkCancellation()
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
             images[request] = try ImageResource(id: id, width: source.width, height: source.height,
@@ -194,10 +194,10 @@ package struct EBookPageArtwork: Sendable {
             return id
         }
 
-        func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
+        func finish(bounds: Rect2D, paper: Rect2D, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
             let resources = try ResourceTable(scope: scope, images: Array(images.values) + strikes, fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookPageArtwork(bounds: bounds.pageRect, paper: paper.pageRect, hbAtlas: fonts == nil ? makeAtlas() : nil,
+            return EBookPageArtwork(bounds: bounds, paper: paper, hbAtlas: fonts == nil ? makeAtlas() : nil,
                                     body: body, commands: commands, resources: resources, hits: hits)
         }
 

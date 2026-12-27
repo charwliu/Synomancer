@@ -1,3 +1,5 @@
+import struct GraphicsCore.Point2D
+import struct GraphicsCore.Size2D
 /**
  * @file EBookLayout.swift
  * @brief 电子书章节排版引擎，负责分页、图文混排、固定版式、命中测试、选区几何、无障碍块生成与 Core Graphics 绘制。
@@ -106,7 +108,7 @@ public final class EBookChapterOpenings: Sendable {
         /// @brief 承载该章开篇内容的宿主章节脊柱（spine）索引。
         public let host: Int
         /// @brief 宿主页面中分配给该章开篇内容的栏位矩形区域。
-        public let frame: CGRect
+        public let frame: Rect2D
     }
 
     /**
@@ -252,10 +254,10 @@ public final class EBookLayout {
          * @param fixedAnchorPaths 按章节脊柱索引映射的固定版式额外图形锚点元素路径集合。
          * @param focusedRegion 可选的固定版式归一化局部聚焦区域。
          */
-        public init(viewport: CGSize, appearance: LayoutAppearance, fixedMagnification: CGFloat = 1,
-                    fixedScale: CGFloat? = nil, fixedDocumentViewport: CGSize? = nil,
+        public init(viewport: Size2D, appearance: LayoutAppearance, fixedMagnification: Double = 1,
+                    fixedScale: Double? = nil, fixedDocumentViewport: Size2D? = nil,
                     singleColumnInPortrait: Bool = false, pageStart: PageStart? = nil,
-                    leftPageSection: Int? = nil, fixedAnchorPaths: [Int: Set<[Int]>] = [:], focusedRegion: CGRect? = nil) {
+                    leftPageSection: Int? = nil, fixedAnchorPaths: [Int: Set<[Int]>] = [:], focusedRegion: Rect2D? = nil) {
             self.viewport = viewport
             self.appearance = appearance
             self.fixedMagnification = fixedMagnification
@@ -269,15 +271,15 @@ public final class EBookLayout {
         }
 
         /// @brief 排版目标视口的逻辑尺寸。
-        public var viewport: CGSize
+        public var viewport: Size2D
         /// @brief 排版外观与阅读样式配置。
         public var appearance: LayoutAppearance
         /// @brief 固定版式在预设缩放比例之上的附加放大倍率。
-        public var fixedMagnification: CGFloat
+        public var fixedMagnification: Double
         /// @brief 固定版式的显式绝对缩放比例；为 `nil` 时按预设缩放与放大倍率计算。
-        public var fixedScale: CGFloat?
+        public var fixedScale: Double?
         /// @brief 固定版式文档解析视口尺寸；为 `nil` 时沿用 `viewport`。
-        public var fixedDocumentViewport: CGSize?
+        public var fixedDocumentViewport: Size2D?
         /// @brief 竖屏时是否强制使用单栏布局。
         public var singleColumnInPortrait: Bool
         /// @brief 可选的强制分页起点锚点。
@@ -287,7 +289,7 @@ public final class EBookLayout {
         /// @brief 固定版式各章节中需要额外记录几何边界的锚点元素路径集合。
         public var fixedAnchorPaths: [Int: Set<[Int]>]
         /// @brief 可选的固定版式归一化聚焦区域矩形（范围 `0...1`）。
-        public var focusedRegion: CGRect?
+        public var focusedRegion: Rect2D?
 
         /**
          * @brief 判断指定章节是否允许衔接并入上一章节的最后一页。
@@ -300,8 +302,8 @@ public final class EBookLayout {
         }
 
         /// @brief 根据页边距偏好与视口短边上限（13%）计算出的实际页边距（逻辑点）。
-        fileprivate var margin: CGFloat {
-            let preferred: CGFloat = switch appearance.margins {
+        fileprivate var margin: Double {
+            let preferred: Double = switch appearance.margins {
             case .narrow: 18
             case .publication, .regular: 32
             case .wide: 56
@@ -401,9 +403,9 @@ public final class EBookLayout {
      */
     public struct Line {
         /// @brief 该行在栏坐标系下的外接排版边界矩形。
-        public let bounds: CGRect
+        public let bounds: Rect2D
         /// @brief 该行基线起点在栏坐标系下的位置。
-        public let baseline: CGPoint
+        public let baseline: Point2D
         /// @brief 该行所覆盖的章节排版字符串 UTF-16 范围。
         public let layoutRange: Range<Int>
         /// @brief 该行的书写方向模式（横排、竖排右至左或竖排左至右）。
@@ -435,7 +437,7 @@ public final class EBookLayout {
          * @param affinity 边界亲和方向，默认为 `.after`。
          * @return 沿行方向的偏移量（逻辑点）；索引不可映射时返回 `nil`。
          */
-        fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> CGFloat? {
+        fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> Double? {
             guard let raw = stringIndex(index, affinity: affinity) else { return nil }
             if let hbCell { return hbCell.stops.first { $0.index == raw }?.offset }
             if let hb {
@@ -456,14 +458,14 @@ public final class EBookLayout {
          * @param y Y 轴平移量。
          * @return 边界与基线均平移后的新 `Line` 实例。
          */
-        func translated(x: CGFloat, y: CGFloat) -> Line {
-            Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
+        func translated(x: Double, y: Double) -> Line {
+            Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: Point2D(x: baseline.x + x, y: baseline.y + y),
                  layoutRange: layoutRange, mode: mode, hb: hb, hbCell: hbCell, isFloatingCaption: isFloatingCaption, projection: projection)
         }
 
         // Snap the shared baseline only, never the advances or individual glyph
         // offsets. Derive every displacement from the original layout coordinates.
-        func alignedForScreen(_ pixels: CGAffineTransform?) -> Line {
+        func alignedForScreen(_ pixels: Affine2D?) -> Line {
             guard hb != nil, hbCell == nil, let pixels, pixels.b == 0, pixels.c == 0 else { return self }
             let horizontal = mode == .horizontal
             let scale = horizontal ? pixels.d : pixels.a
@@ -484,19 +486,19 @@ public final class EBookLayout {
      */
     public struct Column {
         /// @brief 栏位在其局部坐标系下的可见边界矩形。
-        public let bounds: CGRect
+        public let bounds: Rect2D
         /// @brief 栏位内包含的排版行列表。
         public let lines: [Line]
         /// @brief 栏位局部坐标系到页面（或固定版式画布）坐标系的仿射变换。
-        fileprivate var transform: CGAffineTransform = .identity
+        fileprivate var transform: Affine2D = .identity
         /// @brief 可选的页面空间矩形裁切区域。
-        fileprivate var clipInPage: CGRect?
+        fileprivate var clipInPage: Rect2D?
         /// @brief 可选的页面空间矢量路径裁切区域（如 SVG `clipPath`）。
-        fileprivate var clipPathInPage: CGPath?
+        fileprivate var clipPathInPage: BookPath?
         /// @brief 可选的固定版式路径弯曲文本变形器（如 SVG `textPath`）。
         fileprivate var warp: EBookFixedPage.TextWarp?
         /// @brief 弯曲文本对应的页面空间单元轮廓路径，用于快速命中过滤。
-        fileprivate var warpedCell: CGPath?
+        fileprivate var warpedCell: BookPath?
         /// @brief 该栏位在固定版式图层树中的地址路径。
         fileprivate var fixedLayerAddress: [Int]?
         /// @brief 标记该栏位是否源自 SVG 定位文本图层。
@@ -510,7 +512,7 @@ public final class EBookLayout {
          * @param pagePoint 页面或固定版式画布坐标系下的测试点。
          * @return 若点未被任何裁切区域排除则返回 `true`。
          */
-        fileprivate func admits(_ pagePoint: CGPoint) -> Bool {
+        fileprivate func admits(_ pagePoint: Point2D) -> Bool {
             clipInPage?.contains(pagePoint) != false && clipPathInPage?.contains(pagePoint) != false
                 && warpedCell?.contains(pagePoint) != false
         }
@@ -521,7 +523,7 @@ public final class EBookLayout {
      */
     public struct Page {
         /// @brief 页面的逻辑画布尺寸。
-        public let size: CGSize
+        public let size: Size2D
         /// @brief 页面包含的文本栏与文本层列表。
         public var columns: [Column]
         /// @brief 页面覆盖的章节排版字符串 UTF-16 范围。
@@ -541,7 +543,7 @@ public final class EBookLayout {
         /// @brief 吸纳自下一独立插图章节并绘制在当前页剩余栏位中的插图。
         fileprivate var followingIllustration: FollowingIllustration?
 
-        package var illustrationBounds: CGRect {
+        package var illustrationBounds: Rect2D {
             (image?.rect ?? .null).union(followingIllustration?.placement.rect ?? .null)
         }
         /// @brief 承接在当前页剩余栏位中的下一章节开篇续排信息。
@@ -557,7 +559,7 @@ public final class EBookLayout {
         /// @brief 下一章节的完整排版实例（其首页即绘制在 `frame` 栏位内）。
         public let layout: EBookLayout
         /// @brief 当前页面中分配给下一章首页的栏位矩形。
-        public let frame: CGRect
+        public let frame: Rect2D
         /// @brief 是否为双栏流式阅读中的常规章节开篇衔接（而非独立插图后的段落衔接）。
         public var isChapterOpening = false
     }
@@ -571,30 +573,30 @@ public final class EBookLayout {
         /// @brief 图像资源缺失或无法解码测量。
         case unavailable
         /// @brief 已成功测得图像的固有逻辑尺寸。
-        case measured(CGSize)
+        case measured(Size2D)
     }
 
     /// Geometry shared by page painting, table hits and selection overlays.
     public struct TableViewport: Sendable {
-        public let frame: CGRect
-        public let contentOrigin: CGPoint
+        public let frame: Rect2D
+        public let contentOrigin: Point2D
         package let scrollOffset: Double
-        public var offset: CGFloat { scrollOffset }
+        public var offset: Double { scrollOffset }
 
         /// Intersect the outer page exposure with the inner table clip before unscrolling.
-        public func contentRect(_ pageRect: CGRect) -> CGRect {
+        public func contentRect(_ pageRect: Rect2D) -> Rect2D {
             let exposed = pageRect.intersection(frame)
             guard !exposed.isEmpty else { return .null }
             return exposed.offsetBy(dx: -contentOrigin.x, dy: -contentOrigin.y)
         }
 
-        public func pageRect(_ local: CGRect) -> CGRect {
+        public func pageRect(_ local: Rect2D) -> Rect2D {
             local.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y).intersection(frame)
         }
 
-        public func contentPoint(_ point: CGPoint) -> CGPoint? {
+        public func contentPoint(_ point: Point2D) -> Point2D? {
             guard frame.contains(point) else { return nil }
-            return CGPoint(x: point.x - contentOrigin.x, y: point.y - contentOrigin.y)
+            return Point2D(x: point.x - contentOrigin.x, y: point.y - contentOrigin.y)
         }
     }
 
@@ -607,7 +609,7 @@ public final class EBookLayout {
         /// @brief 完整表格排版结果（用于全表预览）。
         public let whole: EBookTableLayout.Fragment
         /// @brief 表格在页面坐标系中的可见框矩形。
-        public let frame: CGRect
+        public let frame: Rect2D
         /// @brief 表格分片宽度超出可见框宽度（允许 0.5 pt 误差），需要横向滚动。
         public var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
         /// @brief 表格分片高度超出可见框高度（允许 0.5 pt 误差），需要纵向滚动。
@@ -615,25 +617,25 @@ public final class EBookLayout {
         /// @brief 表格在任一方向上是否需要滚动查看。
         public var needsScroll: Bool { needsHorizontalScroll || needsVerticalScroll }
         /// @brief 主滚动轴上的最大可滚动偏移量（逻辑点）。
-        public var maximumScrollOffset: CGFloat {
+        public var maximumScrollOffset: Double {
             max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
         }
 
-        fileprivate func centeredOffset(for anchor: CGRect) -> CGFloat {
+        fileprivate func centeredOffset(for anchor: Rect2D) -> Double {
             let distance = needsVerticalScroll ? anchor.midY - frame.midY : anchor.midX - frame.midX
             return min(max(0, distance), maximumScrollOffset)
         }
 
         /// Scroll coordinates are physical, independent of the surrounding column order.
-        public func viewport(at offset: CGFloat) -> TableViewport {
+        public func viewport(at offset: Double) -> TableViewport {
             pageViewport(offset: offset)
         }
 
         package func pageViewport(offset: Double) -> TableViewport {
-            let offset = CGFloat(offset)
+            let offset = Double(offset)
             let clamped = offset.isFinite ? min(max(0, offset), maximumScrollOffset) : 0
             let delta = displacement(clamped)
-            return TableViewport(frame: frame, contentOrigin: CGPoint(x: frame.minX - delta.x, y: frame.minY - delta.y),
+            return TableViewport(frame: frame, contentOrigin: Point2D(x: frame.minX - delta.x, y: frame.minY - delta.y),
                                  scrollOffset: clamped)
         }
 
@@ -643,7 +645,7 @@ public final class EBookLayout {
          * @param visible 表格内容坐标系下的当前可见区域。
          * @return 纵向滚动时返回 `visible.minY`，否则返回 `visible.minX`。
          */
-        public func contentOffset(_ visible: CGRect) -> CGFloat {
+        public func contentOffset(_ visible: Rect2D) -> Double {
             needsVerticalScroll ? visible.minY : visible.minX
         }
 
@@ -651,10 +653,10 @@ public final class EBookLayout {
          * @brief 将标量滚动偏移转换为二维位移向量。
          *
          * @param offset 主滚动轴上的偏移量。
-         * @return 对应主滚动轴的 `CGPoint` 位移。
+         * @return 对应主滚动轴的 `Point2D` 位移。
          */
-        public func displacement(_ offset: CGFloat) -> CGPoint {
-            needsVerticalScroll ? CGPoint(x: 0, y: offset) : CGPoint(x: offset, y: 0)
+        public func displacement(_ offset: Double) -> Point2D {
+            needsVerticalScroll ? Point2D(x: 0, y: offset) : Point2D(x: offset, y: 0)
         }
     }
 
@@ -665,15 +667,15 @@ public final class EBookLayout {
         /// @brief 解析并排布后的固定版式页面模型。
         let page: EBookFixedPage
         /// @brief 固定版式纸张在页面画布坐标系下的放置矩形。
-        let rect: CGRect
+        let rect: Rect2D
         /// @brief 固定版式文档坐标到页面画布坐标的等比缩放因子。
-        let scale: CGFloat
+        let scale: Double
         /// @brief 图层树地址到对应排版 `Column` 的映射表，供绘制回调按图层顺序渲染文本。
         let textLayers: [[Int]: Column]
 
         /// @brief 将固定版式作者坐标系变换到页面画布坐标系的仿射变换矩阵。
-        var transform: CGAffineTransform {
-            CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
+        var transform: Affine2D {
+            Affine2D(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
         }
     }
 
@@ -729,9 +731,9 @@ public final class EBookLayout {
      */
     public struct SelectionCaret {
         /// @brief 选区端点游标条的矩形区域。
-        public let bar: CGRect
+        public let bar: Rect2D
         /// @brief 游标拖拽手柄圆点的中心坐标。
-        public let knob: CGPoint
+        public let knob: Point2D
 
         /**
          * @brief 返回按指定原点偏移平移后的选区游标副本。
@@ -739,8 +741,8 @@ public final class EBookLayout {
          * @param origin 平移偏移量。
          * @return 平移后的 `SelectionCaret`。
          */
-        public func translated(by origin: CGPoint) -> Self {
-            Self(bar: bar.offsetBy(dx: origin.x, dy: origin.y), knob: CGPoint(x: knob.x + origin.x, y: knob.y + origin.y))
+        public func translated(by origin: Point2D) -> Self {
+            Self(bar: bar.offsetBy(dx: origin.x, dy: origin.y), knob: Point2D(x: knob.x + origin.x, y: knob.y + origin.y))
         }
     }
 
@@ -765,18 +767,18 @@ public final class EBookLayout {
         /// @brief 公式的具体渲染载体（矢量数学布局或回退图像）。
         let drawing: Drawing
         /// @brief 公式在原始 1:1 比例下的排版宽度。
-        public let width: CGFloat
+        public let width: Double
         /// @brief 公式基线以上的升部高度（原始比例）。
-        public let ascent: CGFloat
+        public let ascent: Double
         /// @brief 公式基线以下的降部深度（原始比例）。
-        public let descent: CGFloat
+        public let descent: Double
         /// @brief 为适配当前栏宽/栏高而施加的页面缩小比例（取值 `(0, 1]`）。
-        public let pageScale: CGFloat
+        public let pageScale: Double
 
         /// @brief 以公式在章节逻辑文本中的起始偏移作为稳定唯一标识。
         public var id: Int { formula.range.lowerBound }
         /// @brief 公式在原始 1:1 比例下的整体尺寸（宽 × (升部 + 降部)）。
-        public var size: CGSize { CGSize(width: width, height: ascent + descent) }
+        public var size: Size2D { Size2D(width: width, height: ascent + descent) }
         /// @brief 指示该公式因页面空间受限而被缩小，支持用户点开放大查看。
         public var canExpand: Bool { pageScale < 0.999 }
     }
@@ -788,14 +790,14 @@ public final class EBookLayout {
         /// @brief 对应的嵌入公式模型。
         let item: EmbeddedFormula
         /// @brief 公式在栏坐标系下缩放后的绘制与命中矩形。
-        let rect: CGRect
+        let rect: Rect2D
         let vertical: Bool
 
         /// 公式局部坐标映射到栏坐标。竖排以右上角为原点，顺时针旋转四分之一圈。
-        var transform: CGAffineTransform {
+        var transform: Affine2D {
             vertical
-                ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: rect.maxX, ty: rect.minY)
-                : CGAffineTransform(translationX: rect.minX, y: rect.minY)
+                ? Affine2D(a: 0, b: 1, c: -1, d: 0, tx: rect.maxX, ty: rect.minY)
+                : Affine2D(translationX: rect.minX, y: rect.minY)
         }
     }
 
@@ -806,7 +808,7 @@ public final class EBookLayout {
         /// @brief 插图资源引用。
         let reference: EBookReference
         /// @brief 插图绘制矩形。
-        let rect: CGRect
+        let rect: Rect2D
     }
 
     /**
@@ -898,7 +900,7 @@ public final class EBookLayout {
         guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                      bytesPerRow: width * 4, space: colorSpace, bitmapInfo: format),
               let data = bitmap.data else { return image }
-        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.draw(image, in: Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)))
         let bytes = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
 
         var removedWhite = false
@@ -928,9 +930,9 @@ public final class EBookLayout {
         /// @brief 插图在出版物中的资源引用。
         public let reference: EBookReference
         /// @brief 插图自身的绘制矩形（页面坐标系）。
-        public let rect: CGRect
+        public let rect: Rect2D
         /// @brief 含外边距的文本环绕排斥区域矩形。
-        public let exclusion: CGRect
+        public let exclusion: Rect2D
         /// @brief 插图或外层锚点携带的可选超链接目标。
         public let link: EBookChapter.Link?
         /// @brief 可选的无障碍语音朗读标签。
@@ -946,7 +948,7 @@ public final class EBookLayout {
         /// @brief 插图在出版物中的资源引用。
         public let reference: EBookReference
         /// @brief 插图在页面坐标系下的绘制矩形。
-        public let rect: CGRect
+        public let rect: Rect2D
         /// @brief 插图或外层锚点携带的可选超链接目标。
         public let link: EBookChapter.Link?
         /// @brief 可选的无障碍语音朗读标签。
@@ -960,11 +962,11 @@ public final class EBookLayout {
         /// @brief 注音分组模型（含基准范围与 `HBLine`）。
         let group: EBookTypography.Ruby
         /// @brief 注音文本绘制基线起点。
-        let baseline: CGPoint
+        let baseline: Point2D
         /// @brief 注音文本的外接边界矩形（用于绘制与命中测试）。
-        let bounds: CGRect
+        let bounds: Rect2D
         /// @brief 为适应基准字宽而施加的压缩缩放因子（范围 `[0.55, 1]`）。
-        let scale: CGFloat
+        let scale: Double
     }
 
     /**
@@ -974,10 +976,10 @@ public final class EBookLayout {
         /// @brief 排版文本中的纵中横标记项。
         let item: EBookLayoutText.CombinedMark
         /// @brief 组合文本在竖排行内占据的方框区域。
-        let rect: CGRect
+        let rect: Rect2D
 
         /// @brief 纵中横文本绘制基线起点。
-        var baseline: CGPoint { CGPoint(x: rect.midX + item.group.origin.x, y: rect.midY + item.group.origin.y) }
+        var baseline: Point2D { Point2D(x: rect.midX + item.group.origin.x, y: rect.midY + item.group.origin.y) }
 
         /**
          * @brief 将组合行内的水平偏移映射为栏坐标系下的 X 坐标。
@@ -985,7 +987,7 @@ public final class EBookLayout {
          * @param offset 组合 `HBLine` 内的横向偏移量。
          * @return 缩放并平移后的 X 坐标。
          */
-        func x(at offset: CGFloat) -> CGFloat { baseline.x + offset * item.group.scale.width }
+        func x(at offset: Double) -> Double { baseline.x + offset * item.group.scale.width }
     }
 
     /// @brief 本次排版对应的电子书章节模型。
@@ -1003,7 +1005,7 @@ public final class EBookLayout {
     /// @brief 各插图资源引用对应的尺寸测量状态表。
     public let imageDimensions: [EBookReference: ImageDimensions]
     /// @brief 若本章承接在上一章尾页的剩余栏位中开篇，记录该开篇栏位矩形。
-    public let openingLeaf: CGRect?
+    public let openingLeaf: Rect2D?
     /// @brief 是否启用双栏流式阅读的跨章衔接续排。
     private let continuesChapters: Bool
     /// @brief 经样式、占位符与索引映射构建后的章节排版文本对象。
@@ -1016,7 +1018,7 @@ public final class EBookLayout {
     /// @brief SVG 矢量插图解析与渲染管理器。
     private let svgImages: EBookSVGImages
     /// @brief 固定版式或纯图页的作者原始画布尺寸；流式章节为 `nil`。
-    private let fixedAuthorSize: CGSize?
+    private let fixedAuthorSize: Size2D?
 
     /**
      * @brief 为指定章节创建排版实例。
@@ -1033,7 +1035,7 @@ public final class EBookLayout {
      */
     public convenience init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions] = [:], continuesChapters: Bool = false) throws {
-        var opening: CGRect?
+        var opening: Rect2D?
         if continuesChapters, let flowBook = package as? any ChapterFlowPublication {
             opening = flowBook.chapterOpenings.opening(for: chapter, in: flowBook, configuration: configuration)?.frame
         }
@@ -1076,7 +1078,7 @@ public final class EBookLayout {
      */
     fileprivate init(package: any LayoutPublication, chapter: EBookChapter, configuration: Configuration,
                      imageDimensions: [EBookReference: ImageDimensions], previous: EBookLayout?,
-                     openingLeaf: CGRect? = nil, continuesChapters: Bool = false) throws {
+                     openingLeaf: Rect2D? = nil, continuesChapters: Bool = false) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
             throw PublicationReadError.resourceLimit
@@ -1116,7 +1118,7 @@ public final class EBookLayout {
         let openingLeaf = text.startsOnNewPage && configuration.appearance.flow == .paginated ? nil : openingLeaf
         self.openingLeaf = openingLeaf
         if chapter.fixedMarkup {
-            var imageSizes: [String: CGSize] = [:]
+            var imageSizes: [String: Size2D] = [:]
             let layoutText = text
             let authorPage = try EBookFixedPage(chapter: chapter, css: css, text: text.attributed, hb: text.hb,
                                                      definitionText: typography.svgDefinitionText,
@@ -1339,7 +1341,7 @@ public final class EBookLayout {
      * @param includesContinuation 是否将承接在当前页的下一章续排栏位计入有效页片，默认为 `true`。
      * @return 各页片中心 X 坐标占页宽比例的数组。
      */
-    public func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [CGFloat] {
+    public func positionPageCenters(onPage index: Int, includesContinuation: Bool = true) -> [Double] {
         positionLeaves(onPage: index, includesContinuation: includesContinuation).map(\.center)
     }
 
@@ -1360,7 +1362,7 @@ public final class EBookLayout {
         /// @brief 该页片覆盖的逻辑文本结束 UTF-16 偏移。
         public let end: Int
         /// @brief 该页片在页面坐标系下的右边缘 X 坐标（用于放置书签标记）。
-        public let right: CGFloat
+        public let right: Double
     }
 
     /**
@@ -1370,7 +1372,7 @@ public final class EBookLayout {
      * @param crop 页面坐标系下的当前可见裁切矩形。
      * @return 若页片右边缘可见，返回其相对于 `crop.minX` 的 X 坐标；否则返回 `nil`。
      */
-    public func bookmarkEdge(for leaf: BookmarkLeaf, in crop: CGRect) -> CGFloat? {
+    public func bookmarkEdge(for leaf: BookmarkLeaf, in crop: Rect2D) -> Double? {
         guard leaf.right > crop.minX, leaf.right <= crop.maxX + configuration.margin + 1 else { return nil }
         return min(leaf.right, crop.maxX) - crop.minX
     }
@@ -1421,14 +1423,14 @@ public final class EBookLayout {
      * @param includesContinuation 是否计入续排栏位，默认为 `true`。
      * @return 每项包含页片中心归一化 X 坐标与可选首行排版起始偏移的元组数组。
      */
-    private func positionLeaves(onPage index: Int, includesContinuation: Bool = true) -> [(center: CGFloat, firstLine: Int?)] {
+    private func positionLeaves(onPage index: Int, includesContinuation: Bool = true) -> [(center: Double, firstLine: Int?)] {
         let page = pages[index]
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         guard bounds.count == 2, page.fixedDrawing == nil, page.image == nil,
               page.spanningImages.isEmpty, page.continuedCaption == nil else { return [(0.5, nil)] }
-        let leaves: [(center: CGFloat, firstLine: Int?)] = bounds.compactMap { slot in
+        let leaves: [(center: Double, firstLine: Int?)] = bounds.compactMap { slot in
             let first = page.columns.lazy.flatMap(\.lines).filter {
-                slot.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
+                slot.contains(Point2D(x: $0.bounds.midX, y: $0.bounds.midY))
             }.map(\.layoutRange.lowerBound).min()
             let image = page.floatingImages.contains { slot.intersects($0.rect) }
                 || page.followingIllustration.map { slot.intersects($0.placement.rect) } == true
@@ -1599,7 +1601,7 @@ public final class EBookLayout {
         /// @brief 供屏幕阅读器朗读的标签文本。
         public let label: String
         /// @brief 该块在页面坐标系下与可见视口求交后的外接矩形。
-        public let frame: CGRect
+        public let frame: Rect2D
         /// @brief 若该块是 HTML 标题（`h1`–`h6`），记录标题级别 `1...6`；否则为 `nil`。
         public let headingLevel: Int?
         /// @brief 若该块为可点击链接，携带对应的无障碍链接激活信息。
@@ -1626,7 +1628,7 @@ public final class EBookLayout {
      * @param viewport 页面坐标系下的当前可见视口矩形。
      * @return 按文档阅读顺序排列的 `AccessibilityBlock` 数组。
      */
-    public func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
+    public func accessibilityBlocks(onPage index: Int, in viewport: Rect2D) -> [AccessibilityBlock] {
         guard let visible = logicalRange(onPage: index) else { return [] }
         let page = pages[index]
         let fixed = page.fixedDrawing
@@ -1654,9 +1656,9 @@ public final class EBookLayout {
                     let rectangles = selectionRects(for: range, onPage: index)
                     let exposed = destination == nil ? [] : rectangles.map { $0.intersection(viewport) }.filter { !$0.isEmpty }
                     var frame = if destination != nil {
-                        exposed.reduce(CGRect.null) { $0.union($1) }
+                        exposed.reduce(Rect2D.null) { $0.union($1) }
                     } else {
-                        rectangles.reduce(CGRect.null) { $0.union($1) }.intersection(viewport)
+                        rectangles.reduce(Rect2D.null) { $0.union($1) }.intersection(viewport)
                     }
                     if rectangles.isEmpty {
                         if formula != nil {
@@ -1686,7 +1688,7 @@ public final class EBookLayout {
                 case .image(let graphic):
                     let exposed = graphic.bounds.applying(fixed.transform).intersection(viewport)
                     if !exposed.isEmpty {
-                        let origin = CGPoint(x: exposed.midX, y: exposed.midY)
+                        let origin = Point2D(x: exposed.midX, y: exposed.midY)
                         let link = graphic.link.map {
                             AccessibilityLink(destination: $0, activation: .graphic, point: imagePoint(at: origin, onPage: index))
                         }
@@ -1762,10 +1764,10 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 构建成功的 `AccessibilityLink`，无法解析源码位置时返回 `nil`。
      */
-    private func accessibilityLink(to destination: EBookChapter.Link, in range: Range<Int>, frames: [CGRect],
+    private func accessibilityLink(to destination: EBookChapter.Link, in range: Range<Int>, frames: [Rect2D],
                                    onPage index: Int) -> AccessibilityLink? {
         for frame in frames {
-            let point = CGPoint(x: frame.midX, y: frame.midY)
+            let point = Point2D(x: frame.midX, y: frame.midY)
             if let hit = hit(at: point, onPage: index),
                range.contains(hit.logicalOffset - (hit.affinity == .before ? 1 : 0)),
                chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == destination {
@@ -1775,7 +1777,7 @@ public final class EBookLayout {
         // A focusable link can contain glyphs whose pointer events are disabled.
         guard let frame = frames.first, let source = chapter.text.sourcePoint(at: range.lowerBound, affinity: .after) else { return nil }
         let hit = Hit(logicalOffset: range.lowerBound, source: source, affinity: .after)
-        let point = imagePoint(at: CGPoint(x: frame.midX, y: frame.midY), onPage: index)
+        let point = imagePoint(at: Point2D(x: frame.midX, y: frame.midY), onPage: index)
         return .init(destination: destination, activation: .text(hit), point: point)
     }
 
@@ -1786,9 +1788,9 @@ public final class EBookLayout {
      * @param viewport 页面坐标系下的可见视口矩形。
      * @return 按排版偏移有序排列的图像无障碍块数组。
      */
-    private func accessibilityReflowImages(on page: Page, in viewport: CGRect) -> [AccessibilityBlock] {
+    private func accessibilityReflowImages(on page: Page, in viewport: Rect2D) -> [AccessibilityBlock] {
         var images: [(offset: Int, block: AccessibilityBlock)] = []
-        func add(_ speech: ImageSpeech?, at offset: Int, frame: CGRect, label: String? = nil,
+        func add(_ speech: ImageSpeech?, at offset: Int, frame: Rect2D, label: String? = nil,
                  id: AccessibilityBlock.ID? = nil, destination: EBookChapter.Link? = nil) {
             guard let speech else { return }
             let exposed = frame.intersection(viewport)
@@ -1807,9 +1809,9 @@ public final class EBookLayout {
         }
 
         let tableRanges = page.inlineTables.map { text.inclusiveLayoutRange($0.fragment.source) }
-        var alternatives: [Int: CGRect] = [:]
+        var alternatives: [Int: Rect2D] = [:]
         for column in page.columns {
-            let crop = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
+            let crop = column.clipInPage ?? Rect2D(origin: .zero, size: page.size)
             for line in column.lines {
                 for attachment in text.attachments(in: line.layoutRange)
                     where !tableRanges.contains(where: { $0.contains(attachment.layoutOffset) }) {
@@ -1854,8 +1856,8 @@ public final class EBookLayout {
      * @param viewport 可选的可见裁切视口矩形。
      * @return 表格单元格的无障碍块数组。
      */
-    public func accessibilityTableBlocks(_ fragment: EBookTableLayout.Fragment, origin: CGPoint = .zero,
-                                  viewport: CGRect? = nil) -> [AccessibilityBlock] {
+    public func accessibilityTableBlocks(_ fragment: EBookTableLayout.Fragment, origin: Point2D = .zero,
+                                  viewport: Rect2D? = nil) -> [AccessibilityBlock] {
         let links = chapter.links(overlapping: fragment.source)
         let string = chapter.text.string as NSString
         return fragment.cells.flatMap { cell -> [AccessibilityBlock] in
@@ -1899,7 +1901,7 @@ public final class EBookLayout {
                 } else {
                     link = nil
                 }
-                let bounds = rectangles.reduce(CGRect.null) { $0.union($1) }
+                let bounds = rectangles.reduce(Rect2D.null) { $0.union($1) }
                 guard !bounds.isEmpty else { continue }
                 let label = blocks.isEmpty ? (cell.headings + [speech]).filter { !$0.isEmpty }.joined(separator: ", ") : speech
                 blocks.append(.init(id: .cell(table: fragment.source, path: cell.source.path, start: range.lowerBound),
@@ -1936,16 +1938,16 @@ public final class EBookLayout {
      * @param mode 当前连续滚动所遵循的书写方向模式。
      * @return 页面局部坐标系下的裁剪后内容帧矩形。
      */
-    public func continuousFrame(onPage index: Int, mode: EBookWritingMode) -> CGRect {
+    public func continuousFrame(onPage index: Int, mode: EBookWritingMode) -> Rect2D {
         let page = pages[index]
-        let sheet = CGRect(origin: .zero, size: page.size)
+        let sheet = Rect2D(origin: .zero, size: page.size)
         if chapter.isFixedPage, let paper = fixedPageBounds(onPage: index) {
             // The scroll stack needs the authored paper's extent, without the paged viewport's centering inset.
             // Keep the cross-axis canvas so the paper stays centered and page-local coordinates stay usable.
             if mode == .horizontal {
-                return CGRect(x: sheet.minX, y: paper.minY, width: sheet.width, height: paper.height)
+                return Rect2D(x: sheet.minX, y: paper.minY, width: sheet.width, height: paper.height)
             }
-            return CGRect(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
+            return Rect2D(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
         }
         // Stack the visible table frame plus margins, excluding unused sheet space
         // and any offscreen part of an independently scrolling table.
@@ -1971,14 +1973,14 @@ public final class EBookLayout {
         switch mode {
         case .horizontal:
             let end = content.isNull ? margin : content.maxY + margin
-            return CGRect(x: 0, y: 0, width: sheet.width, height: max(1, min(sheet.height, end)))
+            return Rect2D(x: 0, y: 0, width: sheet.width, height: max(1, min(sheet.height, end)))
         case .verticalLeftToRight:
             let end = content.isNull ? margin : content.maxX + margin
-            return CGRect(x: 0, y: 0, width: max(1, min(sheet.width, end)), height: sheet.height)
+            return Rect2D(x: 0, y: 0, width: max(1, min(sheet.width, end)), height: sheet.height)
         case .verticalRightToLeft:
             let start = content.isNull ? sheet.width - margin : content.minX - margin
             let x = max(0, min(sheet.width - 1, start))
-            return CGRect(x: x, y: 0, width: sheet.width - x, height: sheet.height)
+            return Rect2D(x: x, y: 0, width: sheet.width - x, height: sheet.height)
         }
     }
 
@@ -1990,7 +1992,7 @@ public final class EBookLayout {
      * @param mode 连续滚动书写模式。
      * @return 距连续滚动页起始边的距离；非固定版式页返回 `nil`。
      */
-    public func continuousLeadingOffset(forFixedPoint point: LayoutPagePoint, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
+    public func continuousLeadingOffset(forFixedPoint point: LayoutPagePoint, onPage index: Int, mode: EBookWritingMode) -> Double? {
         guard let paper = fixedPageBounds(onPage: index) else { return nil }
         let frame = continuousFrame(onPage: index, mode: mode)
         switch mode {
@@ -2008,7 +2010,7 @@ public final class EBookLayout {
      * @param mode 连续滚动书写模式。
      * @return 距连续滚动页起始边的距离；位于页首或无有效锚点矩形时返回 `nil`。
      */
-    public func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: EBookWritingMode) -> CGFloat? {
+    public func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: EBookWritingMode) -> Double? {
         guard let range = logicalRange(onPage: index), offset > range.lowerBound || pages[index].table != nil,
               let target = readingAnchorRects(at: offset, onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
@@ -2023,7 +2025,7 @@ public final class EBookLayout {
      * @return 距连续滚动页起始边的距离；该页无对应注音命中矩形时返回 `nil`。
      */
     public func continuousLeadingOffset(forRubyMatch match: EBookChapter.RubySearchMatch, onPage index: Int,
-                                 mode: EBookWritingMode) -> CGFloat? {
+                                 mode: EBookWritingMode) -> Double? {
         guard let target = searchTargetRects(.ruby(match), onPage: index).first else { return nil }
         return continuousLeadingOffset(of: target, onPage: index, mode: mode)
     }
@@ -2036,11 +2038,11 @@ public final class EBookLayout {
      * @param mode 连续滚动书写模式。
      * @return 沿主滚动轴的前缘距离。
      */
-    private func continuousLeadingOffset(of target: CGRect, onPage index: Int, mode: EBookWritingMode) -> CGFloat {
+    private func continuousLeadingOffset(of target: Rect2D, onPage index: Int, mode: EBookWritingMode) -> Double {
         let frame = continuousFrame(onPage: index, mode: mode)
         // The inner scroller will center the target. Restore the outer stack using
         // its position after that pan, even when both scrollers share an axis.
-        let target = pages[index].table.map { table -> CGRect in
+        let target = pages[index].table.map { table -> Rect2D in
             guard table.needsScroll else { return target }
             let delta = table.displacement(table.centeredOffset(for: target))
             return target.offsetBy(dx: -delta.x, dy: -delta.y)
@@ -2061,8 +2063,8 @@ public final class EBookLayout {
      * @param tableOffset 若目标页为可滚动独立表格页，传入其当前表格滚动偏移。
      * @return 若可见返回 `true`，被裁切/遮挡返回 `false`；若该偏移在页面上无对应锚点几何则返回 `nil`。
      */
-    public func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
-                                 tableOffset: CGFloat? = nil) -> Bool? {
+    public func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: Rect2D,
+                                 tableOffset: Double? = nil) -> Bool? {
         exposed(readingAnchorRects(at: offset, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
@@ -2086,8 +2088,8 @@ public final class EBookLayout {
      * @param tableOffset 可选的独立表格当前滚动偏移。
      * @return 可见返回 `true`，不可见返回 `false`；页面上无匹配几何时返回 `nil`。
      */
-    public func searchTargetVisibility(_ target: EBookChapter.SearchTarget, onPage index: Int, in visible: CGRect,
-                                tableOffset: CGFloat? = nil) -> Bool? {
+    public func searchTargetVisibility(_ target: EBookChapter.SearchTarget, onPage index: Int, in visible: Rect2D,
+                                tableOffset: Double? = nil) -> Bool? {
         exposed(searchTargetRects(target, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
@@ -2109,10 +2111,10 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 页面坐标系下的命中矩形数组（表格页已偏移至 `table.frame` 原点）。
      */
-    private func searchTargetRects(_ target: EBookChapter.SearchTarget, onPage index: Int) -> [CGRect] {
+    private func searchTargetRects(_ target: EBookChapter.SearchTarget, onPage index: Int) -> [Rect2D] {
         guard pages.indices.contains(index) else { return [] }
         let table = pages[index].table
-        let rectangles: [CGRect]
+        let rectangles: [Rect2D]
         switch target {
         case .body(let range):
             rectangles = table == nil ? selectionRects(for: range, onPage: index) : tableSelectionRects(for: range, onPage: index)
@@ -2139,7 +2141,7 @@ public final class EBookLayout {
      * @param tableOffset 可选的独立表格滚动偏移。
      * @return 有相交返回 `true`，无相交返回 `false`；目标矩形列表为空返回 `nil`。
      */
-    private func exposed(_ rectangles: [CGRect], onPage index: Int, in visible: CGRect, tableOffset: CGFloat?) -> Bool? {
+    private func exposed(_ rectangles: [Rect2D], onPage index: Int, in visible: Rect2D, tableOffset: Double?) -> Bool? {
         guard !rectangles.isEmpty else { return nil }
         guard !visible.isEmpty else { return false }
         guard pages.indices.contains(index), let table = pages[index].table else {
@@ -2158,7 +2160,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 页面坐标系下的锚点矩形数组。
      */
-    private func readingAnchorRects(at offset: Int, onPage index: Int) -> [CGRect] {
+    private func readingAnchorRects(at offset: Int, onPage index: Int) -> [Rect2D] {
         guard let range = logicalRange(onPage: index), (range.lowerBound...range.upperBound).contains(offset) else { return [] }
         let page = pages[index]
         let layoutOffset = text.layoutOffset(forSource: offset, affinity: .before)
@@ -2186,7 +2188,7 @@ public final class EBookLayout {
         } else {
             Range(source.rangeOfComposedCharacterSequence(at: character.location))
         }
-        let rectangles = page.columns.flatMap { column -> [CGRect] in
+        let rectangles = page.columns.flatMap { column -> [Rect2D] in
             var rectangles = column.lines.filter { $0.layoutRange.contains(layoutOffset) }.flatMap { line in
                 text.attachments(in: line.layoutRange).filter { $0.layoutOffset == layoutOffset }.map {
                     inlineImageRect($0, on: line)
@@ -2201,7 +2203,7 @@ public final class EBookLayout {
                     }
                 }
             }
-            let clip = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
+            let clip = column.clipInPage ?? Rect2D(origin: .zero, size: page.size)
             return rectangles.map {
                 Self.clippedFixedBounds($0, transform: column.transform, clip: clip, pathClip: column.clipPathInPage, warp: column.warp)
             }.filter { !$0.isEmpty }
@@ -2219,7 +2221,7 @@ public final class EBookLayout {
      * @param drawing 固定版式绘制上下文。
      * @return 变换并裁切到纸张区域内的省略号矩形数组。
      */
-    private func fixedEllipsisRects(for sourceRange: Range<Int>, drawing: FixedDrawing) -> [CGRect] {
+    private func fixedEllipsisRects(for sourceRange: Range<Int>, drawing: FixedDrawing) -> [Rect2D] {
         drawing.page.ellipsisBounds(for: text.inclusiveLayoutRange(sourceRange)).map {
             $0.applying(drawing.transform).intersection(drawing.rect)
         }.filter { !$0.isEmpty }
@@ -2234,7 +2236,7 @@ public final class EBookLayout {
      * @param rect 页面坐标系下的可见视口矩形。
      * @return 首个可见逻辑文本偏移；无可见文本行时返回 `nil`。
      */
-    public func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
+    public func firstVisibleOffset(onPage index: Int, in rect: Rect2D) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         let fixed = page.fixedDrawing?.transform ?? .identity
@@ -2271,17 +2273,17 @@ public final class EBookLayout {
      * @param tableOffset 独立表格页的当前滚动偏移；非表格页传 `nil`。
      * @return 最小的可见非空白字符逻辑偏移；无可见字符时返回 `nil`。
      */
-    public func firstVisibleTextOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
+    public func firstVisibleTextOffset(onPage index: Int, in rect: Rect2D, tableOffset: Double?) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         let columns: [Column]
-        let visible: CGRect
+        let visible: Rect2D
         if let table = page.table {
             if table.needsScroll && tableOffset == nil { return nil }
             visible = table.viewport(at: tableOffset ?? 0).contentRect(rect)
             columns = table.fragment.cells.filter { !$0.repeatHeading }.map { Column(bounds: $0.rect, lines: $0.lines) }
         } else {
-            visible = rect.intersection(page.fixedDrawing?.rect ?? CGRect(origin: .zero, size: page.size))
+            visible = rect.intersection(page.fixedDrawing?.rect ?? Rect2D(origin: .zero, size: page.size))
             columns = page.columns
         }
         guard !visible.isEmpty else { return nil }
@@ -2326,7 +2328,7 @@ public final class EBookLayout {
      * @param tableOffset 可选的独立表格滚动偏移。
      * @return 可用于进度同步的逻辑文本偏移；该页与可见区域无内容交集时返回 `nil`。
      */
-    public func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
+    public func continuousAnchorOffset(onPage index: Int, in rect: Rect2D, tableOffset: Double? = nil) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         if let table = page.table {
@@ -2366,14 +2368,14 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中结果 `Hit`；未命中任何可选文本、公式或注音时返回 `nil`。
      */
-    public func hit(at point: CGPoint, onPage index: Int) -> Hit? {
+    public func hit(at point: Point2D, onPage index: Int) -> Hit? {
         guard chapter.text.length > 0, pages.indices.contains(index) else { return nil }
         let page = pages[index]
         guard !page.floatingImages.contains(where: { $0.rect.contains(point) && $0.exclusion.contains(point) }),
               !page.spanningImages.contains(where: { $0.rect.contains(point) }) else { return nil }
         if let table = page.table {
             guard table.frame.contains(point) else { return nil }
-            return tableHit(at: CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY), onPage: index)
+            return tableHit(at: Point2D(x: point.x - table.frame.minX, y: point.y - table.frame.minY), onPage: index)
         }
         if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
         let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
@@ -2416,7 +2418,7 @@ public final class EBookLayout {
      * @param line 目标排版行。
      * @return 排版字符串偏移及可选强制亲和方向；未命中有效正文字符时返回 `nil`。
      */
-    private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
+    private func layoutHit(at coordinate: Double, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
         if let cell = line.hbCell, let stop = cell.stops.min(by: {
             abs($0.offset - coordinate) < abs($1.offset - coordinate)
         }) {
@@ -2427,8 +2429,8 @@ public final class EBookLayout {
             return (stop.index, affinity)
         }
         if let hb = line.hb {
-            let point = line.mode == .horizontal ? CGPoint(x: coordinate, y: 0) : CGPoint(x: 0, y: coordinate)
-            guard let hit = try? hb.hitTest(GraphicsCG.point(point), nearest: true) else { return nil }
+            let point = line.mode == .horizontal ? Point2D(x: coordinate, y: 0) : Point2D(x: 0, y: coordinate)
+            guard let hit = try? hb.hitTest(point, nearest: true) else { return nil }
             let index = hit.caret.point.bounds.lowerBound
             let affinity: TextAffinity = hit.caret.affinity == .upstream ? .before : .after
             if let projection = line.projection {
@@ -2453,7 +2455,7 @@ public final class EBookLayout {
      * @param line 目标排版行。
      * @return 对应的 `Hit` 结果；命中图片替代文本或隐藏图注时返回 `nil`。
      */
-    private func textHit(at point: CGPoint, on line: Line) -> Hit? {
+    private func textHit(at point: Point2D, on line: Line) -> Hit? {
         if let placement = combinedPlacements(on: line).first(where: { $0.rect.contains(point) }) {
             let group = placement.item.group
             let x = (point.x - placement.baseline.x) / group.scale.width
@@ -2490,7 +2492,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中结果 `Hit`；未命中任何单元格内文本时返回 `nil`。
      */
-    public func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
+    public func tableHit(at point: Point2D, onPage index: Int) -> Hit? {
         guard let cell = tableCell(at: point, onPage: index) else { return nil }
         return tableHit(at: point, in: cell)
     }
@@ -2502,7 +2504,7 @@ public final class EBookLayout {
      * @param fragment 目标表格分片。
      * @return 命中结果 `Hit`；未命中时返回 `nil`。
      */
-    public func tableHit(at point: CGPoint, in fragment: EBookTableLayout.Fragment) -> Hit? {
+    public func tableHit(at point: Point2D, in fragment: EBookTableLayout.Fragment) -> Hit? {
         guard let cell = fragment.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return tableHit(at: point, in: cell)
     }
@@ -2514,7 +2516,7 @@ public final class EBookLayout {
      * @param cell 目标单元格。
      * @return 命中结果 `Hit`；未命中时返回 `nil`。
      */
-    private func tableHit(at point: CGPoint, in cell: EBookTableLayout.PlacedCell) -> Hit? {
+    private func tableHit(at point: Point2D, in cell: EBookTableLayout.PlacedCell) -> Hit? {
         for line in cell.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
             if let hit = rubyHit(at: point, on: line) ?? textHit(at: point, on: line) { return hit }
         }
@@ -2529,7 +2531,7 @@ public final class EBookLayout {
      * @param inTableFragment 是否在独立表格分片坐标系下测试，默认为 `false`。
      * @return 包含该点的字符簇或公式逻辑范围；未精确落在字形选区框内或命中注音时返回 `nil`。
      */
-    public func sourceCharacter(at point: CGPoint, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
+    public func sourceCharacter(at point: Point2D, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
         let result = inTableFragment ? tableHit(at: point, onPage: index) : hit(at: point, onPage: index)
         guard let hit = result, !hit.isRuby else { return nil }
         let source = chapter.text.string as NSString
@@ -2551,7 +2553,7 @@ public final class EBookLayout {
      * @param line 目标排版行。
      * @return 命中注音时返回 `isRuby == true` 的 `Hit`；否则返回 `nil`。
      */
-    private func rubyHit(at point: CGPoint, on line: Line) -> Hit? {
+    private func rubyHit(at point: Point2D, on line: Line) -> Hit? {
         for note in rubyPlacements(on: line) where note.bounds.contains(point) {
             let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
             let offset = layoutHit(at: along / note.scale, on: note.group.line)?.offset ?? kCFNotFound
@@ -2569,7 +2571,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的已排布单元格；非表格页或未命中时返回 `nil`。
      */
-    public func tableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
+    public func tableCell(at point: Point2D, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].table?.fragment.cells.first { $0.rect.contains(point) }
     }
@@ -2581,12 +2583,12 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 完整表格的 `EBookTableLayout.Fragment`；未命中表格时返回 `nil`。
      */
-    public func tablePreview(at point: CGPoint, onPage index: Int) -> EBookTableLayout.Fragment? {
+    public func tablePreview(at point: Point2D, onPage index: Int) -> EBookTableLayout.Fragment? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let table = page.table {
-            let size = CGSize(width: table.fragment.width, height: table.fragment.height)
-            return CGRect(origin: .zero, size: size).contains(point) ? table.whole : nil
+            let size = Size2D(width: table.fragment.width, height: table.fragment.height)
+            return Rect2D(origin: .zero, size: size).contains(point) ? table.whole : nil
         }
         return page.inlineTables.first { $0.frame.contains(point) }?.whole
     }
@@ -2598,10 +2600,10 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的行内表格单元格；未命中时返回 `nil`。
      */
-    public func inlineTableCell(at point: CGPoint, onPage index: Int) -> EBookTableLayout.PlacedCell? {
+    public func inlineTableCell(at point: Point2D, onPage index: Int) -> EBookTableLayout.PlacedCell? {
         guard pages.indices.contains(index),
               let table = pages[index].inlineTables.first(where: { $0.frame.contains(point) }) else { return nil }
-        let local = CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY)
+        let local = Point2D(x: point.x - table.frame.minX, y: point.y - table.frame.minY)
         return table.fragment.cells.first { $0.rect.contains(local) }
     }
 
@@ -2632,7 +2634,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的 `EmbeddedFormula`；未命中时返回 `nil`。
      */
-    public func tableFormula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
+    public func tableFormula(at point: Point2D, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         return tableFormula(at: point, in: table.fragment)
     }
@@ -2644,7 +2646,7 @@ public final class EBookLayout {
      * @param table 目标表格分片。
      * @return 命中的 `EmbeddedFormula`；未命中时返回 `nil`。
      */
-    public func tableFormula(at point: CGPoint, in table: EBookTableLayout.Fragment) -> EmbeddedFormula? {
+    public func tableFormula(at point: Point2D, in table: EBookTableLayout.Fragment) -> EmbeddedFormula? {
         guard let cell = table.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return cell.lines.lazy.flatMap(formulaPlacements).first { $0.rect.contains(point) }?.item
     }
@@ -2657,7 +2659,7 @@ public final class EBookLayout {
      * @param rubyMatch 可选的注音搜索命中项，非空时优先按注音位置定位。
      * @return 钳制在 `[0, table.maximumScrollOffset]` 范围内的滚动偏移；非表格页或无定位矩形时返回 `nil`。
      */
-    public func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: EBookChapter.RubySearchMatch? = nil) -> CGFloat? {
+    public func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: EBookChapter.RubySearchMatch? = nil) -> Double? {
         guard pages.indices.contains(index), let table = pages[index].table else { return nil }
         let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
             ?? readingAnchorRects(at: offset, onPage: index)
@@ -2672,7 +2674,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 归一化页面点 `LayoutPagePoint`；非固定版式/纯图页或点落在纸张区域外时返回 `nil`。
      */
-    public func imagePoint(at point: CGPoint, onPage index: Int) -> LayoutPagePoint? {
+    public func imagePoint(at point: Point2D, onPage index: Int) -> LayoutPagePoint? {
         guard let rect = fixedPageBounds(onPage: index),
               rect.contains(point) else { return nil }
         return LayoutPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
@@ -2685,11 +2687,11 @@ public final class EBookLayout {
      * @param visible 页面坐标系下的可见视口矩形。
      * @return 暴露区域中心对应的 `LayoutPagePoint`；无可见交集时返回 `nil`。
      */
-    public func visibleFixedPoint(onPage index: Int, in visible: CGRect) -> LayoutPagePoint? {
+    public func visibleFixedPoint(onPage index: Int, in visible: Rect2D) -> LayoutPagePoint? {
         guard let bounds = fixedPageBounds(onPage: index) else { return nil }
         let exposed = bounds.intersection(visible)
         guard !exposed.isEmpty else { return nil }
-        return imagePoint(at: CGPoint(x: exposed.midX, y: exposed.midY), onPage: index)
+        return imagePoint(at: Point2D(x: exposed.midX, y: exposed.midY), onPage: index)
     }
 
     /**
@@ -2701,7 +2703,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的插图预览句柄；未命中插图或被更上层可选文本遮挡时返回 `nil`。
      */
-    public func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
+    public func imagePreview(at point: Point2D, onPage index: Int) -> ImagePreview? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         func preview(_ reference: EBookReference, description: String? = nil) -> ImagePreview {
@@ -2752,10 +2754,10 @@ public final class EBookLayout {
      * @param viewportPoint 希望该点对齐到的视口坐标；为 `nil` 时对齐到视口正中。
      * @return 钳制后的画布平移偏移量；非固定版式页时返回 `nil`。
      */
-    public func imagePanOffset(for point: LayoutPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
+    public func imagePanOffset(for point: LayoutPagePoint, onPage index: Int, viewport: Size2D, at viewportPoint: Point2D? = nil) -> Point2D? {
         guard let rect = fixedPageBounds(onPage: index) else { return nil }
         return point.panOffset(in: rect, canvas: pages[index].size, viewport: viewport,
-                                                 at: viewportPoint ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+                                                 at: viewportPoint ?? Point2D(x: viewport.width / 2, y: viewport.height / 2))
     }
 
     /**
@@ -2766,7 +2768,7 @@ public final class EBookLayout {
      * @param visible 页面坐标系下的可见视口矩形。
      * @return 点位于纸张有效范围内且落在 `visible` 内时返回 `true`。
      */
-    public func showsFixedPoint(_ point: LayoutPagePoint, onPage index: Int, in visible: CGRect) -> Bool {
+    public func showsFixedPoint(_ point: LayoutPagePoint, onPage index: Int, in visible: Rect2D) -> Bool {
         guard let rect = fixedPageBounds(onPage: index), !rect.isEmpty, !visible.isEmpty,
               (0...1).contains(point.x), (0...1).contains(point.y) else { return false }
         let x = rect.minX + rect.width * point.x
@@ -2782,9 +2784,9 @@ public final class EBookLayout {
      * @param visible 页面坐标系下的可见视口矩形。
      * @return 整个目标区域均可见时返回 `true`。
      */
-    public func showsFixedRegion(_ region: CGRect, onPage index: Int, in visible: CGRect) -> Bool {
+    public func showsFixedRegion(_ region: Rect2D, onPage index: Int, in visible: Rect2D) -> Bool {
         guard let page = fixedPageBounds(onPage: index), !page.isEmpty, !visible.isEmpty else { return false }
-        let target = CGRect(x: page.minX + page.width * region.minX, y: page.minY + page.height * region.minY,
+        let target = Rect2D(x: page.minX + page.width * region.minX, y: page.minY + page.height * region.minY,
                             width: page.width * region.width, height: page.height * region.height)
         return visible.insetBy(dx: -1, dy: -1).contains(target)
     }
@@ -2795,18 +2797,18 @@ public final class EBookLayout {
      * @param fragment URL 片段字符串。
      * @return 归一化页面区域矩形；非固定版式页或无法解析时返回 `nil`。
      */
-    public func fixedRegion(for fragment: String) -> CGRect? {
+    public func fixedRegion(for fragment: String) -> Rect2D? {
         guard let fixedAuthorSize else { return nil }
         if let id = EBookPageRegion.svgElementID(fragment),
            let element = chapter.element(withFragment: id), element.namespace == EBookMarkup.svgNamespace,
            let drawing = pages.first?.fixedDrawing, let bounds = drawing.page.graphicAnchors[element.path] {
-            return EBookPageRegion.normalized(bounds.pageRect, in: drawing.page.size.pageSize).flatMap { try? GraphicsCG.rect($0) }
+            return EBookPageRegion.normalized(bounds, in: drawing.page.size)
         }
-        return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize.pageSize).flatMap { try? GraphicsCG.rect($0) }
+        return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize)
     }
 
     /// @brief 当启用 `focusedRegion` 聚焦缩放时，返回实际缩放比例相对于基础预设缩放的等效放大倍率。
-    public var focusedRegionMagnification: CGFloat? {
+    public var focusedRegionMagnification: Double? {
         guard configuration.focusedRegion != nil, let fixedAuthorSize,
               let page = fixedPageBounds(onPage: 0) else { return nil }
         return (page.width / fixedAuthorSize.width) / Self.fixedPreset(fixedAuthorSize, configuration: configuration)
@@ -2818,7 +2820,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 纸张矩形；流式页面或页码越界时返回 `nil`。
      */
-    public func fixedPageBounds(onPage index: Int) -> CGRect? {
+    public func fixedPageBounds(onPage index: Int) -> Rect2D? {
         guard pages.indices.contains(index) else { return nil }
         return pages[index].fixedDrawing?.rect ?? pages[index].image?.rect
     }
@@ -2837,7 +2839,7 @@ public final class EBookLayout {
         let range = start..<end
         guard let rect = selectionRects(for: range, onPage: index).first
             ?? fixedEllipsisRects(for: range, drawing: drawing).first else { return nil }
-        return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
+        return imagePoint(at: Point2D(x: rect.midX, y: rect.midY), onPage: index)
     }
 
     /**
@@ -2859,7 +2861,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的超链接目标；未命中或被上层文本命中拦截时返回 `nil`。
      */
-    public func graphicalLink(at point: CGPoint, onPage index: Int) -> EBookChapter.Link? {
+    public func graphicalLink(at point: Point2D, onPage index: Int) -> EBookChapter.Link? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let image = page.floatingImages.last(where: { $0.rect.contains(point) }) {
@@ -2937,7 +2939,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 页面坐标系下的非空选区矩形列表。
      */
-    public func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
+    public func selectionRects(for selection: Range<Int>, onPage index: Int) -> [Rect2D] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
         if let table = pages[index].table {
@@ -2963,7 +2965,7 @@ public final class EBookLayout {
      * @return 包含每段选区几何及绘制/裁切参数的元组数组。
      */
     private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
-        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect, pathClip: CGPath?, warp: EBookFixedPage.TextWarp?)] {
+        -> [(rect: Rect2D, transform: Affine2D, clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] {
         columns.flatMap { column in
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
@@ -2982,19 +2984,19 @@ public final class EBookLayout {
      * @param warp 可选的路径弯曲文字变形器。
      * @return 裁切后的外接矩形；若完全不可见则返回空或 `.null` 矩形。
      */
-    private static func clippedFixedBounds(_ rect: CGRect, transform: CGAffineTransform,
-                                           clip: CGRect, pathClip: CGPath?, warp: EBookFixedPage.TextWarp? = nil) -> CGRect {
+    private static func clippedFixedBounds(_ rect: Rect2D, transform: Affine2D,
+                                           clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp? = nil) -> Rect2D {
         if let warp {
-            let outline = EBookSVGClips.map(warp.outline(CGPath(rect: rect, transform: nil)), through: transform)
+            let outline = EBookSVGClips.map(warp.outline(BookPath(rect: rect, transform: nil)), through: transform)
             let bounds = outline.boundingBoxOfPath
             guard bounds.intersects(clip) else { return .null }
-            let visible = clip.contains(bounds) ? outline : outline.intersection(CGPath(rect: clip, transform: nil))
+            let visible = clip.contains(bounds) ? outline : outline.intersection(BookPath(rect: clip, transform: nil))
             return (pathClip.map { visible.intersection($0) } ?? visible).boundingBoxOfPath
         }
         let bounds = rect.applying(transform).intersection(clip)
         guard !bounds.isEmpty, let pathClip else { return bounds }
-        let outline = EBookSVGClips.map(CGPath(rect: rect, transform: nil), through: transform)
-        return outline.intersection(pathClip).intersection(CGPath(rect: clip, transform: nil)).boundingBoxOfPath
+        let outline = EBookSVGClips.map(BookPath(rect: rect, transform: nil), through: transform)
+        return outline.intersection(pathClip).intersection(BookPath(rect: clip, transform: nil)).boundingBoxOfPath
     }
 
 
@@ -3009,7 +3011,7 @@ public final class EBookLayout {
          * @param string 按页面实际缩放字号、颜色与字距重建后的属性字符串。
          * @param baseline 词条首字符在页面坐标系下的基线原点。
          */
-        public init(string: NSAttributedString, baseline: CGPoint) {
+        public init(string: NSAttributedString, baseline: Point2D) {
             self.string = string
             self.baseline = baseline
         }
@@ -3017,7 +3019,7 @@ public final class EBookLayout {
         /// @brief 与当前渲染外观一致的带格式查询词条属性字符串。
         public let string: NSAttributedString
         /// @brief 词条在页面坐标系下的绘制基线起点。
-        public let baseline: CGPoint
+        public let baseline: Point2D
     }
 
     /**
@@ -3033,7 +3035,7 @@ public final class EBookLayout {
      * @return 构造好的 `DictionaryPresentation`；不满足条件时返回 `nil`。
      */
     public func dictionaryPresentation(for selection: Range<Int>, word: String, onPage index: Int,
-                                at point: CGPoint, inTableFragment: Bool) -> DictionaryPresentation? {
+                                at point: Point2D, inTableFragment: Bool) -> DictionaryPresentation? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
@@ -3064,7 +3066,7 @@ public final class EBookLayout {
             guard let leading = line.inlineOffset(at: start), let trailing = line.inlineOffset(at: end, affinity: .before),
                   leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let styled = text.attributed.attributedSubstring(from: NSRange(start..<end))
-            let baseline = CGPoint(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
+            let baseline = Point2D(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
             return DictionaryPresentation(string: styled, baseline: baseline)
         }
         return nil
@@ -3099,10 +3101,10 @@ public final class EBookLayout {
                     let rect = placement.rect.intersection(column.bounds)
                     guard !rect.isEmpty, inline.isFinite else { return nil }
                     let x = min(max(placement.x(at: inline), rect.minX), rect.maxX)
-                    let knob = CGPoint(x: x, y: edge == .start ? rect.minY - 3 : rect.maxY + 3)
-                    return SelectionCaret(bar: CGRect(x: x - 1, y: rect.minY, width: 2, height: rect.height), knob: knob)
+                    let knob = Point2D(x: x, y: edge == .start ? rect.minY - 3 : rect.maxY + 3)
+                    return SelectionCaret(bar: Rect2D(x: x - 1, y: rect.minY, width: 2, height: rect.height), knob: knob)
                 }
-                let inline: CGFloat
+                let inline: Double
                 guard let offset = line.inlineOffset(at: target, affinity: edge.affinity) else { continue }
                 inline = offset
                 guard inline.isFinite else { return nil }
@@ -3111,14 +3113,14 @@ public final class EBookLayout {
                 if line.mode == .horizontal {
                     let x = min(max(column.bounds.minX, line.baseline.x + inline), column.bounds.maxX)
                     let y = edge == .start ? visible.minY - 3 : visible.maxY + 3
-                    return SelectionCaret(bar: CGRect(x: x - 1, y: visible.minY, width: 2, height: visible.height),
-                                          knob: CGPoint(x: x, y: y))
+                    return SelectionCaret(bar: Rect2D(x: x - 1, y: visible.minY, width: 2, height: visible.height),
+                                          knob: Point2D(x: x, y: y))
                 }
                 let y = min(max(column.bounds.minY, line.baseline.y + inline), column.bounds.maxY)
                 let right = (edge == .start) == (line.mode == .verticalRightToLeft)
                 let x = right ? visible.maxX + 3 : visible.minX - 3
-                return SelectionCaret(bar: CGRect(x: visible.minX, y: y - 1, width: visible.width, height: 2),
-                                      knob: CGPoint(x: x, y: y))
+                return SelectionCaret(bar: Rect2D(x: visible.minX, y: y - 1, width: visible.width, height: 2),
+                                      knob: Point2D(x: x, y: y))
             }
         }
         return nil
@@ -3132,7 +3134,7 @@ public final class EBookLayout {
      * @param underline 是否仅返回用于下划线标注的细条矩形，默认为 `false`。
      * @return 表格内容坐标系下的矩形数组。
      */
-    public func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [CGRect] {
+    public func tableSelectionRects(for selection: Range<Int>, onPage index: Int, underline: Bool = false) -> [Rect2D] {
         guard pages.indices.contains(index), let table = pages[index].table else { return [] }
         let columns = table.fragment.cells.filter { selection.overlaps($0.source.range) }
             .map { Column(bounds: $0.rect, lines: $0.lines) }
@@ -3147,11 +3149,11 @@ public final class EBookLayout {
      * @param underline 是否将结果转为下划线细条矩形，默认为 `false`。
      * @return 栏坐标系下的非空矩形数组。
      */
-    private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false) -> [CGRect] {
+    private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false) -> [Rect2D] {
         let selection = chapter.expandingFormulas(in: selection)
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
         let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
-        var rectangles: [CGRect] = []
+        var rectangles: [Rect2D] = []
         for column in columns {
             for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
                 let firstRect = rectangles.count
@@ -3164,7 +3166,7 @@ public final class EBookLayout {
                     let a = line.inlineOffset(at: max(start, line.layoutRange.lowerBound))
                     let b = line.inlineOffset(at: min(end, line.layoutRange.upperBound), affinity: .before)
                     if let a, let b {
-                        rectangles.append(CGRect(x: line.baseline.x + min(a, b), y: line.bounds.minY,
+                        rectangles.append(Rect2D(x: line.baseline.x + min(a, b), y: line.bounds.minY,
                                                  width: abs(b - a), height: line.bounds.height))
                     } else { rectangles.append(line.bounds) }
                 } else if let hb = line.hb {
@@ -3187,8 +3189,8 @@ public final class EBookLayout {
                                 if text.alternative(at: i) != nil || formulas.contains(where: { $0.item.layoutOffset == i })
                                     || combinations.contains(where: { $0.item.layoutOffset == i }) { continue }
                                 for contour in cell.contours {
-                                    let box = contour.reduce(CGRect.null) { rect, point in
-                                        rect.union(CGRect(x: line.baseline.x + point.x, y: line.baseline.y + point.y,
+                                    let box = contour.reduce(Rect2D.null) { rect, point in
+                                        rect.union(Rect2D(x: line.baseline.x + point.x, y: line.baseline.y + point.y,
                                                           width: 0, height: 0))
                                     }.intersection(column.bounds)
                                     guard !box.isEmpty else { continue }
@@ -3223,14 +3225,14 @@ public final class EBookLayout {
      * @param mode 该行的书写方向模式。
      * @return 厚度不超过 2.5 pt 的下划线矩形。
      */
-    private func underlineRect(_ rect: CGRect, mode: EBookWritingMode) -> CGRect {
+    private func underlineRect(_ rect: Rect2D, mode: EBookWritingMode) -> Rect2D {
         if mode == .horizontal {
             let thickness = min(2.5, rect.height * 0.09)
-            return CGRect(x: rect.minX, y: rect.maxY - thickness, width: rect.width, height: thickness)
+            return Rect2D(x: rect.minX, y: rect.maxY - thickness, width: rect.width, height: thickness)
         }
         let thickness = min(2.5, rect.width * 0.09)
         let x = mode == .verticalRightToLeft ? rect.maxX - thickness : rect.minX
-        return CGRect(x: x, y: rect.minY, width: thickness, height: rect.height)
+        return Rect2D(x: x, y: rect.minY, width: thickness, height: rect.height)
     }
 
     /**
@@ -3259,7 +3261,7 @@ public final class EBookLayout {
                 context.concatenate(selection.transform)
                 let rect = underline ? underlineRect(selection.rect, mode: writingMode) : selection.rect
                 if let warp = selection.warp {
-                    context.addPath(warp.outline(CGPath(rect: rect, transform: nil)))
+                    context.addPath(warp.outline(BookPath(rect: rect, transform: nil)))
                     context.fillPath()
                 } else {
                     context.fill(rect)
@@ -3294,21 +3296,21 @@ public final class EBookLayout {
         guard page.table == nil, page.inlineTables.isEmpty,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               page.continuation == nil else { throw ArtworkError.unsupported }
-        let bounds = CGRect(origin: .zero, size: page.size)
+        let bounds = Rect2D(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder()
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
-        let paper: CGRect
+        let paper: Rect2D
         if let fixed = page.fixedDrawing {
             paper = fixed.rect
             builder.commands.append(.save)
-            try builder.clip(CGPath(rect: paper, transform: nil))
-            builder.commands.append(.transform(try GraphicsCG.transform(fixed.transform)))
-            try builder.fill(CGColor(gray: 1, alpha: 1), in: CGRect(origin: .zero, size: fixed.page.size))
+            try builder.clip(BookPath(rect: paper, transform: nil))
+            builder.commands.append(.transform(fixed.transform))
+            try builder.fill(CGColor(gray: 1, alpha: 1), in: Rect2D(origin: .zero, size: fixed.page.size))
             try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, text: { address, output in
                 guard let column = fixed.textLayers[address] else { return }
-                try output.clip(CGPath(rect: column.bounds, transform: nil))
+                try output.clip(BookPath(rect: column.bounds, transform: nil))
                 for line in column.lines {
-                    try Self.appendArtworkLine(line, baseline: line.baseline, scale: CGSize(width: 1, height: 1),
+                    try Self.appendArtworkLine(line, baseline: line.baseline, scale: Size2D(width: 1, height: 1),
                                                builder: &output)
                 }
             }) { reference, rect, svgElement, decodeSize, artwork in
@@ -3321,13 +3323,13 @@ public final class EBookLayout {
                 for item in fixedSelection(range, columns: page.columns, drawing: fixed) {
                     guard !item.clip.isEmpty else { continue }
                     builder.commands.append(.save)
-                    try builder.clip(CGPath(rect: item.clip, transform: nil))
+                    try builder.clip(BookPath(rect: item.clip, transform: nil))
                     if let path = item.pathClip { try builder.clip(path) }
-                    builder.commands.append(.transform(try GraphicsCG.transform(item.transform)))
+                    builder.commands.append(.transform(item.transform))
                     let rect = underline ? underlineRect(item.rect, mode: writingMode) : item.rect
                     if let warp = item.warp {
-                        let path = warp.outline(CGPath(rect: rect, transform: nil))
-                        builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(path)))
+                        let path = warp.outline(BookPath(rect: rect, transform: nil))
+                        builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), path.elements))
                     } else { try builder.fill(color, in: rect) }
                     builder.commands.append(.restore)
                 }
@@ -3350,7 +3352,7 @@ public final class EBookLayout {
 
     private func appendArtworkImage(_ placement: ImagePlacement, to builder: inout EBookPageArtwork.Builder,
                                     followsTheme: Bool = true, svgImageElement: Bool = false,
-                                    decodeSize: CGFloat? = nil) throws {
+                                    decodeSize: Double? = nil) throws {
         try Task.checkCancellation()
         let reference = placement.reference
         let rect = placement.rect
@@ -3361,7 +3363,7 @@ public final class EBookLayout {
                 throw EBookPageArtwork.ArtworkError.unsupported
             }
             builder.commands.append(.save)
-            try builder.clip(CGPath(rect: rect, transform: nil))
+            try builder.clip(BookPath(rect: rect, transform: nil))
             builder.commands += [.transform(.init(a: 1, b: 0, c: 0, d: 1, tx: rect.minX, ty: rect.minY)), .svg(scene), .restore]
             return
         }
@@ -3371,7 +3373,7 @@ public final class EBookLayout {
             throw EBookError.missingResource
         }
         let id = try builder.image(image, request: request)
-        builder.commands.append(.image(id, rect.pageRect))
+        builder.commands.append(.image(id, rect))
     }
 
     package func containsTableOrInlineArtwork(onPage index: Int) -> Bool {
@@ -3394,8 +3396,8 @@ public final class EBookLayout {
                              rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
                              tableContent region: GraphicsCore.Rect2D?, tableViewport: TableViewport?, screenTransform matrix: Affine2D) throws
         -> (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]]) {
-        let tableContent = try region.map(GraphicsCG.rect)
-        let screenTransform = try GraphicsCG.transform(matrix)
+        let tableContent = region
+        let screenTransform = matrix
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
@@ -3412,7 +3414,7 @@ public final class EBookLayout {
               !page.columns.isEmpty || !tables.isEmpty || page.image != nil || page.followingIllustration != nil
                 || !page.floatingImages.isEmpty || !page.spanningImages.isEmpty,
               page.continuation == nil || pairedChapter else { throw ArtworkError.unsupported }
-        let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
+        let bounds = tableContent ?? Rect2D(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder()
         // Continuation pages lack the figure itself. Keep its caption on the same
         // outline path across page breaks to preserve fractional glyph positions.
@@ -3425,14 +3427,14 @@ public final class EBookLayout {
         for fragment in flowBoxFragments(onPage: index) {
             if let background = fragment.background { try builder.fill(background, in: fragment.rect) }
             for (path, color) in fragment.borderPaints {
-                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(path)))
+                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), path.elements))
             }
         }
         for table in tables { try appendTableGrid(table, viewport: tableViewport, to: &builder) }
         for image in page.floatingImages {
             try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
         }
-        func markupRects(_ range: Range<Int>, underline: Bool = false) -> [CGRect] {
+        func markupRects(_ range: Range<Int>, underline: Bool = false) -> [Rect2D] {
             guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return [] }
             if let table = dedicated {
                 let viewport = tableViewport ?? table.viewport(at: 0)
@@ -3441,7 +3443,7 @@ public final class EBookLayout {
             }
             return selectionRects(for: range, in: page.columns, underline: underline)
         }
-        var highlightRects = [[CGRect]]()
+        var highlightRects = [[Rect2D]]()
         for highlight in highlights {
             let rects = markupRects(highlight.range, underline: highlight.style == .underline)
             for rect in rects { try builder.fill(highlight.ink, in: rect) }
@@ -3453,7 +3455,7 @@ public final class EBookLayout {
         let columns: [Column]
         if let table = dedicated {
             builder.commands.append(.save)
-            try builder.clip(CGPath(rect: table.frame, transform: nil))
+            try builder.clip(BookPath(rect: table.frame, transform: nil))
             let origin = tableViewport?.contentOrigin ?? table.frame.origin
             // Inline cells already appear in page.columns. Dedicated pages keep them in fragment coordinates.
             columns = table.fragment.cells.flatMap { cell in
@@ -3468,12 +3470,12 @@ public final class EBookLayout {
         if let image = page.image { try appendArtworkImage(image, to: &builder) }
         var hasHBText = false
         var columnInk = [Range<Int>]()
-        var baselines = [CGFloat]()
+        var baselines = [Double]()
         for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
-            try builder.clip(CGPath(rect: column.bounds, transform: nil))
+            try builder.clip(BookPath(rect: column.bounds, transform: nil))
             // Orthogonal blocks occupy their own column. Match drawText's local orientation
             // without changing the chapter direction used for page order and scrolling.
             let columnMode = column.lines.first?.mode ?? writingMode
@@ -3507,7 +3509,7 @@ public final class EBookLayout {
                     }
                 }
                 if let hb = line.hb {
-                    try EBookHBText.paint(hb, at: line.baseline.pagePoint, bitmap: { pixels, rect in
+                    try EBookHBText.paint(hb, at: line.baseline, bitmap: { pixels, rect in
                         try builder.strike(pixels, in: rect)
                     }, positioned: { blob, index, origin in
                         builder.position(blob, run: index, at: origin)
@@ -3529,18 +3531,18 @@ public final class EBookLayout {
                 for note in row.rubies {
                     try Task.checkCancellation()
                     try Self.appendArtworkLine(note.group.line, baseline: note.baseline,
-                                               scale: CGSize(width: note.scale, height: note.scale), builder: &builder)
+                                               scale: Size2D(width: note.scale, height: note.scale), builder: &builder)
                 }
                 for placement in row.formulas {
                     let item = placement.item
-                    builder.commands += [.save, .transform(try GraphicsCG.transform(placement.transform))]
+                    builder.commands += [.save, .transform(placement.transform)]
                     switch item.drawing {
                     case .math(let math):
-                        let baseline = CGPoint(x: 0, y: item.ascent * item.pageScale)
-                        try math.appendArtwork(to: &builder, baseline: baseline.pagePoint, scale: item.pageScale)
+                        let baseline = Point2D(x: 0, y: item.ascent * item.pageScale)
+                        try math.appendArtwork(to: &builder, baseline: baseline, scale: item.pageScale)
                     case .image(let reference):
-                        let size = CGSize(width: item.width * item.pageScale, height: item.size.height * item.pageScale)
-                        try appendArtworkImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)),
+                        let size = Size2D(width: item.width * item.pageScale, height: item.size.height * item.pageScale)
+                        try appendArtworkImage(.init(reference: reference, rect: Rect2D(origin: .zero, size: size)),
                                                to: &builder, followsTheme: false)
                     }
                     builder.commands.append(.restore)
@@ -3566,7 +3568,7 @@ public final class EBookLayout {
         }
         guard hasHBText || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: body)
-        return (artwork, selectedRects.map { $0.pageRect }, highlightRects.map { $0.map { $0.pageRect } })
+        return (artwork, selectedRects, highlightRects)
     }
 
     private func appendTableGrid(_ table: TablePage, viewport: TableViewport?, to builder: inout EBookPageArtwork.Builder) throws {
@@ -3574,7 +3576,7 @@ public final class EBookLayout {
         let origin = viewport?.contentOrigin ?? frame.origin
         let visible = frame.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -1, dy: -1)
         builder.commands.append(.save)
-        try builder.clip(CGPath(rect: frame, transform: nil))
+        try builder.clip(BookPath(rect: frame, transform: nil))
         builder.commands.append(.transform(.init(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)))
         try tableGridPaints(table.fragment, visible: visible) { paint in
             try Task.checkCancellation()
@@ -3582,15 +3584,15 @@ public final class EBookLayout {
             case .fill(let color, let rect):
                 try builder.fill(color, in: rect)
             case .stroke(let color, let rect, let width):
-                let outline = CGPath(rect: rect, transform: nil)
+                let outline = BookPath(rect: rect, transform: nil)
                     .copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
-                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(outline)))
+                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), outline.elements))
             }
         }
         builder.commands.append(.restore)
     }
 
-    private static func appendArtworkLine(_ row: Line, baseline: CGPoint, scale: CGSize,
+    private static func appendArtworkLine(_ row: Line, baseline: Point2D, scale: Size2D,
                                           builder: inout EBookPageArtwork.Builder) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         if let hb = row.hb {
@@ -3625,7 +3627,7 @@ public final class EBookLayout {
      * @param rect 目标绘制矩形。
      * @param context 目标 Core Graphics 上下文。
      */
-    package func drawIllustration(_ reference: EBookReference, in rect: CGRect, context: CGContext) {
+    package func drawIllustration(_ reference: EBookReference, in rect: Rect2D, context: CGContext) {
         drawImage(.init(reference: reference, rect: rect), in: context)
     }
 
@@ -3636,7 +3638,7 @@ public final class EBookLayout {
      * @param context 目标 Core Graphics 上下文。
      */
     package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: CGContext, screen: Bool = false) {
-        let visible = context.boundingBoxOfClipPath
+        let visible = context.bookClip
         for cell in fragment.cells where cell.rect.intersects(visible) {
             for line in cell.lines {
                 drawColumn(Column(bounds: cell.rect, lines: [line]), pageHeight: fragment.height, in: context, screen: screen)
@@ -3652,7 +3654,7 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 对应的非空高亮矩形数组。
      */
-    public func rubySearchRects(for match: EBookChapter.RubySearchMatch, onPage index: Int) -> [CGRect] {
+    public func rubySearchRects(for match: EBookChapter.RubySearchMatch, onPage index: Int) -> [Rect2D] {
         guard pages.indices.contains(index) else { return [] }
         let page = pages[index]
         let columns = page.table.map { table in
@@ -3677,11 +3679,11 @@ public final class EBookLayout {
     }
 
     struct FlowBoxFragment {
-        let rect: CGRect
+        let rect: Rect2D
         let background: CGColor?
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
 
-        var borderPaints: [(path: CGPath, color: CGColor)] {
+        var borderPaints: [(path: BookPath, color: CGColor)] {
             let corners = EBookBoxCorners(horizontal: [0, 0, 0, 0], vertical: [0, 0, 0, 0], size: rect.size)
             return EBookBoxBorder.paints(for: borders, in: rect, corners: corners)
         }
@@ -3700,7 +3702,7 @@ public final class EBookLayout {
                 let closes = end.layoutRange.upperBound >= box.range.upperBound
                 let top = opens ? start.bounds.minY + box.style.margin.top : column.bounds.minY
                 let bottom = closes ? end.bounds.maxY - box.style.margin.bottom : column.bounds.maxY
-                let rect = CGRect(x: column.bounds.minX + box.style.left, y: top,
+                let rect = Rect2D(x: column.bounds.minX + box.style.left, y: top,
                                   width: max(0, column.bounds.width - box.style.left - box.style.right),
                                   height: max(0, bottom - top)).intersection(column.bounds)
                 guard !rect.isEmpty else { return nil }
@@ -3733,8 +3735,8 @@ public final class EBookLayout {
      * @param pageHeight 所属页面或表格分片的高度（用于 绘制 Y 轴翻转）。
      * @param context 目标 Core Graphics 上下文。
      */
-    package func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext, screen: Bool = false) {
-        let pixels = screen ? context.ctm : nil
+    package func drawColumn(_ column: Column, pageHeight: Double, in context: CGContext, screen: Bool = false) {
+        let pixels = screen ? context.bookMatrix : nil
         drawText(column, pageHeight: pageHeight, in: context, screenTransform: pixels)
         guard text.hasInlineDrawings else { return }
         context.saveGState()
@@ -3764,14 +3766,14 @@ public final class EBookLayout {
      * @param line 所在排版行。
      * @return 栏局部坐标系下的图像矩形。
      */
-    private func inlineImageRect(_ attachment: EBookLayoutText.Attachment, on line: Line) -> CGRect {
+    private func inlineImageRect(_ attachment: EBookLayoutText.Attachment, on line: Line) -> Rect2D {
         let a = line.inlineOffset(at: attachment.layoutOffset) ?? 0
         let b = line.inlineOffset(at: attachment.layoutOffset + 1, affinity: .before) ?? a
         let inline = min(a, b)
         let origin = line.mode == .horizontal
-            ? CGPoint(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height)
-            : CGPoint(x: line.baseline.x, y: line.baseline.y + inline)
-        return CGRect(origin: origin, size: attachment.size)
+            ? Point2D(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height)
+            : Point2D(x: line.baseline.x, y: line.baseline.y + inline)
+        return Rect2D(origin: origin, size: attachment.size)
     }
 
     /**
@@ -3781,11 +3783,11 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @return 命中的 `EmbeddedFormula`；未命中公式时返回 `nil`。
      */
-    public func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
+    public func formula(at point: Point2D, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let table = page.inlineTables.first(where: { $0.frame.contains(point) }) {
-            return tableFormula(at: CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY),
+            return tableFormula(at: Point2D(x: point.x - table.frame.minX, y: point.y - table.frame.minY),
                                 in: table.fragment)
         }
         if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
@@ -3831,12 +3833,12 @@ public final class EBookLayout {
                   a.isFinite, b.isFinite else { return nil }
             let start = min(a, b)
             let scale = item.pageScale
-            let rect: CGRect
+            let rect: Rect2D
             if line.mode == .horizontal {
-                rect = CGRect(x: line.baseline.x + start, y: line.baseline.y - item.ascent * scale,
+                rect = Rect2D(x: line.baseline.x + start, y: line.baseline.y - item.ascent * scale,
                               width: item.width * scale, height: item.size.height * scale)
             } else {
-                rect = CGRect(x: line.baseline.x - item.descent * scale, y: line.baseline.y + start,
+                rect = Rect2D(x: line.baseline.x - item.descent * scale, y: line.baseline.y + start,
                               width: item.size.height * scale, height: item.width * scale)
             }
             return FormulaPlacement(item: item, rect: rect, vertical: line.mode != .horizontal)
@@ -3850,12 +3852,12 @@ public final class EBookLayout {
      * @param context 已平移旋转就绪的目标 Core Graphics 上下文。
      * @param scale 绘制缩放因子。
      */
-    package func drawFormulaFragment(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
+    package func drawFormulaFragment(_ item: EmbeddedFormula, in context: CGContext, scale: Double) {
         switch item.drawing {
         case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
         case .image(let reference):
-            let size = CGSize(width: item.width * scale, height: item.size.height * scale)
-            drawImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)), in: context, followsTheme: false)
+            let size = Size2D(width: item.width * scale, height: item.size.height * scale)
+            drawImage(.init(reference: reference, rect: Rect2D(origin: .zero, size: size)), in: context, followsTheme: false)
         }
     }
 
@@ -3871,7 +3873,7 @@ public final class EBookLayout {
         context.clip(to: fixed.rect)
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(origin: .zero, size: fixed.page.size))
+        context.fill(Rect2D(origin: .zero, size: fixed.page.size))
         fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, _, context in
             if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
         } drawImage: { reference, rect, context, decodeSize, svgImageElement, sampling in
@@ -3894,9 +3896,9 @@ public final class EBookLayout {
             guard start < end, start >= line.layoutRange.lowerBound else { return nil }
             guard let a = line.inlineOffset(at: start), let b = line.inlineOffset(at: end, affinity: .before),
                   a.isFinite, b.isFinite else { return nil }
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            let width: CGFloat
+            var ascent: Double = 0
+            var descent: Double = 0
+            let width: Double
             if let hb = group.line.hb {
                 width = hb.advance
                 ascent = line.mode == .horizontal ? hb.ascent : hb.descent
@@ -3907,12 +3909,12 @@ public final class EBookLayout {
             let along = (a + b - width * scale) / 2
             let separation = group.baseAscent + (descent + 1) * scale
             if line.mode == .horizontal {
-                let baseline = CGPoint(x: line.baseline.x + along, y: line.baseline.y - separation)
-                let bounds = CGRect(x: baseline.x, y: baseline.y - ascent * scale, width: width * scale, height: (ascent + descent) * scale)
+                let baseline = Point2D(x: line.baseline.x + along, y: line.baseline.y - separation)
+                let bounds = Rect2D(x: baseline.x, y: baseline.y - ascent * scale, width: width * scale, height: (ascent + descent) * scale)
                 return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
             }
-            let baseline = CGPoint(x: line.baseline.x + separation, y: line.baseline.y + along)
-            let bounds = CGRect(x: baseline.x - descent * scale, y: baseline.y, width: (ascent + descent) * scale, height: width * scale)
+            let baseline = Point2D(x: line.baseline.x + separation, y: line.baseline.y + along)
+            let bounds = Rect2D(x: baseline.x - descent * scale, y: baseline.y, width: (ascent + descent) * scale, height: width * scale)
             return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
         }
     }
@@ -3925,14 +3927,14 @@ public final class EBookLayout {
      * @param mode 所在行的书写方向模式。
      * @return 栏局部坐标系下的注音高亮矩形数组。
      */
-    private func rubySearchRects(for range: Range<Int>, in note: RubyPlacement, mode: EBookWritingMode) -> [CGRect] {
+    private func rubySearchRects(for range: Range<Int>, in note: RubyPlacement, mode: EBookWritingMode) -> [Rect2D] {
         let row = note.group.line
         guard let a = row.inlineOffset(at: range.lowerBound),
               let b = row.inlineOffset(at: range.upperBound, affinity: .before) else { return [] }
         let offset = min(a, b) * note.scale, width = abs(b - a) * note.scale
         return mode == .horizontal
-            ? [CGRect(x: note.baseline.x + offset, y: note.bounds.minY, width: width, height: note.bounds.height)]
-            : [CGRect(x: note.bounds.minX, y: note.baseline.y + offset, width: note.bounds.width, height: width)]
+            ? [Rect2D(x: note.baseline.x + offset, y: note.bounds.minY, width: width, height: note.bounds.height)]
+            : [Rect2D(x: note.bounds.minX, y: note.baseline.y + offset, width: note.bounds.width, height: width)]
     }
 
     /**
@@ -3946,7 +3948,7 @@ public final class EBookLayout {
             guard let a = line.inlineOffset(at: item.layoutOffset),
                   let b = line.inlineOffset(at: item.layoutOffset + 1, affinity: .before),
                   a.isFinite, b.isFinite else { return nil }
-            let rect = CGRect(x: line.baseline.x - item.group.descent, y: line.baseline.y + min(a, b),
+            let rect = Rect2D(x: line.baseline.x - item.group.descent, y: line.baseline.y + min(a, b),
                               width: item.group.em, height: item.group.em)
             return CombinedPlacement(item: item, rect: rect)
         }
@@ -3959,7 +3961,7 @@ public final class EBookLayout {
      * @param placement 纵中横放置信息。
      * @return 重叠范围对应的选区矩形列表。
      */
-    private func combinedSelection(_ selection: Range<Int>, in placement: CombinedPlacement) -> [CGRect] {
+    private func combinedSelection(_ selection: Range<Int>, in placement: CombinedPlacement) -> [Rect2D] {
         let group = placement.item.group
         let overlap = group.source.clamped(to: selection)
         if overlap == group.source { return [placement.rect] }
@@ -3968,7 +3970,7 @@ public final class EBookLayout {
         guard let a = group.line.inlineOffset(at: lower),
               let b = group.line.inlineOffset(at: upper, affinity: .before) else { return [] }
         let left = placement.x(at: min(a, b)), right = placement.x(at: max(a, b))
-        return [CGRect(x: left, y: placement.rect.minY, width: right - left, height: placement.rect.height)
+        return [Rect2D(x: left, y: placement.rect.minY, width: right - left, height: placement.rect.height)
                 .intersection(placement.rect)]
     }
 
@@ -4009,7 +4011,7 @@ public final class EBookLayout {
      * @param pageHeight 所属页面或表格分片的高度。
      * @param context 目标 Core Graphics 上下文。
      */
-    private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext, screenTransform: CGAffineTransform?) {
+    private func drawText(_ column: Column, pageHeight: Double, in context: CGContext, screenTransform: Affine2D?) {
         if column.lines.first?.hb != nil {
             context.saveGState()
             defer { context.restoreGState() }
@@ -4032,7 +4034,7 @@ public final class EBookLayout {
      * @param svgImageElement 是否处于 SVG `<image>` 元素语义下绘制，默认为 `false`。
      * @param sampling 位图采样与插值策略，默认为 `.auto`。
      */
-    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
+    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: Double? = nil,
                            followsTheme: Bool = true, svgImageElement: Bool = false,
                            sampling: EBookImageSampling = .auto) {
         guard imageDimensions[placement.reference] != .pending else { return }
@@ -4046,7 +4048,7 @@ public final class EBookLayout {
         sampling.draw(image, in: placement.rect, context: context)
     }
 
-    private func imageRequest(for reference: EBookReference, in rect: CGRect, decodeSize: CGFloat?,
+    private func imageRequest(for reference: EBookReference, in rect: Rect2D, decodeSize: Double?,
                               followsTheme: Bool, sampling: EBookImageSampling) -> EBookDecodedImages.Request {
         let length = decodeSize ?? max(rect.width, rect.height)
         let maxSize = sampling.preservesSourcePixels ? 4096 : Int(min(4096, max(1, (length * 3).rounded(.up))))
@@ -4104,7 +4106,7 @@ public final class EBookLayout {
      * @param line 目标排版行。
      * @return 相对行基线的沿行方向坐标（横排取 X 差值，竖排取 Y 差值）。
      */
-    private func inlineCoordinate(_ point: CGPoint, on line: Line) -> CGFloat {
+    private func inlineCoordinate(_ point: Point2D, on line: Line) -> Double {
         line.mode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
     }
 
@@ -4117,15 +4119,15 @@ public final class EBookLayout {
      * @param band 可选的垂直选区覆盖带；为 `nil` 时沿用整行边界。
      * @return 栏局部坐标系下的选区矩形。
      */
-    private func inlineRect(on line: Line, start: CGFloat, length: CGFloat, band: ClosedRange<CGFloat>?) -> CGRect {
+    private func inlineRect(on line: Line, start: Double, length: Double, band: ClosedRange<Double>?) -> Rect2D {
         if line.mode == .horizontal {
             let top = band.map { line.baseline.y - $0.upperBound } ?? line.bounds.minY
             let bottom = band.map { line.baseline.y - $0.lowerBound } ?? line.bounds.maxY
-            return CGRect(x: line.baseline.x + start, y: top, width: length, height: bottom - top)
+            return Rect2D(x: line.baseline.x + start, y: top, width: length, height: bottom - top)
         }
         let left = band.map { line.baseline.x + $0.lowerBound } ?? line.bounds.minX
         let right = band.map { line.baseline.x + $0.upperBound } ?? line.bounds.maxX
-        return CGRect(x: left, y: line.baseline.y + start, width: right - left, height: length)
+        return Rect2D(x: left, y: line.baseline.y + start, width: right - left, height: length)
     }
 
     /**
@@ -4136,7 +4138,7 @@ public final class EBookLayout {
      * @param value 目标沿行坐标值。
      * @return 更贴近主偏移时返回 `.after`，否则返回 `.before`。
      */
-    private static func caretAffinity(on row: Line, at offset: Int, to value: CGFloat) -> TextAffinity {
+    private static func caretAffinity(on row: Line, at offset: Int, to value: Double) -> TextAffinity {
         return .after
     }
 
@@ -4147,15 +4149,15 @@ public final class EBookLayout {
      * @param rightToLeft 出版物翻页阅读方向是否为从右到左（双栏时右栏在前）。
      * @return 按阅读先后顺序排列的栏位矩形数组（单栏 1 个，双栏 2 个）。
      */
-    private static func columnBounds(_ configuration: Configuration, rightToLeft: Bool) -> [CGRect] {
+    private static func columnBounds(_ configuration: Configuration, rightToLeft: Bool) -> [Rect2D] {
         let viewport = configuration.viewport
         let margin = configuration.margin
-        let inner = CGRect(origin: .zero, size: viewport).insetBy(dx: margin, dy: margin)
+        let inner = Rect2D(origin: .zero, size: viewport).insetBy(dx: margin, dy: margin)
         guard configuration.columnCount == 2 else { return [inner] }
         let gutter = margin * 0.90
         let width = (inner.width - gutter) / 2
-        let left = CGRect(x: inner.minX, y: inner.minY, width: width, height: inner.height)
-        let right = CGRect(x: inner.midX + gutter / 2, y: inner.minY, width: width, height: inner.height)
+        let left = Rect2D(x: inner.minX, y: inner.minY, width: width, height: inner.height)
+        let right = Rect2D(x: inner.midX + gutter / 2, y: inner.minY, width: width, height: inner.height)
         return rightToLeft ? [right, left] : [left, right]
     }
 
@@ -4177,17 +4179,17 @@ public final class EBookLayout {
      * @throws PublicationReadError 排版超限或任务取消时抛出。
      */
     private static func paginate(_ tables: [EBookTable], in chapter: EBookChapter, text: EBookLayoutText,
-                                 css: EBookCSS, bounds: [CGRect], mode: EBookWritingMode,
-                                 axes: [[Int]: EBookTableAxes], viewport: CGSize, range chapterRange: Range<Int>,
-                                 fitColumn: Bool, openingLeaf: CGRect?, continuedCaption: Int?) throws -> [Page] {
+                                 css: EBookCSS, bounds: [Rect2D], mode: EBookWritingMode,
+                                 axes: [[Int]: EBookTableAxes], viewport: Size2D, range chapterRange: Range<Int>,
+                                 fitColumn: Bool, openingLeaf: Rect2D?, continuedCaption: Int?) throws -> [Page] {
         var pages: [Page] = []
         let start = chapterRange.lowerBound
         var offset = start
         let string = text.attributed.string as NSString
 
         // Only the opening fragment shares the previous chapter's spread.
-        var firstSlot: CGRect { pages.isEmpty ? openingLeaf ?? bounds[0] : bounds[0] }
-        var lastBounds: [CGRect] {
+        var firstSlot: Rect2D { pages.isEmpty ? openingLeaf ?? bounds[0] : bounds[0] }
+        var lastBounds: [Rect2D] {
             if pages.count == 1, let openingLeaf { return [openingLeaf] }
             return bounds
         }
@@ -4224,8 +4226,8 @@ public final class EBookLayout {
             }
         }
 
-        func position(in slot: CGRect, width: CGFloat) -> CGPoint {
-            CGPoint(x: mode == .verticalRightToLeft ? slot.maxX - width : slot.minX, y: slot.minY)
+        func position(in slot: Rect2D, width: Double) -> Point2D {
+            Point2D(x: mode == .verticalRightToLeft ? slot.maxX - width : slot.minX, y: slot.minY)
         }
 
         func appendInline(_ fragment: EBookTableLayout.Fragment, range: Range<Int>) {
@@ -4260,8 +4262,8 @@ public final class EBookLayout {
                 continue
             }
             for fragment in try layout.fragments(height: capacity.height) {
-                let visible = CGSize(width: min(fragment.width, slot.width), height: min(fragment.height, slot.height))
-                let rect = CGRect(origin: position(in: firstSlot, width: visible.width), size: visible)
+                let visible = Size2D(width: min(fragment.width, slot.width), height: min(fragment.height, slot.height))
+                let rect = Rect2D(origin: position(in: firstSlot, width: visible.width), size: visible)
                 pages.append(Page(size: viewport, columns: [], layoutRange: range,
                                   table: TablePage(fragment: fragment, whole: whole, frame: rect)))
             }
@@ -4279,11 +4281,11 @@ public final class EBookLayout {
      * @param mode 当前书写方向模式，默认为 `.horizontal`。
      * @return 自最后一个已使用栏位起按顺序排列的剩余可用矩形列表。
      */
-    private static func remainingTableColumns(in page: Page, bounds: [CGRect], mode: EBookWritingMode = .horizontal) -> [CGRect] {
+    private static func remainingTableColumns(in page: Page, bounds: [Rect2D], mode: EBookWritingMode = .horizontal) -> [Rect2D] {
         var content = page.columns.flatMap { $0.lines.map(\.bounds) }
             + page.floatingImages.flatMap { [$0.exclusion, $0.rect] } + page.spanningImages.map(\.rect) + page.inlineTables.map(\.frame)
         if let image = page.followingIllustration { content.append(image.placement.rect) }
-        let ends = bounds.map { slot -> CGFloat? in
+        let ends = bounds.map { slot -> Double? in
             let used = content.lazy.filter { $0.intersects(slot) }
             switch mode {
             case .horizontal: return used.map(\.maxY).max()
@@ -4297,13 +4299,13 @@ public final class EBookLayout {
             switch mode {
             case .horizontal:
                 let top = ends[index].map { $0 + 8 } ?? slot.minY
-                return top < slot.maxY ? CGRect(x: slot.minX, y: top, width: slot.width, height: slot.maxY - top) : nil
+                return top < slot.maxY ? Rect2D(x: slot.minX, y: top, width: slot.width, height: slot.maxY - top) : nil
             case .verticalRightToLeft:
                 let right = ends[index].map { $0 - 8 } ?? slot.maxX
-                return right > slot.minX ? CGRect(x: slot.minX, y: slot.minY, width: right - slot.minX, height: slot.height) : nil
+                return right > slot.minX ? Rect2D(x: slot.minX, y: slot.minY, width: right - slot.minX, height: slot.height) : nil
             case .verticalLeftToRight:
                 let left = ends[index].map { $0 + 8 } ?? slot.minX
-                return left < slot.maxX ? CGRect(x: left, y: slot.minY, width: slot.maxX - left, height: slot.height) : nil
+                return left < slot.maxX ? Rect2D(x: left, y: slot.minY, width: slot.maxX - left, height: slot.height) : nil
             }
         }
     }
@@ -4318,7 +4320,7 @@ public final class EBookLayout {
      * @param bounds 页面标准栏位矩形数组。
      */
     private static func appendFollowingIllustration(to page: inout Page, after chapter: EBookChapter,
-                                                     in package: any LayoutPublication, configuration: Configuration, bounds: [CGRect]) {
+                                                     in package: any LayoutPublication, configuration: Configuration, bounds: [Rect2D]) {
         guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
               page.followingIllustration == nil, let flowBook = package as? any ChapterFlowPublication,
               let section = flowBook.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { flowBook.spine[$0].isLinear }),
@@ -4333,9 +4335,9 @@ public final class EBookLayout {
         }) { return }
         let column = bounds[0]
         let scale = min(1, column.width / original.width, column.height / original.height)
-        let size = CGSize(width: original.width * scale, height: original.height * scale)
+        let size = Size2D(width: original.width * scale, height: original.height * scale)
         guard let slot = remainingTableColumns(in: page, bounds: bounds).first(where: { size.height <= $0.height }) else { return }
-        let frame = CGRect(x: slot.midX - size.width / 2, y: slot.minY, width: size.width, height: size.height)
+        let frame = Rect2D(x: slot.midX - size.width / 2, y: slot.minY, width: size.width, height: size.height)
         page.followingIllustration = .init(section: section, placement: .init(reference: reference, rect: frame),
                                            description: element.attributes["alt"] ?? "",
                                            speech: ImageSpeech.authored(for: element, in: following))
@@ -4352,7 +4354,7 @@ public final class EBookLayout {
      * @return 成功排入内容时返回首页 `Page`，否则返回 `nil`。
      * @throws PublicationReadError 排版失败或任务取消时抛出。
      */
-    private static func openingPage(_ text: EBookLayoutText, in leaf: CGRect, viewport: CGSize, mode: EBookWritingMode,
+    private static func openingPage(_ text: EBookLayoutText, in leaf: Rect2D, viewport: Size2D, mode: EBookWritingMode,
                                     before end: Int) throws -> Page? {
         let limit = text.nextSpan(in: 0..<end)?.offset ?? end
         guard limit > 0 else { return nil }
@@ -4374,7 +4376,7 @@ public final class EBookLayout {
      * @return 成功承接时返回 `Continuation`；条件不满足时返回 `nil`。
      */
     private static func continuation(after page: Page, chapter: EBookChapter, in package: any LayoutPublication,
-                                     configuration: Configuration, bounds: [CGRect]) -> Continuation? {
+                                     configuration: Configuration, bounds: [Rect2D]) -> Continuation? {
         let imageSection: Int
         if let image = page.followingIllustration {
             guard bounds[0].contains(image.placement.rect) else { return nil }
@@ -4411,8 +4413,8 @@ public final class EBookLayout {
      */
     private static func chapterContinuation(after page: Page, chapter: EBookChapter,
                                             in package: any LayoutPublication, configuration: Configuration,
-                                            bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
-        func fits(_ part: Page, in slot: CGRect) -> Bool {
+                                            bounds: [Rect2D], mode: EBookWritingMode) -> Continuation? {
+        func fits(_ part: Page, in slot: Rect2D) -> Bool {
             if let table = part.table {
                 // A dedicated leaf holds a row fragment or a scrolling viewport.
                 return slot.contains(table.frame)
@@ -4468,8 +4470,8 @@ public final class EBookLayout {
      * @param origin 表格左上角在页面坐标系中的放置原点。
      * @param page 目标页面（原地追加 `inlineTables` 与对应 `columns`）。
      */
-    private static func placeInlineTable(_ fragment: EBookTableLayout.Fragment, at origin: CGPoint, on page: inout Page) {
-        let frame = CGRect(origin: origin, size: CGSize(width: fragment.width, height: fragment.height))
+    private static func placeInlineTable(_ fragment: EBookTableLayout.Fragment, at origin: Point2D, on page: inout Page) {
+        let frame = Rect2D(origin: origin, size: Size2D(width: fragment.width, height: fragment.height))
         page.inlineTables.append(TablePage(fragment: fragment, whole: fragment, frame: frame))
         for cell in fragment.cells {
             let bounds = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
@@ -4491,27 +4493,27 @@ public final class EBookLayout {
      * @return 分页生成的 `Page` 数组。
      * @throws PublicationReadError 超出 120,000 行上限、无法推进进度或任务取消时抛出。
      */
-    private static func paginateMixedWritingModes(_ text: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
-                                                   viewport: CGSize, range: Range<Int>, openingLeaf: CGRect? = nil) throws -> [Page] {
+    private static func paginateMixedWritingModes(_ text: EBookLayoutText, bounds: [Rect2D], mode: EBookWritingMode,
+                                                   viewport: Size2D, range: Range<Int>, openingLeaf: Rect2D? = nil) throws -> [Page] {
         let start = range.lowerBound
         let end = range.upperBound
         let rightToLeft = mode == .verticalRightToLeft
         // The first range alone can share the preceding chapter's last spread.
         // Keep block widths and the exact layout offset when returning to full spreads.
         let firstBounds = openingLeaf.map { [$0] } ?? bounds
-        var widths: [Int: CGFloat] = [:]
+        var widths: [Int: Double] = [:]
         var offset = start
         var blockIndex = lowerBound(text.horizontalBlocks.count) { text.horizontalBlocks[$0].range.upperBound > start }
         var lineCount = 0
         var pages: [Page] = []
 
-        func advance(_ rect: CGRect, past used: CGRect) -> CGRect {
+        func advance(_ rect: Rect2D, past used: Rect2D) -> Rect2D {
             let gap = min(8, rect.height * 0.025)
             if rightToLeft {
-                return CGRect(x: rect.minX, y: rect.minY, width: max(0, used.minX - gap - rect.minX), height: rect.height)
+                return Rect2D(x: rect.minX, y: rect.minY, width: max(0, used.minX - gap - rect.minX), height: rect.height)
             }
             let left = min(rect.maxX, used.maxX + gap)
-            return CGRect(x: left, y: rect.minY, width: max(0, rect.maxX - left), height: rect.height)
+            return Rect2D(x: left, y: rect.minY, width: max(0, rect.maxX - left), height: rect.height)
         }
 
         while offset < end {
@@ -4528,7 +4530,7 @@ public final class EBookLayout {
                     var field = remaining
                     if let block, isHorizontal {
                         limit = min(end, block.range.upperBound)
-                        let width: CGFloat
+                        let width: Double
                         if let cached = widths[block.range.lowerBound] {
                             width = cached
                         } else {
@@ -4538,7 +4540,7 @@ public final class EBookLayout {
                         }
                         guard width <= remaining.width + 0.01 else { break }
                         let x = rightToLeft ? remaining.maxX - width : remaining.minX
-                        field = CGRect(x: x, y: remaining.minY, width: width, height: remaining.height)
+                        field = Rect2D(x: x, y: remaining.minY, width: width, height: remaining.height)
                     } else { limit = min(end, limit) }
 
                     let fragment = try fillColumns(layoutText: text,
@@ -4555,7 +4557,7 @@ public final class EBookLayout {
                         remaining = advance(remaining, past: field)
                     } else {
                         guard offset == limit, block != nil else { break }
-                        let used = fragment.columns.lazy.flatMap(\.lines).reduce(CGRect.null) { $0.union($1.bounds.intersection(remaining)) }
+                        let used = fragment.columns.lazy.flatMap(\.lines).reduce(Rect2D.null) { $0.union($1.bounds.intersection(remaining)) }
                         guard !used.isNull else { break }
                         remaining = advance(remaining, past: used)
                     }
@@ -4579,8 +4581,8 @@ public final class EBookLayout {
      * @return 分页生成的 `Page` 数组。
      * @throws PublicationReadError 超出行数上限、无法推进或任务取消时抛出。
      */
-    private static func paginate(_ layoutText: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
-                                 viewport: CGSize, range: Range<Int>, continuedCaption initialCaption: Int?) throws -> [Page] {
+    private static func paginate(_ layoutText: EBookLayoutText, bounds: [Rect2D], mode: EBookWritingMode,
+                                 viewport: Size2D, range: Range<Int>, continuedCaption initialCaption: Int?) throws -> [Page] {
         let text = layoutText.attributed
         guard text.length > 0 else { return [Page(size: viewport, columns: [], layoutRange: 0..<0)] }
         let string = text.string as NSString
@@ -4598,16 +4600,16 @@ public final class EBookLayout {
             if offset < end, string.character(at: offset) == 0x0a { offset += 1 }
         }
 
-        func columns(in band: CGRect, range: Range<Int>, spanning: Bool = false) throws -> ColumnSet {
-            let regions = spanning ? [band] : bounds.map { CGRect(x: $0.minX, y: band.minY, width: $0.width, height: band.height) }
+        func columns(in band: Rect2D, range: Range<Int>, spanning: Bool = false) throws -> ColumnSet {
+            let regions = spanning ? [band] : bounds.map { Rect2D(x: $0.minX, y: band.minY, width: $0.width, height: band.height) }
             return try fillColumns(layoutText: layoutText, range: range, bounds: regions,
                                    mode: mode, pageHeight: viewport.height, allowClippedLine: band == page)
         }
 
-        func balancedPrefix(_ range: Range<Int>, top: CGFloat, bottom: CGFloat) throws -> ColumnSet? {
+        func balancedPrefix(_ range: Range<Int>, top: Double, bottom: Double) throws -> ColumnSet? {
             guard bottom - top > 1 else { return nil }
-            func fit(to y: CGFloat) throws -> ColumnSet {
-                try columns(in: CGRect(x: page.minX, y: top, width: page.width, height: y - top), range: range)
+            func fit(to y: Double) throws -> ColumnSet {
+                try columns(in: Rect2D(x: page.minX, y: top, width: page.width, height: y - top), range: range)
             }
             var fitted = try fit(to: bottom)
             guard fitted.end == range.upperBound, fitted.bottom <= bottom + 0.01 else { return nil }
@@ -4639,7 +4641,7 @@ public final class EBookLayout {
             while offset < end, top < page.maxY {
                 try Task.checkCancellation()
                 guard lineCount <= 120_000 else { throw PublicationReadError.resourceLimit }
-                let remaining = CGRect(x: page.minX, y: top, width: page.width, height: page.maxY - top)
+                let remaining = Rect2D(x: page.minX, y: top, width: page.width, height: page.maxY - top)
                 if let captionEnd = continuedCaption {
                     let caption = try columns(in: remaining, range: offset..<captionEnd, spanning: true)
                     append(caption)
@@ -4671,13 +4673,13 @@ public final class EBookLayout {
                 }
                 guard top + plan.height <= page.maxY + 0.01 else { break }
                 let x = page.midX - plan.size.width / 2
-                let rect = CGRect(origin: CGPoint(x: x, y: top), size: plan.size)
+                let rect = Rect2D(origin: Point2D(x: x, y: top), size: plan.size)
                 spanningImages.append(SpanningImage(layoutOffset: image.offset, reference: image.reference,
                                                      rect: rect, link: image.link, speech: image.speech))
                 offset = plan.caption.lowerBound
                 top = rect.maxY + spacing
                 if !plan.caption.isEmpty {
-                    let band = CGRect(x: page.minX, y: top, width: page.width, height: min(plan.captionHeight, page.maxY - top))
+                    let band = Rect2D(x: page.minX, y: top, width: page.width, height: min(plan.captionHeight, page.maxY - top))
                     let caption = try columns(in: band, range: plan.caption, spanning: true)
                     append(caption)
                     if offset < plan.caption.upperBound {
@@ -4707,7 +4709,7 @@ public final class EBookLayout {
         let end: Int
 
         /// @brief 本组栏位中所有文本行与浮动插图/排斥框触及的最大底部 Y 坐标。
-        var bottom: CGFloat {
+        var bottom: Double {
             max(columns.lazy.flatMap(\.lines).map(\.bounds.maxY).max() ?? 0,
                 floats.lazy.map { max($0.exclusion.maxY, $0.rect.maxY) }.max() ?? 0)
         }
@@ -4718,7 +4720,7 @@ public final class EBookLayout {
      */
     private struct PlacedFloat {
         /// @brief 含外边距的文本环绕排斥区域矩形。
-        let exclusion: CGRect
+        let exclusion: Rect2D
         /// @brief 该浮动块包含的一张或多张浮动插图。
         let images: [FloatingImage]
         /// @brief 可选的浮动图注文本栏。
@@ -4743,8 +4745,8 @@ public final class EBookLayout {
      * @throws CancellationError 任务被取消时抛出。
      */
     private static func fillColumns(layoutText: EBookLayoutText,
-                                    range: Range<Int>, bounds: [CGRect], mode: EBookWritingMode,
-                                    pageHeight: CGFloat, allowClippedLine: Bool) throws -> ColumnSet {
+                                    range: Range<Int>, bounds: [Rect2D], mode: EBookWritingMode,
+                                    pageHeight: Double, allowClippedLine: Bool) throws -> ColumnSet {
         try fillHB(layoutText.hbFlow, layoutText: layoutText, range: range, bounds: bounds, mode: mode,
                    pageHeight: pageHeight, allowClippedLine: allowClippedLine)
     }
@@ -4813,9 +4815,9 @@ public final class EBookLayout {
      * @param string 底层 `NSString`。
      * @return 缩放后图像尺寸、图注排版范围、图注高度以及整体占用高度。
      */
-    private static func spanningPlan(_ image: EBookLayoutText.SpanningAttachment, in page: CGSize, spacing: CGFloat, end: Int,
+    private static func spanningPlan(_ image: EBookLayoutText.SpanningAttachment, in page: Size2D, spacing: Double, end: Int,
                                      layoutText: EBookLayoutText, string: NSString) throws
-        -> (size: CGSize, caption: Range<Int>, captionHeight: CGFloat, height: CGFloat) {
+        -> (size: Size2D, caption: Range<Int>, captionHeight: Double, height: Double) {
         let next = layoutText.nextSpan(in: (image.offset + 1)..<end)?.offset ?? end
         let captionEnd = image.caption.map { min(next, layoutText.layoutOffset(forSource: $0.upperBound, affinity: .before)) }
         var offset = image.offset + 1
@@ -4827,7 +4829,7 @@ public final class EBookLayout {
         let available = page.height - spacing
         let captionHeight = min(needed, max(available - image.size.height, available * 0.4))
         let scale = min(1, (available - captionHeight) / image.size.height)
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let size = Size2D(width: image.size.width * scale, height: image.size.height * scale)
         return (size, caption, captionHeight, size.height + spacing + captionHeight)
     }
 
@@ -4841,29 +4843,29 @@ public final class EBookLayout {
      * @param pageHeight 页面总高度。
      * @return 栏内空间足够时返回 `PlacedFloat`，超出栏底时返回 `nil`。
      */
-    private static func placeFloat(_ item: EBookLayoutText.FloatAttachment, top: CGFloat, bounds: CGRect,
-                                   after placed: [PlacedFloat], pageHeight: CGFloat, hb: EBookHBText? = nil) throws -> PlacedFloat? {
+    private static func placeFloat(_ item: EBookLayoutText.FloatAttachment, top: Double, bounds: Rect2D,
+                                   after placed: [PlacedFloat], pageHeight: Double, hb: EBookHBText? = nil) throws -> PlacedFloat? {
         let margin = item.margin
         let x = item.left ? bounds.minX + margin.left : bounds.maxX - margin.right - item.size.width
         let outerX = item.left ? bounds.minX : x - margin.left
-        var box = CGRect(x: outerX, y: top, width: max(0, item.size.width + margin.left + margin.right),
+        var box = Rect2D(x: outerX, y: top, width: max(0, item.size.width + margin.left + margin.right),
                          height: max(0, item.size.height + margin.top + margin.bottom))
         let minTextWidth = min(60, bounds.width * 0.24)
         for earlier in placed.sorted(by: { $0.exclusion.minY < $1.exclusion.minY })
         where !box.isEmpty && !earlier.exclusion.isEmpty
             && box.insetBy(dx: -minTextWidth, dy: 0).intersects(earlier.exclusion) {
-            box.origin.y = earlier.exclusion.maxY
+            box = .init(x: box.minX, y: earlier.exclusion.maxY, width: box.width, height: box.height)
         }
         var y = box.minY + margin.top
         guard max(box.maxY, y + item.size.height) <= bounds.maxY + 0.0001 else { return nil }
         let images = item.images.map { image in
-            let rect = CGRect(x: x + (item.size.width - image.size.width) / 2, y: y, width: image.size.width, height: image.size.height)
+            let rect = Rect2D(x: x + (item.size.width - image.size.width) / 2, y: y, width: image.size.width, height: image.size.height)
             y = rect.maxY + item.spacing
             return FloatingImage(layoutOffset: item.offset, reference: image.reference, rect: rect,
                                  exclusion: box, link: image.link, speech: image.speech)
         }
         let caption = try item.caption.map { caption in
-            let rect = CGRect(x: x, y: y, width: item.size.width, height: caption.height)
+            let rect = Rect2D(x: x, y: y, width: item.size.width, height: caption.height)
             if let hb {
                 var lines = try hbLines(hb, range: caption.layout, rect: rect, mode: .horizontal)
                 for index in lines.indices { lines[index].isFloatingCaption = true }
@@ -4897,16 +4899,16 @@ public final class EBookLayout {
      * @return 每个命中占位符的偏移、基线坐标与所在行边界矩形组成的元组数组。
      */
     static func inlineObjects(_ lines: [Line], offsets: Set<Int>)
-        -> [(offset: Int, baseline: CGPoint, lineBox: CGRect)] {
-        lines.flatMap { line -> [(Int, CGPoint, CGRect)] in
+        -> [(offset: Int, baseline: Point2D, lineBox: Rect2D)] {
+        lines.flatMap { line -> [(Int, Point2D, Rect2D)] in
             if let hb = line.hb {
                 return hb.fragments.compactMap { fragment in
                     let offset = fragment.range.bounds.lowerBound
                     guard offsets.contains(offset), fragment.style.attachment != nil else { return nil }
                     let origin = fragment.bounds.origin
                     let point = line.mode == .horizontal
-                        ? CGPoint(x: line.baseline.x + origin.x, y: line.baseline.y)
-                        : CGPoint(x: line.baseline.x, y: line.baseline.y + origin.y)
+                        ? Point2D(x: line.baseline.x + origin.x, y: line.baseline.y)
+                        : Point2D(x: line.baseline.x, y: line.baseline.y + origin.y)
                     return (offset, point, line.bounds)
                 }
             }
@@ -4922,7 +4924,7 @@ public final class EBookLayout {
      * @param configuration 排版配置。
      * @return 仅包含图像放置信息的 `Page`。
      */
-    private static func imagePage(_ reference: EBookReference, imageSize: CGSize, configuration: Configuration) -> Page {
+    private static func imagePage(_ reference: EBookReference, imageSize: Size2D, configuration: Configuration) -> Page {
         let placement = fixedPlacement(imageSize, configuration: configuration)
         return Page(size: placement.canvas, columns: [], layoutRange: 0..<0,
                     image: ImagePlacement(reference: reference, rect: placement.rect))
@@ -4969,7 +4971,7 @@ public final class EBookLayout {
                 columns.append(column)
                 return
             }
-            let rect: CGRect
+            let rect: Rect2D
             let lines: [Line]
             switch layer.content {
             case let .inlineText(shaped, bounds):
@@ -4998,7 +5000,7 @@ public final class EBookLayout {
      * @param configuration 排版配置。
      * @return 基础缩放因子。
      */
-    private static func fixedPreset(_ imageSize: CGSize, configuration: Configuration) -> CGFloat {
+    private static func fixedPreset(_ imageSize: Size2D, configuration: Configuration) -> Double {
         let viewport = configuration.viewport
         return switch configuration.appearance.fixedZoom {
         case .fitPage: min(viewport.width / imageSize.width, viewport.height / imageSize.height)
@@ -5014,19 +5016,19 @@ public final class EBookLayout {
      * @param configuration 排版配置。
      * @return 包含页面画布尺寸 `canvas`、纸张居中矩形 `rect` 与缩放比例 `scale` 的元组。
      */
-    private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
+    private static func fixedPlacement(_ imageSize: Size2D, configuration: Configuration) -> (canvas: Size2D, rect: Rect2D, scale: Double) {
         let viewport = configuration.viewport
         let preset = fixedPreset(imageSize, configuration: configuration)
-        let zoom: CGFloat
+        let zoom: Double
         if let region = configuration.focusedRegion {
             zoom = min(preset * 8, viewport.width / (imageSize.width * region.width),
                        viewport.height / (imageSize.height * region.height))
         } else {
             zoom = configuration.fixedScale ?? preset * configuration.fixedMagnification
         }
-        let size = CGSize(width: imageSize.width * zoom, height: imageSize.height * zoom)
-        let canvas = CGSize(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
-        let rect = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
+        let size = Size2D(width: imageSize.width * zoom, height: imageSize.height * zoom)
+        let canvas = Size2D(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
+        let rect = Rect2D(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
         return (canvas, rect, zoom)
     }
 
@@ -5038,7 +5040,7 @@ public final class EBookLayout {
      * @return 图像尺寸；无法读取或不符合安全尺寸限制时返回 `nil`。
      * @throws PublicationReadError 读取出版物底层资源失败时抛出。
      */
-    public static func imageSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
+    public static func imageSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> Size2D? {
         if package.isSVGImage(reference) { return EBookSVGImages(publication: package).size(of: reference) }
         return try rasterSize(reference, in: package)
     }
@@ -5051,7 +5053,7 @@ public final class EBookLayout {
      * @return 校正方向后的像素尺寸；无法解码或超限时返回 `nil`。
      * @throws PublicationReadError 读取底层数据失败时抛出。
      */
-    static func rasterSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGSize? {
+    static func rasterSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> Size2D? {
         guard let source = try imageSource(reference, in: package) else { return nil }
         return rasterSize(of: source)
     }
@@ -5062,13 +5064,13 @@ public final class EBookLayout {
      * @param source ImageIO 图像源对象。
      * @return 合法的逻辑尺寸；缺失属性或超出安全阈值时返回 `nil`。
      */
-    private static func rasterSize(of source: CGImageSource) -> CGSize? {
+    private static func rasterSize(of source: CGImageSource) -> Size2D? {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 32_000_000 else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        return (5...8).contains(orientation) ? Size2D(width: Double(height), height: Double(width)) : Size2D(width: Double(width), height: Double(height))
     }
 
     /**
@@ -5080,7 +5082,7 @@ public final class EBookLayout {
      * @return 原始画布尺寸；流式章节或无法确定时返回 `nil`。
      * @throws PublicationReadError 读取图像资源失败时抛出。
      */
-    public static func fixedDimensions(_ chapter: EBookChapter, in package: any LayoutPublication, viewport: CGSize) throws -> CGSize? {
+    public static func fixedDimensions(_ chapter: EBookChapter, in package: any LayoutPublication, viewport: Size2D) throws -> Size2D? {
         if let image = chapter.imagePage { return try imageSize(image, in: package) }
         return chapter.fixedMarkup ? EBookFixedPage.dimensions(chapter, viewport: viewport) : nil
     }
@@ -5202,7 +5204,7 @@ private struct EBookLayoutText {
         /// @brief 插图占位符（`U+FFFC`）在排版字符串中的 UTF-16 偏移。
         let layoutOffset: Int
         /// @brief 按栏尺寸缩放后的逻辑绘制尺寸。
-        let size: CGSize
+        let size: Size2D
         /// @brief 可选的无障碍语音朗读标签。
         let speech: EBookLayout.ImageSpeech?
         /// @brief 图像或其外层 `<a>` 祖先携带的可选超链接目标。
@@ -5260,7 +5262,7 @@ private struct EBookLayoutText {
             /// @brief 插图资源引用。
             let reference: EBookReference
             /// @brief 缩放后的图像逻辑尺寸。
-            let size: CGSize
+            let size: Size2D
             /// @brief 可选超链接目标。
             let link: EBookChapter.Link?
             /// @brief 可选无障碍语音朗读标签。
@@ -5274,7 +5276,7 @@ private struct EBookLayoutText {
             /// @brief 图注在章节源逻辑文本中的 UTF-16 范围。
             let source: Range<Int>
             /// @brief 预测量得到的图注文本盒高度。
-            let height: CGFloat
+            let height: Double
             /// @brief 图注在完整排版字符串中的 UTF-16 范围。
             var layout: Range<Int> = 0..<0
             /// @brief 图注（含末尾换行）在排版字符串中的结束偏移。
@@ -5284,7 +5286,7 @@ private struct EBookLayoutText {
         /// @brief 浮动块包含的图像列表（按纵向堆叠排布）。
         let images: [Image]
         /// @brief 浮动块内容区总尺寸（含多图间距与图注高度，不含外边距）。
-        let size: CGSize
+        let size: Size2D
         /// @brief 是否左浮动（`false` 表示右浮动）。
         let left: Bool
         /// @brief 浮动块四周外边距。
@@ -5292,7 +5294,7 @@ private struct EBookLayoutText {
         /// @brief 可选的自身前置 `clear` 清除浮动方向。
         var clearance: FloatClearance?
         /// @brief 多图或图像与图注之间的垂直间距。
-        var spacing: CGFloat = 0
+        var spacing: Double = 0
         /// @brief 可选的浮动图注信息。
         var caption: Caption?
         /// @brief 浮动锚点占位符在排版字符串中的 UTF-16 偏移。
@@ -5306,7 +5308,7 @@ private struct EBookLayoutText {
          * @param column 所在文本栏尺寸。
          * @return 默认外边距（不超过 10 pt）。
          */
-        static func gap(in column: CGSize) -> CGFloat { min(10, column.width * 0.04, column.height * 0.08) }
+        static func gap(in column: Size2D) -> Double { min(10, column.width * 0.04, column.height * 0.08) }
 
         /**
          * @brief 计算扣除外边距与最小正文环绕宽度后，浮动块内容区允许的最大尺寸。
@@ -5315,8 +5317,8 @@ private struct EBookLayoutText {
          * @param margin 浮动块外边距。
          * @return 内容区最大宽高限制。
          */
-        static func contentLimit(in column: CGSize, margin: EBookBoxInsets) -> CGSize {
-            CGSize(width: column.width - max(0, margin.left + margin.right) - min(60, column.width * 0.24),
+        static func contentLimit(in column: Size2D, margin: EBookBoxInsets) -> Size2D {
+            Size2D(width: column.width - max(0, margin.left + margin.right) - min(60, column.width * 0.24),
                    height: column.height - max(0, margin.top + max(0, margin.bottom)))
         }
     }
@@ -5328,7 +5330,7 @@ private struct EBookLayoutText {
         /// @brief 插图资源引用。
         let reference: EBookReference
         /// @brief 初步按页宽/页高约束计算出的逻辑尺寸。
-        let size: CGSize
+        let size: Size2D
         /// @brief 可选超链接目标。
         let link: EBookChapter.Link?
         /// @brief 若插图位于单图 `<figure>` 内，记录随附 `<figcaption>` 的源逻辑范围。
@@ -5417,7 +5419,7 @@ private struct EBookLayoutText {
         /// @brief 预留注音垂直空间的零宽占位符。
         case rubyMarker(EBookTypography.Ruby)
         /// @brief 行内附着插图占位符。
-        case image(EBookReference, CGSize, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?, paragraph: AnyObject?)
+        case image(EBookReference, Size2D, speech: EBookLayout.ImageSpeech?, link: EBookChapter.Link?, paragraph: AnyObject?)
         /// @brief 替换公式原文本的嵌入式数学公式占位符。
         case formula(EBookLayout.EmbeddedFormula)
         /// @brief 浮动插图或浮动图组的零宽锚点占位符。
@@ -5534,7 +5536,7 @@ private struct EBookLayoutText {
      * @throws CancellationError 并发任务取消时抛出。
      */
     init(chapter: EBookChapter, typography: EBookTypography, css: EBookCSS, mode: EBookWritingMode,
-         maxAttachmentSize: CGSize, spanningSize: CGSize?, viewport: CGSize, package: any LayoutPublication,
+         maxAttachmentSize: Size2D, spanningSize: Size2D?, viewport: Size2D, package: any LayoutPublication,
          imageDimensions: [EBookReference: EBookLayout.ImageDimensions]) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
@@ -5552,21 +5554,21 @@ private struct EBookLayoutText {
             }
             return nil
         }
-        func attachmentLimit(in block: EBookTypography.HorizontalBlock?) -> CGSize {
+        func attachmentLimit(in block: EBookTypography.HorizontalBlock?) -> Size2D {
             guard let block else { return maxAttachmentSize }
-            return CGSize(width: block.fittedWidth(natural: maxAttachmentSize.width, available: maxAttachmentSize.width),
+            return Size2D(width: block.fittedWidth(natural: maxAttachmentSize.width, available: maxAttachmentSize.width),
                           height: maxAttachmentSize.height)
         }
-        var sizes: [String: CGSize] = [:]
-        func dimensions(_ element: EBookChapter.Element) -> CGSize {
+        var sizes: [String: Size2D] = [:]
+        func dimensions(_ element: EBookChapter.Element) -> Size2D {
             guard let reference = element.image else { return .zero }
             switch imageDimensions[reference] {
             case .pending:
                 let style = css.declarations(for: element)
-                func size(width: String?, height: String?) -> CGSize? {
+                func size(width: String?, height: String?) -> Size2D? {
                     guard let width = EBookFixedPage.length(width, relative: maxAttachmentSize.width), width > 0,
                           let height = EBookFixedPage.length(height, relative: maxAttachmentSize.height), height > 0 else { return nil }
-                    return CGSize(width: width, height: height)
+                    return Size2D(width: width, height: height)
                 }
                 return size(width: element.attributes["width"], height: element.attributes["height"])
                     ?? size(width: style["width"], height: style["height"]) ?? .zero
@@ -5712,13 +5714,13 @@ private struct EBookLayoutText {
                         continue
                     }
                 }
-                func maximum(_ property: String, relativeTo available: CGFloat) -> CGFloat {
+                func maximum(_ property: String, relativeTo available: Double) -> Double {
                     guard let value = EBookFixedPage.length(style[property], relative: available), value > 0 else { return available }
                     return min(value, available)
                 }
                 let scale = min(1, maximum("max-width", relativeTo: limit.width) / original.width,
                                 maximum("max-height", relativeTo: limit.height) / original.height)
-                let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
+                let size = Size2D(width: max(1, original.width * scale), height: max(1, original.height * scale))
                 insertion = .image(reference, size, speech: speech, link: Self.imageLink(element, in: chapter),
                                    paragraph: imageParagraph?.style)
             } else {
@@ -6237,8 +6239,8 @@ private struct EBookLayoutText {
      * @param attributes 章节排版属性字符串（用于解析 `em` 字号）。
      * @return 符合跨栏条件时返回 `SpanningAttachment`；否则返回 `nil`。
      */
-    private static func spanningImage(_ element: EBookChapter.Element, reference: EBookReference, original: CGSize,
-                                      wholePage: CGSize, column: CGSize, block: Bool, figure: EBookChapter.Element?,
+    private static func spanningImage(_ element: EBookChapter.Element, reference: EBookReference, original: Size2D,
+                                      wholePage: Size2D, column: Size2D, block: Bool, figure: EBookChapter.Element?,
                                       caption: Range<Int>?, chapter: EBookChapter, css: EBookCSS,
                                       attributes: NSAttributedString) -> SpanningAttachment? {
         let style = css.declarations(for: element)
@@ -6261,7 +6263,7 @@ private struct EBookLayoutText {
         let requested = width ?? height.map { $0 * original.width / original.height } ?? original.width
         let naturalWidth = min(requested, maxWidth, min(maxHeight, wholePage.height) * original.width / original.height, wholePage.width)
         guard naturalWidth > 0, authored || naturalWidth > column.width + 1 else { return nil }
-        let size = CGSize(width: naturalWidth, height: naturalWidth * original.height / original.width)
+        let size = Size2D(width: naturalWidth, height: naturalWidth * original.height / original.width)
         return SpanningAttachment(reference: reference, size: size, link: Self.imageLink(element, in: chapter),
                                   caption: caption, speech: EBookLayout.ImageSpeech.authored(for: element, in: chapter, css: css))
     }
@@ -6312,7 +6314,7 @@ private struct EBookLayoutText {
      * @param left 是否左浮动。
      * @return 解析得到的 `EBookBoxInsets` 外边距。
      */
-    private static func floatMargins(_ style: [String: String], column: CGSize, viewport: CGSize, em: CGFloat,
+    private static func floatMargins(_ style: [String: String], column: Size2D, viewport: Size2D, em: Double,
                                      left: Bool) -> EBookBoxInsets {
         let sides = EBookBoxBorder.Side.allCases.map { style["margin-\($0.rawValue)"] }
         guard sides.contains(where: { $0 != nil }) else {
@@ -6339,8 +6341,8 @@ private struct EBookLayoutText {
      * @param attributes 章节属性字符串。
      * @return 符合浮动排布条件时返回 `FloatAttachment`；否则返回 `nil`。
      */
-    private static func floatingImage(_ element: EBookChapter.Element, reference: EBookReference, original: CGSize,
-                                      column: CGSize, viewport: CGSize, chapter: EBookChapter, css: EBookCSS,
+    private static func floatingImage(_ element: EBookChapter.Element, reference: EBookReference, original: Size2D,
+                                      column: Size2D, viewport: Size2D, chapter: EBookChapter, css: EBookCSS,
                                       attributes: NSAttributedString) -> FloatAttachment? {
         let declarations = css.declarations(for: element)
         let index = min(element.range.lowerBound, attributes.length - 1)
@@ -6356,7 +6358,7 @@ private struct EBookLayoutText {
             link = link ?? parent.link
         }
         let font = EBookFont.read(style)?.size ?? 18
-        func dimension(_ value: String?, relative: CGFloat) -> CGFloat? {
+        func dimension(_ value: String?, relative: Double) -> Double? {
             guard let dimension = EBookFixedPage.length(value, relative: relative, em: font), dimension > 0 else { return nil }
             return dimension
         }
@@ -6370,7 +6372,7 @@ private struct EBookLayoutText {
         let scale = min(requestedScale, maxWidth / original.width, maxHeight / original.height,
                         limit.width / original.width, limit.height / original.height)
         guard scale > 0 else { return nil }
-        let size = CGSize(width: original.width * scale, height: original.height * scale)
+        let size = Size2D(width: original.width * scale, height: original.height * scale)
         let speech = EBookLayout.ImageSpeech.authored(for: element, in: chapter, css: css)
         return FloatAttachment(images: [.init(reference: reference, size: size, link: link, speech: speech)], size: size, left: left, margin: margin,
                                clearance: floatClearance(declarations["clear"], element: element, attributes: style))
@@ -6435,9 +6437,9 @@ private struct EBookLayoutText {
      * @return 符合复合浮动条件时返回 `FloatAttachment`；否则返回 `nil`。
      */
     private static func floatingFigure(_ figure: EBookChapter.Element, images: [EBookChapter.Element],
-                                       caption: EBookChapter.Element?, column: CGSize, viewport: CGSize, chapter: EBookChapter,
+                                       caption: EBookChapter.Element?, column: Size2D, viewport: Size2D, chapter: EBookChapter,
                                        typography: EBookTypography, css: EBookCSS,
-                                       dimensions: (EBookChapter.Element) -> CGSize) throws -> FloatAttachment? {
+                                       dimensions: (EBookChapter.Element) -> Size2D) throws -> FloatAttachment? {
         let style = css.declarations(for: figure)
         let source = chapter.text.string as NSString
         let index = min(caption?.range.lowerBound ?? figure.range.lowerBound, typography.attributed.length - 1)
@@ -6477,26 +6479,26 @@ private struct EBookLayoutText {
         var label: FloatAttachment.Caption?
         if let sourceRange = caption?.range {
             let text = typography.attributed.attributedSubstring(from: NSRange(sourceRange))
-            let rect: CGRect
+            let rect: Rect2D
             let hb = try EBookHBText(text, embedded: typography.embeddedFonts, mode: .horizontal)
             let size = try hb.measure(0..<text.length, extent: width)
-            rect = CGRect(x: 0, y: 0, width: width, height: ceil(size.height) + 4)
+            rect = Rect2D(x: 0, y: 0, width: width, height: ceil(size.height) + 4)
             guard rect.height < limit.height else { return nil }
             label = .init(source: sourceRange, height: rect.height)
         }
         let spacing = FloatAttachment.gap(in: column) / 2
-        let spaces = CGFloat(available.count - (label == nil ? 1 : 0)) * spacing
+        let spaces = Double(available.count - (label == nil ? 1 : 0)) * spacing
         let heightForImages = limit.height - spaces - (label?.height ?? 0)
         guard heightForImages > 1 else { return nil }
         let widths = available.map { min(1, width / $0.size.width) }
-        let naturalHeight = zip(available, widths).reduce(CGFloat(0)) { $0 + $1.0.size.height * $1.1 }
+        let naturalHeight = zip(available, widths).reduce(Double(0)) { $0 + $1.0.size.height * $1.1 }
         let fit = min(1, heightForImages / naturalHeight)
         let placed = zip(available, widths).map { item, width in
             let scale = width * fit
-            let size = CGSize(width: item.size.width * scale, height: item.size.height * scale)
+            let size = Size2D(width: item.size.width * scale, height: item.size.height * scale)
             return FloatAttachment.Image(reference: item.reference, size: size, link: item.link, speech: item.speech)
         }
-        return FloatAttachment(images: placed, size: CGSize(width: width, height: naturalHeight * fit + spaces + (label?.height ?? 0)),
+        return FloatAttachment(images: placed, size: Size2D(width: width, height: naturalHeight * fit + spaces + (label?.height ?? 0)),
                                left: left, margin: margin, clearance: floatClearance(style["clear"], element: figure, attributes: attributes),
                                spacing: spacing, caption: label)
     }
@@ -6512,13 +6514,13 @@ private struct EBookLayoutText {
      * @return 构建完成的 `EmbeddedFormula`。
      */
     private static func formula(_ formula: EBookFormula, in text: NSAttributedString, mode: EBookWritingMode, embedded: [HBFonts],
-                                limit: CGSize, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
+                                limit: Size2D, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
         let font = EBookFont.read(attributes)!
         let color = attributes[.init(TextAttribute.foregroundColor as String)]! as! CGColor
         let drawing: EBookLayout.EmbeddedFormula.Drawing
-        let size: CGSize
-        let ascent: CGFloat
+        let size: Size2D
+        let ascent: Double
         if formula.expression == nil, let image = formula.fallbackImage, let dimensions = try? EBookLayout.imageSize(image, in: package) {
             drawing = .image(image)
             size = dimensions
@@ -6527,7 +6529,7 @@ private struct EBookLayoutText {
             let math = EBookMathLayout(formula.expression ?? .token(formula.description, .text),
                                        resolvedFont: font, color: color, display: formula.display, embedded: embedded)
             drawing = .math(math)
-            size = CGSize(width: math.width, height: math.ascent + math.descent)
+            size = Size2D(width: math.width, height: math.ascent + math.descent)
             ascent = math.ascent
         }
         let inline = mode == .horizontal ? limit.width : limit.height
@@ -6547,7 +6549,7 @@ private struct EBookLayoutText {
      * @param attributes 继承的附加属性字典，默认为空。
      * @return 长度为 1 的占位符 `NSAttributedString`。
      */
-    private static func marker(ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: EBookWritingMode,
+    private static func marker(ascent: Double, descent: Double = 0, advance: Double, mode: EBookWritingMode,
                                layoutOnly: Bool = false,
                                attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
         var style = attributes
@@ -6565,11 +6567,11 @@ private struct EBookLayoutText {
  */
 final class AttachmentMetrics {
     /// @brief 占位符的升部高度（逻辑点）。
-    let ascent: CGFloat
+    let ascent: Double
     /// @brief 占位符的降部深度（逻辑点）。
-    let descent: CGFloat
+    let descent: Double
     /// @brief 占位符沿行进方向的宽度（逻辑点）。
-    let advance: CGFloat
+    let advance: Double
 
     /**
      * @brief 创建内联附件度量载体。
@@ -6578,7 +6580,7 @@ final class AttachmentMetrics {
      * @param descent 降部深度。
      * @param advance 沿行进距宽度。
      */
-    init(ascent: CGFloat, descent: CGFloat, advance: CGFloat) {
+    init(ascent: Double, descent: Double, advance: Double) {
         self.ascent = ascent
         self.descent = descent
         self.advance = advance
@@ -6609,8 +6611,8 @@ public extension LayoutDecoration.Color {
      * @param alpha 颜色不透明度（`0...1`），默认为 `1`。
      * @return 用于高亮或下划线绘制的 `CGColor`。
      */
-    func epubColor(alpha: CGFloat = 1) -> CGColor {
-        let components: (CGFloat, CGFloat, CGFloat) = switch self {
+    func epubColor(alpha: Double = 1) -> CGColor {
+        let components: (Double, Double, Double) = switch self {
         case .yellow: (0.95, 0.75, 0.13)
         case .green: (0.20, 0.73, 0.38)
         case .blue: (0.21, 0.61, 0.96)
@@ -6622,8 +6624,8 @@ public extension LayoutDecoration.Color {
 }
 
 private extension EBookLayout {
-    static func paginateHB(_ chapter: EBookHBText, bounds: [CGRect], mode: EBookWritingMode,
-                           viewport: CGSize, range: Range<Int>, opening: CGRect?) throws -> [Page] {
+    static func paginateHB(_ chapter: EBookHBText, bounds: [Rect2D], mode: EBookWritingMode,
+                           viewport: Size2D, range: Range<Int>, opening: Rect2D?) throws -> [Page] {
         guard !range.isEmpty, let first = bounds.first else { return [] }
         let vertical = mode != .horizontal
         let setter = try chapter.setter(range, extent: vertical ? first.height : first.width)
@@ -6638,20 +6640,20 @@ private extension EBookLayout {
             let slots = pages.isEmpty ? opening.map { [$0] } ?? bounds : bounds
             for slot in slots where offset < range.upperBound {
                 let frame = try setter.frame(startingAt: index, capacity: vertical ? slot.width : slot.height,
-                                             origin: GraphicsCG.point(slot.origin))
+                                             origin: slot.origin)
                 var lines = frame.lines
                 if lines.isEmpty {
                     // A single oversize glyph or attachment must still consume its source.
                     guard index < setter.lines.count else { throw PublicationReadError.resourceLimit }
                     lines = [setter.lines[index]]
                 }
-                let rows = try lines.map { row -> Line in
-                    var baseline = try GraphicsCG.point(row.origin)
+                let rows = lines.map { row -> Line in
+                    var baseline = row.origin
                     if frame.lines.isEmpty {
                         baseline = vertical
-                            ? CGPoint(x: mode == .verticalRightToLeft ? slot.maxX - row.descent : slot.minX + row.ascent,
+                            ? Point2D(x: mode == .verticalRightToLeft ? slot.maxX - row.descent : slot.minX + row.ascent,
                                       y: slot.minY + row.origin.y)
-                            : CGPoint(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
+                            : Point2D(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
                     }
                     return hbLine(row, baseline: baseline, mode: mode)
                 }
@@ -6667,31 +6669,31 @@ private extension EBookLayout {
 }
 
 extension EBookLayout {
-    static func hbLine(_ row: HBLine, baseline: CGPoint, mode: EBookWritingMode) -> Line {
+    static func hbLine(_ row: HBLine, baseline: Point2D, mode: EBookWritingMode) -> Line {
         let vertical = mode != .horizontal
         let box = vertical
-            ? CGRect(x: baseline.x - row.ascent, y: baseline.y,
+            ? Rect2D(x: baseline.x - row.ascent, y: baseline.y,
                      width: row.ascent + row.descent, height: max(1, row.advance))
-            : CGRect(x: baseline.x, y: baseline.y - row.ascent,
+            : Rect2D(x: baseline.x, y: baseline.y - row.ascent,
                      width: max(1, row.advance), height: row.ascent + row.descent)
         return Line(bounds: box, baseline: baseline, layoutRange: row.consumed.bounds, mode: mode,
                     hb: row)
     }
 
-    static func hbLines(_ hb: EBookHBText, range: Range<Int>, rect: CGRect, mode: EBookWritingMode,
-                        alignment: CGFloat? = nil) throws -> [Line] {
+    static func hbLines(_ hb: EBookHBText, range: Range<Int>, rect: Rect2D, mode: EBookWritingMode,
+                        alignment: Double? = nil) throws -> [Line] {
         guard !range.isEmpty, !rect.isEmpty else { return [] }
         let vertical = mode != .horizontal
         let setter = try hb.setter(range, extent: vertical ? rect.height : rect.width, mode: mode, alignment: alignment)
-        let frame = try setter.frame(capacity: vertical ? rect.width : rect.height, origin: GraphicsCG.point(rect.origin))
-        return try frame.lines.map { hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode) }
+        let frame = try setter.frame(capacity: vertical ? rect.width : rect.height, origin: rect.origin)
+        return frame.lines.map { hbLine($0, baseline: $0.origin, mode: mode) }
     }
 
-    static func hbCell(_ hb: EBookHBText, range: Range<Int>, extent: CGFloat, mode: EBookWritingMode,
-                       alignment: CGFloat) throws -> (lines: [Line], block: CGFloat) {
+    static func hbCell(_ hb: EBookHBText, range: Range<Int>, extent: Double, mode: EBookWritingMode,
+                       alignment: Double) throws -> (lines: [Line], block: Double) {
         guard !range.isEmpty else { return ([], 0) }
         let rows = try hb.setter(range, extent: max(1, extent), mode: mode, alignment: alignment).lines
-        let lines = try rows.map { hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode) }
+        let lines = rows.map { hbLine($0, baseline: $0.origin, mode: mode) }
         guard let last = lines.last else { return ([], 0) }
         switch mode {
         case .horizontal: return (lines, last.bounds.maxY)
@@ -6703,7 +6705,7 @@ extension EBookLayout {
     }
 
     private static func fillHB(_ hb: EBookHBText, layoutText: EBookLayoutText, range: Range<Int>,
-                               bounds: [CGRect], mode: EBookWritingMode, pageHeight: CGFloat,
+                               bounds: [Rect2D], mode: EBookWritingMode, pageHeight: Double,
                                allowClippedLine: Bool) throws -> ColumnSet {
         var offset = range.lowerBound
         var columns: [Column] = []
@@ -6711,16 +6713,16 @@ extension EBookLayout {
         for rect in bounds where offset < range.upperBound && !rect.isEmpty {
             try Task.checkCancellation()
             var placed: [PlacedFloat] = []
-            var clearances: [CGRect] = []
+            var clearances: [Rect2D] = []
             func fit(to end: Int, adding image: PlacedFloat? = nil) throws -> [Line] {
                 guard end > offset else { return [] }
                 let holes = placed.map(\.exclusion) + clearances + (image.map { [$0.exclusion] } ?? [])
-                return try hb.frame(offset..<end, in: GraphicsCG.rect(rect), mode: mode,
-                                    exclusions: holes.map(GraphicsCG.rect)).map {
-                    hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode)
+                return try hb.frame(offset..<end, in: rect, mode: mode,
+                                    exclusions: holes).map {
+                    hbLine($0, baseline: $0.origin, mode: mode)
                 }
             }
-            func cleared(_ side: EBookLayoutText.FloatClearance?) -> CGFloat {
+            func cleared(_ side: EBookLayoutText.FloatClearance?) -> Double {
                 guard let side else { return rect.minY }
                 return placed.filter { side.applies(toLeft: $0.left) }.map(\.exclusion.maxY).max() ?? rect.minY
             }
@@ -6734,7 +6736,7 @@ extension EBookLayout {
                 case let .clearance(_, side):
                     let bottom = cleared(side)
                     if bottom > top {
-                        clearances.append(CGRect(x: rect.minX, y: top, width: rect.width, height: bottom - top))
+                        clearances.append(Rect2D(x: rect.minX, y: top, width: rect.width, height: bottom - top))
                         lines = try fit(to: range.upperBound)
                     }
                     continue
@@ -6758,8 +6760,8 @@ extension EBookLayout {
                 let end = min(range.upperBound, NSMaxRange(string.rangeOfComposedCharacterSequence(at: offset)))
                 if let row = try hb.setter(offset..<end, extent: mode == .horizontal ? rect.width : rect.height,
                                            mode: mode).lines.first {
-                    let baseline = mode == .horizontal ? CGPoint(x: rect.minX, y: rect.minY + row.ascent)
-                        : CGPoint(x: mode == .verticalRightToLeft ? rect.maxX - row.descent : rect.minX + row.ascent, y: rect.minY)
+                    let baseline = mode == .horizontal ? Point2D(x: rect.minX, y: rect.minY + row.ascent)
+                        : Point2D(x: mode == .verticalRightToLeft ? rect.maxX - row.descent : rect.minX + row.ascent, y: rect.minY)
                     lines = [hbLine(row, baseline: baseline, mode: mode)]
                 }
             }
@@ -6786,14 +6788,14 @@ extension EBookLayout {
 }
 
 extension EBookLayout.Line {
-    func horizontalInk() throws -> (CGFloat, CGRect) {
+    func horizontalInk() throws -> (Double, Rect2D) {
         guard let hb else { return (0, .null) }
-        var bounds = CGRect.null
+        var bounds = Rect2D.null
         try EBookHBText.paint(hb, at: .init(x: 0, y: 0)) { path, _ in
             let box = try PathMeasure.bounds(of: path, transformedBy: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
-            bounds = try bounds.union(GraphicsCG.rect(box))
+            bounds = bounds.union(box)
         }
-        return (hb.advance, bounds.applying(CGAffineTransform(scaleX: 1, y: -1)))
+        return (hb.advance, bounds.applying(Affine2D(scaleX: 1, y: -1)))
     }
 }
 
