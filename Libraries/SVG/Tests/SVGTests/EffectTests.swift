@@ -396,6 +396,29 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsUnstrokedGeometry() throws {
+        let drawing = try scene("""
+        <defs><polygon id="triangle" points="0,0 40,0 0,30"/></defs>
+        <g clip-path="circle()"><use href="#triangle" transform="matrix(.6 .8 -.8 .6 64 20)"/></g>
+        <g clip-path="circle() stroke-box">
+          <path d="M0 0 Q0 40 40 0 Z" transform="matrix(1 0 1 1 40 30)"/>
+        </g>
+        """)
+        let boxes = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // Triangle vertices (64,20), (88,52), (40,38). The sheared arch
+        // maps to (40+80t-40t², 30+80t(1-t)), with maximum y at t=1/2.
+        XCTAssertEqual(boxes.count, 2)
+        for (box, expected) in zip(boxes, [(48.0, 20.0, 32.0), (50, 30, 20)]) {
+            XCTAssertEqual(box.origin.x, expected.0, accuracy: 1e-10)
+            XCTAssertEqual(box.origin.y, expected.1, accuracy: 1e-10)
+            XCTAssertEqual(box.size.width, expected.2, accuracy: 1e-10)
+            XCTAssertEqual(box.size.height, expected.2, accuracy: 1e-10)
+        }
+    }
+
     func testCircleClipStrokeBoxProjectsStraightPathContours() throws {
         let drawing = try scene("""
         <path d="M40 50 H88 V74" stroke="blue" stroke-width="10" stroke-linecap="square"

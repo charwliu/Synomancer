@@ -869,6 +869,10 @@ final class SceneBuilder {
             if let cornerRadii {
                 strokeProjection = .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
                                                halfWidth: 0, penToLocal: .identity)
+            } else if strokeAncestor != nil, node.name != "rect" {
+                // Retain the geometry for ancestors whose axes mix. A visible
+                // stroke replaces this projection with its outline below.
+                strokeProjection = .geometry(path)
             }
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
@@ -906,6 +910,7 @@ final class SceneBuilder {
     }
 
     private enum StrokeProjection {
+        case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
         case bezierContour(BezierContourStroke)
@@ -922,6 +927,9 @@ final class SceneBuilder {
             let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
             let rect: Rect2D
             switch projection {
+            case .geometry(let path)? where mixesAxes:
+                try gradients.charge(path.count)
+                rect = try PathMeasure.bounds(of: path, transformedBy: transform)
             case .segments(let segments)? where mixesAxes:
                 // The transformed local box includes empty corners around a round
                 // cap or an oblique line. Project the segments before boxing them.

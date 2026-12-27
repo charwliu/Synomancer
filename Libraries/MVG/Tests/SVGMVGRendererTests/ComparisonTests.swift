@@ -1243,6 +1243,39 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnUnstrokedGeometryMatchesExplicitPixels() async throws {
+        let cases = [
+            ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20", 64, 36, 16, (64, 36), (46, 36)),
+            ("arch", "path d='M0 0 Q0 40 40 0 Z'", "1 0 1 1 40 30", 60, 40, 10, (54, 36), (72, 36)),
+        ]
+        for (name, shape, transform, cx, cy, radius, inside, outside) in cases {
+            func drawing(_ clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="128" height="100">
+                  <defs>
+                    <\(shape) id="shape" fill="blue"/>
+                    <clipPath id="ref"><circle cx="\(cx)" cy="\(cy)" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#shape" transform="matrix(\(transform))"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing("circle()"), reference = try drawing("url(#ref)")
+            let quartz = try system(actual, 128, 100)
+            let metal = try await compare(actual, label: "unstroked-\(name)")
+            let explicit = try await compare(reference, label: "unstroked-reference-\(name)")
+            XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
+            XCTAssertTrue(metal == explicit, name)
+            for pixels in [quartz, metal] {
+                for ((px, py), covered) in [(inside, true), (outside, false)] {
+                    let i = 4 * (py * 128 + px)
+                    let alpha: UInt8 = covered ? 255 : 0
+                    XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], name)
+                }
+            }
+        }
+    }
+
     func testCircleClipOnAffineDescendantPolylineAndPolygonMatchesExplicitPixels() async throws {
         let width = 128, height = 100
         func localPath(_ clip: String) throws -> SVGScene {
