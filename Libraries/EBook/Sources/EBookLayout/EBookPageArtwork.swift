@@ -90,7 +90,7 @@ package struct EBookPageArtwork: Sendable {
         var commands: [Command] = []
         var positionedRuns: [Int: TextBlob]? = nil
 
-        mutating func position(_ blob: TextBlob, run index: Int, at origin: CGPoint) {
+        mutating func position(_ blob: TextBlob, run index: Int, at origin: Point2D) {
             guard positionedRuns != nil else { return }
             let source = blob.runs[index]
             guard source.glyphs.allSatisfy({ $0.transform == nil }),
@@ -162,7 +162,7 @@ package struct EBookPageArtwork: Sendable {
             return try SRGBA(rgba[0], rgba[1], rgba[2], rgba[3])
         }
 
-        mutating func strike(_ glyph: GlyphImage, in rect: CGRect) throws {
+        mutating func strike(_ glyph: GlyphImage, in rect: Rect2D) throws {
             guard glyph.format == .premultipliedSRGBA8, glyph.bytes.count <= remainingImageBytes else {
                 throw ArtworkError.capacity
             }
@@ -170,7 +170,7 @@ package struct EBookPageArtwork: Sendable {
             strikes.append(try ImageResource(id: id, width: glyph.width, height: glyph.height, rowBytes: glyph.width * 4,
                                              format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: glyph.bytes))
             remainingImageBytes -= glyph.bytes.count
-            commands.append(.image(id, rect.pageRect))
+            commands.append(.image(id, rect))
         }
 
         mutating func image(_ source: CGImage, request: EBookDecodedImages.Request) throws -> ImageID {

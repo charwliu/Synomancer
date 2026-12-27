@@ -9,6 +9,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 import Foundation
+@_spi(Rendering) import struct GraphicsCore.PathMeasure
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.FontID
@@ -3506,12 +3507,12 @@ public final class EBookLayout {
                     }
                 }
                 if let hb = line.hb {
-                    try EBookHBText.paint(hb, at: line.baseline, bitmap: { pixels, rect in
+                    try EBookHBText.paint(hb, at: line.baseline.pagePoint, bitmap: { pixels, rect in
                         try builder.strike(pixels, in: rect)
                     }, positioned: { blob, index, origin in
                         builder.position(blob, run: index, at: origin)
                     }) { path, ink in
-                        builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                        builder.commands.append(.fillPath(ink, path))
                     }
                     hasHBText = true
                 } else { throw ArtworkError.unsupported }
@@ -3536,7 +3537,7 @@ public final class EBookLayout {
                     switch item.drawing {
                     case .math(let math):
                         let baseline = CGPoint(x: 0, y: item.ascent * item.pageScale)
-                        try math.appendArtwork(to: &builder, baseline: baseline, scale: item.pageScale)
+                        try math.appendArtwork(to: &builder, baseline: baseline.pagePoint, scale: item.pageScale)
                     case .image(let reference):
                         let size = CGSize(width: item.width * item.pageScale, height: item.size.height * item.pageScale)
                         try appendArtworkImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)),
@@ -3593,10 +3594,9 @@ public final class EBookLayout {
                                           builder: inout EBookPageArtwork.Builder) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         if let hb = row.hb {
-            var map = CGAffineTransform(a: scale.width, b: 0, c: 0, d: scale.height, tx: baseline.x, ty: baseline.y)
-            try EBookHBText.paint(hb, at: .zero) { path, ink in
-                guard let transformed = path.copy(using: &map) else { throw ArtworkError.unsupported }
-                builder.commands.append(.fillPath(ink, try GraphicsCG.path(transformed)))
+            let map = Affine2D(a: scale.width, b: 0, c: 0, d: scale.height, tx: baseline.x, ty: baseline.y)
+            try EBookHBText.paint(hb, at: .init(x: 0, y: 0)) { path, ink in
+                builder.commands.append(.fillPath(ink, path.placed(by: map)))
             }
             return
         }
@@ -6789,7 +6789,10 @@ extension EBookLayout.Line {
     func horizontalInk() throws -> (CGFloat, CGRect) {
         guard let hb else { return (0, .null) }
         var bounds = CGRect.null
-        try EBookHBText.paint(hb, at: .zero) { path, _ in bounds = bounds.union(path.boundingBoxOfPath) }
+        try EBookHBText.paint(hb, at: .init(x: 0, y: 0)) { path, _ in
+            let box = try PathMeasure.bounds(of: path, transformedBy: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+            bounds = try bounds.union(GraphicsCG.rect(box))
+        }
         return (hb.advance, bounds.applying(CGAffineTransform(scaleX: 1, y: -1)))
     }
 }

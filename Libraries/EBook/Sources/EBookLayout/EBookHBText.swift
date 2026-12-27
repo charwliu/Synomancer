@@ -13,6 +13,7 @@ package enum LayoutTextRecording {
 }
 
 extension NSAttributedString.Key {
+    static let ebookMathInk = Self("EBook.MathInk")
     static let ebookHBFont = Self("EBookHBFont")
     static let ebookHBParagraph = Self("EBookHBParagraph")
 }
@@ -108,7 +109,9 @@ struct EBookHBText {
             script: nil, features: FontFeatures(features), orientation: orientation))
         style.tracking = ((attributes[.ebookTracking] as? NSNumber) ?? kern)?.doubleValue ?? 0
         style.underline = (attributes[.ebookUnderline] as? NSNumber)?.boolValue == true
-        if let color = attributes[.ebookForeground] as! CGColor? {
+        if let ink = attributes[.ebookMathInk] as? SRGBA {
+            style.foreground = try ColorValue(ink.components, in: .sRGB)
+        } else if let color = attributes[.ebookForeground] as! CGColor? {
             style.foreground = try ColorValue(EBookPageArtwork.Builder.ink(color).components, in: .sRGB)
         }
         style.paragraph = (attributes[.ebookHBParagraph] as? EBookHBParagraph)?.style
@@ -279,10 +282,10 @@ extension EBookHBText {
     }
 
     static func draw(_ line: HBLine, at baseline: CGPoint, in context: CGContext, cell: SVGCell? = nil) {
-        try? paint(line, at: baseline, bitmapContext: context, cell: cell) { path, ink in
+        try? paint(line, at: baseline.pagePoint, bitmapContext: context, cell: cell) { path, ink in
             context.setFillColor(try GraphicsCG.color(ink))
             context.beginPath()
-            context.addPath(path)
+            context.addPath(try GraphicsCG.path(path))
             context.fillPath()
         }
     }
@@ -295,33 +298,42 @@ extension EBookHBText {
     }
 
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
-    static func paint(_ line: HBLine, at baseline: CGPoint, bitmapContext: CGContext? = nil,
+    static func paint(_ line: HBLine, at baseline: Point2D, bitmapContext: CGContext? = nil,
                       cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
-                      bitmap: (GlyphImage, CGRect) throws -> Void = { _, _ in throw EBookPageArtwork.ArtworkError.unsupported },
-                      positioned: (TextBlob, Int, CGPoint) -> Void = { _, _, _ in },
-                      fill: (CGPath, SRGBA) throws -> Void) throws {
-        func draw(_ blob: TextBlob, index: Int, at baseline: CGPoint, style: HBTextStyle,
+                      bitmap: (GlyphImage, Rect2D) throws -> Void = { _, _ in throw EBookPageArtwork.ArtworkError.unsupported },
+                      positioned: (TextBlob, Int, Point2D) -> Void = { _, _, _ in },
+                      fill: ([PathElement2D], SRGBA) throws -> Void) throws {
+        func draw(_ blob: TextBlob, index: Int, at baseline: Point2D, style: HBTextStyle,
                   underline: Rect2D? = nil) throws {
             let fonts = blob.fonts
             let run = blob.runs[index]
             let channels = style.foreground?.channels ?? SIMD4(0, 0, 0, 1)
             guard geometryOnly || channels.w > 0 else { return }
             let ink = try SRGBA(channels.x, channels.y, channels.z, channels.w)
-            let path = CGMutablePath()
+            var path = [PathElement2D]()
             let range = cell?.glyphRange ?? run.glyphs.indices
             if let context = bitmapContext {
-                recordText(blob, run: index, glyphRange: range, at: baseline, in: context)
+                recordText(blob, run: index, glyphRange: range, at: try GraphicsCG.point(baseline), in: context)
             }
             var containsBitmap = false
             for glyph in run.glyphs[range] {
-                let transform = CGAffineTransform(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
+                let transform = Affine2D(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
                 if let outline = try fonts.outline(glyph.id, in: run.font) {
-                    path.addPath(try GraphicsCG.path(outline), transform: transform)
+                    path += outline.placed(by: transform)
                 } else {
                     if geometryOnly && !traceBitmap { continue }
                     let pixels = try fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
-                    let rect = try GraphicsCG.rect(pixels.emBounds).applying(transform)
+                    let box = pixels.emBounds
+                    let target = Rect2D(origin: .init(x: box.origin.x * run.fontSize + transform.tx,
+                                                     y: box.origin.y * run.fontSize + transform.ty),
+                                        size: .init(width: box.size.width * run.fontSize, height: box.size.height * run.fontSize))
+                    if !geometryOnly && bitmapContext == nil {
+                        try bitmap(pixels, target)
+                        containsBitmap = true
+                        continue
+                    }
+                    let rect = try GraphicsCG.rect(target)
                     if geometryOnly {
                         guard pixels.format == .premultipliedSRGBA8 else { continue }
                         let map = CGAffineTransform(translationX: rect.minX, y: rect.minY)
@@ -330,17 +342,12 @@ extension EBookHBText {
                             guard let base = buffer.baseAddress else { return }
                             if let outline = try EBookFixedPage.BitmapGlyphClips.traceAlpha(base, width: pixels.width,
                                 height: pixels.height, stride: pixels.width * 4, map: map) {
-                                path.addPath(outline)
+                                path += try GraphicsCG.path(outline)
                             }
                         }
                         continue
                     }
-                    guard let context = bitmapContext else {
-                        try bitmap(pixels, rect)
-                        containsBitmap = true
-                        continue
-                    }
-                    guard pixels.format == .premultipliedSRGBA8,
+                    guard let context = bitmapContext, pixels.format == .premultipliedSRGBA8,
                           let space = CGColorSpace(name: CGColorSpace.sRGB),
                           let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
                           let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
@@ -360,8 +367,10 @@ extension EBookHBText {
                 try fill(path, ink)
             }
             if let underline {
-                let rect = try GraphicsCG.rect(underline).offsetBy(dx: baseline.x, dy: baseline.y)
-                try fill(CGPath(rect: rect, transform: nil), ink)
+                let x = underline.origin.x + baseline.x, y = underline.origin.y + baseline.y
+                let r = x + underline.size.width, b = y + underline.size.height
+                try fill([.move(.init(x: x, y: y)), .line(.init(x: r, y: y)), .line(.init(x: r, y: b)),
+                          .line(.init(x: x, y: b)), .close], ink)
             }
         }
         if let cell {
@@ -374,12 +383,29 @@ extension EBookHBText {
         }
         // A discretionary hyphen has its own glyphs and no source character.
         for mark in line.supplements {
-            let origin = CGPoint(x: baseline.x + mark.origin.x, y: baseline.y + mark.origin.y)
+            let origin = Point2D(x: baseline.x + mark.origin.x, y: baseline.y + mark.origin.y)
             let style = line.fragments.last { $0.range.bounds.upperBound == mark.source.bounds.lowerBound }?.style
                 ?? line.fragments.last?.style
             guard let style else { continue }
             for index in mark.blob.runs.indices {
                 try draw(mark.blob, index: index, at: origin, style: style)
+            }
+        }
+    }
+}
+
+extension Array where Element == PathElement2D {
+    func placed(by t: Affine2D) -> Self {
+        func place(_ p: Point2D) -> Point2D {
+            .init(x: t.a * p.x + t.c * p.y + t.tx, y: t.b * p.x + t.d * p.y + t.ty)
+        }
+        return map { element in
+            switch element {
+            case .move(let p): return .move(place(p))
+            case .line(let p): return .line(place(p))
+            case .quad(let a, let p): return .quad(place(a), place(p))
+            case .cubic(let a, let b, let p): return .cubic(place(a), place(b), place(p))
+            case .close: return .close
             }
         }
     }

@@ -1,14 +1,12 @@
 /**
  * @file EBookMath.swift
- * @brief 使用 HarfBuzz与 Core Graphics 实现数学表达式（MathML）的二维排版与原生绘制。
+ * @brief 使用 HarfBuzz 与 GraphicsCore 实现数学表达式（MathML）的二维排版和矢量指令生成。
  */
 
 import EBookStyles
 import SwiftMathCore
-import CoreGraphics
 import Foundation
-import GraphicsCore
-import GraphicsCoreCG
+@_spi(Rendering) import GraphicsCore
 import GraphicsCoreHB
 
 /**
@@ -18,16 +16,16 @@ public struct EBookMathLayout {
     /**
      * @brief 数学公式内部绘制图元枚举。
      */
-    private indirect enum Drawing {
-        case shaped(HBLine, CGPoint)
+    indirect enum Drawing {
+        case shaped(HBLine, Point2D)
         /// @brief 实心填充矩形（用于分数线、上划线等）。
-        case rule(CGRect)
+        case rule(Rect2D)
         /// @brief 按给定线宽描边的折线路径（用于根号勾线）。
-        case stroke([CGPoint], CGFloat)
+        case stroke([Point2D], Double)
         /// @brief 按偏移量平移的子绘制指令分组。
-        case group([Drawing], CGPoint)
+        case group([Drawing], Point2D)
         /// @brief 施加仿射变换的子绘制指令分组（用于纵向拉伸括号定界符）。
-        case transform([Drawing], CGAffineTransform)
+        case transform([Drawing], Affine2D)
     }
 
     /**
@@ -35,16 +33,16 @@ public struct EBookMathLayout {
      */
     private struct Box {
         /// @brief 盒子总宽度。
-        let width: CGFloat
+        let width: Double
         /// @brief 基线以上的上升高度。
-        let ascent: CGFloat
+        let ascent: Double
         /// @brief 基线以下的下降深度。
-        let descent: CGFloat
+        let descent: Double
         /// @brief 盒子包含的绘制指令列表。
         let drawing: [Drawing]
 
         /// @brief 盒子总高度（`ascent + descent`）。
-        var height: CGFloat { ascent + descent }
+        var height: Double { ascent + descent }
 
         /**
          * @brief 将当前盒子的绘制指令包装到指定偏移位置。
@@ -53,32 +51,32 @@ public struct EBookMathLayout {
          * @param baseline 相对父盒子基线的垂直偏移。
          * @return 平移后的分组绘制指令。
          */
-        func placed(x: CGFloat, baseline: CGFloat) -> Drawing { .group(drawing, CGPoint(x: x, y: baseline)) }
+        func placed(x: Double, baseline: Double) -> Drawing { .group(drawing, Point2D(x: x, y: baseline)) }
     }
 
     /// @brief 排版后公式的总宽度（至少为 `1`）。
-    public let width: CGFloat
+    public let width: Double
     /// @brief 公式基线以上的上升高度（至少为 `1`）。
-    public let ascent: CGFloat
+    public let ascent: Double
     /// @brief 公式基线以下的下降深度（非负）。
-    public let descent: CGFloat
+    public let descent: Double
     /// @brief 顶层绘制指令列表。
-    private let drawing: [Drawing]
+    let drawing: [Drawing]
     /// @brief 公式前景填充与描边颜色。
-    private let color: CGColor
+    let color: SRGBA
 
     /// @brief 为数学记号自定义解析字体的回调类型（参数依次为文本、记号样式与字号）。
-    public typealias TokenFont = (String, EBookMathExpression.TokenStyle, CGFloat) -> String?
+    public typealias TokenFont = (String, EBookMathExpression.TokenStyle, Double) -> String?
 
     /// Shape standalone formulas with optional document-local typefaces.
-    public init(_ expression: EBookMathExpression, family: String, size: CGFloat, color: CGColor, display: Bool,
+    public init(_ expression: EBookMathExpression, family: String, size: Double, ink color: SRGBA, display: Bool,
                 bold: Bool = false, italic: Bool = false, fontFiles: [URL] = [], tokenFont: TokenFont? = nil) {
         let base = EBookHBFont(families: [family], size: size, bold: bold, italic: italic)
         let faces = fontFiles.compactMap { url -> HBFonts? in
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return try? HBSystemFonts.shared.embedded(data)
         }
-        self.init(expression, resolvedFont: .hb(base), color: color, display: display,
+        self.init(expression, resolvedFont: .hb(base), ink: color, display: display,
                   tokenFont: tokenFont, embedded: faces)
     }
 
@@ -87,12 +85,12 @@ public struct EBookMathLayout {
      *
      * @param expression 待排版的数学表达式抽象语法树。
      * @param font 基础排版字体。
-     * @param color 公式绘制前景色。
+     * @param ink 公式绘制前景色。
      * @param display 是否按独立展示公式（display mode）样式排版。
      * @param tokenFont 可选的自定义记号字体提供闭包，默认为 `nil`。
      */
 
-    init(_ expression: EBookMathExpression, resolvedFont: EBookFont, color: CGColor, display: Bool,
+    init(_ expression: EBookMathExpression, resolvedFont: EBookFont, ink color: SRGBA, display: Bool,
          tokenFont: TokenFont? = nil, embedded: [HBFonts] = []) {
         let renderer = Composer(font: resolvedFont, color: color, tokenFont: tokenFont, embedded: embedded)
         let box = renderer.layout(expression, em: resolvedFont.size, display: display)
@@ -103,88 +101,37 @@ public struct EBookMathLayout {
         self.color = color
     }
 
-    /**
-     * @brief 在指定基线原点与缩放倍率下将公式绘制到图形上下文中。
-     *
-     * @param context 目标 Core Graphics 绘制上下文（需使用 Y 轴向下的坐标系）。
-     * @param baseline 公式基线左端点的绘制原点。
-     * @param scale 整体缩放因子，默认为 `1`。
-     */
-    public func draw(in context: CGContext, baseline: CGPoint, scale: CGFloat = 1) {
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.translateBy(x: baseline.x, y: baseline.y)
-        context.scaleBy(x: scale, y: scale)
-        context.setFillColor(color)
-        context.setStrokeColor(color)
-        for item in drawing { draw(item, in: context) }
-    }
-
-    /**
-     * @brief 递归执行单条内部绘制图元。
-     *
-     * @param item 待绘制的图元。
-     * @param context 当前图形上下文。
-     */
-    private func draw(_ item: Drawing, in context: CGContext) {
-        switch item {
-        case let .shaped(line, baseline): EBookHBText.draw(line, at: baseline, in: context)
-        case .rule(let rect):
-            context.fill(rect)
-        case let .stroke(points, thickness):
-            guard let first = points.first else { return }
-            context.beginPath()
-            context.move(to: first)
-            for point in points.dropFirst() { context.addLine(to: point) }
-            context.setLineWidth(thickness)
-            context.setLineJoin(.round)
-            context.strokePath()
-        case let .group(items, offset):
-            context.saveGState()
-            context.translateBy(x: offset.x, y: offset.y)
-            for child in items { draw(child, in: context) }
-            context.restoreGState()
-        case let .transform(items, transform):
-            context.saveGState()
-            context.concatenate(transform)
-            for child in items { draw(child, in: context) }
-            context.restoreGState()
-        }
-    }
-
     /// Replays the already laid out math as frozen glyphs and filled vector outlines.
-    func appendArtwork(to builder: inout EBookPageArtwork.Builder, baseline: CGPoint, scale: CGFloat) throws {
-        let ink = try EBookPageArtwork.Builder.ink(color)
+    func appendArtwork(to builder: inout EBookPageArtwork.Builder, baseline: Point2D, scale: Double) throws {
+        let ink = color
         func append(_ items: [Drawing]) throws {
             for item in items {
                 try Task.checkCancellation()
                 switch item {
                 case let .shaped(line, origin):
                     try EBookHBText.paint(line, at: origin) { path, _ in
-                        builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                        builder.commands.append(.fillPath(ink, path))
                     }
                 case .rule(let rect):
-                    if !rect.isEmpty { builder.commands.append(.fill(ink, rect.pageRect)) }
+                    if rect.size.width > 0 && rect.size.height > 0 { builder.commands.append(.fill(ink, rect)) }
                 case let .stroke(points, thickness):
                     guard let first = points.first, points.count > 1 else { continue }
-                    let path = CGMutablePath()
-                    path.move(to: first)
-                    for point in points.dropFirst() { path.addLine(to: point) }
-                    let outline = path.copy(strokingWithWidth: thickness, lineCap: .butt, lineJoin: .round, miterLimit: 10)
-                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(outline)))
+                    let path = [PathElement2D.move(first)] + points.dropFirst().map(PathElement2D.line)
+                    let pen = try StrokeStyle(width: thickness, join: .round, miterLimit: 10)
+                    builder.commands.append(.fillPath(ink, try pen.strokeOutline(path)))
                 case let .group(children, offset):
-                    try appendGroup(children, transform: .init(translationX: offset.x, y: offset.y))
+                    try appendGroup(children, transform: .init(a: 1, b: 0, c: 0, d: 1, tx: offset.x, ty: offset.y))
                 case let .transform(children, transform):
                     try appendGroup(children, transform: transform)
                 }
             }
         }
-        func appendGroup(_ items: [Drawing], transform: CGAffineTransform) throws {
-            builder.commands += [.save, .transform(try GraphicsCG.transform(transform))]
+        func appendGroup(_ items: [Drawing], transform: Affine2D) throws {
+            builder.commands += [.save, .transform(transform)]
             try append(items)
             builder.commands.append(.restore)
         }
-        try appendGroup(drawing, transform: CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+        try appendGroup(drawing, transform: Affine2D(a: scale, b: 0, c: 0, d: scale,
                                                               tx: baseline.x, ty: baseline.y))
     }
 
@@ -195,7 +142,7 @@ public struct EBookMathLayout {
         /// @brief 基础数学字体。
         let font: EBookFont
         /// @brief 绘制前景色。
-        let color: CGColor
+        let color: SRGBA
         /// @brief 可选的自定义记号字体解析闭包。
         let tokenFont: TokenFont?
         let embedded: [HBFonts]
@@ -208,7 +155,7 @@ public struct EBookMathLayout {
          * @param display 是否处于独立展示模式，默认为 `false`。
          * @return 排版生成的几何与绘制盒子。
          */
-        func layout(_ expression: EBookMathExpression, em: CGFloat, display: Bool = false) -> Box {
+        func layout(_ expression: EBookMathExpression, em: Double, display: Bool = false) -> Box {
             let smaller = max(em * 0.72, min(em, 4))
             switch expression {
             case let .token(text, style): return token(text, style: style, em: em)
@@ -216,7 +163,7 @@ public struct EBookMathLayout {
             case .space(let width): return Box(width: em * width, ascent: 0, descent: 0, drawing: [])
             case let .fraction(num, den, rule, style):
                 let displaySize = em * 0.86
-                let (size, compact): (CGFloat, Bool) = switch style {
+                let (size, compact): (Double, Bool) = switch style {
                 case .automatic: (display ? em * 0.94 : smaller, false)
                 case .compact: (max(em * 0.50, min(em, 4)), true)
                 case .standard: display ? (displaySize, false) : (max(em * 0.55, min(em, 4)), true)
@@ -229,7 +176,7 @@ public struct EBookMathLayout {
                 let body = layout(content, em: em, display: display)
                 let thickness = max(0.7, em * 0.055)
                 let ascent = body.ascent + em * 0.12 + thickness
-                let rule = CGRect(x: 0, y: -ascent, width: body.width, height: thickness)
+                let rule = Rect2D(origin: .init(x: 0, y: -ascent), size: .init(width: body.width, height: thickness))
                 return Box(width: body.width, ascent: ascent, descent: body.descent, drawing: body.drawing + [.rule(rule)])
             case let .fenced(content, open, close):
                 let body = layout(content, em: em, display: display)
@@ -253,7 +200,7 @@ public struct EBookMathLayout {
          * @param em 当前字号。
          * @return 包含文本行绘制指令的盒子。
          */
-        private func token(_ text: String, style: EBookMathExpression.TokenStyle, em: CGFloat) -> Box {
+        private func token(_ text: String, style: EBookMathExpression.TokenStyle, em: Double) -> Box {
             let pad = style == .operation && ![",", "."].contains(text) ? em * 0.11 : 0
             switch font {
             case .hb(let source):
@@ -261,13 +208,13 @@ public struct EBookMathLayout {
                 let face = EBookHBFont(families: families, size: em, bold: style == .bold || source.bold,
                                        italic: style == .identifier || style == .italic || source.italic,
                                        features: source.features)
-                let value = NSAttributedString(string: text, attributes: [.ebookHBFont: face, .ebookForeground: color])
+                let value = NSAttributedString(string: text, attributes: [.ebookHBFont: face, .ebookMathInk: color])
                 guard let body = try? EBookHBText(value, embedded: embedded, mode: .horizontal),
                       let line = try? body.svgRow(0..<value.length) else {
                     return Box(width: 0, ascent: 0, descent: 0, drawing: [])
                 }
                 return Box(width: line.advance + 2 * pad, ascent: line.ascent, descent: line.descent,
-                           drawing: [.shaped(line, CGPoint(x: pad, y: 0))])
+                           drawing: [.shaped(line, Point2D(x: pad, y: 0))])
             }
         }
 
@@ -278,7 +225,7 @@ public struct EBookMathLayout {
          * @return 合并后的水平分组盒子。
          */
         private func group(_ boxes: [Box]) -> Box {
-            var x: CGFloat = 0
+            var x: Double = 0
             let drawing = boxes.map { box in
                 let part = box.placed(x: x, baseline: 0)
                 x += box.width
@@ -295,12 +242,12 @@ public struct EBookMathLayout {
          * @param em 当前字号。
          * @return 适配高度后的定界符盒子。
          */
-        private func fence(_ character: String, around body: Box, em: CGFloat) -> Box {
+        private func fence(_ character: String, around body: Box, em: Double) -> Box {
             let base = token(character, style: .text, em: em)
             guard !character.isEmpty, base.height > 0, body.height > base.height else { return base }
             let scale = (body.height + em * 0.1) / base.height
             let shift = (body.descent - body.ascent - (base.descent - base.ascent) * scale) / 2
-            let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: scale, tx: 0, ty: shift)
+            let transform = Affine2D(a: 1, b: 0, c: 0, d: scale, tx: 0, ty: shift)
             return Box(width: base.width, ascent: base.ascent * scale - shift, descent: base.descent * scale + shift,
                        drawing: [.transform(base.drawing, transform)])
         }
@@ -315,7 +262,7 @@ public struct EBookMathLayout {
          * @param compact 是否采用紧凑间距样式。
          * @return 组合后的分数盒子。
          */
-        private func fraction(_ num: Box, _ den: Box, em: CGFloat, rule: CGFloat, compact: Bool) -> Box {
+        private func fraction(_ num: Box, _ den: Box, em: Double, rule: Double, compact: Bool) -> Box {
             let width = max(num.width, den.width) + em * (compact ? 0.18 : 0.25)
             let bar = -em * 0.25
             let gap = em * (compact ? 0.02 : 0.13)
@@ -324,7 +271,7 @@ public struct EBookMathLayout {
             let down = bar + thickness / 2 + gap + den.ascent
             var drawing = [num.placed(x: (width - num.width) / 2, baseline: up),
                            den.placed(x: (width - den.width) / 2, baseline: down)]
-            if thickness > 0 { drawing.append(.rule(CGRect(x: 0, y: bar - thickness / 2, width: width, height: thickness))) }
+            if thickness > 0 { drawing.append(.rule(Rect2D(origin: .init(x: 0, y: bar - thickness / 2), size: .init(width: width, height: thickness)))) }
             return Box(width: width, ascent: num.ascent - up, descent: max(0, down + den.descent), drawing: drawing)
         }
 
@@ -336,16 +283,16 @@ public struct EBookMathLayout {
          * @param em 当前字号。
          * @return 包含根号折线与被开方内容的盒子。
          */
-        private func radical(_ content: Box, degree: Box?, em: CGFloat) -> Box {
+        private func radical(_ content: Box, degree: Box?, em: Double) -> Box {
             let thickness = max(0.7, em * 0.065)
             let hook = max(em * 0.64, (degree?.width ?? 0) + em * 0.2)
             let cap = -content.ascent - em * 0.13 - thickness
             let width = hook + content.width + em * 0.13
             let baseline = cap + em * 0.34
             let stroke = [
-                CGPoint(x: em * 0.04, y: -em * 0.21), CGPoint(x: hook * 0.30, y: -em * 0.29),
-                CGPoint(x: hook * 0.55, y: content.descent), CGPoint(x: hook, y: cap),
-                CGPoint(x: width, y: cap)
+                Point2D(x: em * 0.04, y: -em * 0.21), Point2D(x: hook * 0.30, y: -em * 0.29),
+                Point2D(x: hook * 0.55, y: content.descent), Point2D(x: hook, y: cap),
+                Point2D(x: width, y: cap)
             ]
             var drawing: [Drawing] = [.stroke(stroke, thickness), content.placed(x: hook + em * 0.06, baseline: 0)]
             if let degree { drawing.append(degree.placed(x: 0, baseline: baseline)) }
@@ -363,11 +310,11 @@ public struct EBookMathLayout {
          * @param centered 为 `true` 时按上下限居中排布，为 `false` 时按角标右置排布。
          * @return 组合后的角标/限域盒子。
          */
-        private func scripts(_ base: Box, lower: Box?, upper: Box?, em: CGFloat, centered: Bool) -> Box {
+        private func scripts(_ base: Box, lower: Box?, upper: Box?, em: Double, centered: Bool) -> Box {
             let scriptWidth = max(lower?.width ?? 0, upper?.width ?? 0)
             let gap = em * 0.10
             let width = centered ? max(base.width, scriptWidth) : base.width + gap + scriptWidth
-            func start(_ child: Box) -> CGFloat { centered ? (width - child.width) / 2 : base.width + gap }
+            func start(_ child: Box) -> Double { centered ? (width - child.width) / 2 : base.width + gap }
             var ascent = base.ascent
             var descent = base.descent
             var drawing = [base.placed(x: centered ? (width - base.width) / 2 : 0, baseline: 0)]
@@ -391,22 +338,22 @@ public struct EBookMathLayout {
          * @param em 当前字号。
          * @return 排版完成的矩阵盒子。
          */
-        private func matrix(_ rows: [[Box]], em: CGFloat) -> Box {
+        private func matrix(_ rows: [[Box]], em: Double) -> Box {
             let count = rows.map(\.count).max() ?? 0
-            var widths = [CGFloat](repeating: 0, count: count)
+            var widths = [Double](repeating: 0, count: count)
             for row in rows {
                 for (column, box) in row.enumerated() { widths[column] = max(widths[column], box.width) }
             }
             let columnGap = em * 0.6
             let rowGap = em * 0.31
             let rowMetrics = rows.map { ($0.map(\.ascent).max() ?? 0, $0.map(\.descent).max() ?? 0) }
-            let height = rowMetrics.reduce(0) { $0 + $1.0 + $1.1 } + rowGap * CGFloat(max(0, rows.count - 1))
-            let width = widths.reduce(0, +) + columnGap * CGFloat(max(0, count - 1))
+            let height = rowMetrics.reduce(0) { $0 + $1.0 + $1.1 } + rowGap * Double(max(0, rows.count - 1))
+            let width = widths.reduce(0, +) + columnGap * Double(max(0, count - 1))
             let ascent = height / 2 + em * 0.23
             var top = -ascent
             var drawing: [Drawing] = []
             for (row, metrics) in zip(rows, rowMetrics) {
-                var x: CGFloat = 0
+                var x: Double = 0
                 for (column, box) in row.enumerated() {
                     drawing.append(box.placed(x: x + (widths[column] - box.width) / 2, baseline: top + metrics.0))
                     x += widths[column] + columnGap

@@ -458,10 +458,10 @@ public struct EBookFixedPage {
             if let hb {
                 let attributes = hb.attributes
                 guard include(attributes) else { return }
-                try EBookHBText.paint(hb.row, at: .zero, cell: hb, geometryOnly: true,
+                try EBookHBText.paint(hb.row, at: .init(x: 0, y: 0), cell: hb, geometryOnly: true,
                                       traceBitmap: bitmapClips != nil) { path, _ in
                     var map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-                    if let outline = path.copy(using: &map) { try append(outline, attributes) }
+                    if let outline = try GraphicsCG.path(path).copy(using: &map) { try append(outline, attributes) }
                 }
                 return
             }
@@ -485,10 +485,10 @@ public struct EBookFixedPage {
                     builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(glyph.color), try GraphicsCG.path(glyph.path)))
                 }
             } else if let hb {
-                var map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-                try EBookHBText.paint(hb.row, at: .zero, cell: hb) { path, ink in
-                    guard let path = path.copy(using: &map) else { throw EBookPageArtwork.ArtworkError.unsupported }
-                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                let map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
+                let placement = try GraphicsCG.transform(map)
+                try EBookHBText.paint(hb.row, at: .init(x: 0, y: 0), cell: hb) { path, ink in
+                    builder.commands.append(.fillPath(ink, path.placed(by: placement)))
                 }
             } else {
                 // Bitmap glyphs cannot be detected after glyphOutlines has skipped them.
