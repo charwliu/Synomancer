@@ -876,7 +876,7 @@ final class SceneBuilder {
             if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
                 (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure, cornerRadii: cornerRadii,
                     stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke",
-                    projectsToAncestor: strokeAncestor != nil)
+                    needsLocalBox: needsStrokeBounds)
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
                 output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
@@ -948,7 +948,7 @@ final class SceneBuilder {
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
                                   stroke: StrokeStyle, world: Affine2D, nonScaling: Bool,
-                                  projectsToAncestor: Bool) throws -> (Rect2D, StrokeProjection?) {
+                                  needsLocalBox: Bool) throws -> (Rect2D, StrokeProjection?) {
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
@@ -970,21 +970,25 @@ final class SceneBuilder {
         default:
             let segments = try segmentStroke(path, style: stroke, world: world, nonScaling: nonScaling)
             let bounds = try segments.flatMap { try disconnectedStrokeBounds($0) } ?? measure.strokeBounds(stroke)
-            if projectsToAncestor, segments == nil, shape == "polyline" || shape == "polygon" {
+            if segments == nil, shape == "polyline" || shape == "polygon" || shape == "path" {
                 let toPen = try strokePen(world, nonScaling: nonScaling)
-                let contour = try StraightContourStroke(path, style: stroke, toPen: toPen, penToLocal: Geometry64.inverse(toPen))
-                return (bounds, contour.map(StrokeProjection.straightContour))
-            }
-            if projectsToAncestor, segments == nil, shape == "path", path.contains(where: {
-                switch $0 {
-                case .quad, .cubic: true
-                default: false
+                let penToLocal = try Geometry64.inverse(toPen)
+                // A path made of lines has the same joins and caps as the
+                // equivalent polyline or polygon, regardless of the SVG tag.
+                if let contour = try StraightContourStroke(path, style: stroke, toPen: toPen, penToLocal: penToLocal) {
+                    if needsLocalBox { try gradients.charge(contour.vertexCount) }
+                    let local = needsLocalBox ? try contour.bounds(in: .identity) : bounds
+                    return (local, .straightContour(contour))
                 }
-            }) {
-                try gradients.charge(path.count)
-                let toPen = try strokePen(world, nonScaling: nonScaling)
-                let contour = try BezierContourStroke(path, style: stroke, toPen: toPen, penToLocal: Geometry64.inverse(toPen))
-                return (bounds, contour.map(StrokeProjection.bezierContour))
+                if shape == "path" {
+                    // Multiple subpaths need independent endpoints, even if
+                    // every segment is linear. The general projector handles both.
+                    try gradients.charge(path.count)
+                    if let contour = try BezierContourStroke(path, style: stroke, toPen: toPen, penToLocal: penToLocal) {
+                        let local = needsLocalBox ? try contour.bounds(in: .identity) { try gradients.charge() } : bounds
+                        return (local, .bezierContour(contour))
+                    }
+                }
             }
             return (bounds, segments.map(StrokeProjection.segments))
         }

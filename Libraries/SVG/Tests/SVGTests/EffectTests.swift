@@ -396,6 +396,38 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsStraightPathContours() throws {
+        let drawing = try scene("""
+        <path d="M40 50 H88 V74" stroke="blue" stroke-width="10" stroke-linecap="square"
+              clip-path="circle() stroke-box"/>
+        <g clip-path="circle() stroke-box">
+          <path d="M-24 0 H24 V24" stroke="blue" stroke-width="10" stroke-linecap="square"
+                transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        <g clip-path="circle()">
+          <path d="M-20 0 H20 V10 M0 -10 h10" stroke="blue" stroke-width="4"
+                stroke-linejoin="bevel" transform="translate(64 50)"/>
+        </g>
+        """)
+        // The local L spans [35,93] × [45,79].
+        // Project the outer square-cap and miter vertices. The rotated L
+        // spans x = 64 ± 21.4 and y = 50 + [-26.2, 40.6].
+        // The two butt-capped subpaths span [-20,22] × [-12,10] before translation.
+        let expected = [(64.0, 62.0, 17.0), (64.0, 57.2, 21.4), (65.0, 49.0, 11.0)]
+        let keys = groups(drawing).compactMap(\.clip)
+        XCTAssertEqual(keys.count, expected.count)
+        for (key, (x, y, radius)) in zip(keys, expected) {
+            guard case .path(let circle, _, _)? = drawing.definitions[key]?.first else {
+                return XCTFail("Missing circle")
+            }
+            let bounds = try PathMeasure(circle, tolerance: 0.05).bounds
+            XCTAssertEqual(bounds.origin.x, x - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.origin.y, y - radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-10)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-10)
+        }
+    }
+
     func testCircleClipStrokeBoxProjectsDescendantBezierStrokes() throws {
         let caps = ["butt", "round", "square"]
         let open = caps.map { cap in """

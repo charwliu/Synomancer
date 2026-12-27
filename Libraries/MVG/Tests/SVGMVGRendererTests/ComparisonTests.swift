@@ -1245,6 +1245,26 @@ final class ComparisonTests: XCTestCase {
 
     func testCircleClipOnAffineDescendantPolylineAndPolygonMatchesExplicitPixels() async throws {
         let width = 128, height = 100
+        func localPath(_ clip: String) throws -> SVGScene {
+            try scene("""
+            <svg width="128" height="100">
+              <clipPath id="local"><circle cx="64" cy="62" r="17"/></clipPath>
+              <path d="M40 50 H88 V74" stroke="blue" stroke-width="10" stroke-linecap="square"
+                    fill="none" clip-path="\(clip)"/>
+            </svg>
+            """)
+        }
+        let local = try localPath("circle() stroke-box")
+        let reference = try localPath("url(#local)")
+        let quartz = try system(local, width, height)
+        let metal = try await compare(local, label: "local-straight-path")
+        let explicitMetal = try await compare(reference, label: "local-straight-path-reference")
+        XCTAssertTrue(quartz == (try system(reference, width, height)))
+        XCTAssertTrue(metal == explicitMetal)
+        for pixels in [quartz, metal] {
+            XCTAssertEqual(pixels[4 * (50 * width + 64) + 3], 255)
+            XCTAssertEqual(pixels[4 * (50 * width + 42) + 3], 0)
+        }
         let miterClip = 15.4 + 3.75 * sqrt(2.0)
         let cases = [
             ("bevel", "bevel", "butt", 4.0, 64.0, 57.7, 18.4),
@@ -1259,11 +1279,13 @@ final class ComparisonTests: XCTestCase {
             let transform = closed ? "matrix(-1 0 1 2 76 42)" : "matrix(.6 .8 -.8 .6 64 50)"
             let tag = closed ? "polygon" : "polyline"
             let points = closed ? "0,0 24,0 0,12 0,0" : "-24,0 24,0 24,24"
-            func drawing(clip: String) throws -> SVGScene {
-                try scene("""
+            func drawing(clip: String, asPath: Bool = false) throws -> SVGScene {
+                let d = closed ? "M0 0 H24 L0 12 Z" : "M-24 0 H24 V24"
+                let geometry = asPath ? "path d='\(d)'" : "\(tag) points='\(points)'"
+                return try scene("""
                 <svg width="\(width)" height="\(height)">
                   <defs>
-                    <\(tag) id="shape" points="\(points)" fill="none" stroke="blue" stroke-width="10"
+                    <\(geometry) id="shape" fill="none" stroke="blue" stroke-width="10"
                             stroke-linejoin="\(join)" stroke-linecap="\(cap)" stroke-miterlimit="\(limit)"
                             vector-effect="\(closed ? "non-scaling-stroke" : "none")"/>
                     <clipPath id="circle"><circle cx="\(centerX)" cy="\(centerY)" r="\(radius)"/></clipPath>
@@ -1279,9 +1301,14 @@ final class ComparisonTests: XCTestCase {
             XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-straight-contour-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
+            let path = try drawing(clip: "circle() stroke-box", asPath: true)
+            let pathSystem = try system(path, width, height)
+            let pathMetal = try await compare(path, label: "affine-straight-path-\(name)")
+            XCTAssertTrue(pathSystem == systemPixels, name)
+            XCTAssertTrue(pathMetal == expectedMetal, name)
             let inside = closed ? (70, 42) : (68, 55)
             let outside = closed ? (55, 40) : (54, 36)
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [systemPixels, metalPixels, pathSystem, pathMetal] {
                 XCTAssertEqual(pixels[4 * (inside.1 * width + inside.0) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outside.1 * width + outside.0) + 3], 0, name)
             }
