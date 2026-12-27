@@ -7,7 +7,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 - `EBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
 - `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
 - `EBookRenderer` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
-- `EBookMVGRenderer` 提供静态固定单页、带行内图文或普通表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的实验性 Metal 绘制入口，与系统后端消费同一份快照。阅读器默认使用系统绘制。
+- `EBookMVGRenderer` 提供固定页文字与图形、缩放面板、带 Ruby、装饰块、浮图、跨栏图文或表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的实验性 Metal 绘制入口，与系统后端消费同一份快照。阅读器默认使用系统绘制。
 - `BookCompression` 提供共享的 zlib 和原始 DEFLATE 解压。整段解压要求输入完全消耗，前缀解压返回实际消耗的字节数，供 PDF 内联图像等使用。
 
 应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
@@ -20,7 +20,14 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 固定页 SVG 的两种后端共用路径采样、逐字坐标与旋转、字长调整、形状内换行和选区变换。HB 用原文 UTF-16 范围塑形，按字形簇绘制。显式绝对坐标落在连字内部时，布局器会在对应字素边界重新塑形。
 
-向 PDF 上下文绘制时，系统绘制器保留 HB 的可见轮廓，并将同一字面的字形编号和位置写入不可见的可搜索文字层。位图绘制跳过该步骤。若字体把康熙部首和对应汉字映射到同一字形，文字层优先使用统一汉字。仅保留矢量路径的内容（例如沿曲线拉伸后的字形）没有独立文字层。
+向 PDF 上下文绘制时，系统绘制器保留 HB 的可见轮廓，并将同一字面的字形编号和位置写入不可见的可搜索文字层。位图绘制跳过该步骤。若字体把康熙部首和对应汉字映射到同一字形，文字层优先使用统一汉字。对 SVG `textPath method="stretch"`，可见字形仍沿曲线弯曲。PDF 文字层按弯曲后的字形簇中心定位，并按文本块的切线方向选择横向或纵向阅读轴，便于整词搜索。PDF 搜索框是矩形，无法精确贴合弯曲轮廓。
+
+## 阅读窗口内部对照
+
+Mac 和 iPad 使用同一个启动参数 `-EBookMetalEnabled YES`。省略该参数时走系统绘制，排版后端不变。
+调试日志按 `EBookRenderer` 类别记录发布代次和回退原因。观察选区或高亮时应确认实际绘制路径。
+窗口先显示原生内容，完成整页、整组或整区合成后才采用读回图像。拖动、缩放和阅读光标显示期间可保留原生内容。
+目前不建议用该入口评估直接纹理呈现的帧率。
 
 ## 验证
 
@@ -32,6 +39,11 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 swift test
 xcodebuild -scheme EBook-Package -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=latest' test
 ```
+
+`testRenderWindowLifetime` 在同一批快照上记录初帧、往返翻页和反向滚动耗时，检查预取取消、关闭重开、列表复用与回收。
+`testDeviceWarningCancellationAndReopen` 在 iOS 上验证低预算回退，并注入内存警告，连续 16 次取消旧请求和重开同一本书。
+`testCalloutSnapshotOriginalBook` 使用环境变量 `EBOOK_EFFORTLESS_ENGLISH_FIXTURE` 指定本地原版 EPUB，仅读取书稿。
+`testFixedPanelZoomRestore` 验证面板缩放还原后的锚点和链接。
 
 固定页对照使用 `Tests/EBookTests/Fixtures` 中两本自制 EPUB。`LayoutTests/testFixedPageSharedSnapshots`
 对照现有系统输出、共享快照的系统与 Metal 输出，以及链接与归一化位置命中。
