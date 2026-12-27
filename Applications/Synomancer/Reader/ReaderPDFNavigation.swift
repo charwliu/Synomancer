@@ -1,6 +1,7 @@
 import EBookSystemRenderer
 import Foundation
 import PDFKit
+import os
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -649,6 +650,29 @@ final class ReaderPDFArtwork: NSObject, @preconcurrency PDFPageOverlayViewProvid
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
+    // PDFKit invokes the tile callback from its background rendering pool.
+    private nonisolated let tileMode = OSAllocatedUnfairLock(initialState: (false, PDFDisplayBox.cropBox))
+
+    var usesPDFReplay = false {
+        didSet {
+            let mode = (usesPDFReplay, displayBox)
+            tileMode.withLock { $0 = mode }
+            guard oldValue != usesPDFReplay else { return }
+            layoutDocumentView()
+            for page in visiblePages { annotationsChanged(on: page) }
+        }
+    }
+
+    nonisolated override func draw(_ page: PDFPage, to context: CGContext) {
+        let (replay, box) = tileMode.withLock { $0 }
+        guard !replay else { return }
+        context.saveGState()
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(context.boundingBoxOfClipPath)
+        context.restoreGState()
+        page.draw(with: box, to: context)
+    }
+
     let artwork = ReaderPDFArtwork()
 
     func capturePageTurnOrigin() -> () -> Void {

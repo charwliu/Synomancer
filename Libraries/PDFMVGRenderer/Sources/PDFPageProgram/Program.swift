@@ -1,0 +1,88 @@
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+
+public struct PageGeometry: Sendable {
+    public let size: CGSize
+    public let userToPage: CGAffineTransform
+
+    public init(_ page: CGPDFPage, box: CGPDFBox = .cropBox, rotation: Int32? = nil) throws {
+        let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
+        let angle = (rotation ?? page.rotationAngle) % 360
+        guard !bounds.isEmpty, angle % 90 == 0, max(bounds.width, bounds.height) < 1e6 else {
+            throw PDFUnsupported("page bounds")
+        }
+        size = angle % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        let t = page.getDrawingTransform(
+            box, rect: CGRect(origin: .zero, size: size), rotate: angle - page.rotationAngle % 360,
+            preserveAspectRatio: true)
+        let mapped = bounds.applying(t)
+        guard !mapped.isEmpty else { throw PDFUnsupported("page transform") }
+        userToPage = t.concatenating(
+            CGAffineTransform(
+                a: size.width / mapped.width, b: 0, c: 0, d: -size.height / mapped.height,
+                tx: -mapped.minX * size.width / mapped.width, ty: mapped.maxY * size.height / mapped.height))
+    }
+}
+
+public enum PageCommand: Sendable {
+    case save, restore
+    case clip([PathElement2D], FillRule)
+    case path([PathElement2D], Paint)
+    case image(ImageID, Affine2D, Bool)
+}
+public struct PageGlyph: Sendable {
+    public let code: Int
+    public let id: GlyphID
+    public let transform: CGAffineTransform
+    public let visible: Bool
+}
+/// Keep the original PDF string bytes, including any encoding signature.
+public struct PageSpan: Sendable {
+    public let tag: String
+    public let mcid: Int?
+    public let actualText: Data?
+    public internal(set) var glyphRange: Range<Int>
+}
+
+public struct PageProgram: Sendable {
+    public let spans: [PageSpan]
+    public let geometry: PageGeometry
+    public let commands: [PageCommand]
+    public let glyphs: [PageGlyph]
+    public let resources: ResourceTable
+
+    public init(page: CGPDFPage, geometry: PageGeometry) throws {
+        self.geometry = geometry
+        let d = try require(page.dictionary)
+        guard !has(d, "Group") else { throw PDFUnsupported("page group") }
+        var parent: Dict? = d
+        for _ in 0..<64 {
+            guard let current = parent, !has(current, "Resources") else { break }
+            parent = dict(current, "Parent")
+        }
+        let engine = Interpreter()
+        engine.state.ctm = geometry.userToPage
+        var content = Data()
+        if let array = list(d, "Contents") {
+            guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
+            for i in 0..<CGPDFArrayGetCount(array) {
+                var s: Stream?
+                guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
+                content.append(try decoded(require(s)))
+                guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
+            }
+        } else if has(d, "Contents") {
+            content = try decoded(require(stream(d, "Contents")))
+        }
+        try engine.run(content, parent.flatMap { dict($0, "Resources") }, depth: 0)
+        if has(d, "Annots") {
+            try engine.appearances(require(list(d, "Annots")), geometry)
+        }
+        spans = engine.spans
+        commands = engine.commands
+        glyphs = engine.glyphs
+        resources = try ResourceTable(scope: engine.scope, images: engine.images, fonts: nil, maxImageBytes: 64 << 20)
+    }
+}

@@ -1,0 +1,157 @@
+import CoreGraphics
+import Metal
+import PDFMVGRenderer
+import XCTest
+
+@testable import PDFPageProgram
+
+private func fixture(
+    _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
+    mask: String = ""
+) -> Data {
+    func stream(_ body: String, _ attributes: String = "") -> String {
+        "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+    }
+    let hex = Array("0123456789ABCDEF".utf8)
+    let encoded = String(decoding: font.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self) + ">"
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
+        stream(content),
+        stream(form, "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [1 0 0 1 8 10]"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
+        stream(encoded, "/Filter /ASCIIHexDecode"),
+        stream(
+            "00FF>",
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
+        ),
+    ]
+    var pdf = "%PDF-1.7\n"
+    var xref = "xref\n0 9\n0000000000 65535 f \n"
+    for (i, obj) in objects.enumerated() {
+        xref += String(format: "%010d 00000 n \n", pdf.utf8.count)
+        pdf += "\(i+1) 0 obj\n\(obj)\nendobj\n"
+    }
+    let offset = pdf.utf8.count
+    pdf += xref + "trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+    return Data(pdf.utf8)
+}
+
+private func program(_ data: Data) throws -> PageProgram {
+    let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+    let page = try XCTUnwrap(doc.page(at: 1))
+    return try PageProgram(page: page, geometry: PageGeometry(page))
+}
+
+final class ProgramTests: XCTestCase {
+    #if os(macOS)
+        func testEmbeddedAdvancesAndInvisibleText() throws {
+            let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
+            let doc = try program(
+                fixture("BT /F 10 Tf 12 30 Td [(A) 100 (B)] TJ 3 Tr (A) Tj ET", font: Data(contentsOf: url)))
+            XCTAssertEqual(doc.glyphs.map(\.code), [65, 66, 65])
+            XCTAssertEqual(doc.glyphs.map(\.visible), [true, true, false])
+            XCTAssertEqual(doc.glyphs[1].transform.tx, 9, accuracy: 1e-9)
+            XCTAssertEqual(doc.glyphs[2].transform.tx, 15.5, accuracy: 1e-9)
+            XCTAssertEqual(doc.commands.count, 1)
+        }
+    #endif
+
+    func testSourceImageAndMaskRejection() throws {
+        let doc = try program(fixture("/Fm Do", form: "/Im Do"))
+        XCTAssertTrue(
+            doc.commands.contains {
+                if case .image = $0 { return true }
+                return false
+            })
+        XCTAssertThrowsError(try program(fixture("1 g /Im Do", mask: "/SMask 8 0 R"))) { error in
+            XCTAssertTrue(String(describing: error).contains("#2 Do"))
+        }
+    }
+
+    func testBoxRotation() throws {
+        for angle in [0, 90, 180, 270] {
+            let g = try program(fixture("q Q", rotation: angle)).geometry
+            XCTAssertEqual(g.size, angle % 180 == 0 ? CGSize(width: 80, height: 60) : CGSize(width: 60, height: 80))
+            let box = CGRect(x: 8, y: 10, width: 80, height: 60).applying(g.userToPage)
+            XCTAssertEqual(box.minX, 0, accuracy: 1e-6)
+            XCTAssertEqual(box.minY, 0, accuracy: 1e-6)
+            XCTAssertEqual(box.width, g.size.width, accuracy: 1e-6)
+        }
+    }
+
+    func testMarkedContentAndAppearance() throws {
+        let doc = try program(
+            fixture(
+                "/Span << /MCID 4 /ActualText <FEFF4E00> >> BDC /Artifact BMC EMC EMC",
+                form: "0 0 10 10 re f",
+                annotation: "/Annots [<< /Subtype /Stamp /Rect [10 20 30 40] /AP << /N 5 0 R >> >>]"))
+        XCTAssertEqual(doc.spans.count, 2)
+        XCTAssertEqual(doc.spans[0].mcid, 4)
+        XCTAssertEqual(doc.spans[0].actualText, Data([254, 255, 78, 0]))
+        XCTAssertTrue(
+            doc.commands.contains {
+                if case .path = $0 { return true }
+                return false
+            })
+        XCTAssertThrowsError(try program(fixture("/OC <<>> BDC EMC")))
+        XCTAssertThrowsError(try program(fixture("", annotation: "/Annots [<< /Subtype /Widget >>]")))
+    }
+
+    func testStrictRejection() {
+        for content in [
+            "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
+            "/Fm Do", "BI", "<0", "[2", "/A gs 2 Tr", String(repeating: "q ", count: 129),
+        ] {
+            XCTAssertThrowsError(try program(fixture(content, form: "/Fm Do")), content)
+        }
+    }
+
+    func testLexicalBoundaries() throws {
+        var lexer = Lexer(data: Data("% comment\n[(a\\053\\(b\\)) -45 <F>] TJ".utf8))
+        guard case .array(let items) = try lexer.next(), case .bytes(let first) = items[0],
+            case .bytes(let last) = items[2], case .op("TJ") = try lexer.next()
+        else { return XCTFail() }
+        XCTAssertEqual(first, Array("a+(b)".utf8))
+        XCTAssertEqual(last, [240])
+        for n in 0...32 {
+            var bad = CIDFont(data: Data(repeating: 1, count: n))
+            XCTAssertThrowsError(try bad.unpack())
+        }
+    }
+
+    @MainActor func testTileAndFormIsolation() async throws {
+        let pdf = fixture(
+            "/Fm Do q 8 10 40 60 re W* n 1 0 0 rg 8 40 80 30 re f Q 0 0 1 rg 48 10 40 60 re f",
+            form: "0 1 0 rg -10 -10 80 60 re f")
+        let renderer = try PDFMetalDocument(data: pdf)
+        let size = CGSize(width: 80, height: 60)
+        func pixels(_ tile: PDFReplayTile) -> [UInt8] {
+            let t = tile.texture
+            var bytes = [UInt8](repeating: 0, count: t.width * t.height * 4)
+            t.getBytes(&bytes, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+            return bytes
+        }
+        do {
+            _ = try await renderer.render(page: 2, pixels: size)
+            XCTFail("invalid page accepted")
+        } catch is PDFUnsupported {}
+        let whole = pixels(try await renderer.render(page: 1, pixels: size))
+        func sample(_ x: Int, _ y: Int) -> [UInt8] {
+            let i = 4 * (80 * y + x)
+            return Array(whole[i..<(i + 4)])
+        }
+        XCTAssertEqual(sample(5, 5), [0, 0, 255, 255])
+        XCTAssertEqual(sample(5, 55), [0, 255, 0, 255])
+        XCTAssertEqual(sample(15, 55), [255, 255, 255, 255])
+        XCTAssertEqual(sample(65, 5), [255, 0, 0, 255])
+        let tile = pixels(
+            try await renderer.render(page: 1, pixels: size, region: CGRect(x: 17, y: 13, width: 48, height: 35)))
+        for y in 0..<35 {
+            let i = 4 * ((y + 13) * 80 + 17)
+            XCTAssertEqual(Array(tile[(y * 192)..<(y * 192 + 192)]), Array(whole[i..<(i + 192)]))
+        }
+    }
+}

@@ -1,0 +1,309 @@
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+
+struct State {
+    var ctm = CGAffineTransform.identity
+    var fill = Brush.solid(try! SRGBA(0, 0, 0))
+    var stroke = Brush.solid(try! SRGBA(0, 0, 0))
+    mutating func alpha(_ d: Dict) throws {
+        var keys = 0
+        for key in ["CA", "ca"] where has(d, key) {
+            var alpha: CGFloat = 0
+            guard CGPDFDictionaryGetNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
+                throw PDFUnsupported("alpha")
+            }
+            let v = color.components
+            let brush = Brush.solid(try SRGBA(v.x, v.y, v.z, alpha))
+            if key == "CA" { stroke = brush } else { fill = brush }
+            keys += 1
+        }
+        guard CGPDFDictionaryGetCount(d) == keys else { throw PDFUnsupported("ExtGState") }
+    }
+    var width = 1.0, miter = 10.0, dash = [Double](), phase = 0.0
+    var cap = LineCap.butt, join = LineJoin.miter
+    var font: PageFont?
+    var size = 0.0, spacing = 0.0, word = 0.0, horizontal = 1.0, rise = 0.0, leading = 0.0
+    var visible = true
+}
+
+func matrix(_ v: [Double]) throws -> CGAffineTransform {
+    let t = CGAffineTransform(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
+    guard abs(t.a * t.d - t.b * t.c) > 1e-14 else { throw PDFUnsupported("singular matrix") }
+    return t
+}
+
+final class Interpreter {
+    var state = State()
+    var commands = [PageCommand]()
+    var glyphs = [PageGlyph]()
+    var spans = [PageSpan]()
+    var images = [ImageResource]()
+    let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
+    var fonts = [Dict: PageFont]()
+    var ordinal = 0, segments = 0, imageBytes = 0, fontBytes = 0, contentBytes = 0
+
+    func run(_ data: Data, _ resources: Dict?, depth: Int) throws {
+        contentBytes += data.count
+        guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
+        guard depth <= 16 else { throw PDFUnsupported("Form depth") }
+        var lexer = Lexer(data: data)
+        var args = [Operand]()
+        var stack = [State]()
+        var path = CGMutablePath()
+        var clip: FillRule?
+        var text = CGAffineTransform.identity
+        var line = text
+        var inside = false
+        var marked = [Int]()
+        func move(_ x: Double, _ y: Double) {
+            line = line.translatedBy(x: x, y: y)
+            text = line
+        }
+        func show(_ items: [Operand]) throws {
+            guard inside, let font = state.font else { throw PDFUnsupported("text state") }
+            let ink = CGMutablePath()
+            for item in items {
+                switch item {
+                case .value(let n): text = text.translatedBy(x: -n / 1000 * state.size * state.horizontal, y: 0)
+                case .bytes(let bytes):
+                    let step = font.simple ? 1 : 2
+                    guard bytes.count % step == 0 else { throw PDFUnsupported("CID length") }
+                    for i in stride(from: 0, to: bytes.count, by: step) {
+                        let code = font.simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
+                        let (id, outline, cost) = try font.glyph(code)
+                        segments += cost
+                        guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
+                        if glyphs.count % 256 == 0 { try Task.checkCancellation() }
+                        let t = CGAffineTransform(
+                            a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
+                        )
+                        .concatenating(text).concatenating(state.ctm)
+                        guard glyphs.count < 50000 else { throw PDFUnsupported("glyph budget") }
+                        glyphs.append(PageGlyph(code: code, id: id, transform: t, visible: state.visible))
+                        if state.visible { ink.addPath(outline, transform: t) }
+                        let advance =
+                            (font.widths[code] ?? font.defaultWidth) * state.size / 1000 + state.spacing
+                            + (step == 1 && code == 32 ? state.word : 0)
+                        text = text.translatedBy(x: advance * state.horizontal, y: 0)
+                    }
+                default: throw PDFUnsupported("TJ item")
+                }
+            }
+            if !ink.isEmpty { commands.append(.path(try GraphicsCG.path(ink), try Paint(fill: state.fill))) }
+        }
+        func arity(_ n: Int) throws {
+            guard args.count == n else { throw PDFUnsupported("operand count") }
+        }
+        func nums(_ n: Int) throws -> [Double] {
+            try arity(n)
+            return try args.map { try $0.scalar() }
+        }
+        func one() throws -> Double { try nums(1)[0] }
+        func point(_ v: [Double], _ i: Int) -> CGPoint { CGPoint(x: v[i], y: v[i + 1]).applying(state.ctm) }
+        while let token = try lexer.next() {
+            guard case .op(let op) = token else {
+                guard args.count < 64 else { throw PDFUnsupported("operand budget") }
+                args.append(token)
+                continue
+            }
+            ordinal += 1
+            if ordinal % 256 == 0 { try Task.checkCancellation() }
+            guard ordinal <= 200000 else { throw PDFUnsupported("operation budget") }
+            do {
+                switch op {
+                case "q":
+                    try arity(0)
+                    guard stack.count < 128 else { throw PDFUnsupported("stack depth") }
+                    stack.append(state)
+                    commands.append(.save)
+                case "Q":
+                    try arity(0)
+                    state = try require(stack.popLast(), "unbalanced Q")
+                    commands.append(.restore)
+                case "cm": state.ctm = try matrix(nums(6)).concatenating(state.ctm)
+                case "w": state.width = try one()
+                case "M": state.miter = try one()
+                case "J", "j":
+                    guard let n = try Int(exactly: one()), (0...2).contains(n) else { throw PDFUnsupported("cap/join") }
+                    if op == "J" {
+                        state.cap = [LineCap.butt, .round, .square][n]
+                    } else {
+                        state.join = [LineJoin.miter, .round, .bevel][n]
+                    }
+                case "d":
+                    try arity(2)
+                    guard case .array(let a) = args[0] else { throw PDFUnsupported("dash") }
+                    state.dash = try a.map { try $0.scalar() }
+                    state.phase = try args[1].scalar()
+                case "gs":
+                    try arity(1)
+                    let states = try require(dict(require(resources), "ExtGState"))
+                    try state.alpha(require(dict(states, args[0].key())))
+                case "g", "G", "rg", "RG":
+                    let v = try nums(op.count == 1 ? 1 : 3)
+                    guard case .solid(let old) = op == "g" || op == "rg" ? state.fill : state.stroke else {
+                        throw PDFUnsupported("color")
+                    }
+                    let color = Brush.solid(try SRGBA(v[0], v.count == 1 ? v[0] : v[1], v.last!, old.components.w))
+                    if op == "g" || op == "rg" { state.fill = color } else { state.stroke = color }
+                case "m": path.move(to: point(try nums(2), 0))
+                case "l": path.addLine(to: point(try nums(2), 0))
+                case "c", "v", "y":
+                    let v = try nums(op == "c" ? 6 : 4)
+                    let end = point(v, v.count - 2)
+                    path.addCurve(
+                        to: end, control1: op == "v" ? path.currentPoint : point(v, 0),
+                        control2: op == "y" ? end : point(v, v.count - 4))
+                case "h":
+                    try arity(0)
+                    path.closeSubpath()
+                case "re":
+                    let v = try nums(4)
+                    for (i, p) in [(0.0, 0.0), (v[2], 0), (v[2], v[3]), (0, v[3])].enumerated() {
+                        let q = CGPoint(x: v[0] + p.0, y: v[1] + p.1).applying(state.ctm)
+                        if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
+                    }
+                    path.closeSubpath()
+                case "W", "W*":
+                    try arity(0)
+                    clip = op == "W" ? .nonZero : .evenOdd
+                case "n", "f", "F", "f*", "B", "B*", "b", "b*", "S", "s":
+                    try arity(0)
+                    if op.hasPrefix("b") || op == "s" { path.closeSubpath() }
+                    let elements = try GraphicsCG.path(path)
+                    if op != "n" && !elements.isEmpty {
+                        let stroke = !op.lowercased().hasPrefix("f")
+                        let fill = op.lowercased() != "s"
+                        let style = stroke ? try strokeStyle() : nil
+                        commands.append(
+                            .path(
+                                elements,
+                                try Paint(
+                                    fill: fill ? state.fill : nil, rule: op.hasSuffix("*") ? .evenOdd : .nonZero,
+                                    stroke: stroke ? state.stroke : nil, style: style)))
+                    }
+                    if let clip { commands.append(.clip(elements, clip)) }
+                    path = CGMutablePath()
+                    clip = nil
+                case "BT":
+                    try arity(0)
+                    guard !inside else { throw PDFUnsupported("nested BT") }
+                    inside = true
+                    text = .identity
+                    line = .identity
+                case "ET":
+                    try arity(0)
+                    guard inside else { throw PDFUnsupported("ET") }
+                    inside = false
+                case "Tf":
+                    try arity(2)
+                    let d = try require(dict(require(dict(require(resources), "Font")), args[0].key()), "font resource")
+                    if fonts[d] == nil {
+                        guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
+                        let loaded = try PageFont(d)
+                        fontBytes += loaded.byteCount
+                        guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
+                        fonts[d] = loaded
+                    }
+                    state.font = fonts[d]
+                    state.size = try args[1].scalar()
+                case "Tc": state.spacing = try one()
+                case "Tw": state.word = try one()
+                case "Tz": state.horizontal = try one() / 100
+                case "Ts": state.rise = try one()
+                case "TL": state.leading = try one()
+                case "Tr":
+                    let mode = try one()
+                    guard mode == 0 || mode == 3 else { throw PDFUnsupported("text render mode") }
+                    state.visible = mode == 0
+                case "Tm":
+                    text = try matrix(nums(6))
+                    line = text
+                case "Td", "TD":
+                    let v = try nums(2)
+                    if op == "TD" { state.leading = -v[1] }
+                    move(v[0], v[1])
+                case "T*":
+                    try arity(0)
+                    move(0, -state.leading)
+                case "Tj", "'", "\"":
+                    try arity(op == "\"" ? 3 : 1)
+                    if op == "\"" {
+                        state.word = try args[0].scalar()
+                        state.spacing = try args[1].scalar()
+                    }
+                    if op != "Tj" { move(0, -state.leading) }
+                    guard case .bytes = args.last else { throw PDFUnsupported("text string") }
+                    try show([args.last!])
+                case "TJ":
+                    try arity(1)
+                    guard case .array(let a) = args[0] else { throw PDFUnsupported("TJ") }
+                    try show(a)
+                case "BMC", "BDC":
+                    try arity(op == "BMC" ? 1 : 2)
+                    let tag = try args[0].key()
+                    guard tag != "OC", marked.count < 128 else { throw PDFUnsupported("optional content or depth") }
+                    var mcid: Int?
+                    var actual: Data?
+                    if op == "BDC" {
+                        switch args[1] {
+                        case .properties(let pairs):
+                            if let value = pairs["MCID"] { mcid = try require(Int(exactly: value.scalar())) }
+                            if let value = pairs["ActualText"] {
+                                guard case .bytes(let bytes) = value else { throw PDFUnsupported("ActualText") }
+                                actual = Data(bytes)
+                            }
+                        case .name(let key):
+                            let props = try require(dict(require(dict(require(resources), "Properties")), key))
+                            if has(props, "MCID") { mcid = try integer(props, "MCID") }
+                            if has(props, "ActualText") {
+                                var string: CGPDFStringRef?
+                                guard CGPDFDictionaryGetString(props, "ActualText", &string), let string,
+                                    let bytes = CGPDFStringGetBytePtr(string)
+                                else { throw PDFUnsupported("ActualText") }
+                                actual = Data(bytes: bytes, count: CGPDFStringGetLength(string))
+                            }
+                        default: throw PDFUnsupported("BDC properties")
+                        }
+                    }
+                    marked.append(spans.count)
+                    spans.append(
+                        PageSpan(tag: tag, mcid: mcid, actualText: actual, glyphRange: glyphs.count..<glyphs.count))
+                case "EMC":
+                    try arity(0)
+                    let index = try require(marked.popLast(), "EMC")
+                    spans[index].glyphRange = spans[index].glyphRange.lowerBound..<glyphs.count
+                case "Do":
+                    try arity(1)
+                    let table = try require(dict(require(resources), "XObject"))
+                    try object(require(stream(table, args[0].key())), resources, depth)
+                default:
+                    guard op.count <= 4, op.utf8.allSatisfy({ $0 < 128 && $0 > 32 }) else {
+                        throw PDFUnsupported("unknown content")
+                    }
+                    throw PDFUnsupported("unsupported operator")
+                }
+            } catch is CancellationError { throw CancellationError() } catch {
+                let label = op.count <= 4 ? op : "?"
+                throw PDFUnsupported("#\(ordinal) \(label): \(error)")
+            }
+            args.removeAll(keepingCapacity: true)
+        }
+        guard args.isEmpty, stack.isEmpty, !inside, marked.isEmpty, clip == nil else {
+            throw PDFUnsupported("unbalanced content")
+        }
+    }
+
+    func strokeStyle() throws -> StrokeStyle {
+        let t = state.ctm
+        let scale = hypot(t.a, t.b)
+        guard abs(hypot(t.c, t.d) - scale) < 1e-7 * scale, abs(t.a * t.c + t.b * t.d) < 1e-7 * scale * scale,
+            state.width > 0
+        else { throw PDFUnsupported("hairline or nonuniform stroke") }
+        return try StrokeStyle(
+            width: scale * state.width, join: state.join, startCap: state.cap, endCap: state.cap,
+            miterLimit: state.miter, dash: state.dash.map { $0 * scale }, phase: state.phase * scale)
+    }
+}

@@ -446,3 +446,9 @@ extension MVGRecorder {
         commands.append(.shape(shape, paint, .nonZero, nil, fill))
     }
 }
+
+extension MVGRecorder {
+    @_spi(PDFImage) public func draw(image: ImageID, in rect: Rect2D, interpolate: Bool) throws {
+        try draw(image: image, in: rect, nearest: !interpolate)
+    }
+}

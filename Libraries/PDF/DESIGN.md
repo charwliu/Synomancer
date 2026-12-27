@@ -24,7 +24,7 @@
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　设计提案，尚未实施。目标是让 Reader 能在不链接 PDFKit 的情况下打开、绘制、搜索、选择、批注和保存 PDF，最终让同一套内容解释器也能脱离 CGPDF。现有 [PDFRendering](Sources/PDF/PDFRendering.swift) 通过 Quartz 的 `drawPDFPage` 生成页面像素，Metal 负责呈现。新路径在 GPU 上栅格化页面的矢量内容。普通图片仍需解码，扫描件保留原图分辨率。
+**状态**　P0 已建立离屏基线，P1 已接入实验性直接绘制。目标是让 Reader 能在不链接 PDFKit 的情况下打开、绘制、搜索、选择、批注和保存 PDF，最终让同一套内容解释器也能脱离 CGPDF。现有 [PDFRendering](Sources/PDF/PDFRendering.swift) 通过 Quartz 的 `drawPDFPage` 生成页面像素，Metal 负责呈现。新路径在 GPU 上栅格化页面的矢量内容。普通图片仍需解码，扫描件保留原图分辨率。
 
 ### 产品边界与组装
 
@@ -38,7 +38,7 @@
 | PDFText、PDFSearch | 从字形记录、结构树和 OCR 区域生成 PDFPageText、命中与选区 | 不访问纹理，不通过图像识别替代已有文本 |
 | PDFAnnotation、PDFEditing、PDFWriter | 管理外观、变更事务、版本及导出 | 不从像素重建源文件或可编辑内容 |
 | PDFRenderer、PDFMetalRenderer | 验证帧请求并管理现有 Quartz 底图及 Metal 呈现 | 保留不含 MVG 的独立构建，作为迁移期对照 |
-| PDFMVGRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | 可选适配包，依赖 PDF、PDFRenderer、GraphicsCore 和 MVGHB。禁止反向依赖 |
+| PDFMVGRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | 可选适配包，当前依赖 PDFPageProgram、GraphicsCore 和 MVG。禁止反向依赖 |
 | PDFViewer、PDFKitInteraction | 前者按视口自行命中和管理手势，后者在过渡期连接 PDFView | 宿主在主线程选择一个交互实现，正文只呈现一次 |
 
 [九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。首选相邻的独立 SwiftPM 适配包承载 PDFMVGRenderer，由应用组合，避免基础包解析 MVG 及其本地依赖。跨包只传不可变值和带生命周期的资源句柄，不能依赖 Swift 的 `package` 可见性穿透两个包。实施前单独评审页面命令的只读 SPI、资源租约和新的构建客户端。若调整公开依赖，须一起更新契约图、验证器和冻结清单。本提案不更改已冻结声明。
@@ -138,7 +138,7 @@ PDFWriter 从对象及变更记录导出。普通批注和旋转先支持副本�
 
 ### 验证矩阵
 
-沿用 [PDF 渲染测试入口](../../Tests/run-pdf-rendering-tests.sh)与 [Metal 阅读器测试](../../Tests/ReaderPDFMetalTests.swift)，新增严格客户端和独立解析样本。以下为实施验收计划，尚无新后端实测结论。
+沿用 [PDF 渲染测试入口](../../Tests/run-pdf-rendering-tests.sh)与 [Metal 阅读器测试](../../Tests/ReaderPDFMetalTests.swift)，新增严格客户端和独立解析样本。下列矩阵覆盖完整迁移，P0、P1 实测范围见实施进展。
 
 - **图像**　用解析几何已知的合成页、英文与中文书、阿拉伯语连字、竖排、扫描件和复杂矢量页，对比 1×、2×、3× 及分数缩放。分别报告平均通道误差、超差像素比例和最差页局部图。预先固定各类样本阈值，沿用已有断言。相同后端同一帧重复绘制、整数原点分块拼接与整页输出逐字节比对，高亮切换要求影响范围外零变化。
 - **语义**　校验已知字串、连字与源范围、旋转裁切坐标往返、跨页选区、批注保存重开和文字可搜索性。对同一页校验内容流顺序与阅读顺序各自的映射。严格测试统计原生页面绘制及替代后端调用次数，均须为零。
@@ -347,3 +347,24 @@ import PDF
 ## 实施进展
 
 [PDF](Package.swift) 承接 Reader 的页组、视口、渲染调度、Metal 呈现、翻页缓冲、标签与结构化选区，以及 PDF 表单计算。保留原有平台编译条件。Reader 负责书库、窗口、导航、编辑会话和错误映射。表单计算只处理 PDF 字段表达式，与数学公式排版分开。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+
+### P0 与 P1 的实现边界
+
+[PDFMVGRenderer](../PDFMVGRenderer/Package.swift) 是可选的本地 Swift 包。PDFPageProgram 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。JPEG 通过 ImageIO 和 Accelerate 解码。静态批注只支持可解析的普通 Form 外观。交互、页面标签和链接沿用阅读器宿主，独立文档语义和写回仍待迁移。
+
+PDFMetalDocument 按修订持有文档，缓存最近一个页码、裁切框和旋转对应的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。阅读器的 PDF Rendering 设置默认 Quartz。选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
+
+### 离屏基线与实测
+
+在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/PDFMVGRenderer -c release` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
+
+本次使用 macOS arm64 Release，依赖快照 dc43b5f8 加本次改动。《如何阅读一本书》160 页、《怎样记好笔记》77 页和《打造第二大脑》115 页均按 CropBox、原始旋转、白底和 sRGB 输出。样书无须绘制额外批注外观。每本书、倍率、后端单独启动进程。首绘包含本页准备和绘制，进程初始化单列。热绘取随后三次的中位数。MVG 计到 GPU 完成，排除测试读回与文件写入。下表按每倍率 352 页汇总，RSS 取三个进程中的最大值，包含测试缓冲。MVG 自管 GPU 峰值与 RSS 不相加。
+
+| 倍率 | 后端 | 首绘 P50 / P95 毫秒 | 热绘 P50 / P95 毫秒 | 峰值 RSS MiB | MVG GPU 峰值 MiB |
+| --- | --- | --- | --- | --- | --- |
+| 1× | Quartz | 5.33 / 11.74 | 2.66 / 3.71 | 90.3 | — |
+| 1× | MVG | 16.51 / 24.91 | 5.33 / 9.77 | 334.0 | 220.1 |
+| 2× | Quartz | 5.14 / 13.44 | 3.10 / 3.96 | 191.1 | — |
+| 2× | MVG | 15.81 / 21.39 | 5.74 / 9.21 | 365.2 | 127.4 |
+
+704 组对照全部生成，拒绝 0 页。以 Quartz 为参考，1×、2× 的逐页平均 RGB 通道绝对误差分别为 6.96 和 6.12（满量程 255）。任一通道差值大于 32 的像素分别占 8.43% 和 7.17%。1× 最差为《怎样记好笔记》第 24 页，平均绝对误差 11.69。抽查正文可见 MVG 的部分中文笔画更细。这些数值用于比较输出差异，不能证明两者视觉等价，也不代表阅读器屏幕帧率。

@@ -1,6 +1,9 @@
 import EBookLayout
 import CoreTransferable
 import PDFKit
+#if canImport(PDFMVGRenderer)
+import PDFMVGRenderer
+#endif
 import SwiftUI
 import Translation
 import UniformTypeIdentifiers
@@ -723,6 +726,16 @@ struct ReaderPDFView: View {
     @State private var menuResize: GridResizeRequest?
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
+    #if canImport(PDFMVGRenderer)
+    @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
+
+    private var drawingPicker: some View {
+        Picker("PDF Rendering", selection: $drawingBackend) {
+            Text("Quartz").tag(PDFDrawingBackend.quartz)
+            Text("MVG (Experimental)").tag(PDFDrawingBackend.mvg)
+        }
+    }
+    #endif
     @AppStorage("reader.pdf.theme") private var readerTheme = "system"
     @State private var pdfSidebarInsets = PDFSidebarInsets()
     @AppStorage("reader.pdf.toolbarPosition") private var toolbarPosition: ReaderPDFToolbarPosition = .top
@@ -2107,6 +2120,23 @@ struct ReaderPDFView: View {
 
     private var pdfSurface: some View {
         let surface = platformPDFView
+            #if canImport(PDFMVGRenderer)
+            .onChange(of: drawingBackend, initial: true) { _, choice in
+                pdfView.usesPDFReplay = choice == .mvg
+            }
+            .overlay {
+                if drawingBackend == .mvg, let document, !locked {
+                    ReaderPDFReplay(reader: pdfView, source: document.documentURL, marks: { page in
+                        #if os(macOS)
+                        pdfView.screenAnnotations(on: page)
+                        #else
+                        pdfView.artwork.visible(on: page)
+                        #endif
+                    }) { drawingBackend = .quartz }
+                        .id(ObjectIdentifier(document))
+                }
+            }
+            #endif
             #if os(macOS)
             .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true,
                                           includesVerticalKeys: true,
@@ -5093,6 +5123,9 @@ struct ReaderPDFView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Layout Options").font(.headline)
+                #if canImport(PDFMVGRenderer)
+                drawingPicker.pickerStyle(.segmented)
+                #endif
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Page Layout").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     Picker("Page Layout", selection: Binding(
@@ -5600,6 +5633,9 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var displayOptionsActions: some View {
+        #if canImport(PDFMVGRenderer)
+        drawingPicker
+        #endif
         pageLayoutActions
         #if os(iOS)
         if mode.readerShowsSpread { Toggle("Show first page alone", isOn: $showsFirstPageAlone) }

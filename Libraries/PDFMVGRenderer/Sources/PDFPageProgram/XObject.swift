@@ -1,0 +1,140 @@
+import Accelerate
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+import ImageIO
+
+extension Interpreter {
+    func object(_ s: Stream, _ resources: Dict?, _ depth: Int) throws {
+        let d = try require(CGPDFStreamGetDictionary(s))
+        switch name(d, "Subtype") {
+        case "Form":
+            guard !has(d, "Group"), !has(d, "OC"), !has(d, "Ref") else {
+                throw PDFUnsupported("Form group or reference")
+            }
+            let saved = state
+            defer { state = saved }
+            if has(d, "Matrix") { state.ctm = try matrix(numbers(list(d, "Matrix"), 6)).concatenating(state.ctm) }
+            let b = try numbers(list(d, "BBox"), 4)
+            let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
+            var t = state.ctm
+            commands.append(.save)
+            commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
+            try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1)
+            commands.append(.restore)
+        case "Image":
+            let w = try integer(d, "Width")
+            let h = try integer(d, "Height")
+            guard w > 0, h > 0, w * h * 4 <= (64 << 20) - imageBytes, try integer(d, "BitsPerComponent") == 8,
+                !["SMask", "Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
+            else { throw PDFUnsupported("image mask, bits or budget") }
+            guard case .solid(let color) = state.fill, color.components.w == 1 else {
+                throw PDFUnsupported("image opacity")
+            }
+            var profile: CGColorSpace?
+            let channels: Int
+            switch name(d, "ColorSpace") {
+            case "DeviceRGB": channels = 3
+            case "DeviceGray": channels = 1
+            default:
+                var tag: UnsafePointer<CChar>?
+                var icc: Stream?
+                guard let space = list(d, "ColorSpace"), CGPDFArrayGetName(space, 0, &tag), let tag,
+                    String(cString: tag) == "ICCBased", CGPDFArrayGetStream(space, 1, &icc), let icc
+                else { throw PDFUnsupported("image color space") }
+                profile = try require(CGColorSpace(iccData: decoded(icc) as CFData), "ICC")
+                channels = profile?.numberOfComponents ?? 0
+                guard channels == 1 || channels == 3 else { throw PDFUnsupported("ICC components") }
+            }
+            let ranges =
+                has(d, "Decode")
+                ? try numbers(list(d, "Decode"), channels * 2)
+                : Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
+            var interpolate: CGPDFBoolean = 0
+            CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
+            var format = CGPDFDataFormat.raw
+            let samples = try require(CGPDFStreamCopyData(s, &format))
+            imageBytes += w * h * 4
+            var rgba = [UInt8](repeating: 255, count: w * h * 4)
+            if format == .jpegEncoded {
+                guard !has(d, "Decode"), CFDataGetLength(samples) <= 32 << 20,
+                    let source = CGImageSourceCreateWithData(samples, nil),
+                    let image = CGImageSourceCreateImageAtIndex(
+                        source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
+                    image.width == w, image.height == h, image.colorSpace?.numberOfComponents == channels,
+                    let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+                    var target = vImage_CGImageFormat(
+                        bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+                else { throw PDFUnsupported("JPEG dimensions or color") }
+                let input = try profile.map { try require(image.copy(colorSpace: $0), "JPEG profile") } ?? image
+                try rgba.withUnsafeMutableBytes { ptr in
+                    var buffer = vImage_Buffer(
+                        data: ptr.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
+                    guard
+                        vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
+                            == kvImageNoError
+                    else { throw PDFUnsupported("JPEG decode") }
+                }
+            } else {
+                guard format == .raw, profile == nil else { throw PDFUnsupported("image encoding") }
+                let samples = samples as Data
+                guard samples.count == w * h * channels else { throw PDFUnsupported("image sample length") }
+                for i in 0..<(w * h) {
+                    for c in 0...2 {
+                        let j = channels == 1 ? 0 : c
+                        let x = Double(samples[i * channels + j]) / 255
+                        let y = ranges[2 * j] * (1 - x) + ranges[2 * j + 1] * x
+                        rgba[4 * i + c] = UInt8((min(1, max(0, y)) * 255).rounded())
+                    }
+                }
+            }
+            let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
+            images.append(
+                try ImageResource(
+                    id: id, width: w, height: h, rowBytes: w * 4, format: .rgba8, space: .sRGB, orientation: .up,
+                    bytes: rgba))
+            let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+            commands.append(.image(id, try GraphicsCG.transform(t), interpolate == 0))
+        default: throw PDFUnsupported("XObject subtype")
+        }
+    }
+}
+
+extension Interpreter {
+    /// Map a static normal appearance's transformed BBox into the annotation Rect.
+    /// A page-level clip or color must not leak into the annotation layer.
+    func appearances(_ annotations: List, _ geometry: PageGeometry) throws {
+        guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
+        commands.insert(.save, at: 0)
+        commands.append(.restore)
+        for i in 0..<CGPDFArrayGetCount(annotations) {
+            var item: Dict?
+            guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
+            let flags = has(item, "F") ? try integer(item, "F") : 0
+            if flags & 0x22 != 0 { continue }
+            if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
+                try number(border, 2) == 0
+            {
+                continue
+            }
+            guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "CA"), !has(item, "BM"),
+                let ap = dict(item, "AP"), let normal = stream(ap, "N"), let d = CGPDFStreamGetDictionary(normal),
+                name(d, "Subtype") == "Form"
+            else { throw PDFUnsupported("annotation appearance") }
+            let values = try numbers(list(item, "Rect"), 4)
+            let box = try numbers(list(d, "BBox"), 4)
+            let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
+                .standardized
+            let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
+            let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
+            guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
+            state = State()
+            state.ctm = geometry.userToPage.translatedBy(x: rect.minX, y: rect.minY)
+                .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
+                .translatedBy(x: -mapped.minX, y: -mapped.minY)
+            try object(normal, nil, 0)
+        }
+    }
+}

@@ -1,0 +1,24 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "PDFMVGRenderer",
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    products: [
+        .library(name: "PDFMVGRenderer", targets: ["PDFMVGRenderer"]),
+        .library(name: "PDFPageProgram", targets: ["PDFPageProgram"])
+    ],
+    dependencies: [.package(path: "../GraphicsCore"), .package(path: "../MVG")],
+    targets: [
+        .target(name: "PDFPageProgram", dependencies: [
+            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreHB", package: "GraphicsCore")
+        ]),
+        .target(name: "PDFMVGRenderer", dependencies: [
+            "PDFPageProgram", "MVG", "GraphicsCore",
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore")
+        ]),
+        .executableTarget(name: "PDFBench", dependencies: ["PDFMVGRenderer"]),
+        .testTarget(name: "PDFProgramTests", dependencies: ["PDFMVGRenderer"])
+    ]
+)
