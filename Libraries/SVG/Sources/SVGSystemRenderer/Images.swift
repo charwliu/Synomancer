@@ -158,17 +158,17 @@ private func imageCoverage(_ p: CGPoint, _ inverse: CGAffineTransform, _ size: C
 }
 
 extension Planner {
-    // Quartz's rotated bitmap edges conflate interpolation with coverage.
     // Use the same center samples and monotone magnification weights as MVG.
     func drawMagnifiedImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
         let device = ctx.ctm
         guard image.format == .premultipliedRGBA8,
               rect.width > 0, rect.height > 0 else { return false }
         // A mirror or a quarter turn still maps the image to a device rectangle.
-        // Leave pixel-aligned rectangles on the native fast path.
         let aligned = (device.b == 0 && device.c == 0) || (device.a == 0 && device.d == 0)
         let bounds = rect.applying(device)
-        if aligned && bounds == bounds.integral { return false }
+        // Integral edges remove the coverage calculation, not the need to
+        // interpolate between texels. A single texel has no transitions.
+        if aligned && image.width == 1 && image.height == 1 && bounds == bounds.integral { return false }
         let size = CGSize(width: image.width, height: image.height)
         let map = device.translatedBy(x: rect.minX, y: rect.minY)
             .scaledBy(x: rect.width / size.width, y: rect.height / size.height)
@@ -180,6 +180,7 @@ extension Planner {
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
         guard let w = Int(exactly: pixels.width), let h = Int(exactly: pixels.height),
               (1...32768).contains(w), (1...32768).contains(h), w <= remaining / 4 / h else { return false }
+        let fullCoverage = aligned && bounds.contains(pixels)
         let buffer = try deviceSurface(pixels, transform: .identity)
         guard let output = buffer.data else { throw SVGError.limitExceeded }
         func weight(_ t: Double, _ footprint: Double) -> Double {
@@ -197,9 +198,14 @@ extension Planner {
                 for col in 0..<w {
                     let x = pixels.minX + Double(col)
                     let p = CGPoint(x: x + 0.5, y: y + 0.5).applying(inverse)
-                    let area = aligned
-                        ? height * max(0, min(x + 1, bounds.maxX) - max(x, bounds.minX))
-                        : imageCoverage(p, inverse, size)
+                    let area: Double
+                    if fullCoverage {
+                        area = 1
+                    } else if aligned {
+                        area = height * max(0, min(x + 1, bounds.maxX) - max(x, bounds.minX))
+                    } else {
+                        area = imageCoverage(p, inverse, size)
+                    }
                     guard area > 0 else { continue }
                     let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))
                     let i = Int(u), j = Int(v), right = min(i + 1, image.width - 1), bottom = min(j + 1, image.height - 1)

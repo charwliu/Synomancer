@@ -1352,6 +1352,49 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testIntegralImageMagnification() async throws {
+        // Red has alpha 128. Green, blue and white are opaque.
+        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        // The two texel centers land at 16 and 32. A unit pixel has
+        // footprint 1/16 of the distance between them on either axis.
+        func fraction(_ pixel: Int) -> Double {
+            let t = max(0, min(1, (Double(pixel) + 0.5 - 16) / 16))
+            return (t + 255 * t * t * (3 - 2 * t)) / 256
+        }
+        var reference = [UInt8](repeating: 0, count: 48 * 48 * 4)
+        for y in 8..<40 {
+            for x in 8..<40 {
+                let u = fraction(x), v = fraction(y)
+                let red = 128 * (1 - u) * (1 - v) + 255 * u * v
+                let alpha = 255 - 127 * (1 - u) * (1 - v)
+                let i = (y * 48 + x) * 4
+                for (channel, value) in [red, 255 * u, 255 * v, alpha].enumerated() {
+                    reference[i + channel] = UInt8(value.rounded())
+                }
+            }
+        }
+        let placement = "x='8' y='8' width='32' height='32' href='\(bitmap)'"
+        for filtered in [false, true] {
+            let element = filtered ? "<rect width='48' height='48' filter='url(#f)'/>" : "<image \(placement)/>"
+            let drawing = try scene("""
+            <svg width="48" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="2.25" y="2.25" width="44" height="44">
+                <feImage \(placement)/>
+              </filter>
+              \(element)
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "integral-image-\(filtered)")
+            let quartz = try system(drawing, 48, 48)
+            for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
+                let differences = bytes.indices.filter { bytes[$0] != reference[$0] }
+                if let k = differences.first {
+                    XCTFail("\(name) filtered=\(filtered): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(reference[k])")
+                }
+            }
+        }
+    }
+
     func testAxisImageSubregionCoverage() async throws {
         // 2x2 texels: half-alpha red and opaque green over blue and white.
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
