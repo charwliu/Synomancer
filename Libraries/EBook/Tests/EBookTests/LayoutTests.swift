@@ -1866,7 +1866,8 @@ extension LayoutTests {
             let trace = MVGFrameTrace()
             let first = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(sheet) }
             XCTAssertGreaterThan(trace.counters.misses, 0)
-            assertFixedPixels(try rgba(system.render(sheet)), try rgba(first), label: "HB atlas \(scale)")
+            let saved = try rgba(first)
+            assertFixedPixels(try rgba(system.render(sheet)), saved, label: "HB atlas \(scale)")
             let warm = MVGFrameTrace()
             let second = try await MVGFrameTrace.$current.withValue(warm) { try await engine.render(sheet) }
             XCTAssertEqual(warm.counters.misses, 0)
@@ -1877,6 +1878,8 @@ extension LayoutTests {
             XCTAssertEqual(overlay.pageStartCFI, sheet.pageStartCFI)
             let image = try await engine.render(overlay)
             assertFixedPixels(try rgba(system.render(overlay)), try rgba(image), label: "HB marked \(scale)")
+            await engine.trim()
+            XCTAssertEqual(try rgba(first), saved, "A published image must survive newer frames and trim")
         }
     }
 
@@ -1888,6 +1891,30 @@ extension LayoutTests {
     @MainActor
     func testRealBookSinglePageProfile() async throws {
         try await profileSamples(singlePage: true)
+    }
+
+    @MainActor
+    func testHBAtlasImageStorage() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let book = try LayoutBook(["<p>Uneven width. 中文字形 and Latin letters.</p>"])
+        let chapter = try book.chapter(at: 0)
+        let appearance = LayoutAppearance(columns: .single, textBackend: .harfBuzz)
+        let engine = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device))
+        for width in [512, 513] {
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(
+                viewport: CGSize(width: width, height: 320), appearance: appearance))
+            let sheet = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 1))
+            let before = engine.statistics
+            let image = try await engine.render(sheet)
+            let after = engine.statistics
+            let aligned = (width * 4).isMultiple(of: device.minimumLinearTextureAlignment(for: .bgra8Unorm))
+            let shared = aligned && device.hasUnifiedMemory && device.supportsFamily(.apple4)
+            XCTAssertEqual(after.sharedImages - before.sharedImages, shared ? 1 : 0)
+            XCTAssertEqual(after.readbacks - before.readbacks, shared ? 0 : 1)
+            XCTAssertEqual(image.width, width)
+            await engine.trim()
+            assertFixedPixels(try rgba(SystemPageRenderer().render(sheet)), try rgba(image), label: "HB width \(width)")
+        }
     }
 
     #if FIXED_PAGE_QA
@@ -1971,7 +1998,7 @@ extension LayoutTests {
                         let image = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(snapshot) }
                         let elapsed = (CACurrentMediaTime() - start) * 1000
                         let counts = trace.counters
-                        print("Matched \(id) step=\(step) ms=\(elapsed) hits=\(counts.hits) misses=\(counts.misses) gpu=\(trace.milliseconds[.gpu] ?? 0)")
+                        print("Matched \(id) step=\(step) ms=\(elapsed) shared=\(engine.statistics.sharedImages) hits=\(counts.hits) misses=\(counts.misses) gpu=\(trace.milliseconds[.gpu] ?? 0)")
                         XCTAssertGreaterThan(trace.directGlyphBatches, 0)
                         if step == 0 {
                             XCTAssertGreaterThan(counts.misses, 0)

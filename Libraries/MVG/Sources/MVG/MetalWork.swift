@@ -21,6 +21,7 @@ struct AllocationPlan {
     let outputBytes: Int
     let request: RenderRequest?
     let destination: MTLTextureDescriptor?
+    let linearStride: Int?
     let working: Surface
 
     let history: ScratchHistory?
@@ -48,9 +49,26 @@ struct AllocationPlan {
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .shared
             destination = d
-            output = external ? 0 : try aligned(device.heapTextureSizeAndAlign(descriptor: d).size)
+            // Only the completed, immutable HB text page needs CPU-addressable
+            // rows. Keep external targets and general vector surfaces tiled.
+            let stride = surface.width * 4
+            let length = stride * surface.height
+            let tiled = external ? 0 : try aligned(device.heapTextureSizeAndAlign(descriptor: d).size)
+            if !external, plan.textPass != nil, request.format == .bgra8Unorm,
+               request.pageAtlas == .outlines || request.pageAtlas == .quarterPixelOutlines,
+               device.hasUnifiedMemory, device.supportsFamily(.apple4),
+               length <= device.maxBufferLength,
+               stride.isMultiple(of: device.minimumLinearTextureAlignment(for: request.format)) {
+                let linear = device.heapBufferSizeAndAlign(length: length, options: .storageModeShared)
+                // An optional optimization must never increase frame admission cost.
+                linearStride = linear.size > 0 && linear.size <= tiled ? stride : nil
+            } else {
+                linearStride = nil
+            }
+            output = tiled
         } else {
             destination = nil
+            linearStride = nil
             output = external ? 0 : try size(surface)
         }
         working = surface
@@ -134,7 +152,13 @@ final class MetalWork: @unchecked Sendable {
         }
         if let destination = allocation.destination {
             if let target { output = target }
-            else {
+            else if let stride = allocation.linearStride,
+                    let buffer = device.makeBuffer(length: stride * destination.height, options: .storageModeShared),
+                    buffer.allocatedSize <= allocation.outputBytes,
+                    let texture = buffer.makeTexture(descriptor: destination, offset: 0, bytesPerRow: stride) {
+                try charge(buffer.allocatedSize)
+                output = texture
+            } else {
                 guard let texture = device.makeTexture(descriptor: destination) else { throw MVGError.capacityExceeded }
                 try charge(texture.allocatedSize)
                 output = texture
@@ -212,7 +236,8 @@ final class MetalWork: @unchecked Sendable {
             Counters(offset: arena.offset(.bump), blendLimit: Int(arena.config[20]), shape: .init(batch))
         }
         unused = hasMeasurements ? remaining : 0
-        outputCharge = target == nil && output.allocatedSize > 0 ? output.allocatedSize : allocation.outputBytes
+        let retainedBytes = output.buffer?.allocatedSize ?? output.allocatedSize
+        outputCharge = target == nil && retainedBytes > 0 ? retainedBytes : allocation.outputBytes
         temporary = allocation.bytes - unused - outputCharge
         self.hint = hint
         self.growth = growth

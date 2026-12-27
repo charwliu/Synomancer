@@ -60,7 +60,7 @@ struct LiveProse {
             repeat {
                 try Task.checkCancellation()
                 // Direct render calls bypass the page texture cache. Metal returns
-                // only after command completion and readback into a CGImage.
+                // only after GPU completion and publication of a readable CGImage.
                 let image: CGImage
                 if metal {
                     image = try await gpu.render(hb)

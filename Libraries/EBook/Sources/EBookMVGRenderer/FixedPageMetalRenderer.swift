@@ -10,8 +10,8 @@ import EBookRenderer
 import EBookLayout
 @_spi(Reader) import EBook
 
-/// Opt-in renderer for supported page snapshots. Pixel readback is used for the same image
-/// contract as the system path. No device is created by the default reading path.
+/// Opt-in renderer for supported page snapshots. Completed linear HB textures
+/// can back a CGImage directly. The default reading path creates no device.
 @_spi(Reader) public struct EBookMetalPageRenderer: Sendable {
     private let renderer: MVGRenderer
     private let quantizeHB: Bool
@@ -21,6 +21,7 @@ import EBookLayout
 
     public struct Statistics: Sendable {
         public fileprivate(set) var hits = 0, misses = 0, bytes = 0, peakBytes = 0
+        public fileprivate(set) var sharedImages = 0
         public fileprivate(set) var readbacks = 0
         public fileprivate(set) var readbackSeconds = 0.0
     }
@@ -251,6 +252,7 @@ import EBookLayout
         let image: CGImage
         let tile: RenderedTile?
         var scroll: ScrollFrame?
+        var sharesImageStorage = false
     }
 
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
@@ -263,6 +265,28 @@ import EBookLayout
     private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
                         record: () throws -> DisplayList) async throws -> CGImage {
         try await output(viewport: viewport, nativeCoreText: nativeCoreText, record: record).image
+    }
+
+    // Retain the texture, including its MVG budget charge, until the last
+    // image provider goes away. A completed page is never written again.
+    private func sharedImage(_ texture: any MTLTexture) -> CGImage? {
+        guard let buffer = texture.buffer, buffer.storageMode == .shared,
+              texture.pixelFormat == .bgra8Unorm, texture.bufferOffset == 0,
+              texture.bufferBytesPerRow == texture.width * 4,
+              buffer.length == texture.bufferBytesPerRow * texture.height,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let owner = Unmanaged.passRetained(texture as AnyObject)
+        guard let provider = CGDataProvider(dataInfo: owner.toOpaque(), data: buffer.contents(),
+                                           size: buffer.length, releaseData: { info, _, _ in
+            if let info { Unmanaged<AnyObject>.fromOpaque(info).release() }
+        }) else {
+            owner.release()
+            return nil
+        }
+        let flags = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        return CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: texture.bufferBytesPerRow, space: space, bitmapInfo: .init(rawValue: flags),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     private func output(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
@@ -295,6 +319,11 @@ import EBookLayout
             let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
             try Task.checkCancellation()
+            if hbAtlas, update == nil, let image = sharedImage(tile.texture) {
+                cache.state.withLock { $0.stats.sharedImages += 1 }
+                trace?.mark(.image)
+                return Output(image: image, tile: tile, sharesImageStorage: true)
+            }
             var pixels = Data(count: width * height * 4)
             trace?.mark(.pixels)
             let start = CFAbsoluteTimeGetCurrent()
@@ -412,7 +441,9 @@ import EBookLayout
 
     private func store(_ output: Output, for key: Key, adjacent: Bool) {
         guard let tile = output.tile else { return }
-        let cost = tile.texture.allocatedSize + output.image.bytesPerRow * output.image.height + key.imageBytes
+        let imageBytes = output.image.bytesPerRow * output.image.height
+        let textureBytes = tile.texture.buffer?.allocatedSize ?? tile.texture.allocatedSize
+        let cost = (output.sharesImageStorage ? max(textureBytes, imageBytes) : textureBytes + imageBytes) + key.imageBytes
         guard cost <= limit else { return }
         // A speculative result may replace older neighbors, never the visible page.
         if adjacent, let last = entries.last, last.cost > limit - cost { return }
