@@ -1,13 +1,76 @@
 import CoreGraphics
 import Foundation
-import PDFPageProgram
+import CoreText
+import Metal
+import PDFMVGRenderer
 
 // Only the host's error type is stubbed. Compile the actual recognition
 // implementation in isolation and audit the executable for PDFKit imports.
 enum ReaderFailure: Error { case unsupportedPDFEdit }
 
 @main struct PDFRecognitionCheck {
-    static func main() throws {
+    // Create a bitmap-only scan. Core Text is used only to draw the test fixture.
+    static func scanFixture() throws -> Data {
+        var box = CGRect(x: 0, y: 0, width: 640, height: 240)
+        let data = NSMutableData()
+        guard let bitmap = CGContext(data: nil, width: 640, height: 240, bitsPerComponent: 8, bytesPerRow: 640,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let consumer = CGDataConsumer(data: data),
+              let pdf = CGContext(consumer: consumer, mediaBox: &box, nil) else { throw PDFUnsupported("scan") }
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(box)
+        bitmap.setFillColor(gray: 0, alpha: 1)
+        bitmap.textPosition = CGPoint(x: 40, y: 136)
+        let title = NSAttributedString(string: "RAVEN", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 72, nil)
+        ])
+        CTLineDraw(CTLineCreateWithAttributedString(title), bitmap)
+        guard let image = bitmap.makeImage() else { throw PDFUnsupported("scan image") }
+        pdf.beginPDFPage(nil)
+        pdf.draw(image, in: box)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        return data as Data
+    }
+
+    static func scanInput(_ data: Data) async throws -> PDFOCRInput {
+        let reader = try PDFReadingDocument(data: data)
+        let renderer = try PDFMetalDocument(data: data)
+        let tile = try await renderer.render(page: 1, pixels: CGSize(width: 640, height: 240), includeAnnotations: false)
+        var bytes = Data(count: 640 * 240 * 4)
+        bytes.withUnsafeMutableBytes {
+            tile.texture.getBytes($0.baseAddress!, bytesPerRow: 640 * 4, from: MTLRegionMake2D(0, 0, 640, 240), mipmapLevel: 0)
+        }
+        guard let provider = CGDataProvider(data: bytes as CFData),
+              let image = CGImage(width: 640, height: 240, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 640 * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw PDFUnsupported("scan pixels")
+        }
+        return try await PDFOCRInput(page: 1, image: image, geometry: reader.geometry(1), words: reader.words(1))
+    }
+
+    static func main() async throws {
+        if let output = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+            let original = try scanFixture()
+            let input = try await scanInput(original)
+            let lines = try await ReaderPDFRecognition.recognizeForViewer(input)
+            guard input.words.isEmpty, lines.first?.text == "RAVEN" else { throw PDFUnsupported("Vision scan") }
+            let editor = try PDFEditingDocument(data: original)
+            try await editor.addOCR(lines, page: 1, expected: editor.revision)
+            let url = URL(fileURLWithPath: output).appendingPathComponent("scan-ocr.pdf")
+            try await editor.data.write(to: url, options: .atomic)
+            let reopened = try await scanInput(Data(contentsOf: url))
+            guard reopened.words.first?.text == "RAVEN", let bounds = reopened.words.first?.bounds,
+                  bounds.midY > 130, bounds.midX < 250,
+                  let originalPixels = input.image.dataProvider?.data, let newPixels = reopened.image.dataProvider?.data,
+                  originalPixels as Data == newPixels as Data,
+                  try await ReaderPDFRecognition.recognizeForViewer(reopened).isEmpty else {
+                throw PDFUnsupported("saved scan, coordinates or duplicate suppression")
+            }
+            print("MVG + Vision scan saved, reopened, identical pixels, no duplicate text")
+        }
         let profile = ReaderPDFRecognition.profile(for: ["en-US"])
         guard profile.cacheVersion == 4, profile.fallbacks.first?.cacheVersion == 3 else {
             throw PDFUnsupported("OCR cache migration")

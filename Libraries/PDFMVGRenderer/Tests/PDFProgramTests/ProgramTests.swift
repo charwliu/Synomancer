@@ -299,6 +299,81 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.text, "中")
     }
 
+    @MainActor func testRecognizeCurrentPageAndSave() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = fixture("", second: "")
+        try original.write(to: url)
+        let access = PDFViewerFileAccess {
+            try Data(contentsOf: url)
+        } write: { previous, edited, count in
+            guard previous == original, count == 2 else { throw PDFUnsupported("save baseline") }
+            try edited.write(to: url, options: .atomic)
+        }
+        let model = ViewerModel()
+        await model.open(url, initial: 2, access: access)
+        model.recognizePage { input in
+            guard input.page == 2, input.words.isEmpty else { throw PDFUnsupported("OCR target") }
+            return [PDFOCRLine(text: "Scan", start: CGPoint(x: 12, y: 40), end: CGPoint(x: 60, y: 40), height: 12)]
+        }
+        for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.canWrite && model.dirty)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        await model.save(access)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.dirty)
+        let reopened = try PDFReadingDocument(data: Data(contentsOf: url))
+        let first = try await reopened.words(1)
+        let second = try await reopened.words(2)
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertEqual(second.first?.text, "Scan")
+    }
+
+    @MainActor func testOCRRevisionAndRendering() async throws {
+        let original = fixture("BT /F 8 Tf 12 54 Td (AB) Tj ET", rotation: 90, baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: original)
+        let box = CGRect(x: 8, y: 10, width: 30, height: 24)
+        try await editor.apply([.init(page: 1, action: .square(box, width: 2, color: .red))],
+                               expected: editor.revision)
+        let before = try await ViewerRevision.load(editor)
+        let marked = try await before.image(1, width: 240)
+        let input = try await before.ocrInput(page: 1)
+        let displayed = try await before.image(1, width: 240)
+        func pixels(_ image: CGImage) throws -> Data {
+            try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        XCTAssertNotEqual(try pixels(marked), try pixels(input.image))
+        XCTAssertEqual(try pixels(marked), try pixels(displayed))
+        XCTAssertEqual(input.words.first?.text, "AB")
+        let start = CGPoint(x: 48, y: 160).applying(input.toPage)
+        let end = CGPoint(x: 144, y: 160).applying(input.toPage)
+        XCTAssertEqual(start.x, 48, accuracy: 0.001)
+        XCTAssertEqual(start.y, 22, accuracy: 0.001)
+        let line = PDFOCRLine(text: "中😀", start: start, end: end, height: 10)
+        try await editor.addOCR([line], page: 1, expected: before.id)
+        let after = try await ViewerRevision.load(editor)
+        let rendered = try await after.image(1, width: 240)
+        XCTAssertEqual(try pixels(marked), try pixels(rendered))
+        let matches = try await after.reader.find("中😀")
+        let match = try XCTUnwrap(matches.first)
+        let selection = try await after.reader.selection(from: match.start, to: match.end)
+        XCTAssertEqual(selection.first?.text, line.text)
+        XCTAssertEqual(selection.first?.quads.filter { !$0.visible }.count, 2)
+        do {
+            try await editor.addOCR([line], page: 1, expected: before.id)
+            XCTFail("accepted stale result")
+        } catch is PDFUnsupported {}
+        let invalid = PDFOCRLine(text: "invalid", start: start, end: start, height: 1)
+        XCTAssertThrowsError(try PDFOCRTextLayer.write(into: original, pages: [1: [line, invalid]]))
+        await editor.undo()
+        let undone = await editor.data
+        XCTAssertEqual(undone, before.copy.data)
+        await editor.redo()
+        let redone = await editor.data
+        XCTAssertEqual(redone, after.copy.data)
+    }
+
     @MainActor func testUnembeddedInvisibleCIDLayer() async throws {
         let content = "BT /F 10 Tf 3 Tr 12 45 Td <00010002> Tj ET"
         let data = fixture(content, ocr: true)

@@ -60,6 +60,7 @@ public actor PDFMetalDocument {
         let box: Int32
         let angle: Int32
         let pixels: CGSize
+        let includeAnnotations: Bool
     }
     private var last: (Key, CompiledScene)?
     private var prepared: PreparedScene?
@@ -84,14 +85,15 @@ public actor PDFMetalDocument {
 
     public func render(
         page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
-        pixels: CGSize, region: CGRect? = nil
+        pixels: CGSize, region: CGRect? = nil, includeAnnotations: Bool = true
     ) async throws -> RenderedTile {
         try Task.checkCancellation()
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
             throw PDFUnsupported("page index")
         }
         let geometry = try PageGeometry(page, box: box, rotation: rotation)
-        let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle, pixels: pixels)
+        let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle,
+                      pixels: pixels, includeAnnotations: includeAnnotations)
         let bounds = CGRect(origin: .zero, size: pixels)
         let rect = region ?? bounds
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -115,7 +117,8 @@ public actor PDFMetalDocument {
             if current != 1 { try await startup.value.releasePageResources() }
             try Task.checkCancellation()
             let list = try autoreleasepool {
-                try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels), pixels: pixels)
+                try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
+                                       includeAnnotations: includeAnnotations), pixels: pixels)
             }
             try Task.checkCancellation()
             scene = try await startup.value.compilePDF(list)

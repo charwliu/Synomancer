@@ -72,15 +72,26 @@ struct ViewerRevision: Sendable {
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 
+    func ocrInput(page: Int) async throws -> PDFOCRInput {
+        guard editor != nil, reader.allowsCopying else { throw PDFUnsupported("OCR permissions") }
+        let geometry = try await reader.geometry(page)
+        let size = geometry.size
+        let width = size.width * min(4, 2600 / max(size.width, size.height))
+        let words = try await reader.words(page)
+        let bitmap = try await image(page, width: width, includeAnnotations: false)
+        return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
+    }
+
     // A presentation copy of the completed MVG texture. The page never goes
     // through a system PDF drawing context, including on unsupported content.
-    func image(_ number: Int, width: CGFloat) async throws -> CGImage {
+    func image(_ number: Int, width: CGFloat, includeAnnotations: Bool = true) async throws -> CGImage {
         let size = sizes[number - 1]
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
         let w = max(1, Int(ceil(size.width * scale)))
         let h = max(1, Int(ceil(size.height * scale)))
-        let tile = try await renderer.render(page: number, pixels: CGSize(width: w, height: h))
+        let tile = try await renderer.render(page: number, pixels: CGSize(width: w, height: h),
+                                             includeAnnotations: includeAnnotations)
         try Task.checkCancellation()
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { raw in
@@ -198,6 +209,16 @@ struct ViewerRevision: Sendable {
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 jump = displayPage
             } catch { self.error = String(describing: error) }
+        }
+    }
+
+    func recognizePage(using recognize: @escaping PDFViewerRecognition) {
+        guard let revision = current else { return }
+        let page = displayPage
+        change { editor, id in
+            let lines = try await recognize(revision.ocrInput(page: page))
+            guard !lines.isEmpty else { throw PDFUnsupported("No new text detected") }
+            try await editor.addOCR(lines, page: page, expected: id)
         }
     }
 

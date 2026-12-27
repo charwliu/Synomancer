@@ -319,7 +319,9 @@ struct ReaderLibraryTests {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
-            let sample = try makeSourcePDF(in: root, "OCR.pdf", text: "Test")
+            let sample = try makeSourcePDF(in: root, "OCR.pdf", text: "Test", more: ["Page two"])
+            try checkSearchablePDF(sample)
+            try checkAuthoredPDFNoteAppearance(in: root)
             try checkPDFRecognitionRaster(source: sample)
             try await checkMixedPDFRecognition(root: root.appending(path: "Mixed"))
             try await checkPrivatePDFRecognition(root: root.appending(path: "Protected"))

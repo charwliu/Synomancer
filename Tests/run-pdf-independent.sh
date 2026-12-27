@@ -39,7 +39,7 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognit
     fi
 done
 "$bin/PDFCatalogCheck" "${files[@]}"
-"$bin/PDFRecognitionCheck" "${files[@]}"
+PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"

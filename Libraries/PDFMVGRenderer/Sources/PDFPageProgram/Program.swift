@@ -58,11 +58,12 @@ public struct PageProgram: Sendable {
         try self.init(page: page, geometry: geometry, cache: PageFontCache())
     }
 
-    package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil) throws {
+    package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+                 includeAnnotations: Bool = true) throws {
         self.geometry = geometry
         let engine = try Self.interpret(page, geometry, cache, pixels)
         let d = try require(page.dictionary)
-        if has(d, "Annots") {
+        if includeAnnotations, has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry)
         }
         for (face, batch) in engine.batches {

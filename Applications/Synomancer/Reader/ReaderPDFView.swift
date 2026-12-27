@@ -1842,7 +1842,8 @@ struct ReaderPDFView: View {
         presentedDocument
         #if canImport(PDFMVGRenderer)
         .sheet(item: $independentCopy) { request in
-            PDFViewer(file: request.source, initialPage: request.page) { _ in independentCopy = nil }
+            PDFViewer(file: request.source, initialPage: request.page,
+                      recognize: ReaderPDFRecognition.recognizeForViewer) { _ in independentCopy = nil }
                 .interactiveDismissDisabled()
                 #if os(macOS)
                 .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)

@@ -8,6 +8,10 @@ public struct PDFReadingLine: Sendable {
 }
 
 extension PDFReadingDocument {
+    public func words(_ number: Int) throws -> [PDFReadingLine] {
+        try text(number).fragments(geometry: geometry(number), words: true)
+    }
+
     /// Return fragments in content order. Keep widely separated columns
     /// independent so the consumer can impose its own reading order.
     public func lines(_ number: Int) throws -> [PDFReadingLine] {

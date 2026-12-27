@@ -126,7 +126,8 @@ struct ReaderBookView: View {
                 _ = try await store.saveReadingPDF(edited, book: book, revisionID: nil, pageCount: pages,
                                                    replacing: baseline)
             }
-            PDFViewer(file: file, initialPage: index + 1, access: access) { _ in
+            PDFViewer(file: file, initialPage: index + 1, access: access,
+                      recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 independentCopy = false
             }
             .id(book.generation)

@@ -2,12 +2,15 @@ import PDFPageProgram
 import SwiftUI
 import UniformTypeIdentifiers
 
+public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
+
 /// A standalone viewer exports through the document picker. A host may
 /// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
     let file: URL
     let access: PDFViewerFileAccess?
     let initialPage: Int
+    let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
     @State private var model = ViewerModel()
@@ -27,11 +30,13 @@ import UniformTypeIdentifiers
     @State private var showAnnotations = false
 
     public init(
-        file: URL, initialPage: Int = 1, access: PDFViewerFileAccess? = nil, onPage: @escaping (Int, Int) -> Void = { _, _ in },
+        file: URL, initialPage: Int = 1, access: PDFViewerFileAccess? = nil,
+        recognize: PDFViewerRecognition? = nil, onPage: @escaping (Int, Int) -> Void = { _, _ in },
         onClose: @escaping (Int) -> Void
     ) {
         self.file = file
         self.access = access
+        self.recognize = recognize
         self.initialPage = initialPage
         self.onPage = onPage
         self.onClose = onClose
@@ -232,6 +237,11 @@ import UniformTypeIdentifiers
                         Label("Rotate", systemImage: "rotate.right")
                     }
                     Menu {
+                        if let recognize, revision.reader.allowsCopying {
+                            Button("Recognize page text", systemImage: "text.viewfinder") {
+                                model.recognizePage(using: recognize)
+                            }
+                        }
                         Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
                         Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
                         Button("Duplicate page") { model.organize(.duplicate) }

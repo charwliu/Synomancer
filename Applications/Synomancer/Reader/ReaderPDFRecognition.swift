@@ -29,6 +29,12 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
     var glyphs: [Glyph]?
     var correction: Correction?
 
+    var ocrLine: PDFOCRLine {
+        let start = baseline?.start ?? CGPoint(x: bounds.minX, y: bounds.minY + bounds.height * 0.15)
+        return PDFOCRLine(text: text, start: start, end: baseline?.end ?? CGPoint(x: bounds.maxX, y: start.y),
+                          height: baseline?.height ?? bounds.height)
+    }
+
     func correcting(_ replacement: String, at date: Date = .now) -> Self? {
         let value = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.utf16.count <= 4_096, !value.contains(where: \.isNewline) else { return nil }
@@ -238,7 +244,22 @@ enum ReaderPDFRecognition {
     }
 
     private static func nativeTextRuns(on page: CGPDFPage, in region: CGRect) throws -> [NativeTextRun] {
-        try PDFReadingPage.nativeWords(on: page).compactMap { word in
+        try nativeTextRuns(PDFReadingPage.nativeWords(on: page), in: region)
+    }
+
+    @concurrent static func recognizeForViewer(_ input: PDFOCRInput) async throws -> [PDFOCRLine] {
+        let rect = CGRect(x: 0, y: 0, width: input.image.width, height: input.image.height).applying(input.toPage)
+        let image = PageImage(bitmap: input.image, target: rect, toPage: input.toPage)
+        let target = ReaderPDFRecognitionTarget(pageID: String(input.page), index: input.page - 1, region: nil)
+        let languages = UserDefaults.standard.string(forKey: "readerPDFRecognitionLanguages") ?? ""
+        let profile = profile(for: languages.split(separator: ",").map(String.init))
+        let lines = try scan(image, target: target, profile: profile)
+        let native = nativeTextRuns(input.words, in: rect)
+        return lines.flatMap { scannedFragments(of: $0, native: native) }.map(\.ocrLine)
+    }
+
+    private static func nativeTextRuns(_ words: [PDFReadingLine], in region: CGRect) -> [NativeTextRun] {
+        words.compactMap { word in
             guard word.bounds.intersects(region), !word.text.contains("\u{fffd}") else { return nil }
             return NativeTextRun(text: normalized(word.text), bounds: word.bounds)
         }

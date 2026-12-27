@@ -2,6 +2,8 @@ import CoreGraphics
 import CoreText
 import Foundation
 import PDFKit
+import struct PDFPageProgram.PDFOCRLine
+import enum PDFPageProgram.PDFOCRTextLayer
 
 struct ReaderPDFInsertedPages {
     private struct Name {
@@ -1059,63 +1061,15 @@ private struct PDFAppearanceCapture {
 
 enum ReaderPDFTextLayer {
     static func write(into source: Data, lines: [Int: [ReaderPDFRecognizedLine]]) throws -> Data {
-        guard !lines.isEmpty, source.count <= 256 * 1024 * 1024 else {
+        guard source.count <= 256 * 1024 * 1024, lines.keys.allSatisfy({ $0 >= 0 && $0 < Int.max }) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        var document = try IncrementalPDF(source: source)
-        let pages = try document.pages()
-        let characters = Set(lines.values.joined().flatMap { $0.text.unicodeScalars }).sorted()
-        guard !characters.isEmpty, characters.count < Int(UInt16.max) else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        let codes = Dictionary(uniqueKeysWithValues: characters.enumerated().map { ($0.element, $0.offset + 1) })
-        let font = document.appendFont(characters)
-        var attached = false
-        for index in lines.keys.sorted() {
-            guard pages.indices.contains(index), let recognized = lines[index] else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            let page = pages[index]
-            let name = "SynomancerOCR\(font.number)"
-            let text = contents(recognized, font: name, codes: codes)
-            guard !text.isEmpty else { continue }
-            try document.attach(text, font: font, named: name, to: page)
-            attached = true
-        }
-        guard attached else { throw ReaderFailure.unsupportedPDFEdit }
-        return try document.finish()
+        let pages = Dictionary(uniqueKeysWithValues: lines.map { ($0.key + 1, $0.value.map(\.ocrLine)) })
+        do { return try PDFOCRTextLayer.write(into: source, pages: pages) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ReaderFailure.unsupportedPDFEdit }
     }
 
-    private static func contents(_ lines: [ReaderPDFRecognizedLine], font: String,
-                                 codes: [UnicodeScalar: Int]) -> String {
-        let instructions = lines.compactMap { line -> String? in
-            let box = line.bounds
-            let start = line.baseline?.start ?? CGPoint(x: box.minX, y: box.minY + box.height * 0.15)
-            let end = line.baseline?.end ?? CGPoint(x: box.maxX, y: start.y)
-            let height = line.baseline?.height ?? box.height
-            let dx = end.x - start.x
-            let dy = end.y - start.y
-            let length = hypot(dx, dy)
-            let encoded = line.text.unicodeScalars.compactMap { codes[$0] }
-            guard !encoded.isEmpty, height > 0, length > 0,
-                  [start.x, start.y, height, length].allSatisfy({ $0.isFinite && abs($0) < 10_000_000 })
-            else { return nil }
-            let fontSize = max(height * 0.85, 0.01)
-            let scale = length / (CGFloat(encoded.count) * fontSize)
-            let cosine = dx / length
-            let sine = dy / length
-            let transform = [scale * cosine, scale * sine, -sine, cosine, start.x, start.y]
-                .map(number).joined(separator: " ")
-            let value = encoded.map { String(format: "%04X", $0) }.joined()
-            return "/\(font) \(number(fontSize)) Tf\n\(transform) Tm\n<\(value)> Tj"
-        }
-        guard !instructions.isEmpty else { return "" }
-        return "q\nBT\n3 Tr\n" + instructions.joined(separator: "\n") + "\nET\nQ\n"
-    }
-
-    private static func number(_ value: CGFloat) -> String {
-        String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
-    }
 }
 
 private struct PDFObjectReference: Hashable {
@@ -2107,36 +2061,6 @@ private struct IncrementalPDF {
         return pages
     }
 
-    mutating func appendFont(_ characters: [UnicodeScalar]) -> PDFObjectReference {
-        var mapping = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-        mapping += "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-        mapping += "/CMapName /SynomancerOCR def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
-        for lower in stride(from: 0, to: characters.count, by: 100) {
-            let upper = min(lower + 100, characters.count)
-            mapping += "\(upper - lower) beginbfchar\n"
-            for index in lower..<upper {
-                let target = String(characters[index]).utf16.map { String(format: "%04X", $0) }.joined()
-                mapping += "<\(String(format: "%04X", index + 1))> <\(target)>\n"
-            }
-            mapping += "endbfchar\n"
-        }
-        mapping += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
-        let unicode = append(stream(mapping))
-        let descriptor = append(Data("""
-            << /Type /FontDescriptor /FontName /Helvetica /Flags 4 /FontBBox [0 -200 1000 900]
-            /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
-            """.utf8))
-        let descendant = append(Data("""
-            << /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica
-            /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
-            /FontDescriptor \(descriptor.token) /CIDToGIDMap /Identity /DW 1000 >>
-            """.utf8))
-        return append(Data("""
-            << /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H
-            /DescendantFonts [\(descendant.token)] /ToUnicode \(unicode.token) >>
-            """.utf8))
-    }
-
     // Wrap the original streams so text, fonts, images and vector paths stay intact.
     mutating func resize(_ page: Page, crop: CGRect, size: CGSize) throws {
         let scale = min(size.width / crop.width, size.height / crop.height)
@@ -2201,42 +2125,6 @@ private struct IncrementalPDF {
             array.append(93)
             entries["Annots"] = array
         }
-        appended[page.reference] = serialize(entries)
-    }
-
-    mutating func attach(_ text: String, font: PDFObjectReference, named name: String, to page: Page) throws {
-        var resources = try page.resources.map { try dictionary($0) }?.mapValues(raw) ?? [:]
-        var fonts: [String: Data] = [:]
-        if let parent = page.resources, let value = try dictionary(parent)["Font"] {
-            fonts = try dictionary(value).mapValues(raw)
-        }
-        guard fonts[name] == nil else { throw ReaderFailure.unsupportedPDFEdit }
-        fonts[name] = Data(font.token.utf8)
-        resources["Font"] = serialize(fonts)
-        var entries = page.entries.mapValues(raw)
-        entries["Resources"] = serialize(resources)
-        var sequence = Data("[".utf8)
-        var overlayText = text
-        if let existing = page.entries["Contents"] {
-            let save = append(stream("q\n"))
-            sequence.append(Data("\(save.token) ".utf8))
-            // Contents arrays concatenate bytes. Terminate any trailing
-            // operator or comment before restoring the graphics state.
-            overlayText = "\nQ\n" + overlayText
-            if case .array(let streams) = try resolved(existing).kind {
-                for stream in streams {
-                    sequence.append(raw(stream))
-                    sequence.append(32)
-                }
-            } else {
-                guard case .reference = existing.kind else { throw ReaderFailure.unsupportedPDFEdit }
-                sequence.append(raw(existing))
-                sequence.append(32)
-            }
-        }
-        let overlay = append(stream(overlayText))
-        sequence.append(Data("\(overlay.token)]".utf8))
-        entries["Contents"] = sequence
         appended[page.reference] = serialize(entries)
     }
 
