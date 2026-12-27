@@ -53,6 +53,7 @@ import PDFPageProgram
                 else { throw PDFUnsupported("reverse drag") }
             }
             if let directory = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+                try await verifyLinks(doc, data: data, source: path, output: directory)
                 let editor = try PDFEditingDocument(data: data)
                 try await verifyCorrection(editor, source: path, output: directory, count: doc.count)
                 let page = try await doc.text(hit.start.page)
@@ -120,6 +121,43 @@ import PDFPageProgram
                 "pages", doc.count, "textPages", pages, "clusters", clusters, "unmapped", missing, "hits", hits.count,
                 "crossPage", crossing != nil)
         }
+    }
+
+    static func verifyLinks(_ doc: PDFReadingDocument, data: Data, source: String, output: String) async throws {
+        let geometry = try await doc.geometry(1)
+        let crop = geometry.userBounds
+        let bounds = CGRect(x: crop.midX.rounded(), y: crop.midY.rounded(), width: 24, height: 12)
+        let index = try await doc.annotations(1).filter {
+            $0.kind == "Link" && $0.bounds == bounds.applying(geometry.userToPage)
+        }.count
+        let moved = bounds.offsetBy(dx: 6, dy: 4)
+        guard let url = URL(string: "https://example.org/saved") else { throw PDFUnsupported("test URL") }
+        let added = try PDFEditingDocument.editingLinks(data, regions: [(1, bounds)], target: .web(url), replacing: nil)
+        let changed = try PDFEditingDocument.editingLinks(added, regions: [(1, moved)], target: .page(doc.count),
+                                                          replacing: (1, bounds, index))
+        let file = URL(fileURLWithPath: output).appendingPathComponent("links-" + URL(fileURLWithPath: source).lastPathComponent)
+        try changed.write(to: file, options: .withoutOverwriting)
+        let saved = try Data(contentsOf: file)
+        let reopened = try PDFReadingDocument(data: saved)
+        guard saved.starts(with: added), added.starts(with: data), reopened.count == doc.count else {
+            throw PDFUnsupported("link revision")
+        }
+        var count = 0
+        for n in 1...doc.count {
+            let old = try await doc.annotations(n).filter { $0.kind == "Link" }
+            var current = try await reopened.annotations(n).filter { $0.kind == "Link" }
+            if n == 1 {
+                guard let last = current.popLast(), last.link == .page(doc.count),
+                      last.bounds == moved.applying(geometry.userToPage) else {
+                    throw PDFUnsupported("new link")
+                }
+            }
+            guard current.map(\.link) == old.map(\.link), current.map(\.bounds) == old.map(\.bounds) else {
+                throw PDFUnsupported("authored link changed")
+            }
+            count += old.count
+        }
+        print("verified saved link and unchanged original links", count)
     }
 
     // Use a disposable revision to check a true content-stream edit.

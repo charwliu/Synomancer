@@ -190,7 +190,7 @@ enum ReaderPDFEditing {
 
         var usesIndependentReplay: Bool {
             switch self {
-            case .rotate, .move, .reorder, .blank, .delete, .retain, .insert: true
+            case .rotate, .move, .reorder, .blank, .delete, .retain, .insert, .link: true
             default: hasPreparedSnapshot
             }
         }

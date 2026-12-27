@@ -39,6 +39,8 @@ public enum PDFPageEdit: Sendable {
     case setChecked(index: Int, value: Bool)
     case link(in: CGRect, to: PDFReadingLink)
     case retarget(index: Int, to: PDFReadingLink)
+    /// A nil target keeps the complete authored destination or action.
+    case reshapeLink(index: Int, in: CGRect, to: PDFReadingLink?)
     case comment(index: Int, text: String)
     case move(index: Int, by: CGSize)
     case remove(index: Int)
@@ -323,8 +325,8 @@ public actor PDFEditingDocument {
         return try applying(edits, to: data.startIndex == 0 ? data : Data(data), calculation: nil)
     }
 
-    private static func applying(_ commands: [PDFEdit], to source: Data,
-                                 calculation: PDFFormCalculation?) throws -> Data {
+    static func applying(_ commands: [PDFEdit], to source: Data,
+                         calculation: PDFFormCalculation?, linkLanding: CGPoint? = nil) throws -> Data {
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
@@ -387,8 +389,8 @@ public actor PDFEditingDocument {
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                 case .link(let box, let link):
-                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page)))
-                case .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
+                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page), landing: linkLanding))
+                case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
                     }
@@ -413,12 +415,18 @@ public actor PDFEditingDocument {
                             throw PDFUnsupported("protected link")
                         }
                         switch edit.action {
+                        case .reshapeLink(_, let box, let link):
+                            let updated = try store.reshapeLink(annotation, box: box, geometry: PageGeometry(page),
+                                                                target: link, landing: linkLanding)
+                            if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                         case .retarget(_, let link):
                             let updated = try link.updating(annotation, store: store)
                             if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                         case .remove: entries[i] = nil
                         default: throw PDFUnsupported("link edit")
                         }
+                    } else if case .reshapeLink = edit.action {
+                        throw PDFUnsupported("not a link")
                     } else if case .retarget = edit.action {
                         throw PDFUnsupported("not a link")
                     } else if case .move(_, let delta) = edit.action {

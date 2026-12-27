@@ -2503,7 +2503,7 @@ actor ReaderLibrary {
             manifest = (edit.embeddedAnnotations ?? []).filter { surviving.contains($0.pageID) }
             try Self.checkEditableSnapshot(output, pages: pages, command: edit.command, manifest: manifest)
         } else {
-            (pages, manifest) = try replayPDFStructure(edit, input: input, output: output)
+            (pages, manifest) = try replayPDFOutline(edit, input: input, output: output)
         }
         let (hash, size) = try Self.hashBookFile(output)
         try Self.syncPDFEditFile(output)
@@ -2524,6 +2524,24 @@ actor ReaderLibrary {
               pages.count <= ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
         let updated: [String]
         switch edit.command {
+        case .link(let link):
+            func page(_ id: String) throws -> Int {
+                guard let index = order.indices[id] else { throw ReaderFailure.unsupportedPDFEdit }
+                return index + 1
+            }
+            guard link.regions.count <= 512 else { throw ReaderFailure.unsupportedPDFEdit }
+            let regions = try link.regions.map { (page: try page($0.pageID), bounds: $0.bounds) }
+            let previous = try link.replacing.map { (page: try page($0.pageID), bounds: $0.bounds, occurrence: $0.occurrence) }
+            let target: PDFReadingLink?
+            switch link.destination {
+            case .web(let url):
+                guard url.absoluteString.utf8.count <= 4096 else { throw ReaderFailure.unsupportedPDFEdit }
+                target = .web(url)
+            case .page(let id): target = .page(try page(id))
+            case nil: target = nil
+            }
+            return (pages, try PDFEditingDocument.editingLinks(data, regions: regions, target: target,
+                replacing: previous, preserveDestination: link.preservesDestination == true))
         case .rotate(let selected, let degrees):
             guard degrees == 90 || degrees == -90, !selected.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
             let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
@@ -2570,62 +2588,20 @@ actor ReaderLibrary {
         guard try verifiesManifest(manifest, pages: pages, source: source) else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
-    private func replayPDFStructure(_ edit: ReaderPendingPDFEdit, input: URL, output: URL)
+    private func replayPDFOutline(_ edit: ReaderPendingPDFEdit, input: URL, output: URL)
         throws -> ([String], [ReaderPDFEmbeddedAnnotation]) {
         let document = try Self.editablePDF(at: input, pages: edit.pages, command: edit.command)
-        guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
-        var insertedPages: ReaderPDFInsertedPages?
-        if case .link(let link) = edit.command, link.replacing != nil {
-            insertedPages = ReaderPDFInsertedPages(document: document, startingAt: 0)
-            if link.preservesDestination != true, let target = link.replacing,
-               let index = edit.pages.firstIndex(of: target.pageID), let page = document.page(at: index) {
-                let matches = page.annotations.enumerated().filter { $0.element.type == "Link" && $0.element.bounds == target.bounds }
-                if matches.indices.contains(target.occurrence) {
-                    insertedPages?.removePageLink(on: index, ordinal: matches[target.occurrence].offset)
-                }
-            }
+        guard edit.inserted == nil, case .outline(let change) = edit.command else {
+            throw ReaderFailure.unsupportedPDFEdit
         }
-        let outlineTargets: [ObjectIdentifier: ReaderPDFEditing.OutlineTarget] = if case .outline(let change) = edit.command {
-            ReaderPDFEditing.outlineTargets(in: document, before: change)
-        } else { [:] }
-        let change: ReaderPDFEditing.Change
-        switch edit.command {
-        case .link(let link): change = .link(link)
-        case .outline(let outline): change = .outline(outline)
-        default: throw ReaderFailure.unsupportedPDFEdit
-        }
-        let pages = try ReaderPDFEditing.apply(change, document: document, pageIDs: edit.pages)
-        let outlineEntries: [ReaderPDFEditing.OutlineEntry]?
-        if case .outline = edit.command {
-            var preserved = ReaderPDFInsertedPages(document: document, startingAt: 0)
-            ReaderPDFEditing.recordOutlineTargets(outlineTargets, in: document, into: &preserved)
-            insertedPages = preserved
-            outlineEntries = ReaderPDFEditing.outlineEntries(in: document)
-        } else { outlineEntries = nil }
-        if case .link(let link) = edit.command, link.preservesDestination == true,
-           let original = link.replacing, let region = link.regions.first,
-           let index = pages.firstIndex(of: original.pageID), let page = document.page(at: index) {
-            let bounds = try region.clipped(to: page)
-            insertedPages?.movePageLink(on: index, from: original.bounds, occurrence: original.occurrence, to: bounds)
-        } else if case .link(let link) = edit.command, case .page(let id) = link.destination,
-           let target = pages.firstIndex(of: id) {
-            var repairs = insertedPages ?? ReaderPDFInsertedPages()
-            for (id, regions) in Dictionary(grouping: link.regions, by: \.pageID) {
-                guard let index = pages.firstIndex(of: id), let page = document.page(at: index),
-                      page.annotations.count >= regions.count else { throw ReaderFailure.unsupportedPDFEdit }
-                let start = page.annotations.count - regions.count
-                for ordinal in start..<page.annotations.count {
-                    let annotation = page.annotations[ordinal]
-                    guard let destination = annotation.destination else { throw ReaderFailure.unsupportedPDFEdit }
-                    repairs.recordPageLink(on: index, ordinal: ordinal, bounds: annotation.bounds,
-                                           target: target, at: destination.point)
-                }
-            }
-            insertedPages = repairs
-        }
+        let targets = ReaderPDFEditing.outlineTargets(in: document, before: change)
+        let pages = try ReaderPDFEditing.apply(.outline(change), document: document, pageIDs: edit.pages)
+        var insertedPages = ReaderPDFInsertedPages(document: document, startingAt: 0)
+        ReaderPDFEditing.recordOutlineTargets(targets, in: document, into: &insertedPages)
+        let outlineEntries = ReaderPDFEditing.outlineEntries(in: document)
         let order = ReaderPDFPageOrder(pages)
         let manifest = (edit.embeddedAnnotations ?? []).filter { order.indices[$0.pageID] != nil }
-        if case .outline(.add(let label, let pageID, let after)) = edit.command, let outlineEntries,
+        if case .add(let label, let pageID, let after) = change,
            let index = order.indices[pageID],
            let data = try? ReaderPDFExportData.insertingOutline(in: input, title: label.trimmingCharacters(in: .whitespacesAndNewlines),
                                                                pageIndex: index, after: after, expected: outlineEntries) {
@@ -2635,7 +2611,7 @@ actor ReaderLibrary {
                                                    insertedPages: insertedPages)
         }
         let reopened = try Self.editablePDF(at: output, pages: pages, command: edit.command)
-        if let outlineEntries, outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {
+        if outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {
             throw ReaderFailure.unsupportedPDFEdit
         }
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),

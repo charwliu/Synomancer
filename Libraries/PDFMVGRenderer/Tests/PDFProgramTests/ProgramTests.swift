@@ -740,6 +740,60 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(tail.contains("/Dest "))
     }
 
+    @MainActor func testJournalLinksPreserveAuthoredViewsAndGeometry() async throws {
+        let source = fixture("", rotation: 90, annotation: """
+            /Annots [
+              << /Subtype /Link /Rect [12 20 32 30] /Dest [10 0 R /FitH 51] >>
+              << /Subtype /Link /Rect [12 20 32 30] /QuadPoints [12 30 32 30 12 20 32 20]
+                 /A << /S /GoTo /D [10 0 R /FitR 10 20 60 70] >> >>
+              << /Subtype /Link /F 128 /Rect [30 30 50 40] /Dest [10 0 R /Fit] >>
+            ]
+            """, second: "")
+        let box = CGRect(x: 12, y: 20, width: 20, height: 10)
+        let moved = CGRect(x: 20, y: 25, width: 40, height: 15)
+        let updated = try PDFEditingDocument.editingLinks(source, regions: [(1, moved)], target: .page(1),
+            replacing: (1, box, 1), preserveDestination: true)
+        XCTAssertTrue(updated.starts(with: source))
+        let tail = String(decoding: updated.dropFirst(source.count), as: UTF8.self)
+        XCTAssertTrue(tail.contains("/FitH 51"))
+        XCTAssertTrue(tail.contains("/FitR 10 20 60 70"))
+        XCTAssertTrue(tail.contains("20.000000 40.000000 60.000000 40.000000 20.000000 25.000000 60.000000 25.000000"))
+        let before = try await PDFReadingDocument(data: updated).annotations(1)
+        XCTAssertEqual(before.map(\.link), [.page(2), .page(2), .page(2)])
+        let url = URL(string: "https://example.com/new?q=%20")!
+        let changed = try PDFEditingDocument.editingLinks(updated, regions: [(1, box)], target: .web(url),
+                                                          replacing: (1, moved, 0))
+        let after = try await PDFReadingDocument(data: changed).annotations(1)
+        XCTAssertEqual(after.map(\.link), [.page(2), .web(url), .page(2)])
+        XCTAssertEqual(after[0].bounds, after[1].bounds)
+        let deleted = try PDFEditingDocument.editingLinks(changed, regions: [], target: nil, replacing: (1, box, 1))
+        let kept = try await PDFReadingDocument(data: deleted).annotations(1)
+        XCTAssertEqual(kept.map(\.link), [.page(2), .page(2)])
+        XCTAssertThrowsError(try PDFEditingDocument.editingLinks(deleted, regions: [], target: nil, replacing: (1, box, 1)))
+        XCTAssertThrowsError(try PDFEditingDocument.editingLinks(source, regions: [], target: nil,
+            replacing: (1, CGRect(x: 30, y: 30, width: 20, height: 10), 0)))
+        XCTAssertThrowsError(try PDFEditingDocument.editingLinks(source, regions: [(2, box)], target: .page(1),
+                                                                 replacing: (1, box, 0)))
+        XCTAssertThrowsError(try PDFEditingDocument.editingLinks(source, regions: [(1, box)], target: .page(3), replacing: nil))
+    }
+
+    @MainActor func testJournalLinksLandAtRotatedCropOrigin() async throws {
+        for (rotation, origin) in [(0, "8.000000 70.000000"), (90, "8.000000 10.000000"),
+                                   (180, "88.000000 10.000000"), (270, "88.000000 70.000000")] {
+            let source = fixture("", rotation: rotation, second: "")
+            let rect = CGRect(x: 6, y: 6, width: 18, height: 18)
+            let changed = try PDFEditingDocument.editingLinks(source, regions: [(1, rect), (2, rect)],
+                                                              target: .page(1), replacing: nil)
+            let tail = String(decoding: changed.dropFirst(source.count), as: UTF8.self)
+            XCTAssertEqual(tail.components(separatedBy: "/XYZ \(origin) null").count, 3)
+            let doc = try PDFReadingDocument(data: changed)
+            for page in 1...2 {
+                let links = try await doc.annotations(page)
+                XCTAssertEqual(links.first?.link, .page(1))
+            }
+        }
+    }
+
     @MainActor func testEditLinksAcrossPageMoves() async throws {
         let editor = try PDFEditingDocument(data: fixture("", rotation: 90, second: ""))
         let rect = CGRect(x: 6, y: 9, width: 28, height: 12)

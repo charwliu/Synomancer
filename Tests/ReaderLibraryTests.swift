@@ -8053,6 +8053,35 @@ struct ReaderLibraryTests {
         let remainingLinks = edited.page(at: 0)?.annotations.compactMap { ($0.action as? PDFActionURL)?.url }
         precondition(remainingLinks == [urls[1]])
 
+        let originalBytes = try Data(contentsOf: linked)
+        let deletionBytes = try Data(contentsOf: output)
+        precondition(deletionBytes.starts(with: originalBytes))
+        let moved = ReaderPDFPageContent.Region(pageID: pages[0], bounds: region.bounds.offsetBy(dx: 4, dy: 5))
+        let move = ReaderPDFPageContent.Link(regions: [moved], destination: .page(pages[0]),
+            replacing: .init(pageID: pages[0], bounds: region.bounds, occurrence: 0), preservesDestination: true)
+        let moveEdit = try await library.queuePDFEdit(.link(move), input: output, inserted: nil,
+            scope: book.generation, expectedParent: result.revision.id, pages: pages)
+        let movedRevision = try await library.commitPDFEdit(moveEdit).revision
+        let movedFile = try await library.file(for: movedRevision)
+        let movedBytes = try Data(contentsOf: movedFile)
+        precondition(movedBytes.starts(with: deletionBytes))
+        let movedDoc = PDFDocument(url: movedFile)!
+        let movedLink = movedDoc.page(at: 0)!.annotations.first!
+        precondition(movedLink.bounds == moved.bounds && (movedLink.action as? PDFActionURL)?.url == urls[1])
+        let retarget = ReaderPDFPageContent.Link(regions: [region], destination: .page(pages[1]),
+            replacing: .init(pageID: pages[0], bounds: moved.bounds, occurrence: 0))
+        let retargetEdit = try await library.queuePDFEdit(.link(retarget), input: movedFile, inserted: nil,
+            scope: book.generation, expectedParent: movedRevision.id, pages: pages)
+        let retargetRevision = try await library.commitPDFEdit(retargetEdit).revision
+        let finalFile = try await library.file(for: retargetRevision)
+        let finalBytes = try Data(contentsOf: finalFile)
+        precondition(finalBytes.starts(with: movedBytes))
+        let finalDoc = PDFDocument(url: finalFile)!
+        let changedLink = finalDoc.page(at: 0)!.annotations.first!
+        precondition(changedLink.bounds == region.bounds)
+        precondition((changedLink.action as? PDFActionGoTo)?.destination.page === finalDoc.page(at: 1))
+        print("Verified incremental deletion, movement and retargeting of overlapping links")
+
         let target = ReaderPDFRecognitionTarget(pageID: pages[0], index: 0, region: nil)
         let profile = ReaderPDFRecognition.profile(for: ["en-US"])
         let key = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: target, profile: profile)

@@ -412,6 +412,8 @@ import PDF
 
 书库的删除页和仅保留选中页通过 [PageRemoval](../PDFMVGRenderer/Sources/PDFObjectStore/PageRemoval.swift) 一次提交一个增量修订。保留页延续原来的页对象、页标识和标签，清单只保留仍在文档中的批注。移除指向已删页的打开动作、命名目标、内部链接和目录叶项，有保留子项的目录标题保留层级并取消失效跳转。重开后遍历当前目录可达对象，发现仍指向已删页或其批注的引用时拒绝发布。删除含表单控件、页面动作或文章线程的页面暂不支持。增量修订保留原始字节，不能用作脱敏或安全删除。独立窗口的单页删除仍采用较严格的拒绝悬空引用策略。
 
+书库的[链接编辑](../PDFMVGRenderer/Sources/PDFPageProgram/LinkEditing.swift)在恢复队列时按稳定页标识、PDF 用户空间矩形和同位置序号找到原链接。新建页内链接按目标页旋转方向和裁切框左上角写入 XYZ，网址只接受不带凭据的 HTTP 或 HTTPS。改写目标时保留批注位置和层叠次序，移动或缩放同步调整 Rect 与 QuadPoints，保持原始动作和命名目标。锁定、隐藏、带附加动作或结构树关联的链接拒绝修改。无需分离批注或保存表单时，窗口直接提交已核对身份的源文件。书库队列的旧 PDFKit 结构重放只剩目录编辑。运行 `bash Tests/run-reader-library-tests.sh --pdf-editing-gaps` 核对重叠链接，`bash Tests/run-pdf-independent.sh` 逐页核对样书链接和重开结果。
+
 书库的跨文档插页使用 [PageInsertion](../PDFMVGRenderer/Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。结构树、文章线程及外部文件流等不支持的结构会限制插入。书库合并导出和旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
 
 [PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。

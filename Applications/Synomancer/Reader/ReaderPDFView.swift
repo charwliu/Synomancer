@@ -8176,8 +8176,7 @@ struct ReaderPDFView: View {
             guard selectedPageLink == target, let index = pageOrder.indices[target.pageID],
                   let page = document?.page(at: index) else { return }
             let matches = page.annotations.filter { $0.type == "Link" && $0.bounds == target.bounds }
-            guard !matches.isEmpty else { return }
-            selectedPageLink = .init(pageID: target.pageID, bounds: target.bounds, occurrence: matches.count - 1)
+            guard matches.indices.contains(target.occurrence) else { return }
             savedPageLinkDestination = linkDestination
             refreshPageLinkHighlights()
             if !pageLinkDestinationFocused { saveSelectedPageLinkDestination() }
@@ -8538,11 +8537,19 @@ struct ReaderPDFView: View {
         let region = ReaderPDFPageContent.Region(pageID: target.pageID, bounds: bounds)
         let edit = ReaderPDFPageContent.Link(regions: [region], destination: .page(target.pageID),
                                              replacing: target, preservesDestination: true)
+        // The independent writer keeps the link in its original position, even when rectangles overlap.
+        let links = page.annotations.filter { $0.type == "Link" }
+        let matches = links.indices.filter { links[$0].bounds == target.bounds }
+        guard matches.indices.contains(target.occurrence) else { return }
+        let ordinal = matches[target.occurrence]
         pendingPageLinkBounds = bounds
         performEdit(.link(edit), onSuccess: {
             guard selectedPageLink == target, let page = document?.page(at: index) else { return }
-            let moved = page.annotations.filter { $0.type == "Link" && $0.bounds == bounds }
-            selectedPageLink = moved.isEmpty ? nil : .init(pageID: target.pageID, bounds: bounds, occurrence: moved.count - 1)
+            let moved = page.annotations.filter { $0.type == "Link" }
+            guard moved.indices.contains(ordinal) else { selectedPageLink = nil; return }
+            let savedBounds = moved[ordinal].bounds
+            let occurrence = moved.prefix(ordinal).filter { $0.bounds == savedBounds }.count
+            selectedPageLink = .init(pageID: target.pageID, bounds: savedBounds, occurrence: occurrence)
             if !pageLinkDestinationFocused { saveSelectedPageLinkDestination() }
         }, onFinish: { pendingPageLinkBounds = nil })
     }
@@ -12370,11 +12377,14 @@ struct ReaderPDFView: View {
                 let fallback = (revision?.embeddedAnnotations ?? []).filter {
                     pendingSnapshotAnnotations.contains($0.id)
                 }
-                // An outline move needs no new PDFKit snapshot when the on-disk pages
-                // already match the input. The library copies and verifies that file off the main actor.
+                // Reuse the verified source when no unsaved widget or annotation needs serialization.
+                let useSource: Bool = switch change {
+                case .outline(.relocate), .link: true
+                default: false
+                }
                 let editInput: URL
                 let identity: ReaderFileIdentity?
-                if case .outline(.relocate) = change, !hasForms, !removedOriginalAnnotations,
+                if useSource, !hasForms, !removedOriginalAnnotations,
                    revision?.embeddedAnnotations?.isEmpty != false, fallback.isEmpty,
                    let source = document.documentURL {
                     editInput = source
