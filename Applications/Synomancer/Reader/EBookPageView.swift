@@ -164,7 +164,17 @@ struct EBookPageView: View {
             let size = viewportCrop?.size ?? layout.pages[index].size
             if let table {
                 ZStack(alignment: .topLeading) {
-                    Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme))
+                    // The table surface stays fragment-local for gestures and accessibility.
+                    // Paint both leaves once in spread coordinates behind that surface.
+                    if let spreadCompanion {
+                        Canvas { graphics, _ in
+                            graphics.withCGContext { drawSpread(spreadCompanion, in: $0, fillsPaper: true) }
+                        }
+                        .allowsHitTesting(false)
+                    }
+                    (artworkDrawnBySpread || spreadCompanion != nil ? Color.clear
+                        : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme)))
+                        .contentShape(Rectangle())
                         .onTapGesture { onBlankHit?() }
                         #if os(iOS)
                         .gesture(DragGesture(minimumDistance: 24).onEnded { drag in
@@ -185,9 +195,17 @@ struct EBookPageView: View {
         }
     }
 
+    private var interactionPage: Self {
+        guard table != nil, spreadCompanion != nil else { return self }
+        var overlay = self
+        overlay.spreadCompanion = nil
+        overlay.artworkDrawnBySpread = true
+        return overlay
+    }
+
     @ViewBuilder
     private func platformPage(size: CGSize) -> some View {
-        let surface = EBookPlatformPage(page: self)
+        let surface = EBookPlatformPage(page: interactionPage)
             .frame(width: size.width, height: size.height)
         if table != nil {
             surface.accessibilityActions { pageActions() }
@@ -404,16 +422,20 @@ struct EBookPageView: View {
             }
     }
 
+    private func drawSpread(_ spreadCompanion: SpreadCompanion, in context: CGContext, fillsPaper: Bool) {
+        let leading = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
+                                      rubyMatch: rubyMatch, fillsPaper: fillsPaper)
+        let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
+                                        selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
+                                        fillsPaper: false)
+        ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
+                                         EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
+    }
+
     fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
         let crop = table == nil ? viewportCrop : nil
         if let spreadCompanion {
-            let leading = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
-                                          rubyMatch: rubyMatch, fillsPaper: fillsPaper)
-            let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
-                                            selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
-                                            fillsPaper: false)
-            ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
-                                             EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
+            drawSpread(spreadCompanion, in: context, fillsPaper: fillsPaper)
         } else if !artworkDrawnBySpread {
             let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
                                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)

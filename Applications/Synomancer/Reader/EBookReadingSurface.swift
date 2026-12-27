@@ -161,7 +161,7 @@ struct EBookReadingSurface: View {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
                         let continuation = session.visibleContinuation
-                        let companion = spreadCompanion(in: layout, at: session.pageIndex, continuation: continuation)
+                        let companion = spreadCompanion(continuation)
                         ZStack(alignment: .topLeading) {
                             pageContent(layout, index: session.pageIndex, spreadCompanion: companion)
                             if let continuation {
@@ -411,10 +411,9 @@ struct EBookReadingSurface: View {
             .overlay { bookmarkCorners(in: layout, page: index, crop: crop) }
     }
 
-    private func spreadCompanion(in layout: EBookLayout, at index: Int, continuation: EBookLayout.Continuation?)
+    private func spreadCompanion(_ continuation: EBookLayout.Continuation?)
         -> EBookPageView.SpreadCompanion? {
-        guard let continuation, continuation.isChapterOpening, layout.pages[index].table == nil,
-              continuation.layout.pages.first?.table == nil else { return nil }
+        guard let continuation, continuation.isChapterOpening else { return nil }
         let next = continuation.layout
         let markup = pageMarkup(in: next)
         return .init(layout: next, crop: continuation.frame, selection: markup.selection,

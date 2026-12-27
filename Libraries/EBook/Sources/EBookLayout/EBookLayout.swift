@@ -1095,7 +1095,7 @@ public final class EBookLayout {
             }
             let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
             let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
-            if let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty,
+            if let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty || writingMode == .horizontal,
                let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size, mode: writingMode,
                                                before: min(firstTable ?? end, pageStart ?? end, authoredBreaks.first ?? end)) {
                 prefix.append(page)
@@ -1115,6 +1115,7 @@ public final class EBookLayout {
                 return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
                                          mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
                                          inlineTables: paged || typography.writingMode != .horizontal,
+                                         openingLeaf: range.lowerBound == 0 && typography.writingMode != .horizontal ? openingLeaf : nil,
                                          continuedCaption: continuedCaption)
             }
             var breaks = Set(authoredBreaks.filter { $0 > max(start, continuation ?? start) })
@@ -1360,7 +1361,6 @@ public final class EBookLayout {
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         guard bounds.count == 2, page.fixedDrawing == nil, page.image == nil,
               page.spanningImages.isEmpty, page.continuedCaption == nil else { return [(0.5, nil)] }
-        if page.table != nil { return [(bounds[0].midX / page.size.width, nil)] }
         let leaves: [(center: CGFloat, firstLine: Int?)] = bounds.compactMap { slot in
             let first = page.columns.lazy.flatMap(\.lines).filter {
                 slot.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
@@ -1368,7 +1368,8 @@ public final class EBookLayout {
             let image = page.floatingImages.contains { slot.intersects($0.rect) }
                 || page.followingIllustration.map { slot.intersects($0.placement.rect) } == true
             let continuation = includesContinuation && page.continuation?.frame.intersects(slot) == true
-            guard first != nil || image || continuation else { return nil }
+            let table = page.table.map { slot.intersects($0.frame) } == true
+            guard first != nil || image || table || continuation else { return nil }
             return (slot.midX / page.size.width, first)
         }
         return leaves.isEmpty ? [(0.5, nil)] : leaves
@@ -4266,7 +4267,7 @@ public final class EBookLayout {
     private static func paginate(_ tables: [EBookTable], in chapter: EBookChapter, text: EBookLayoutText,
                                  css: EBookCSS, bounds: [CGRect], mode: EBookWritingMode,
                                  axes: [[Int]: EBookTableAxes], viewport: CGSize, range chapterRange: Range<Int>,
-                                 inlineTables: Bool, continuedCaption: Int?) throws -> [Page] {
+                                 inlineTables: Bool, openingLeaf: CGRect?, continuedCaption: Int?) throws -> [Page] {
         var pages: [Page] = []
         let start = chapterRange.lowerBound
         var offset = start
@@ -4274,12 +4275,24 @@ public final class EBookLayout {
         let setter = CTFramesetterCreateWithAttributedString(text.flowText)
         let captionSetter = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
 
+        // Only the opening fragment shares the previous chapter's spread.
+        var firstSlot: CGRect { pages.isEmpty ? openingLeaf ?? bounds[0] : bounds[0] }
+        var lastBounds: [CGRect] {
+            if pages.count == 1, let openingLeaf { return [openingLeaf] }
+            return bounds
+        }
+
         func appendText(endingAt end: Int) throws {
             guard offset < end, !string.substring(with: NSRange(offset..<end)).allSatisfy(\.isWhitespace) else { return }
             let usesMixedModes = text.horizontalBlocks.contains { $0.range.overlaps(offset..<end) }
+            if pages.isEmpty, let openingLeaf, !usesMixedModes,
+               let opening = try openingPage(text, in: openingLeaf, viewport: viewport, mode: mode, before: end) {
+                pages.append(opening)
+                offset = opening.layoutRange.upperBound
+            }
             if let index = pages.indices.last, !pages[index].inlineTables.isEmpty, !usesMixedModes,
                text.nextSpan(in: offset..<end) == nil {
-                let available = remainingTableColumns(in: pages[index], bounds: bounds, mode: mode)
+                let available = remainingTableColumns(in: pages[index], bounds: lastBounds, mode: mode)
                 let fitted = try fillColumns(setter, captionSetter: captionSetter, layoutText: text, string: string,
                                              range: offset..<end, bounds: available, mode: mode,
                                              pageHeight: viewport.height, allowClippedLine: false)
@@ -4292,7 +4305,8 @@ public final class EBookLayout {
             }
             if offset < end {
                 if usesMixedModes {
-                    pages += try paginateMixedWritingModes(text, bounds: bounds, mode: mode, viewport: viewport, range: offset..<end)
+                    pages += try paginateMixedWritingModes(text, bounds: bounds, mode: mode, viewport: viewport, range: offset..<end,
+                                                          openingLeaf: pages.isEmpty ? openingLeaf : nil)
                 } else {
                     pages += try paginate(text, bounds: bounds, mode: mode, viewport: viewport, range: offset..<end,
                                           continuedCaption: offset == start ? continuedCaption : nil)
@@ -4307,13 +4321,13 @@ public final class EBookLayout {
         func appendInline(_ fragment: EBookTableLayout.Fragment, range: Range<Int>) {
             // Follow the previous text in the current column before advancing to the next.
             if let index = pages.indices.last, pages[index].table == nil, pages[index].continuedCaption == nil,
-               let slot = remainingTableColumns(in: pages[index], bounds: bounds, mode: mode)
+               let slot = remainingTableColumns(in: pages[index], bounds: lastBounds, mode: mode)
                 .first(where: { fragment.height <= $0.height && fragment.width <= $0.width + 0.5 }) {
                 placeInlineTable(fragment, at: position(in: slot, width: fragment.width), on: &pages[index])
                 pages[index].layoutRange = pages[index].layoutRange.lowerBound..<range.upperBound
             } else {
                 var page = Page(size: viewport, columns: [], layoutRange: range)
-                placeInlineTable(fragment, at: position(in: bounds[0], width: fragment.width), on: &page)
+                placeInlineTable(fragment, at: position(in: firstSlot, width: fragment.width), on: &page)
                 pages.append(page)
             }
         }
@@ -4337,7 +4351,7 @@ public final class EBookLayout {
             }
             for fragment in try layout.fragments(height: capacity.height) {
                 let visible = CGSize(width: min(fragment.width, slot.width), height: min(fragment.height, slot.height))
-                let rect = CGRect(origin: position(in: slot, width: visible.width), size: visible)
+                let rect = CGRect(origin: position(in: firstSlot, width: visible.width), size: visible)
                 pages.append(Page(size: viewport, columns: [], layoutRange: range,
                                   table: TablePage(fragment: fragment, whole: whole, frame: rect)))
             }
@@ -4490,10 +4504,16 @@ public final class EBookLayout {
     private static func chapterContinuation(after page: Page, chapter: EBookChapter,
                                             in package: any LayoutPublication, configuration: Configuration,
                                             bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
+        func fits(_ part: Page, in slot: CGRect) -> Bool {
+            if let table = part.table {
+                return mode != .horizontal && !table.needsScroll && slot.contains(table.frame)
+            }
+            return !part.columns.isEmpty && part.columns.allSatisfy { slot.contains($0.bounds) }
+                && part.inlineTables.allSatisfy { slot.contains($0.frame) }
+        }
         guard package is any ChapterFlowPublication, bounds.count == 2,
-              page.table == nil, page.continuedCaption == nil, page.followingIllustration == nil,
-              page.spanningImages.isEmpty, !page.columns.isEmpty,
-              page.columns.allSatisfy({ bounds[0].contains($0.bounds) }),
+              page.continuedCaption == nil, page.followingIllustration == nil,
+              page.spanningImages.isEmpty, fits(page, in: bounds[0]),
               let leaf = remainingTableColumns(in: page, bounds: bounds, mode: mode).last, leaf == bounds[1],
               let section = package.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { package.spine[$0].isLinear }),
               configuration.canJoinPreviousPage(section),
@@ -4502,8 +4522,8 @@ public final class EBookLayout {
               let images = try? measureImages(reflowImages(in: following), in: package),
               let layout = try? EBookLayout(package: package, chapter: following, configuration: configuration,
                                                  imageDimensions: images, previous: nil, openingLeaf: leaf),
-              layout.writingMode == mode, layout.openingLeaf == leaf, let first = layout.pages.first, first.table == nil,
-              !first.columns.isEmpty, first.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
+              layout.writingMode == mode, layout.openingLeaf == leaf, let first = layout.pages.first,
+              fits(first, in: leaf) else { return nil }
         return Continuation(layout: layout, frame: leaf, isChapterOpening: true)
     }
 

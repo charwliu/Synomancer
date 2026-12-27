@@ -49,12 +49,15 @@ import EBookLayout
         try Task.checkCancellation()
         guard leading.isValid, following.isValid else { throw EBookError.invalidIndex }
         let leadingPage = leading.layout.pages[leading.index]
-        guard let continuation = leadingPage.continuation, continuation.isChapterOpening,
+        guard !leading.tableOnly, !following.tableOnly,
+              let continuation = leadingPage.continuation, continuation.isChapterOpening,
               continuation.layout === following.layout, following.index == 0,
               leading.layout.writingMode == following.layout.writingMode,
               leadingPage.size == following.layout.pages[0].size,
               leading.layout.chapter.spineIndex < following.layout.chapter.spineIndex else { return nil }
-        let firstFrame = leadingPage.columns.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }
+        var firstFrame = leadingPage.table?.frame ?? .null
+        for column in leadingPage.columns { firstFrame = firstFrame.union(column.bounds) }
+        for table in leadingPage.inlineTables { firstFrame = firstFrame.union(table.frame) }
         let secondFrame = continuation.frame
         let bounds = CGRect(origin: .zero, size: leadingPage.size)
         guard !firstFrame.isEmpty, !secondFrame.isEmpty, bounds.contains(firstFrame), bounds.contains(secondFrame),

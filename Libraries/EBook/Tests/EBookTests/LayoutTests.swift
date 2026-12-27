@@ -420,10 +420,6 @@ extension LayoutTests {
 
     @MainActor
     func testCrossChapterSpreadSnapshots() async throws {
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let system = SystemPageRenderer()
-        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
-        let coordinator = EBookTextSpreadRenderer(system: { try system.render($0) }, mvg: metal.render)
         let cases: [(Bool, String?, Bool)] = [
             (false, nil, false), (true, nil, false),
             (true, "vertical-rl", false), (false, "vertical-lr", false),
@@ -434,132 +430,214 @@ extension LayoutTests {
             let chapter = leading.layout.chapter, next = following.layout.chapter
             let leadingSpeech = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: vertical == nil ? "signal fires" : "信号火")))
             let followingSpeech = try XCTUnwrap(Range((next.text.string as NSString).range(of: vertical == nil ? "The tide moves quietly" : "潮水静静")))
-            func page(_ native: EBookNativePage, speaking range: Range<Int>?) -> EBookNativePage {
-                let marks: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
-                return .init(layout: native.layout, index: native.index, selection: native.selection,
-                             highlights: marks, fillsPaper: native.fillsPaper)
-            }
-            let readingFirst = page(leading, speaking: leadingSpeech)
-            let readingNext = page(following, speaking: followingSpeech)
-            let full = try XCTUnwrap(EBookTextSpreadSnapshot(leading: readingFirst, following: following))
-            let advanced = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: readingNext))
-            let unspoken = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: following))
-            XCTAssertNil(try EBookTextSpreadSnapshot(leading: following, following: leading))
-            XCTAssertEqual(full.leaves.map(\.spineIndex), [0, 1])
-            let first = full.leaves[0], second = full.leaves[1]
-            XCTAssertTrue(first.frame.intersection(second.frame).isEmpty)
-            XCTAssertEqual(first.frame.midX > second.frame.midX, rtl)
-            let physicalLeft = rtl ? second.frame : first.frame, physicalRight = rtl ? first.frame : second.frame
-            XCTAssertNil(full.locate(CGPoint(x: (physicalLeft.maxX + physicalRight.minX) / 2, y: first.frame.midY)))
-            XCTAssertNil(full.locate(CGPoint(x: -1, y: first.frame.midY)))
-            let selection = try XCTUnwrap(full.chapterSelection)
-            XCTAssertEqual(selection.start.spineIndex, 0)
-            XCTAssertEqual(selection.end.spineIndex, 1)
-            XCTAssertEqual(selection.start.offset, leading.selection?.lowerBound)
-            XCTAssertEqual(selection.end.offset, following.selection?.upperBound)
-            XCTAssertEqual(chapter.logicalPoint(for: selection.start.cfi, affinity: .after), selection.start.offset)
-            XCTAssertEqual(next.logicalPoint(for: selection.end.cfi, affinity: .before), selection.end.offset)
-            XCTAssertNil(chapter.logicalPoint(for: selection.end.cfi, affinity: .before))
-            XCTAssertNil(next.logicalPoint(for: selection.start.cfi, affinity: .after))
-            let crop = CGRect(x: 12.5, y: 6.5, width: 815, height: 310)
-            let cropped = try XCTUnwrap(EBookTextSpreadSnapshot(leading: readingFirst, following: following,
-                                                               crop: crop, pixelsPerPoint: 2))
-            XCTAssertEqual(cropped.chapterSelection?.start.cfi, selection.start.cfi)
-            XCTAssertEqual(cropped.chapterSelection?.end.cfi, selection.end.cfi)
-            for (i, native) in [leading, following].enumerated() {
-                let leaf = full.leaves[i]
-                let nativeChapter = native.layout.chapter
-                let range = try XCTUnwrap(native.selection)
-                XCTAssertEqual(nativeChapter.logicalRange(for: try XCTUnwrap(leaf.selectionCFI)), range)
-                XCTAssertEqual(nativeChapter.logicalPoint(for: try XCTUnwrap(leaf.pageStartCFI), affinity: .after),
-                               native.layout.logicalRange(onPage: native.index)?.lowerBound)
-                let actual = native.layout.selectionRects(for: range, onPage: native.index)
-                XCTAssertEqual(leaf.selectionRects, actual.map { $0.intersection(leaf.frame) }.filter { !$0.isEmpty })
-                let anchorRect = try XCTUnwrap(leaf.selectionRects.first)
-                let point = CGPoint(x: anchorRect.midX, y: anchorRect.midY)
-                let hit = try XCTUnwrap(cropped.locate(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)))
-                XCTAssertEqual(hit.leaf.spineIndex, leaf.spineIndex)
-                XCTAssertEqual(hit.leaf.pageIndex, native.index)
-                XCTAssertEqual(hit.pagePoint.x, point.x, accuracy: 0.01)
-                XCTAssertEqual(hit.pagePoint.y, point.y, accuracy: 0.01)
-                let text = try XCTUnwrap(native.layout.hit(at: hit.pagePoint, onPage: hit.leaf.pageIndex))
-                XCTAssertTrue(range.contains(text.logicalOffset))
-            }
-            XCTAssertFalse(full.leaves[0].highlightRects.flatMap { $0 }.isEmpty)
-            XCTAssertTrue(full.leaves[1].highlightRects.isEmpty)
-            XCTAssertTrue(advanced.leaves[0].highlightRects.isEmpty)
-            XCTAssertFalse(advanced.leaves[1].highlightRects.flatMap { $0 }.isEmpty)
-            if mixed {
-                for (index, native) in [readingFirst, readingNext].enumerated() {
-                    let leaf = (index == 0 ? full : advanced).leaves[index]
-                    let columns = native.layout.pages[native.index].columns
-                    let block = try XCTUnwrap(columns.first { $0.lines.first?.mode == .horizontal })
-                    let verticalColumn = try XCTUnwrap(columns.first { $0.lines.first?.mode == native.layout.writingMode })
-                    XCTAssertEqual(block.bounds.width, 228, accuracy: 0.01)
-                    XCTAssertEqual(block.bounds.midX < (try XCTUnwrap(verticalColumn.lines.first)).bounds.midX, rtl)
-                    let mark = try XCTUnwrap(leaf.highlightRects.first?.first)
-                    XCTAssertTrue(block.bounds.contains(mark))
-                    XCTAssertGreaterThan(mark.width, mark.height)
-                    let point = CGPoint(x: mark.midX, y: mark.midY)
-                    XCTAssertTrue(leaf.selectionRects.contains { $0.contains(point) })
-                    let position = try XCTUnwrap(cropped.locate(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)))
-                    XCTAssertEqual(position.leaf.spineIndex, index)
-                    let offset = try XCTUnwrap(native.layout.hit(at: position.pagePoint, onPage: native.index)).logicalOffset
-                    XCTAssertTrue((index == 0 ? leadingSpeech : followingSpeech).contains(offset))
-                }
-            }
-            let defaultOutput = try await EBookTextSpreadRenderer(system: { try system.render($0) }).render(full)
-            guard case .system = defaultOutput.path else { return XCTFail("System should be the default") }
-            let systemBytes = try rgba(defaultOutput.output)
-            let width = defaultOutput.output.width, height = defaultOutput.output.height
-            let nativeDraw = EBookDisplayRenderer(system: system)
-            let viaSheets = try rgba(width, height) { context in
-                context.translateBy(x: 0, y: CGFloat(height))
-                context.scaleBy(x: 1, y: -1)
-                XCTAssertTrue(nativeDraw.draw([EBookRenderSheet(page: readingFirst),
-                                               EBookRenderSheet(page: following,
-                                                                clip: leading.layout.pages[leading.index].continuation?.frame)],
-                                             in: context))
-            }
-            XCTAssertEqual(viaSheets, systemBytes)
             let direction = (mixed ? "mixed " : "") + (vertical ?? (rtl ? "RTL" : "LTR"))
-            let legacy = try rgba(width, height) { context in
-                context.translateBy(x: 0, y: CGFloat(height))
-                context.scaleBy(x: 1, y: -1)
-                system.draw(readingFirst, in: context)
-                context.clip(to: second.frame)
-                system.draw(following, in: context)
-            }
-            assertFixedPixels(legacy, systemBytes, label: "\(direction) cross-chapter native")
-            for snapshot in [full, cropped] {
-                let result = try await coordinator.render(snapshot)
-                guard case .mvg = result.path else { return XCTFail("Unexpected spread fallback") }
-                assertFixedPixels(try rgba(system.render(snapshot)), try rgba(result.output),
-                                  label: "\(direction) cross-chapter \(snapshot.pixelsPerPoint)× system/Metal")
-            }
-            let silent = try await coordinator.render(unspoken)
-            let advancedResult = try await coordinator.render(advanced)
-            guard case .mvg = silent.path, case .mvg = advancedResult.path else { return XCTFail("Unexpected speech fallback") }
-            let previousResult = try await coordinator.render(full)
-            guard case .mvg = previousResult.path else { return XCTFail("Unexpected speech fallback") }
-            let silentMetal = try rgba(silent.output)
-            for (withSpeech, withoutSpeech, activeLeaf) in [
-                (systemBytes, try rgba(system.render(unspoken)), first),
-                (try rgba(system.render(advanced)), try rgba(system.render(unspoken)), advanced.leaves[1]),
-                (try rgba(previousResult.output), silentMetal, first),
-                (try rgba(advancedResult.output), silentMetal, advanced.leaves[1])
-            ] {
-                let highlights = activeLeaf.highlightRects.flatMap { $0 }
-                let changed = stride(from: 0, to: withSpeech.count, by: 4).filter {
-                    withSpeech[$0..<($0 + 4)] != withoutSpeech[$0..<($0 + 4)]
+            try await checkSpread(leading, following, rtl: rtl, mixed: mixed, direction: direction,
+                                  leadingSpeech: leadingSpeech, followingSpeech: followingSpeech)
+        }
+    }
+
+    @MainActor
+    func testCrossChapterVerticalTables() async throws {
+        for mode in ["vertical-rl", "vertical-lr"] {
+            for count in [2, 26] {
+                let rtl = (mode == "vertical-rl") == (count == 26)
+                let rows = (1...count).map { "<tr><td id='dock-\($0)'>码头\($0)</td><td>货物\($0)</td></tr>" }.joined()
+                let table = "<table><thead><tr><th>编号</th><th>物资</th></tr></thead><tbody>\(rows)</tbody></table>"
+                func section(_ content: String) -> String {
+                    """
+                    <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+                    body { writing-mode: \(mode); font-size: 18px } th { background-color: #e4ebe8 }
+                    </style></head><body>\(content)</body></html>
+                    """
                 }
-                XCTAssertFalse(changed.isEmpty)
-                XCTAssertTrue(changed.allSatisfy { offset in
-                    let pixel = offset / 4
-                    let point = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
-                    return highlights.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
-                }, "Speech ink should stay on the active chapter leaf")
+                var book = try LayoutBook([section("<p>港口。</p>" + table),
+                                           section((count == 2 ? "<p>清单。</p>" : "") + table + "<p>结束。</p>")],
+                                          standalone: true)
+                book.readingDirection = rtl ? "rtl" : "ltr"
+                let host = try spreadSection(book, 0)
+                let last = try XCTUnwrap(host.pages.indices.last)
+                let opening = try XCTUnwrap(host.followingContinuation, "\(mode) rows=\(count)")
+                let next = opening.layout
+                let direct = try spreadSection(book, 1)
+                XCTAssertEqual(direct.openingLeaf, opening.frame)
+                XCTAssertEqual(host.positionPageCenters(onPage: last).map { $0 > 0.5 }, [rtl, !rtl])
+                XCTAssertEqual(host.positionPageCenters(onPage: last, includesContinuation: false).count, 1)
+                XCTAssertEqual(direct.positionPageCenters(onPage: 0).map { $0 > 0.5 }, [!rtl])
+                XCTAssertEqual(host.bookmarkLeaves(onPage: last).count, 1)
+                if count == 26 {
+                    for layout in [host, next, direct] {
+                        var docks: [String] = []
+                        for (index, page) in layout.pages.enumerated() {
+                            guard let table = page.table else { continue }
+                            let range = try XCTUnwrap(layout.logicalRange(onPage: index))
+                            for cell in table.fragment.cells {
+                                if cell.repeatHeading {
+                                    XCTAssertLessThanOrEqual(cell.source.range.upperBound, range.lowerBound)
+                                } else if cell.source.id?.hasPrefix("dock-") == true {
+                                    let value = (layout.chapter.text.string as NSString).substring(with: NSRange(cell.source.range))
+                                    docks.append(value.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    let cfi = try XCTUnwrap(layout.chapter.pointSelector(at: cell.source.range.lowerBound,
+                                                                                         affinity: .after))
+                                    XCTAssertEqual(layout.pageIndex(forSelector: cfi), index)
+                                }
+                            }
+                        }
+                        XCTAssertEqual(docks, (1...count).map { "码头\($0)" })
+                    }
+                    XCTAssertTrue(host.pages[last].table?.fragment.cells.contains { $0.repeatHeading } == true)
+                    XCTAssertNotNil(next.pages[0].table)
+                    XCTAssertEqual(next.pages[0].table?.frame, direct.pages[0].table?.frame)
+                    XCTAssertGreaterThan(direct.pages.filter { $0.table != nil }.count, 1)
+                    XCTAssertEqual(direct.positionPageCenters(onPage: 1).map { $0 > 0.5 }, [rtl])
+                } else {
+                    XCTAssertEqual(host.pages[last].inlineTables.count, 1)
+                    XCTAssertEqual(next.pages[0].inlineTables.count, 1)
+                }
+                let a = try XCTUnwrap(Range((host.chapter.text.string as NSString).range(of: "码头\(count)")))
+                let b = try XCTUnwrap(Range((next.chapter.text.string as NSString).range(of: "货物1")))
+                XCTAssertEqual(host.pageIndex(forLogicalOffset: a.lowerBound), last)
+                XCTAssertEqual(direct.pageIndex(forLogicalOffset: b.lowerBound), 0)
+                let leading = EBookNativePage(layout: host, index: last, selection: a.lowerBound..<host.chapter.text.length)
+                let following = EBookNativePage(layout: next, index: 0, selection: 0..<b.upperBound, fillsPaper: false)
+                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "table\(count) \(mode)",
+                                      leadingSpeech: a, followingSpeech: b)
+                try await checkSpreadFallback(leading: leading, following: following)
             }
+        }
+    }
+
+    @MainActor
+    private func checkSpread(_ leading: EBookNativePage, _ following: EBookNativePage, rtl: Bool,
+                             mixed: Bool, direction: String, leadingSpeech: Range<Int>, followingSpeech: Range<Int>) async throws {
+        let chapter = leading.layout.chapter, next = following.layout.chapter
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let system = SystemPageRenderer()
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let coordinator = EBookTextSpreadRenderer(system: { try system.render($0) }, mvg: metal.render)
+        func page(_ native: EBookNativePage, speaking range: Range<Int>?) -> EBookNativePage {
+            let marks: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
+            return .init(layout: native.layout, index: native.index, selection: native.selection,
+                         highlights: marks, fillsPaper: native.fillsPaper)
+        }
+        let readingFirst = page(leading, speaking: leadingSpeech)
+        let readingNext = page(following, speaking: followingSpeech)
+        let full = try XCTUnwrap(EBookTextSpreadSnapshot(leading: readingFirst, following: following))
+        let advanced = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: readingNext))
+        let unspoken = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: following))
+        XCTAssertNil(try EBookTextSpreadSnapshot(leading: following, following: leading))
+        XCTAssertEqual(full.leaves.map(\.spineIndex), [0, 1])
+        let first = full.leaves[0], second = full.leaves[1]
+        XCTAssertTrue(first.frame.intersection(second.frame).isEmpty)
+        XCTAssertEqual(first.frame.midX > second.frame.midX, rtl)
+        let physicalLeft = rtl ? second.frame : first.frame, physicalRight = rtl ? first.frame : second.frame
+        XCTAssertNil(full.locate(CGPoint(x: (physicalLeft.maxX + physicalRight.minX) / 2, y: first.frame.midY)))
+        XCTAssertNil(full.locate(CGPoint(x: -1, y: first.frame.midY)))
+        let selection = try XCTUnwrap(full.chapterSelection)
+        XCTAssertEqual(selection.start.spineIndex, 0)
+        XCTAssertEqual(selection.end.spineIndex, 1)
+        XCTAssertEqual(selection.start.offset, leading.selection?.lowerBound)
+        XCTAssertEqual(selection.end.offset, following.selection?.upperBound)
+        XCTAssertEqual(chapter.logicalPoint(for: selection.start.cfi, affinity: .after), selection.start.offset)
+        XCTAssertEqual(next.logicalPoint(for: selection.end.cfi, affinity: .before), selection.end.offset)
+        XCTAssertNil(chapter.logicalPoint(for: selection.end.cfi, affinity: .before))
+        XCTAssertNil(next.logicalPoint(for: selection.start.cfi, affinity: .after))
+        let crop = CGRect(x: 12.5, y: 6.5, width: 815, height: 310)
+        let cropped = try XCTUnwrap(EBookTextSpreadSnapshot(leading: readingFirst, following: following,
+                                                           crop: crop, pixelsPerPoint: 2))
+        XCTAssertEqual(cropped.chapterSelection?.start.cfi, selection.start.cfi)
+        XCTAssertEqual(cropped.chapterSelection?.end.cfi, selection.end.cfi)
+        for (i, native) in [leading, following].enumerated() {
+            let leaf = full.leaves[i]
+            let nativeChapter = native.layout.chapter
+            let range = try XCTUnwrap(native.selection)
+            XCTAssertEqual(nativeChapter.logicalRange(for: try XCTUnwrap(leaf.selectionCFI)), range)
+            XCTAssertEqual(nativeChapter.logicalPoint(for: try XCTUnwrap(leaf.pageStartCFI), affinity: .after),
+                           native.layout.logicalRange(onPage: native.index)?.lowerBound)
+            let actual = native.layout.selectionRects(for: range, onPage: native.index)
+            XCTAssertEqual(leaf.selectionRects, actual.map { $0.intersection(leaf.frame) }.filter { !$0.isEmpty })
+            let anchorRect = try XCTUnwrap(leaf.selectionRects.first)
+            let point = CGPoint(x: anchorRect.midX, y: anchorRect.midY)
+            let hit = try XCTUnwrap(cropped.locate(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)))
+            XCTAssertEqual(hit.leaf.spineIndex, leaf.spineIndex)
+            XCTAssertEqual(hit.leaf.pageIndex, native.index)
+            XCTAssertEqual(hit.pagePoint.x, point.x, accuracy: 0.01)
+            XCTAssertEqual(hit.pagePoint.y, point.y, accuracy: 0.01)
+            let text = try XCTUnwrap(native.layout.hit(at: hit.pagePoint, onPage: hit.leaf.pageIndex))
+            XCTAssertTrue(range.contains(text.logicalOffset))
+        }
+        XCTAssertFalse(full.leaves[0].highlightRects.flatMap { $0 }.isEmpty)
+        XCTAssertTrue(full.leaves[1].highlightRects.isEmpty)
+        XCTAssertTrue(advanced.leaves[0].highlightRects.isEmpty)
+        XCTAssertFalse(advanced.leaves[1].highlightRects.flatMap { $0 }.isEmpty)
+        if mixed {
+            for (index, native) in [readingFirst, readingNext].enumerated() {
+                let leaf = (index == 0 ? full : advanced).leaves[index]
+                let columns = native.layout.pages[native.index].columns
+                let block = try XCTUnwrap(columns.first { $0.lines.first?.mode == .horizontal })
+                let verticalColumn = try XCTUnwrap(columns.first { $0.lines.first?.mode == native.layout.writingMode })
+                XCTAssertEqual(block.bounds.width, 228, accuracy: 0.01)
+                XCTAssertEqual(block.bounds.midX < (try XCTUnwrap(verticalColumn.lines.first)).bounds.midX, rtl)
+                let mark = try XCTUnwrap(leaf.highlightRects.first?.first)
+                XCTAssertTrue(block.bounds.contains(mark))
+                XCTAssertGreaterThan(mark.width, mark.height)
+                let point = CGPoint(x: mark.midX, y: mark.midY)
+                XCTAssertTrue(leaf.selectionRects.contains { $0.contains(point) })
+                let position = try XCTUnwrap(cropped.locate(CGPoint(x: point.x - crop.minX, y: point.y - crop.minY)))
+                XCTAssertEqual(position.leaf.spineIndex, index)
+                let offset = try XCTUnwrap(native.layout.hit(at: position.pagePoint, onPage: native.index)).logicalOffset
+                XCTAssertTrue((index == 0 ? leadingSpeech : followingSpeech).contains(offset))
+            }
+        }
+        let defaultOutput = try await EBookTextSpreadRenderer(system: { try system.render($0) }).render(full)
+        guard case .system = defaultOutput.path else { return XCTFail("System should be the default") }
+        let systemBytes = try rgba(defaultOutput.output)
+        let width = defaultOutput.output.width, height = defaultOutput.output.height
+        let nativeDraw = EBookDisplayRenderer(system: system)
+        let viaSheets = try rgba(width, height) { context in
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            XCTAssertTrue(nativeDraw.draw([EBookRenderSheet(page: readingFirst),
+                                           EBookRenderSheet(page: following,
+                                                            clip: leading.layout.pages[leading.index].continuation?.frame)],
+                                         in: context))
+        }
+        XCTAssertEqual(viaSheets, systemBytes)
+        let legacy = try rgba(width, height) { context in
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            system.draw(readingFirst, in: context)
+            context.clip(to: second.frame)
+            system.draw(following, in: context)
+        }
+        assertFixedPixels(legacy, systemBytes, label: "\(direction) cross-chapter native")
+        for snapshot in [full, cropped] {
+            let result = try await coordinator.render(snapshot)
+            guard case .mvg = result.path else { return XCTFail("Unexpected spread fallback") }
+            assertFixedPixels(try rgba(system.render(snapshot)), try rgba(result.output),
+                              label: "\(direction) cross-chapter \(snapshot.pixelsPerPoint)× system/Metal")
+        }
+        let silent = try await coordinator.render(unspoken)
+        let advancedResult = try await coordinator.render(advanced)
+        guard case .mvg = silent.path, case .mvg = advancedResult.path else { return XCTFail("Unexpected speech fallback") }
+        let previousResult = try await coordinator.render(full)
+        guard case .mvg = previousResult.path else { return XCTFail("Unexpected speech fallback") }
+        let silentMetal = try rgba(silent.output)
+        for (withSpeech, withoutSpeech, activeLeaf) in [
+            (systemBytes, try rgba(system.render(unspoken)), first),
+            (try rgba(system.render(advanced)), try rgba(system.render(unspoken)), advanced.leaves[1]),
+            (try rgba(previousResult.output), silentMetal, first),
+            (try rgba(advancedResult.output), silentMetal, advanced.leaves[1])
+        ] {
+            let highlights = activeLeaf.highlightRects.flatMap { $0 }
+            let changed = stride(from: 0, to: withSpeech.count, by: 4).filter {
+                withSpeech[$0..<($0 + 4)] != withoutSpeech[$0..<($0 + 4)]
+            }
+            XCTAssertFalse(changed.isEmpty)
+            XCTAssertTrue(changed.allSatisfy { offset in
+                let pixel = offset / 4
+                let point = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
+                return highlights.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+            }, "Speech ink should stay on the active chapter leaf")
         }
     }
 
