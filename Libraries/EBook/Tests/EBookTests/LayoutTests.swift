@@ -1168,11 +1168,82 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testMixedWritingModeSnapshots() async throws {
+        let lines = (1...64).map { "<p>Entry \($0). The river meets the sea beyond the eastern hills.</p>" }.joined()
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+            body { writing-mode: \(direction); font-size: 22px }
+            aside { writing-mode: horizontal-tb; font-size: 16px; width: 164px }
+            #long { width: 100% }
+            </style></head><body>
+            <p id="before">竖排正文开始。</p>
+            <aside><p>Horizontal note.</p><p><ruby>東京<rt>とうきょう</rt></ruby>の朝。</p>
+            <p>Read the <span id="word">source</span> here.</p></aside>
+            <p id="after">回到竖排正文。</p>
+            <aside id="long">\(lines)</aside><p id="tail">竖排结尾。</p>
+            </body></html>
+            """
+            let book = try LayoutBook([markup], standalone: true)
+            let chapter = try book.chapter(at: 0)
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 490, height: 390), appearance: .init(columns: .single)))
+            let rtl = direction == "vertical-rl"
+            XCTAssertEqual(layout.writingMode, rtl ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertEqual(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined(), chapter.text.string)
+            let before = try XCTUnwrap(chapter.element(withFragment: "before")?.range)
+            let after = try XCTUnwrap(chapter.element(withFragment: "after")?.range)
+            let span = try XCTUnwrap(chapter.element(withFragment: "word")?.range)
+            let word = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "source", range: NSRange(span))))
+            let block = try XCTUnwrap(layout.pages.first?.columns.first { $0.lines.first?.mode == .horizontal })
+            XCTAssertEqual(block.bounds.width, 164, accuracy: 0.1)
+            XCTAssertGreaterThanOrEqual(block.lines.count, 3)
+            let start = try XCTUnwrap(layout.selectionRects(for: before, onPage: 0).first)
+            let end = try XCTUnwrap(layout.selectionRects(for: after, onPage: 0).first)
+            XCTAssertGreaterThan((rtl ? start : end).midX, block.bounds.maxX)
+            XCTAssertLessThan((rtl ? end : start).midX, block.bounds.minX)
+            let rect = try XCTUnwrap(layout.selectionRects(for: word, onPage: 0).first)
+            XCTAssertTrue(block.bounds.contains(rect))
+            let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+            XCTAssertTrue(word.contains(hit.logicalOffset))
+            let caret = try XCTUnwrap(layout.selectionCaret(at: word.lowerBound, edge: .start, onPage: 0))
+            let next = try XCTUnwrap(layout.selectionCaret(at: after.lowerBound, edge: .start, onPage: 0))
+            XCTAssertGreaterThan(caret.bar.height, caret.bar.width)
+            XCTAssertGreaterThan(next.bar.width, next.bar.height)
+            let glyph = try XCTUnwrap(layout.selectionRects(for: word.lowerBound..<(word.lowerBound + 1), onPage: 0).first)
+            let clip = glyph.insetBy(dx: glyph.width / 4, dy: glyph.height / 4)
+            XCTAssertEqual(layout.continuousAnchorOffset(onPage: 0, in: clip), word.lowerBound)
+            let reading = try XCTUnwrap(chapter.rubyReadings.first)
+            let match = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+            let ruby = try XCTUnwrap(layout.rubySearchRects(for: match, onPage: 0).first)
+            XCTAssertGreaterThan(ruby.width, ruby.height)
+            XCTAssertTrue(block.bounds.contains(ruby))
+            try await checkVerticalInlinePage(layout: layout, frames: [start, rect, ruby, end],
+                                              selection: before.lowerBound..<after.upperBound, spoken: word,
+                                              label: "mixed \(direction)", match: match)
+
+            let long = try XCTUnwrap(chapter.element(withFragment: "long")?.range)
+            let first = try XCTUnwrap(layout.pageIndex(forLogicalOffset: long.lowerBound))
+            let last = try XCTUnwrap(layout.pageIndex(forLogicalOffset: long.upperBound - 1))
+            XCTAssertGreaterThan(first, 0)
+            let index = first + 1
+            guard index < last else { return XCTFail("Expected an interior horizontal continuation page") }
+            XCTAssertTrue(layout.pages[index].columns.flatMap(\.lines).allSatisfy { $0.mode == .horizontal })
+            let range = try XCTUnwrap(layout.logicalRange(onPage: index))
+            let phrase = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "river", range: NSRange(range))))
+            let detail = try XCTUnwrap(layout.selectionRects(for: phrase, onPage: index).first)
+            XCTAssertEqual(layout.pageIndex(forSelector: try XCTUnwrap(chapter.selector(for: phrase))), index)
+            try await checkVerticalInlinePage(layout: layout, frames: [detail], selection: phrase,
+                                              spoken: phrase, label: "continuation \(direction)", index: index)
+        }
+    }
+
+    @MainActor
     private func checkVerticalInlinePage(layout: EBookLayout, frames: [CGRect], selection: Range<Int>,
                                          spoken: Range<Int>, label: String,
-                                         match: EBookChapter.RubySearchMatch? = nil) async throws {
+                                         match: EBookChapter.RubySearchMatch? = nil, index: Int = 0) async throws {
         let chapter = layout.chapter
-        let searchRects = match.map { layout.rubySearchRects(for: $0, onPage: 0) } ?? []
+        let searchRects = match.map { layout.rubySearchRects(for: $0, onPage: index) } ?? []
         let system = SystemPageRenderer()
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
@@ -1180,12 +1251,12 @@ extension LayoutTests {
         let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
         let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
         let speech = EBookLayout.Highlight(markID: nil, range: spoken, color: .blue)
-        let page = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [speech], rubyMatch: match)
+        let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech], rubyMatch: match)
         for scale: CGFloat in [1, 2] {
             let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
             XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
-            XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: 0))
-            XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: 0)])
+            XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index))
+            XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index)])
             let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
             guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
             let width = normal.output.width, height = normal.output.height
@@ -1223,10 +1294,10 @@ extension LayoutTests {
                 assertFixedPixels(ink, detail(gpu), label: "\(label) detail")
             }
             if scale == 1 {
-                let silent = EBookNativePage(layout: layout, index: 0, selection: selection, rubyMatch: match)
+                let silent = EBookNativePage(layout: layout, index: index, selection: selection, rubyMatch: match)
                 var variants = [(silent, snapshot.highlightRects[0])]
                 if match != nil {
-                    let noMatch = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [speech])
+                    let noMatch = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech])
                     variants.append((noMatch, searchRects))
                 }
                 for (quiet, expected) in variants {

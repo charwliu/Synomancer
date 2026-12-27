@@ -3346,12 +3346,18 @@ public final class EBookLayout {
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: column.bounds, transform: nil))
+            // Orthogonal blocks occupy their own column. Match drawText's local orientation
+            // without changing the chapter direction used for page order and scrolling.
+            let columnMode = column.lines.first?.mode ?? writingMode
+            if verticalProse, columnMode != writingMode && columnMode != .horizontal {
+                throw ArtworkError.unsupported
+            }
             var inlineObjects: [(combined: [CombinedPlacement], rubies: [RubyPlacement],
                                  formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
                 try Task.checkCancellation()
                 let vertical = line.mode != .horizontal
-                guard !vertical || allowsVertical, !verticalProse || line.mode == writingMode,
+                guard !vertical || allowsVertical, !verticalProse || line.mode == columnMode,
                       line.projection == nil, !line.isFloatingCaption else {
                     throw ArtworkError.unsupported
                 }
@@ -3361,7 +3367,7 @@ public final class EBookLayout {
                     let rubies = marks.isEmpty ? [] : rubyPlacements(on: line)
                     let groups = text.combinations(in: line.layoutRange)
                     let combined = groups.isEmpty ? [] : combinedPlacements(on: line)
-                    guard verticalProse || (marks.isEmpty && groups.isEmpty),
+                    guard verticalProse || (marks.isEmpty && groups.isEmpty), vertical || groups.isEmpty,
                           marks.count == rubies.count, groups.count == combined.count else { throw ArtworkError.unsupported }
                     inlineOffsets.formUnion(groups.map(\.layoutOffset))
                     // Core Text may include the following word joiner in the zero-width delegate run.
@@ -3396,7 +3402,7 @@ public final class EBookLayout {
                 }
                 for note in row.rubies {
                     try Task.checkCancellation()
-                    try appendLine(note.group.line, baseline: note.baseline, vertical: true,
+                    try appendLine(note.group.line, baseline: note.baseline, vertical: columnMode != .horizontal,
                                    scale: CGSize(width: note.scale, height: note.scale),
                                    source: TextIndexMap(note.group.reading.string), inlineOffsets: [])
                 }
@@ -6333,7 +6339,14 @@ private struct EBookLayoutText {
             let source = style.element.range
             let lower = Self.layoutOffset(forSource: source.lowerBound, affinity: .before, edits: offsets)
             var upper = trailingImages[source.upperBound] ?? Self.layoutOffset(forSource: source.upperBound, affinity: .before, edits: offsets)
-            if upper < output.length, output.mutableString.character(at: upper) == 0x0a { upper += 1 }
+            if upper < output.length, output.mutableString.character(at: upper) == 0x0a {
+                // This separator joins the horizontal frame even when it inherited the vertical body style.
+                let forms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
+                let separator = NSRange(location: upper, length: 1)
+                output.addAttribute(forms, value: false, range: separator)
+                flowing?.addAttribute(forms, value: false, range: separator)
+                upper += 1
+            }
             let start = max(lower, blocks.last?.range.upperBound ?? 0)
             if start < upper { blocks.append(.init(style: style, range: start..<upper)) }
         }
