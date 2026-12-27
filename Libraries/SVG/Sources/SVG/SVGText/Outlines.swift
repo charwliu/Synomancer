@@ -99,10 +99,12 @@ extension SceneBuilder {
      * @brief 提取文本绘制对象中所有字形在用户空间中的组合轮廓路径（用于命中测试、包围盒或裁剪路径）。
      *
      * @param blob 已定位的文本绘制对象。
-     * @return 变换到用户空间后的完整路径元素数组。
+     * @return 用户空间测量路径及可选的非缩放描边路径，后者排除位图字形的占位矩形。
      * @throws SVGError 当访问配额、像素预算或路径段数超出限制时抛出。
      */
-    func outlines(_ blob: TextBlob, vectorOnly: Bool) throws -> [PathElement2D] {
+    func outlines(_ blob: TextBlob, vectorOnly: Bool, fixed: Bool) throws
+        -> (path: [PathElement2D], vectors: [PathElement2D]?) {
+        var vectors: [PathElement2D]?
         var path: [PathElement2D] = []
         for run in blob.runs {
             let scale = Affine2D(scaleX: run.fontSize, y: run.fontSize)
@@ -112,9 +114,13 @@ extension SceneBuilder {
                 let local = try Geometry64.compose(glyph.transform ?? .identity, scale)
                 let t = try Geometry64.compose(run.runToUser, Geometry64.compose(position, local))
                 let outline: [PathElement2D]
+                let outlineIsVector: Bool
                 if let vector = try blob.fonts.outline(glyph.id, in: run.font) {
+                    outlineIsVector = true
                     outline = vector
                 } else {
+                    outlineIsVector = false
+                    if fixed && vectors == nil { vectors = path }
                     guard !vectorOnly else { throw SVGError.unsupported("stretch bitmap glyph") }
                     // Color glyphs remain glyph commands. Never use their bounding
                     // rectangle as clip ink.
@@ -126,10 +132,12 @@ extension SceneBuilder {
                 }
                 guard outline.count <= segments else { throw SVGError.limitExceeded }
                 segments -= outline.count
+                let start = path.count
                 path.append(contentsOf: outline.map { $0.mapped(t) })
+                if vectors != nil, outlineIsVector { vectors?.append(contentsOf: path[start...]) }
             }
         }
-        return path
+        return (path, vectors)
     }
 }
 

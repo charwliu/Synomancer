@@ -1352,6 +1352,43 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testFixedTextClipBox() async throws {
+        // A fixed 80-unit pen covers the square even when the text is shrunk.
+        for transform in ["scale(.25)", "matrix(.25 .125 -.125 .25 0 0)", "scale(-.25 .5)"] {
+            let drawing = try scene("""
+            <svg width="80" height="80">
+              <g clip-path="circle() stroke-box">
+                <rect id="ink" x="20" y="20" width="40" height="40" fill="red"/>
+                <text transform="translate(40 40) \(transform)" font-size="8" visibility="hidden"
+                      vector-effect="non-scaling-stroke" stroke="blue" stroke-width="80">H</text>
+              </g>
+            </svg>
+            """)
+            // The small glyph sits within five units of (40,40). A round
+            // 16-unit stroke reaches (45,40) but cannot reach (56,40).
+            let visible = try scene("""
+            <svg width="80" height="80">
+              <text transform="translate(40 40) \(transform)" font-size="8" fill="none"
+                    vector-effect="non-scaling-stroke" stroke="red" stroke-linejoin="round"
+                    stroke-width="16">H</text>
+            </svg>
+            """)
+            let visibleQuartz = try system(visible, 80, 80)
+            let visibleMetal = try await compare(visible, label: "fixed-ink-\(transform)")
+            for pixels in [visibleQuartz, visibleMetal] {
+                XCTAssertEqual(pixels[4 * (40 * 80 + 45) + 3], 255, transform)
+                XCTAssertEqual(pixels[4 * (40 * 80 + 56) + 3], 0, transform)
+            }
+            XCTAssertEqual(drawing.hitTest(.init(x: 21, y: 21))?.instance.node, "ink")
+            let quartz = try system(drawing, 80, 80)
+            let metal = try await compare(drawing, label: "fixed-text-\(transform)")
+            for pixels in [quartz, metal] {
+                XCTAssertTrue(pixels == redSquarePixels(), transform)
+                XCTAssertEqual(pixels[4 * (21 * 80 + 21) + 3], 255)
+            }
+        }
+    }
+
     func testTextStrokeClipBox() async throws {
         let expected = redSquarePixels()
         // The cell of a small H lies inside the square. Its 80-unit pen

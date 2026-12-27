@@ -19,6 +19,7 @@ private struct TextInk {
     let part: TextPart
     let layout: SVGTextLayout
     let path: [PathElement2D]
+    let fixedStroke: [PathElement2D]?
     let measure: PathMeasure
     let objectBounds: Rect2D
     let warp: TextWarp?
@@ -117,7 +118,7 @@ extension SceneBuilder {
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
-                  needsStroke: Bool, project: (Rect2D, Rect2D?, TextProjection, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
+                  needsStroke: Bool, project: (Rect2D, Rect2D?, TextProjection, TextPen?) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
@@ -179,9 +180,9 @@ extension SceneBuilder {
         let boundsOwners = patternOwners.union(effectStyles.keys)
         func include(_ cells: Rect2D, for part: TextPart, projection: TextProjection) throws {
             // Project each span before union and before visibility suppresses its ink.
-            let radius = try needsStroke ? textStrokeRadius(cells, style: part.style, user: user) : 0
-            let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: .init(radius, radius)) : nil
-            try project(cells, stroke, projection, radius)
+            let pen = try needsStroke ? textPen(cells, style: part.style, user: user, world: world) : nil
+            let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: textPadding(pen, in: .identity)) : nil
+            try project(cells, stroke, projection, pen)
             bounds = try bounds.map { try $0.union(cells) } ?? cells
             if let stroke {
                 strokeBounds = try strokeBounds.map { try $0.union(stroke) } ?? stroke
@@ -371,8 +372,9 @@ extension SceneBuilder {
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
             if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
-            let ink = try outlines(layout.text, vectorOnly: warp != nil)
-            let path = try warp?.path(ink, remaining: &segments) ?? ink
+            let fixed = part.style["vector-effect"]?.tokens == "non-scaling-stroke"
+            let ink = try outlines(layout.text, vectorOnly: warp != nil, fixed: fixed)
+            let path = try warp?.path(ink.path, remaining: &segments) ?? ink.path
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
@@ -380,7 +382,8 @@ extension SceneBuilder {
             }
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
-            let drawing = TextInk(part: part, layout: layout, path: path, measure: measure,
+            let drawing = TextInk(part: part, layout: layout, path: path, fixedStroke: fixed ? (ink.vectors ?? path) : nil,
+                                  measure: measure,
                                   objectBounds: cells ?? measure.bounds, warp: warp)
             if patternOwners.isEmpty {
                 try emit(drawing)
@@ -454,7 +457,8 @@ extension SceneBuilder {
         let foreground = try decorations.isEmpty ? [] :
             drawDecorations(decorations, layout: ink.layout, style: part.style, user: user, warp: ink.warp,
                             bindings: decorationPaints, world: world)
-        try drawTextPaint(ink.layout, path: ink.path, measure: ink.measure, paint: paint, style: part.style,
+        try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
+                          paint: paint, style: part.style,
                           patterns: patterns, space: space, world: world, warped: ink.warp != nil)
         output.commands += foreground
         if part.style["pointer-events"]?.tokens != "none" {
@@ -467,7 +471,8 @@ extension SceneBuilder {
         }
     }
 
-    private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], measure: PathMeasure, paint: Paint,
+    private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], fixedStroke: [PathElement2D]?,
+                               measure: PathMeasure, paint: Paint,
                                style: CSSComputedStyle, patterns: [String: PaintBinding], space: EffectSpace,
                                world: Affine2D, warped: Bool) throws {
         func command(_ paint: Paint) -> SVGCommand {
@@ -475,7 +480,7 @@ extension SceneBuilder {
         }
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
-        if !tiled && order.first(where: { $0 != "markers" }) != "stroke" {
+        if !tiled && (fixedStroke == nil || paint.stroke == nil) && order.first(where: { $0 != "markers" }) != "stroke" {
             output.commands.append(command(paint))
             return
         }
@@ -484,7 +489,16 @@ extension SceneBuilder {
             guard (stroke ? paint.stroke : paint.fill) != nil else { continue }
             let single = try stroke ? Paint(fill: nil, stroke: paint.stroke, style: paint.style)
                                     : Paint(fill: paint.fill, rule: paint.rule)
-            if case .tile(let tile)? = patterns[name] {
+            if stroke, let fixedStroke {
+                guard !fixedStroke.isEmpty else { continue }
+                if case .tile(let tile)? = patterns[name] {
+                    let commands = try patternCommands(tile, path: fixedStroke, paint: single, fixed: true,
+                        opacity: style.opacity("stroke-opacity"), space: space, world: world)
+                    output.commands += commands
+                } else {
+                    output.commands.append(.path(fixedStroke, paint: single, nonScalingStroke: true))
+                }
+            } else if case .tile(let tile)? = patterns[name] {
                 let area = try single.style.map { try measure.strokeBounds($0) } ?? measure.bounds
                 // Replay the glyph ink as alpha so color glyph bounding boxes
                 // never become solid areas painted with a pattern.

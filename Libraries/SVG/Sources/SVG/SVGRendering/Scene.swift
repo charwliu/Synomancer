@@ -958,10 +958,10 @@ final class SceneBuilder {
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
             let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
-                                    needsStroke: needsStroke) { fill, stroke, projection, radius in
+                                    needsStroke: needsStroke) { fill, stroke, projection, textPen in
                 guard geometry != nil || clipAncestor != nil else { return }
-                let cells = ClipProjection.text(projection, radius: 0)
-                let pen = ClipProjection.text(projection, radius: radius)
+                let cells = ClipProjection.text(projection, nil)
+                let pen = ClipProjection.text(projection, textPen)
                 try geometry?.include(projectBounds(stroke ?? fill, pen, in: world))
                 if let clipAncestor {
                     try includeClipBounds(fill, in: clipAncestor, fillProjection: cells,
@@ -1073,7 +1073,7 @@ final class SceneBuilder {
     }
 
     private enum ClipProjection {
-        case text(TextProjection, radius: Double)
+        case text(TextProjection, TextPen?)
         case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
@@ -1117,7 +1117,7 @@ final class SceneBuilder {
         let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
         let rect: Rect2D
         switch projection {
-        case .text(let projection, let radius)? where mixesAxes:
+        case .text(let projection, let pen)? where mixesAxes:
             let projected: Rect2D
             switch projection {
             case .cells(let cells):
@@ -1128,10 +1128,7 @@ final class SceneBuilder {
                 try gradients.charge(path.count)
                 projected = try PathMeasure.bounds(of: path, transformedBy: transform)
             }
-            // Keep the same local square padding as the untransformed text box.
-            let padding = Point2D(radius * (abs(transform.a) + abs(transform.c)),
-                                  radius * (abs(transform.b) + abs(transform.d)))
-            rect = try expandedStrokeBounds(projected, padding: padding)
+            rect = try expandedStrokeBounds(projected, padding: textPadding(pen, in: transform))
         case .geometry(let path)? where mixesAxes:
             try gradients.charge(path.count)
             rect = try PathMeasure.bounds(of: path, transformedBy: transform)
@@ -1156,8 +1153,26 @@ final class SceneBuilder {
         return rect
     }
 
-    func textStrokeRadius(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Double {
-        try (originStroke(style, user: user, bounds: cells)?.width ?? 0) / 2
+    struct TextPen {
+        let radius: Double
+        let fixedToLocal: Affine2D?
+    }
+
+    func textPen(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D, world: Affine2D) throws -> TextPen? {
+        guard let stroke = try originStroke(style, user: user, bounds: cells) else { return nil }
+        let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
+        let inverse = try fixed ? Geometry64.inverse(strokePen(world, nonScaling: true)) : nil
+        return TextPen(radius: stroke.width / 2, fixedToLocal: inverse)
+    }
+
+    func textPadding(_ pen: TextPen?, in transform: Affine2D) throws -> Point2D {
+        guard let pen else { return .zero }
+        if let fixed = pen.fixedToLocal {
+            // Project the device pen once, without boxing an intermediate ellipse.
+            return try roundPenPadding(pen.radius, toUser: Geometry64.compose(transform, fixed))
+        }
+        return Point2D(pen.radius * (abs(transform.a) + abs(transform.c)),
+                       pen.radius * (abs(transform.b) + abs(transform.d)))
     }
 
     private func originStroke(_ style: CSSComputedStyle, user: Size2D,
