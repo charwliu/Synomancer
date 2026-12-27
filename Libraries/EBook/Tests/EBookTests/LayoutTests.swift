@@ -3853,6 +3853,9 @@ extension LayoutTests {
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
         let document = try renderedPDF(layout, size: size)
         let page = try XCTUnwrap(document.page(at: 0))
+        let width = Int(size.width), height = Int(size.height)
+        let rendered = try rgba(width, height) { page.draw(with: .mediaBox, to: $0) }
+        let contours = try XCTUnwrap(EBookPDFTextContours(page: XCTUnwrap(page.pageRef)))
         let text = try XCTUnwrap(page.string)
         XCTAssertEqual(text.split(whereSeparator: \.isWhitespace), ["River", "中文", "Wave", "Bend"])
         // Bend crosses the point at which the path becomes predominantly vertical.
@@ -3864,6 +3867,25 @@ extension LayoutTests {
             let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: token)))
             let cell = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
             XCTAssertFalse(cell.isEmpty)
+            let ink = try XCTUnwrap(contours.highlight(in: hit), token)
+            XCTAssertTrue(ink.boundingBoxOfPath.intersects(hit), token)
+            let mask = try rgba(width, height) { ctx in
+                ctx.addPath(ink)
+                ctx.fillPath()
+            }
+            var covered = 0, outside = 0
+            for i in stride(from: 0, to: mask.count, by: 4) where mask[i + 3] > 128 {
+                covered += 1
+                if rendered[i] > 160 || rendered[i + 3] < 100 { outside += 1 }
+            }
+            XCTAssertGreaterThan(covered, 20, token)
+            XCTAssertLessThan(outside, max(2, covered / 20), token)
+            // An individual hit cannot pick up the neighboring letter or fill its whitespace.
+            if token.count == 1 {
+                let pdfCell = CGRect(x: cell.minX, y: size.height - cell.maxY, width: cell.width, height: cell.height)
+                XCTAssertTrue(pdfCell.insetBy(dx: -2, dy: -2).contains(ink.boundingBoxOfPath), token)
+                XCTAssertLessThan(CGFloat(covered), hit.width * hit.height * 0.75, token)
+            }
             // PDFKit uses the line height even for a one-letter selection.
             XCTAssertTrue(hit.contains(CGPoint(x: cell.midX, y: size.height - cell.midY)), token)
             if token.count > 1 {
@@ -3884,6 +3906,7 @@ extension LayoutTests {
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
         let document = try renderedPDF(layout, size: size)
         let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertNil(EBookPDFTextContours(page: try XCTUnwrap(page.pageRef)))
         XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "Quartz River 2026 中文 office")
         let matches = document.findString("River", withOptions: [])
         XCTAssertEqual(matches.count, 1)

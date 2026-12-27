@@ -671,7 +671,11 @@ public struct EBookFixedPage {
                 paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
             }
             if let warp {
-                if let hb, context.width == 0 {
+                // Keep each searchable cluster and its painted contour in one PDF span.
+                let tagged = hb != nil && context.width == 0
+                if tagged { CGPDFContextBeginTag(context, .span, [:] as CFDictionary) }
+                defer { if tagged { CGPDFContextEndTag(context) } }
+                if let hb, tagged {
                     let map = hb.axis.concatenating(warp.textTransform(for: cellBounds))
                     EBookHBText.recordText(hb.row.blob, run: hb.runIndex, glyphRange: hb.glyphRange,
                                            at: .zero, transform: map, in: context)

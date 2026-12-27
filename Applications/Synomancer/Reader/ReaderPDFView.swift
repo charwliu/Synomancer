@@ -10766,7 +10766,7 @@ struct ReaderPDFView: View {
             }
         } else {
             revealSearchResult(on: page, region: region) {
-                pdfView.setCurrentSelection(selection, animate: false)
+                pdfView.showSearchSelection(selection)
             }
         }
     }
