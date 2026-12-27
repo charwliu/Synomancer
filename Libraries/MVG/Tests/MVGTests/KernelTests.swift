@@ -22,6 +22,17 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(pipelines.hasVectorKernels)
     }
 
+    func testPDFSharesCompiledStatesWithoutPromotingGlyphOnlyRequests() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        var first = try Pipelines.pdf(device: device, glyphOnly: false)
+        var second = try Pipelines.pdf(device: device, glyphOnly: false)
+        var text = try Pipelines.pdf(device: device, glyphOnly: true)
+        XCTAssertTrue(try first.coverageState() === text.coverageState())
+        XCTAssertTrue(try first.atlasState(format: .rgba8Unorm) === second.atlasState(format: .rgba8Unorm))
+        XCTAssertTrue(try first.state(for: "fine_area") === second.state(for: "fine_area"))
+        XCTAssertFalse(text.hasVectorKernels)
+    }
+
     func testComputePipelines() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         var pipelines = try Pipelines(device: device)

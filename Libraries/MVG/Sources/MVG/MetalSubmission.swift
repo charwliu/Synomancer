@@ -34,7 +34,7 @@ final class MetalSubmission: @unchecked Sendable {
     // An empty command buffer does not initialize the render path. Overlap
     // the first render pass with outline recording, without sharing queues,
     // glyph caches or page outputs between independent readers.
-    func startOutlineQueue() {
+    func startOutlineQueue(coverage: (any MTLComputePipelineState)? = nil) {
         guard !Task.isCancelled, pool.budget.inFlight > 1 else { return }
         let first = lock.withLock {
             guard !started else { return false }
@@ -44,7 +44,7 @@ final class MetalSubmission: @unchecked Sendable {
         guard first else { return }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: 1, height: 1, mipmapped: false)
-        descriptor.usage = .renderTarget
+        descriptor.usage = coverage == nil ? .renderTarget : [.renderTarget, .shaderWrite]
         descriptor.storageMode = .private
         let bytes = device.heapTextureSizeAndAlign(descriptor: descriptor).size
         guard bytes > 0, (try? pool.external(bytes)) != nil else { return }
@@ -52,6 +52,17 @@ final class MetalSubmission: @unchecked Sendable {
         defer { if !submitted { pool.finish(bytes, submitted: false) } }
         guard let target = device.makeTexture(descriptor: descriptor), target.allocatedSize <= bytes,
               let command = queue.makeCommandBuffer() else { return }
+        if let coverage {
+            // One empty 1x1 glyph exercises the compute path before the clear.
+            guard let compute = command.makeComputeCommandEncoder() else { return }
+            compute.setComputePipelineState(coverage)
+            var job = SIMD8<UInt32>(0, 0, 1, 1, 0, 0, 0, 0)
+            compute.setBytes(&job, length: MemoryLayout.size(ofValue: job), index: 0)
+            compute.setTexture(target, index: 0)
+            compute.dispatchThreadgroups(.init(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: .init(width: 32, height: 4, depth: 1))
+            compute.endEncoding()
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -66,9 +77,36 @@ final class MetalSubmission: @unchecked Sendable {
         command.commit()
     }
 
+    private var pdf = false
+
+    func startPDF() {
+        guard lock.withLock({
+            if pdf { return false }
+            pdf = true
+            return true
+        }) else { return }
+        // Submit before publishing the driver. Otherwise warm can take the
+        // encoder lock first and postpone the primer until after compilation.
+        var glyphs = try? Pipelines.pdf(device: device, glyphOnly: true)
+        startOutlineQueue(coverage: try? glyphs?.coverageState())
+        DispatchQueue.global(qos: .userInitiated).async { [device] in
+            // Compilation failures are reported by warm on the actual draw.
+            _ = try? Pipelines.pdf(device: device, glyphOnly: false)
+        }
+    }
+
+    private func ensurePipelines(_ plan: RasterPlan) throws {
+        let glyphOnly = plan.textPass != nil
+        if pdf, pipelines == nil || (!glyphOnly && pipelines?.hasVectorKernels == false) {
+            pipelines = try Pipelines.pdf(device: device, glyphOnly: glyphOnly)
+        } else if pipelines == nil {
+            pipelines = try Pipelines(device: device, glyphOnly: glyphOnly)
+        }
+    }
+
     func warm(_ plan: RasterPlan) throws {
         try lock.withLock {
-            if pipelines == nil { pipelines = try Pipelines(device: device, glyphOnly: plan.textPass != nil) }
+            try ensurePipelines(plan)
             if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
             for batch in plan.batches { _ = try pipelines?.state(for: batch.aa.kernel) }
         }
@@ -103,9 +141,11 @@ final class MetalSubmission: @unchecked Sendable {
     private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
-            if pipelines == nil { pipelines = try Pipelines(device: device, glyphOnly: plan.textPass != nil) }
+            try ensurePipelines(plan)
             if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
-            if plan.textPass == nil, let request = allocation.request { _ = try pipelines?.outputState(request.format) }
+            if plan.textPass == nil, !allocation.directPDF, let request = allocation.request {
+                _ = try pipelines?.outputState(request.format)
+            }
             for arena in allocation.arenas {
                 for pass in arena.passes { _ = try pipelines?.state(for: pass.name) }
             }

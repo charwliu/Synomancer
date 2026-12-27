@@ -9,7 +9,31 @@ public enum VectorError: Error, Equatable {
     case gpu(String)
 }
 
-struct Pipelines {
+struct Pipelines: Sendable {
+    // Keep one device's immutable PDF pipeline states. Each renderer takes
+    // a value copy and owns all later specializations, queues and resources.
+    private static let pdfGlyphs = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
+    private static let pdfVectors = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
+
+    static func pdf(device: any MTLDevice, glyphOnly: Bool) throws -> Self {
+        let base = try pdfGlyphs.withLock { entry in
+            if let entry, entry.glyphLibrary?.device === device { return entry }
+            var result = try Pipelines(device: device, glyphOnly: true)
+            _ = try result.coverageState()
+            entry = result
+            return result
+        }
+        if glyphOnly { return base }
+        return try pdfVectors.withLock { entry in
+            if let entry, entry.glyphLibrary?.device === device { return entry }
+            var result = base
+            try result.load(device: device, glyphOnly: false)
+            _ = try result.atlasState(format: .rgba8Unorm)
+            entry = result
+            return result
+        }
+    }
+
     private(set) var hasVectorKernels = false
     private var states: [String: MTLComputePipelineState] = [:]
     private var multisampleLibrary: MTLLibrary?
@@ -86,22 +110,33 @@ struct Pipelines {
         guard let folder = Bundle.module.url(forResource: "Kernels", withExtension: nil) else {
             throw VectorError.missingKernel("Kernels")
         }
-        @Sendable func expand(_ file: String, seen: inout Set<String>) throws -> String {
-            guard seen.insert(file).inserted else { return "" }
-            let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
-            var output = ""
-            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                if line.hasPrefix("#include \""), let header = line.split(separator: "\"").dropFirst().first {
-                    output += try expand(String(header), seen: &seen)
-                } else if line != "#pragma once" {
-                    output += line + "\n"
+        // Scan ASCII directives without splitting every Metal source into
+        // Swift Characters. Keep the per-translation-unit include order.
+        @Sendable func expand(_ file: String, seen: inout Set<String>, into output: inout [UInt8]) throws {
+            guard seen.insert(file).inserted else { return }
+            let bytes = try Data(contentsOf: folder.appendingPathComponent(file))
+            try bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                var start = 0
+                let include = "#include \"".utf8
+                while start <= raw.count {
+                    let end = raw[start...].firstIndex(of: 10) ?? raw.count
+                    let line = raw[start..<end]
+                    if line.starts(with: include), let stop = line.dropFirst(include.count).firstIndex(of: 34) {
+                        let header = String(decoding: raw[(start + include.count)..<stop], as: UTF8.self)
+                        try expand(header, seen: &seen, into: &output)
+                    } else if !line.elementsEqual("#pragma once".utf8) {
+                        output.append(contentsOf: line)
+                        output.append(10)
+                    }
+                    start = end + 1
                 }
             }
-            return output
         }
         @Sendable func compile(_ file: String) throws -> MTLLibrary {
             var seen = Set<String>()
-            return try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
+            var output = [UInt8]()
+            try expand(file, seen: &seen, into: &output)
+            return try device.makeLibrary(source: String(decoding: output, as: UTF8.self), options: nil)
         }
         if glyphLibrary == nil { glyphLibrary = try compile("glyph_atlas.metal") }
         guard !glyphOnly else { return }

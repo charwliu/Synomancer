@@ -9,12 +9,22 @@ for folder in sorted(Path(sys.argv[1]).glob("*.pdf/[12]")):
     baseline = {}
     for backend in ("quartz", "mvg"):
         rows = {}
+        setup = None
+        first = None
         for line in (folder / (backend + ".log")).read_text().splitlines():
             fields = line.split()
             if fields[0] == "page":
                 rows[int(fields[1])] = list(map(float, fields[2:]))
+                if first is None:
+                    first = float(fields[4])
             else:
+                if fields[0] == "setup":
+                    setup = float(fields[1])
                 print(backend, line)
+        # Device creation can overlap PDF interpretation. Compare both
+        # intervals together regardless of where the renderer waits for it.
+        if setup is not None and first is not None:
+            print(backend, "setup + first successful draw ms", round(setup + first, 3))
         if backend == "quartz":
             baseline = rows
     matched = sorted(baseline.keys() & rows.keys())

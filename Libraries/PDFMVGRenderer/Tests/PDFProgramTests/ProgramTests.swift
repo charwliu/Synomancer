@@ -119,6 +119,7 @@ final class ProgramTests: XCTestCase {
 
     func testSourceImageAndMaskRejection() throws {
         let doc = try program(fixture("/Fm Do", form: "/Im Do"))
+        XCTAssertEqual(doc.resources.images.values.first?.format, .premultipliedRGBA8)
         XCTAssertEqual(doc.resources.images.values.first?.bytes, [0, 0, 0, 255, 255, 255, 255, 255])
         let inverted = try program(fixture("/Im Do", mask: "/Decode [1 0]"))
         XCTAssertEqual(inverted.resources.images.values.first?.bytes, [255, 255, 255, 255, 0, 0, 0, 255])
@@ -185,6 +186,26 @@ final class ProgramTests: XCTestCase {
             var bad = CIDFont(data: Data(repeating: 1, count: n))
             XCTAssertThrowsError(try bad.unpack())
         }
+    }
+
+    @MainActor func testConcurrentDocumentStartupAndDirectOutput() async throws {
+        let red = try PDFMetalDocument(data: fixture("1 0 0 rg 8 10 80 60 re f"))
+        let blue = try PDFMetalDocument(data: fixture("0 0 1 rg 8 10 80 60 re f"))
+        let size = CGSize(width: 80, height: 60)
+        async let left = red.render(page: 1, pixels: size)
+        async let right = blue.render(page: 1, pixels: size)
+        let (a, b) = try await (left, right)
+        XCTAssertFalse(a.texture === b.texture)
+        func sample(_ tile: PDFReplayTile) -> [UInt8] {
+            let t = tile.texture
+            XCTAssertEqual(t.pixelFormat, .bgra8Unorm)
+            XCTAssertTrue(t.usage.contains([.shaderRead, .shaderWrite]))
+            var pixel = [UInt8](repeating: 0, count: 4)
+            t.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(4, 3, 1, 1), mipmapLevel: 0)
+            return pixel
+        }
+        XCTAssertEqual(sample(a), [0, 0, 255, 255])
+        XCTAssertEqual(sample(b), [255, 0, 0, 255])
     }
 
     @MainActor func testTileAndFormIsolation() async throws {

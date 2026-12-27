@@ -2,6 +2,12 @@ import Dispatch
 import ObjectiveC
 import Metal
 
+extension MVGUsage {
+    @_spi(PDFReplay) public static var unavailable: Self {
+        .init(cpuBytes: 0, gpuBytes: 0, peakCPUBytes: 0, peakGPUBytes: 0, inFlight: 0)
+    }
+}
+
 // Metal's shared texture becomes immutable once the completed render is published.
 // Host code must not write to a published texture.
 final class PageOutput: @unchecked Sendable {
@@ -96,6 +102,10 @@ public actor MVGRenderer {
         backend = metal
         compiler = Compiler(pool: metal.pool)
         atlas = GlyphAtlasCache(pool: metal.pool)
+    }
+
+    @_spi(PDFReplay) public nonisolated func startPDFQueue() {
+        backend.startPDF()
     }
 
     @_spi(EBook) public nonisolated func startOutlineQueue() {

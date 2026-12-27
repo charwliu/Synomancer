@@ -102,10 +102,12 @@ extension Interpreter {
                     }
                 }
             }
+            // Raw components have opaque alpha. vImage already decoded JPEG
+            // into premultiplied RGBA. Both can be uploaded without conversion.
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
             images.append(
                 try ImageResource(
-                    id: id, width: w, height: h, rowBytes: w * 4, format: .rgba8, space: .sRGB, orientation: .up,
+                    id: id, width: w, height: h, rowBytes: w * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
                     bytes: rgba))
             let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
             commands.append(.image(id, try GraphicsCG.transform(t), interpolate == 0))

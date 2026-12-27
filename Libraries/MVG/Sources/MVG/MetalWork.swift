@@ -30,6 +30,7 @@ struct AllocationPlan {
     let destination: MTLTextureDescriptor?
     let linearStride: Int?
     let working: Surface
+    let directPDF: Bool
 
     let history: ScratchHistory?
 
@@ -41,13 +42,17 @@ struct AllocationPlan {
             return try pageAlignedAllocation(n)
         }
         self.request = request
+        // The sRGB resolve is an identity copy. Metal maps RGBA writes to
+        // BGRA storage, so the final fine pass can own the published texture.
+        directPDF = !external && request?.pageAtlas == .pageLocal && request?.output == .sRGB
+            && request?.format == .bgra8Unorm && plan.textPass == nil
         let surface = plan.output
         let output: Int
         if let request {
             guard plan.wide == (request.output != .sRGB) else { throw MVGError.invalidState }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: request.format, width: surface.width,
                                                              height: surface.height, mipmapped: false)
-            d.usage = [.renderTarget, .shaderRead]
+            d.usage = directPDF ? [.shaderWrite, .shaderRead] : [.renderTarget, .shaderRead]
             d.storageMode = .shared
             destination = d
             // Only the completed, immutable HB text page needs CPU-addressable
@@ -80,7 +85,7 @@ struct AllocationPlan {
         }
         if plan.textPass != nil {
             guard request?.format == plan.glyphFormat else { throw MVGError.invalidState }
-        } else if request != nil {
+        } else if request != nil && !directPDF {
             try add(size(surface))
         }
         for surface in plan.surfaces { try add(size(surface)) }
@@ -172,7 +177,7 @@ final class MetalWork: @unchecked Sendable {
                 try charge(texture.allocatedSize)
                 output = texture
             }
-            working = try plan.textPass == nil ? make(allocation.working) : output
+            working = try plan.textPass == nil && !allocation.directPDF ? make(allocation.working) : output
         } else {
             output = try target ?? make(plan.output)
             working = output
@@ -343,7 +348,7 @@ final class MetalWork: @unchecked Sendable {
                                             palette: palettes[i], previous: batch.previous.map { textures[$0] },
                                             images: batch.inputs.map { textures[$0] }, antialiasing: batch.aa)
         }
-        if let request = allocation.request {
+        if !allocation.directPDF, let request = allocation.request {
             let pipeline = try pipelines.outputState(request.format)
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = output

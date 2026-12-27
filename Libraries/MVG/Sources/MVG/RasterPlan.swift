@@ -14,12 +14,16 @@ struct BitmapUpload: Sendable {
     let image: RasterImage
     let tint: RGBA?
 
+    func canCopy(wide: Bool) -> Bool {
+        !wide && tint == nil && !image.half && !image.straight && image.space == .sRGB
+    }
+
     func upload(to texture: any MTLTexture) throws {
         let w = image.width, h = image.height
         let wide = texture.pixelFormat == .rgba32Float
         let stride = w * (wide ? 16 : 4)
         let area = MTLRegionMake2D(0, 0, w, h)
-        if !wide, tint == nil, !image.half, !image.straight, image.space == .sRGB {
+        if canCopy(wide: wide) {
             image.bytes.withUnsafeBytes {
                 texture.replace(region: area, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.bytesPerRow)
             }
@@ -615,7 +619,8 @@ extension RasterPlan {
     // Uploads run serially. One converted bitmap is live at a time.
     var uploadBytes: Int {
         surfaces.reduce(0) { peak, surface in
-            surface.upload == nil ? peak : max(peak, surface.width * surface.height * (surface.floating ? 16 : 4))
+            guard let upload = surface.upload, !upload.canCopy(wide: surface.floating) else { return peak }
+            return max(peak, surface.width * surface.height * (surface.floating ? 16 : 4))
         }
     }
 }
