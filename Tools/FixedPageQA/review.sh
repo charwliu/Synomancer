@@ -12,6 +12,11 @@ mkdir -p "$project/xcshareddata/xcschemes" "$qa/Fixtures"
 cp "$src/project.pbxproj.in" "$project/project.pbxproj"
 cp "$src/FixedPageQA.xcscheme" "$project/xcshareddata/xcschemes/"
 cp "$tests"/Fixtures/*.epub "$books/English.epub" "$books/Chinese.epub" "$qa/Fixtures/"
+testName=testCaptureBookReview
+if [[ ${2:-} == --matched ]]; then
+    cp "$books/Bench.otf" "$qa/Fixtures/"
+    testName=testCaptureMatchedProse
+fi
 cat "$src/Review.swift" "$src/Host.swift" > "$qa/Host.swift"
 cat "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
@@ -20,5 +25,5 @@ xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
 run=("$qa"/device/Build/Products/FixedPageQA_*.xctestrun)
 [[ ${#run[@]} == 1 && -f "${run[0]}" ]] || { echo 'Expected one FixedPageQA test plan' >&2; exit 1; }
 xcodebuild test-without-building -xctestrun "${run[0]}" -destination "platform=iOS,id=$device" \
-    -parallel-testing-enabled NO -only-testing:FixedPageQATests/LayoutTests/testCaptureBookReview
+    -parallel-testing-enabled NO -only-testing:FixedPageQATests/LayoutTests/"$testName"
 xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa

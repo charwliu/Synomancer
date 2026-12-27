@@ -14,6 +14,7 @@ import EBookLayout
 /// contract as the system path. No device is created by the default reading path.
 @_spi(Reader) public struct EBookMetalPageRenderer: Sendable {
     private let renderer: MVGRenderer
+    private let quantizeHB: Bool
 
     private let cache: BodyCache
     public var statistics: Statistics { cache.state.withLock { $0.stats } }
@@ -87,7 +88,8 @@ import EBookLayout
         return try Self(renderer: MVGRenderer(device: device))
     }
 
-    public init(renderer: MVGRenderer, listBudget: Int = 8 << 20) {
+    public init(renderer: MVGRenderer, listBudget: Int = 8 << 20, quantizeHB: Bool = true) {
+        self.quantizeHB = quantizeHB
         cache = BodyCache(limit: max(0, listBudget))
         self.renderer = renderer
     }
@@ -278,7 +280,7 @@ import EBookLayout
                                          width: Int(strip.width), height: Int(strip.height))
             let request: RenderRequest
             if hbAtlas {
-                request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region)
+                request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region, quantize: quantizeHB)
             } else if nativeCoreText {
                 request = try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
             } else {

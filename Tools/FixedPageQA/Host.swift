@@ -10,7 +10,7 @@ import SwiftUI
                 Viewer(review: review).statusBarHidden().persistentSystemOverlays(.hidden)
             } else {
                 ContentUnavailableView("暂无书页", systemImage: "book",
-                    description: Text("请先运行 testCaptureBookReview，再打开 FixedPageQA。"))
+                    description: Text("请先运行 testCaptureMatchedProse 或 testCaptureBookReview，再打开 FixedPageQA。"))
             }
         }
     }
@@ -25,8 +25,9 @@ private struct Viewer: View {
     @State private var controls = true
     @State private var image: UIImage?
     @State private var failed = false
-    private var count: Int { scroll ? 4 : 3 }
-    private var id: String { "\(book)-\(scroll ? "scroll" : "turn")-\(page)" }
+    private var matched: Bool { review.frames.first?.id.contains("-phase-") == true }
+    private var count: Int { matched ? 2 : (scroll ? 4 : 3) }
+    private var id: String { "\(book)-\(matched ? "phase" : (scroll ? "scroll" : "turn"))-\(page)" }
 
     var body: some View {
         ZStack {
@@ -54,27 +55,39 @@ private struct Viewer: View {
                         Text("Effortless English").tag("English")
                         Text("财务自由之路").tag("Chinese")
                     }.frame(width: 300)
-                    Picker("布局", selection: $scroll) {
-                        Text("单页").tag(false)
-                        Text("滚动采样").tag(true)
-                    }.frame(width: 180)
+                    if matched {
+                        Picker("相位", selection: $page) {
+                            Text("精确").tag(0)
+                            Text("4 × 1").tag(1)
+                        }.frame(width: 150)
+                    } else {
+                        Picker("布局", selection: $scroll) {
+                            Text("单页").tag(false)
+                            Text("滚动采样").tag(true)
+                        }.frame(width: 180)
+                    }
                     Picker("绘制", selection: $mode) {
-                        Text("System").tag("System")
-                        Text("Metal").tag("Metal")
+                        Text(matched ? "CT 系统" : "System").tag("System")
+                        if matched { Text("HB 基准").tag("Reference") }
+                        Text(matched ? "HB Metal" : "Metal").tag("Metal")
                         Text("差异图").tag("Diff")
-                    }.frame(width: 260)
+                    }.frame(width: matched ? 360 : 260)
                 }.pickerStyle(.segmented).padding(10).background(.regularMaterial, in: Capsule()).padding(.top, 14)
             }
         }
         .overlay(alignment: .bottom) {
             if controls {
                 VStack(spacing: 8) {
-                    HStack(spacing: 22) {
-                        Button("上一个", systemImage: "chevron.left") { move(-1) }.disabled(page == 0)
-                        Text(scroll ? String(format: "滚动 %.2f pt", Double(page) * 370.25) : "章节第 \(page + 1) 页")
-                        Text("\(page + 1) / \(count)")
-                        Button("下一个", systemImage: "chevron.right") { move(1) }.disabled(page == count - 1)
-                    }.buttonStyle(.bordered)
+                    if matched {
+                        Text("冷启动 · 差异图对比同一 HB 排版的系统绘制和 Metal 绘制").font(.callout)
+                    } else {
+                        HStack(spacing: 22) {
+                            Button("上一个", systemImage: "chevron.left") { move(-1) }.disabled(page == 0)
+                            Text(scroll ? String(format: "滚动 %.2f pt", Double(page) * 370.25) : "章节第 \(page + 1) 页")
+                            Text("\(page + 1) / \(count)")
+                            Button("下一个", systemImage: "chevron.right") { move(1) }.disabled(page == count - 1)
+                        }.buttonStyle(.bordered)
+                    }
                     if let frame = review.frames.first(where: { $0.id == id }) { stats(frame) }
                     Text("轻触隐藏或显示面板 · 滑动切换位置").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22)).padding(.bottom, 16)

@@ -1943,6 +1943,124 @@ extension LayoutTests {
         try await profileSamples(singlePage: true)
     }
 
+    #if FIXED_PAGE_QA
+    @MainActor
+    func testCaptureMatchedProse() async throws {
+        let capture = try ReviewCapture()
+        reviewCapture = capture
+        defer { reviewCapture = nil }
+        try await testMatchedProseProfile()
+        try capture.publish(expected: 4)
+    }
+    #endif
+
+    @MainActor
+    func testMatchedProseProfile() async throws {
+        let root = ProcessInfo.processInfo.environment["EBOOK_REAL_PROFILE_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.module.url(forResource: "Bench", withExtension: "otf", subdirectory: "Fixtures")?.deletingLastPathComponent()
+        guard let root, FileManager.default.fileExists(atPath: root.appendingPathComponent("Bench.otf").path)
+        else { throw XCTSkip("Supply Bench.otf and both local EPUBs") }
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let size = CGSize(width: 1032, height: 1376)
+        let system = SystemPageRenderer()
+        var fills = [String: (Int, CGFloat, CGFloat)]()
+        for (name, path) in [("English", "text/part0002.html"), ("Chinese", "OEBPS/Text/part0011.xhtml")] {
+            let archive = try Archive(file: root.appendingPathComponent(name + ".epub"))
+            let original = FileLayoutBook(source: .archive(archive), paths: [path])
+            let prose = try original.chapter(at: 0).text.string.split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ").replacingOccurrences(of: "\u{fffc}", with: "")
+                .replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            let html = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+            @font-face { font-family: Bench; src: url('Bench.otf'); }
+            body, p { font-family: Bench; font-size: 18pt; line-height: 28pt; margin: 0; padding: 0;
+                      text-indent: 0; text-align: justify; }
+            </style></head><body><p>\(prose)</p></body></html>
+            """
+            let book = FileLayoutBook(source: .directory(root), paths: ["Bench.xhtml"])
+            var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: book.paths[0]))
+            try builder.read(Markup.read(Data(html.utf8)), publicationLanguage: book.language, fixedMarkup: false,
+                             stylesheetPublication: book)
+            let chapter = builder.finish(spineIndex: 0, packageSteps: book.spine[0].cfiSteps, imagePage: nil, fixedMarkup: false)
+            var control: CGImage?
+            var cpu = 0.0
+            for backend in [LayoutAppearance.TextBackend.coreText, .harfBuzz] {
+                let appearance = LayoutAppearance(columns: .single, textBackend: backend)
+                let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+                let style = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+                let attrs = style.attributed.attributes(at: 0, effectiveRange: nil)
+                if backend == .harfBuzz {
+                    let font = try XCTUnwrap(attrs[.ebookHBFont] as? EBookHBFont)
+                    XCTAssertEqual(style.embeddedFonts.count, 1)
+                    XCTAssertEqual(font.size, 24, accuracy: 0.01)
+                    print("Matched font HB size=\(font.size)")
+                } else {
+                    let font = try XCTUnwrap(attrs[.font]) as! CTFont
+                    XCTAssertEqual(CTFontCopyPostScriptName(font) as String, "NotoSerifCJKsc-Regular")
+                    XCTAssertEqual(CTFontGetSize(font), 24, accuracy: 0.01)
+                    print("Matched font CT size=\(CTFontGetSize(font))")
+                }
+                let layout = try EBookLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: size, appearance: appearance))
+                XCTAssertGreaterThan(layout.pages.count, 1)
+                let lines = try XCTUnwrap(layout.pages.first).columns.flatMap(\.lines)
+                XCTAssertTrue(lines.allSatisfy { $0.textBackend == backend })
+                XCTAssertGreaterThan(lines.count, 20)
+                let pitch = try (XCTUnwrap(lines.last).baseline.y - XCTUnwrap(lines.first).baseline.y) / CGFloat(lines.count - 1)
+                let width = lines.reduce(CGFloat.zero) { $0 + $1.bounds.width } / CGFloat(lines.count)
+                let range = try XCTUnwrap(layout.logicalRange(onPage: 0))
+                print("Matched \(name) \(backend) lines=\(lines.count) pitch=\(pitch) width=\(width) chars=\(range.count)")
+                if let other = fills["\(backend)"] {
+                    XCTAssertEqual(lines.count, other.0)
+                    XCTAssertEqual(pitch, other.1, accuracy: 0.1)
+                    XCTAssertEqual(width, other.2, accuracy: 0.02 * size.width)
+                }
+                fills["\(backend)"] = (lines.count, pitch, width)
+                let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 2))
+                if backend == .coreText {
+                    for step in 0..<4 {
+                        let start = CACurrentMediaTime()
+                        let image = try system.render(snapshot)
+                        let elapsed = (CACurrentMediaTime() - start) * 1000
+                        if step == 0 { control = image; cpu = elapsed }
+                        print("Matched \(name) system step=\(step) ms=\(elapsed)")
+                    }
+                    continue
+                }
+                let reference = try system.render(snapshot)
+                let pixels = try rgba(reference)
+                XCTAssertGreaterThan(stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 160 }.count, pixels.count / 400)
+                var misses = Int.max
+                for snap in [false, true] {
+                    let engine = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device), quantizeHB: snap)
+                    let id = name + (snap ? "-phase-1" : "-phase-0")
+                    for step in 0..<4 {
+                        let trace = MVGFrameTrace()
+                        let start = CACurrentMediaTime()
+                        let image = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(snapshot) }
+                        let elapsed = (CACurrentMediaTime() - start) * 1000
+                        let counts = trace.counters
+                        print("Matched \(id) step=\(step) ms=\(elapsed) hits=\(counts.hits) misses=\(counts.misses) gpu=\(trace.milliseconds[.gpu] ?? 0)")
+                        XCTAssertGreaterThan(trace.directGlyphBatches, 0)
+                        if step == 0 {
+                            XCTAssertGreaterThan(counts.misses, 0)
+                            XCTAssertLessThan(counts.misses, misses)
+                            misses = counts.misses
+                            let actual = try rgba(image)
+                            assertFixedPixels(pixels, actual, label: id)
+                            #if FIXED_PAGE_QA
+                            try reviewCapture?.save(id, try XCTUnwrap(control), image, pixels, actual, cpu: cpu,
+                                                    elapsed: elapsed, trace: trace, baseline: reference)
+                            #endif
+                        } else {
+                            XCTAssertEqual(counts.misses, 0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @MainActor
     private func profileSamples(singlePage: Bool) async throws {
         let samples = [

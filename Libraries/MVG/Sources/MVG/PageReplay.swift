@@ -175,9 +175,9 @@ final class PageReplay {
                 }
                 continue
             }
-            if options.textRasterization == .glyphAtlas || options.textRasterization == .nativeBitmap {
+            if options.textRasterization.usesOutlineAtlas || options.textRasterization == .nativeBitmap {
                 if case .text(let run, let brush, let state) = command,
-                   options.textRasterization == .glyphAtlas || run.supportsNativeGlyphs {
+                   options.textRasterization.usesOutlineAtlas || run.supportsNativeGlyphs {
                     let group = plan.spatial.textGroups[index]
                     try MVGFrameTrace.measure(.glyphs) {
                         if pending == nil || group != previousGroup {

@@ -44,7 +44,7 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
-    enum PageAtlas: Sendable { case coreText, outlines }
+    enum PageAtlas: Sendable { case coreText, outlines, quarterPixelOutlines }
     let pageAtlas: PageAtlas?
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
@@ -60,9 +60,9 @@ public struct RenderRequest: Sendable {
     }
 
     /// Rasterize positioned outline glyphs into the atlas without native font lookup.
-    @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
+    @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion, quantize: Bool = false) throws -> RenderRequest {
         try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
-                          output: .sRGB, pageAtlas: .outlines)
+                          output: .sRGB, pageAtlas: quantize ? .quarterPixelOutlines : .outlines)
     }
 
     private init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling,
@@ -84,6 +84,8 @@ public struct RenderRequest: Sendable {
         let mode: TextRasterization
         if pageAtlas == .coreText {
             mode = .nativeBitmap
+        } else if pageAtlas == .quarterPixelOutlines {
+            mode = .quarterPixelAtlas
         } else {
             mode = switch text {
             case .automatic: .automatic

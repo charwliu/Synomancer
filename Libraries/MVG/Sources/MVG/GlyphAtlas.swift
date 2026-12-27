@@ -6,7 +6,8 @@ import CoreGraphics
 import Foundation
 
 /// Offset-independent glyph identity. Integral scrolling reuses the same
-/// coverage, while fractional motion, scale, rotation and hinting never alias.
+/// coverage. Phase is exact or quantized according to the raster mode,
+/// which keeps the two sets of entries separate.
 struct StampKey: Hashable {
     let domain: UUID
     let glyph: GlyphKey
@@ -228,8 +229,13 @@ extension PageReplay {
             let i = indices?[offset] ?? offset
             let key = GlyphKey(font: run.font, glyph: run.glyphs[i].id.value)
             let transform = try matrix.compose(run.placement(at: i)).checked()
-            let origin = CGPoint(x: floor(transform.tx), y: floor(transform.ty))
-            let phase = Point2D(transform.tx - origin.x, transform.ty - origin.y)
+            // Snap in device pixels before splitting so negative positions and
+            // the last quarter carry into the correct destination pixel.
+            let snap = options.textRasterization == .quarterPixelAtlas && plan.outlines[key] != nil
+            let x = snap ? (transform.tx * 4).rounded(.toNearestOrEven) / 4 : transform.tx
+            let y = snap ? transform.ty.rounded(.toNearestOrEven) : transform.ty
+            let origin = CGPoint(x: floor(x), y: floor(y))
+            let phase = Point2D(x - origin.x, y - origin.y)
             let local = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                                  tx: phase.x, ty: phase.y)
             let identity = StampKey(domain: domain, glyph: key,

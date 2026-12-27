@@ -126,7 +126,9 @@ struct PixelRect: Hashable, Sendable {
 }
 
 enum TextRasterization: Hashable, Sendable {
-    case automatic, outline, glyphAtlas, nativeBitmap
+    case automatic, outline, glyphAtlas, quarterPixelAtlas, nativeBitmap
+
+    var usesOutlineAtlas: Bool { self == .glyphAtlas || self == .quarterPixelAtlas }
 }
 
 enum TextAntialiasing: Hashable, Sendable {

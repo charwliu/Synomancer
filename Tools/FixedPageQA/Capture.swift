@@ -15,7 +15,7 @@ private extension Bundle { static var module: Bundle { Bundle(for: LayoutTests.s
     }
 
     func save(_ id: String, _ system: CGImage, _ metal: CGImage, _ a: [UInt8], _ b: [UInt8],
-              cpu: Double, elapsed: Double, trace: MVGFrameTrace) throws {
+              cpu: Double, elapsed: Double, trace: MVGFrameTrace, baseline: CGImage? = nil) throws {
         guard !review.frames.contains(where: { $0.id == id }) else { return }
         let width = system.width, height = system.height
         guard a.count == b.count, a.count == width * height * 4 else { throw CocoaError(.fileReadCorruptFile) }
@@ -38,7 +38,9 @@ private extension Bundle { static var module: Bundle { Bundle(for: LayoutTests.s
             bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        for (mode, image) in [("System", system), ("Metal", metal), ("Diff", diff)] {
+        var images = [("System", system), ("Metal", metal), ("Diff", diff)]
+        if let baseline { images.append(("Reference", baseline)) }
+        for (mode, image) in images {
             let url = review.file(id, mode)
             let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
             CGImageDestinationAddImage(writer, image, nil)
@@ -55,11 +57,11 @@ private extension Bundle { static var module: Bundle { Bundle(for: LayoutTests.s
             mean: Double(total) / Double(a.count), outliers: Double(outliers) * 400 / Double(a.count)))
     }
 
-    func publish() throws {
-        guard review.frames.count == 14 else { throw CocoaError(.fileReadCorruptFile) }
+    func publish(expected: Int = 14) throws {
+        guard review.frames.count == expected else { throw CocoaError(.fileReadCorruptFile) }
         let previous = try? BookReview.load()
         try JSONEncoder().encode(review).write(to: BookReview.manifest, options: .atomic)
-        XCTAssertEqual(try BookReview.load().frames.count, 14)
+        XCTAssertEqual(try BookReview.load().frames.count, expected)
         if let previous, UUID(uuidString: previous.folder) != nil, previous.folder != review.folder {
             try? FileManager.default.removeItem(at: previous.directory)
         }
