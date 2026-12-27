@@ -1,7 +1,6 @@
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
-import CoreGraphics
 import Foundation
 import GraphicsCoreHB
 
@@ -227,7 +226,7 @@ extension PageReplay {
             let snap = options.textRasterization == .quarterPixelAtlas && plan.outlines[key] != nil
             let x = snap ? (transform.tx * 4).rounded(.toNearestOrEven) / 4 : transform.tx
             let y = snap ? (transform.ty * 4).rounded(.toNearestOrEven) / 4 : transform.ty
-            let origin = CGPoint(x: floor(x), y: floor(y))
+            let origin = Point2D(x: floor(x), y: floor(y))
             let phase = Point2D(x - origin.x, y - origin.y)
             let local = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                                  tx: phase.x, ty: phase.y)

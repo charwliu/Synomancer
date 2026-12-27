@@ -1,10 +1,9 @@
 @_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import struct GraphicsCore.Rect2D
-import CoreGraphics
 import Metal
 
 enum RasterSource: Sendable {
-    case bitmap(CGImage, RGBA?)
+    case bitmap(RasterImage, RGBA?)
     case text(Scene, [RasterSource])
     case atlas(AtlasPage)
     case effect(EffectRaster)
@@ -12,32 +11,55 @@ enum RasterSource: Sendable {
 }
 
 struct BitmapUpload: Sendable {
-    let image: CGImage
+    let image: RasterImage
     let tint: RGBA?
 
     func upload(to texture: any MTLTexture) throws {
         let w = image.width, h = image.height
         let wide = texture.pixelFormat == .rgba32Float
         let stride = w * (wide ? 16 : 4)
-        let layout: CGBitmapInfo = wide ? [.floatComponents, .byteOrder32Little] : .byteOrder32Big
-        guard let space = CGColorSpace(name: wide ? CGColorSpace.extendedLinearSRGB : CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: wide ? 32 : 8,
-                                      bytesPerRow: stride, space: space,
-                                      bitmapInfo: layout.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { throw MVGError.capacityExceeded }
-        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        if let tint {
-            context.clip(to: bounds, mask: image)
-            let c = wide ? try InputConversion.linear(tint.value) : tint.value
-            guard let color = CGColor(colorSpace: space, components: [CGFloat(c.x), CGFloat(c.y), CGFloat(c.z), CGFloat(c.w)])
-            else { throw MVGError.unsupportedFeature }
-            context.setFillColor(color)
-            context.fill(bounds)
-        } else {
-            context.draw(image, in: bounds)
+        let area = MTLRegionMake2D(0, 0, w, h)
+        if !wide, tint == nil, !image.half, !image.straight, image.space == .sRGB {
+            image.bytes.withUnsafeBytes {
+                texture.replace(region: area, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.bytesPerRow)
+            }
+            return
         }
-        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
-                        withBytes: data, bytesPerRow: stride)
+        let conversion = try InputConversion(from: image.space, to: wide ? .linearSRGB : .sRGB)
+        let ink = try tint.map { wide ? try InputConversion.linear($0.value) : $0.value }
+        let target = UnsafeMutableRawPointer.allocate(byteCount: stride * h, alignment: 16)
+        defer { target.deallocate() }
+        try image.bytes.withUnsafeBytes { raw in
+            for y in 0..<h {
+                try Task.checkCancellation()
+                for x in 0..<w {
+                    var pixel = SIMD4<Float>.zero
+                    let offset = y * image.bytesPerRow + x * (image.half ? 8 : 4)
+                    for c in 0..<4 {
+                        if image.half {
+                            let bits = raw.loadUnaligned(fromByteOffset: offset + 2 * c, as: UInt16.self)
+                            pixel[c] = Float(Float16(bitPattern: UInt16(littleEndian: bits)))
+                        } else { pixel[c] = Float(raw[offset + c]) / 255 }
+                    }
+                    if let ink {
+                        pixel = .init(ink.x, ink.y, ink.z, ink.w * pixel.w)
+                    } else if pixel.w > 0 {
+                        if !image.straight { for c in 0..<3 { pixel[c] /= pixel.w } }
+                        pixel = try conversion.apply(pixel)
+                    }
+                    for c in 0..<3 { pixel[c] *= pixel.w }
+                    if wide {
+                        target.storeBytes(of: pixel, toByteOffset: y * stride + 16 * x, as: SIMD4<Float>.self)
+                    } else {
+                        for c in 0..<4 {
+                            let byte = UInt8((min(1, max(0, pixel[c])) * 255).rounded())
+                            target.storeBytes(of: byte, toByteOffset: y * stride + 4 * x + c, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+        }
+        texture.replace(region: area, mipmapLevel: 0, withBytes: target, bytesPerRow: stride)
     }
 }
 

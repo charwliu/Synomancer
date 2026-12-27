@@ -6,7 +6,6 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
 import struct GraphicsCore.Point2D
-import CoreGraphics
 import Metal
 
 private extension RGBA {
@@ -89,10 +88,10 @@ final class PageReplay {
         let glyph: GlyphKey
         let size: Int
     }
-    private var slots: [TextureKey: (CGImage, Int)] = [:]
+    private var slots: [TextureKey: (RasterImage, Int)] = [:]
     private var bitmaps: [BitmapKey: GlyphBitmap] = [:]
     // Bound retained outline memory even for a page of distinct color glyphs.
-    private var lastContour: (CGImage, RecordedPath)?
+    private var lastContour: (RasterImage, RecordedPath)?
 
     func contour(for bitmap: GlyphBitmap) throws -> RecordedPath {
         if let (image, path) = lastContour, image === bitmap.image { return path }
@@ -114,7 +113,7 @@ final class PageReplay {
 
     func record(_ plan: PagePlan, clipToBounds: Bool = true) throws {
         let sample = options.sample
-        let shift = Affine2D(translationX: -CGFloat(sample.x), y: -CGFloat(sample.y))
+        let shift = Affine2D(translationX: -Double(sample.x), y: -Double(sample.y))
         let local = try shift.compose(options.pageToPixels).checked()
         try replay(plan, transform: local, opacity: 1, blend: .clip, clipToBounds: clipToBounds)
         try Task.checkCancellation()
@@ -343,10 +342,10 @@ final class PageReplay {
         }
     }
 
-    func drawImage(_ image: CGImage, rect: Rect2D, matrix: Affine2D, opacity: Float, blend: Blend,
+    func drawImage(_ image: RasterImage, rect: Rect2D, matrix: Affine2D, opacity: Float, blend: Blend,
                    tint: RGBA? = nil, nearest: Bool = false) throws {
         let w = image.width, h = image.height
-        let pixels = Affine2D(a: rect.width / CGFloat(w), b: 0, c: 0, d: rect.height / CGFloat(h),
+        let pixels = Affine2D(a: rect.width / Double(w), b: 0, c: 0, d: rect.height / Double(h),
                               tx: rect.minX, ty: rect.minY)
         let placement = try matrix.compose(pixels).checked()
         let index = try slot(image, tint: tint)
@@ -366,7 +365,7 @@ final class PageReplay {
         return value
     }
 
-    private func slot(_ image: CGImage, tint: RGBA? = nil) throws -> Int {
+    private func slot(_ image: RasterImage, tint: RGBA? = nil) throws -> Int {
         let key = TextureKey(image: ObjectIdentifier(image), tint: tint)
         if let entry = slots[key] { return entry.1 }
         let w = image.width, h = image.height

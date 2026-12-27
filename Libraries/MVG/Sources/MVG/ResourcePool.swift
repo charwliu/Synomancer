@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 
 /// Only a submitted command can independently free transient bytes. An output
 /// returned to a caller stays pinned even after its command has completed.
@@ -30,7 +29,7 @@ final class ResourcePool: @unchecked Sendable {
     // Multiple placements and prepared tiles can share one converted bitmap.
     private var imageUsers = [ObjectIdentifier: Int]()
 
-    func retainCPU(_ bytes: Int, images: [ObjectIdentifier: CGImage] = [:], staging: Int = 0) throws -> CPULease {
+    func retainCPU(_ bytes: Int, images: [ObjectIdentifier: RasterImage] = [:], staging: Int = 0) throws -> CPULease {
         guard bytes >= 0, staging >= 0, bytes <= budget.cpuBytes - staging else {
             throw MVGError.capacityExceeded
         }
@@ -53,7 +52,7 @@ final class ResourcePool: @unchecked Sendable {
         }
     }
 
-    fileprivate func releaseCPU(_ bytes: Int, images: [ObjectIdentifier: CGImage]) {
+    fileprivate func releaseCPU(_ bytes: Int, images: [ObjectIdentifier: RasterImage]) {
         lock.withLock {
             cpu -= bytes
             for (key, image) in images {
@@ -175,8 +174,8 @@ final class ResourcePool: @unchecked Sendable {
 final class CPULease: Sendable {
     private let pool: ResourcePool
     let bytes: Int
-    private let images: [ObjectIdentifier: CGImage]
-    fileprivate init(pool: ResourcePool, bytes: Int, images: [ObjectIdentifier: CGImage]) {
+    private let images: [ObjectIdentifier: RasterImage]
+    fileprivate init(pool: ResourcePool, bytes: Int, images: [ObjectIdentifier: RasterImage]) {
         self.images = images
         self.pool = pool
         self.bytes = bytes

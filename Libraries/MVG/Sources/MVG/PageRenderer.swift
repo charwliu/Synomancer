@@ -1,4 +1,3 @@
-import CoreGraphics
 import Dispatch
 import ObjectiveC
 import Metal
@@ -49,7 +48,7 @@ public actor MVGRenderer {
     private struct Key: Hashable {
         let id: UUID
         let sample: PixelRect
-        let matrix: [CGFloat]
+        let matrix: [Double]
         let coverage: Antialiasing
         let text: TextRasterization
         let wide: Bool
@@ -134,7 +133,7 @@ public actor MVGRenderer {
         let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide,
                                   cpuLimit: backend.pool.budget.cpuBytes, directText: directText)
         let bytes = plan.storageBytes
-        var images = [ObjectIdentifier: CGImage]()
+        var images = [ObjectIdentifier: RasterImage]()
         for surface in plan.surfaces {
             if let image = surface.upload?.image { images[ObjectIdentifier(image)] = image }
         }
@@ -228,7 +227,7 @@ extension RenderOptions {
         guard textAntialiasing != .none
         else { throw MVGError.unsupportedFeature }
         let area = sample
-        guard CGFloat(exactly: area.x) != nil, CGFloat(exactly: area.y) != nil else {
+        guard Double(exactly: area.x) != nil, Double(exactly: area.y) != nil else {
             throw MVGError.invalidGeometry
         }
         guard area.width <= 16384, area.height <= 16384

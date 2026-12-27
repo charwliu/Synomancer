@@ -1,4 +1,4 @@
-import CoreGraphics
+import struct GraphicsCore.Rect2D
 
 /// Only complete glyph atlas tiles qualify. A failed check leaves the original
 /// scene intact for vector compositing (including antialiased clip edges).
@@ -9,11 +9,11 @@ struct DirectText: Sendable {
     init?(_ scene: Scene, sources: [RasterSource], width: Int, height: Int) {
         guard !sources.isEmpty, scene.background == .clear,
               sources.allSatisfy({ if case .atlas = $0 { true } else { false } }) else { return nil }
-        let canvas = CGRect(x: 0, y: 0, width: width, height: height)
+        let canvas = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
         var clip = canvas
-        var stack = [CGRect]()
+        var stack = [Rect2D]()
         var regions = [PixelRect]()
-        var paperBand: CGRect?
+        var paperBand: Rect2D?
         var color: RGBA?
         for draw in scene.draws {
             guard draw.stroke == nil else { return nil }
@@ -41,7 +41,7 @@ struct DirectText: Sendable {
                 guard index == regions.count, index < sources.count, alpha == 1,
                       case .atlas(let page) = sources[index] else { return nil }
                 let b = page.bounds
-                let bounds = CGRect(x: b.minX, y: b.minY, width: b.width, height: b.height)
+                let bounds = Rect2D(x: b.minX, y: b.minY, width: b.width, height: b.height)
                 guard Self.rectangle(draw) == bounds, canvas.contains(bounds),
                       bounds == bounds.integral else { return nil }
                 let visible = clip.intersection(bounds)
@@ -58,7 +58,7 @@ struct DirectText: Sendable {
         scissors = regions
     }
 
-    private static func rectangle(_ draw: Scene.Draw) -> CGRect? {
+    private static func rectangle(_ draw: Scene.Draw) -> Rect2D? {
         let path = draw.path.commands
         guard path.count == 5 || path.count == 6,
               case .move(let a) = path[0], case .line(let b) = path[1],
@@ -71,7 +71,7 @@ struct DirectText: Sendable {
         let p = t.apply(a), q = t.apply(b), r = t.apply(c), s = t.apply(d)
         guard p.y == q.y, q.x == r.x, r.y == s.y, s.x == p.x,
               p.x < r.x, p.y < r.y, p.x.isFinite, p.y.isFinite, r.x.isFinite, r.y.isFinite else { return nil }
-        return CGRect(x: CGFloat(p.x), y: CGFloat(p.y), width: CGFloat(r.x) - CGFloat(p.x),
-                      height: CGFloat(r.y) - CGFloat(p.y))
+        return Rect2D(x: Double(p.x), y: Double(p.y), width: Double(r.x) - Double(p.x),
+                      height: Double(r.y) - Double(p.y))
     }
 }

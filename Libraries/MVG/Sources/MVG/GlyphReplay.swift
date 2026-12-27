@@ -4,7 +4,6 @@ import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import Foundation
 import struct GraphicsCore.Affine2D
-import CoreGraphics
 import Metal
 
 extension PageReplay {
@@ -105,9 +104,8 @@ extension GlyphBitmap {
     // turn right first so distinct islands stay separate and holes stay closed.
     func contour() throws -> RecordedPath {
         let w = image.width, h = image.height
-        guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
-              CFDataGetLength(data) == w * h * 4 else { throw MVGError.invalidResource }
-        defer { withExtendedLifetime(data) {} }
+        let bytes = image.bytes
+        guard bytes.count == w * h * 4 else { throw MVGError.invalidResource }
         var peak: UInt8 = 0
         for y in 0..<h {
             try Task.checkCancellation()

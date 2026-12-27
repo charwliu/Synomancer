@@ -6,7 +6,6 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.ColorValue
 import struct GraphicsCore.Size2D
-import CoreGraphics
 import Foundation
 import Metal
 
@@ -438,7 +437,7 @@ struct ImageMaskGroup {
 
 extension Recording {
     static func seal(_ commands: [Command], masks: [Int: ImageMaskGroup], resources: ResourceTable,
-                     images: [ImageID: CGImage], depth: Int) throws -> Recording {
+                     images: [ImageID: RasterImage], depth: Int) throws -> Recording {
         guard !masks.isEmpty else {
             return Recording(commands: commands, resources: resources, images: images, depth: depth)
         }

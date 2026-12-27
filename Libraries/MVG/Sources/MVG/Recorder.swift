@@ -12,7 +12,6 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.FillRule
 import enum GraphicsCore.PathElement2D
-import CoreGraphics
 import Foundation
 
 struct GraphicsState: Sendable {
@@ -62,7 +61,7 @@ enum Command: Sendable {
 struct Recording: Sendable {
     let commands: [Command]
     let resources: ResourceTable
-    let images: [ImageID: CGImage]
+    let images: [ImageID: RasterImage]
     let depth: Int
     var sourceRanges: [Range<Int>]?
 }
@@ -375,7 +374,7 @@ public final class MVGRecorder: MVGContext {
             }
         }
         let selectedResources = try resources.selecting(images: images, fonts: fonts)
-        var resolved = [ImageID: CGImage]()
+        var resolved = [ImageID: RasterImage]()
         for (id, image) in selectedResources.images {
             try Task.checkCancellation()
             resolved[id] = try image.mvgImage()
@@ -385,7 +384,7 @@ public final class MVGRecorder: MVGContext {
         func texels(_ brush: RasterBrush) throws -> RasterBrush {
             guard case .image(let id, let unit, let mode) = brush,
                   let image = resolved[id] else { throw MVGError.invalidResource }
-            let placement = try unit.scaledBy(x: 1 / CGFloat(image.width), y: 1 / CGFloat(image.height)).checked()
+            let placement = try unit.scaledBy(x: 1 / Double(image.width), y: 1 / Double(image.height)).checked()
             return .image(id, imageToUser: placement, extend: mode)
         }
         var output = commands

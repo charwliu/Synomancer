@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
 
@@ -37,7 +36,7 @@ extension ResourceTable {
 }
 
 extension ImageResource {
-    func mvgImage() throws -> CGImage {
+    func mvgImage() throws -> RasterImage {
         let half = format == .premultipliedRGBA16Float
         let pixelBytes = format == .alpha8 ? 1 : half ? 8 : 4
         let swapsAxes: Bool
@@ -49,12 +48,12 @@ extension ImageResource {
         if format == .alpha8, width * height > (16 << 20) { throw MVGError.capacityExceeded }
         if half { try validateHalfPixels() }
         // Keep the original provider on the common path. Some producers pad
-        // half-float rows to odd strides, which CG cannot consume directly.
+        // half-float rows to odd strides, which require repacking for Metal.
         let copy = orientation != .up || rowBytes % pixelBytes != 0
         let stride = copy ? w * pixelBytes : rowBytes
         let data = copy ? try uprightBytes(pixelBytes) : bytes
         if format == .alpha8 { return try coverageImage(data, w, h, stride) }
-        return try makeImage(data, w, h, stride, format == .rgba8 ? .last : .premultipliedLast,
+        return RasterImage(data, w, h, stride, format == .rgba8,
                              space: space, half: half)
     }
 
@@ -104,22 +103,27 @@ extension ImageResource {
     }
 }
 
-private func makeImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: Int,
-                       _ alpha: CGImageAlphaInfo, space: ColorSpace = .sRGB, half: Bool = false) throws -> CGImage {
-    let layout: CGBitmapInfo = half ? [.byteOrder16Little, .floatComponents] : .byteOrder32Big
-    let info = layout.rawValue | alpha.rawValue
-    let rgb = try space.inputSpace(extended: half)
-    guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-          let image = CGImage(width: width, height: height, bitsPerComponent: half ? 16 : 8,
-              bitsPerPixel: half ? 64 : 32,
-              bytesPerRow: stride, space: rgb, bitmapInfo: CGBitmapInfo(rawValue: info),
-              provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    else { throw MVGError.invalidResource }
-    return image
+/// Identity is shared between resource accounting, contour caching and upload.
+final class RasterImage: Sendable {
+    let bytes: [UInt8]
+    let width, height, bytesPerRow: Int
+    let straight, half: Bool
+    let space: ColorSpace
+
+    init(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: Int,
+         _ straight: Bool, space: ColorSpace = .sRGB, half: Bool = false) {
+        self.bytes = bytes
+        self.width = width
+        self.height = height
+        bytesPerRow = stride
+        self.straight = straight
+        self.space = space
+        self.half = half
+    }
 }
 
 struct GlyphBitmap {
-    let image: CGImage
+    let image: RasterImage
     let boundsInEm: Rect2D
     let isColor: Bool
 
@@ -127,14 +131,14 @@ struct GlyphBitmap {
         boundsInEm = glyph.emBounds
         isColor = glyph.format == .premultipliedSRGBA8
         if isColor {
-            image = try makeImage(glyph.bytes, glyph.width, glyph.height, glyph.width * 4, .premultipliedLast)
+            image = RasterImage(glyph.bytes, glyph.width, glyph.height, glyph.width * 4, false)
         } else {
             image = try coverageImage(glyph.bytes, glyph.width, glyph.height, glyph.width)
         }
     }
 }
 
-private func coverageImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: Int) throws -> CGImage {
+private func coverageImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stride: Int) throws -> RasterImage {
     guard width * height <= (16 << 20) else { throw MVGError.capacityExceeded }
     var pixels = [UInt8]()
     pixels.reserveCapacity(width * height * 4)
@@ -148,5 +152,5 @@ private func coverageImage(_ bytes: [UInt8], _ width: Int, _ height: Int, _ stri
             pixels.append(alpha)
         }
     }
-    return try makeImage(pixels, width, height, width * 4, .premultipliedLast)
+    return RasterImage(pixels, width, height, width * 4, false)
 }

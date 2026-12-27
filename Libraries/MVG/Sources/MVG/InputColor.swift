@@ -1,24 +1,9 @@
-import CoreGraphics
 import Foundation
-import GraphicsCore
-
-extension ColorSpace {
-    func inputSpace(extended: Bool = false) throws -> CGColorSpace {
-        let result: CGColorSpace?
-        switch self {
-        case .sRGB: result = CGColorSpace(name: extended ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB)
-        case .linearSRGB: result = CGColorSpace(name: extended ? CGColorSpace.extendedLinearSRGB : CGColorSpace.linearSRGB)
-        case .displayP3: result = CGColorSpace(name: extended ? CGColorSpace.extendedDisplayP3 : CGColorSpace.displayP3)
-        case .icc(let profile): result = CGColorSpace(iccData: Data(profile) as CFData)
-        }
-        guard let result, result.model == .rgb else { throw MVGError.unsupportedFeature }
-        return result
-    }
-}
+@_spi(Rendering) import GraphicsCore
 
 /// Stops stay in the interpolation space until a ramp sample is ready for packing.
 struct InputConversion {
-    private let spaces: (CGColorSpace, CGColorSpace)?
+    private let transform: RGBTransform?
     private let encodeLinear: Bool
     private let decodeLinear: Bool
 
@@ -26,9 +11,9 @@ struct InputConversion {
         encodeLinear = source == .linearSRGB && destination == .sRGB
         decodeLinear = source == .sRGB && destination == .linearSRGB
         if source == destination || encodeLinear || decodeLinear {
-            spaces = nil
+            transform = nil
         } else {
-            spaces = try (source.inputSpace(extended: true), destination.inputSpace(extended: true))
+            transform = try RGBTransform(from: source, to: destination)
         }
     }
 
@@ -42,12 +27,9 @@ struct InputConversion {
                 let magnitude = abs(x)
                 result[index] = magnitude <= 0.0031308 ? x * 12.92 : copysign(1.055 * pow(magnitude, 1 / 2.4) - 0.055, x)
             }
-        } else if let (source, destination) = spaces {
-            let components = [CGFloat(rgba.x), CGFloat(rgba.y), CGFloat(rgba.z), 1]
-            guard let color = CGColor(colorSpace: source, components: components),
-                  let values = color.converted(to: destination, intent: .relativeColorimetric, options: nil)?.components,
-                  values.count == 4 else { throw MVGError.unsupportedFeature }
-            for index in 0..<3 { result[index] = Float(values[index]) }
+        } else if let transform {
+            let v = try transform.convert(.init(Double(rgba.x), Double(rgba.y), Double(rgba.z)))
+            for i in 0..<3 { result[i] = Float(v[i]) }
         }
         guard result.x.isFinite, result.y.isFinite, result.z.isFinite else { throw MVGError.unsupportedFeature }
         return result

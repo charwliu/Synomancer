@@ -8,6 +8,9 @@
  *
  * @note 仅接受可逆的 RGB 矩阵/色调响应曲线（TRC）配置文件子集，无需依赖平台色彩管理服务即可完成校验并安全保留原始字节。
  */
+import Foundation
+import simd
+
 enum RGBProfile {
     /**
      * @brief 校验给定的 ICC 配置文件字节序列是否符合可逆 RGB 矩阵/TRC 子集规范。
@@ -18,6 +21,10 @@ enum RGBProfile {
      * @throws ResourceError.unsupported 当 ICC 版本、色彩空间、PCS、设备类别或 TRC 标签类型不受支持时抛出。
      */
     static func validate(_ bytes: [UInt8]) throws {
+        _ = try parse(bytes)
+    }
+
+    fileprivate static func parse(_ bytes: [UInt8]) throws -> RGBTransform.Profile {
         guard bytes.count <= 4 * 1024 * 1024 else { throw ResourceError.limitExceeded }
         func u16(_ i: Int) -> Int { Int(bytes[i]) << 8 | Int(bytes[i + 1]) }
         func u32(_ i: Int) -> Int { u16(i) << 16 | u16(i + 2) }
@@ -59,6 +66,7 @@ enum RGBProfile {
         let det = r.x * (g.y * b.z - g.z * b.y) - r.y * (g.x * b.z - g.z * b.x)
             + r.z * (g.x * b.y - g.y * b.x)
         guard det != 0, try xyz("wtpt").min() > 0 else { throw ResourceError.invalid }
+        var curves: [RGBTransform.Curve] = []
         for name in ["rTRC", "gTRC", "bTRC"] {
             guard let range = tags[name], range.count >= 12 else { throw ResourceError.invalid }
             let i = range.lowerBound
@@ -73,6 +81,9 @@ enum RGBProfile {
                         throw ResourceError.invalid
                     }
                 }
+                if n == 0 { curves.append(.power(1)) }
+                else if n == 1 { curves.append(.power(Double(u16(i + 12)) / 256)) }
+                else { curves.append(.samples((0..<n).map { Double(u16(i + 12 + 2 * $0)) / 65535 })) }
             case "para":
                 let kind = u16(i + 8)
                 guard let size = [0: 16, 3: 32, 4: 40][kind] else { throw ResourceError.unsupported }
@@ -82,9 +93,92 @@ enum RGBProfile {
                     guard a > 0, c > 0, (0...1).contains(d), a * d + b >= 0 else {
                         throw ResourceError.invalid
                     }
-                }
+                    curves.append(.parametric(fixed(i + 12), a, b, c, d,
+                                              kind == 4 ? fixed(i + 32) : 0, kind == 4 ? fixed(i + 36) : 0))
+                } else { curves.append(.power(fixed(i + 12))) }
             default: throw ResourceError.unsupported
             }
         }
+        return RGBTransform.Profile(matrix: .init(columns: (r, g, b)), curves: curves)
+    }
+}
+
+/// RGB matrix/TRC transform through the D50 ICC profile connection space.
+@_spi(Rendering) public struct RGBTransform: Sendable {
+    fileprivate enum Curve: Sendable {
+        case power(Double)
+        case parametric(Double, Double, Double, Double, Double, Double, Double)
+        case samples([Double])
+
+        func evaluate(_ v: Double, inverse: Bool) -> Double {
+            let x = abs(v)
+            let y: Double
+            switch self {
+            case .power(let g): y = pow(x, inverse ? 1 / g : g)
+            case let .parametric(g, a, b, c, d, e, f):
+                if inverse {
+                    y = x < c * d + f ? (x - f) / c : (pow(max(0, x - e), 1 / g) - b) / a
+                } else {
+                    y = x < d ? c * x + f : pow(a * x + b, g) + e
+                }
+            case .samples(let table):
+                let last = table.count - 1
+                if inverse {
+                    var lo = 0, hi = last
+                    while hi - lo > 1 {
+                        let mid = (lo + hi) / 2
+                        if table[mid] < x { lo = mid } else { hi = mid }
+                    }
+                    let span = table[hi] - table[lo]
+                    let t = span > 0 ? min(1, max(0, (x - table[lo]) / span)) : 0
+                    y = (Double(lo) + t) / Double(last)
+                } else {
+                    let position = min(1, x) * Double(last)
+                    let i = min(last - 1, Int(position))
+                    y = table[i] + (table[i + 1] - table[i]) * (position - Double(i))
+                }
+            }
+            return v < 0 ? -y : y
+        }
+    }
+
+    fileprivate struct Profile: Sendable {
+        let matrix: simd_double3x3
+        let curves: [Curve]
+        static func resolve(_ space: ColorSpace) throws -> Profile {
+            if case .icc(let bytes) = space { return try RGBProfile.parse(bytes) }
+            let srgb = simd_double3x3(columns: (.init(0.4360747, 0.2225045, 0.0139322),
+                .init(0.3850649, 0.7168786, 0.0971045), .init(0.1430804, 0.0606169, 0.7141733)))
+            let p3 = simd_double3x3(columns: (.init(0.515102, 0.241182, -0.001049),
+                .init(0.291965, 0.692236, 0.041881), .init(0.157153, 0.066581, 0.784378)))
+            let gamma = Curve.parametric(2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0, 0)
+            return Profile(matrix: space == .displayP3 ? p3 : srgb,
+                           curves: Array(repeating: space == .linearSRGB ? .power(1) : gamma, count: 3))
+        }
+    }
+
+    private let from, to: [Curve]
+    private let matrix: simd_double3x3
+
+    public init(from source: ColorSpace, to destination: ColorSpace) throws {
+        let input = try Profile.resolve(source), output = try Profile.resolve(destination)
+        matrix = output.matrix.inverse * input.matrix
+        from = input.curves
+        to = output.curves
+    }
+
+    public func convert(_ value: SIMD3<Double>) throws -> SIMD3<Double> {
+        var rgb = value
+        for i in 0..<3 {
+            guard value[i].isFinite else { throw ResourceError.invalid }
+            rgb[i] = from[i].evaluate(value[i], inverse: false)
+        }
+        rgb = matrix * rgb
+        for i in 0..<3 {
+            guard rgb[i].isFinite else { throw ResourceError.invalid }
+            rgb[i] = to[i].evaluate(rgb[i], inverse: true)
+            guard rgb[i].isFinite else { throw ResourceError.invalid }
+        }
+        return rgb
     }
 }
