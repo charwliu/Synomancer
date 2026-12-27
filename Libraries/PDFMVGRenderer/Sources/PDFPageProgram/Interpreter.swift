@@ -38,6 +38,7 @@ final class Interpreter {
     var state = State()
     var commands = [PageCommand]()
     var reading = false
+    var corrections: CorrectionIndex?
     var records = [ReadingGlyph]()
     var glyphCount: Int { reading ? records.count : glyphs.count }
     var glyphs = [PageGlyph]()
@@ -178,12 +179,21 @@ final class Interpreter {
         }
         func one() throws -> Double { try nums(1)[0] }
         func point(_ v: [Double], _ i: Int) -> CGPoint { CGPoint(x: v[i], y: v[i + 1]).applying(state.ctm) }
+        var operandStart = 0
         while let token = try lexer.next() {
             guard case .op(let op) = token else {
                 guard args.count < 64 else { throw PDFUnsupported("operand budget") }
                 args.append(token)
                 continue
             }
+            if depth == 0, let corrections, let font = state.font,
+                state.visible, state.size > 0, state.horizontal != 0, args.count == 1,
+                marked.allSatisfy({ spans[$0].actualText == nil }) {
+                if op == "Tj" || op == "TJ" {
+                    corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount)
+                }
+            }
+            operandStart = lexer.i
             ordinal += 1
             if ordinal % 256 == 0 { try Task.checkCancellation() }
             guard ordinal <= 200000 else { throw PDFUnsupported("operation budget") }

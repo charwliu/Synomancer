@@ -45,6 +45,7 @@ import PDFPageProgram
             }
             if let directory = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
                 let editor = try PDFEditingDocument(data: data)
+                try await verifyCorrection(editor, source: path, output: directory, count: doc.count)
                 let page = try await doc.text(hit.start.page)
                 let fragment = try await doc.selection(from: hit.start, to: hit.end)[0]
                 let old = try await doc.annotations(page.number)
@@ -93,5 +94,39 @@ import PDFPageProgram
                 "pages", doc.count, "textPages", pages, "clusters", clusters, "unmapped", missing, "hits", hits.count,
                 "crossPage", crossing != nil)
         }
+    }
+
+    // Use a disposable revision to check a true content-stream edit.
+    static func verifyCorrection(_ editor: PDFEditingDocument, source: String, output: String, count: Int) async throws {
+        let before = await editor.data
+        for number in 1...min(8, count) {
+            let runs = try await editor.bodyRuns(page: number)
+            let pool = Set(runs.flatMap { $0.text }.filter { $0.isLetter || $0.isNumber }).sorted()
+            for run in runs.prefix(8) {
+                guard let c = run.text.first, c.isLetter || c.isNumber else { continue }
+                let alternatives = pool.filter { $0 != c && ($0.isASCII == c.isASCII) }
+                for other in alternatives.prefix(4) {
+                    let text = String(other) + run.text.dropFirst()
+                    do { try await editor.correct(run, text: text) }
+                    catch let e as PDFUnsupported where e.description == "unavailable or different-width glyph" {
+                        continue
+                    }
+                    let url = URL(fileURLWithPath: output).appendingPathComponent(
+                        "body-" + URL(fileURLWithPath: source).lastPathComponent)
+                    guard !FileManager.default.fileExists(atPath: url.path) else { throw PDFUnsupported("existing copy") }
+                    try await editor.save(to: url, expected: editor.revision)
+                    let saved = try PDFEditingDocument(data: Data(contentsOf: url))
+                    let check = try await saved.bodyRuns(page: number)
+                    guard check.indices.contains(run.id), check[run.id].text == text else {
+                        throw PDFUnsupported("saved correction")
+                    }
+                    await editor.undo()
+                    guard await editor.data == before else { throw PDFUnsupported("undo correction") }
+                    print("verified body correction", number)
+                    return
+                }
+            }
+        }
+        print("skipped body correction: no compatible glyphs in sample window")
     }
 }

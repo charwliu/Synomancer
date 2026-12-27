@@ -198,7 +198,7 @@ public actor PDFEditingDocument {
         source = data.startIndex == 0 ? data : Data(data)
     }
 
-    private static func open(_ data: Data) throws -> CGPDFDocument {
+    static func open(_ data: Data) throws -> CGPDFDocument {
         guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
             !doc.isEncrypted, doc.isUnlocked, doc.numberOfPages > 0
         else { throw PDFUnsupported("protected or invalid document") }
@@ -367,7 +367,7 @@ public actor PDFEditingDocument {
         try publish(candidate)
     }
 
-    private func publish(_ candidate: Data) throws {
+    func publish(_ candidate: Data) throws {
         try Task.checkCancellation()
         while let oldest = history.first, history.count >= 64 || source.count - oldest > 64 << 20 {
             history.removeFirst()

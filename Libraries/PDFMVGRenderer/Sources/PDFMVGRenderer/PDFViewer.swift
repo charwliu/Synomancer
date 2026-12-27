@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var confirming = false
+    @State private var showCorrections = false
     @State private var showOutline = false
     @State private var showAnnotations = false
 
@@ -78,6 +79,11 @@ import UniformTypeIdentifiers
                 get: { model.note != nil || model.active != nil || model.textBox != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
+        .sheet(isPresented: $showCorrections) {
+            if let revision = model.current {
+                ViewerCorrections(model: model, editor: revision.editor, page: model.displayPage)
+            }
+        }
         .sheet(isPresented: $showOutline) {
             if let revision = model.current {
                 ViewerOutline(reader: revision.reader) { model.jump = $0 }
@@ -142,6 +148,11 @@ import UniformTypeIdentifiers
                 } label: {
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
+                Button {
+                    showCorrections = true
+                } label: {
+                    Label("Correct text", systemImage: "character.cursor.ibeam")
+                }
                 Button {
                     showOutline = true
                 } label: {
@@ -250,9 +261,11 @@ import UniformTypeIdentifiers
 
     private func selectionGesture(_ revision: ViewerRevision) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(scope)).onChanged { value in
+            guard model.current?.id == revision.id else { return }
             let visible = frames
             func point(_ p: CGPoint) -> (Int, CGPoint)? {
-                guard let (n, r) = visible.first(where: { $0.value.contains(p) }), r.width > 0 else { return nil }
+                guard let (n, r) = visible.first(where: { $0.value.contains(p) }),
+                    (1...revision.reader.count).contains(n), r.width > 0 else { return nil }
                 let k = revision.sizes[n - 1].width / r.width
                 return (n, CGPoint(x: (p.x - r.minX) * k, y: (p.y - r.minY) * k))
             }
@@ -428,6 +441,64 @@ private struct ViewerOutline: View {
         }.padding().frame(minWidth: 300, idealWidth: 440, minHeight: 280, idealHeight: 480)
             .task {
                 do { entries = try await reader.outline() }
+                catch is CancellationError {} catch { self.error = String(describing: error) }
+            }
+    }
+}
+
+private struct ViewerCorrections: View {
+    let model: ViewerModel
+    let editor: PDFEditingDocument
+    let page: Int
+    @Environment(\.dismiss) var dismiss
+    @State private var items: [PDFBodyRun]?
+    @State private var selected: PDFBodyRun?
+    @State private var draft = ""
+    @State private var filter = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Correct text on page \(page)").font(.headline)
+            Text("Keep the same number of characters and glyph widths. Saved copies retain previous content. Do not use for redaction.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let error {
+                Text(error)
+            } else if let items {
+                if items.isEmpty {
+                    Text("No editable text runs on this page.")
+                } else {
+                    TextField("Find a text run", text: $filter)
+                    List(items.filter { filter.isEmpty || $0.text.localizedCaseInsensitiveContains(filter) }) { item in
+                        Button {
+                            selected = item
+                            draft = item.text
+                        } label: {
+                            HStack {
+                                Text(verbatim: item.text)
+                                Spacer()
+                                Text(verbatim: "(\(Int(item.bounds.minX)), \(Int(item.bounds.minY)))")
+                                    .foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                    if let selected {
+                        Text(verbatim: selected.text).lineLimit(3)
+                        TextField("Replacement", text: $draft)
+                        Button("Replace text") {
+                            let replacement = draft
+                            dismiss()
+                            model.change { try await $0.editor.correct(selected, text: replacement) }
+                        }.disabled(draft == selected.text || draft.count != selected.text.count)
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+            Button("Close") { dismiss() }
+        }.padding().frame(minWidth: 300, idealWidth: 480, minHeight: 350, idealHeight: 540)
+            .task {
+                do { items = try await editor.bodyRuns(page: page) }
                 catch is CancellationError {} catch { self.error = String(describing: error) }
             }
     }

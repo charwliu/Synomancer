@@ -459,6 +459,33 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
+    @MainActor func testCorrectTextKeepsGeometryAndSharedPage() async throws {
+        let original = fixture("BT /G 12 Tf 12 35 Td [(AB) 30 (C)] TJ (D) Tj /Span << /ActualText (X) >> BDC (E) Tj EMC ET",baseFont:"Helvetica")
+        let editor = try PDFEditingDocument(data:original)
+        try await editor.organize(.duplicate,page:1,expected:editor.revision)
+        let runs = try await editor.bodyRuns(page:1)
+        XCTAssertEqual(runs.map(\.text),["ABC","D"])
+        try await editor.correct(runs[0],text:"XYZ")
+        let edited = await editor.data
+        let reader = try PDFReadingDocument(data:edited)
+        let first = try await reader.text(1)
+        let second = try await reader.text(2)
+        XCTAssertEqual(first.text,"XYZDX")
+        XCTAssertEqual(second.text,"ABCDX")
+        XCTAssertEqual(first.clusters.map(\.quads),second.clusters.map(\.quads))
+        let matches = try await reader.find("XYZ")
+        XCTAssertEqual(matches.count,1)
+        _ = try await PDFMetalDocument(data:edited).render(page:1,pixels:CGSize(width:160,height:120))
+        do { try await editor.correct(runs[1],text:"P"); XCTFail("stale run") } catch {}
+        let fresh = try await editor.bodyRuns(page:1)
+        do { try await editor.correct(fresh[0],text:"length"); XCTFail("reflow") } catch {}
+        let preserved = await editor.data
+        XCTAssertEqual(preserved,edited)
+        await editor.undo()
+        let restored = try await editor.bodyRuns(page:1)
+        XCTAssertEqual(restored.map(\.text),["ABC","D"])
+    }
+
     func testStrictRejection() {
         for content in [
             "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
