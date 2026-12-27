@@ -1,10 +1,6 @@
 import struct GraphicsCore.Rect2D
 import Foundation
-#if MVG_HB_ONLY
-import MVGHB
-#else
 import MVG
-#endif
 import SVG
 import SVGHBRenderer
 import struct GraphicsCore.Size2D

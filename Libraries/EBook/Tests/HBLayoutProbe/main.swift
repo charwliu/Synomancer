@@ -1,5 +1,5 @@
 import CoreGraphics
-import EBookLayoutHB
+import EBookLayout
 import EBookStyles
 import EPUBCore
 import Foundation

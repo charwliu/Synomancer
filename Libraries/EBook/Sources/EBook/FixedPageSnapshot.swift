@@ -1,9 +1,5 @@
 import CoreGraphics
-#if EBOOK_HB_ONLY
-import EBookLayoutHB
-#else
 import EBookLayout
-#endif
 import EBookStyles
 import enum GraphicsCore.FontError
 import enum GraphicsCore.TextIndexError

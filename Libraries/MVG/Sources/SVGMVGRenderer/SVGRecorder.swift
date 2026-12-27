@@ -1,13 +1,8 @@
 import Foundation
 import GraphicsCore
 @_spi(MVG) import SVG
-#if MVG_HB_ONLY
-import MVGHB
-private typealias RasterBlend = MVGHB.Blend
-#else
 import MVG
 private typealias RasterBlend = MVG.Blend
-#endif
 
 public enum SVGRecorder {
     public static func record(_ scene: SVGScene) throws -> DisplayList {

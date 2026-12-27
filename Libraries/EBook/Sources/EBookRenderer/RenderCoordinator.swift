@@ -4,11 +4,7 @@
  */
 
 import CoreGraphics
-#if EBOOK_HB_ONLY
-@_spi(Reader) import EBookHB
-#else
 @_spi(Reader) import EBook
-#endif
 
 /**
  * @brief 描述矢量/GPU 渲染路径无法完成绘制而回退到系统渲染器的原因。

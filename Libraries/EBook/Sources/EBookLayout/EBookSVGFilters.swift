@@ -7,11 +7,6 @@ import PublicationCore
 import EBookStyles
 import Accelerate
 import CoreGraphics
-#if !EBOOK_HB_ONLY
-import CoreText
-#else
-import CoreGraphics
-#endif
 import Foundation
 import simd
 
@@ -65,7 +60,7 @@ final class EBookSVGFilters {
         /// @brief 外部位图或图像资源及其绘制矩形。
         case resource(EBookReference, CGRect)
         /// @brief 内联 SVG 元素片段展开后的矢量图层列表与文本排布器。
-        case fragment([EBookFixedPage.Layer], NativeFramesetter?)
+        case fragment([EBookFixedPage.Layer])
 
         /**
          * @brief 将当前 `feImage` 载体绘制到指定的离屏位图上下文中。
@@ -79,16 +74,8 @@ final class EBookSVGFilters {
             switch self {
             case let .resource(reference, frame):
                 drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true, .auto)
-            case let .fragment(layers, setter):
-                #if !EBOOK_HB_ONLY
-                let drawText: EBookFixedPage.DrawText? = setter.map { setter in
-                    { _, range, rect, mode, canvas in
-                        EBookFixedPage.drawTextFrame(range, in: rect, mode: mode, using: setter, context: canvas)
-                    }
-                }
-                #else
+            case let .fragment(layers):
                 let drawText: EBookFixedPage.DrawText? = nil
-                #endif
                 EBookFixedPage.drawLayers(layers, in: context, scale: scale, maskPixels: budget,
                                           drawText: drawText, drawImage: drawImage)
             }

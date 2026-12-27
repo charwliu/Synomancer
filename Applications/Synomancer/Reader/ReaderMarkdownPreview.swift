@@ -758,7 +758,7 @@ private struct ReaderMarkdownTextView {
         let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
         let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
         let fonts = useComputerModern ? NoteMathFonts.bundled : nil
-        let tokenFont = fonts.map { faces -> EBookMathLayout.TokenFont in
+        let tokenFont = fonts.map { faces -> EBookMathLayout.MarkdownTokenFont in
             { text, style, size in faces.font(for: text, style: style, size: size, bold: bold) }
         }
         let layout = EBookMathLayout(expression, font: textFont, color: color.cgColor,
@@ -806,6 +806,24 @@ private struct ReaderMarkdownTextView {
         return PreviewFont(descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic)) ?? descriptor,
                            size: size)
         #endif
+    }
+}
+
+// The Markdown preview owns its platform fonts. Pass only font names
+// and bundled OpenType files across the layout module boundary.
+extension EBookMathLayout {
+    typealias MarkdownTokenFont = (String, EBookMathExpression.TokenStyle, CGFloat) -> CTFont?
+
+    init(_ expression: EBookMathExpression, font: CTFont, color: CGColor, display: Bool,
+         tokenFont: MarkdownTokenFont? = nil) {
+        let traits = CTFontGetSymbolicTraits(font)
+        let files = tokenFont == nil ? [] : Bundle.main.urls(forResourcesWithExtension: "otf",
+                                                               subdirectory: "ReaderMathFonts.bundle") ?? []
+        self.init(expression, family: CTFontCopyFamilyName(font) as String, size: CTFontGetSize(font),
+                  color: color, display: display, bold: traits.contains(.boldTrait),
+                  italic: traits.contains(.italicTrait), fontFiles: files, tokenFont: tokenFont.map { resolve in
+            { text, style, size in resolve(text, style, size).map { CTFontCopyPostScriptName($0) as String } }
+        })
     }
 }
 

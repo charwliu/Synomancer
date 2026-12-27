@@ -1,5 +1,7 @@
 # EBook · 共享核心设计
 
+> 当前 EPUB 阅读器统一使用 HarfBuzz，默认 Metal，可切换 Core Graphics。下文双排版后端的实测数据仅记录历史版本，当前产品与验证命令见 [README](README.md)。
+
 **首版接口**　声明范围、验证命令及模块指纹见[九包接口契约](../GraphicsContracts.md)。
 
 **目标**　直接采用 [共享文本与定位接口](#冻结接口)。统一 TextRange、TextAffinity、TextMapping 和文本绘制对象。保留 EPUB、Kindle 格式自身的原文坐标与已有用户数据。

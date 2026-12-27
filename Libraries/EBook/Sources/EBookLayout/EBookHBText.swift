@@ -278,7 +278,7 @@ extension EBookHBText {
                 let cell = SVGCell(row: row, runIndex: cluster.runIndex, glyphRange: cluster.glyphRange,
                                    style: fragment.style, underline: underline, attributes: attributes,
                                    axis: axis, stops: stops)
-                result.append(.init(range: span, bounds: bounds, runs: [], hb: cell, advanceScale: scale))
+                result.append(.init(range: span, bounds: bounds, hb: cell, advanceScale: scale))
             }
             cursor += row.advance
             start = end
@@ -389,9 +389,9 @@ extension EBookHBText {
     }
 
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
-    /// Bitmap-only fonts require the system renderer if a snapshot cannot encode them.
     static func paint(_ line: HBLine, at baseline: CGPoint, bitmapContext: CGContext? = nil,
                       cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
+                      bitmap: (GlyphImage, CGRect) throws -> Void = { _, _ in throw EBookPageArtwork.ArtworkError.unsupported },
                       positioned: (TextBlob, Int, CGPoint) -> Void = { _, _, _ in },
                       fill: (CGPath, SRGBA) throws -> Void) throws {
         func draw(_ blob: TextBlob, index: Int, at baseline: CGPoint, style: HBTextStyle,
@@ -406,6 +406,7 @@ extension EBookHBText {
             if let context = bitmapContext {
                 recordText(blob, run: index, glyphRange: range, at: baseline, in: context)
             }
+            var containsBitmap = false
             for glyph in run.glyphs[range] {
                 let transform = CGAffineTransform(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
@@ -428,7 +429,12 @@ extension EBookHBText {
                         }
                         continue
                     }
-                    guard let context = bitmapContext, pixels.format == .premultipliedSRGBA8,
+                    guard let context = bitmapContext else {
+                        try bitmap(pixels, rect)
+                        containsBitmap = true
+                        continue
+                    }
+                    guard pixels.format == .premultipliedSRGBA8,
                           let space = CGColorSpace(name: CGColorSpace.sRGB),
                           let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
                           let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
@@ -444,7 +450,7 @@ extension EBookHBText {
                 }
             }
             if !path.isEmpty {
-                positioned(blob, index, baseline)
+                if !containsBitmap { positioned(blob, index, baseline) }
                 try fill(path, ink)
             }
             if let underline {

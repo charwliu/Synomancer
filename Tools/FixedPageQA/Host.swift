@@ -74,8 +74,7 @@ private struct Viewer: View {
                         }.frame(width: 180)
                     }
                     Picker("绘制", selection: $mode) {
-                        Text(matched ? "CT 系统" : "System").tag("System")
-                        if matched { Text("HB 基准").tag("Reference") }
+                        Text(matched ? "HB Core Graphics" : "System").tag("System")
                         Text(matched ? "HB Metal" : "Metal").tag("Metal")
                         Text("差异图").tag("Diff")
                     }.frame(width: matched ? 360 : 260)
@@ -91,7 +90,7 @@ private struct Viewer: View {
                                 .buttonStyle(.bordered)
                             if live {
                                 HStack(spacing: 32) {
-                                    rate("Core Text + System", systemRate, active: !measuringMetal)
+                                    rate("HB + Core Graphics", systemRate, active: !measuringMetal)
                                     rate("HB + Metal", metalRate, active: measuringMetal)
                                 }.monospacedDigit()
                                 Text("两条路径轮流绘制 · 蓝色表示正在计时 · 顶部选择预览画面").font(.caption)

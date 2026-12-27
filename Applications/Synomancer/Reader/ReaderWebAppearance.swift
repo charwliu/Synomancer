@@ -5,12 +5,10 @@ import Observation
 typealias ReaderWebAppearance = LayoutAppearance
 
 extension ReaderWebAppearance {
-    /// Legacy records omit both the old default (Core Text) and the drawing
-    /// preference. Once saved, a drawing choice distinguishes explicit Core Text.
+    /// Old book preferences may omit the drawing mode.
     func resolvedForEPUB() -> Self {
         guard epubDrawingBackend == nil else { return self }
         var result = self
-        result.textBackend = .harfBuzz
         result.epubDrawingBackend = .metal
         return result
     }

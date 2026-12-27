@@ -4,19 +4,11 @@ import GraphicsCore
 import GraphicsCoreCG
 import Metal
 import os
-#if EBOOK_HB_ONLY
-@_spi(EBook) import MVGHB
-import SVGMVGRendererHB
-import EBookRendererHB
-import EBookLayoutHB
-@_spi(Reader) import EBookHB
-#else
 @_spi(EBook) import MVG
 import SVGMVGRenderer
 import EBookRenderer
 import EBookLayout
 @_spi(Reader) import EBook
-#endif
 
 /// Opt-in renderer for supported page snapshots. Completed linear HB textures
 /// can back a CGImage directly. The default reading path creates no device.
@@ -37,6 +29,7 @@ import EBookLayout
     private struct BodyCache: Sendable {
         struct Key: Hashable {
             let scope: SIMD2<UInt64>
+            let baselines: [CGFloat]
             let atlas: Bool
             let page: Int
             let tableOnly: Bool
@@ -109,15 +102,9 @@ import EBookLayout
 
     private enum GlyphMode {
         case paths, outlines
-        #if !EBOOK_HB_ONLY
-        case native
-        #endif
 
         static func replay(_ surface: EBookArtworkSurface) -> Self {
-            #if !EBOOK_HB_ONLY
-            if surface.artwork.resources.fonts != nil { return .native }
-            #endif
-            return .paths
+            surface.artwork.hbAtlas == nil ? .paths : .outlines
         }
     }
 
@@ -135,8 +122,8 @@ import EBookLayout
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
             let root = try viewportRecorder(crop: snapshot.crop)
             let identity = try GraphicsCG.transform(CGAffineTransform.identity)
-            try root.draw(list: record(snapshot.leading.surface), transform: identity, opacity: 1)
-            try root.draw(list: record(snapshot.following.surface), transform: identity, opacity: 1)
+            try root.draw(list: record(snapshot.leading.surface, atlas: snapshot.leading.surface.artwork.hbAtlas), transform: identity, opacity: 1)
+            try root.draw(list: record(snapshot.following.surface, atlas: snapshot.following.surface.artwork.hbAtlas), transform: identity, opacity: 1)
             return try root.finish()
         }
     }
@@ -166,7 +153,7 @@ import EBookLayout
             for fragment in snapshot.fragments {
                 let origin = fragment.originInViewport
                 let translation = CGAffineTransform(translationX: origin.x, y: origin.y)
-                try root.draw(list: record(fragment.placement.page.surface),
+                try root.draw(list: record(fragment.placement.page.surface, atlas: fragment.placement.page.surface.artwork.hbAtlas),
                               transform: GraphicsCG.transform(translation), opacity: 1)
             }
             return try root.finish()
@@ -194,7 +181,7 @@ import EBookLayout
 
         func drawStatic(_ range: Range<Int>, column: Int?) throws {
             let commands = pageCommands[range]
-            let key = BodyCache.Key(scope: art.resources.scope, atlas: atlas != nil, page: body.page,
+            let key = BodyCache.Key(scope: body.layoutScope, baselines: body.baselines, atlas: atlas != nil, page: body.page,
                                     tableOnly: body.tableOnly, offset: body.offset, column: column)
             let list = try cache.resolve(key, cost: { Self.listCost(commands) }) {
                 let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: resources)
@@ -335,10 +322,6 @@ import EBookLayout
             switch mode {
             case .outlines:
                 request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region, quantize: quantizeHB)
-            #if !EBOOK_HB_ONLY
-            case .native:
-                request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region)
-            #endif
             case .paths:
                 request = try RenderRequest(pageToPixels: matrix, region: region)
             }
@@ -440,7 +423,7 @@ import EBookLayout
             capture = page.staticContent ? nil : page.captureID
             tableOrigin = page.tableViewport?.contentOrigin
             let art = page.surface.artwork
-            scope = art.resources.scope
+            scope = art.body?.layoutScope ?? art.resources.scope
             index = page.pageIndex
             crop = page.crop
             scale = page.pixelsPerPoint

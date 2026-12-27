@@ -1,9 +1,9 @@
 import CoreGraphics
 import Foundation
-import EBookLayoutHB
-@_spi(Reader) import EBookHB
-@_spi(Reader) import EBookSystemRendererHB
-@_spi(Reader) import EBookMVGRendererHB
+import EBookLayout
+@_spi(Reader) import EBook
+@_spi(Reader) import EBookSystemRenderer
+@_spi(Reader) import EBookMVGRenderer
 
 private enum ProbeError: Error {
     case invalidPDF(String)

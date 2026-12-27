@@ -1,12 +1,7 @@
 import CoreGraphics
 import Foundation
-#if EBOOK_HB_ONLY
-import EBookLayoutHB
-@_spi(Reader) import EBookHB
-#else
 import EBookLayout
 @_spi(Reader) import EBook
-#endif
 
 extension SystemPageRenderer {
     /// Export complete layout pages in reading order, without a screen crop or selection.

@@ -42,10 +42,6 @@ struct ReaderWebAppearanceView: View {
             }
             .disabled(!fixed && appearance.flow == .scrolled)
         }
-        Picker("Text Layout", selection: $appearance.textBackend) {
-            Text(verbatim: "Core Text").tag(ReaderWebAppearance.TextBackend.coreText)
-            Text(verbatim: "HarfBuzz").tag(ReaderWebAppearance.TextBackend.harfBuzz)
-        }
         if appearance.epubDrawingBackend != nil {
             Picker("Page Renderer", selection: $appearance.epubDrawingBackend) {
                 Text(verbatim: "Metal").tag(Optional(ReaderWebAppearance.DrawingBackend.metal))

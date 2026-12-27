@@ -1,14 +1,8 @@
 import CoreGraphics
 import Metal
-#if EBOOK_HB_ONLY
-@_spi(EBook) import MVGHB
-@_spi(Reader) import EBookHB
-import EBookLayoutHB
-#else
 @_spi(EBook) import MVG
 @_spi(Reader) import EBook
 import EBookLayout
-#endif
 
 /// A completed viewport consists of non-overlapping slices of immutable MVG outputs.
 /// Texture coordinates are integral device pixels, independent of reading direction.

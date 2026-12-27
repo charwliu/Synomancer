@@ -1,4 +1,5 @@
 @testable import PDF
+@_spi(PDFText) import GraphicsCoreHB
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression
@@ -3965,7 +3966,7 @@ struct ReaderLibraryTests {
         let book = try EPUBPackage(file: file)
         var box = CGRect(x: 0, y: 0, width: 400, height: 260)
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-                                     configuration: .init(viewport: box.size, appearance: .init(textBackend: .harfBuzz)))
+                                     configuration: .init(viewport: box.size, appearance: .init()))
         let url = root.appending(path: "Curved search.pdf")
         let context = CGContext(url as CFURL, mediaBox: &box, nil)!
         for _ in 0..<3 {
@@ -13749,31 +13750,26 @@ struct ReaderLibraryTests {
         defer { session.stop() }
         let store = session.appearanceStore
         var settings = await store.load(for: book.generation, epub: true)
-        precondition(settings.textBackend == .harfBuzz && settings.epubDrawingBackend == .metal)
+        precondition(settings.epubDrawingBackend == .metal)
         store.save(.init(theme: .paper, columns: .single), for: book.generation)
         settings = await store.load(for: book.generation, epub: true)
         precondition(settings.theme == .paper && settings.columns == .single)
-        precondition(settings.textBackend == .harfBuzz && settings.epubDrawingBackend == .metal)
+        precondition(settings.epubDrawingBackend == .metal)
         session.setViewport(CGSize(width: 480, height: 600))
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.ready && session.layout?.textBackend == .harfBuzz)
-        for backend in [ReaderWebAppearance.TextBackend.harfBuzz, .coreText, .harfBuzz] {
-            settings.textBackend = backend
+        guard let layout = session.layout else { preconditionFailure("Missing layout") }
+        let presentation = session.presentation
+        for drawing in [ReaderWebAppearance.DrawingBackend.coreGraphics, .metal] {
+            settings.epubDrawingBackend = drawing
             session.applyAppearance(settings)
-            guard let layout = session.layout else { preconditionFailure("Missing layout") }
-            precondition(layout.textBackend == backend)
-            let presentation = session.presentation
-            for drawing in [ReaderWebAppearance.DrawingBackend.coreGraphics, .metal] {
-                settings.epubDrawingBackend = drawing
-                session.applyAppearance(settings)
-                precondition(session.epubDrawingBackend == drawing)
-                precondition(session.layout === layout && session.presentation == presentation)
-                let reopened = await ReaderWebAppearanceStore(library: library).load(for: book.generation, epub: true)
-                precondition(reopened == settings)
-            }
+            precondition(session.epubDrawingBackend == drawing)
+            precondition(session.layout === layout && session.presentation == presentation)
+            let reopened = await ReaderWebAppearanceStore(library: library).load(for: book.generation, epub: true)
+            precondition(reopened == settings)
         }
-        print("EPUB defaults, legacy settings, independent backend selection and persistence passed")
+        print("EPUB defaults, legacy settings, drawing backend selection and persistence passed")
     }
 
     @MainActor
@@ -15112,8 +15108,7 @@ struct ReaderLibraryTests {
         } == ["尾部"])
 
         let matrix = rendered.first { $0.formula!.display }!.formula!.expression!
-        let font = CTFontCreateWithName("Times" as CFString, 22, nil)
-        let layout = EBookMathLayout(matrix, font: font, color: CGColor(gray: 0, alpha: 1), display: true)
+        let layout = EBookMathLayout(matrix, family: "Times", size: 22, color: CGColor(gray: 0, alpha: 1), display: true)
         let size = CGSize(width: 180, height: 120)
         let bitmap = FormulaBitmap.make(size: size)
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
@@ -15132,12 +15127,12 @@ struct ReaderLibraryTests {
         precondition(fractions.map(\.display) == [false, false, false, false, true, true])
         precondition(fractions.compactMap { $0.expression?.linearText } == Array(repeating: "(1)/(2)", count: 6))
         let fonts = NoteMathFonts.bundled
-        let baseFont = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
+        let files = Bundle.main.urls(forResourcesWithExtension: "otf", subdirectory: "ReaderMathFonts.bundle") ?? []
         let ink = CGColor(gray: 0, alpha: 1)
         let layouts = fractions.map { formula in
-            EBookMathLayout(formula.expression!, font: baseFont, color: ink,
-                                 display: formula.usesDisplayFractionSize) { text, style, size in
-                fonts.font(for: text, style: style, size: size, bold: false)
+            EBookMathLayout(formula.expression!, family: "Helvetica", size: 17, color: ink,
+                                 display: formula.usesDisplayFractionSize, fontFiles: files) { text, style, size in
+                fonts.font(for: text, style: style, size: size, bold: false).map { CTFontCopyPostScriptName($0) as String }
             }
         }
         let heights = layouts.map { $0.ascent + $0.descent }
@@ -15147,8 +15142,8 @@ struct ReaderLibraryTests {
         precondition(heights[2] == heights[4] && layouts[2].width == layouts[4].width)
         precondition(heights[0] == heights[5] && layouts[0].width == layouts[5].width)
         let automatic = EBookMathExpression.fraction(.token("1", .text), .token("2", .text), rule: 1)
-        let mathML = EBookMathLayout(automatic, font: baseFont, color: ink, display: false) { text, style, size in
-            fonts.font(for: text, style: style, size: size, bold: false)
+        let mathML = EBookMathLayout(automatic, family: "Helvetica", size: 17, color: ink, display: false, fontFiles: files) { text, style, size in
+            fonts.font(for: text, style: style, size: size, bold: false).map { CTFontCopyPostScriptName($0) as String }
         }
         precondition(mathML.width > layouts[1].width && mathML.ascent + mathML.descent > heights[1])
     }
@@ -15171,14 +15166,14 @@ struct ReaderLibraryTests {
         let bitmap = FormulaBitmap.make(size: CGSize(width: 280, height: 120))
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
         bitmap.fill(CGRect(x: 0, y: 0, width: 280, height: 120))
-        let fallback = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        let files = Bundle.main.urls(forResourcesWithExtension: "otf", subdirectory: "ReaderMathFonts.bundle") ?? []
         var selected = Set<String>()
-        let layout = EBookMathLayout(formula, font: fallback, color: CGColor(gray: 0, alpha: 1), display: true) {
+        let layout = EBookMathLayout(formula, family: "Helvetica", size: size, color: CGColor(gray: 0, alpha: 1), display: true, fontFiles: files) {
             text, style, tokenSize in
             guard let font = fonts.font(for: text, style: style, size: tokenSize, bold: false) else { return nil }
             precondition(CTFontGetSize(font) == tokenSize)
             selected.insert(CTFontCopyPostScriptName(font) as String)
-            return font
+            return CTFontCopyPostScriptName(font) as String
         }
         layout.draw(in: bitmap, baseline: CGPoint(x: 10, y: 55))
         precondition(selected == ["CMUSerif-Roman", "CMUSerif-Italic", "CMUSerif-Bold", "LatinModernMath-Regular"])
@@ -15613,13 +15608,14 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkEPUBListInsets(in root: URL, sample: String? = nil) throws {
+        // Match the unmarked top-level and nested lists in the published index.
         let file = try sample.map { URL(fileURLWithPath: $0) } ?? makeEPUB(
             in: root, name: "Hanging index",
             chapterMarkup: """
             <html><body><p>Introduction</p>
-            <ul style="padding-left:0.01em"><li id="idx1_1" style="padding-left:0.8em;text-indent:-0.8em">Alpha</li>
+            <ul style="list-style-type:none;padding-left:0.01em"><li id="idx1_1" style="padding-left:0.8em;text-indent:-0.8em">Alpha</li>
             <li id="idx1_2" style="padding-left:0.8em;text-indent:-0.8em">Beta
-            <ul style="padding-left:1em"><li id="idx2_1" style="padding-left:0.8em;text-indent:-0.8em">Nested</li></ul>
+            <ul style="list-style-type:none;padding-left:1em"><li id="idx2_1" style="padding-left:0.8em;text-indent:-0.8em">Nested</li></ul>
             </li></ul></body></html>
             """)
         let book = try EPUBPackage(file: file)
@@ -16353,23 +16349,16 @@ struct ReaderLibraryTests {
         let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
         let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
         let plain = english + 2
-        let spacing = NSAttributedString.Key(kCTKernAttributeName as String)
-        let liftKey = EBookTypography.verticalDescenderLift
+        let spacing = NSAttributedString.Key.ebookKern
         let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
         let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
-        let descenderLift = typography.attributed.attribute(liftKey, at: plain, effectiveRange: nil) as? NSNumber
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
-        precondition(descenderLift.map { (22 * 0.13...22 * 0.15).contains($0.doubleValue) } == true)
-        precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
-        precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
-        let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
-        let standardWord = NSMutableAttributedString(attributedString: raisedWord)
-        standardWord.removeAttribute(liftKey, range: NSRange(location: 0, length: standardWord.length))
-        let raisedLine = CTLineCreateWithAttributedString(raisedWord)
-        let standardLine = CTLineCreateWithAttributedString(standardWord)
-        precondition(abs(CTLineGetOffsetForStringIndex(raisedLine, 3, nil) - CTLineGetOffsetForStringIndex(standardLine, 3, nil)) < 0.01)
+        let wordText = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
+        let shaped = try EBookHBText(wordText, embedded: typography.embeddedFonts, mode: .verticalRightToLeft)
+        let row = try shaped.svgRow(0..<wordText.length, nativeVertical: true)
+        precondition(row.advance > 0 && !row.blob.runs.isEmpty)
 
         let size = layout.pages[0].size
         guard let bitmap = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
@@ -16387,7 +16376,7 @@ struct ReaderLibraryTests {
         }
         precondition(blue, "The inline image should have been drawn from the EPUB")
         try checkVerticalDescenderDrawing(in: root)
-        print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+        print("Native HarfBuzz pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
     }
 
     private static func checkNativeEPUBFloatingImages(in root: URL) throws {
@@ -17661,73 +17650,70 @@ struct ReaderLibraryTests {
         func layout(_ publication: EPUBPackage, _ chapter: EBookChapter) throws -> EBookLayout {
             try EBookLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
         }
-        let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
         let css = EBookCSS(chapter: chapter, publication: book)
         precondition(css.fontFaces.count == 11)
         let subsetRanges = css.fontFaces.filter { $0.family == "Book Subsets" }.map { $0.unicodeRange! }
         precondition(subsetRanges[0].contains("A") && !subsetRanges[0].contains("α"))
         precondition(subsetRanges[1].contains("α") && subsetRanges[1].contains("𝐀") && !subsetRanges[1].contains("A"))
         precondition(subsetRanges[3].contains("B") && !subsetRanges[3].contains("C"))
-        func shapedFonts(_ text: NSAttributedString, in chapter: EBookChapter, id: String) -> [String] {
+        func shapedFonts(_ text: EBookHBText, in chapter: EBookChapter, id: String) -> [String] {
             let range = chapter.element(withFragment: id)!.range
-            let line = CTLineCreateWithAttributedString(text.attributedSubstring(from: NSRange(range)))
-            return (CTLineGetGlyphRuns(line) as! [CTRun]).map { run in
-                let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
-                return CTFontCopyPostScriptName(font) as String
-            }
+            let line = try! text.svgRow(range)
+            return line.blob.runs.map { text.fonts.graphicsFont($0.font)!.postScriptName! as String }
         }
         let authoredCascade = ["Monaco", "CMUSerif-Roman", "AppleSymbols"]
         let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
-        precondition(shapedFonts(typography.attributed, in: chapter, id: "cascade") == authoredCascade,
+        let bodyText = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+        precondition(shapedFonts(bodyText, in: chapter, id: "cascade") == authoredCascade,
                      "A missing character must try the next authored family before the installed fallback")
         let subsetOrder = ["Monaco", "Menlo-Regular", "CMUSerif-Roman", "Monaco"]
-        precondition(shapedFonts(typography.attributed, in: chapter, id: "subsets") == subsetOrder,
+        precondition(shapedFonts(bodyText, in: chapter, id: "subsets") == subsetOrder,
                      "Subset ranges must intersect the font cmap and later rules must win overlapping glyphs")
-        precondition(shapedFonts(typography.attributed, in: chapter, id: "subsetSingle") == ["Monaco", "Georgia"])
+        precondition(shapedFonts(bodyText, in: chapter, id: "subsetSingle") == ["Monaco", "Georgia"])
         // The restricted face covers plain A, but neither the combining accent nor precomposed Á.
         let clusters = chapter.element(withFragment: "clusters")!.range
-        let clusterFonts = clusters.map { offset in
-            let font = typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
-            return CTFontCopyPostScriptName(font) as String
+        let clusterFonts = try clusters.map { offset in
+            let range = (chapter.text.string as NSString).rangeOfComposedCharacterSequence(at: offset)
+            let run = try bodyText.svgRow(range.location..<NSMaxRange(range)).blob.runs.first!
+            return bodyText.fonts.graphicsFont(run.font)!.postScriptName! as String
         }
         precondition(clusterFonts == ["Monaco", "Monaco", "Monaco", "Monaco",
                                       "Georgia", "Georgia", "Georgia", "Georgia", "Georgia",
                                       "Monaco", "Monaco", "Georgia", "Georgia", "Monaco"],
                      "Respect subset gaps and keep combining marks with their base inside ASCII runs")
-        func fonts() throws -> [CTFont] {
-            let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
-            return ["regular", "bold", "italic"].map { id in
-                let offset = chapter.element(withFragment: id)!.range.lowerBound
-                return typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
-            }
+        func fonts() throws -> [String] {
+            let styled = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+            let text = try styled.hbText(styled.attributed, chapter: chapter, mode: .horizontal)
+            return ["regular", "bold", "italic"].map { shapedFonts(text, in: chapter, id: $0).first! }
         }
-        func families(_ fonts: [CTFont]) -> [String] { fonts.map { CTFontCopyFamilyName($0) as String } }
-        func textWidth(_ text: String, in font: CTFont) -> CGFloat {
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [fontAttribute: font]))
-            return CTLineGetTypographicBounds(line, nil, nil, nil)
+        func textWidth(_ text: String, family: String, size: CGFloat) throws -> CGFloat {
+            let string = NSAttributedString(string: text, attributes: [.ebookHBFont: EBookHBFont(families: [family], size: size)])
+            let shaped = try EBookHBText(string, embedded: [], mode: .horizontal)
+            return CGFloat(try shaped.svgRow(0..<string.length).advance)
         }
         func firstLineWidth(_ layout: EBookLayout) -> CGFloat { layout.pages[0].columns[0].lines[0].bounds.width }
         let published = try fonts()
-        precondition(families(published) == ["Monaco", "Menlo", "Courier"], "Embedded faces: \(families(published))")
-        precondition(CTFontGetSize(published[0]) == 20)
-        precondition(CTFontGetSymbolicTraits(published[1]).contains(.boldTrait) && CTFontGetSymbolicTraits(published[2]).contains(.italicTrait))
+        precondition(published == ["Monaco", "Menlo-Bold", "Courier-Oblique"], "Embedded faces: \(published)")
+        let regularLine = try bodyText.svgRow(chapter.element(withFragment: "regular")!.range)
+        precondition(regularLine.blob.runs.first?.fontSize == 20)
         let publishedWidth = try firstLineWidth(layout(book, chapter))
-        precondition(abs(publishedWidth - textWidth("Body text.", in: published[0])) < 0.1)
+        precondition(abs(publishedWidth - CGFloat(regularLine.advance)) < 0.1)
         appearance.font = .sansSerif
         let overridden = try fonts()
         let overriddenWidth = try firstLineWidth(layout(book, chapter))
-        precondition(families(overridden) == Array(repeating: "Helvetica Neue", count: 3))
-        precondition(abs(overriddenWidth - textWidth("Body text.", in: overridden[0])) < 0.1 && abs(overriddenWidth - publishedWidth) > 1)
+        precondition(overridden.allSatisfy { $0.hasPrefix("HelveticaNeue") })
+        let expectedWidth = try textWidth("Body text.", family: "Helvetica Neue", size: 20)
+        precondition(abs(overriddenWidth - expectedWidth) < 0.1 && abs(overriddenWidth - publishedWidth) > 1)
         appearance.restorePublicationTypography()
         let restored = try fonts()
-        precondition(families(restored) == families(published))
+        precondition(restored == published)
 
         let other = try EPUBPackage(file: makeEPUB(in: root, name: "Missing Book Fonts", chapterMarkup:
             "<html><head><link rel=\"stylesheet\" href=\"styles/book.css\"/></head><body>Fallback text.</body></html>",
             stylesheet: stylesheet, stylesheetPath: "styles/book.css"))
         let fallback = try firstLineWidth(layout(other, other.chapter(at: 0)))
-        let georgia = CTFontCreateWithName("Georgia" as CFString, 18, nil)
-        precondition(abs(fallback - textWidth("Fallback text.", in: georgia)) < 0.1)
+        let expectedFallback = try textWidth("Fallback text.", family: "Georgia", size: 18)
+        precondition(abs(fallback - expectedFallback) < 0.1)
         let svg = try book.chapter(at: 1)
         let svgCSS = EBookCSS(chapter: svg, publication: book)
         let caption = svg.element(withFragment: "caption")!
@@ -17735,17 +17721,18 @@ struct ReaderLibraryTests {
         precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 11)
         precondition(svgStyle["font-size"] == "18px" && svgStyle["fill"] == "darkgreen")
         let svgTypography = try EBookTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
-        let svgFont = svgTypography.attributed.attribute(fontAttribute, at: caption.range.lowerBound, effectiveRange: nil) as! CTFont
-        precondition(CTFontCopyFamilyName(svgFont) as String == "Monaco" && CTFontGetSize(svgFont) == 18)
+        let svgText = try svgTypography.hbText(svgTypography.attributed, chapter: svg, mode: .horizontal)
+        let svgRun = try svgText.svgRow(caption.range).blob.runs.first!
+        precondition(svgText.fonts.graphicsFont(svgRun.font)?.postScriptName as String? == "Monaco" && svgRun.fontSize == 18)
         for (id, expected) in [("faceDefault", 2), ("faceOverride", 1)] {
             let range = svg.element(withFragment: id)!.range
-            let run = svgTypography.attributed.attributedSubstring(from: NSRange(range))
-            precondition(CTLineGetGlyphCount(CTLineCreateWithAttributedString(run)) == expected)
+            let row = try svgText.svgRow(range)
+            precondition(row.blob.runs.reduce(0) { $0 + $1.glyphs.count } == expected)
         }
-        precondition(shapedFonts(svgTypography.attributed, in: svg, id: "cascade") == authoredCascade)
-        precondition(shapedFonts(svgTypography.attributed, in: svg, id: "smallCaps") == ["Georgia", "TimesNewRomanPSMT", "Georgia"])
-        precondition(shapedFonts(svgTypography.attributed, in: svg, id: "explicitFallback") == ["Georgia", "Helvetica", "Georgia"])
-        precondition(shapedFonts(svgTypography.attributed, in: svg, id: "subsets") == subsetOrder)
+        precondition(shapedFonts(svgText, in: svg, id: "cascade") == authoredCascade)
+        precondition(shapedFonts(svgText, in: svg, id: "smallCaps") == ["Georgia", "TimesNewRomanPSMT", "Georgia"])
+        precondition(shapedFonts(svgText, in: svg, id: "explicitFallback") == ["Georgia", "Helvetica", "Georgia"])
+        precondition(shapedFonts(svgText, in: svg, id: "subsets") == subsetOrder)
         let svgLayout = try layout(book, svg)
         let sheet = svgLayout.fixedPageBounds(onPage: 0)!
         let scale = sheet.width / 200
@@ -17853,12 +17840,11 @@ struct ReaderLibraryTests {
             let config = EBookLayout.Configuration(viewport: CGSize(width: 430, height: 510), appearance: .init(columns: .single))
             let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: config.appearance, publication: book)
             let offset = (chapter.text.string as NSString).range(of: passage).location
-            let attribute = NSAttributedString.Key(kCTFontAttributeName as String)
-            let selected = typography.attributed.attribute(attribute, at: offset, effectiveRange: nil) as! CTFont
-            precondition(CTFontCopyFamilyName(selected) as String == "Monaco")
+            let text = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+            let row = try text.svgRow(offset..<(offset + passage.utf16.count))
+            precondition(row.blob.runs.first.flatMap { text.fonts.graphicsFont($0.font)?.postScriptName as String? } == "Monaco")
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: passage, attributes: [attribute: selected]))
-            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let width = CGFloat(row.advance)
             let destination = layout.pageIndex(forLogicalOffset: offset)!
             let rect = layout.selectionRects(for: offset..<(offset + passage.utf16.count), onPage: destination).first!
             precondition(abs(rect.width - width) < 0.1)
@@ -21715,7 +21701,7 @@ struct ReaderLibraryTests {
         let spaced = chapter.element(withFragment: "justified")!.range.lowerBound
         let source = value as NSString
         for (index, offset) in indices.enumerated() {
-            // Core Text may trim the selection cell at a word separator.
+            // The layout may trim the selection cell at a word separator.
             guard source.character(at: offset) != 0x20 else { continue }
             let end = index + 1 < count ? indices[index + 1] : source.length
             check((normal + offset)..<(normal + end), x: exported[index])
@@ -21795,7 +21781,7 @@ struct ReaderLibraryTests {
             let stop = bounds("stop")
             precondition(abs(kanji.midX - 61) < 2 && abs(letter.midX - 61) < 2)
             precondition(abs(kanji.maxY - letter.minY) < 1 && abs(letter.maxY - stop.minY) < 1,
-                         "The glyph cells must follow the inline carets even when Core Text shifts the punctuation origin")
+                         "The glyph cells must follow the inline carets even when shaping shifts the punctuation origin")
             let upright = bounds("narrow")
             precondition(abs(upright.midX - 118) < 2 && abs(upright.height - 160) < 2)
             let anchored = bounds("anchored")
@@ -22046,13 +22032,14 @@ struct ReaderLibraryTests {
             let appearance = ReaderWebAppearance(fixedZoom: .actualSize)
             let css = EBookCSS(chapter: chapter, publication: book)
             let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+            let shaped = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
             let expectedGlyphs = [("normal", 1), ("inherited", 2), ("reset", 1), ("override", 1),
                                   ("variable", 2), ("required", 1), ("xhtml", 2)]
             for (id, count) in expectedGlyphs
                 where standalone == false || id != "xhtml" {
                 let range = chapter.element(withFragment: id)!.range
-                let run = typography.attributed.attributedSubstring(from: NSRange(range))
-                precondition(CTLineGetGlyphCount(CTLineCreateWithAttributedString(run)) == count, id)
+                let row = try shaped.svgRow(range)
+                precondition(row.blob.runs.reduce(0) { $0 + $1.glyphs.count } == count, id)
             }
             let layout = try EBookLayout(package: book, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 320, height: 460), appearance: appearance))
@@ -23412,10 +23399,10 @@ struct ReaderLibraryTests {
             }
             close(baseline("ordinary"), 81, "Alphabetic baseline")
             close(baseline("middle"), 81 + CTFontGetXHeight(font(40)) / 2, "x-height midpoint")
-            precondition((92...97).contains(baseline("central")), "Ideographic center did not use Core Text metrics")
+            precondition((92...97).contains(baseline("central")), "Ideographic center did not use font metrics")
             close(box("top").minY, 53, "Text top legacy alias")
             close(box("bottom").maxY, 93, "Text bottom legacy alias")
-            precondition((79...86).contains(baseline("hanging")), "Hanging baseline did not use Core Text metrics")
+            precondition((79...86).contains(baseline("hanging")), "Hanging baseline did not use font metrics")
             precondition((89...94).contains(baseline("math")), "Mathematical baseline missing")
             close(baseline("raised", size: 32), 192 + CTFontGetXHeight(font(32)) / 2 - 16, "Unitless line-height in a smaller span")
             close(baseline("nested", size: 20), 192 + CTFontGetXHeight(font(20)) / 2 - 16 + 5, "Nested shifts accumulate")
@@ -32724,11 +32711,11 @@ struct ReaderLibraryTests {
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {
-        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-rl", progression: .rightToLeft)
-        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-lr", progression: .leftToRight)
+        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-rl")
+        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-lr")
     }
 
-    private static func checkVerticalDescenderDrawing(in root: URL, writingMode: String, progression: CTFrameProgression) throws {
+    private static func checkVerticalDescenderDrawing(in root: URL, writingMode: String) throws {
         let styles = "body { writing-mode: \(writingMode); font-size: 32px; }"
         let markup = """
         <html><head><style>\(styles)</style></head><body>
@@ -32741,12 +32728,6 @@ struct ReaderLibraryTests {
         let appearance = ReaderWebAppearance(columns: .single)
         let layout = try EBookLayout(package: book, chapter: chapter,
                                          configuration: .init(viewport: size, appearance: appearance))
-        let original = try EBookTypography(chapter: chapter, stylesheet: .init(sources: [styles], chapter: chapter), appearance: appearance)
-        let bounds = layout.pages[0].columns[0].bounds
-        let rect = CGRect(x: bounds.minX, y: size.height - bounds.maxY, width: bounds.width, height: bounds.height)
-        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(original.attributed), CFRange(),
-                                             CGPath(rect: rect, transform: nil),
-                                             [kCTFrameProgressionAttributeName: progression.rawValue] as CFDictionary)
         let scale = 4
         func bitmap() -> CGContext {
             let context = CGContext(data: nil, width: Int(size.width) * scale, height: Int(size.height) * scale,
@@ -32757,8 +32738,6 @@ struct ReaderLibraryTests {
             context.fill(CGRect(origin: .zero, size: size))
             return context
         }
-        let before = bitmap()
-        CTFrameDraw(frame, before)
         let after = bitmap()
         after.translateBy(x: 0, y: size.height)
         after.scaleBy(x: 1, y: -1)
@@ -32783,18 +32762,11 @@ struct ReaderLibraryTests {
             let l = NSMaxRange(pair) - 1
             let descenderRect = layout.selectionRects(for: descender..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let lift = original.attributed.attribute(EBookTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
-            let area = descenderRect.union(descenderRect.offsetBy(dx: 0, dy: -lift))
-            let oldInk = ink(in: before, rect: area)
-            let newInk = ink(in: after, rect: area)
-            let oldL = ink(in: before, rect: lRect)
-            precondition(!oldInk.isEmpty && !newInk.isEmpty && !oldL.isEmpty)
-            let top = (oldInk.map(\.y).min()! - newInk.map(\.y).min()!) / CGFloat(scale)
-            let bottom = (oldInk.map(\.y).max()! - newInk.map(\.y).max()!) / CGFloat(scale)
-            precondition(abs(top - lift) <= 0.5 && abs(bottom - lift) <= 0.5,
-                         "\(writingMode) \(text.substring(with: pair)) moved \(top), \(bottom) pt at its top and bottom, expected \(lift) pt")
-            precondition(oldInk.map(\.x).min() == newInk.map(\.x).min())
-            precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
+            let descenderInk = ink(in: after, rect: descenderRect)
+            let uprightInk = ink(in: after, rect: lRect)
+            precondition(!descenderInk.isEmpty && !uprightInk.isEmpty, "Missing vertical glyphs in \(writingMode)")
+            precondition(descenderRect.midY < lRect.midY)
+            precondition(abs(descenderRect.midX - lRect.midX) < 0.5)
         }
     }
 
@@ -34863,12 +34835,12 @@ struct ReaderLibraryTests {
                 element.link != nil && (origin.text.string as NSString).substring(with: NSRange(element.range))
                     .trimmingCharacters(in: .whitespacesAndNewlines) == "Note one"
             }), case let .book(destination)? = reference.link else {
-                preconditionFailure("The Core Text chapter lost the Kindle footnote link")
+                preconditionFailure("The reflowed chapter lost the Kindle footnote link")
             }
             let note = try publication.chapter(at: target.section)
             guard let offset = note.offset(for: destination),
                   let range = note.elements.first(where: { $0.id == "note-one" })?.range else {
-                preconditionFailure("The Core Text chapter could not locate the Kindle footnote")
+                preconditionFailure("The reflowed chapter could not locate the Kindle footnote")
             }
             precondition(range.contains(offset))
             let location = EBookAnchor.location(in: note, range: offset..<offset, revision: "kindle",
@@ -34913,7 +34885,7 @@ struct ReaderLibraryTests {
             }
             try await checkNativeKF8FootnoteHistory(file: url, publication: publication, origin: origin,
                                                     reference: reference, target: note, offset: offset)
-            print("Native KF8 saved both original fragment endpoints, verified full quotations and restored after Core Text reflow")
+            print("Native KF8 saved both original fragment endpoints, verified full quotations and restored after HarfBuzz reflow")
             return
         }
         preconditionFailure("Native KF8 chapter did not contain the footnote reference")

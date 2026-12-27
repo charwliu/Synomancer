@@ -6,11 +6,7 @@
 import PublicationCore
 import SVG
 import EBookStyles
-#if !EBOOK_HB_ONLY
-import CoreText
-#else
 import CoreGraphics
-#endif
 import GraphicsCoreHB
 import GraphicsCoreCG
 import Foundation
@@ -334,99 +330,13 @@ public struct EBookFixedPage {
     /**
      * @brief 位图字体字形轮廓追踪与缓存器。
      *
-     * 仅含位图的字体（如部分彩色 Emoji 或位图字体）无法通过 Core Text 直接提供矢量轮廓，
+     * 仅含位图的字体（如部分彩色 Emoji 或位图字体）无法通过 HarfBuzz 直接提供矢量轮廓，
      * 本类通过将字形光栅化到临时位图并按透明度阈值合并扫描线矩形来近似提取其裁剪路径。
      */
     final class BitmapGlyphClips {
         /**
          * @brief 以字体实例与字形编号组成的缓存键。
          */
-        #if !EBOOK_HB_ONLY
-        private struct Key: Hashable {
-            /// @brief 字形所属的 Core Text 字体。
-            let font: CTFont
-            /// @brief 字体内的字形索引。
-            let glyph: CGGlyph
-
-            /**
-             * @brief 判断两个字形缓存键是否指向同一字体及字形。
-             *
-             * @param lhs 左侧缓存键。
-             * @param rhs 右侧缓存键。
-             * @return 字体与字形均一致时返回 `true`。
-             */
-            static func == (lhs: Self, rhs: Self) -> Bool {
-                lhs.glyph == rhs.glyph && CFEqual(lhs.font, rhs.font)
-            }
-
-            /**
-             * @brief 将字形编号与字体哈希写入哈希计算器。
-             *
-             * @param hasher 目标哈希计算器。
-             */
-            func hash(into hasher: inout Hasher) {
-                hasher.combine(glyph)
-                hasher.combine(CFHash(font))
-            }
-        }
-
-        /// @brief 已追踪字形轮廓的路径缓存（空路径表示字形无有效覆盖区域）。
-        private var paths: [Key: CGPath] = [:]
-
-        /**
-         * @brief 获取指定字体中单个位图字形的近似轮廓路径，命中缓存时直接返回。
-         *
-         * @param character 目标字形编号。
-         * @param font 字形所属的 `CTFont`。
-         * @return 追踪得到的字形轮廓路径；无法提取或字形为空白时返回 `nil`。
-         * @throws 若当前任务已被取消则抛出取消错误。
-         */
-        func outline(for character: CGGlyph, in font: CTFont) throws -> CGPath? {
-            let key = Key(font: font, glyph: character)
-            if let cached = paths[key] { return cached.isEmpty ? nil : cached }
-            let path = try Self.trace(character, in: font)
-            if paths.count < 128 { paths[key] = path ?? CGMutablePath() }
-            return path
-        }
-
-        /**
-         * @brief 将单个位图字形绘制到临时 RGBA 缓冲区并追踪出合并后的矩形轮廓路径。
-         *
-         * @param character 目标字形编号。
-         * @param font 字形所属的 `CTFont`。
-         * @return 字形空间下的轮廓 `CGPath`；字形不可见或尺寸非法时返回 `nil`。
-         * @throws 若当前任务已被取消则抛出取消错误。
-         */
-        private static func trace(_ character: CGGlyph, in font: CTFont) throws -> CGPath? {
-            var glyph = character
-            let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
-            guard !bounds.isEmpty, !bounds.isInfinite else { return nil }
-            let longestSide = max(bounds.width, bounds.height)
-            // Sample in glyph space so a normalized objectBoundingBox glyph has the same detail.
-            let scale = min(256, max(128, longestSide * 3)) / longestSide
-            let left = floor(bounds.minX * scale) - 1
-            let right = ceil(bounds.maxX * scale) + 1
-            let bottom = floor(bounds.minY * scale) - 1
-            let top = ceil(bounds.maxY * scale) + 1
-            guard [scale, left, right, bottom, top].allSatisfy(\.isFinite),
-                  right > left, right - left <= 260, top > bottom, top - bottom <= 260 else { return nil }
-            let width = Int(right - left), height = Int(top - bottom)
-            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                               | CGBitmapInfo.byteOrder32Big.rawValue),
-                  let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            context.translateBy(x: -left, y: -bottom)
-            context.scaleBy(x: scale, y: scale)
-            context.setFillColor(CGColor(gray: 0, alpha: 1))
-            var position = CGPoint.zero
-            CTFontDrawGlyphs(font, &glyph, &position, 1, context)
-
-            let unit = 1 / scale
-            let map = CGAffineTransform(a: unit, b: 0, c: 0, d: -unit, tx: left * unit, ty: top * unit)
-            return try traceAlpha(pixels, width: width, height: height, stride: context.bytesPerRow, map: map)
-        }
-        #endif
 
         static func traceAlpha(_ pixels: UnsafePointer<UInt8>, width: Int, height: Int,
                                stride: Int, map: CGAffineTransform) throws -> CGPath? {
@@ -476,47 +386,18 @@ public struct EBookFixedPage {
      * 渐变/图案填充以及按 `paint-order` 拆分的字形前后描边。
      */
     struct PositionedText {
-        /**
-         * @brief 指向某个 `CTRun` 内部连续字形索引区间的切片。
-         */
-        struct RunSlice {
-            /// @brief 所属的 Core Text 字形运行段。
-            let run: NativeRun
-            /// @brief 该切片涵盖的字形索引范围。
-            var glyphs: Range<Int>
-        }
-
-        /**
-         * @brief 竖排或自定义方向下单个字形簇的局部放置变换描述。
-         */
-        struct GlyphPlacement {
-            /// @brief 将 Core Text 字形坐标映射到文本行内联轴与交叉轴坐标的仿射变换。
-            let transform: CGAffineTransform
-            /// @brief 是否使用字体的原生竖排字形形态（`TextAttribute.verticalForms`）。
-            let nativeVertical: Bool
-        }
-
-        /**
-         * @brief 从 `CTLine` 切分出的单个可独立定位字素簇。
-         */
         struct Cluster {
             /// @brief 对应在布局文本中的 UTF-16 字符范围。
             var range: Range<Int>
             /// @brief 簇在行局部坐标系下的排印边界矩形。
             let bounds: CGRect
-            /// @brief 组成该簇的一个或多个 `CTRun` 字形切片。
-            let runs: [RunSlice]
             var hb: EBookHBText.SVGCell? = nil
-            /// @brief 可选的自定义字形放置变换（主要用于竖排文本）。
-            var glyphPlacement: GlyphPlacement? = nil
             /// @brief 内联方向步进缩放系数（用于竖排步进校正或 `textLength` 缩放）。
             var advanceScale: CGFloat = 1
             /// @brief 当行经过重新塑形拆分时，用于将局部索引映射回原文本偏移的投影表。
             var projection: EBookLayout.InlineProjection? = nil
         }
 
-        /// @brief 底层 Core Text 文本行对象。
-        let line: NativeLine?
         var hb: EBookHBText.SVGCell? { cluster?.hb }
         /// @brief 文本基线在局部坐标系下的起点。
         var baseline: CGPoint
@@ -538,15 +419,7 @@ public struct EBookFixedPage {
         /// @brief 当前文本或字素簇在局部坐标系下的排印单元格矩形。
         var cellBounds: CGRect {
             if let cluster { return cluster.bounds }
-            #if !EBOOK_HB_ONLY
-            guard let line else { return .null }
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            let advance = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-            return CGRect(x: baseline.x, y: baseline.y - ascent, width: advance, height: ascent + descent)
-            #else
             return .null
-            #endif
         }
 
         /// @brief 文本单元格的轮廓路径及对应页面变换；启用 `warp` 时返回已变形的页面空间路径与单位矩阵。
@@ -592,38 +465,6 @@ public struct EBookFixedPage {
                 }
                 return
             }
-            #if !EBOOK_HB_ONLY
-            guard let line else { return }
-            let slices = cluster?.runs ?? (CTLineGetGlyphRuns(line) as! [CTRun]).map {
-                RunSlice(run: $0, glyphs: 0..<CTRunGetGlyphCount($0))
-            }
-            let placement = cluster?.glyphPlacement
-            let pageTransform = (placement?.transform ?? CGAffineTransform(scaleX: 1, y: -1))
-                .concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
-            for slice in slices where !slice.glyphs.isEmpty {
-                let run = slice.run
-                let attributes = CTRunGetAttributes(run) as NSDictionary
-                guard include(attributes), let value = attributes[TextAttribute.font] else { continue }
-                let font = value as! CTFont
-                let range = CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count)
-                var glyphs = [CGGlyph](repeating: 0, count: range.length)
-                var positions = [CGPoint](repeating: .zero, count: range.length)
-                CTRunGetGlyphs(run, range, &glyphs)
-                CTRunGetPositions(run, range, &positions)
-                let matrix = placement?.nativeVertical == true ? .identity : CTRunGetTextMatrix(run)
-                for index in glyphs.indices {
-                    if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                    let vector = CTFontCreatePathForGlyph(font, glyphs[index], nil)
-                    let outline = if let vector, !vector.isEmpty { vector }
-                        else { try bitmapClips?.outline(for: glyphs[index], in: font) }
-                    guard let outline else { continue }
-                    let origin = positions[index]
-                    var map = matrix.concatenating(.init(translationX: origin.x, y: origin.y))
-                        .concatenating(pageTransform)
-                    if let path = outline.copy(using: &map) { try append(path, attributes) }
-                }
-            }
-            #endif
         }
 
         // Reuse the native SVG placement, including the cluster slice and glyph orientation.
@@ -651,16 +492,6 @@ public struct EBookFixedPage {
                 }
             } else {
                 // Bitmap glyphs cannot be detected after glyphOutlines has skipped them.
-                #if !EBOOK_HB_ONLY
-                if let line {
-                    for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                        let attributes = CTRunGetAttributes(run) as NSDictionary
-                        guard let font = attributes[TextAttribute.font], CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(),
-                              !CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
-                        else { throw EBookPageArtwork.ArtworkError.unsupported }
-                    }
-                }
-                #endif
                 try glyphOutlines { path, attributes in
                     let ink: CGColor
                     if let value = attributes[TextAttribute.foregroundColor], CFGetTypeID(value as CFTypeRef) == CGColor.typeID {
@@ -706,24 +537,6 @@ public struct EBookFixedPage {
                 if let hb {
                     context.concatenate(hb.axis)
                     EBookHBText.draw(hb.row, at: .zero, in: context, cell: hb)
-                } else if let cluster, let placement = cluster.glyphPlacement {
-                    #if !EBOOK_HB_ONLY
-                    drawGlyphs(cluster, with: placement, in: context)
-                    #endif
-                } else {
-                    #if !EBOOK_HB_ONLY
-                    context.scaleBy(x: 1, y: -1)
-                    context.textMatrix = .identity
-                    if let cluster {
-                        for slice in cluster.runs {
-                            context.textPosition = .zero
-                            CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
-                        }
-                    } else {
-                        context.textPosition = .zero
-                        if let line { CTLineDraw(line, context) }
-                    }
-                    #endif
                 }
                 context.restoreGState()
             }
@@ -739,34 +552,6 @@ public struct EBookFixedPage {
          * @param placement 簇对应的局部放置变换与竖排标记。
          * @param context 目标绘制上下文。
          */
-        #if !EBOOK_HB_ONLY
-        private func drawGlyphs(_ cluster: Cluster, with placement: GlyphPlacement, in context: CGContext) {
-            for slice in cluster.runs where !slice.glyphs.isEmpty {
-                let attributes = CTRunGetAttributes(slice.run) as NSDictionary
-                guard let font = attributes[TextAttribute.font] else { continue }
-                let value = attributes[TextAttribute.foregroundColor] as AnyObject?
-                let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
-                    ?? CGColor(gray: 0, alpha: 1)
-                let range = CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count)
-                var glyphs = [CGGlyph](repeating: 0, count: range.length)
-                var positions = [CGPoint](repeating: .zero, count: range.length)
-                CTRunGetGlyphs(slice.run, range, &glyphs)
-                CTRunGetPositions(slice.run, range, &positions)
-                context.saveGState()
-                context.concatenate(placement.transform)
-                context.setFillColor(color)
-                context.textMatrix = placement.nativeVertical ? .identity : CTRunGetTextMatrix(slice.run)
-                CTFontDrawGlyphs(font as! CTFont, &glyphs, &positions, range.length, context)
-                context.restoreGState()
-                if (attributes[TextAttribute.underlineStyle] as? Int ?? 0) != 0 {
-                    let width = max(1, CTFontGetUnderlineThickness(font as! CTFont))
-                    context.setFillColor(color)
-                    context.fill(CGRect(x: cluster.bounds.minX, y: cluster.bounds.maxY - width,
-                                        width: cluster.bounds.width, height: width))
-                }
-            }
-        }
-        #endif
     }
 
     /**
@@ -789,8 +574,6 @@ public struct EBookFixedPage {
      * @brief 图像加载失败或缺失时呈现的替代文本帧描述。
      */
     struct ImageAlternative {
-        /// @brief 排版好的 Core Text 替代文本帧。
-        let frame: NativeFrame?
         var rows: [HBLine] = []
         /// @brief 文本帧对应的局部布局尺寸。
         let size: CGSize
@@ -1302,7 +1085,7 @@ public struct EBookFixedPage {
             let path = scope.chapter.reference.path
             if path == chapter.reference.path { return textLayout }
             if let cached = resourceTextLayouts[path] { return cached }
-            var appearance = LayoutAppearance(textBackend: hb == nil ? .defaultBackend : .harfBuzz)
+            var appearance = LayoutAppearance()
             appearance.restorePublicationTypography()
             let typography = try EBookTypography(chapter: scope.chapter, stylesheet: scope.css, appearance: appearance)
             let resourceHB = try hb.map { _ in
@@ -1430,46 +1213,6 @@ public struct EBookFixedPage {
     typealias DrawText = ([Int], Range<Int>, CGRect, EBookWritingMode, CGContext) -> Void
     /// @brief 绘制图像资源的回调类型（依次传入资源引用、目标矩形、上下文、建议解码尺寸、是否已定位与采样模式）。
     typealias DrawImage = (EBookReference, CGRect, CGContext, CGFloat?, Bool, EBookImageSampling) -> Void
-
-    /**
-     * @brief 在页面左上角坐标系下为指定文本范围创建 Core Text 排版帧。
-     *
-     * @param range 布局文本的 UTF-16 范围。
-     * @param rect 页面坐标系中的目标矩形。
-     * @param mode 文本书写模式（横排或竖排）。
-     * @param height 参考页面高度，用于将左上角坐标翻转到 Core Text 底部原点坐标。
-     * @param setter 已构建的 `CTFramesetter`。
-     * @return 创建好的 `CTFrame` 实例。
-     */
-    #if !EBOOK_HB_ONLY
-    static func textFrame(_ range: Range<Int>, in rect: CGRect, mode: EBookWritingMode,
-                          height: CGFloat, using setter: CTFramesetter) -> CTFrame {
-        let bounds = CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
-        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
-        return CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
-                                        CGPath(rect: bounds, transform: nil), attributes)
-    }
-
-    /**
-     * @brief 在左上角坐标系上下文中裁切并绘制指定范围的 Core Text 文本帧。
-     *
-     * @param range 布局文本的 UTF-16 范围。
-     * @param rect 目标绘制及裁切矩形。
-     * @param mode 文本书写模式。
-     * @param setter 已构建的 `CTFramesetter`。
-     * @param context 目标 Core Graphics 绘制上下文。
-     */
-    static func drawTextFrame(_ range: Range<Int>, in rect: CGRect, mode: EBookWritingMode,
-                              using setter: CTFramesetter, context: CGContext) {
-        let frame = textFrame(range, in: rect, mode: mode, height: 0, using: setter)
-        context.saveGState()
-        context.clip(to: rect)
-        context.scaleBy(x: 1, y: -1)
-        context.textMatrix = .identity
-        CTFrameDraw(frame, context)
-        context.restoreGState()
-    }
-    #endif
 
     /// Captures the static subset of the same ordered layers used by native drawing.
     func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: CGAffineTransform,
@@ -1675,13 +1418,6 @@ public struct EBookFixedPage {
                 for row in alternative.rows {
                     EBookHBText.draw(row, at: CGPoint(x: row.origin.x, y: row.origin.y), in: context)
                 }
-                #if !EBOOK_HB_ONLY
-                guard let frame = alternative.frame else { break }
-                context.translateBy(x: 0, y: alternative.size.height)
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity
-                CTFrameDraw(frame, context)
-                #endif
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)
@@ -3201,10 +2937,6 @@ public struct EBookFixedPage {
         var text: NSAttributedString { textLayout.text }
         /// @brief 当前章节源文本字符串。
         var source: NSString { textLayout.source }
-        /// @brief 当前文档正文对应的 `CTFramesetter`。
-        #if !EBOOK_HB_ONLY
-        var setter: CTFramesetter { textLayout.setter }
-        #endif
         var hb: EBookHBText? { textLayout.hb }
 
         private func textContent(_ range: Range<Int>, _ rect: CGRect, _ mode: EBookWritingMode) throws -> Content {
@@ -3557,14 +3289,7 @@ public struct EBookFixedPage {
                     let body = try EBookHBText(value, embedded: [], mode: .horizontal, resources: hb.fonts)
                     return ceil(try body.measure(0..<value.length, extent: provisionalWidth - insetWidth).height) + insetHeight
                 }
-                #if !EBOOK_HB_ONLY
-                let setter = CTFramesetterCreateWithAttributedString(value)
-                let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
-                    CGSize(width: max(0, provisionalWidth - insetWidth), height: CGFloat.greatestFiniteMagnitude), nil)
-                return ceil(measured.height) + insetHeight
-                #else
                 throw PublicationReadError.resourceLimit
-                #endif
             }
             let allocatedHeight = allocation?.height.map { max(insetHeight, $0) }
             let declaredHeight = height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
@@ -3761,52 +3486,6 @@ public struct EBookFixedPage {
                         advance(extent)
                         return
                     }
-                    #if !EBOOK_HB_ONLY
-                    if vertical {
-                        let text = EBookFixedPage.textFrame(range, in: available, mode: mode, height: size.height, using: setter)
-                        let lines = CTFrameGetLines(text) as! [CTLine]
-                        guard !lines.isEmpty else { return }
-                        var origins = [CGPoint](repeating: .zero, count: lines.count)
-                        CTFrameGetLineOrigins(text, CFRange(), &origins)
-                        let rects = zip(lines, origins).map { line, origin in
-                            let baseline = CGPoint(x: origin.x, y: available.height - origin.y)
-                            return EBookLayout.makeLine(line, baseline: baseline, mode: mode).bounds
-                        }
-                        if reportsInlineBaseline {
-                            let lineOver = x + outerWidth - available.minX
-                            baselines.append(.init(first: origins.first.map { lineOver - $0.x },
-                                                   last: origins.last.map { lineOver - $0.x }))
-                        }
-                        let widthUsed = mode == .verticalRightToLeft ? available.width - (rects.map(\.minX).min() ?? 0)
-                            : (rects.map(\.maxX).max() ?? 0)
-                        let width = min(available.width, max(1, ceil(widthUsed) + 1))
-                        rect = CGRect(x: mode == .verticalRightToLeft ? available.maxX - width : available.minX,
-                                      y: available.minY, width: width, height: available.height)
-                        extent = CGSize(width: width, height: min(available.height, ceil(rects.map(\.maxY).max() ?? 0)))
-                    } else {
-                        let rangeCF = CFRange(location: range.lowerBound, length: range.count)
-                        let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, rangeCF, nil, available.size, nil)
-                        guard measured.height.isFinite, measured.height > 0 else { return }
-                        rect = CGRect(origin: available.origin, size: CGSize(width: available.width,
-                                                              height: min(available.height, ceil(measured.height) + 1)))
-                        extent = inVerticalCell && measureOnly
-                            ? CGSize(width: min(rect.width, ceil(measured.width) + 1), height: rect.height) : rect.size
-                    }
-                    if reportsInlineBaseline, mode == .horizontal {
-                        let frame = EBookFixedPage.textFrame(range, in: rect, mode: mode, height: size.height, using: setter)
-                        let count = CFArrayGetCount(CTFrameGetLines(frame))
-                        if count > 0 {
-                            var firstOrigin = CGPoint.zero
-                            var lastOrigin = CGPoint.zero
-                            CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &firstOrigin)
-                            CTFrameGetLineOrigins(frame, CFRange(location: count - 1, length: 1), &lastOrigin)
-                            let lineOver = rect.maxY - y
-                            baselines.append(.init(first: lineOver - firstOrigin.y, last: lineOver - lastOrigin.y))
-                        }
-                    }
-                    if !measureOnly { appendContent([Layer(content: try textContent(range, rect, mode), clip: drawingClip, link: link)]) }
-                    advance(extent)
-                    #endif
                 }
                 var pending: [InlineChild] = []
                 func addBlock(_ child: InlineChild) throws {
@@ -4279,9 +3958,9 @@ public struct EBookFixedPage {
         }
 
         /**
-         * @brief 对混排有正文文本与行内原子盒（`inline-block`、`inline-grid`、图像等）的段落区间执行 Core Text 行内排版。
+         * @brief 对混排有正文文本与行内原子盒（`inline-block`、`inline-grid`、图像等）的段落区间执行 HarfBuzz 行内排版。
          *
-         * 通过 `CTRunDelegate` 占位符为每个原子盒预留步进与基线空间，排版后再按占位符位置回填各原子盒的实际绘制图层。
+         * 通过 `AttachmentMetrics` 占位符为每个原子盒预留步进与基线空间，排版后再按占位符位置回填各原子盒的实际绘制图层。
          *
          * @param children 本段落区间内的原子内联子项列表。
          * @param sourceRange 本段落区间对应的源文本 UTF-16 范围。
@@ -4315,13 +3994,7 @@ public struct EBookFixedPage {
             let ownerRange = resources.layoutRange(sourceRange)
             let ownerFont = ownerRange.lowerBound < text.length
                 ? EBookFont.read(text, at: ownerRange.lowerBound) : nil
-            #if !EBOOK_HB_ONLY
-            let font = ownerFont ?? (hb != nil
-                ? .hb(EBookHBFont(families: ["Times New Roman"], size: ownerMetrics.em))
-                : .native(CTFontCreateWithName("Times New Roman" as CFString, ownerMetrics.em, nil)))
-            #else
             let font = ownerFont ?? .hb(EBookHBFont(families: ["Times New Roman"], size: ownerMetrics.em))
-            #endif
             let vertical = mode != .horizontal
             // In both vertical progressions line-over is physically right. Use the central
             // baseline of the vertical em box for alignment and synthesized object baselines.
@@ -4346,7 +4019,7 @@ public struct EBookFixedPage {
                 } else {
                     let index = resources.layoutRange(offset..<min(chapterText.length, offset + 1)).lowerBound
                     var attributes = text.length > 0 ? text.attributes(at: min(index, text.length - 1), effectiveRange: nil) : [:]
-                    attributes.removeValue(forKey: .init(TextAttribute.runDelegate as String))
+                    attributes.removeValue(forKey: .ebookAttachmentMetrics)
                     projected.append(NSAttributedString(string: " ", attributes: attributes))
                 }
             }
@@ -4396,17 +4069,7 @@ public struct EBookFixedPage {
                     let size = try? hb.measure(range, extent: 32_768, mode: mode)
                     preferred = ceil((vertical ? size?.height : size?.width) ?? 0) + 1
                 } else if !range.isEmpty, vertical {
-                    #if !EBOOK_HB_ONLY
-                    let bounds = CGRect(origin: .zero, size: CGSize(width: max(available.width, em * 2), height: 32_768))
-                    let frame = EBookFixedPage.textFrame(range, in: bounds, mode: mode, height: bounds.height, using: setter)
-                    preferred = (CTFrameGetLines(frame) as! [CTLine]).map { CGFloat(CTLineGetTypographicBounds($0, nil, nil, nil)) }.max() ?? 0
-                    #endif
                 } else if !range.isEmpty {
-                    #if !EBOOK_HB_ONLY
-                    let extent = CTFramesetterSuggestFrameSizeWithConstraints(setter,
-                        CFRange(location: range.lowerBound, length: range.count), nil, CGSize(width: 32_768, height: 32_768), nil)
-                    preferred = ceil(extent.width) + 1
-                    #endif
                 }
                 if preferred == 0, child.element.name == "img", let alt = child.element.attributes["alt"],
                    let value = Self.normalizedLabel(alt) {
@@ -4415,10 +4078,6 @@ public struct EBookFixedPage {
                         let body = try? EBookHBText(label, embedded: [], mode: .horizontal, resources: hb.fonts)
                         preferred = vertical ? em : ceil((try? body?.measure(0..<label.length, extent: 32_768).width) ?? 0) + 1
                     } else {
-                        #if !EBOOK_HB_ONLY
-                        let line = CTLineCreateWithAttributedString(label)
-                        preferred = vertical ? em : ceil(CTLineGetTypographicBounds(line, nil, nil, nil)) + 1
-                        #endif
                     }
                 }
                 let itemSizes = self.children[child.element.path, default: []].compactMap { item -> CGFloat? in
@@ -4498,19 +4157,7 @@ public struct EBookFixedPage {
                 case "sub": baseline = defaultBaseline - font.size * 0.2
                 case "super": baseline = defaultBaseline + font.size * 0.33
                 default:
-                    let localStyle = text.length > 0 ? text.attributes(at: min(text.length - 1, resources.layoutRange(element.range).lowerBound),
-                                                                       effectiveRange: nil) : [:]
-                    #if !EBOOK_HB_ONLY
-                    let paragraph = localStyle[NSAttributedString.Key(TextAttribute.paragraphStyle as String)]
-                    #endif
-                    var lineHeight: CGFloat = 0
-                    #if !EBOOK_HB_ONLY
-                    if let paragraph, CFGetTypeID(paragraph as CFTypeRef) == CTParagraphStyleGetTypeID() {
-                        CTParagraphStyleGetValueForSpecifier(paragraph as! CTParagraphStyle, .minimumLineHeight,
-                                                             MemoryLayout<CGFloat>.size, &lineHeight)
-                    }
-                    #endif
-                    if lineHeight <= 0 { lineHeight = ascent + descent }
+                    let lineHeight = ascent + descent
                     baseline = defaultBaseline + (authoredLength(alignment, relative: lineHeight, em: metrics.em) ?? 0)
                 }
                 let offset = projected.length
@@ -4520,17 +4167,10 @@ public struct EBookFixedPage {
                 var attrs = ownerRange.lowerBound < text.length ? text.attributes(at: ownerRange.lowerBound, effectiveRange: nil) : [:]
                 font.apply(to: &attrs)
                 // Use sideways glyph metrics for the invisible object marker. This makes its run
-                // position the reserved advance origin even in a native vertical Core Text frame.
+                // position the reserved advance origin even in a native vertical HarfBuzz frame.
                 attrs[.init(TextAttribute.verticalForms as String)] = false
                 attrs[.init(TextAttribute.foregroundColor as String)] = CGColor(gray: 0, alpha: 0)
                 attrs[.ebookAttachmentMetrics] = metricsBox
-                #if !EBOOK_HB_ONLY
-                if hb == nil {
-                    guard let marker = metricsBox.makeDelegate() else { continue }
-                    attrs[.init(TextAttribute.runDelegate as String)] = marker
-                }
-                #endif
-                attrs.removeValue(forKey: EBookTypography.verticalDescenderLift)
                 projected.append(NSAttributedString(string: "\u{fffc}", attributes: attrs))
                 boxes.append(.init(child: child, bounds: bounds, allocation: allocation, margins: margins,
                                    baseline: baseline, alignment: alignment, offset: offset, trimmedLeadingSpace: trimmedLeadingSpace))
@@ -4546,22 +4186,7 @@ public struct EBookFixedPage {
                 frameRect = vertical ? available : CGRect(origin: available.origin, size: CGSize(
                     width: available.width, height: min(available.height, ceil(used) + 1)))
             } else {
-                #if !EBOOK_HB_ONLY
-                let projectedSetter = CTFramesetterCreateWithAttributedString(projected)
-                if vertical {
-                    frameRect = available
-                } else {
-                    let estimated = CTFramesetterSuggestFrameSizeWithConstraints(projectedSetter, CFRange(), nil, available.size, nil)
-                    frameRect = CGRect(origin: available.origin, size: CGSize(width: available.width,
-                        height: min(available.height, max(0, ceil(estimated.height) + 1))))
-                }
-                guard !frameRect.isEmpty else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
-                let frame = EBookFixedPage.textFrame(0..<projected.length, in: frameRect, mode: mode,
-                                                       height: size.height, using: projectedSetter)
-                rawLines = EBookLayout.framedColumn(frame, in: frameRect, mode: mode).lines
-                #else
                 throw PublicationReadError.resourceLimit
-                #endif
             }
             guard !rawLines.isEmpty else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
             let textRect: CGRect
@@ -4722,25 +4347,7 @@ public struct EBookFixedPage {
                     return CGSize(width: min(limit.width, ceil(measured?.width ?? 0) + 1),
                                   height: min(limit.height, ceil(measured?.height ?? 0) + 1))
                 }
-                #if !EBOOK_HB_ONLY
-                if mode != .horizontal {
-                    let textFrame = EBookFixedPage.textFrame(actual, in: CGRect(origin: .zero, size: limit),
-                                                                  mode: mode, height: size.height, using: setter)
-                    let lines = CTFrameGetLines(textFrame) as! [CTLine]
-                    guard !lines.isEmpty else { return .zero }
-                    var origins = [CGPoint](repeating: .zero, count: lines.count)
-                    CTFrameGetLineOrigins(textFrame, CFRange(), &origins)
-                    let bounds = zip(lines, origins).reduce(CGRect.null) { extent, line in
-                        extent.union(EBookLayout.makeLine(line.0, baseline: CGPoint(x: line.1.x, y: limit.height - line.1.y),
-                                                               mode: mode).bounds)
-                    }
-                    return CGSize(width: min(limit.width, ceil(bounds.width) + 1), height: min(limit.height, ceil(bounds.height) + 1))
-                }
-                let extent = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: actual.lowerBound, length: actual.count), nil, limit, nil)
-                return CGSize(width: min(limit.width, ceil(extent.width) + 1), height: min(limit.height, ceil(extent.height) + 1))
-                #else
                 return .zero
-                #endif
             }
 
             func allocation(width: CGFloat?, height: CGFloat?) -> FlexAllocation {
@@ -4824,11 +4431,6 @@ public struct EBookFixedPage {
                                 start = end + 1
                                 continue
                             }
-                            #if !EBOOK_HB_ONLY
-                            let wordRange = CFRange(location: start, length: end - start)
-                            let line = CTTypesetterCreateLine(CTFramesetterGetTypesetter(setter), wordRange)
-                            longest = max(longest, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
-                            #endif
                         }
                         start = end + 1
                     }
@@ -5302,12 +4904,7 @@ public struct EBookFixedPage {
             if let hb {
                 lines = (try? EBookLayout.hbLines(hb, range: range, rect: rect, mode: mode)) ?? []
             } else {
-                #if !EBOOK_HB_ONLY
-                let frame = EBookFixedPage.textFrame(range, in: rect, mode: mode, height: size.height, using: setter)
-                lines = EBookLayout.framedColumn(frame, in: rect, mode: mode).lines
-                #else
                 lines = []
-                #endif
             }
             func distance(_ line: EBookLayout.Line) -> CGFloat {
                 mode == .horizontal ? line.baseline.y - rect.minY : rect.maxX - line.baseline.x
@@ -5468,9 +5065,6 @@ public struct EBookFixedPage {
             var minimum = natural
             let range = resources.layoutRange(part.range)
             if intrinsic == nil, !range.isEmpty, style["white-space"] != "nowrap", itemMode == mode {
-                #if !EBOOK_HB_ONLY
-                let typesetter = hb == nil ? CTFramesetterGetTypesetter(setter) : nil
-                #endif
                 let original = (text.string as NSString).substring(with: NSRange(range))
                 var start = range.lowerBound
                 var end = start
@@ -5482,11 +5076,6 @@ public struct EBookFixedPage {
                         minimum = max(minimum, ceil(width ?? 0))
                         return
                     }
-                    #if !EBOOK_HB_ONLY
-                    guard let typesetter else { return }
-                    let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: limit - start))
-                    minimum = max(minimum, ceil(CTLineGetTypographicBounds(line, nil, nil, nil)))
-                    #endif
                 }
                 for character in original {
                     let length = character.utf16.count
@@ -5535,21 +5124,7 @@ public struct EBookFixedPage {
                 let width = min(limit.width, ceil(size.width) + 1), height = min(limit.height, ceil(size.height) + 1)
                 return vertical ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
             }
-            #if !EBOOK_HB_ONLY
-            if mode == .horizontal {
-                let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: actual.lowerBound, length: actual.count),
-                                                                           nil, limit, nil)
-                return CGSize(width: min(limit.width, ceil(measured.width) + 1), height: min(limit.height, ceil(measured.height) + 1))
-            }
-            let frame = CGRect(origin: .zero, size: limit)
-            let textFrame = EBookFixedPage.textFrame(actual, in: frame, mode: mode, height: limit.height, using: setter)
-            let lines = EBookLayout.framedColumn(textFrame, in: frame, mode: mode).lines
-            guard !lines.isEmpty else { return .zero }
-            let bounds = lines.reduce(CGRect.null) { $0.union($1.bounds) }
-            return CGSize(width: min(limit.height, ceil(bounds.height) + 1), height: min(limit.width, ceil(bounds.width) + 1))
-            #else
             return .zero
-            #endif
         }
 
         /**
@@ -5781,36 +5356,10 @@ public struct EBookFixedPage {
                 let rows = try setter.frame(capacity: size.height).lines
                 let map = CGAffineTransform(scaleX: scale, y: scale)
                     .concatenating(.init(translationX: rect.minX, y: rect.minY)).concatenating(transform)
-                let alternate = ImageAlternative(frame: nil, rows: rows, size: size, transform: map)
+                let alternate = ImageAlternative(rows: rows, size: size, transform: map)
                 return Layer(content: .imageAlternative(alternate), clip: clip, link: link)
             }
-            #if !EBOOK_HB_ONLY
-            let setter = CTFramesetterCreateWithAttributedString(text)
-            func frame(in size: CGSize) -> CTFrame {
-                CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: CGRect(origin: .zero, size: size), transform: nil), nil)
-            }
-            var size = rect.size
-            var rendered = frame(in: size)
-            var scale: CGFloat = 1
-            if CTFrameGetVisibleStringRange(rendered).length == 0 {
-                let line = CTLineCreateWithAttributedString(text)
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                var leading: CGFloat = 0
-                CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-                scale = min(1, rect.height / max(1, ascent + descent + leading + 1))
-                guard scale > 0 else { return nil }
-                size = CGSize(width: rect.width / scale, height: rect.height / scale)
-                guard size.width.isFinite, size.height.isFinite else { return nil }
-                rendered = frame(in: size)
-            }
-            let placement = CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)).concatenating(transform)
-            let alternate = ImageAlternative(frame: rendered, size: size, transform: placement)
-            return Layer(content: .imageAlternative(alternate), clip: clip, link: link)
-            #else
             return nil
-            #endif
         }
 
         /**
@@ -6497,11 +6046,7 @@ public struct EBookFixedPage {
             let layers = try composer.svgNode(target, transform: transform, clip: frame, inherited: inherited, link: nil,
                                               viewport: viewport, resources: resources, resourceChain: visited, instance: instance)
             guard !layers.isEmpty else { return nil }
-            #if EBOOK_HB_ONLY
-            return .fragment(layers, nil)
-            #else
-            return .fragment(layers, composer.hb == nil ? composer.setter : nil)
-            #endif
+            return .fragment(layers)
         }
 
         /**
@@ -6603,40 +6148,19 @@ public struct EBookFixedPage {
     private final class SVGTextLayout {
         /// Only shaping is backend-specific. Both feed the same SVG positioning and warp code.
         private enum SVGShaper {
-            #if !EBOOK_HB_ONLY
-            case coreText(CTTypesetter)
-            #endif
             case hb(EBookHBText, NSAttributedString)
 
-            func native(_ range: Range<Int>) -> NativeLine? {
-                #if !EBOOK_HB_ONLY
-                guard case let .coreText(setter) = self, !range.isEmpty else { return nil }
-                return CTTypesetterCreateLine(setter, CFRange(location: range.lowerBound, length: range.count))
-                #else
-                return nil
-                #endif
-            }
-
-            func clusters(_ line: NativeLine?, in range: Range<Int>, string: NSString,
+            func clusters(in range: Range<Int>, string: NSString,
                           measureAdvance: Bool, vertical: Bool, justifiedTo width: CGFloat? = nil) throws
                 -> [PositionedText.Cluster] {
                 if case let .hb(body, text) = self {
                     return try body.svgClusters(range, text: text, vertical: vertical, justifiedTo: width)
                 }
-                #if !EBOOK_HB_ONLY
-                guard let line else { return [] }
-                return try SVGTextLayout.shapedClusters(on: line, in: range, string: string,
-                                                        measureAdvance: measureAdvance, vertical: vertical)
-                #else
                 return []
-                #endif
             }
 
             func replacingText(_ text: NSAttributedString) throws -> SVGShaper {
                 switch self {
-                #if !EBOOK_HB_ONLY
-                case .coreText: return .coreText(CTTypesetterCreateWithAttributedString(text))
-                #endif
                 case .hb(let body, _):
                     return .hb(try EBookHBText(text, embedded: [], mode: .horizontal, resources: body.fonts), text)
                 }
@@ -6660,14 +6184,6 @@ public struct EBookFixedPage {
         let definitionText: NSAttributedString
         /// @brief SVG 定义区文本的 `NSString` 视图。
         let definitionSource: NSString
-        /// @brief 章节正文对应的 `CTFramesetter`。
-        #if !EBOOK_HB_ONLY
-        private(set) lazy var setter = CTFramesetterCreateWithAttributedString(text)
-        #endif
-        /// @brief SVG 定义区文本对应的 `CTTypesetter`；无定义区文本时为 `nil`。
-        #if !EBOOK_HB_ONLY
-        let definitionTypesetter: CTTypesetter?
-        #endif
         /// @brief 按需实例化 `<use>`、`<clipPath>` 或省略号样式文本的闭包。
         let svgTextInstance: EBookTypography.SVGTextInstance
         /// @brief 将源文本 UTF-16 范围映射到最终布局文本范围的闭包。
@@ -6701,9 +6217,6 @@ public struct EBookFixedPage {
             source = chapter.text.string as NSString
             self.definitionText = definitionText
             definitionSource = definitionText.string as NSString
-            #if !EBOOK_HB_ONLY
-            definitionTypesetter = hb == nil && definitionText.length > 0 ? CTTypesetterCreateWithAttributedString(definitionText) : nil
-            #endif
             self.svgTextInstance = svgTextInstance
             self.layoutRange = layoutRange
             self.svgResources = svgResources
@@ -6789,8 +6302,8 @@ public struct EBookFixedPage {
                 guard geometry.includesStroke else { continue }
                 try text.glyphOutlines(where: { ($0[paint] as? [String: String])?["stroke"] != nil }) { path, attributes in
                     guard let style = attributes[paint] as? [String: String],
-                          let value = attributes[NSAttributedString.Key.ebookHBFont.rawValue] ?? attributes[TextAttribute.font] else { return }
-                    let em = EBookFont(value).size
+                          let value = attributes[NSAttributedString.Key.ebookHBFont.rawValue] as? EBookHBFont else { return }
+                    let em = value.size
                     if let outline = strokeOutline(text.warp?.outline(path) ?? path, style: style, transform: transform,
                         viewport: viewport, em: em, includesDashPattern: false) {
                         geometry.stroke.addPath(outline.path, transform: outline.inHostSpace ? .identity : transform)
@@ -6909,19 +6422,8 @@ public struct EBookFixedPage {
                 let body = cloned == nil && !inDefinition ? hb
                     : try EBookHBText(text, embedded: [], mode: mode, resources: hb.fonts)
                 typesetter = .hb(body, text)
-            } else if let cloned {
-                #if !EBOOK_HB_ONLY
-                typesetter = .coreText(CTTypesetterCreateWithAttributedString(cloned))
-                #else
-                return []
-                #endif
             } else {
-                #if !EBOOK_HB_ONLY
-                guard let original = inDefinition ? definitionTypesetter : CTFramesetterGetTypesetter(setter) else { return [] }
-                typesetter = .coreText(original)
-                #else
                 return []
-                #endif
             }
             var shiftedBaseline = false
             var hasInteractionStyles = false
@@ -6988,83 +6490,18 @@ public struct EBookFixedPage {
                 return layers
             }
 
-            #if !EBOOK_HB_ONLY
-            guard case let .coreText(typesetter) = typesetter else { return [] }
-            var layers: [Layer] = []
-            var chunk: [PositionedText] = []
-            var chunks: [Range<Int>] = []
-            var cursor = CGPoint.zero
-            var initialX: CGFloat = 0
-            var anchor: CGFloat = 0
-            var rightToLeft = false
-            func finishChunk() {
-                let start = layers.count
-                let offset = (cursor.x - initialX) * anchor
-                for var text in chunk {
-                    text.baseline.x -= offset
-                    layers.append(Layer(content: .positionedText(text), clip: clip, link: link))
-                }
-                if paint != nil, start < layers.count { chunks.append(start..<layers.count) }
-                chunk.removeAll(keepingCapacity: true)
-            }
-            for (index, position) in positions.enumerated() {
-                try Task.checkCancellation()
-                let limit = index + 1 < positions.count ? positions[index + 1].offset : sourceRange.upperBound
-                let range = layoutRange(position.offset..<limit)
-                guard !range.isEmpty, range.upperBound <= text.length else { continue }
-                let value = EBookFont.read(text, at: range.lowerBound)
-                let em = value?.size ?? 16
-                let attributes = position.style
-                let x = length(attributes["x"], relative: viewport.width, em: em)
-                let y = length(attributes["y"], relative: viewport.height, em: em)
-                let dx = length(attributes["dx"], relative: viewport.width, em: em) ?? 0
-                let dy = length(attributes["dy"], relative: viewport.height, em: em) ?? 0
-                if index == 0 || x != nil || y != nil {
-                    finishChunk()
-                    cursor = CGPoint(x: (x ?? cursor.x) + dx, y: (y ?? cursor.y) + dy)
-                    initialX = cursor.x
-                    anchor = switch attributes["text-anchor"] {
-                    case "middle": 0.5
-                    case "end": 1
-                    default: 0
-                    }
-                    rightToLeft = attributes["direction"] == "rtl"
-                } else {
-                    cursor.x += dx
-                    cursor.y += dy
-                }
-                let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
-                let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-                guard advance.isFinite else { continue }
-                let baseline = CGPoint(x: rightToLeft ? cursor.x - advance : cursor.x, y: cursor.y)
-                chunk.append(PositionedText(line: line, baseline: baseline, transform: transform))
-                cursor.x += rightToLeft ? -advance : advance
-            }
-            finishChunk()
-            setTextInteraction(in: &layers)
-            if let paint {
-                try addPaints(to: &layers, chunks: chunks, viewport: viewport, transform: transform, resolve: paint)
-            }
-            return layers
-            #else
             return []
-            #endif
         }
 
         /**
-         * @brief 根据 Core Text 运行段上附带的 SVG 可见性与指针禁用自定义属性，为每个文本图层设置 `svgVisible` 与 `pointerRegion`。
+         * @brief 根据 HarfBuzz 运行段上附带的 SVG 可见性与指针禁用自定义属性，为每个文本图层设置 `svgVisible` 与 `pointerRegion`。
          *
          * @param layers 待更新交互状态的定位文本图层数组。
          */
         private func setTextInteraction(in layers: inout [Layer]) {
             for index in layers.indices {
                 guard case .positionedText(let text) = layers[index].content else { continue }
-                #if !EBOOK_HB_ONLY
-                let run = text.cluster?.runs.first?.run ?? text.line.flatMap { (CTLineGetGlyphRuns($0) as? [CTRun])?.first }
-                let attributes = text.hb?.attributes ?? run.map { CTRunGetAttributes($0) as NSDictionary }
-                #else
                 let attributes = text.hb?.attributes
-                #endif
                 layers[index].svgVisible = attributes?[EBookTypography.svgHidden.rawValue] as? Bool != true
                 if attributes?[EBookTypography.svgPointerDisabled.rawValue] as? Bool == true {
                     layers[index].pointerRegion = .excluded
@@ -7142,7 +6579,7 @@ public struct EBookFixedPage {
                 }) { path, attributes in
                     guard let style = attributes[attribute] as? [String: String] else { return }
                     let em = style["stroke"] != nil && style.values.contains { $0.contains("em") }
-                        ? EBookFont(attributes[NSAttributedString.Key.ebookHBFont.rawValue] ?? attributes[TextAttribute.font]!).size : 16
+                        ? ((attributes[NSAttributedString.Key.ebookHBFont.rawValue] as? EBookHBFont)?.size ?? 16) : 16
                     if beginsGroup || groups.last?.style != style || groups.last?.em != em {
                         groups.append(GlyphGroup(style: style, em: em, first: index, last: index))
                         beginsGroup = false
@@ -7204,13 +6641,11 @@ public struct EBookFixedPage {
         }
 
         /**
-         * @brief 经过 Core Text 塑形、行拆分与 `textLength` 调整后待落位的单个字素簇记录。
+         * @brief 经过 HarfBuzz 塑形、行拆分与 `textLength` 调整后待落位的单个字素簇记录。
          */
         private struct TextCluster {
             /// @brief 底层塑形字素簇数据。
             let glyphs: PositionedText.Cluster
-            /// @brief 该簇所属的 `CTLine`。
-            let line: NativeLine?
             /// @brief 所在排版行索引。
             let lineIndex: Int
             /// @brief 当前行相对于文本块首行的块向累积偏移。
@@ -7793,7 +7228,7 @@ public struct EBookFixedPage {
                     let hardLine = hardLines[paragraph]
                     if let override = paragraphAlignments[hardLine.lowerBound] { alignment = override }
                     func fitBand(at begin: CGFloat) throws -> (lines: [LineRange], end: Int, height: CGFloat)? {
-                        var metrics = lineMetrics(nil, at: offset..<offset, in: text, vertical: vertical)
+                        var metrics = lineMetrics(at: offset..<offset, in: text, vertical: vertical)
                         while true {
                             let height = max(1, metrics.above + metrics.below)
                             let far = begin + advance * height
@@ -7809,12 +7244,11 @@ public struct EBookFixedPage {
                                 let width = span.upperBound - span.lowerBound
                                 guard let fitted = try nextLine(next, width, false) else { continue }
                                 var row = fitted.line
-                                let line: NativeLine? = typesetter.native(row.drawing)
                                 var hbRow: HBLine?
                                 if !vertical, !row.drawing.isEmpty, case let .hb(body, _) = typesetter {
                                     hbRow = try body.svgRow(row.drawing)
                                 }
-                                let measure = lineMetrics(line, hb: hbRow, at: row.drawing, in: text, vertical: vertical)
+                                let measure = lineMetrics(hb: hbRow, at: row.drawing, in: text, vertical: vertical)
                                 actual.above = max(actual.above, measure.above)
                                 actual.below = max(actual.below, measure.below)
                                 row.origin = CGPoint(x: span.lowerBound + width * alignment.anchor, y: begin + advance * metrics.above)
@@ -7911,11 +7345,7 @@ public struct EBookFixedPage {
             if !vertical, case let .hb(body, _) = typesetter {
                 return try body.svgRow(range).advance
             }
-            let line: NativeLine? = typesetter.native(range)
-            #if !EBOOK_HB_ONLY
-            if !vertical, let line { return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) }
-            #endif
-            let clusters = try typesetter.clusters(line, in: range, string: source, measureAdvance: true, vertical: vertical)
+            let clusters = try typesetter.clusters(in: range, string: source, measureAdvance: true, vertical: vertical)
             let bounds = clusters.reduce(CGRect.null) { $0.union($1.bounds) }
             let extra = clusters.reduce(CGFloat.zero) { $0 + $1.bounds.width * ($1.advanceScale - 1) }
             return bounds.isNull ? 0 : bounds.width + extra
@@ -8122,17 +7552,11 @@ public struct EBookFixedPage {
             for (lineIndex, row) in lines.enumerated() {
                 try Task.checkCancellation()
                 let actual = row.drawing
-                var line: NativeLine? = typesetter.native(actual)
-                #if !EBOOK_HB_ONLY
-                if let original = line, let width = row.justificationWidth {
-                    line = CTLineCreateJustifiedLine(original, 1, Double(width)) ?? original
-                }
-                #endif
                 let measureAdvance = vertical || !lengths.isEmpty
-                var clusters = try typesetter.clusters(line, in: actual, string: layoutSource,
+                var clusters = try typesetter.clusters(in: actual, string: layoutSource,
                     measureAdvance: measureAdvance, vertical: vertical, justifiedTo: row.justificationWidth)
                 if shape == nil, lines.count > 1 {
-                    let metrics = Self.lineMetrics(line, hb: clusters.first?.hb?.row, at: actual, in: text, vertical: vertical)
+                    let metrics = Self.lineMetrics(hb: clusters.first?.hb?.row, at: actual, in: text, vertical: vertical)
                     if lineIndex > 0 { lineOffset += previousBelow + metrics.above }
                     previousBelow = metrics.below
                 }
@@ -8159,8 +7583,7 @@ public struct EBookFixedPage {
                             rowText.addAttribute(key, value: index, range: NSRange(start..<end))
                         }
                         let localShaper = try typesetter.replacingText(rowText)
-                        line = localShaper.native(local)
-                        clusters = try localShaper.clusters(line, in: local, string: rowText.string as NSString,
+                        clusters = try localShaper.clusters(in: local, string: rowText.string as NSString,
                                                            measureAdvance: measureAdvance, vertical: vertical)
                         let projection = EBookLayout.InlineProjection(spans: [.init(local: local, original: actual)])
                         for index in clusters.indices {
@@ -8197,7 +7620,7 @@ public struct EBookFixedPage {
                     let baseline = text.attribute(EBookTypography.svgBaselineOffset, at: cluster.range.lowerBound,
                                                   effectiveRange: nil) as? CGFloat ?? 0
                     let block = mode == .verticalLeftToRight ? -lineOffset : lineOffset
-                    resolved.append(TextCluster(glyphs: cluster, line: line, lineIndex: lineIndex, blockOffset: block,
+                    resolved.append(TextCluster(glyphs: cluster, lineIndex: lineIndex, blockOffset: block,
                                                 position: entry, carry: carry, relativeX: relativeX,
                                                 baselineOffset: baseline, alignsLine: cluster.range.lowerBound < row.alignmentEnd,
                                                 shift: offsets[index], scale: cluster.advanceScale))
@@ -8210,7 +7633,7 @@ public struct EBookFixedPage {
             var layers: [Layer] = []
             var chunks: [Range<Int>] = []
             var markers: [OverflowMarker] = []
-            var ellipsisGlyph: (line: NativeLine?, cluster: PositionedText.Cluster, baseline: CGFloat)?
+            var ellipsisGlyph: (cluster: PositionedText.Cluster, baseline: CGFloat)?
             var enclosing = CGRect.null
             var cursor = CGPoint.zero
             var originX: CGFloat = 0
@@ -8230,13 +7653,12 @@ public struct EBookFixedPage {
                 if let wrapping, let ellipsis, enclosing.width > wrapping.width + 0.01 {
                     if ellipsisGlyph == nil {
                         let tokenShaper = try typesetter.replacingText(ellipsis)
-                        let line: NativeLine? = tokenShaper.native(0..<ellipsis.length)
-                        let clusters = try tokenShaper.clusters(line, in: 0..<ellipsis.length,
+                        let clusters = try tokenShaper.clusters(in: 0..<ellipsis.length,
                             string: ellipsis.string as NSString, measureAdvance: true, vertical: vertical)
                         if let cluster = clusters.first {
                             let baseline = ellipsis.attribute(EBookTypography.svgBaselineOffset, at: 0, effectiveRange: nil)
                                 as? CGFloat ?? 0
-                            ellipsisGlyph = (line, cluster, baseline)
+                            ellipsisGlyph = (cluster, baseline)
                         }
                     }
                     if let token = ellipsisGlyph {
@@ -8267,7 +7689,7 @@ public struct EBookFixedPage {
                                 .scaledBy(x: token.cluster.advanceScale, y: 1)
                                 .translatedBy(x: -token.cluster.bounds.minX, y: 0)
                                 .concatenating(axes).concatenating(transform)
-                            let marker = PositionedText(line: token.line, baseline: .zero, transform: map, cluster: token.cluster)
+                            let marker = PositionedText(baseline: .zero, transform: map, cluster: token.cluster)
                             var hidden: [Range<Int>] = []
                             for index in chunk.indices where !visible.contains(index) {
                                 let range = chunk[index].text.glyphs.range
@@ -8301,7 +7723,7 @@ public struct EBookFixedPage {
                             let warp = TextWarp(path: placement.path, subpath: subpath, stripTransform: strip,
                                                 pageTransform: transform, advanceBounds: extent.minX...extent.maxX,
                                                 readingAdvance: enclosing.isNull ? advance : enclosing.midX + shift)
-                            var positioned = PositionedText(line: text.line, baseline: .zero, transform: .identity, cluster: cluster)
+                            var positioned = PositionedText(baseline: .zero, transform: .identity, cluster: cluster)
                             var glyphs: [(CGPath, CGColor)] = []
                             try positioned.glyphOutlines(bitmapClips: bitmapClips) { outline, attributes in
                                 let value = attributes[TextAttribute.foregroundColor] as AnyObject?
@@ -8324,7 +7746,7 @@ public struct EBookFixedPage {
                         .translatedBy(x: -pivot, y: 0)
                     if activePath == nil { map = map.concatenating(axes) }
                     map = map.concatenating(transform)
-                    layers.append(.init(content: .positionedText(.init(line: text.line, baseline: .zero, transform: map,
+                    layers.append(.init(content: .positionedText(.init(baseline: .zero, transform: map,
                                                                          cluster: cluster)), clip: clip, link: link))
                 }
                 if start < layers.count { chunks.append(start..<layers.count) }
@@ -8401,13 +7823,13 @@ public struct EBookFixedPage {
         /**
          * @brief 计算指定行或空行在基线之上与基线之下的行高分配量（计入 `svgLineHeight` 与半行距）。
          *
-         * @param line 已塑形的 `CTLine`；空行时可为 `nil`。
+         * @param line 已塑形的 `HBLine`；空行时可为 `nil`。
          * @param range 该行对应的布局文本 UTF-16 范围。
          * @param text 布局属性字符串。
          * @param vertical 是否为竖排模式（竖排以中心基线等分行高）。
          * @return 基线之上（`above`）与基线之下（`below`）的距离元组。
          */
-        private static func lineMetrics(_ line: NativeLine?, hb: HBLine? = nil, at range: Range<Int>, in text: NSAttributedString, vertical: Bool)
+        private static func lineMetrics(hb: HBLine? = nil, at range: Range<Int>, in text: NSAttributedString, vertical: Bool)
             -> (above: CGFloat, below: CGFloat) {
             let offset = min(range.lowerBound, text.length - 1)
             let heightKey = EBookTypography.svgLineHeight
@@ -8421,10 +7843,6 @@ public struct EBookFixedPage {
             if let hb {
                 ascent = hb.ascent
                 descent = hb.descent
-            } else if let line {
-                #if !EBOOK_HB_ONLY
-                CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-                #endif
             } else if let value = EBookFont.read(text, at: offset) {
                 ascent = value.ascent
                 descent = value.descent
@@ -8552,8 +7970,7 @@ public struct EBookFixedPage {
                                                    typesetter: SVGShaper, em: CGFloat) throws -> [Int: CGFloat]? {
             let coordinates = list.compactMap { Double($0) }
             guard coordinates.count == list.count, coordinates.allSatisfy(\.isFinite) else { return nil }
-            let line: NativeLine? = typesetter.native(range)
-            let clusters = try typesetter.clusters(line, in: range, string: source, measureAdvance: false, vertical: false)
+            let clusters = try typesetter.clusters(in: range, string: source, measureAdvance: false, vertical: false)
             guard clusters.count == coordinates.count,
                   let first = clusters.first, first.range.lowerBound == range.lowerBound else { return nil }
             var confirmsLigature = false
@@ -8573,7 +7990,7 @@ public struct EBookFixedPage {
                 }
                 let authored = coordinate - authoredOrigin
                 let shaped = cluster.bounds.minX - shapedOrigin
-                guard cluster.hb?.glyphRange.count == 1 || (cluster.runs.count == 1 && cluster.runs[0].glyphs.count == 1),
+                guard cluster.hb?.glyphRange.count == 1,
                       abs(authored - shaped) <= tolerance else { return nil }
                 if cluster.range.count > 1 {
                     let letters = source.substring(with: NSRange(cluster.range)).utf8
@@ -8587,132 +8004,6 @@ public struct EBookFixedPage {
             return confirmsLigature ? positions : nil
         }
 
-        /**
-         * @brief 将单条 `CTLine` 按组合字符序列边界切分为独立的 `PositionedText.Cluster` 列表，并构建竖排字形放置变换。
-         *
-         * @param line 已塑形的 `CTLine`。
-         * @param range 该行涵盖的布局文本范围。
-         * @param string 布局文本的 `NSString` 视图。
-         * @param measureAdvance 是否为多字形簇通过光标偏移细化逻辑步进宽度。
-         * @param vertical 是否为竖排模式（启用原生竖排与直立/侧躺字形放置矩阵）。
-         * @return 按字符偏移升序排列的字素簇数组。
-         * @throws 任务取消时抛出错误。
-         */
-        #if !EBOOK_HB_ONLY
-        private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString,
-                                           measureAdvance: Bool, vertical: Bool) throws
-            -> [PositionedText.Cluster] {
-            struct Shape {
-                var bounds = CGRect.null
-                var runs: [PositionedText.RunSlice] = []
-                var nativeVertical = false
-                var upright = false
-                var verticalAdvance: CGFloat = 0
-
-                mutating func append(_ run: CTRun, glyph: Int, bounds: CGRect,
-                                     nativeVertical: Bool, upright: Bool, verticalAdvance: CGFloat) {
-                    self.bounds = self.bounds.union(bounds)
-                    self.nativeVertical = self.nativeVertical || nativeVertical
-                    self.upright = self.upright || upright
-                    self.verticalAdvance = max(self.verticalAdvance, verticalAdvance)
-                    if let last = runs.last, last.run === run, last.glyphs.upperBound == glyph {
-                        runs[runs.count - 1].glyphs = last.glyphs.lowerBound..<(glyph + 1)
-                    } else {
-                        runs.append(.init(run: run, glyphs: glyph..<(glyph + 1)))
-                    }
-                }
-            }
-            var shapes: [Int: Shape] = [:]
-            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-                let count = CTRunGetGlyphCount(run)
-                guard count > 0 else { continue }
-                let attributes = CTRunGetAttributes(run) as NSDictionary
-                let native = vertical && (attributes[TextAttribute.verticalForms] as? Bool == true)
-                let upright = vertical && (attributes[EBookTypography.svgUprightGlyph.rawValue] as? Bool == true)
-                var indices = [CFIndex](repeating: 0, count: count)
-                var positions = [CGPoint](repeating: .zero, count: count)
-                var advances = [CGSize](repeating: .zero, count: count)
-                CTRunGetStringIndices(run, CFRange(), &indices)
-                CTRunGetPositions(run, CFRange(), &positions)
-                CTRunGetAdvances(run, CFRange(), &advances)
-                var ascent: CGFloat = 0
-                var descent: CGFloat = 0
-                CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
-                let font = attributes[TextAttribute.font] as! CTFont
-                let em = CTFontGetSize(font)
-                var verticalAdvances: [CGSize] = []
-                var verticalTranslations: [CGSize] = []
-                if native {
-                    var glyphs = [CGGlyph](repeating: 0, count: count)
-                    verticalAdvances = [CGSize](repeating: .zero, count: count)
-                    verticalTranslations = [CGSize](repeating: .zero, count: count)
-                    CTRunGetGlyphs(run, CFRange(), &glyphs)
-                    CTFontGetAdvancesForGlyphs(font, .vertical, &glyphs, &verticalAdvances, count)
-                    CTFontGetVerticalTranslationsForGlyphs(font, &glyphs, &verticalTranslations, count)
-                }
-                for glyph in 0..<count where range.contains(indices[glyph]) {
-                    if glyph.isMultiple(of: 256) { try Task.checkCancellation() }
-                    let offset = max(range.lowerBound, string.rangeOfComposedCharacterSequence(at: indices[glyph]).location)
-                    let position = positions[glyph]
-                    let advance = advances[glyph].width
-                    guard position.x.isFinite, position.y.isFinite, advance.isFinite else { continue }
-                    // Undo the font's vertical glyph offset to recover the shaped inline origin.
-                    let start = native ? verticalTranslations[glyph].height - position.y : position.x
-                    let top = native ? -em / 2 : -position.y - ascent
-                    let height = native ? em : ascent + descent
-                    let bounds = CGRect(x: min(start, start + advance), y: top, width: abs(advance), height: height)
-                    let nativeAdvance = native ? abs(verticalAdvances[glyph].height) : 0
-                    let inlineAdvance = nativeAdvance > 0 ? nativeAdvance : (native || upright ? em : 0)
-                    shapes[offset, default: .init()].append(run, glyph: glyph, bounds: bounds,
-                        nativeVertical: native, upright: upright, verticalAdvance: inlineAdvance)
-                }
-            }
-            let starts = shapes.keys.sorted()
-            return starts.enumerated().map { index, start in
-                let end = index + 1 < starts.count ? starts[index + 1] : range.upperBound
-                let shape = shapes[start]!
-                var bounds = shape.bounds
-                if measureAdvance, !shape.nativeVertical, shape.runs.reduce(0, { $0 + $1.glyphs.count }) > 1 {
-                    // A mark can sit outside the character's advance even though it uses the same cell.
-                    func caret(_ offset: Int) -> CGFloat {
-                        var secondary: CGFloat = 0
-                        let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
-                        let a = min(max(primary, bounds.minX), bounds.maxX)
-                        let b = min(max(secondary, bounds.minX), bounds.maxX)
-                        return abs(primary - a) <= abs(secondary - b) ? a : b
-                    }
-                    let a = caret(start)
-                    let b = caret(end)
-                    if a != b {
-                        bounds.origin.x = min(a, b)
-                        bounds.size.width = abs(b - a)
-                    }
-                }
-                guard vertical else { return .init(range: start..<end, bounds: bounds, runs: shape.runs) }
-                let flip = CGAffineTransform(scaleX: 1, y: -1)
-                let turn = CGAffineTransform(rotationAngle: -.pi / 2)
-                let scale = bounds.width > 0 && shape.verticalAdvance > 0 ? shape.verticalAdvance / bounds.width : 1
-                let center = bounds.midX
-                let placement: CGAffineTransform
-                if shape.nativeVertical {
-                    placement = flip.concatenating(turn)
-                } else if shape.upright {
-                    placement = flip.concatenating(.init(translationX: -center, y: -bounds.midY))
-                        .concatenating(turn).concatenating(.init(translationX: center, y: 0))
-                } else {
-                    placement = flip.concatenating(.init(translationX: 0, y: -bounds.midY))
-                }
-                let correction = CGAffineTransform(translationX: center, y: 0).scaledBy(x: 1 / scale, y: 1)
-                    .translatedBy(x: -center, y: 0)
-                let cross = shape.upright ? max(shape.verticalAdvance, bounds.width) : bounds.height
-                bounds.origin.y = -cross / 2
-                bounds.size.height = cross
-                return .init(range: start..<end, bounds: bounds, runs: shape.runs,
-                             glyphPlacement: .init(transform: placement.concatenating(correction), nativeVertical: shape.nativeVertical),
-                             advanceScale: scale)
-            }
-        }
-        #endif
     }
 
     /**

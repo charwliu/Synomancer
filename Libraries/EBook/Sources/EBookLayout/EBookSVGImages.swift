@@ -5,11 +5,6 @@
 
 import EBookStyles
 import CoreGraphics
-#if !EBOOK_HB_ONLY
-import CoreText
-#else
-import CoreGraphics
-#endif
 import Foundation
 import SVG
 
@@ -26,22 +21,8 @@ public final class EBookSVGImages {
     private final class Layout {
         /// @brief 已完成排版的固定页面绘制描述。
         let page: EBookFixedPage
-        /// @brief 供文本图层绘制使用的 Core Text 帧排版器。
-        let text: NativeFramesetter?
-
-        /**
-         * @brief 创建布局缓存项。
-         *
-         * @param page 固定页面排版结果。
-         * @param text 对应的富文本内容。
-         */
-        init(_ page: EBookFixedPage, text: NSAttributedString?) {
+        init(_ page: EBookFixedPage) {
             self.page = page
-            #if !EBOOK_HB_ONLY
-            self.text = text.map { CTFramesetterCreateWithAttributedString($0) }
-            #else
-            self.text = nil
-            #endif
         }
     }
 
@@ -102,10 +83,8 @@ public final class EBookSVGImages {
      *
      * @param publication 提供资源数据与样式支持的出版物实例。
      */
-    private let textBackend: LayoutAppearance.TextBackend
 
-    public init(publication: any LayoutPublication, textBackend: LayoutAppearance.TextBackend = .defaultBackend) {
-        self.textBackend = textBackend
+    public init(publication: any LayoutPublication) {
         self.publication = publication
         resources = EBookSVGResources(publication: publication)
         layouts.countLimit = 16
@@ -200,15 +179,7 @@ public final class EBookSVGImages {
         }
         guard let layout = layout(for: document, reference: reference, viewport: rect.size,
                                   svgImageElement: svgImageElement) else { return false }
-        #if !EBOOK_HB_ONLY
-        let drawText: EBookFixedPage.DrawText? = layout.text.map { setter in
-            { _, range, rect, mode, canvas in
-                EBookFixedPage.drawTextFrame(range, in: rect, mode: mode, using: setter, context: canvas)
-            }
-        }
-        #else
         let drawText: EBookFixedPage.DrawText? = nil
-        #endif
         layout.page.draw(in: context, scale: Self.density(in: context), drawText: drawText) { reference, frame, canvas, _, isSVGImageElement, sampling in
             guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
                   traversal.remainingImages > 0 else { return }
@@ -331,19 +302,15 @@ public final class EBookSVGImages {
               !Task.isCancelled else { return nil }
         let key = "\(viewport.width):\(viewport.height):\(svgImageElement):\(reference.imageCacheKey)" as NSString
         if let layout = layouts.object(forKey: key) { return layout }
-        var appearance = LayoutAppearance(textBackend: textBackend)
+        var appearance = LayoutAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
         let css = EBookCSS(embeddedSVG: document.chapter, viewport: viewport)
         var references = Set<String>()
         guard let typography = try? EBookTypography(chapter: document.chapter, stylesheet: css,
                                                           appearance: appearance) else { return nil }
-        let hb: EBookHBText?
-        if textBackend == .harfBuzz {
-            guard let body = try? typography.hbText(typography.attributed, chapter: document.chapter,
-                                                   mode: typography.writingMode) else { return nil }
-            hb = body
-        } else { hb = nil }
+        guard let hb = try? typography.hbText(typography.attributed, chapter: document.chapter,
+                                              mode: typography.writingMode) else { return nil }
         guard let page = try? EBookFixedPage(chapter: document.chapter, css: css,
                 text: typography.attributed, hb: hb, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), svgView: document.view, layoutRange: { $0 },
@@ -354,7 +321,7 @@ public final class EBookSVGImages {
                     references.insert(reference.path)
                     return self.publication.isSVGImage(reference) ? self.size(of: reference) : self.rasterSize(reference)
                 }) else { return nil }
-        let layout = Layout(page, text: hb == nil ? typography.attributed : nil)
+        let layout = Layout(page)
         if !Task.isCancelled { layouts.setObject(layout, forKey: key) }
         return layout
     }

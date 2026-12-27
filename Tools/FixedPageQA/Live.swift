@@ -21,23 +21,22 @@ struct LiveProse {
         guard let root = Bundle.main.url(forResource: "Fixtures", withExtension: nil),
               let device = MTLCreateSystemDefaultDevice() else { throw CocoaError(.fileReadNoSuchFile) }
         let (book, chapter) = try FileLayoutBook.matched(root: root, name: name)
-        func snapshot(_ backend: LayoutAppearance.TextBackend) throws -> EBookTextPageSnapshot {
+        func snapshot() throws -> EBookTextPageSnapshot {
             let configuration = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376),
-                appearance: LayoutAppearance(columns: .single, textBackend: backend))
+                appearance: LayoutAppearance(columns: .single))
             let layout = try EBookLayout(package: book, chapter: chapter, configuration: configuration)
             guard let page = layout.pages.first, !page.columns.isEmpty,
-                  page.columns.flatMap(\.lines).allSatisfy({ $0.textBackend == backend }),
+                  page.columns.flatMap(\.lines).allSatisfy({ $0.textBackend == .harfBuzz }),
                   let result = try EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 2)
             else { throw CocoaError(.fileReadCorruptFile) }
             return result
         }
-        let ct = try snapshot(.coreText)
-        let hb = try snapshot(.harfBuzz)
+        let hb = try snapshot()
         let system = SystemPageRenderer()
         let gpu = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device), quantizeHB: quantize)
         try Task.checkCancellation()
         // Warm both backends and reject unexpected vector or fallback drawing.
-        let first = try system.render(ct)
+        let first = try system.render(hb)
         let trace = MVGFrameTrace()
         let second = try await MVGFrameTrace.$current.withValue(trace) { try await gpu.render(hb) }
         guard trace.directGlyphBatches > 0, trace.counters.submissions > 0 else { throw CocoaError(.featureUnsupported) }
@@ -65,7 +64,7 @@ struct LiveProse {
                 if metal {
                     image = try await gpu.render(hb)
                 } else {
-                    image = try autoreleasepool { try system.render(ct) }
+                    image = try autoreleasepool { try system.render(hb) }
                 }
                 frames += 1
                 now = CACurrentMediaTime()
@@ -75,7 +74,7 @@ struct LiveProse {
                 }
             } while now - start < 1
             let sample = Sample(metal: metal, frames: frames, elapsed: now - start)
-            print("LiveProse \(name) \(metal ? "HB Metal" : "CT System") frames=\(frames) seconds=\(sample.elapsed) fps=\(sample.fps)")
+            print("LiveProse \(name) \(metal ? "HB Metal" : "HB Core Graphics") frames=\(frames) seconds=\(sample.elapsed) fps=\(sample.fps)")
             await report(sample)
             metal.toggle()
         }

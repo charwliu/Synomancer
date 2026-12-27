@@ -3986,7 +3986,7 @@ NotoColorEmoji.ttf。未修改参考图或放宽阈值。
 
 ### HarfBuzz 与 Metal 统一入口
 
-MVG 和 MVGHB 共用 GraphicsCoreHB 字形租约、轮廓及 Metal 图集。
+MVG 使用 GraphicsCoreHB 字形租约、轮廓及 Metal 图集。
 SVGMVGDocument 可直接接收 SVGDocument，默认用共享字体目录塑形，也可指定独立字体文件集。
 常规入口不再注册系统字体或请求平台文字栅格化。历史记录中的 Core Text 数据仅供追溯。
 

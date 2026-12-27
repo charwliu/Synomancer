@@ -15,7 +15,7 @@ private extension Bundle { static var module: Bundle { Bundle(for: LayoutTests.s
     }
 
     func save(_ id: String, _ system: CGImage, _ metal: CGImage, _ a: [UInt8], _ b: [UInt8],
-              cpu: Double, elapsed: Double, trace: MVGFrameTrace, baseline: CGImage? = nil) throws {
+              cpu: Double, elapsed: Double, trace: MVGFrameTrace) throws {
         guard !review.frames.contains(where: { $0.id == id }) else { return }
         let width = system.width, height = system.height
         guard a.count == b.count, a.count == width * height * 4 else { throw CocoaError(.fileReadCorruptFile) }
@@ -38,8 +38,7 @@ private extension Bundle { static var module: Bundle { Bundle(for: LayoutTests.s
             bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        var images = [("System", system), ("Metal", metal), ("Diff", diff)]
-        if let baseline { images.append(("Reference", baseline)) }
+        let images = [("System", system), ("Metal", metal), ("Diff", diff)]
         for (mode, image) in images {
             let url = review.file(id, mode)
             let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))

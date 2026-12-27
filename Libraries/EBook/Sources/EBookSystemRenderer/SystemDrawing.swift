@@ -4,15 +4,9 @@
  */
 
 import CoreGraphics
-#if EBOOK_HB_ONLY
-import EBookLayoutHB
-import SVGHBRenderer
-@_spi(Reader) import EBookHB
-#else
 import EBookLayout
-import SVGSystemRenderer
+import SVGHBRenderer
 @_spi(Reader) import EBook
-#endif
 import EBookStyles
 import Foundation
 

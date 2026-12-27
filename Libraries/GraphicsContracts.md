@@ -23,11 +23,11 @@
 | GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB | 无 |
 | CSS | CSS | GraphicsCore |
 | SVG | SVG、SVGHBRenderer、SVGSystemRenderer | CSS、GraphicsCore |
-| SwiftMath | SwiftMath | 无 |
+| SwiftMath | SwiftMath、SwiftMathCore | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
-| EBook | EBook、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
-| MVG | MVG、MVGHB、SVGMVGRenderer、SVGMVGRendererHB | GraphicsCore、SVG |
+| EBook | EBook、EBookLayout、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
+| MVG | MVG、SVGMVGRenderer | GraphicsCore、SVG |
 | SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook |
 
 ## 边界与冻结范围

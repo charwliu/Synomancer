@@ -1,9 +1,5 @@
 import CoreGraphics
-#if EBOOK_HB_ONLY
-import EBookLayoutHB
-#else
 import EBookLayout
-#endif
 
 package struct EBookArtworkSurface: Sendable {
     package struct Viewport: Sendable {

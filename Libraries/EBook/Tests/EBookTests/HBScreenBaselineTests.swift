@@ -17,7 +17,7 @@ final class HBScreenBaselineTests: XCTestCase {
         try builder.read(Markup.read(Data(html.utf8)), publicationLanguage: "en", fixedMarkup: false)
         let chapter = builder.finish(spineIndex: 0, packageSteps: book.spine[0].cfiSteps, imagePage: nil, fixedMarkup: false)
         return try EBookLayout(package: book, chapter: chapter, configuration: .init(
-            viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single, textBackend: .harfBuzz)))
+            viewport: CGSize(width: 480, height: 640), appearance: .init(columns: .single)))
     }
 
     func testMixedSizesAlignEachScreenRunWithoutChangingLayoutOrPDF() throws {

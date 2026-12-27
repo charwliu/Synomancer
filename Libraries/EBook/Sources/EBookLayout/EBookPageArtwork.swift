@@ -28,12 +28,14 @@ package struct EBookPageArtwork: Sendable {
     package let paper: CGRect
     // Only the balanced body between underlays and the search overlay is reusable.
     package struct Body: Sendable {
+        package let layoutScope: SIMD2<UInt64>
         package let page: Int
         package let tableOnly: Bool
         package let offset: CGFloat?
         package let range: Range<Int>
         // Page-space runs inside each column clip, before any external inline
         // objects. Order includes empty columns so overlay changes never rekey them.
+        package let baselines: [CGFloat]
         package let columnInk: [Range<Int>]
     }
     // One-for-one replacements for outline commands. Decorations, clipping and
@@ -77,6 +79,7 @@ package struct EBookPageArtwork: Sendable {
         private static let maxImageBytes = 32 << 20
         private let scope: SIMD2<UInt64>
         private var images: [EBookDecodedImages.Request: ImageResource] = [:]
+        private var strikes = [ImageResource]()
         private var remainingImageBytes = Self.maxImageBytes
         var commands: [Command] = []
         var positionedRuns: [Int: TextBlob]? = nil
@@ -84,9 +87,9 @@ package struct EBookPageArtwork: Sendable {
         mutating func position(_ blob: TextBlob, run index: Int, at origin: CGPoint) {
             guard positionedRuns != nil else { return }
             let source = blob.runs[index]
-            guard source.orientation == .horizontal, source.glyphs.allSatisfy({ $0.transform == nil }),
+            guard source.glyphs.allSatisfy({ $0.transform == nil }),
                   let run = try? GlyphRun(font: source.font, fontSize: source.fontSize, glyphs: source.glyphs,
-                        orientation: .horizontal, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)),
+                        orientation: source.orientation, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)),
                   let text = try? TextBlob(drawingOnly: [run], fonts: blob.fonts) else {
                 positionedRuns = nil
                 return
@@ -95,7 +98,7 @@ package struct EBookPageArtwork: Sendable {
         }
 
         private func makeAtlas() -> HBAtlas? {
-            guard let positionedRuns, !positionedRuns.isEmpty, images.isEmpty else { return nil }
+            guard let positionedRuns, !positionedRuns.isEmpty else { return nil }
             guard let scope = positionedRuns.values.first?.runs.first?.font.scope else { return nil }
             var fonts = PageFonts()
             var alternate = commands
@@ -105,7 +108,26 @@ package struct EBookPageArtwork: Sendable {
                 fonts.owners[font] = blob.fonts
                 alternate[index] = .text(blob, ink)
             }
-            guard let resources = try? ResourceTable(scope: scope, images: [], fonts: fonts, maxImageBytes: 0)
+            // A capture owns its image IDs, whereas atlas runs share the
+            // font scope. Rebind the image IDs without copying pixel storage.
+            var rebound = [ImageResource]()
+            var ids = [ImageID: ImageID]()
+            for source in Array(images.values) + strikes {
+                guard let id = try? ImageID(scope: scope, key: "\(source.id.scope)-\(source.id.key)", revision: source.id.revision),
+                      let image = try? ImageResource(id: id, width: source.width, height: source.height,
+                          rowBytes: source.rowBytes, format: source.format, space: source.space,
+                          orientation: source.orientation, bytes: source.bytes) else { return nil }
+                ids[source.id] = id
+                rebound.append(image)
+            }
+            if !ids.isEmpty {
+                for i in alternate.indices {
+                    guard case .image(let old, let rect) = alternate[i] else { continue }
+                    guard let id = ids[old] else { return nil }
+                    alternate[i] = .image(id, rect)
+                }
+            }
+            guard let resources = try? ResourceTable(scope: scope, images: rebound, fonts: fonts, maxImageBytes: Self.maxImageBytes)
             else { return nil }
             return HBAtlas(commands: alternate, resources: resources)
         }
@@ -134,6 +156,17 @@ package struct EBookPageArtwork: Sendable {
             return try SRGBA(rgba[0], rgba[1], rgba[2], rgba[3])
         }
 
+        mutating func strike(_ glyph: GlyphImage, in rect: CGRect) throws {
+            guard glyph.format == .premultipliedSRGBA8, glyph.bytes.count <= remainingImageBytes else {
+                throw ArtworkError.capacity
+            }
+            let id = try ImageID(scope: scope, key: "strike-\(strikes.count)", revision: 0)
+            strikes.append(try ImageResource(id: id, width: glyph.width, height: glyph.height, rowBytes: glyph.width * 4,
+                                             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: glyph.bytes))
+            remainingImageBytes -= glyph.bytes.count
+            commands.append(.image(id, rect))
+        }
+
         mutating func image(_ source: CGImage, request: EBookDecodedImages.Request) throws -> ImageID {
             if let existing = images[request] { return existing.id }
             try Task.checkCancellation()
@@ -156,7 +189,7 @@ package struct EBookPageArtwork: Sendable {
         }
 
         func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
-            let resources = try ResourceTable(scope: scope, images: Array(images.values), fonts: fonts,
+            let resources = try ResourceTable(scope: scope, images: Array(images.values) + strikes, fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
             return EBookPageArtwork(bounds: bounds, paper: paper, hbAtlas: fonts == nil ? makeAtlas() : nil,
                                     body: body, commands: commands, resources: resources, hits: hits)

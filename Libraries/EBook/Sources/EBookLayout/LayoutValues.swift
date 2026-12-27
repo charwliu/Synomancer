@@ -10,15 +10,8 @@ import Foundation
  * @brief 描述电子书排版的阅读外观与版式偏好设置。
  */
 public struct LayoutAppearance: Codable, Equatable, Sendable {
-    public enum TextBackend: String, Codable, Sendable {
-        #if !EBOOK_HB_ONLY
-        case coreText
-        public static let defaultBackend = Self.coreText
-        #else
-        public static let defaultBackend = Self.harfBuzz
-        #endif
-        case harfBuzz
-    }
+    /// Read-only layout identity. Legacy textLayoutBackend keys are ignored by Codable.
+    public enum TextBackend: String, Sendable { case harfBuzz }
 
     public enum DrawingBackend: String, Codable, Sendable {
         case metal, coreGraphics
@@ -26,13 +19,6 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
 
     /// Stored with the book preferences and removed before building layout cache keys.
     public var epubDrawingBackend: DrawingBackend?
-
-    // Missing in existing per-book settings. Canonicalize the default for cache equality.
-    private var textLayoutBackend: TextBackend?
-    public var textBackend: TextBackend {
-        get { textLayoutBackend ?? .defaultBackend }
-        set { textLayoutBackend = newValue == .defaultBackend ? nil : newValue }
-    }
 
     /**
      * @brief 阅读配色主题模式。
@@ -177,7 +163,7 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
     public init(theme: Theme = .light, flow: Flow = .paginated, font: Font = .publication, textSize: Int = 100,
                 lineSpacing: LineSpacing = .publication, letterSpacing: LetterSpacing = .publication,
                 margins: Margins = .publication, columns: Columns = .automatic, fixedZoom: FixedZoom = .fitPage,
-                pageTurnEffect: PageTurnEffect? = nil, textBackend: TextBackend = .defaultBackend) {
+                pageTurnEffect: PageTurnEffect? = nil) {
         self.theme = theme
         self.flow = flow
         self.font = font
@@ -188,7 +174,6 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
         self.columns = columns
         self.fixedZoom = fixedZoom
         self.pageTurnEffect = pageTurnEffect
-        self.textBackend = textBackend
     }
 
     /// @brief 当前选用的配色主题。

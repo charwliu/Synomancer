@@ -96,7 +96,7 @@
 "870000000000000000000012" = {
 "isa" = "XCSwiftPackageProductDependency";
 "package" = "87000000000000000000000A";
-"productName" = "SVGSystemRenderer";
+"productName" = "SVGHBRenderer";
 };
 "870000000000000000000013" = {
 "isa" = "XCBuildConfiguration";

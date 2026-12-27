@@ -3,10 +3,11 @@
 build_reader_module() {
     local out="$1" package="$2" module="$3"
     shift 3
-    local file sources=()
+    local file source_dir="$module" sources=()
+    if [[ "$module" == SVGHBRenderer ]]; then source_dir=SVGSystemRenderer; fi
     while IFS= read -r file; do
         sources+=("$file")
-    done < <(find "Libraries/$package/Sources/$module" -type f -name '*.swift' | LC_ALL=C sort)
+    done < <(find "Libraries/$package/Sources/$source_dir" -type f -name '*.swift' | LC_ALL=C sort)
     xcrun swiftc -swift-version 6 "$@" -parse-as-library -package-name "$package" -module-name "$module" \
         -I "$out" -emit-module -emit-module-path "$out/$module.swiftmodule" \
         -emit-library -static "${sources[@]}" -o "$out/lib$module.a"
@@ -42,7 +43,7 @@ build_ebook_modules() {
     build_reader_hb_dependencies "$out" "$@"
     ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" -lc++ -licucore)
     local package
-    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT GraphicsCoreHB CSS SwiftMathCore SwiftMath SVG SVGSystemRenderer; do
+    for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB CSS SwiftMathCore SwiftMath SVG SVGHBRenderer; do
         case "$module" in
             GraphicsCore*) package=GraphicsCore ;;
             SwiftMath*) package=SwiftMath ;;
