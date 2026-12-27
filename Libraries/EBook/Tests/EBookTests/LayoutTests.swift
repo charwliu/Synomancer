@@ -4137,6 +4137,16 @@ extension LayoutTests {
         let width = Int(size.width), height = Int(size.height)
         let rendered = try rgba(width, height) { page.draw(with: .mediaBox, to: $0) }
         let contours = try XCTUnwrap(EBookPDFTextContours(page: XCTUnwrap(page.pageRef)))
+        // Dragging either end of a curved word must retain every individual
+        // glyph, including the narrow advances at the steep end of the bend.
+        let bend = try XCTUnwrap(document.findString("Bend", withOptions: []).first)
+        let parts = CGMutablePath()
+        let range = bend.range(at: 0, on: page)
+        for offset in range.location..<NSMaxRange(range) {
+            let letter = try XCTUnwrap(page.selection(for: NSRange(location: offset, length: 1)))
+            parts.addPath(try XCTUnwrap(contours.highlight(in: letter.bounds(for: page)), "offset \(offset)"))
+        }
+        XCTAssertEqual(parts, contours.highlight(in: bend.bounds(for: page)))
         let text = try XCTUnwrap(page.string)
         XCTAssertEqual(text.split(whereSeparator: \.isWhitespace), ["River", "中文", "Wave", "Bend"])
         // Bend crosses the point at which the path becomes predominantly vertical.

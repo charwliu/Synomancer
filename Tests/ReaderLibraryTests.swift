@@ -3982,8 +3982,35 @@ struct ReaderLibraryTests {
         view.document = document
         view.showSearchSelection(selection)
         precondition(view.currentSelection?.string == selection.string && view.currentSelection?.color?.alphaComponent == 0)
+        let first = document.page(at: 0)!, last = document.page(at: 2)!
+        let start = first.characterBounds(at: 0)
+        let end = last.characterBounds(at: 6)
+        let anchor = CGPoint(x: start.midX, y: start.midY)
+        let endpoint = CGPoint(x: end.midX, y: end.midY)
+        func select(_ source: PDFSelection) {
+            let text = source.string
+            view.setCurrentSelection(source, animate: false)
+            precondition(source.color == nil && view.currentSelection?.string == text)
+            precondition(view.currentSelection?.color?.alphaComponent == 0)
+        }
+        let word = first.selectionForWord(at: anchor)!
+        precondition(word.string == "River")
+        select(word)
+        for length in [1, 2, 5, 3] {
+            select(first.selection(for: NSRange(location: 0, length: length))!)
+        }
+        let forward = document.selection(from: first, at: anchor, to: last, at: endpoint)!
+        let reverse = document.selection(from: last, at: endpoint, to: first, at: anchor)!
+        precondition(forward.pages.count == 3 && forward.string == reverse.string)
+        select(forward)
+        select(reverse)
+        let previous = view.currentSelection!
+        view.setCurrentSelection(first.selection(for: NSRange(location: 5, length: 1)), animate: false)
+        precondition(previous.color == nil && view.currentSelection?.color == nil)
+        select(word)
         view.clearSelection()
         view.updateReaderWord()
+        precondition(view.currentSelection == nil)
         let local = try await pages.boundaryMatches("River 中文", options: .init())
         let wrongCase = try await pages.boundaryMatches("wave river", options: .init(caseSensitiveQuery: "wave river"))
         precondition(local.isEmpty && wrongCase.isEmpty)

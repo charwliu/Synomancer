@@ -31,15 +31,19 @@ public struct EBookPDFTextContours {
     public func highlight(in selection: CGRect) -> CGPath? {
         guard !selection.isEmpty, !selection.isInfinite else { return nil }
         let result = CGMutablePath()
+        var margin = min(selection.width, selection.height)
         for glyph in glyphs {
             let box = glyph.boundingBoxOfPath
-            if selection.contains(CGPoint(x: box.midX, y: box.midY)) { result.addPath(glyph) }
+            guard selection.contains(CGPoint(x: box.midX, y: box.midY)) else { continue }
+            result.addPath(glyph)
+            // On a steep bend, the reported advance can be narrower than
+            // the rotated ink. Allow overhang by one glyph, not a whole line.
+            margin = max(margin, box.width, box.height)
         }
         guard !result.isEmpty else { return nil }
         // Reject mixed selections and unrelated page artwork. PDFKit should
         // keep the native highlight when only part of the hit has contours.
         let bounds = result.boundingBoxOfPath
-        let margin = min(selection.width, selection.height)
         guard selection.insetBy(dx: -margin, dy: -margin).contains(bounds),
               bounds.insetBy(dx: -margin / 2, dy: -margin / 2).contains(
                 CGPoint(x: selection.midX, y: selection.midY)) else { return nil }
