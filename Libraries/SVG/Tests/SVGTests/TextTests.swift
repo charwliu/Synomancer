@@ -16,6 +16,30 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testStrokeServerOrigin() throws {
+        for (stroke, left) in [("url(#empty)", 40.0), ("url(#negative)", 40),
+                               ("url(#tile)", 40), ("url(#tile) red", 44),
+                               ("url(#clear)", 44), ("url(#solid)", 44)] {
+            let drawing = try scene("""
+            <defs>
+              <linearGradient id="empty" href="#empty"/>
+              <radialGradient id="negative" r="-1"><stop/></radialGradient>
+              <pattern id="tile" width="1" height="1"/>
+              <linearGradient id="clear"><stop stop-opacity="0"/></linearGradient>
+              <radialGradient id="solid" r="0"><stop stop-color="red"/></radialGradient>
+            </defs>
+            <a href="#link"><text x="40" y="64" font-size="24" transform-box="border-box"
+              transform="scale(2 1)"><tspan stroke="\(stroke)" stroke-width="8">A</tspan>B</text></a>
+            """)
+            let first = try XCTUnwrap(layouts(drawing).first)
+            let instance = try XCTUnwrap(drawing.accessibility.first?.instance)
+            let selection = try drawing.selection(first.geometry.mapping.coverage, in: instance)
+            XCTAssertEqual(try XCTUnwrap(selection.first?.contours.first?.map(\.x).min()), left, accuracy: 0.001, stroke)
+            XCTAssertEqual(drawing.hitTest(.init(x: left + 1, y: 60))?.link, "#link", stroke)
+            XCTAssertNil(drawing.hitTest(.init(x: left - 1, y: 60)), stroke)
+        }
+    }
+
     func testTspanTransformReference() throws {
         // A span is not a transformable element. Its pen can still expand the
         // parent's stroke box. Without a pen the pivot is x=40, with one x=36.

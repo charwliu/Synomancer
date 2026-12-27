@@ -1261,6 +1261,47 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testStrokeServerOrigin() async throws {
+        // The scaled fill begins at (40,24) without a pen. An 8-unit pen
+        // instead keeps the outer top-left corner fixed at (36,20).
+        for (name, stroke, pen) in [
+            ("empty", "url(#empty) red", false), ("singular", "url(#singular)", false),
+            ("negative", "url(#negative)", false), ("zero", "url(#zero)", false),
+            ("pattern-fallback", "url(#zero) red", true), ("inherited", "url(#derived)", true),
+        ] {
+            let onGroup = name == "zero" || name == "pattern-fallback"
+            let transform = "transform-box='stroke-box' transform='scale(2)'"
+            let drawing = try scene("""
+            <svg width="128" height="96">
+              <defs>
+                <linearGradient id="empty"/>
+                <linearGradient id="base"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
+                <linearGradient id="derived" href="#base"/>
+                <linearGradient id="singular" href="#base" gradientTransform="scale(0)"/>
+                <radialGradient id="negative" href="#base" fr="-1"/>
+                <pattern id="zero" width="0" height="1"><rect width="1" height="1"/></pattern>
+              </defs>
+              <g \(onGroup ? transform : "")>
+                <rect x="40" y="24" width="16" height="16" fill="red" stroke="\(stroke)" stroke-width="8"
+                      \(onGroup ? "" : transform)/>
+              </g>
+            </svg>
+            """)
+            var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+            for y in (pen ? 20..<68 : 24..<56) {
+                for x in (pen ? 36..<84 : 40..<72) {
+                    let i = 4 * (y * 128 + x)
+                    expected[i] = 255
+                    expected[i + 3] = 255
+                }
+            }
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "stroke-server-\(name)")
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+    }
+
     func testTspanTransformReference() async throws {
         func lettering(_ parent: String, _ span: String, _ stroke: String) throws -> SVGScene {
             try scene("""

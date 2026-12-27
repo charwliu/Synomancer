@@ -179,7 +179,7 @@ extension SceneBuilder {
         return node.href != nil
     }
 
-    private func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PaintBinding {
+    func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PaintBinding {
         if let tile = try patternTile(ref.id, in: space) { return .tile(tile) }
         return try .brush(style.paintFallback(ref.fallback).map(Brush.color))
     }

@@ -776,7 +776,9 @@ final class SceneBuilder {
                 guard outline.path.count <= segments else { throw SVGError.limitExceeded }
                 sizedShape = outline
                 origin = origin ?? "0 0"
-                if strokeBox, let pen = try originStroke(style, user: user) {
+                if strokeBox, let pen = try originStroke(style, user: user, bounds:
+                    outline.roundedBox?.bounds ?? measures[id]?.bounds ??
+                    PathMeasure.bounds(of: outline.path, transformedBy: .identity)) {
                     // Moving the pivot changes translation only. The linear part already
                     // determines the local extent of a non-scaling pen.
                     let placement = try Geometry64.compose(transform, local)
@@ -955,7 +957,9 @@ final class SceneBuilder {
             if let geometry {
                 // Cubic quarter arcs can overshoot the true conic after an axis mix.
                 // The host paint must use the geometric box, not the drawn approximation.
-                if geometry.stroke, let pen = try originStroke(style, user: user) {
+                if geometry.stroke, let pen = try originStroke(style, user: user, bounds:
+                    originMeasure?.bounds ?? sizedShape?.roundedBox?.bounds ?? measures[id]?.bounds ??
+                    PathMeasure.bounds(of: path, transformedBy: .identity)) {
                     let measure = try originMeasure ?? measures[id] ?? PathMeasure(path, tolerance: 0.1)
                     let (box, projection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
                         cornerRadii: sizedShape?.roundedBox?.radii, stroke: pen, world: world,
@@ -1090,18 +1094,23 @@ final class SceneBuilder {
     }
 
     func textReferenceBounds(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Rect2D {
-        guard output.useGeometry?.stroke == true, let pen = try originStroke(style, user: user) else { return cells }
+        guard output.useGeometry?.stroke == true, let pen = try originStroke(style, user: user, bounds: cells) else { return cells }
         let radius = pen.width / 2
         return try expandedStrokeBounds(cells, padding: .init(radius, radius))
     }
 
-    private func originStroke(_ style: CSSComputedStyle, user: Size2D) throws -> StrokeStyle? {
+    private func originStroke(_ style: CSSComputedStyle, user: Size2D,
+                              bounds: @autoclosure () throws -> Rect2D) throws -> StrokeStyle? {
         guard let token = style["stroke"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        // Preserve case-sensitive fragment IDs. An absent paint with no fallback
-        // must not expand the transform box of the enclosing text or group.
-        if let address = CSSSyntax.address(token[...], quoted: false), address.url.hasPrefix("#"),
-           !gradients.hasPaintServer(address.url.dropFirst()), try style.paintFallback(address.rest) == nil {
-            return nil
+        // Resolve local URLs with the same fallback rules as drawing. A nil brush
+        // removes the pen, while a transparent brush still has stroke geometry.
+        if let address = CSSSyntax.address(token[...], quoted: false), address.url.hasPrefix("#") {
+            let space = try EffectSpace(bounds: bounds(), viewport: .init(origin: .zero, size: user))
+            if let pattern = patternReference(token) {
+                if case .brush(nil) = try resolvePattern(pattern, style: style, in: space) { return nil }
+            } else if try style.resolvePaint(token, in: space, resolver: gradients) == nil {
+                return nil
+            }
         }
         switch token.lowercased() {
         case "none": return nil
