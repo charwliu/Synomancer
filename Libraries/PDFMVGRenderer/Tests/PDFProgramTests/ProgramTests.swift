@@ -329,6 +329,38 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testLibraryUpdateRequiresSaveAndRefreshesWriter() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = fixture("")
+        try original.write(to: file)
+        let access = PDFViewerFileAccess(snapshot: {
+            let data = try Data(contentsOf: file)
+            return .init(data: data, prefix: original.count, diskLength: data.count, synchronize: { saved in
+                guard try Data(contentsOf: file) == saved else { throw PDFUnsupported("not saved") }
+                return 1
+            }, write: { previous, edited, _ in
+                guard previous == data else { throw PDFUnsupported("stale writer") }
+                try edited.write(to: file, options: .atomic)
+            })
+        })
+        let model = ViewerModel()
+        await model.open(file, initial: 1, access: access)
+        XCTAssertFalse(model.canUpdateLibrary)
+        for label in ["One", "Two"] {
+            model.edit([.init(page: 1, action: .note(at: CGPoint(x: 30, y: 30), text: label, color: .yellow))])
+            for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.canUpdateLibrary)
+            await model.save()
+            XCTAssertTrue(model.canUpdateLibrary)
+            await model.updateLibrary(access)
+            XCTAssertNil(model.error)
+            XCTAssertEqual(model.libraryChanges, 1)
+        }
+        let marks = try await PDFReadingDocument(data: Data(contentsOf: file)).annotations(1)
+        XCTAssertEqual(marks.map(\.contents), ["One", "Two"])
+    }
+
     @MainActor func testLibrarySnapshotUsesDiskBaselineAndPinnedWriter() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: file) }

@@ -1846,6 +1846,112 @@ actor ReaderLibrary {
         catch { return unavailable }
     }
 
+    /// An explicit operation on a saved file. Use page objects to distinguish
+    /// removing a page from deleting a mark on a page that still exists.
+    func updateLibraryAnnotations(from data: Data, book: ReaderBook, original: URL,
+                                  state: IndependentAnnotationState) throws -> Int {
+        let disk = try independentPDFEdition(book: book, original: original)
+        guard let prefix = disk.prefix, disk.data == data,
+              var saved = try pdfWriteback(book), saved.revisionID == book.pdfRevisionID,
+              saved.output == Self.pdfIdentity(data), let entries = saved.annotations,
+              let catalog = PDFCatalogSource(url: original, data: data),
+              try catalog.inspection().allowsEditing else { throw ReaderFailure.pdfRevisionChanged }
+        let scope = book.generation
+        let database = try store()
+        guard state.versions == (try annotationVersions(scope, in: database)) else { throw ReaderFailure.pdfMarkChanged }
+        let selected = try book.pdfRevisionID.flatMap { try pdfRevision($0, for: book.id) }
+        let indices = try PDFEditingDocument.sourcePageOrder(in: data, editionLength: prefix)
+        guard indices.count == catalog.pageCount, indices.count <= ReaderPDFRevision.maximumPages else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let marks = try pdfMarks(for: scope, database: database)
+        let byID = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
+        var byName = [String: ReaderPDFEmbeddedAnnotation]()
+        var embedded = [String: ReaderPDFEmbeddedAnnotation]()
+        for entry in entries {
+            guard entry.isValid, byName.updateValue(entry, forKey: entry.name) == nil,
+                  embedded.updateValue(entry, forKey: entry.id) == nil else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+        }
+        var pages = Set<String>()
+        var names = Set<String>()
+        var seen = Set<String>()
+        var edits = [ReaderPDFMarkEdit]()
+        var budget = 1_000_000
+        for (offset, number) in indices.enumerated() {
+            try Task.checkCancellation()
+            guard let number else { continue }
+            let pageID: String
+            if let selected {
+                guard selected.pages.indices.contains(number - 1) else { throw ReaderFailure.unsupportedPDFEdit }
+                pageID = selected.pages[number - 1]
+            } else { pageID = ReaderPDFAnchor.originalID(at: number - 1) }
+            guard pages.insert(pageID).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+            try catalog.forEachAnnotation(on: offset + 1, inspectName: { name in
+                budget -= 1
+                guard budget >= 0 else { throw ReaderFailure.unsupportedPDFEdit }
+                if byName[name] != nil || UUID(uuidString: name) != nil {
+                    guard names.insert(name).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+                }
+            }) { record, dictionary in
+                guard let name = record.name else { return }
+                if let entry = byName[name] {
+                    guard entry.pageID == pageID, seen.insert(name).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+                    guard let mark = byID[entry.id], state.versions[entry.id] == entry.version else { return }
+                    guard (mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)) == pageID else {
+                        throw ReaderFailure.pdfMarkChanged
+                    }
+                    if let updated = ReaderPDFAnnotations.fileRevision(of: mark, record: record), updated != mark {
+                        edits.append(.init(before: mark, after: updated))
+                    }
+                } else if let mark = ReaderPDFAnnotations.newFileMark(record, in: dictionary, pageID: pageID,
+                              index: ReaderPDFAnchor.originalIndex(of: pageID) ?? number - 1, scope: scope) {
+                    guard embedded[mark.id] == nil, byID[mark.id] == nil, try database.pdfAnnotationVersion(mark.id) == nil,
+                          try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self) == nil else {
+                        throw ReaderFailure.pdfMarkChanged
+                    }
+                    edits.append(.init(before: nil, after: mark))
+                }
+            }
+        }
+        for entry in entries where pages.contains(entry.pageID) && !seen.contains(entry.name) {
+            // A protected or malformed annotation filtered by the catalog is
+            // not a deletion. Never infer deletion from an unreadable entry.
+            guard !names.contains(entry.name) else { throw ReaderFailure.unsupportedPDFEdit }
+            if let mark = byID[entry.id], state.versions[entry.id] == entry.version {
+                edits.append(.init(before: mark, after: nil))
+            }
+        }
+        guard !edits.isEmpty else { return 0 }
+        let record = try pdfSaveDirectory(book).appending(path: "saved.json")
+        let previous = try Data(contentsOf: record)
+        var written = false
+        do {
+            return try database.transaction {
+                try applyPDFMarkEdits(edits, for: book.id, expectedGeneration: scope.number, database: database)
+                var updated = [ReaderPDFEmbeddedAnnotation]()
+                let changed = Set(edits.compactMap { ($0.before ?? $0.after)?.id })
+                updated.append(contentsOf: entries.filter { !changed.contains($0.id) })
+                for edit in edits {
+                    try Task.checkCancellation()
+                    guard let mark = edit.after else { continue }
+                    let page = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
+                    let version = try database.versionPDFAnnotation(mark.id)
+                    updated.append(.init(id: mark.id, pageID: page, version: version, nativeOriginID: mark.nativeOriginID,
+                                         embeddedID: embedded[mark.id]?.embeddedID))
+                }
+                saved.annotations = updated.sorted { $0.id < $1.id }
+                try JSONEncoder().encode(saved).write(to: record, options: .atomic)
+                written = true
+                return edits.count
+            }
+        } catch {
+            if written { try previous.write(to: record, options: .atomic) }
+            throw error
+        }
+    }
+
     private static func pdfIdentity(_ bytes: Data) -> ReaderFileIdentity {
         ReaderFileIdentity(fingerprint: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
                            bytes: Int64(bytes.count))
@@ -3878,29 +3984,34 @@ actor ReaderLibrary {
     func applyPDFMarkEdits(_ edits: [ReaderPDFMarkEdit], for bookID: String, expectedGeneration: Int = 0) throws {
         let database = try store()
         try database.transaction {
-            guard let book = try database.read(.book, id: bookID, as: ReaderBook.self),
-                  book.format == .pdf, book.removedAt == nil, book.generation.number == expectedGeneration
-            else { throw ReaderFailure.missingBook }
-            for edit in edits {
-                guard let mark = edit.after ?? edit.before, mark.bookID == bookID,
-                      edit.before.map({ $0.bookID == bookID && $0.id == mark.id }) ?? true else {
+            try applyPDFMarkEdits(edits, for: bookID, expectedGeneration: expectedGeneration, database: database)
+        }
+    }
+
+    private func applyPDFMarkEdits(_ edits: [ReaderPDFMarkEdit], for bookID: String, expectedGeneration: Int,
+                                   database: ReaderDatabase) throws {
+        guard let book = try database.read(.book, id: bookID, as: ReaderBook.self),
+              book.format == .pdf, book.removedAt == nil, book.generation.number == expectedGeneration
+        else { throw ReaderFailure.missingBook }
+        for edit in edits {
+            guard let mark = edit.after ?? edit.before, mark.bookID == bookID,
+                  edit.before.map({ $0.bookID == bookID && $0.id == mark.id }) ?? true else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            var expected = edit.before
+            expected?.libraryGeneration = book.libraryGeneration
+            guard try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self) == expected else {
+                throw ReaderFailure.pdfMarkChanged
+            }
+            if var after = edit.after {
+                guard after.hasValidGeometry, after.contents.utf8.count <= 32 * 1024 else {
                     throw ReaderFailure.unsupportedPDFEdit
                 }
-                var expected = edit.before
-                expected?.libraryGeneration = book.libraryGeneration
-                guard try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self) == expected else {
-                    throw ReaderFailure.pdfMarkChanged
-                }
-                if var after = edit.after {
-                    guard after.hasValidGeometry, after.contents.utf8.count <= 32 * 1024 else {
-                        throw ReaderFailure.unsupportedPDFEdit
-                    }
-                    after.libraryGeneration = book.libraryGeneration
-                    guard after.hasValidNativeIdentity else { throw ReaderFailure.unsupportedPDFEdit }
-                    try database.save(after, kind: .pdfMark, id: after.id)
-                } else {
-                    try database.remove(.pdfMark, id: mark.id)
-                }
+                after.libraryGeneration = book.libraryGeneration
+                guard after.hasValidNativeIdentity else { throw ReaderFailure.unsupportedPDFEdit }
+                try database.save(after, kind: .pdfMark, id: after.id)
+            } else {
+                try database.remove(.pdfMark, id: mark.id)
             }
         }
     }

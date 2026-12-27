@@ -18,8 +18,11 @@ public struct PDFViewerFileAccess: Sendable {
         let diskLength: Int
         let warning: String?
         let write: Writer?
+        let synchronize: (@Sendable (Data) async throws -> Int)?
 
-        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil, write: Writer?) {
+        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil,
+                    synchronize: (@Sendable (Data) async throws -> Int)? = nil, write: Writer?) {
+            self.synchronize = synchronize
             self.data = data
             self.prefix = prefix
             self.diskLength = diskLength
@@ -195,6 +198,11 @@ extension PDFMetalDocument {
     var dirty = false
     private var baseline: Data?
     private var writer: PDFViewerFileAccess.Writer?
+    private var synchronize: (@Sendable (Data) async throws -> Int)?
+    private var savedEdition = false
+    var supportsLibraryUpdates: Bool { synchronize != nil }
+    var canUpdateLibrary: Bool { supportsLibraryUpdates && savedEdition && !operation && !dirty && !canWrite }
+    var libraryChanges: Int?
     private(set) var canWrite = false
     var jump: Int?
     var displayPage = 1
@@ -223,6 +231,9 @@ extension PDFMetalDocument {
         unlock = nil
         baseline = nil
         writer = nil
+        synchronize = nil
+        savedEdition = false
+        libraryChanges = nil
         canWrite = false
         dirty = false
         active = nil
@@ -245,6 +256,8 @@ extension PDFMetalDocument {
                 }
                 baseline = snapshot.data.prefix(snapshot.diskLength)
                 writer = write
+                synchronize = snapshot.synchronize
+                savedEdition = snapshot.prefix.map { $0 < snapshot.diskLength } ?? false
                 canWrite = snapshot.diskLength != snapshot.data.count
             }
             error = snapshot?.warning
@@ -265,10 +278,40 @@ extension PDFMetalDocument {
             try await writer(baseline, revision.copy.data, revision.reader.count)
             guard current?.id == revision.id else { return }
             self.baseline = revision.copy.data
+            savedEdition = true
             canWrite = false
             dirty = false
         } catch {
             if current?.id == revision.id { self.error = error.localizedDescription }
+        }
+    }
+
+    func updateLibrary(_ access: PDFViewerFileAccess) async {
+        guard canUpdateLibrary, let sync = synchronize, let revision = current, let baseline else { return }
+        operation = true
+        defer { operation = false }
+        do {
+            let changed = try await sync(baseline)
+            guard current?.id == revision.id else { return }
+            libraryChanges = changed
+            guard changed > 0 else { return }
+            // The writer captures annotation versions. Never use the old ones
+            // again, even if another window changes the book during refresh.
+            writer = nil
+            synchronize = nil
+            self.baseline = nil
+            let refreshed = try await access.read()
+            guard current?.id == revision.id else { return }
+            guard refreshed.data == baseline, refreshed.diskLength == baseline.count,
+                  let write = refreshed.write else { throw PDFUnsupported("Reopen the updated library edition.") }
+            writer = write
+            synchronize = refreshed.synchronize
+            self.baseline = baseline
+        } catch {
+            if current?.id == revision.id {
+                libraryChanges = nil
+                self.error = error.localizedDescription
+            }
         }
     }
 

@@ -8992,7 +8992,40 @@ struct ReaderLibraryTests {
             let preserved = try Data(contentsOf: target)
             precondition(preserved == original)
         }
+        try await checkLibraryPageIsolation(in: root)
         print("PDF Save and Save As verified for direct, linked and managed files, including conflict protection")
+    }
+
+    @MainActor
+    private static func checkLibraryPageIsolation(in root: URL) async throws {
+        let source = root.appending(path: "Page isolation.pdf")
+        try makePDF(source, pages: 2)
+        let library = ReaderLibrary(root: root.appending(path: "Page isolation"))
+        let book = try await library.importBook(from: source)
+        let target = try await library.file(for: book)
+        let bytes = try Data(contentsOf: target)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0],
+                                 bounds: CGRect(x: 30, y: 30, width: 18, height: 18), kind: .note, contents: "deleted page")
+        try await library.addPDFMarks([mark])
+        let snapshot = try await library.independentPDFSnapshot(book: book, original: target)
+        let state = try expect(snapshot.state)
+        let copy = try PDFEditingDocument(data: snapshot.data)
+        try await copy.organize(.delete, page: 1, expected: copy.revision)
+        try await copy.organize(.insertBlank, page: 1, expected: copy.revision)
+        try await copy.apply([.init(page: 2, action: .note(at: CGPoint(x: 30, y: 30), text: "inserted", color: .red)),
+                              .init(page: 1, action: .note(at: CGPoint(x: 40, y: 40), text: "original", color: .red))],
+                             expected: copy.revision)
+        let saved = await copy.data
+        _ = try await library.saveReadingPDF(saved, book: book, revisionID: nil, pageCount: 2,
+                                             replacing: bytes, annotations: state)
+        let changes = try await library.updateLibraryAnnotations(from: saved, book: book, original: target, state: state)
+        let list = try await library.pdfMarks(for: book.id)
+        precondition(changes == 1 && list.count == 2 && list.contains { $0.id == mark.id })
+        precondition(list.first { $0.contents == "original" }?.pageID == pages[1])
+        let reopened = try await library.independentPDFSnapshot(book: book, original: target)
+        precondition(reopened.data == saved && reopened.state != nil)
+        print("Verified library isolation for deleted and inserted pages")
     }
 
     private static func checkIndependentRevisionSave(_ source: URL, root: URL) async throws {
@@ -9070,8 +9103,13 @@ struct ReaderLibraryTests {
         let first = try expect(entries.first { $0.identifier == mark.id })
         let second = try expect(entries.first { $0.identifier == removed.id })
         let copy = try PDFEditingDocument(data: projected.data)
+        try await copy.apply([.init(page: 1, action: .move(index: first.id, by: CGSize(width: 5, height: 7)))],
+                             expected: copy.revision)
         try await copy.apply([.init(page: 1, action: .comment(index: first.id, text: "文件备注")),
-                              .init(page: 1, action: .remove(index: second.id))], expected: copy.revision)
+                              .init(page: 1, action: .remove(index: second.id)),
+                              .init(page: 1, action: .square(CGRect(x: 20, y: 30, width: 20, height: 25), width: 2, color: .red)),
+                              .init(page: 1, action: .ink(paths: [[CGPoint(x: 40, y: 30), CGPoint(x: 60, y: 40)]],
+                                                          width: 2, color: .red))], expected: copy.revision)
         if count > 1 { try await copy.organize(.moveLater, page: 1, expected: copy.revision) }
         let currentPage = min(2, count)
         let savedCopy = await copy.data
@@ -9082,12 +9120,28 @@ struct ReaderLibraryTests {
         let kept = try await PDFReadingDocument(data: restored.data).annotations(currentPage)
         precondition(kept.filter { $0.identifier == mark.id }.map(\.contents) == ["文件备注"])
         precondition(!kept.contains { $0.identifier == removed.id })
-        var newMark = mark
+        let changes = try await library.updateLibraryAnnotations(from: savedCopy, book: selected, original: target, state: state)
+        let list = try await library.pdfMarks(for: selected.id)
+        let syncedMark = try expect(list.first { $0.id == mark.id })
+        precondition(changes == 5 && list.count == 4 && list.allSatisfy { $0.pageID == pages[0] })
+        precondition(syncedMark.contents == "文件备注" && syncedMark.bounds != mark.bounds)
+        precondition(!list.contains { $0.id == removed.id } && list.contains { $0.contents == "修订批注" })
+        precondition(list.contains { $0.kind == .rectangle } && list.contains { $0.kind == .ink })
+        let synced = try await library.independentPDFSnapshot(book: selected, original: target)
+        let current = try expect(synced.state)
+        precondition(synced.data == savedCopy)
+        let again = try await library.updateLibraryAnnotations(from: savedCopy, book: selected, original: target, state: current)
+        precondition(again == 0)
+        do {
+            _ = try await library.updateLibraryAnnotations(from: savedCopy, book: selected, original: target, state: state)
+            preconditionFailure("Accepted a stale library snapshot")
+        } catch ReaderFailure.pdfMarkChanged {}
+        var newMark = syncedMark
         newMark.contents = "书库更新"
-        try await library.applyPDFMarkEdits([.init(before: mark, after: newMark)], for: selected.id)
+        try await library.applyPDFMarkEdits([.init(before: syncedMark, after: newMark)], for: selected.id)
         do {
             _ = try await library.saveReadingPDF(final, book: selected, revisionID: revision.id,
-                                                 pageCount: count, replacing: savedCopy, annotations: state)
+                                                 pageCount: count, replacing: savedCopy, annotations: current)
             preconditionFailure("Overwrote a concurrent library annotation change")
         } catch ReaderFailure.pdfRevisionChanged {}
         let refreshed = try await library.independentPDFSnapshot(book: selected, original: target)

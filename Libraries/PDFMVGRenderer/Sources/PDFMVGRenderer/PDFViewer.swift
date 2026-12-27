@@ -109,6 +109,7 @@ private struct ViewerScroll: Equatable {
     @State private var imageTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var confirming = false
     @State private var confirmingWrite = false
+    @State private var confirmingLibrary = false
     @State private var showCorrections = false
     @State private var showPages = false
     @State private var showOutline = false
@@ -237,6 +238,20 @@ private struct ViewerScroll: Equatable {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This writes the edited pages to the original file. This includes displayed annotations. Earlier content remains recoverable.")
+        }
+        .confirmationDialog("Update library annotations?", isPresented: $confirmingLibrary, titleVisibility: .visible) {
+            if let access {
+                Button("Update Library", role: .destructive) { Task { await model.updateLibrary(access) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Apply supported annotations and deletions from the saved PDF to the library. Removed pages keep their library annotations. Replies and new stamps stay in the file.")
+        }
+        .alert("Library annotations", isPresented: Binding(get: { model.libraryChanges != nil },
+                                                          set: { if !$0 { model.libraryChanges = nil } })) {
+            Button("OK") { model.libraryChanges = nil }
+        } message: {
+            Text("Changes applied: \(model.libraryChanges ?? 0)")
         }
         .confirmationDialog("Close without saving changes?", isPresented: $confirming) {
             Button("Discard edits", role: .destructive) { onClose(model.displayPage) }
@@ -445,6 +460,11 @@ private struct ViewerScroll: Equatable {
                         } label: {
                             Label("Save PDF", systemImage: "square.and.arrow.down")
                         }.disabled(!model.canWrite)
+                        if model.supportsLibraryUpdates {
+                            Button { confirmingLibrary = true } label: {
+                                Label("Update Library Annotations", systemImage: "books.vertical")
+                            }.disabled(!model.canUpdateLibrary).help("Save the PDF before updating library annotations.")
+                        }
                     }
                     Button {
                         exporting = true

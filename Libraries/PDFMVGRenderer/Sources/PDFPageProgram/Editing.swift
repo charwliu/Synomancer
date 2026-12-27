@@ -306,6 +306,7 @@ struct AnnotationWriter {
         if let reply {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
+        if snapshot == nil { extra += " /SynomancerFileMark true" }
         let annotation = try store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)

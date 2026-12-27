@@ -122,6 +122,7 @@ public struct PDFCatalogAnnotation: Sendable {
 extension PDFCatalogSource {
     /// The dictionary is borrowed only for the duration of the callback.
     public func forEachAnnotation(on pageNumber: Int,
+                                  inspectName: ((String) throws -> Void)? = nil,
                                   _ body: (PDFCatalogAnnotation, CGPDFDictionaryRef) throws -> Void) throws {
         try Task.checkCancellation()
         guard !isLocked, !isEncrypted, let page = document.page(at: pageNumber),
@@ -140,6 +141,7 @@ extension PDFCatalogSource {
             guard CGPDFArrayGetDictionary(items, i, &item), let item else { throw CocoaError(.fileReadCorruptFile) }
             let name = PDFCatalogAnnotation.string("NM", in: item)
             if let name {
+                try inspectName?(name)
                 remaining -= name.utf8.count
                 guard remaining >= 0 else { throw CocoaError(.fileReadCorruptFile) }
                 counts[name, default: 0] += 1

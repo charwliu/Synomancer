@@ -1817,6 +1817,62 @@ enum ReaderPDFAnnotations {
                       width: bounds.width - insets[0] - insets[2], height: bounds.height - insets[1] - insets[3])
     }
 
+    /// File edits can translate an existing annotation and change its comment.
+    /// Keep the library's richer appearance and stable page identity.
+    static func fileRevision(of mark: ReaderPDFMark, record: PDFCatalogAnnotation) -> ReaderPDFMark? {
+        let bounds = drawingBounds(for: mark)
+        guard abs(bounds.width - record.bounds.width) < 0.01,
+              abs(bounds.height - record.bounds.height) < 0.01 else { return nil }
+        let dx = record.bounds.minX - bounds.minX, dy = record.bounds.minY - bounds.minY
+        var result = mark
+        if abs(dx) > 0.001 || abs(dy) > 0.001 {
+            let moved = mark.bounds.offsetBy(dx: dx, dy: dy)
+            if mark.hasDrawingHandles {
+                guard let drawing = transformingDrawing(mark, to: moved) else { return nil }
+                result = drawing
+            } else {
+                result.bounds = moved
+                result.quadrilateralPoints = mark.quadrilateralPoints?.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            }
+        }
+        result.contents = record.contents
+        if result != mark { result.modifiedAt = Date() }
+        return result.hasValidGeometry ? result : nil
+    }
+
+    static func newFileMark(_ record: PDFCatalogAnnotation, in dictionary: CGPDFDictionaryRef,
+                            pageID: String, index: Int, scope: ReaderBookGeneration) -> ReaderPDFMark? {
+        var generated = CGPDFBoolean(0)
+        guard let id = record.name, UUID(uuidString: id)?.uuidString == id,
+              record.identity == "name:" + id, record.subtype != "Stamp",
+              CGPDFDictionaryGetBoolean(dictionary, "SynomancerFileMark", &generated), generated != 0,
+              !CGPDFDictionaryGetObject(dictionary, "IRT", nil),
+              let imported = importedMark(record, in: dictionary, index: index, scope: scope),
+              let style = imported.nativeStyle else { return nil }
+        var mark = ReaderPDFMark(id: id, bookID: scope.bookID, pageIndex: index, pageID: pageID,
+            bounds: imported.bounds, kind: imported.kind, contents: record.contents, paths: imported.paths,
+            libraryGeneration: scope.number == 0 ? nil : scope.number, quadrilateralPoints: imported.quadrilateralPoints,
+            vertexShape: imported.vertexShape, author: record.author)
+        switch mark.kind {
+        case .note:
+            mark.noteStyle = .init(color: style.color)
+        case .highlight, .underline, .strikeOut, .squiggly:
+            mark.markupColor = style.color
+        case .ink:
+            mark.penStyle = .init(width: style.lineWidth ?? 2, color: style.color)
+        case .rectangle, .ellipse, .arrow:
+            let ends: ReaderPDFShapeStyle.Ends = style.endLine == 0 ? .none : .arrow
+            mark.shapeStyle = imported.shapeStyle ?? .init(width: style.lineWidth ?? 2, ends: ends,
+                                                           stroke: style.color, fill: style.interiorColor)
+        case .textBox:
+            mark.textStyle = imported.textStyle ?? .init(fontName: style.fontName, size: style.fontSize ?? 12,
+                                                          foreground: style.fontColor)
+            mark.callout = imported.callout
+        case .stamp, .signature: return nil
+        }
+        return mark.hasValidGeometry ? mark : nil
+    }
+
     /// Reuse the original appearance only when all visual properties match.
     static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
                                page: Int) -> PDFNativeSnapshot? {

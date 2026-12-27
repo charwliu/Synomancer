@@ -181,7 +181,20 @@ struct ReaderBookView: View {
                         warning: String(appLocalized: "Some library annotations could not be loaded. Save a copy to keep file edits."),
                         write: nil)
                 }
-                return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength) { baseline, edited, pages in
+                return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
+                             synchronize: { data in
+                    let changes = try await store.updateLibraryAnnotations(from: data, book: book, original: file, state: state)
+                    if changes > 0 {
+                        await MainActor.run {
+                            NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
+                            if !store.opensExternalFile {
+                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                                ReaderCloudController.shared.requestSync()
+                            }
+                        }
+                    }
+                    return changes
+                }) { baseline, edited, pages in
                     _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
                                                        replacing: baseline, annotations: state)
                 }
