@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
@@ -90,7 +91,7 @@ struct EBookSVGMask {
             /// @brief 按平铺规则绘制的位图或外部 SVG 图像引用。
             case image(EBookMaskImage.Tiles, EBookReference)
             /// @brief 按平铺规则绘制的 CSS 渐变及其 `currentColor` 与字体字号。
-            case gradient(EBookMaskImage.Tiles, EBookCSSGradient, CGColor, em: Double)
+            case gradient(EBookMaskImage.Tiles, EBookCSSGradient, RGBColor, em: Double)
         }
 
         /// @brief 遮罩在页面坐标系下的有效裁剪路径。
@@ -833,7 +834,7 @@ final class EBookSVGMasks {
         /// @brief 引用外部位图或 SVG 图像资源的遮罩计划。
         case image(EBookReference, Mode, EBookMaskImage, intrinsic: EBookImageIntrinsicSize?)
         /// @brief 使用 CSS 渐变生成的遮罩计划。
-        case gradient(EBookCSSGradient, Mode, EBookMaskImage, CGColor)
+        case gradient(EBookCSSGradient, Mode, EBookMaskImage, RGBColor)
     }
 
     /**
@@ -1014,7 +1015,7 @@ final class EBookSVGMasks {
                 switch layer.source {
                 case .none: plan = nil
                 case .gradient(let gradient):
-                    let color = EBookCSSColor.resolve(properties["color"]) ?? CGColor(gray: 0, alpha: 1)
+                    let color = EBookCSSColor.resolve(properties["color"]) ?? RGBColor(gray: 0, alpha: 1)
                     plan = .gradient(gradient, layer.mode ?? .alpha, layer.image, color)
                 case .url(let address):
                     switch target(for: address, in: page) {

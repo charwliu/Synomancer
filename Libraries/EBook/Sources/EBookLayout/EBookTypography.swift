@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 /**
@@ -7,7 +8,6 @@ import struct GraphicsCore.Size2D
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import GraphicsCoreHB
 import Foundation
 
@@ -460,7 +460,7 @@ public struct EBookTypography {
     static let uppercaseText = NSAttributedString.Key("EBookUppercaseText")
 
     struct FlowBox {
-        let background: CGColor?
+        let background: RGBColor?
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         let padding: EBookBoxInsets
         let margin: EBookBoxInsets
@@ -1720,7 +1720,7 @@ public struct EBookTypography {
         let textColor = EBookCSSColor.resolve(color)
             ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme))
         let fill = style.svgFillOpacity == 1 ? textColor
-            : textColor.copy(alpha: textColor.alpha * style.svgFillOpacity) ?? textColor
+            : textColor.withAlpha(textColor.alpha * style.svgFillOpacity) ?? textColor
         var attributes: [NSAttributedString.Key: Any] = [
 
             .init(TextAttribute.foregroundColor as String): fill,
@@ -1837,13 +1837,13 @@ public struct EBookTypography {
      * @brief 返回指定阅读主题对应的纸张背景色。
      *
      * @param theme 阅读外观主题。
-     * @return 对应的 `CGColor` 背景色。
+     * @return 对应的 `RGBColor` 背景色。
      */
-    public static func background(_ theme: LayoutAppearance.Theme) -> CGColor {
+    public static func background(_ theme: LayoutAppearance.Theme) -> RGBColor {
         switch theme {
-        case .light: CGColor(gray: 1, alpha: 1)
-        case .paper: CGColor(red: 0.98, green: 0.94, blue: 0.85, alpha: 1)
-        case .dark: CGColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
+        case .light: RGBColor(gray: 1, alpha: 1)
+        case .paper: RGBColor(red: 0.98, green: 0.94, blue: 0.85, alpha: 1)
+        case .dark: RGBColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
         }
     }
 
@@ -1851,19 +1851,19 @@ public struct EBookTypography {
      * @brief 返回指定阅读主题对应的默认正文前景色。
      *
      * @param theme 阅读外观主题。
-     * @return 对应的 `CGColor` 前景色。
+     * @return 对应的 `RGBColor` 前景色。
      */
-    public static func foreground(_ theme: LayoutAppearance.Theme) -> CGColor {
-        CGColor(gray: theme == .dark ? 0.93 : 0.10, alpha: 1)
+    public static func foreground(_ theme: LayoutAppearance.Theme) -> RGBColor {
+        RGBColor(grayGamma18: theme == .dark ? 0.93 : 0.10, alpha: 1)
     }
 
     /**
      * @brief 返回指定阅读主题对应的默认超链接文本颜色。
      *
      * @param theme 阅读外观主题。
-     * @return 对应的 `CGColor` 链接颜色。
+     * @return 对应的 `RGBColor` 链接颜色。
      */
-    private static func linkColor(_ theme: LayoutAppearance.Theme) -> CGColor {
-        theme == .dark ? CGColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : CGColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
+    private static func linkColor(_ theme: LayoutAppearance.Theme) -> RGBColor {
+        theme == .dark ? RGBColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : RGBColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
     }
 }

@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 /**
@@ -697,7 +698,7 @@ public final class EBookLayout {
      * @brief 描述需叠加绘制在页面文本上的高亮或下划线标注。
      */
     public struct Highlight: Equatable {
-        package var ink: CGColor {
+        package var ink: RGBColor {
             style == .underline ? LayoutDecoration.underlineInk : color.epubColor(alpha: 0.40)
         }
         /**
@@ -3305,7 +3306,7 @@ public final class EBookLayout {
             builder.commands.append(.save)
             try builder.clip(BookPath(rect: paper, transform: nil))
             builder.commands.append(.transform(fixed.transform))
-            try builder.fill(CGColor(gray: 1, alpha: 1), in: Rect2D(origin: .zero, size: fixed.page.size))
+            try builder.fill(RGBColor(gray: 1, alpha: 1), in: Rect2D(origin: .zero, size: fixed.page.size))
             try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, text: { address, output in
                 guard let column = fixed.textLayers[address] else { return }
                 try output.clip(BookPath(rect: column.bounds, transform: nil))
@@ -3318,7 +3319,7 @@ public final class EBookLayout {
                                        svgImageElement: svgElement, decodeSize: decodeSize)
             }
             builder.commands.append(.restore)
-            func overlay(_ range: Range<Int>, color: CGColor, underline: Bool) throws {
+            func overlay(_ range: Range<Int>, color: RGBColor, underline: Bool) throws {
                 guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return }
                 for item in fixedSelection(range, columns: page.columns, drawing: fixed) {
                     guard !item.clip.isEmpty else { continue }
@@ -3680,10 +3681,10 @@ public final class EBookLayout {
 
     struct FlowBoxFragment {
         let rect: Rect2D
-        let background: CGColor?
+        let background: RGBColor?
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
 
-        var borderPaints: [(path: BookPath, color: CGColor)] {
+        var borderPaints: [(path: BookPath, color: RGBColor)] {
             let corners = EBookBoxCorners(horizontal: [0, 0, 0, 0], vertical: [0, 0, 0, 0], size: rect.size)
             return EBookBoxBorder.paints(for: borders, in: rect, corners: corners)
         }
@@ -3872,7 +3873,7 @@ public final class EBookLayout {
         defer { context.restoreGState() }
         context.clip(to: fixed.rect)
         context.concatenate(fixed.transform)
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.setFillColor(RGBColor(gray: 1, alpha: 1))
         context.fill(Rect2D(origin: .zero, size: fixed.page.size))
         fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, _, context in
             if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
@@ -6517,7 +6518,7 @@ private struct EBookLayoutText {
                                 limit: Size2D, package: any LayoutPublication) -> EBookLayout.EmbeddedFormula {
         let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
         let font = EBookFont.read(attributes)!
-        let color = attributes[.init(TextAttribute.foregroundColor as String)]! as! CGColor
+        let color = attributes[.init(TextAttribute.foregroundColor as String)]! as! RGBColor
         let drawing: EBookLayout.EmbeddedFormula.Drawing
         let size: Size2D
         let ascent: Double
@@ -6553,7 +6554,7 @@ private struct EBookLayoutText {
                                layoutOnly: Bool = false,
                                attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
         var style = attributes
-        style[.init(TextAttribute.foregroundColor as String)] = CGColor(gray: 0, alpha: 0)
+        style[.init(TextAttribute.foregroundColor as String)] = RGBColor(gray: 0, alpha: 0)
         style[.init(TextAttribute.verticalForms as String)] = mode != .horizontal
         let metrics = AttachmentMetrics(ascent: ascent, descent: descent, advance: advance)
         if layoutOnly { style[Self.layoutOnly] = true }
@@ -6593,25 +6594,25 @@ final class AttachmentMetrics {
  * @brief 扩展 `LayoutDecoration` 以提供 EPUB 排版渲染默认使用的装饰墨色。
  */
 public extension LayoutDecoration {
-    /// @brief 下划线标注默认使用的朱红色墨水 `CGColor`。
-    static var underlineInk: CGColor { CGColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
+    /// @brief 下划线标注默认使用的朱红色墨水 `RGBColor`。
+    static var underlineInk: RGBColor { RGBColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
 }
 
 extension LayoutDecoration {
-    package static var selectionInk: CGColor { CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42) }
+    package static var selectionInk: RGBColor { RGBColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42) }
 }
 
 /**
- * @brief 扩展 `LayoutDecoration.Color` 以提供面向 EPUB 渲染的 `CGColor` 转换。
+ * @brief 扩展 `LayoutDecoration.Color` 以提供面向 EPUB 渲染的 `RGBColor` 转换。
  */
 public extension LayoutDecoration.Color {
     /**
-     * @brief 将语义高亮颜色转换为对应 RGB 分量与指定不透明度的 `CGColor`。
+     * @brief 将语义高亮颜色转换为对应 RGB 分量与指定不透明度的 `RGBColor`。
      *
      * @param alpha 颜色不透明度（`0...1`），默认为 `1`。
-     * @return 用于高亮或下划线绘制的 `CGColor`。
+     * @return 用于高亮或下划线绘制的 `RGBColor`。
      */
-    func epubColor(alpha: Double = 1) -> CGColor {
+    func epubColor(alpha: Double = 1) -> RGBColor {
         let components: (Double, Double, Double) = switch self {
         case .yellow: (0.95, 0.75, 0.13)
         case .green: (0.20, 0.73, 0.38)
@@ -6619,7 +6620,7 @@ public extension LayoutDecoration.Color {
         case .pink: (0.94, 0.37, 0.62)
         case .purple: (0.62, 0.43, 0.92)
         }
-        return CGColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
+        return RGBColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
     }
 }
 

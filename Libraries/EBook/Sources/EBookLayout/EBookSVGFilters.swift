@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
@@ -110,7 +111,7 @@ final class EBookSVGFilters {
         /// @brief SVG `feOffset` 像素平移偏移。
         case offset(Size2D)
         /// @brief SVG `feFlood` 纯色填充。
-        case flood(CGColor)
+        case flood(RGBColor)
         /// @brief SVG `feImage` 图像导入。
         case image(ImageReference?)
         /// @brief SVG `feTurbulence` Perlin 湍流或分形噪声纹理生成。
@@ -128,7 +129,7 @@ final class EBookSVGFilters {
         /// @brief SVG `feMerge` 多输入图层叠加合并。
         case merge
         /// @brief SVG `feDropShadow` 或 CSS `drop-shadow()` 投影效果。
-        case shadow(offset: Size2D, deviation: Size2D, color: CGColor)
+        case shadow(offset: Size2D, deviation: Size2D, color: RGBColor)
 
         /// @brief 估算该操作在每个像素上的相对计算开销权重，用于动态缩放离屏光栅像素预算。
         var pixelWork: Int {
@@ -270,7 +271,7 @@ final class EBookSVGFilters {
         /// @brief 光源几何与方向配置。
         let source: Source
         /// @brief 光照颜色（`lighting-color`）。
-        let color: CGColor
+        let color: RGBColor
         /// @brief 将 Alpha 映射为表面高度的比例因子（`surfaceScale`）。
         let surfaceScale: Double
         /// @brief 漫反射系数（`diffuseConstant`）或镜面反射系数（`specularConstant`）。
@@ -763,7 +764,7 @@ final class EBookSVGFilters {
                     case .graphic: return sourceGraphic
                     case .alpha:
                         if let sourceAlpha { return sourceAlpha }
-                        let image = sourceGrid.silhouette(of: sourceGraphic, color: CGColor(gray: 0, alpha: 1))
+                        let image = sourceGrid.silhouette(of: sourceGraphic, color: RGBColor(gray: 0, alpha: 1))
                         let alpha = Raster(image: image, region: pass.region)
                         sourceAlpha = alpha
                         return alpha
@@ -816,7 +817,7 @@ final class EBookSVGFilters {
      * @param region 离屏光栅化覆盖的局部坐标区域。
      * @param limit 可选的外部离屏像素预算上限。
      */
-    static func drawBlurredShape(_ path: BookPath, color: CGColor, deviation: Double, in context: CGContext,
+    static func drawBlurredShape(_ path: BookPath, color: RGBColor, deviation: Double, in context: CGContext,
                                  region: Rect2D, limit: Int?) {
         let budget = min(limit ?? 2_097_152, 2_097_152)
         guard let raster = RasterGrid.bounded(region: region, device: context.bookDevice,
@@ -932,7 +933,7 @@ final class EBookSVGFilters {
          * @param color 剪影填充颜色。
          * @return 着色后的剪影 `CGImage`；输入图像为空时返回 `nil`。
          */
-        func silhouette(of input: Raster, color: CGColor) -> CGImage? {
+        func silhouette(of input: Raster, color: RGBColor) -> CGImage? {
             guard input.image != nil else { return nil }
             return render(in: input.region) { context in
                 draw(input.image, in: context)
@@ -1249,7 +1250,7 @@ final class EBookSVGFilters {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
                   let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self),
-                  let components = light.color.converted(to: colorSpace, intent: .defaultIntent, options: nil)?.components
+                  let components = light.color.converted(to: linearRGB ? .linearSRGB : .sRGB)?.channels
             else { return nil }
             let extent = pixelRect(output)
             guard !extent.isEmpty else { return nil }
@@ -1786,7 +1787,7 @@ final class EBookSVGFilters {
      * @throws 当 `loadImage` 加载外部资源失败时重新抛出错误。
      */
     func plan(for value: String?, bounds: Rect2D, ink: Rect2D? = nil, viewport: Size2D,
-              transform: Affine2D, clip: Rect2D, em: Double = 16, color: CGColor? = nil,
+              transform: Affine2D, clip: Rect2D, em: Double = 16, color: RGBColor? = nil,
               loadImage: LoadImage) throws -> Plan? {
         guard let effects = effects(value, em: em, color: color), !effects.isEmpty else { return nil }
         var previous = ink ?? bounds
@@ -1912,7 +1913,7 @@ final class EBookSVGFilters {
      * @return 成功时返回效果列表（若存在缺失的 `<filter>` 引用则按规范返回空数组以禁用滤镜）；
      *         若语法非法、包含不支持的滤镜或超出步骤上限则返回 `nil`。
      */
-    private func effects(_ value: String?, em: Double, color: CGColor?) -> [Effect]? {
+    private func effects(_ value: String?, em: Double, color: RGBColor?) -> [Effect]? {
         guard let value, Self.usesFilter(value) else { return [] }
         guard value.utf8.count <= 16_384 else { return nil }
         var remaining = value.drop(while: \.isWhitespace)
@@ -1956,7 +1957,7 @@ final class EBookSVGFilters {
      * @param color 当前元素的 `currentColor`。
      * @return 对应的 `Operation`；函数名不受支持或参数非法时返回 `nil`。
      */
-    private static func cssOperation(_ name: String, arguments: Substring, em: Double, color: CGColor?) -> Operation? {
+    private static func cssOperation(_ name: String, arguments: Substring, em: Double, color: RGBColor?) -> Operation? {
         let argument = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         switch name {
         case "blur":
@@ -2067,10 +2068,10 @@ final class EBookSVGFilters {
      * @param color 当前元素的 `currentColor`；为 `nil` 时默认不透明黑色。
      * @return 解析成功时返回 `.shadow` 操作，否则返回 `nil`。
      */
-    private static func cssShadow(_ source: Substring, em: Double, color: CGColor?) -> Operation? {
-        let current = color ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+    private static func cssShadow(_ source: Substring, em: Double, color: RGBColor?) -> Operation? {
+        let current = color ?? RGBColor(red: 0, green: 0, blue: 0, alpha: 1)
         var lengths: [Double] = []
-        var paint: CGColor?
+        var paint: RGBColor?
         for word in EBookCSS.words(in: source) {
             let token = String(word)
             if let length = cssLength(token, em: em) {
@@ -2380,7 +2381,7 @@ final class EBookSVGFilters {
         var paint = values["lighting-color"] ?? "white"
         if paint == "inherit" { paint = inherited["lighting-color"] ?? "white" }
         let color = EBookCSSColor.isCurrent(paint)
-            ? EBookCSSColor.resolve(values["color"]) ?? EBookCSSColor.resolve(inherited["color"]) ?? CGColor(gray: 0, alpha: 1)
+            ? EBookCSSColor.resolve(values["color"]) ?? EBookCSSColor.resolve(inherited["color"]) ?? RGBColor(gray: 0, alpha: 1)
             : EBookCSSColor.resolve(paint)
         guard let color, let source = lightSource(node) else { return nil }
         return Lighting(source: source, color: color, surfaceScale: Double(surface), constant: Double(constant),
@@ -2612,20 +2613,20 @@ final class EBookSVGFilters {
     }
 
     /**
-     * @brief 解析 `feFlood` 与 `feDropShadow` 的 `flood-color` 与 `flood-opacity` 属性并合并为 `CGColor`。
+     * @brief 解析 `feFlood` 与 `feDropShadow` 的 `flood-color` 与 `flood-opacity` 属性并合并为 `RGBColor`。
      *
      * @param values 图元属性字典。
      * @param inherited 从祖先继承的样式属性（含 `color` 与 `flood-opacity`）。
-     * @return 乘以最终不透明度后的 `CGColor`；颜色或不透明度非法时返回 `nil`。
+     * @return 乘以最终不透明度后的 `RGBColor`；颜色或不透明度非法时返回 `nil`。
      */
-    private static func floodColor(_ values: [String: String], inherited: [String: String]) -> CGColor? {
+    private static func floodColor(_ values: [String: String], inherited: [String: String]) -> RGBColor? {
         let paint = values["flood-color"] ?? "black"
         let color = EBookCSSColor.isCurrent(paint)
-            ? EBookCSSColor.resolve(values["color"]) ?? EBookCSSColor.resolve(inherited["color"]) ?? CGColor(gray: 0, alpha: 1)
+            ? EBookCSSColor.resolve(values["color"]) ?? EBookCSSColor.resolve(inherited["color"]) ?? RGBColor(gray: 0, alpha: 1)
             : EBookCSSColor.resolve(paint)
         let inheritedOpacity = EBookFixedPage.svgOpacity(inherited["flood-opacity"], inheriting: 1) ?? 1
         guard let color, let opacity = EBookFixedPage.svgOpacity(values["flood-opacity"], inheriting: inheritedOpacity)
         else { return nil }
-        return color.copy(alpha: color.alpha * opacity)
+        return color.withAlpha(color.alpha * opacity)
     }
 }

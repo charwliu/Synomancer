@@ -192,7 +192,7 @@ struct EBookPageView: View {
                         .allowsHitTesting(false)
                     }
                     (artworkDrawnExternally || spreadCompanion != nil || usesContinuousTableSnapshot ? Color.clear
-                        : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme)))
+                        : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
                         .contentShape(Rectangle())
                         .onTapGesture { onBlankHit?() }
                         #if os(iOS)
@@ -909,7 +909,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
             let overlay = ReaderWebPageCurl(image: snapshot(previous), covering: self)
             curl = overlay
             overlay?.reveal(snapshot(next), sweep: right ? .left : .right,
-                            paper: UIColor(cgColor: EBookTypography.background(next.layout.configuration.appearance.theme)))
+                            paper: UIColor(cgColor: EBookTypography.background(next.layout.configuration.appearance.theme).systemColor))
         }
 
         override func draw(_ rect: CGRect) {

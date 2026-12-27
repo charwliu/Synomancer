@@ -1,15 +1,16 @@
+import Foundation
+import struct GraphicsCore.RGBColor
 /**
  * @file EBookCSSColor.swift
- * @brief 将 CSS 颜色解析结果桥接为保留原始传递函数的 Core Graphics `CGColor`。
+ * @brief 将 CSS 颜色解析结果桥接为保留原始传递函数的 GraphicsCore `RGBColor`。
  */
 
 @_spi(Values) import CSS
-import CoreGraphics
 
 /**
- * @brief 电子书排版层使用的 CSS 颜色解析与 Core Graphics 色彩空间转换命名空间。
+ * @brief 电子书排版层使用的 CSS 颜色解析与 GraphicsCore 色彩空间转换命名空间。
  *
- * 将颜色传递给 Core Graphics 时保留源色彩空间的传递函数（如 sRGB、扩展 sRGB、线性 sRGB 与 Display P3）。
+ * 将颜色传递给 GraphicsCore 时保留源色彩空间的传递函数（如 sRGB、扩展 sRGB、线性 sRGB 与 Display P3）。
  */
 enum EBookCSSColor {
     /// @brief 感知色彩空间中的解析颜色类型别名（用于渐变插值等运算）。
@@ -32,32 +33,38 @@ enum EBookCSSColor {
     static func perceptual(_ source: String) -> Perceptual? { CSSColorParser.perceptual(source) }
 
     /**
-     * @brief 将 CSS 颜色字符串解析并转换为对应的 `CGColor`。
+     * @brief 将 CSS 颜色字符串解析并转换为对应的 `RGBColor`。
      *
      * @param source 原始 CSS 颜色声明字符串。
-     * @return 解析并构建成功时返回 `CGColor`；无效或无法创建色彩空间时返回 `nil`。
+     * @return 解析并构建成功时返回 `RGBColor`；无效或通道值无效时返回 `nil`。
      */
-    static func resolve(_ source: String?) -> CGColor? {
+    static func resolve(_ source: String?) -> RGBColor? {
         CSSColorParser.resolve(source).flatMap(makeColor)
     }
 
     /**
-     * @brief 根据解析出的通道分量与色彩空间构造 `CGColor`。
+     * @brief 根据解析出的通道分量与色彩空间构造 `RGBColor`。
      *
      * @param channels `CSSColorParser` 解析生成的四通道颜色值与色彩空间元数据。
-     * @return 对应色彩空间的 `CGColor`；若目标 `CGColorSpace` 创建失败则返回 `nil`。
+     * @return 对应色彩空间的 `RGBColor`；若目标 `RGBColor.Space` 创建失败则返回 `nil`。
      */
-    static func makeColor(_ channels: CSSColorParser.Channels) -> CGColor? {
-        let c = channels.rgba
-        let name: CFString
-        switch channels.space {
-        case .sRGB: return CGColor(srgbRed: c.x, green: c.y, blue: c.z, alpha: c.w)
-        case .extendedSRGB: name = CGColorSpace.extendedSRGB
-        case .linearSRGB: name = CGColorSpace.extendedLinearSRGB
-        case .displayP3: name = CGColorSpace.extendedDisplayP3
-        case .linearP3: name = CGColorSpace.extendedLinearDisplayP3
+    static func makeColor(_ channels: CSSColorParser.Channels) -> RGBColor? {
+        let space: RGBColor.Space = switch channels.space {
+        case .sRGB: .sRGB
+        case .extendedSRGB: .extendedSRGB
+        case .linearSRGB: .linearSRGB
+        case .displayP3: .displayP3
+        case .linearP3: .linearP3
         }
-        guard let space = CGColorSpace(name: name) else { return nil }
-        return CGColor(colorSpace: space, components: [c.x, c.y, c.z, c.w])
+        return RGBColor(channels.rgba, in: space)
+    }
+}
+
+extension RGBColor {
+    // Reader's original monochrome palette used a 1.8 transfer curve.
+    // Preserve its luminance when expressing these swatches in sRGB.
+    init(grayGamma18 gray: Double, alpha: Double) {
+        let linear = pow(gray, 1.8)
+        self.init(gray: linear <= 0.0031308 ? 12.92 * linear : 1.055 * pow(linear, 1 / 2.4) - 0.055, alpha: alpha)
     }
 }

@@ -6,17 +6,11 @@ import GraphicsCore
 import GraphicsCoreCG
 
 extension EBookMathLayout {
-    public init(_ expression: EBookMathExpression, family: String, size: CGFloat, color: CGColor, display: Bool,
-                bold: Bool = false, italic: Bool = false, fontFiles: [URL] = [], tokenFont: TokenFont? = nil) {
-        self.init(expression, family: family, size: size, ink: Self.mathInk(color), display: display, bold: bold,
-                  italic: italic, fontFiles: fontFiles, tokenFont: tokenFont)
-    }
-
-    private static func mathInk(_ color: CGColor) -> SRGBA {
+    private static func mathInk(_ color: RGBColor) -> SRGBA {
         (try? EBookPageArtwork.Builder.ink(color)) ?? (try! SRGBA(0, 0, 0, 0))
     }
 
-    init(_ expression: EBookMathExpression, resolvedFont: EBookFont, color: CGColor, display: Bool,
+    init(_ expression: EBookMathExpression, resolvedFont: EBookFont, color: RGBColor, display: Bool,
          tokenFont: TokenFont? = nil, embedded: [HBFonts] = []) {
         self.init(expression, resolvedFont: resolvedFont, ink: Self.mathInk(color), display: display,
                   tokenFont: tokenFont, embedded: embedded)

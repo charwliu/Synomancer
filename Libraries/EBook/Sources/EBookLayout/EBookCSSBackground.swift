@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Rect2D
 /**
  * @file EBookCSSBackground.swift
@@ -87,7 +88,7 @@ struct EBookCSSBackground {
         /// @brief 渐变长度解析使用的 `em` 基准字号。
         let em: Double
         /// @brief 渐变中解析 `currentcolor` 时使用的当前前景色。
-        let currentColor: CGColor
+        let currentColor: RGBColor
 
         /**
          * @brief 将当前背景图层的全部可见平铺瓦片绘制到上下文中。

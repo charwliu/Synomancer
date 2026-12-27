@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 import SwiftUI
 #if os(macOS)
@@ -341,8 +342,8 @@ struct ReaderReflowBookView: View {
         let footerOptionsWidth: CGFloat = hasIPadEPUBToolbar ? 0 : 48
         let position = canScrub ? session.ebookPosition : nil
         let theme = effectivePaperTheme
-        let paper = Color(cgColor: EBookTypography.background(theme))
-        let footerInk = progressInFooter ? Color(cgColor: EBookTypography.foreground(theme)) : nil
+        let paper = Color(cgColor: EBookTypography.background(theme).systemColor)
+        let footerInk = progressInFooter ? Color(cgColor: EBookTypography.foreground(theme).systemColor) : nil
         return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance
                                        && !showingPublicationPanel,
@@ -1255,7 +1256,7 @@ private struct EBookNoteEditor: View {
     @FocusState private var editorFocused: Bool
 
     var body: some View {
-        let paper = Color(cgColor: EBookTypography.background(theme))
+        let paper = Color(cgColor: EBookTypography.background(theme).systemColor)
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 Text(mark.createdAt, format: .dateTime.hour().minute())
@@ -1268,7 +1269,7 @@ private struct EBookNoteEditor: View {
                         .padding(.leading, 12)
                         .overlay(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(Color(cgColor: mark.color.epubColor(alpha: 0.75)))
+                                .fill(Color(cgColor: mark.color.epubColor(alpha: 0.75).systemColor))
                                 .frame(width: 3)
                         }
                         .accessibilityLabel(Text("Selected Text"))

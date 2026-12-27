@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 import OSLog
 import CoreTransferable
@@ -1056,7 +1057,7 @@ struct ReaderLibraryView: View {
             if let theme = request.theme {
                 excerpt
                     .presentationSizing(.fitted)
-                    .presentationBackground(Color(cgColor: EBookTypography.background(theme)))
+                    .presentationBackground(Color(cgColor: EBookTypography.background(theme).systemColor))
                     .preferredColorScheme(theme == .dark ? .dark : .light)
             } else {
                 excerpt

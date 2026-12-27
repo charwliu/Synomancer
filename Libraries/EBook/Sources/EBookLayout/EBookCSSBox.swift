@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
@@ -9,7 +10,6 @@ import struct GraphicsCore.Affine2D
 
 @_spi(Parsing) import CSS
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -275,7 +275,7 @@ struct EBookBoxBorder: Equatable {
     /// @brief 边框线型。
     let style: Style
     /// @brief 边框颜色。
-    let color: CGColor
+    let color: RGBColor
 
     /// @brief 实际参与布局占位与绘制的可见宽度（`hidden` 线型返回 `0`）。
     var visibleWidth: Double { style == .hidden ? 0 : width }
@@ -354,9 +354,9 @@ struct EBookBoxBorder: Equatable {
      * @return 有效边框的方位映射表；元素不可见或无边框时返回空字典。
      */
     static func resolve(_ style: [String: String], fallback: Double = 0,
-                        typography: () -> (em: Double, color: CGColor?)) -> [Side: Self] {
+                        typography: () -> (em: Double, color: RGBColor?)) -> [Side: Self] {
         guard style["display"] != "none", style["visibility"] != "hidden" else { return [:] }
-        var metrics: (em: Double, color: CGColor?)?
+        var metrics: (em: Double, color: RGBColor?)?
         var result: [Side: Self] = [:]
         for side in Side.allCases {
             let authored = style[Self.key(side, .style)].flatMap { Style(rawValue: $0.lowercased()) }
@@ -367,7 +367,7 @@ struct EBookBoxBorder: Equatable {
                 ?? (authored == nil && fallback > 0 ? fallback : 3)
             guard width > 0 || lineStyle == .hidden else { continue }
             let color = EBookCSSColor.resolve(style[Self.key(side, .color)])
-                ?? metrics?.color ?? CGColor(gray: 0, alpha: 1)
+                ?? metrics?.color ?? RGBColor(gray: 0, alpha: 1)
             result[side] = Self(width: width, style: lineStyle, color: color)
         }
         return result
@@ -388,13 +388,13 @@ struct EBookBoxBorder: Equatable {
      * @brief 对当前边框颜色执行提亮或变暗混色，用于渲染 `inset`/`outset`/`groove`/`ridge` 3D 样式。
      *
      * @param fraction 混色比例（正值向白色提亮，负值向黑色变暗）。
-     * @return 调色后的 sRGB `CGColor`；色彩空间转换失败时返回原色。
+     * @return 调色后的 sRGB `RGBColor`；色彩空间转换失败时返回原色。
      */
-    func shade(_ fraction: Double) -> CGColor {
-        guard let rgb = color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)?.components
+    func shade(_ fraction: Double) -> RGBColor {
+        guard let rgb = color.converted(to: .sRGB)?.channels
         else { return color }
         func mix(_ value: Double) -> Double { fraction > 0 ? value + (1 - value) * fraction : value * (1 + fraction) }
-        return CGColor(srgbRed: mix(rgb[0]), green: mix(rgb[1]), blue: mix(rgb[2]), alpha: color.alpha)
+        return RGBColor(red: mix(rgb[0]), green: mix(rgb[1]), blue: mix(rgb[2]), alpha: color.alpha)
     }
 
     /**
@@ -408,7 +408,7 @@ struct EBookBoxBorder: Equatable {
      * @return 待依次填充的 `(path, color)` 绘制项数组。
      */
     static func paints(for sides: [Side: Self], in rect: Rect2D, corners: EBookBoxCorners)
-        -> [(path: BookPath, color: CGColor)] {
+        -> [(path: BookPath, color: RGBColor)] {
         guard !sides.isEmpty, !rect.isEmpty else { return [] }
         let insets = insets(for: sides)
         let outer = corners.path(in: rect)
@@ -424,7 +424,7 @@ struct EBookBoxBorder: Equatable {
         // Divide the entire curved ring. The padding rectangle's vertices can lie in the ring.
         let inside = padding.corners.centers(in: padding.rect)
         func edge(at fraction: Double) -> BookPath { corners.inset(insets.scaled(by: fraction), in: rect) }
-        let pieces = Side.allCases.enumerated().flatMap { index, side -> [(path: BookPath, color: CGColor)] in
+        let pieces = Side.allCases.enumerated().flatMap { index, side -> [(path: BookPath, color: RGBColor)] in
             guard let border = sides[side], border.visibleWidth > 0, border.color.alpha > 0 else { return [] }
             let next = (index + 1) % outside.count
             let region = BookPath()
@@ -460,7 +460,7 @@ struct EBookBoxBorder: Equatable {
                 return [(outline.intersection(borderRing).intersection(region), border.color)]
             }
         }
-        var paints: [(path: BookPath, color: CGColor)] = []
+        var paints: [(path: BookPath, color: RGBColor)] = []
         for piece in pieces where !piece.path.isEmpty {
             if let index = paints.firstIndex(where: { $0.color == piece.color }) {
                 paints[index].path = paints[index].path.union(piece.path)

@@ -21,3 +21,26 @@ extension CGContext {
         if let box = try? GraphicsCG.rect(rect) { beginTransparencyLayer(in: box, auxiliaryInfo: auxiliaryInfo) }
     }
 }
+
+
+package extension RGBColor {
+    var platformColor: CGColor {
+        let name: CFString = switch space {
+        case .sRGB: CGColorSpace.sRGB
+        case .extendedSRGB: CGColorSpace.extendedSRGB
+        case .linearSRGB: CGColorSpace.extendedLinearSRGB
+        case .displayP3: CGColorSpace.extendedDisplayP3
+        case .linearP3: CGColorSpace.extendedLinearDisplayP3
+        }
+        if let target = CGColorSpace(name: name),
+           let color = CGColor(colorSpace: target, components: channels.indices.map({ CGFloat(channels[$0]) })) {
+            return color
+        }
+        let c = converted(to: .sRGB)?.channels ?? .zero
+        return CGColor(srgbRed: c.x, green: c.y, blue: c.z, alpha: alpha)
+    }
+}
+
+extension CGContext {
+    func setFillColor(_ color: RGBColor) { setFillColor(color.platformColor) }
+}

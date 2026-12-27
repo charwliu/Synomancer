@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import enum GraphicsCore.LineCap
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
@@ -9,13 +10,12 @@ import struct GraphicsCore.Rect2D
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 extension EBookLayout {
     package enum TableGridPaint {
-        case fill(CGColor, Rect2D)
-        case stroke(CGColor, Rect2D, Double)
+        case fill(RGBColor, Rect2D)
+        case stroke(RGBColor, Rect2D, Double)
     }
 
     /// Emits grid paint in the same fragment-local order for native drawing and page capture.
@@ -26,8 +26,8 @@ extension EBookLayout {
         let bounds = Rect2D(x: 0, y: 0, width: fragment.width, height: fragment.height)
         let lineWidth: Double = 0.65
         let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
-        let header = CGColor(gray: dark ? 0.19 : 0.86, alpha: 0.48)
-        let border = CGColor(gray: dark ? 0.7 : 0.2, alpha: 0.45)
+        let header = RGBColor(grayGamma18: dark ? 0.19 : 0.86, alpha: 0.48)
+        let border = RGBColor(grayGamma18: dark ? 0.7 : 0.2, alpha: 0.45)
         try paint(.fill(EBookTypography.background(configuration.appearance.theme), bounds))
         for cell in fragment.cells where !cell.caption && cell.rect.intersects(visible) {
             if cell.header { try paint(.fill(header, cell.rect)) }
@@ -428,7 +428,7 @@ struct EBookTableBorders {
      */
     init(table: EBookTable, children: [[Int]: [EBookChapter.Element]], css: EBookCSS,
          collapses: Bool, axes: EBookTableAxes, spacing: Size2D,
-         typography: (EBookChapter.Element) -> (em: Double, color: CGColor?)) {
+         typography: (EBookChapter.Element) -> (em: Double, color: RGBColor?)) {
         self.table = table
         self.collapses = collapses
         self.axes = axes
@@ -582,7 +582,7 @@ struct EBookTableBorders {
     }
 
     /// @brief 单条边框描边绘制指令（已转换为填充轮廓的 `BookPath` 与对应填充颜色）。
-    typealias Paint = (path: BookPath, color: CGColor)
+    typealias Paint = (path: BookPath, color: RGBColor)
 
     /**
      * @brief 生成分离边框模式下表格外框或单个单元格的边框绘制指令列表。

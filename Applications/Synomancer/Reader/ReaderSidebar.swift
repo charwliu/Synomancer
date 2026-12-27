@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 import SwiftUI
 #if os(macOS)
@@ -410,7 +411,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .menuIndicator(.hidden)
-            .foregroundStyle(Color(cgColor: EBookTypography.foreground(publicationTheme)))
+            .foregroundStyle(Color(cgColor: EBookTypography.foreground(publicationTheme).systemColor))
             .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
             .readerTitlebarControls()
             .opacity(controlsVisible ? 1 : 0)
@@ -820,7 +821,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         if current == .ai, publicationTitle != nil, usesFullReader {
             column
                 .background(.background, ignoresSafeAreaEdges: .vertical)
-                .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme)))
+                .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme).systemColor))
                 .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
         } else {
             column
@@ -832,7 +833,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         chatWidth.column(in: width) {
             panelView(.ai, close: close, showsSections: false)
         }
-        .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme)))
+        .backgroundStyle(Color(cgColor: EBookTypography.background(publicationTheme).systemColor))
         .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
     }
     #endif
@@ -1351,7 +1352,7 @@ private struct ReaderPublicationNavigator<Content: View>: View {
             #if os(macOS)
             if let popoverTheme {
                 navigationContent
-                    .background(Color(cgColor: EBookTypography.background(popoverTheme)).opacity(0.85))
+                    .background(Color(cgColor: EBookTypography.background(popoverTheme).systemColor).opacity(0.85))
             } else {
                 ReaderPublicationPanel(close: { if !deleting { close() } }) { navigationContent }
             }
@@ -1930,7 +1931,7 @@ struct ReaderBookMarkLabel: View {
                 .font(isPopover ? .system(.body, design: .serif) : nil)
                 .underline(showsColor && mark.style == .underline, color: Color(cgColor: ReaderTextMark.underlineInk))
                 .lineLimit(3)
-                .background(showsColor && mark.style != .underline ? Color(cgColor: mark.color.epubColor(alpha: 0.30)) : .clear)
+                .background(showsColor && mark.style != .underline ? Color(cgColor: mark.color.epubColor(alpha: 0.30).systemColor) : .clear)
             if !mark.note.isEmpty {
                 Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }

@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
 /**
@@ -26,7 +27,7 @@ struct EBookBoxShadow {
         /// @brief 可选的扩展半径（可正可负）。
         let spread: EBookCSSMeasurement?
         /// @brief 显式声明的阴影颜色；缺省或为 `currentcolor` 时为 `nil`。
-        let color: CGColor?
+        let color: RGBColor?
         /// @brief 是否为 `inset` 内阴影。
         let inset: Bool
 
@@ -38,7 +39,7 @@ struct EBookBoxShadow {
          */
         init?(_ source: Substring) {
             var lengths: [String] = []
-            var color: CGColor?
+            var color: RGBColor?
             var hasColor = false
             var inset = false
             var finishedLengths = false
@@ -105,7 +106,7 @@ struct EBookBoxShadow {
     /// @brief 绘制阴影前施加的裁切路径（外阴影排除边框盒内部，内阴影限制在内边距盒内部）。
     private let clip: BookPath
     /// @brief 最终解析得到的阴影颜色。
-    private let color: CGColor
+    private let color: RGBColor
     /// @brief 模糊高斯标准差（等于模糊半径的一半）。
     private let deviation: Double
 
@@ -124,10 +125,10 @@ struct EBookBoxShadow {
      * @return 按从底层到顶层排列的可绘制阴影实例数组。
      */
     static func resolve(_ value: String?, border: Rect2D, insets: EBookBoxInsets, corners: EBookBoxCorners,
-                        em: Double, viewport: Size2D, currentColor: CGColor?) -> [Self] {
+                        em: Double, viewport: Size2D, currentColor: RGBColor?) -> [Self] {
         guard let value, !border.isEmpty, let declarations = declarations(value) else { return [] }
         let padding = corners.insetGeometry(insets, in: border)
-        let defaultColor = currentColor ?? CGColor(gray: 0, alpha: 1)
+        let defaultColor = currentColor ?? RGBColor(gray: 0, alpha: 1)
         func resolve(_ length: EBookCSSMeasurement?) -> Double {
             let value = length?.resolve(relative: 0, em: em, viewport: viewport) ?? 0
             return min(32_768, max(-32_768, value))

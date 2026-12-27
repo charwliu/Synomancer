@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
@@ -342,7 +343,7 @@ final class EBookSVGGradients {
         func lastColor() -> Paint {
             var components = last.components
             components.w *= Double(opacity)
-            return CGColor(colorSpace: definition.space, components: components.indices.map { CGFloat(components[$0]) })
+            return RGBColor(components, in: definition.space.name == CGColorSpace.linearSRGB ? .linearSRGB : .sRGB)
                 .map(Paint.color) ?? .empty
         }
         if definition.stops.count == 1 { return lastColor() }
@@ -492,11 +493,11 @@ final class EBookSVGGradients {
             let color = if EBookCSSColor.isCurrent(style["stop-color"]) {
                 style["color"].flatMap { $0 == "inherit" || EBookCSSColor.isCurrent($0) ? nil : $0 } ?? inherited["color"]
             } else { style["stop-color"] }
-            let rgb = EBookCSSColor.resolve(color) ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            let rgb = EBookCSSColor.resolve(color) ?? RGBColor(red: 0, green: 0, blue: 0, alpha: 1)
             let alpha = EBookFixedPage.svgOpacity(style["stop-opacity"], inheriting: 1) ?? 1
             let position = EBookFixedPage.length(stop.attributes["offset"], relative: 1) ?? 0
             offset = max(offset, min(1, position))
-            var components = rgb.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
+            var components = rgb.converted(to: linear ? .linearSRGB : .sRGB)?.channels ?? [0, 0, 0, 1]
             components[3] *= alpha
             return Stop(position: offset, components: SIMD4(Double(components[0]), Double(components[1]),
                                                               Double(components[2]), Double(components[3])))

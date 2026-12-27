@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 import CoreGraphics
 import CryptoKit
@@ -1107,7 +1108,7 @@ struct ReaderPDFEditHistory {
 struct ReaderTextMark: Codable, Identifiable, Equatable, Sendable {
     typealias Style = LayoutDecoration.Style
     typealias Color = LayoutDecoration.Color
-    static var underlineInk: CGColor { LayoutDecoration.underlineInk }
+    static var underlineInk: CGColor { LayoutDecoration.underlineInk.systemColor }
 
     var id = UUID().uuidString
     let bookID: String

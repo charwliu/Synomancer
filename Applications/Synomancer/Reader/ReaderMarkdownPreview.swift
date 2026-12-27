@@ -1,3 +1,5 @@
+import struct GraphicsCore.RGBColor
+import EBookSystemRenderer
 import EBookLayout
 import CoreText
 import ImageIO
@@ -820,7 +822,7 @@ extension EBookMathLayout {
         let files = tokenFont == nil ? [] : Bundle.main.urls(forResourcesWithExtension: "otf",
                                                                subdirectory: "ReaderMathFonts.bundle") ?? []
         self.init(expression, family: CTFontCopyFamilyName(font) as String, size: CTFontGetSize(font),
-                  color: color, display: display, bold: traits.contains(.boldTrait),
+                  ink: (try! RGBColor(systemColor: color).boundedSRGBA()), display: display, bold: traits.contains(.boldTrait),
                   italic: traits.contains(.italicTrait), fontFiles: files, tokenFont: tokenFont.map { resolve in
             { text, style, size in resolve(text, style, size).map { CTFontCopyPostScriptName($0) as String } }
         })

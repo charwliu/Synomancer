@@ -977,7 +977,7 @@ struct EBookReadingSurface: View {
                     activeHighlightID = mark.id
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
-                        Circle().fill(Color(cgColor: mark.color.epubColor())).frame(width: 12, height: 12)
+                        Circle().fill(Color(cgColor: mark.color.epubColor().systemColor)).frame(width: 12, height: 12)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(mark.location.quote ?? String(appLocalized: "Highlighted Text")).lineLimit(2)
                             if !mark.note.isEmpty { Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
@@ -1003,7 +1003,7 @@ struct EBookReadingSurface: View {
                             hideSelectionActions()
                         } else { highlightSelection(color) }
                     } label: {
-                        Circle().fill(Color(cgColor: color.epubColor()))
+                        Circle().fill(Color(cgColor: color.epubColor().systemColor))
                             .frame(width: 19, height: 19)
                             .overlay { Circle().strokeBorder(.primary.opacity(color == mark?.color ? 0.8 : 0.18)) }
                     }
@@ -1297,8 +1297,8 @@ struct EBookReadingSurface: View {
                                  choices: [ReaderTextMark] = []) -> some View {
         let inset: CGFloat = 8
         let theme = readingTheme
-        let paper = Color(cgColor: EBookTypography.background(theme))
-        let ink = Color(cgColor: EBookTypography.foreground(theme))
+        let paper = Color(cgColor: EBookTypography.background(theme).systemColor)
+        let ink = Color(cgColor: EBookTypography.foreground(theme).systemColor)
         let shape = RoundedRectangle(cornerRadius: padMenuPage == .expanded ? 18 : 24)
         let halfWidth = min(padMenuSize.width / 2, max(0, viewport.width / 2 - inset))
         let halfHeight = min(padMenuSize.height / 2, max(0, viewport.height / 2 - inset))
@@ -1401,7 +1401,7 @@ struct EBookReadingSurface: View {
                     applyPadMarkup(to: mark, color: color)
                 } label: {
                     Circle()
-                        .fill(Color(cgColor: color.epubColor(alpha: 0.78)))
+                        .fill(Color(cgColor: color.epubColor(alpha: 0.78).systemColor))
                         .frame(width: 22, height: 22)
                         .overlay {
                             if selected { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(.black) }
@@ -2025,7 +2025,7 @@ struct EBookReadingSurface: View {
         let placements = Self.pagePlacements(layout, spread: spread, index: index)
         let canvas = placements.canvas
         guard !requireWholePage || (canvas.width <= viewport.width + 0.5 && canvas.height <= viewport.height + 0.5) else { return nil }
-        let paperColor = EBookTypography.background(layout.configuration.appearance.theme)
+        let paperColor = EBookTypography.background(layout.configuration.appearance.theme).systemColor
         let canvasOrigin = if let viewportOffset { CGPoint(x: -viewportOffset.x, y: -viewportOffset.y) }
             else { ReaderPageTurnMotion.slideCanvasOrigin(viewport: viewport, canvas: canvas,
                                                           centeredVertically: pageMode && !layout.chapter.isFixedPage) }
@@ -2059,7 +2059,7 @@ struct EBookReadingSurface: View {
     private func fixedPageCanvas(_ layout: EBookLayout, spread: EBookFixedSpread?, canvas: CGSize,
                                  placements: [PagePlacement]) -> some View {
         ZStack(alignment: .topLeading) {
-            Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme))
+            Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor)
                 .onTapGesture { session.tapBlank() }
             if spread != nil {
                 ForEach(placements, id: \.section) { placement in
@@ -2273,7 +2273,7 @@ private struct EBookTableDetail: View {
                     .frame(minWidth: geometry.size.width)
                 }
             }
-            .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme)))
+            .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
             .navigationTitle("Table")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -2419,7 +2419,7 @@ private struct EBookFormulaDetail: View, Identifiable {
                     Text(verbatim: formula.formula.description)
                 }
             }
-            .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme)))
+            .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
             .simultaneousGesture(MagnifyGesture().onEnded { adjust(by: $0.magnification) })
             .navigationTitle("Formula")
             .toolbar {

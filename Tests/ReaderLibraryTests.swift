@@ -1,3 +1,5 @@
+import struct GraphicsCore.SRGBA
+import struct GraphicsCore.RGBColor
 @testable import PDF
 @_spi(PDFText) import GraphicsCoreHB
 @_spi(PDFText) import GraphicsCoreHBCG
@@ -15109,7 +15111,7 @@ struct ReaderLibraryTests {
         } == ["尾部"])
 
         let matrix = rendered.first { $0.formula!.display }!.formula!.expression!
-        let layout = EBookMathLayout(matrix, family: "Times", size: 22, color: CGColor(gray: 0, alpha: 1), display: true)
+        let layout = EBookMathLayout(matrix, family: "Times", size: 22, ink: try! SRGBA(0, 0, 0), display: true)
         let size = CGSize(width: 180, height: 120)
         let bitmap = FormulaBitmap.make(size: size)
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
@@ -15129,9 +15131,9 @@ struct ReaderLibraryTests {
         precondition(fractions.compactMap { $0.expression?.linearText } == Array(repeating: "(1)/(2)", count: 6))
         let fonts = NoteMathFonts.bundled
         let files = Bundle.main.urls(forResourcesWithExtension: "otf", subdirectory: "ReaderMathFonts.bundle") ?? []
-        let ink = CGColor(gray: 0, alpha: 1)
+        let ink = try! SRGBA(0, 0, 0)
         let layouts = fractions.map { formula in
-            EBookMathLayout(formula.expression!, family: "Helvetica", size: 17, color: ink,
+            EBookMathLayout(formula.expression!, family: "Helvetica", size: 17, ink: ink,
                                  display: formula.usesDisplayFractionSize, fontFiles: files) { text, style, size in
                 fonts.font(for: text, style: style, size: size, bold: false).map { CTFontCopyPostScriptName($0) as String }
             }
@@ -15143,7 +15145,7 @@ struct ReaderLibraryTests {
         precondition(heights[2] == heights[4] && layouts[2].width == layouts[4].width)
         precondition(heights[0] == heights[5] && layouts[0].width == layouts[5].width)
         let automatic = EBookMathExpression.fraction(.token("1", .text), .token("2", .text), rule: 1)
-        let mathML = EBookMathLayout(automatic, family: "Helvetica", size: 17, color: ink, display: false, fontFiles: files) { text, style, size in
+        let mathML = EBookMathLayout(automatic, family: "Helvetica", size: 17, ink: ink, display: false, fontFiles: files) { text, style, size in
             fonts.font(for: text, style: style, size: size, bold: false).map { CTFontCopyPostScriptName($0) as String }
         }
         precondition(mathML.width > layouts[1].width && mathML.ascent + mathML.descent > heights[1])
@@ -15169,7 +15171,7 @@ struct ReaderLibraryTests {
         bitmap.fill(CGRect(x: 0, y: 0, width: 280, height: 120))
         let files = Bundle.main.urls(forResourcesWithExtension: "otf", subdirectory: "ReaderMathFonts.bundle") ?? []
         var selected = Set<String>()
-        let layout = EBookMathLayout(formula, family: "Helvetica", size: size, color: CGColor(gray: 0, alpha: 1), display: true, fontFiles: files) {
+        let layout = EBookMathLayout(formula, family: "Helvetica", size: size, ink: try! SRGBA(0, 0, 0), display: true, fontFiles: files) {
             text, style, tokenSize in
             guard let font = fonts.font(for: text, style: style, size: tokenSize, bold: false) else { return nil }
             precondition(CTFontGetSize(font) == tokenSize)
@@ -18399,7 +18401,7 @@ struct ReaderLibraryTests {
         }
         let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134],
                                            logicalSize: .init(width: 308, height: 134), origin: .zero)
-        func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
+        func paint(_ x: CGFloat, _ y: CGFloat) -> RGBColor? {
             paints.last(where: { $0.path.contains(.init(x: x, y: y)) })?.color
         }
         let purple = EBookCSSColor.resolve("#840096")
@@ -18803,7 +18805,7 @@ struct ReaderLibraryTests {
         precondition(invalid.allSatisfy { EBookCSSColor.resolve($0) == nil })
         precondition(EBookCSSColor.resolve("hsla(240deg 100% 50% / none)")?.alpha == 0)
         let wide = EBookCSSColor.resolve("color(display-p3-linear .5 .2 .1 / 25%)")
-        precondition(wide?.alpha == 0.25 && wide?.colorSpace?.name == CGColorSpace.extendedLinearDisplayP3)
+        precondition(wide?.alpha == 0.25 && wide?.space == .linearP3)
         let file = try makeEPUB(in: root, name: "Native fixed CSS colors", chapterMarkup: page,
                                 additionalChapters: [destination], fixedLayout: true)
         let native = await EBookSession.canOpenNative(file: file, format: .epub)
@@ -32735,7 +32737,7 @@ struct ReaderLibraryTests {
                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
             context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            context.setFillColor(EBookTypography.background(appearance.theme))
+            context.setFillColor(EBookTypography.background(appearance.theme).systemColor)
             context.fill(CGRect(origin: .zero, size: size))
             return context
         }

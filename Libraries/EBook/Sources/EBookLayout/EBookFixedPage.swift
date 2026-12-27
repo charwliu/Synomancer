@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import enum GraphicsCore.LineJoin
 import enum GraphicsCore.LineCap
 import enum GraphicsCore.FillRule
@@ -155,7 +156,7 @@ public struct EBookFixedPage {
         /// @brief 图像缺失时用于替代显示的 `alt`/无障碍文本回退内容。
         case imageAlternative(ImageAlternative)
         /// @brief 纯色矩形填充。
-        case fill(CGColor, Rect2D)
+        case fill(RGBColor, Rect2D)
         /// @brief CSS 背景图像或渐变平铺绘制数据。
         case background(EBookCSSBackground.Paint)
         /// @brief CSS 盒阴影（外阴影或内阴影）绘制数据。
@@ -231,7 +232,7 @@ public struct EBookFixedPage {
                 /// @brief 空绘制（不可见或零透明度，无需渲染）。
                 case empty
                 /// @brief 纯色填充。
-                case color(CGColor)
+                case color(RGBColor)
                 /// @brief Core Graphics 渐变着色器及其变换矩阵。
                 case shading(CGShading, Affine2D)
                 /// @brief SVG `<pattern>` 图案平铺绘制器。
@@ -415,7 +416,7 @@ public struct EBookFixedPage {
         /// @brief 沿曲线拉伸变形时的路径映射器；非拉伸文本为 `nil`。
         var warp: TextWarp? = nil
         /// @brief 经 `warp` 变形后的最终字形路径及前景色列表。
-        var warpedGlyphs: [(path: BookPath, color: CGColor)] = []
+        var warpedGlyphs: [(path: BookPath, color: RGBColor)] = []
         /// @brief 需要额外以矢量颜料（渐变、图案等）绘制的字形填充集合。
         var glyphFills: [Vector.Paint] = []
         /// @brief 位于字形主体下方绘制的描边集合。
@@ -500,10 +501,7 @@ public struct EBookFixedPage {
             } else {
                 // Bitmap glyphs cannot be detected after glyphOutlines has skipped them.
                 try glyphOutlines { path, attributes in
-                    let ink: CGColor
-                    if let value = attributes[TextAttribute.foregroundColor], CFGetTypeID(value as CFTypeRef) == CGColor.typeID {
-                        ink = value as! CGColor
-                    } else { ink = CGColor(gray: 0, alpha: 1) }
+                    let ink = attributes[TextAttribute.foregroundColor] as? RGBColor ?? RGBColor(gray: 0, alpha: 1)
                     builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(ink), path.elements))
                 }
             }
@@ -2992,9 +2990,9 @@ public struct EBookFixedPage {
          * @param element 目标章节元素。
          * @return 解析得到的字号与可选前景色。
          */
-        private func filterStyle(for element: EBookChapter.Element) -> (em: Double, color: CGColor?) {
+        private func filterStyle(for element: EBookChapter.Element) -> (em: Double, color: RGBColor?) {
             var em: Double = 16
-            var foreground: CGColor?
+            var foreground: RGBColor?
             for depth in 0...element.path.count {
                 guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { continue }
                 let style = css.declarations(for: ancestor)
@@ -3702,7 +3700,7 @@ public struct EBookFixedPage {
             if style["background-image"] != nil || style["background-color"] != nil {
                 let backgrounds = css.backgrounds(for: element)
                 let metrics = filterStyle(for: element)
-                let currentColor = metrics.color ?? CGColor(gray: 0, alpha: 1)
+                let currentColor = metrics.color ?? RGBColor(gray: 0, alpha: 1)
                 let fill = EBookCSSColor.isCurrent(style["background-color"])
                     ? currentColor : EBookCSSColor.resolve(style["background-color"])
                 if let fill, fill.alpha > 0 {
@@ -4179,7 +4177,7 @@ public struct EBookFixedPage {
                 // Use sideways glyph metrics for the invisible object marker. This makes its run
                 // position the reserved advance origin even in a native vertical HarfBuzz frame.
                 attrs[.init(TextAttribute.verticalForms as String)] = false
-                attrs[.init(TextAttribute.foregroundColor as String)] = CGColor(gray: 0, alpha: 0)
+                attrs[.init(TextAttribute.foregroundColor as String)] = RGBColor(gray: 0, alpha: 0)
                 attrs[.ebookAttachmentMetrics] = metricsBox
                 projected.append(NSAttributedString(string: "\u{fffc}", attributes: attrs))
                 boxes.append(.init(child: child, bounds: bounds, allocation: allocation, margins: margins,
@@ -4378,7 +4376,7 @@ public struct EBookFixedPage {
             for part in parts {
                 try Task.checkCancellation()
                 let itemStyle = part.style
-                let metrics: (em: Double, color: CGColor?) = part.element.map { filterStyle(for: $0) } ?? (em, nil)
+                let metrics: (em: Double, color: RGBColor?) = part.element.map { filterStyle(for: $0) } ?? (em, nil)
                 let font = metrics.em
                 let itemMode = EBookWritingMode.authored(EBookWritingMode.cssValue(in: itemStyle)) ?? mode
                 let itemAxes = EBookTableAxes(mode: itemMode, rightToLeft: part.element.map {
@@ -5149,7 +5147,7 @@ public struct EBookFixedPage {
             guard element.name == "body", element.path.count == 1,
                   let root = textLayout.chapter.elements.first, root.name == "html" else { return false }
             let value = css.declarations(for: root)["background-color"]
-            let color = EBookCSSColor.isCurrent(value) ? filterStyle(for: root).color ?? CGColor(gray: 0, alpha: 1)
+            let color = EBookCSSColor.isCurrent(value) ? filterStyle(for: root).color ?? RGBColor(gray: 0, alpha: 1)
                 : EBookCSSColor.resolve(value)
             return (color?.alpha ?? 0) == 0 && css.backgrounds(for: root).layers.isEmpty
         }
@@ -5962,7 +5960,7 @@ public struct EBookFixedPage {
             }
             let value = EBookCSSColor.isCurrent(paint) ? currentColor ?? "black" : paint
             guard let color = EBookCSSColor.resolve(value) else { return nil }
-            return .color(color.copy(alpha: color.alpha * opacity) ?? color)
+            return .color(color.withAlpha(color.alpha * opacity) ?? color)
         }
 
         /**
@@ -7733,11 +7731,10 @@ public struct EBookFixedPage {
                                                 pageTransform: transform, advanceBounds: extent.minX...extent.maxX,
                                                 readingAdvance: enclosing.isNull ? advance : enclosing.midX + shift)
                             var positioned = PositionedText(baseline: .zero, transform: .identity, cluster: cluster)
-                            var glyphs: [(BookPath, CGColor)] = []
+                            var glyphs: [(BookPath, RGBColor)] = []
                             try positioned.glyphOutlines(bitmapClips: bitmapClips) { outline, attributes in
-                                let value = attributes[TextAttribute.foregroundColor] as AnyObject?
-                                let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
-                                glyphs.append((warp.outline(outline), color ?? CGColor(gray: 0, alpha: 1)))
+                                let color = attributes[TextAttribute.foregroundColor] as? RGBColor
+                                glyphs.append((warp.outline(outline), color ?? RGBColor(gray: 0, alpha: 1)))
                             }
                             if !glyphs.isEmpty {
                                 positioned.warp = warp

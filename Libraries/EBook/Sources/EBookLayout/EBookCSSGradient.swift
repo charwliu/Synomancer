@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
@@ -117,8 +118,8 @@ struct EBookCSSGradient {
     private enum StopColor {
         /// @brief 动态继承元素的 `currentcolor`。
         case current
-        /// @brief 已解析的绝对 `CGColor`。
-        case value(CGColor)
+        /// @brief 已解析的绝对 `RGBColor`。
+        case value(RGBColor)
         /// @brief 保留原始缺失通道信息的 Oklab/Oklch 感知颜色。
         case perceptual(EBookCSSColor.Perceptual)
     }
@@ -207,12 +208,12 @@ struct EBookCSSGradient {
         }
 
         /// @brief 将色标颜色转换到插值前工作空间时使用的中间色彩空间。
-        var inputSpace: CGColorSpace {
+        var inputSpace: RGBColor.Space {
             switch self {
-            case .srgb: return CGColorSpace(name: CGColorSpace.extendedSRGB)!
-            case .linearSRGB, .oklab, .oklch: return CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
-            case .p3: return CGColorSpace(name: CGColorSpace.extendedDisplayP3)!
-            case .linearP3: return outputSpace
+            case .srgb: return .extendedSRGB
+            case .linearSRGB, .oklab, .oklch: return .linearSRGB
+            case .p3: return .displayP3
+            case .linearP3: return .linearP3
             }
         }
 
@@ -238,8 +239,8 @@ struct EBookCSSGradient {
          * @param space 目标中间输入色彩空间。
          * @return 插值工作空间中的 `(c0, c1, c2, alpha)` 分量向量。
          */
-        func components(_ stop: StopColor, currentColor: CGColor, space: CGColorSpace) -> SIMD4<Double> {
-            let source: CGColor
+        func components(_ stop: StopColor, currentColor: RGBColor, space: RGBColor.Space) -> SIMD4<Double> {
+            let source: RGBColor
             switch stop {
             case .current: source = currentColor
             case .value(let value): source = value
@@ -248,8 +249,7 @@ struct EBookCSSGradient {
                 guard let color = value.rgb.flatMap(EBookCSSColor.makeColor) else { return .zero }
                 source = color
             }
-            guard let values = source.converted(to: space, intent: .defaultIntent, options: nil)?.components,
-                  values.count == 4 else { return .zero }
+            guard let values = source.converted(to: space)?.channels else { return .zero }
             var axes = SIMD3<Double>(values[0], values[1], values[2])
             if perceptual {
                 axes = EBookCSSColor.Perceptual.lab(fromLinearSRGB: axes)
@@ -650,7 +650,7 @@ struct EBookCSSGradient {
      * @param currentColor 当前元素的 `currentcolor`。
      * @return 构建完成的色带求值器。
      */
-    private func ramp(distance: Double, em: Double, currentColor: CGColor) -> Ramp {
+    private func ramp(distance: Double, em: Double, currentColor: RGBColor) -> Ramp {
         var offsets = stops.map { $0.position?.position(distance: distance, em: em) }
         CSSSyntax.distributeStops(&offsets)
         let space = interpolation.inputSpace
@@ -679,7 +679,7 @@ struct EBookCSSGradient {
      * @param currentColor 当前元素的 `currentcolor`。
      * @param pixelLimit 圆锥渐变光栅化允许的最大像素总数预算。
      */
-    func draw(in context: CGContext, rect: Rect2D, em: Double, currentColor: CGColor, pixelLimit: Int) {
+    func draw(in context: CGContext, rect: Rect2D, em: Double, currentColor: RGBColor, pixelLimit: Int) {
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite, !Task.isCancelled else { return }
         let space = interpolation.outputSpace
         context.saveGState()

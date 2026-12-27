@@ -1,4 +1,4 @@
-import CoreGraphics
+import GraphicsCore
 @testable import EBookLayout
 import EBookStyles
 import XCTest
@@ -7,13 +7,13 @@ final class CSSValuesTests: XCTestCase {
     func testReaderColorsPreserveNativeSpaces() throws {
         XCTAssertTrue(EBookCSSColor.isCurrent(" CurrentColor "))
         XCTAssertNil(EBookCSSColor.resolve("currentColor"))
-        XCTAssertEqual(EBookCSSColor.resolve("rgb(255 0 0 / .5)"), CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
+        XCTAssertEqual(EBookCSSColor.resolve("rgb(255 0 0 / .5)"), RGBColor(red: 1, green: 0, blue: 0, alpha: 0.5))
         let wide = try XCTUnwrap(EBookCSSColor.resolve("color(display-p3-linear .5 .2 .1 / 25%)"))
-        XCTAssertEqual(wide.colorSpace?.name, CGColorSpace.extendedLinearDisplayP3)
-        XCTAssertEqual(wide.components, [0.5, 0.2, 0.1, 0.25])
+        XCTAssertEqual(wide.space, .linearP3)
+        XCTAssertEqual(wide.channels, [0.5, 0.2, 0.1, 0.25])
         let gray = try XCTUnwrap(EBookCSSColor.resolve("oklch(50% 0 none)"))
-        XCTAssertEqual(gray.colorSpace?.name, CGColorSpace.extendedLinearSRGB)
-        XCTAssertEqual(try XCTUnwrap(gray.components?.first), 0.125, accuracy: 1e-6)
+        XCTAssertEqual(gray.space, .linearSRGB)
+        XCTAssertEqual(gray.channels.x, 0.125, accuracy: 1e-6)
     }
 
     func testReaderMeasurementsPreserveContextAndLimits() throws {

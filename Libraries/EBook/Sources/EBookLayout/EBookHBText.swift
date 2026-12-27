@@ -111,7 +111,7 @@ struct EBookHBText {
         style.underline = (attributes[.ebookUnderline] as? NSNumber)?.boolValue == true
         if let ink = attributes[.ebookMathInk] as? SRGBA {
             style.foreground = try ColorValue(ink.components, in: .sRGB)
-        } else if let color = attributes[.ebookForeground] as! CGColor? {
+        } else if let color = attributes[.ebookForeground] as? RGBColor {
             style.foreground = try ColorValue(EBookPageArtwork.Builder.ink(color).components, in: .sRGB)
         }
         style.paragraph = (attributes[.ebookHBParagraph] as? EBookHBParagraph)?.style

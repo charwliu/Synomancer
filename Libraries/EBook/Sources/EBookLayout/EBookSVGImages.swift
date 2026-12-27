@@ -1,3 +1,4 @@
+import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
 /**
@@ -269,7 +270,7 @@ public final class EBookSVGImages {
      * @return 渲染生成的预览位图；若资源不可用、尺寸非法或任务已取消则返回 `nil`。
      */
     public func preview(_ reference: EBookReference, fitting limit: Size2D = Size2D(width: 2048, height: 2048),
-                 background: CGColor? = nil) -> CGImage? {
+                 background: RGBColor? = nil) -> CGImage? {
         guard let size = size(of: reference), size.width > 0, size.height > 0 else { return nil }
         let scale = min(limit.width / size.width, limit.height / size.height)
         guard scale.isFinite, scale > 0 else { return nil }

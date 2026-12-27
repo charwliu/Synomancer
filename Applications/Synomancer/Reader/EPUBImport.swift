@@ -44,7 +44,7 @@ enum EPUBImport {
     private static func preview(_ reference: EBookReference, in package: EPUBPackage) -> Data? {
         if package.isSVGImage(reference) {
             return EBookSVGImages(publication: package).preview(reference,
-                fitting: ReaderPublicationMetadata.maximumCoverSize.bookSize, background: CGColor(gray: 1, alpha: 1))
+                fitting: ReaderPublicationMetadata.maximumCoverSize.bookSize, background: .init(gray: 1, alpha: 1))
                 .flatMap(ReaderPublicationMetadata.encodeCoverPreview)
         }
         if let document = package.resources.values.first(where: {

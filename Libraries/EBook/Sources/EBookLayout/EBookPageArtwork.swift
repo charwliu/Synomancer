@@ -148,18 +148,13 @@ package struct EBookPageArtwork: Sendable {
             commands.append(.clip(path.elements))
         }
 
-        mutating func fill(_ color: CGColor, in rect: Rect2D) throws {
+        mutating func fill(_ color: RGBColor, in rect: Rect2D) throws {
             guard !rect.isEmpty else { return }
             commands.append(.fill(try Self.ink(color), rect))
         }
 
-        static func ink(_ color: CGColor) throws -> SRGBA {
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let components = color.converted(to: space, intent: .defaultIntent, options: nil)?.components,
-                  components.count == 4, components.allSatisfy(\.isFinite) else { throw ArtworkError.unsupported }
-            // The snapshot targets bounded sRGB on both backends.
-            let rgba = components.map { min(1, max(0, $0)) }
-            return try SRGBA(rgba[0], rgba[1], rgba[2], rgba[3])
+        static func ink(_ color: RGBColor) throws -> SRGBA {
+            try color.boundedSRGBA()
         }
 
         mutating func strike(_ glyph: GlyphImage, in rect: Rect2D) throws {

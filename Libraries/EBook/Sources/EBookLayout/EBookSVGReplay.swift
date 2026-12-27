@@ -96,7 +96,7 @@ package enum EBookSVGReplay {
             let path = part.path.elements
             guard path.count <= budget else { return nil }
             budget -= path.count
-            fills.append((path, try GraphicsCG.color(color), rule))
+            fills.append((path, try color.boundedSRGBA(), rule))
         }
         guard !fills.isEmpty else { return nil }
         // Pad the clip so fractional antialiased edges are covered only once.

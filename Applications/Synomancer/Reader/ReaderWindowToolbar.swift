@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 #if os(macOS)
 import AppKit
@@ -100,7 +101,7 @@ struct ReaderWindowReadingChrome<Tabs: View>: ViewModifier {
     }
 
     private var ebookPaper: CGColor? {
-        ebookTheme.map(EBookTypography.background)
+        ebookTheme.map { EBookTypography.background($0).systemColor }
     }
 
     private var toolbarBackground: AnyShapeStyle {
