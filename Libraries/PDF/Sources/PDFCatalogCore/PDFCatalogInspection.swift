@@ -8,6 +8,7 @@ public struct PDFCatalogInspection: Sendable {
     public private(set) var allowsEditing = false
     public private(set) var hasLibraryAnnotations = false
     public private(set) var linksOnly = false
+    public private(set) var calculation: PDFFormCalculation?
 
     public init(_ document: CGPDFDocument) throws {
         try Task.checkCancellation()
@@ -25,7 +26,11 @@ public struct PDFCatalogInspection: Sendable {
                 guard CGPDFDictionaryGetInteger(form, "SigFlags", &flags), flags == 0 else { return }
             }
             if present(form, "CO") {
-                guard let order = array(form, "CO"), CGPDFArrayGetCount(order) == 0 else { return }
+                guard let order = array(form, "CO") else { return }
+                if CGPDFArrayGetCount(order) > 0 {
+                    guard let plan = try CalculationScan(form, order) else { return }
+                    scan.calculation = plan
+                }
             }
             if present(form, "Fields") {
                 guard let fields = array(form, "Fields"), try scan.fields(fields, depth: 0) else { return }
@@ -49,10 +54,15 @@ public struct PDFCatalogInspection: Sendable {
                 case "Link": break
                 case "Widget":
                     forms = true
-                    guard try scan.widget(item) else { return }
+                    guard try scan.widget(item, page: index, index: i) else { return }
                 default: hasLibraryAnnotations = true
                 }
             }
+        }
+        if let plan = scan.calculation {
+            // Calculated documents permit only validated field transactions.
+            calculation = plan.completed
+            return
         }
         allowsEditing = true
         linksOnly = !forms && !hasLibraryAnnotations
@@ -83,6 +93,7 @@ private func name(_ d: Dict, _ key: String) -> String? {
 }
 
 private struct FormScan {
+    var calculation: CalculationScan?
     var remaining = 100_000
     var visited = Set<Dict>()
 
@@ -105,7 +116,8 @@ private struct FormScan {
         return true
     }
 
-    mutating func widget(_ item: Dict) throws -> Bool {
+    mutating func widget(_ item: Dict, page: Int, index: Int) throws -> Bool {
+        if calculation != nil, calculation?.record(item, page: page, index: index) != true { return false }
         var field = item
         var chain = Set<Dict>()
         while chain.count < 64 {
@@ -128,6 +140,7 @@ private struct FormScan {
         if present(field, "A") {
             guard let direct = dictionary(field, "A"), try action(direct) else { return false }
         }
+        if calculation?.approved.contains(field) == true { return true }
         return try checkActions(field)
     }
 
@@ -159,5 +172,126 @@ private struct FormScan {
                   try action(next, depth: depth + 1) else { return false }
         }
         return true
+    }
+}
+
+/// Only data survives the scan. Field addresses are checked again on reopen.
+public struct PDFFormCalculation: Equatable, Sendable {
+    public struct Address: Hashable, Sendable {
+        public let page: Int
+        public let index: Int
+        public init(page: Int, index: Int) {
+            self.page = page
+            self.index = index
+        }
+    }
+    public struct Step: Equatable, Sendable {
+        public let field: String
+        public let formula: PDFFormula
+    }
+    public let fields: [String: Address]
+    public let steps: [Step]
+    public let numericInputs: Set<String>
+
+    public func accepts(_ value: String, for field: String) -> Bool {
+        if !numericInputs.contains(field) || value.isEmpty { return true }
+        let decimal = #/[+-]?(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})/#
+        return value.utf8.count <= 30 && value.wholeMatch(of: decimal) != nil
+    }
+
+    public func results(for input: [String: String]) -> [String: String]? {
+        guard let evaluator = PDFFormula.evaluator() else { return nil }
+        var values = input
+        var results = [String: String]()
+        for step in steps {
+            let value = step.formula.value(fields: values, current: values[step.field] ?? "", evaluator: evaluator)
+            // Undefined results clear the visible field but must not feed zero to another step.
+            values[step.field] = value
+            results[step.field] = value ?? ""
+        }
+        return results
+    }
+}
+
+private struct CalculationScan {
+    var approved = Set<Dict>()
+    var widgets = [Dict: String]()
+    var addresses = [String: PDFFormCalculation.Address]()
+    var steps = [PDFFormCalculation.Step]()
+    var numeric = Set<String>()
+
+    private static func script(_ actions: Dict, _ key: String) -> String? {
+        guard let action = dictionary(actions, key), name(action, "S") == "JavaScript",
+              !present(action, "Next") else { return nil }
+        var text: CGPDFStringRef?
+        if CGPDFDictionaryGetString(action, "JS", &text), let text, CGPDFStringGetLength(text) <= 4096 {
+            return (CGPDFStringCopyTextString(text) as String?)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var stream: CGPDFStreamRef?
+        var format = CGPDFDataFormat.raw
+        guard CGPDFDictionaryGetStream(action, "JS", &stream), let stream,
+              let data = CGPDFStreamCopyData(stream, &format) as Data?, format == .raw, data.count <= 4096 else { return nil }
+        let unicode = data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE])
+        return String(data: data, encoding: unicode ? .utf16 : .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    init?(_ form: Dict, _ order: CGPDFArrayRef) throws {
+        guard (1...64).contains(CGPDFArrayGetCount(order)), let fields = array(form, "Fields"),
+              (1...4096).contains(CGPDFArrayGetCount(fields)), let evaluator = PDFFormula.evaluator() else { return nil }
+        var names = Set<String>()
+        var outputs = [Dict: PDFFormCalculation.Step]()
+        for i in 0..<CGPDFArrayGetCount(fields) {
+            try Task.checkCancellation()
+            var entry: Dict?
+            var key: CGPDFStringRef?
+            var flags = 0
+            guard CGPDFArrayGetDictionary(fields, i, &entry), let entry,
+                  name(entry, "FT") == "Tx", !present(entry, "Parent"), !present(entry, "A"),
+                  CGPDFDictionaryGetString(entry, "T", &key), let key, CGPDFStringGetLength(key) <= 1024,
+                  let title = CGPDFStringCopyTextString(key) as String?, !title.isEmpty,
+                  names.insert(title).inserted else { return nil }
+            if present(entry, "Ff") {
+                guard CGPDFDictionaryGetInteger(entry, "Ff", &flags), flags >= 0,
+                      flags & (8192 | 1_048_576 | 16_777_216 | 33_554_432) == 0 else { return nil }
+            }
+            var widget = entry
+            if present(entry, "Kids") {
+                var child: Dict?
+                guard let kids = array(entry, "Kids"), CGPDFArrayGetCount(kids) == 1,
+                      CGPDFArrayGetDictionary(kids, 0, &child), let child, dictionary(child, "Parent") == entry,
+                      !["T", "FT", "Ff", "V", "A", "AA", "Kids"].contains(where: { present(child, $0) }) else { return nil }
+                widget = child
+            }
+            guard name(widget, "Subtype") == "Widget", widgets.updateValue(title, forKey: widget) == nil else { return nil }
+            if present(entry, "AA") {
+                guard let actions = dictionary(entry, "AA"), CGPDFDictionaryGetCount(actions) == 1 else { return nil }
+                if let source = Self.script(actions, "C"), outputs.count < 64,
+                   let formula = PDFFormula(source, evaluator: evaluator) {
+                    outputs[entry] = .init(field: title, formula: formula)
+                } else if Self.script(actions, "K") == #"AFNumber_Keystroke(2, 0, 0, 0, "", true);"# {
+                    numeric.insert(title)
+                } else { return nil }
+                approved.insert(entry)
+            }
+        }
+        for i in 0..<CGPDFArrayGetCount(order) {
+            var field: Dict?
+            guard CGPDFArrayGetDictionary(order, i, &field), let field,
+                  let step = outputs.removeValue(forKey: field), step.formula.dependencies.isSubset(of: names)
+            else { return nil }
+            steps.append(step)
+        }
+        guard outputs.isEmpty else { return nil }
+    }
+
+    mutating func record(_ widget: Dict, page: Int, index: Int) -> Bool {
+        guard let title = widgets.removeValue(forKey: widget) else { return false }
+        addresses[title] = .init(page: page, index: index)
+        return true
+    }
+
+    var completed: PDFFormCalculation? {
+        guard widgets.isEmpty else { return nil }
+        return PDFFormCalculation(fields: addresses, steps: steps, numericInputs: numeric)
     }
 }

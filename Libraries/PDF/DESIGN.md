@@ -376,9 +376,15 @@ import PDF
 
 原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
-[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，仅依赖 Core Graphics 和 Foundation。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接、静态表单控件或没有批注的 PDF 不再需要 PDFKit 迁移。混有便签、图形、文字标记或未知批注的普通文档仍走原有迁移流程，保留批注标识和历史记录。
+[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，使用 Core Graphics、Foundation 和 JavaScriptCore。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接、静态表单控件或没有批注的 PDF 不再需要 PDFKit 迁移。混有便签、图形、文字标记或未知批注的普通文档仍走原有迁移流程，保留批注标识和历史记录。
 
-检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、计算顺序、脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
+检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、无法解析的计算顺序、未支持的脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
+
+[计算表单](../PDFMVGRenderer/Sources/PDFPageProgram/FormTransaction.swift) 支持最多 64 步 CO 计算，要求每个具名顶层文本字段只有一个页面控件。可使用合并控件或单独的子控件。检查字段与页面的对应关系，确认字段名称唯一、公式引用存在、所有计算动作都在 CO 中。仅运行应用内置的 [PDFFormula 解析器](Sources/PDFCatalogCore/PDFFormula.swift)，将 PDF 中的表达式作为数据传入。支持受限算术、字段引用、汇总函数、定点格式和两位小数输入检查。其他动作、密码控件、共享控件及复杂层级的计算表单保持只读。
+
+计算表单只允许填写输入字段。保存前按 CO 顺序更新结果和外观，重新读取并核对字段位置、公式和全部字段值，成功后发布单次可撤销修订。编辑器拒绝直接修改结果、旋转、页面重组、正文纠错和 OCR 写入。普通表单保留原有编辑能力。
+
+[批量脚本](../../Applications/Synomancer/Reader/ReaderPDFScript.swift) 通过独立编辑器读取可见文本字段、写权限和页面方向。仅用户主动运行的脚本获得独立上下文。预览生成候选文件，导出复用已核对的字节，源文件保持不变。脚本不接收隐藏控件和密码值。增量副本仍包含历史字节。运行 `bash Tests/run-pdf-independent.sh` 通过独立脚本客户端核对两次填写、预览、导出和链接依赖，宿主的 `--pdf-calculated-form` 同时验证旧阅读器的互操作性。
 
 [独立阅读器打印](../PDFMVGRenderer/Sources/PDFMVGRenderer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。无法生成所需外观或无法安全合并时报告错误。
 

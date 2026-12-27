@@ -30,7 +30,7 @@ struct ViewerLink: View {
         case nil:
             if existing != nil { Text("Unsupported link destination") }
         }
-        if model.current?.editor != nil {
+        if model.current?.canEditPages == true {
             TextField("Physical page number or HTTP(S) address", text: $address)
                 .textFieldStyle(.roundedBorder)
                 .onAppear {

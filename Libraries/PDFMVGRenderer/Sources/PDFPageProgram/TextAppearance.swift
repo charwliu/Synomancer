@@ -143,15 +143,18 @@ extension PDFObjectStore {
 
     /// Change a single terminal field. For a shared field, changing only
     /// one widget's appearance would leave the others stale, so reject it.
-    func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?) throws -> Data {
+    func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
+                     validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
+        // Only the validated calculation transaction can write derived outputs.
+        let approved = derived || validatedNumeric
         let widget = try dictionary(value)
-        guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, widget["AA"] == nil,
+        guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, approved || widget["AA"] == nil,
             widget["F"] == nil || (widget["F"]?.integer ?? -1) & 0x2e3 == 0
         else {
             throw PDFUnsupported("locked or scripted widget")
         }
         let info = try WidgetInfo(item)
-        guard !info.field.readOnly else { throw PDFUnsupported("protected field") }
+        guard approved || !info.field.readOnly else { throw PDFUnsupported("protected field") }
         var inherited = widget
         let parent = widget["Parent"]?.reference
         let owner: PDFDictionary
@@ -169,7 +172,7 @@ extension PDFObjectStore {
             owner = widget
         }
         let flags = try inherited["Ff"].map { try require($0.integer) } ?? 0
-        guard flags >= 0, flags & 1 == 0, inherited["AA"] == nil, inherited["A"] == nil else {
+        guard flags >= 0, derived || flags & 1 == 0, approved || inherited["AA"] == nil, inherited["A"] == nil else {
             throw PDFUnsupported("read-only field")
         }
         var patch = [String: Data]()

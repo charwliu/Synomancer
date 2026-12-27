@@ -39,6 +39,7 @@ struct ViewerRevision: Sendable {
     let numbering: ViewerNumbering
     let copy: PDFCopy
     let canUndo, canRedo: Bool
+    var canEditPages: Bool { editor != nil && editor?.formInputs == nil }
 
     static func open(_ file: URL, access: PDFViewerFileAccess? = nil, password: String? = nil) async throws -> Self {
         let data: Data

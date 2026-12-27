@@ -37,6 +37,7 @@ public struct PDFOCRLine: Sendable {
 
 extension PDFEditingDocument {
     public func addOCR(_ lines: [PDFOCRLine], page: Int, expected: UUID) throws {
+        guard calculation == nil else { throw PDFUnsupported("calculated form") }
         guard expected == revision else { throw PDFUnsupported("stale OCR result") }
         let candidate = try PDFOCRTextLayer.write(into: data, pages: [page: lines])
         try publish(candidate)

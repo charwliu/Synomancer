@@ -229,7 +229,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 Menu {
                     Picker("Tool", selection: $tool) {
                         ForEach(ViewerTool.allCases.filter {
-                            $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.editor != nil)
+                            $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.canEditPages)
                         }, id: \.self) { item in
                             Label(item.title, systemImage: item.rawValue).tag(item)
                         }
@@ -238,7 +238,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     Label(tool.title, systemImage: tool.rawValue)
                 }
                 Menu {
-                    if revision.editor != nil {
+                    if revision.canEditPages {
                         Button("Highlight") { model.mark(.highlight) }
                         Button("Underline") { model.mark(.underline) }
                         Button("Squiggly underline") { model.mark(.squiggly) }
@@ -256,7 +256,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 } label: {
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
-                if revision.editor != nil {
+                if revision.canEditPages {
                     Button {
                         showCorrections = true
                     } label: {
@@ -286,25 +286,27 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     #endif
                 }
                 if revision.editor != nil {
-                    Button {
-                        model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
-                    } label: {
-                        Label("Rotate", systemImage: "rotate.right")
-                    }
-                    Menu {
-                        if let recognize, revision.reader.allowsCopying {
-                            Button("Recognize page text", systemImage: "text.viewfinder") {
-                                model.recognizePage(using: recognize)
-                            }
+                    if revision.canEditPages {
+                        Button {
+                            model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
+                        } label: {
+                            Label("Rotate", systemImage: "rotate.right")
                         }
-                        Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
-                        Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
-                        Button("Duplicate page") { model.organize(.duplicate) }
-                        Button("Insert blank page after") { model.organize(.insertBlank) }
-                        Button("Delete page", role: .destructive) { model.organize(.delete) }
-                            .disabled(revision.reader.count <= 1)
-                    } label: {
-                        Label("Organize pages", systemImage: "rectangle.stack")
+                        Menu {
+                            if let recognize, revision.reader.allowsCopying {
+                                Button("Recognize page text", systemImage: "text.viewfinder") {
+                                    model.recognizePage(using: recognize)
+                                }
+                            }
+                            Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
+                            Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
+                            Button("Duplicate page") { model.organize(.duplicate) }
+                            Button("Insert blank page after") { model.organize(.insertBlank) }
+                            Button("Delete page", role: .destructive) { model.organize(.delete) }
+                                .disabled(revision.reader.count <= 1)
+                        } label: {
+                            Label("Organize pages", systemImage: "rectangle.stack")
+                        }
                     }
                     Button {
                         model.change { editor, _ in await editor.undo() }
@@ -451,7 +453,8 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                         .textSelection(.disabled)
                 } else if let field = item.field {
                     Text(field.name)
-                    if field.type == "Tx", !field.password, !field.readOnly {
+                    let writable = model.current?.editor?.formInputs?.contains(field.name) ?? !field.readOnly
+                    if field.type == "Tx", !field.password, writable {
                         TextEditor(text: $model.draft).frame(minHeight: 100)
                         Button("Update field") {
                             model.edit([.init(page: page, action: .setText(index: item.id, value: model.draft))])
@@ -466,7 +469,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     } else {
                         Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
                     }
-                } else if item.supportsEditing {
+                } else if item.supportsEditing, model.current?.canEditPages == true {
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
                         Button("Delete", role: .destructive) {

@@ -122,6 +122,7 @@ extension PDFEditingDocument {
     }
 
     public func correct(_ target: PDFBodyRun, text: String) throws {
+        guard calculation == nil else { throw PDFUnsupported("calculated form") }
         guard target.revision == revision, text != target.text, text.utf8.count <= 4096 else {
             throw PDFUnsupported("unchanged or stale body text")
         }

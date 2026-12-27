@@ -261,6 +261,8 @@ public enum PDFPageOperation: Sendable {
 /// Each apply is an all-or-nothing revision. Saving preserves the original
 /// objects and appends a revision, so this must never be used for redaction.
 public actor PDFEditingDocument {
+    nonisolated let calculation: PDFFormCalculation?
+    public nonisolated let formInputs: Set<String>?
     private var source: Data
     private var history = [Int]()
     private var redoStack = [Data]()
@@ -268,7 +270,16 @@ public actor PDFEditingDocument {
 
     public init(data: Data) throws {
         let document = try Self.open(data)
-        guard try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
+        let inspection = try PDFCatalogInspection(document)
+        calculation = inspection.calculation
+        if let plan = inspection.calculation {
+            do { formInputs = try PDFFormSnapshot(document, calculation: plan).writable }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw PDFReadOnly() }
+        } else {
+            guard inspection.allowsEditing else { throw PDFReadOnly() }
+            formInputs = nil
+        }
         source = data.startIndex == 0 ? data : Data(data)
     }
 
@@ -301,6 +312,10 @@ public actor PDFEditingDocument {
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
+        let transaction = try calculation.map { plan in
+            try PDFFormSnapshot(doc, calculation: plan).expanded(commands)
+        }
+        let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
         for (number, edits) in Dictionary(grouping: commands, by: \.page) {
             guard (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
@@ -345,7 +360,10 @@ public actor PDFEditingDocument {
                     let updated: Data
                     switch edit.action {
                     case .setText(_, let value):
-                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: value, checked: nil)
+                        let title = try WidgetInfo(entry).field.name
+                        let output = calculation?.steps.contains { $0.field == title } == true
+                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: value, checked: nil,
+                            validatedNumeric: calculation?.numericInputs.contains(title) == true, derived: output)
                     case .setChecked(_, let value):
                         updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: value)
                     default: throw PDFUnsupported("field action")
@@ -445,11 +463,17 @@ public actor PDFEditingDocument {
                 throw PDFUnsupported("reopen page edit")
             }
         }
+        if let transaction {
+            guard try PDFCatalogInspection(reopened).calculation == calculation,
+                  try PDFFormSnapshot(reopened, calculation: calculation).values == transaction.values else {
+                throw PDFUnsupported("reopen calculated fields")
+            }
+        }
         try publish(candidate)
     }
 
     public func organize(_ operation: PDFPageOperation, page: Int, expected: UUID) throws {
-        guard revision == expected else { throw PDFUnsupported("stale edit") }
+        guard calculation == nil, revision == expected else { throw PDFUnsupported("stale edit") }
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count, (1...doc.numberOfPages).contains(page),

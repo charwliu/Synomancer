@@ -38878,6 +38878,17 @@ struct ReaderLibraryTests {
             let output = try await runner.export(plan)
             let original = try Data(contentsOf: url)
             precondition(original == bytes)
+            precondition(output.starts(with: bytes))
+            let independent = try PDFEditingDocument(data: output)
+            let snapshot = try await independent.formSnapshot()
+            precondition(snapshot.writable == ["A", "B"] && !snapshot.canRotate)
+            precondition(snapshot.values["Total"] == "20" && snapshot.values["Tax"] == "1.00")
+            let next = try snapshot.edits(["A": "32"])
+            try await independent.apply(next, expected: independent.revision)
+            let second = try await PDFEditingDocument(data: independent.data).formSnapshot()
+            precondition(second.values["Total"] == "40" && second.values["Tax"] == "2.00")
+            let repeated = try await runner.export(plan)
+            precondition(repeated == output)
             let reopened = PDFDocument(data: output)!
             let rule = ReaderPDFEditing.formCalculation(in: reopened)!
             precondition(rule.steps.map(\.field) == calculations.map(\.0))

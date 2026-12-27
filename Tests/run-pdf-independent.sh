@@ -32,7 +32,11 @@ xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDFCata
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
     Tests/PDFRecognitionCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFRecognitionCheck"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck}; do
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFScript.swift \
+    Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
+    Tests/PDFScriptCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFScriptCheck"
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -40,6 +44,7 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognit
         exit 1
     fi
 done
+"$bin/PDFScriptCheck" "$out" "${files[@]}"
 "$bin/PDFCatalogCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
@@ -68,6 +73,13 @@ if (len(form["fields"]) != 2 or fields["label"]["value"] != "u:表单"
         or fields["flag"]["value"] != "/Accept" or fields["flag"]["annotation"]["appearancestate"] != "/Accept"):
     raise SystemExit("Saved form value, alignment or checkbox state changed")
 print("Verified inherited text and checkbox state")
+
+invoice = Path(sys.argv[1]) / "scripted-invoice.pdf"
+calculated = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=acroform", str(invoice)]))["acroform"]
+amounts = {field["fullname"]: field["value"] for field in calculated["fields"]}
+if len(calculated["fields"]) != 3 or amounts != {"Amount": "u:17.50", "Total": "u:35", "Tax": "u:1.75"}:
+    raise SystemExit("Scripted invoice values changed on reopen")
+print("Verified scripted form values")
 
 for source in map(Path, sys.argv[2:]):
     original = page_order(source)

@@ -1,6 +1,6 @@
 import Foundation
 import JavaScriptCore
-import PDFKit
+import PDFPageProgram
 
 /// Runs user-invoked scripts off the UI actor. Each PDF gets a fresh context and a value-only snapshot.
 actor ReaderPDFScriptRunner {
@@ -11,8 +11,7 @@ actor ReaderPDFScriptRunner {
     }
 
     struct Plan: Sendable {
-        fileprivate let source: Data
-        fileprivate let calculation: ReaderPDFEditing.FormCalculation?
+        fileprivate let verifiedCopy: Data
         let changes: [Change]
         let displayedChanges: [Change]
         let rotations: [Rotation]
@@ -40,22 +39,49 @@ actor ReaderPDFScriptRunner {
         }
     }
 
-    private struct FormSnapshot: Sendable {
-        let values: [String: String]
-        let writable: [String]
-        let rotations: [Int]
-        let canRotate: Bool
-    }
-
     func preview(source: URL, title: String, script: String) async throws -> Plan {
         try Task.checkCancellation()
         guard !script.isEmpty, script.utf8.count <= 65_536 else { throw Failure.invalidScript }
         let data = try Data(contentsOf: source)
-        let snapshot = try await MainActor.run { try Self.snapshot(from: data) }
+        let editor: PDFEditingDocument
+        let snapshot: PDFFormSnapshot
+        do {
+            editor = try PDFEditingDocument(data: data)
+            snapshot = try await editor.formSnapshot()
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw Failure.unsupportedPDF }
+        let proposal = try Self.propose(script: script, title: title, snapshot: snapshot)
+        var edits = try proposal.changes.flatMap { change -> [PDFEdit] in
+            do { return try snapshot.edits([change.name: change.after]) }
+            catch { throw Failure.invalidField(change.name) }
+        }
+        edits += proposal.rotations.map {
+            PDFEdit(page: $0.page, action: .rotate(quarterTurns: ($0.after - $0.before) / 90))
+        }
+        if !edits.isEmpty {
+            try await editor.apply(edits, expected: editor.revision)
+        }
+        let saved = try await editor.formSnapshot()
+        for rotation in proposal.rotations where saved.rotations[rotation.page - 1] != rotation.after {
+            throw Failure.invalidRotation
+        }
+        for change in proposal.changes where saved.values[change.name] != change.after {
+            throw Failure.invalidField(change.name)
+        }
+        let displayed = snapshot.values.keys.sorted().compactMap { key -> Change? in
+            guard let before = snapshot.values[key], let after = saved.values[key], before != after else { return nil }
+            return Change(name: key, before: before, after: after)
+        }
+        return Plan(verifiedCopy: await editor.data, changes: proposal.changes, displayedChanges: displayed,
+                    rotations: proposal.rotations)
+    }
+
+    private static func propose(script: String, title: String, snapshot: PDFFormSnapshot) throws
+        -> (changes: [Change], rotations: [Rotation]) {
         guard let context = JSContext() else { throw Failure.invalidScript }
         guard let run = context.evaluateScript(Self.runner), context.exception == nil,
               let output = run.call(withArguments: [script, title, snapshot.rotations, snapshot.values,
-                                                    snapshot.writable, snapshot.canRotate]),
+                                                    snapshot.writable.sorted(), snapshot.canRotate]),
               context.exception == nil, let proposed = output.forProperty("changes")?.toDictionary() as? [String: String],
               let rotations = output.forProperty("rotations")?.toArray() as? [Int], rotations.count == snapshot.rotations.count else {
             throw Failure.javascript(context.exception?.toString() ?? String(appLocalized: "The script could not run."))
@@ -66,96 +92,19 @@ actor ReaderPDFScriptRunner {
         }
         guard rotatedPages.isEmpty || snapshot.canRotate && rotatedPages.allSatisfy({ [0, 90, 180, 270].contains($0.after) })
         else { throw Failure.invalidRotation }
-        let writable = Set(snapshot.writable)
+        let writable = snapshot.writable
         let changes = try proposed.sorted { $0.key < $1.key }.compactMap { name, value -> Change? in
             guard writable.contains(name), let before = snapshot.values[name], value.utf8.count <= 65_536 else {
                 throw Failure.invalidField(name)
             }
             return before == value ? nil : Change(name: name, before: before, after: value)
         }
-        return try await MainActor.run {
-            try Self.makePlan(source: data, values: snapshot.values, changes: changes, rotations: rotatedPages)
-        }
-    }
-
-    private static func snapshot(from data: Data) throws -> FormSnapshot {
-        guard let document = PDFDocument(data: data),
-              ReaderPDFEditing.allowsFormSaving(ReaderPDFEditing.protection(for: document)) else { throw Failure.unsupportedPDF }
-        let canRotate = !ReaderPDFEditing.isProtected(document) && document.allowsDocumentAssembly
-        let widgets = Self.textFields(in: document)
-        let rule = ReaderPDFEditing.formCalculation(in: document)
-        let calculatedFields = Set(rule?.steps.map(\.field) ?? [])
-        let writable = document.allowsFormFieldEntry
-            ? widgets.filter { !calculatedFields.contains($0.key) && $0.value.allSatisfy { !$0.isReadOnly } } : [:]
-        let pageRotations = (0..<document.pageCount).map { document.page(at: $0)?.rotation ?? 0 }
-        return FormSnapshot(values: widgets.mapValues { $0[0].widgetStringValue ?? "" },
-                            writable: Array(writable.keys), rotations: pageRotations, canRotate: canRotate)
-    }
-
-    private static func makePlan(source data: Data, values: [String: String], changes: [Change],
-                                 rotations: [Rotation]) throws -> Plan {
-        guard let document = PDFDocument(data: data) else { throw Failure.unsupportedPDF }
-        let widgets = Self.textFields(in: document)
-        for change in changes {
-            for field in widgets[change.name] ?? [] { field.widgetStringValue = change.after }
-        }
-        let rule = ReaderPDFEditing.formCalculation(in: document)
-        if let rule {
-            for change in changes where rule.numericInputs.contains(change.name) {
-                guard rule.decimal(change.after) != nil else { throw Failure.invalidField(change.name) }
-            }
-            var previous = values
-            _ = rule.update(rule.widgets(in: document), previous: &previous)
-        }
-        let displayedChanges = widgets.sorted { $0.key < $1.key }.compactMap { name, fields -> Change? in
-            let before = values[name] ?? ""
-            let after = fields[0].widgetStringValue ?? ""
-            return before == after ? nil : Change(name: name, before: before, after: after)
-        }
-        return Plan(source: data, calculation: rule, changes: changes, displayedChanges: displayedChanges, rotations: rotations)
+        return (changes, rotatedPages)
     }
 
     func export(_ plan: Plan) async throws -> Data {
         try Task.checkCancellation()
-        return try await MainActor.run { try Self.makeCopy(plan) }
-    }
-
-    private static func makeCopy(_ plan: Plan) throws -> Data {
-        guard let document = PDFDocument(data: plan.source) else { throw Failure.unsupportedPDF }
-        for rotation in plan.rotations {
-            guard let page = document.page(at: rotation.page - 1) else { throw Failure.invalidRotation }
-            page.rotation = rotation.after
-        }
-        let fields = Self.textFields(in: document)
-        for change in plan.changes {
-            guard let widgets = fields[change.name] else { throw Failure.invalidField(change.name) }
-            for widget in widgets { widget.widgetStringValue = change.after }
-        }
-        if let rule = plan.calculation {
-            var previous: [String: String] = [:]
-            _ = rule.update(rule.widgets(in: document), previous: &previous)
-        }
-        let result = try ReaderPDFExportData.representation(of: document)
-        guard let reopened = PDFDocument(data: result),
-              ReaderPDFEditing.formCalculation(in: reopened) == plan.calculation else { throw Failure.unsupportedPDF }
-        for rotation in plan.rotations where reopened.page(at: rotation.page - 1)?.rotation != rotation.after {
-            throw Failure.invalidRotation
-        }
-        let saved = Self.textFields(in: reopened)
-        for change in plan.displayedChanges where saved[change.name]?.first?.widgetStringValue != change.after {
-            throw Failure.invalidField(change.name)
-        }
-        return result
-    }
-
-    private static func textFields(in document: PDFDocument) -> [String: [PDFAnnotation]] {
-        var fields: [String: [PDFAnnotation]] = [:]
-        for index in 0..<document.pageCount {
-            for widget in document.page(at: index)?.annotations ?? [] where widget.widgetFieldType == .text {
-                if let name = widget.fieldName, !name.isEmpty { fields[name, default: []].append(widget) }
-            }
-        }
-        return fields
+        return plan.verifiedCopy
     }
 
     private static let runner = #"""
