@@ -1352,6 +1352,38 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testOffsetPaintPrecision() async throws {
+        // Plain fills do not introduce opacity groups. At x=8 the blue edge
+        // covers 9/16 of a pixel. Composite in premultiplied units, then round.
+        for backdrop in [true, false] {
+            var direct: [UInt8] = []
+            for shifts in 0...2 {
+                let dx = shifts * 4
+                let effect = shifts > 0 ? "filter='url(#shift)'" : ""
+                let blue = "<rect x='\(8-dx).4375' y='8' width='18.25' height='16' fill='blue' \(effect)/>"
+                let layer = shifts == 2 ? "<g filter='url(#shift)'>\(blue)</g>" : blue
+                let red = "<rect x='6' y='8' width='24' height='16' fill='red' fill-opacity='\(backdrop ? ".2" : ".8")'/>"
+                let drawing = try scene("""
+                <svg width="48" height="32">
+                  <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+                    <feOffset dx="4"/>
+                  </filter>
+                  \(backdrop ? layer + red : red + layer)
+                </svg>
+                """)
+                let pixels = try await compare(drawing, label: "offset-paint-\(backdrop)-\(shifts)")
+                func rgba(_ x: Int) -> [UInt8] {
+                    let i = (16 * 48 + x) * 4
+                    return Array(pixels[i..<(i + 4)])
+                }
+                XCTAssertEqual(rgba(8), backdrop ? [51, 0, 115, 166] : [89, 0, 143, 233])
+                XCTAssertEqual(rgba(16), backdrop ? [51, 0, 204, 255] : [0, 0, 255, 255])
+                XCTAssertEqual(rgba(26), backdrop ? [51, 0, 140, 191] : [64, 0, 175, 239])
+                if shifts > 0 { XCTAssertTrue(pixels == direct) } else { direct = pixels }
+            }
+        }
+    }
+
     func testMarkerBackdropPrecision() async throws {
         // A 25% red marker over fractional blue coverage b leaves 0.75*b
         // in blue and 0.25 + 0.75*b in alpha. Round only after source-over.

@@ -153,37 +153,23 @@ struct RasterPlan: Sendable {
                                  target: Int, rect: PixelRect) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
-        // An offset can be inside a translucent group or supply the backdrop
-        // for a later group (including a marker). Both need unrounded coverage.
-        var preciseOffsets = Set<Int>()
-        if !wide && sources.contains(where: { if case .effect = $0 { return true }; return false }) {
-            let lastGroup = scene.draws.lastIndex {
-                if case .clip = $0.operation { return true }
-                return false
-            } ?? -1
-            var depth = 0
-            var translucent: Int?
-            for (index, draw) in scene.draws.enumerated() {
-                switch draw.operation {
-                case .clip(let blend, let alpha):
-                    depth += 1
-                    if translucent == nil, blend == .normal, alpha < 1 { translucent = depth }
-                case .end:
-                    if translucent == depth { translucent = nil }
-                    depth -= 1
-                case .paint(.image(let slot, _, _)) where translucent != nil || index < lastGroup:
-                    preciseOffsets.insert(slot)
-                default: break
-                }
-            }
+        // Both sides of source-over need unrounded coverage, even for plain
+        // fills with no group commands. A nested offset must also preserve the
+        // precision requested by its parent surface.
+        let preserveCoverage: Bool
+        if scene.draws.count == 1, scene.background == .clear,
+           case .paint(.image(_, 1, _)) = scene.draws[0].operation {
+            preserveCoverage = target >= 0 && surfaces[target].floating
+        } else {
+            preserveCoverage = true
         }
-        for (slot, source) in sources.enumerated() {
+        for source in sources {
             try Task.checkCancellation()
             let id = surfaces.count
             ids.append(id)
             switch source {
             case .effect(let layer):
-                ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preciseOffsets.contains(slot))
+                ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preserveCoverage)
             case .pattern(let tile, let size):
                 surfaces.append(.init(width: size.width, height: size.height, floating: wide))
                 try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size)
@@ -331,7 +317,7 @@ extension RasterPlan {
                            turbulence: turbulence, scanAxis: scanAxis, compensatedScan: compensatedScan))
             output = id
         }
-        // RGBA8 stores encoded sRGB, floating surfaces store linear RGB.
+        // The working color space follows the request, not the surface precision.
         func transfer(_ linear: Bool) -> Float { linear == wide ? 0 : (linear ? 1 : -1) }
         func pixelBounds(_ area: Rect2D) -> SIMD4<Float> {
             let minX = (area.origin.x - layer.origin.x) * layer.scale.x
