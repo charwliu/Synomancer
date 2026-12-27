@@ -33,6 +33,7 @@ import Foundation
             let source = PDFCatalogSource(url: file)!
             let locked = password?.isEmpty == false
             precondition(source.isEncrypted == (password != nil) && source.isLocked == locked)
+            precondition(source.permitsUnencryptedCopying == (password == nil))
             precondition(source.pageCount == (locked ? 0 : 1))
             precondition((source.cover == nil) == (password != nil))
             let onlyLinks = try source.containsOnlyLinks()

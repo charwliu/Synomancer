@@ -1167,8 +1167,7 @@ enum ReaderPDFAnnotations {
             for (offset, annotation) in page.annotations.enumerated() {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
                       let id = ids[name], let type = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-                      ["Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "Ink", "Square", "Circle", "Line", "FreeText",
-                       "Stamp", "PolyLine", "Polygon"].contains(type)
+                      PDFCatalogSource.snapshotSubtypes.contains(type)
                 else { continue }
                 // A provisional revision may be displayed before its library marks arrive.
                 if type == "FreeText", annotation.value(forAnnotationKey: .defaultAppearance) == nil,

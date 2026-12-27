@@ -57,6 +57,16 @@ for module in PDFObjectStore PDFPageProgram; do
     build_reader_module "$module_dir" PDFMVGRenderer "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")
 done
+# Standalone swiftc does not synthesize SwiftPM's resource bundle accessor.
+# Keep the real shader sources in the test application for MVG page previews.
+/usr/bin/ditto Libraries/MVG/Sources/MVG/Kernels "$app/Resources/Kernels"
+cat > "$module_dir/MVGResources.swift" <<'SWIFT'
+import Foundation
+extension Bundle { static var module: Bundle { .main } }
+SWIFT
+build_reader_module "$module_dir" MVG MVG "${module_flags[@]}" "$module_dir/MVGResources.swift"
+build_reader_module "$module_dir" PDFMVGRenderer PDFMVGRenderer "${module_flags[@]}"
+ebook_flags+=("$module_dir/libMVG.a" "$module_dir/libPDFMVGRenderer.a")
 for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")

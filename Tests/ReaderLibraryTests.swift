@@ -610,6 +610,24 @@ struct ReaderLibraryTests {
             try await checkBookExcerpts(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-embed-books" {
+            let paths = CommandLine.arguments.dropFirst(2)
+            precondition(!paths.isEmpty)
+            for path in paths { try await checkPDFEmbedBook(URL(fileURLWithPath: path)) }
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-embeds" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkNoteEmbeds(in: root)
+            let first = root.appending(path: "First.pdf")
+            let second = root.appending(path: "Second.pdf")
+            try makePDF(first, pages: 2)
+            try makePDF(second, pages: 3)
+            try await checkBackupAfterPermanentDeletion(root: root.appending(path: "Closed Backup"), first: first, second: second)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--personal-notes" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -8954,6 +8972,25 @@ struct ReaderLibraryTests {
         precondition(committed.pages == Array(pages.reversed()))
         precondition(manifest.count == 2 && manifest.first { $0.id == updated.id }?.version == edited.version)
         let url = try await restarted.file(for: committed)
+        let snapshotCatalog = PDFCatalogSource(url: url)!
+        let byName = Dictionary(uniqueKeysWithValues: manifest.map { ($0.name, committed.pages.firstIndex(of: $0.pageID)! + 1) })
+        let verified = try snapshotCatalog.verifiesSnapshot(byName)
+        let swapped = try snapshotCatalog.verifiesSnapshot(byName.mapValues { 3 - $0 })
+        let missing = try snapshotCatalog.verifiesSnapshot([UUID().uuidString: 1])
+        precondition(verified && !swapped && !missing)
+        let fixture = directory.appending(path: "Annotation names.pdf")
+        for (kind, refs, valid) in [("Text", "4 0 R", true), ("Link", "4 0 R", false),
+                                    ("Text", "4 0 R 4 0 R", false)] {
+            try makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [\(refs)] >>",
+                "<< /Type /Annot /Subtype /\(kind) /NM <FEFF0041> /Rect [0 0 10 10] >>"
+            ]).write(to: fixture, options: .atomic)
+            let accepted = try PDFCatalogSource(url: fixture)!.verifiesSnapshot(["A": 1])
+            precondition(accepted == valid)
+        }
+        print("Independent manifest check verified saved names, Unicode, page identity, subtype and uniqueness")
         guard let pdf = PDFDocument(url: url) else { preconditionFailure("Missing prepared file") }
         let baked = ReaderPDFAnnotations.detachSnapshot(manifest, from: pdf, order: .init(committed.pages))
         precondition(baked[updated.id]?.contents == updated.contents && baked[retained.id]?.contents == retained.contents)
@@ -11859,6 +11896,40 @@ struct ReaderLibraryTests {
         print("Cloud-only citations retried the exact file, verified bytes, and kept the pinned edition after a concurrent change")
     }
 
+    private static func checkPDFEmbedBook(_ file: URL) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: file)
+        let count = PDFCatalogSource(url: file)!.pageCount
+        let numbers = Set([1, (count + 1) / 2, count]).sorted()
+        let markdown = numbers.map { "![[\(book.id).pdf#page=\($0)]]" }.joined(separator: "\n\n")
+        let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                      title: "Sample pages", source: Data(markdown.utf8))
+        func previews(_ reader: ReaderLibrary) async throws -> [Data] {
+            guard let saved = try await reader.personalNotes().first(where: { $0.id == note.noteID })?.current
+            else { preconditionFailure("Lost sample note") }
+            let cards = ReaderNoteEmbed.matches(in: saved.source)
+            precondition(saved.embedBindings?.count == numbers.count && cards.count == numbers.count)
+            var result = [Data]()
+            for (number, card) in zip(numbers, cards) {
+                guard case .pdf(_, let physical, let anchor, let bytes) = try await reader.contentForNoteEmbed(
+                    card, from: saved, source: saved.markdown, trail: [saved.noteID]
+                ) else { preconditionFailure("No saved PDF preview") }
+                precondition(physical == number && anchor.pageID == ReaderPDFAnchor.originalID(at: number - 1))
+                precondition(anchor.fingerprint == book.id)
+                let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(bytes as CFData, nil)!, 0, nil)!
+                precondition((1280...1281).contains(max(image.width, image.height)))
+                result.append(bytes)
+            }
+            return result
+        }
+        let original = try await previews(library)
+        let reopened = try await previews(ReaderLibrary(root: root))
+        precondition(original == reopened)
+        print("MVG PDF embeds reopened identical", numbers, "of", count, file.lastPathComponent)
+    }
+
     private static func checkNoteEmbeds(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Embedded Note Library"))
         let file = root.appending(path: "Embedded Folio.pdf")
@@ -11869,6 +11940,47 @@ struct ReaderLibraryTests {
             try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: title,
                                                source: Data(markdown.utf8), privateNote: privateNote)
         }
+        let rotated = root.appending(path: "Rotated.pdf")
+        let paint = "1 0 0 rg 20 30 100 100 re f 0 0 1 rg 20 130 100 100 re f"
+        let data = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 150 250] /CropBox [20 30 120 230] /Rotate 90 /Resources <<>> /Contents 4 0 R >>",
+            "<< /Length \(paint.utf8.count) >>\nstream\n\(paint)\nendstream"
+        ])
+        try data.write(to: rotated)
+        let rotatedBook = try await library.importBook(from: rotated)
+        let rotatedHost = try await note("Crop and rotate", "![[Rotated.pdf#page=1]]")
+        let rotatedCard = ReaderNoteEmbed.matches(in: rotatedHost.source)[0]
+        func rendered(_ reader: ReaderLibrary) async throws -> Data {
+            guard case .pdf(_, 1, let bound, let png) = try await reader.contentForNoteEmbed(
+                rotatedCard, from: rotatedHost, source: rotatedHost.markdown, trail: [rotatedHost.noteID]
+            ), bound.book == rotatedBook.generation else { preconditionFailure("Lost rotated PDF embed") }
+            return png
+        }
+        let png = try await rendered(library)
+        let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(png as CFData, nil)!, 0, nil)!
+        precondition(image.width == 1280 && image.height == 640)
+        let bitmap = CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 8))
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        let left = 4 * 64 + 4 * 4
+        let right = 4 * 64 + 12 * 4
+        precondition(pixels[left] > 240 && pixels[left + 2] < 15 && pixels[right] < 15 && pixels[right + 2] > 240)
+        let reopened = try await rendered(ReaderLibrary(root: root.appending(path: "Embedded Note Library")))
+        precondition(reopened == png)
+        let stored = try await library.file(for: rotatedBook)
+        var changed = data
+        changed[changed.range(of: Data(paint.utf8))!.lowerBound] = 48
+        try changed.write(to: stored, options: .atomic)
+        do {
+            _ = try await rendered(library)
+            preconditionFailure("Rendered a changed PDF with the original byte count")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        try data.write(to: stored, options: .atomic)
+        print("MVG note embed verified rotated crop, page colors, reopen and same-size substitution rejection")
+
         let originalNote = try await note("Embed from Original PDF", "![[Embedded Folio.pdf#page=3]]")
         let originalCard = ReaderNoteEmbed.matches(in: originalNote.source)[0]
         let revision = try await library.savePDFRevision(from: file, bookID: book.id, expectedParent: nil, pages: pages)

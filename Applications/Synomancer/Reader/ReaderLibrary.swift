@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import class PDFMVGRenderer.PDFMetalDocument
 import Synchronization
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -773,11 +774,7 @@ actor ReaderLibrary {
         }
         for revision in contents.catalog.revisions {
             try Task.checkCancellation()
-            guard let document = PDFDocument(url: contents.workspace.file(revision.file)),
-                  !document.isEncrypted, document.pageCount == revision.pages.count
-            else { throw ReaderBackupError.invalidArchive }
-            let manifest = revision.embeddedAnnotations ?? []
-            guard manifest.isEmpty || ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: .init(revision.pages)).count == manifest.count
+            guard try Self.matchesRevisionPDF(contents.workspace.file(revision.file), revision: revision)
             else { throw ReaderBackupError.invalidArchive }
         }
         let database = try store()
@@ -2731,16 +2728,23 @@ actor ReaderLibrary {
         }
     }
 
-    private static func validateRevisionPDF(_ stage: URL, revision: ReaderPDFRevision) throws {
-        guard let source = PDFCatalogSource(url: stage), !source.isEncrypted, !source.isLocked,
-              source.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
+    private static func matchesRevisionPDF(_ file: URL, revision: ReaderPDFRevision) throws -> Bool {
+        guard let source = PDFCatalogSource(url: file), !source.isEncrypted, !source.isLocked,
+              source.pageCount == revision.pages.count else { return false }
         let manifest = revision.embeddedAnnotations ?? []
-        if !manifest.isEmpty {
-            let order = ReaderPDFPageOrder(revision.pages)
-            guard let document = PDFDocument(url: stage), ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
-                  ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: order).count == manifest.count
-            else { throw ReaderFailure.invalidCloudData }
+        guard !manifest.isEmpty else { return true }
+        let order = ReaderPDFPageOrder(revision.pages)
+        guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order) else { return false }
+        var pagesByName = [String: Int]()
+        for entry in manifest {
+            guard let index = order.indices[entry.pageID] else { return false }
+            pagesByName[entry.name] = index + 1
         }
+        return try source.verifiesSnapshot(pagesByName)
+    }
+
+    private static func validateRevisionPDF(_ stage: URL, revision: ReaderPDFRevision) throws {
+        guard try matchesRevisionPDF(stage, revision: revision) else { throw ReaderFailure.invalidCloudData }
     }
 
     func installCloudRevision(_ source: URL, for revision: ReaderPDFRevision) throws -> URL {
@@ -3280,7 +3284,7 @@ actor ReaderLibrary {
                     }
                     pages = revision.pages
                 } else {
-                    guard let document = try? PDFDocument(url: file(for: book)), !document.isLocked else {
+                    guard let document = try? PDFCatalogSource(url: file(for: book)), !document.isLocked else {
                         throw ReaderFailure.recoveredNoteLocationUnavailable
                     }
                     pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
@@ -4248,16 +4252,18 @@ actor ReaderLibrary {
             let file: URL
             do { file = try localPDFForNoteEmbed(edition) }
             catch ReaderFailure.missingBook { return .pdfNeedsDownload(edition.book.title, index + 1, page) }
-            try await Self.verifyCitedBookFile(file, identity: edition.file)
+            let lease = try acquireReadingLease(for: edition.book.generation)
+            defer { withExtendedLifetime(lease) {} }
+            let stamp = try FileStamp(file)
+            let preview: Data?
+            do { preview = try await Self.noteEmbedImage(file: file, edition: edition, index: index) }
+            catch ReaderAINoteCitationError.protectedPDF { return .restricted }
             try Task.checkCancellation()
             guard partition == partitionRevision, try database.notePhase(origin.noteID) == .active,
                   let verified = try pdfEditionForNoteEmbed(page), verified.file == edition.file,
-                  try localPDFForNoteEmbed(verified) == file else { return .unavailable }
+                  try localPDFForNoteEmbed(verified) == file, try FileStamp(file) == stamp,
+                  pdfEmbedIndex(page, edition: verified) == index, let image = preview else { return .unavailable }
             if verified.book.requiresPassword { return .restricted }
-            guard let pdf = PDFDocument(url: file) else { return .unavailable }
-            guard !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying else { return .restricted }
-            guard pdfEmbedIndex(page, edition: verified) == index, index < pdf.pageCount,
-                  let pageView = pdf.page(at: index), let image = Self.noteEmbedImage(pageView) else { return .unavailable }
             return .pdf(verified.book.title, index + 1, page, image)
         }
     }
@@ -4363,8 +4369,8 @@ actor ReaderLibrary {
         let file: URL
         do { file = try localPDFForNoteEmbed(edition) }
         catch ReaderFailure.missingBook { return false }
-        guard let pdf = PDFDocument(url: file), !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying else { return false }
-        return index < pdf.pageCount
+        guard let pdf = PDFCatalogSource(url: file), pdf.permitsUnencryptedCopying else { return false }
+        return index >= 0 && index < pdf.pageCount
     }
 
     private func localPDFForNoteEmbed(_ edition: ReaderCitedBookEdition) throws -> URL {
@@ -4387,18 +4393,20 @@ actor ReaderLibrary {
         return ReaderPDFAnchor.originalIndex(of: page.pageID)
     }
 
-    private static func noteEmbedImage(_ page: PDFPage) -> Data? {
-        let bounds = page.bounds(for: .cropBox).standardized
-        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
-        let scale = min(1_280 / bounds.width, 1_280 / bounds.height)
-        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let thumbnail = page.thumbnail(of: size, for: .cropBox)
-        #if os(macOS)
-        var proposed = CGRect(origin: .zero, size: size)
-        return thumbnail.cgImage(forProposedRect: &proposed, context: nil, hints: nil).flatMap(Self.noteEmbedPNG)
-        #else
-        return thumbnail.cgImage.flatMap(Self.noteEmbedPNG)
-        #endif
+    @concurrent
+    private static func noteEmbedImage(file: URL, edition: ReaderCitedBookEdition, index: Int) async throws -> Data? {
+        let source = try ReaderCitedPDFSource(file: file, edition: edition)
+        guard !source.reader.isEncrypted, source.reader.allowsCopying else {
+            throw ReaderAINoteCitationError.protectedPDF
+        }
+        guard source.ids.indices.contains(index) else { return nil }
+        let number = index + 1
+        let size = try source.reader.geometry(number).size
+        let width = 1_280 * (size.width / max(size.width, size.height))
+        let renderer = try PDFMetalDocument(data: source.data)
+        let image = try await renderer.pageImage(page: number, width: width)
+        try Task.checkCancellation()
+        return noteEmbedPNG(image)
     }
 
     private static func noteEmbedPNG(_ image: CGImage) -> Data? {
@@ -8497,7 +8505,7 @@ extension ReaderLibrary {
         guard try Self.hashBookFile(url).0 == fingerprint, try VerifiedFile(url, identity) == stamp else { throw missing }
         var doc = ReaderSearchDocument(bookID: id, fingerprint: fingerprint, format: format, generation: generation)
         if format == .pdf {
-            guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else { throw missing }
+            guard PDFCatalogSource(url: url)?.permitsUnencryptedCopying == true else { throw missing }
         } else {
             doc.textVersion = EBookChapter.searchTextVersion
             doc.languagePreferences = EBookChapterBuilder.preferredSVGLanguages
@@ -8954,7 +8962,7 @@ extension ReaderLibrary {
         defer { try? handle.close() }
         let header = try handle.read(upToCount: 1024) ?? Data()
         if url.pathExtension.lowercased() == "pdf" || header.range(of: Data("%PDF-".utf8)) != nil {
-            guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else {
+            guard PDFCatalogSource(url: url)?.permitsUnencryptedCopying == true else {
                 throw ReaderNoteAttachmentError.invalidFile
             }
         }

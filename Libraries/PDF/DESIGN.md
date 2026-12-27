@@ -364,6 +364,10 @@ import PDF
 
 笔记摘录保存、写作来源复核、原文提取与跨版本重新定位共用 PDFReadingSnapshot，按字节数和指纹校验同一份数据。同步事务内独占阅读快照，异步阅读器在 actor 内持有同样的实现。重新定位按新版本的 UTF-16 页内范围记录候选，跨页保留有限的前文。OCR 缺页中断检索，已识别为空的页可跨过。重复文字由读者选择。运行 `bash Tests/run-reader-library-tests.sh --pdf-excerpt` 检查摘录保存、重新分页、重复内容与扫描页。
 
+云端修订安装与备份恢复在写入书库前用 PDFCatalogSource 检查页数和嵌入批注清单。按页标识还原物理页号，从 Annots 读取 NM，要求清单中的每个名称只出现一次且位于指定页，批注类型和矩形必须有效。检查不修改页面，也不从文件中删除批注。运行 `bash Tests/run-reader-library-tests.sh --pdf-annotation-snapshots` 核对批注的版本、删除顺序和恢复结果。
+
+笔记内嵌 PDF 页以原始版本或指定修订的页标识绑定。PDFCatalogSource 检查页数、加密与复制权限。预览在阅读租约内读取已核验的文件快照，按旋转后的裁切区调用 PDFMetalDocument 输出 PNG。返回前复核书库分区、笔记状态、文件标识和页序。下载历史页时只接受绑定版本。运行 `bash Tests/run-reader-library-tests.sh --pdf-embeds` 验证裁切旋转、权限、替换文件、重排与备份恢复。运行 `bash Tests/run-reader-library-tests.sh --pdf-embed-books output/pdf/*.pdf` 核对样书首页、中间页和末页在重开后生成相同的图片。
+
 整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 CGPDF。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
 
 独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
