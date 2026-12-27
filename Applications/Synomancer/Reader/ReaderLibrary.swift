@@ -1708,6 +1708,10 @@ actor ReaderLibrary {
     // The library reads its immutable base for citations. The independent file
     // editor must instead resume the last verified output written to disk.
     func independentPDFData(book: ReaderBook, original: URL) throws -> Data {
+        try independentPDFEdition(book: book, original: original).data
+    }
+
+    func independentPDFEdition(book: ReaderBook, original: URL) throws -> (data: Data, prefix: Int?) {
         let current = try offlineBook(book.generation, partition: partitionRevision)
         guard current.format == .pdf, current.pdfRevisionID == book.pdfRevisionID else {
             throw ReaderFailure.pdfRevisionChanged
@@ -1745,7 +1749,15 @@ actor ReaderLibrary {
             data.append(part)
         }
         guard Self.pdfIdentity(data) == expected else { throw ReaderBookFolder.Failure.fileChanged }
-        return data
+        let edition: ReaderFileIdentity
+        if let id = current.pdfRevisionID {
+            guard let revision = try pdfRevision(id, for: current.id) else { throw ReaderFailure.pdfRevisionChanged }
+            edition = revision.file
+        } else { edition = ReaderFileIdentity(current) }
+        if edition == expected { return (data, data.count) }
+        guard edition.isValid, edition.bytes < data.count,
+              Self.pdfIdentity(data.prefix(Int(edition.bytes))) == edition else { return (data, nil) }
+        return (data, Int(edition.bytes))
     }
 
     private static func pdfIdentity(_ bytes: Data) -> ReaderFileIdentity {

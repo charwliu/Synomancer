@@ -48,11 +48,67 @@ import SwiftUI
             }
             if ink > 150 && paper > 500 {
                 print("MVG window displayed", ink, paper)
+                try await verifyBookmark(file, window: window)
                 try await verifyCitation(file, window: window)
                 return
             }
         }
         throw PDFUnsupported("no page pixels displayed")
+    }
+
+    @MainActor static func verifyBookmark(_ file: URL, window: NSWindow) async throws {
+        let original = try Data(contentsOf: file)
+        let source = try PDFReadingDocument(data: original)
+        guard source.count > 3 else { throw PDFUnsupported("multi-page bookmark sample") }
+        let page = source.count - 1
+        let size = try await source.geometry(page).size
+        let editor = try PDFEditingDocument(data: original)
+        let box = CGRect(x: size.width * 0.25, y: size.height * 0.2, width: size.width * 0.5, height: 70)
+        try await editor.apply([.init(page: page, action: .square(box, width: 9, color: .yellow))],
+                               expected: editor.revision)
+        try await editor.organize(.moveEarlier, page: page, expected: editor.revision)
+        let bytes = await editor.data
+        let access = PDFViewerFileAccess(readEdition: { (bytes, original.count) },
+                                         write: { _, _, _ in throw PDFUnsupported("unexpected save") })
+        var position: Int?
+        var received = false
+        func viewer(_ request: String?) -> PDFViewer {
+            let navigation = PDFViewerNavigation(request: request, page: page, bookmarks: {}) { current, count, _, key in
+                position = current
+                if key == "bookmark" && count == source.count && current == page { received = true }
+            }
+            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
+        }
+        let host = NSHostingView(rootView: viewer(nil))
+        window.contentView = host
+        for _ in 0..<100 where position == nil { try await Task.sleep(for: .milliseconds(60)) }
+        guard position == 1 else { throw PDFUnsupported("initial library location") }
+        host.rootView = viewer("bookmark")
+        for _ in 0..<120 {
+            try await Task.sleep(for: .milliseconds(80))
+            let area = host.bounds.insetBy(dx: 60, dy: 90)
+            guard received, position == page, let pixels = host.bitmapImageRepForCachingDisplay(in: area) else { continue }
+            host.cacheDisplay(in: area, to: pixels)
+            // AppKit converts the cached window bitmap through the display profile.
+            // Check the two long yellow edges as well as the total coverage.
+            var yellow = 0
+            var rows = [Int]()
+            for y in stride(from: 0, to: pixels.pixelsHigh, by: 5) {
+                var row = 0
+                for x in stride(from: 0, to: pixels.pixelsWide, by: 5) {
+                    if let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       color.redComponent > 0.85, color.greenComponent > 0.65,
+                       color.greenComponent - color.blueComponent > 0.40 { row += 1 }
+                }
+                yellow += row
+                if row * 5 > pixels.pixelsWide / 3 { rows.append(y) }
+            }
+            if yellow > 100, let first = rows.first, let last = rows.last, last - first > 30 {
+                print("Visible bookmark after page move", page, "to", page - 1, "yellow samples", yellow)
+                return
+            }
+        }
+        throw PDFUnsupported("bookmark did not reveal the moved page")
     }
 
     static func verifySignature(_ source: URL, _ signed: URL) async throws {

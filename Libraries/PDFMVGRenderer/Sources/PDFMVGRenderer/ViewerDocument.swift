@@ -8,12 +8,20 @@ import UniformTypeIdentifiers
 /// The host coordinates writes and verifies that the current file still
 /// matches the bytes which were opened (or most recently saved).
 public struct PDFViewerFileAccess: Sendable {
-    let read: @Sendable () async throws -> Data
+    let read: @Sendable () async throws -> (Data, Int?)
     let write: @Sendable (Data, Data, Int) async throws -> Void
 
     public init(read: @escaping @Sendable () async throws -> Data,
                 write: @escaping @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void) {
-        self.read = read
+        self.read = { (try await read(), nil) }
+        self.write = write
+    }
+
+    /// Return the length of the verified immutable edition at the beginning
+    /// of the file. A rewritten file without that prefix has no safe anchors.
+    public init(readEdition: @escaping @Sendable () async throws -> (Data, Int?),
+                write: @escaping @Sendable (Data, Data, Int) async throws -> Void) {
+        self.read = readEdition
         self.write = write
     }
 }
@@ -38,28 +46,47 @@ struct ViewerRevision: Sendable {
     let renderer: PDFMetalDocument
     let sizes: [CGSize]
     let numbering: ViewerNumbering
+    let origins: PDFPageOrigins?
+    let sourceCount: Int
+    let sourcePages: [Int?]
+
+    func sourcePage(_ page: Int) -> Int? {
+        guard page > 0, page <= sourcePages.count else { return nil }
+        return sourcePages[page - 1]
+    }
+
+    func physicalPage(_ source: Int) -> Int? {
+        sourcePages.firstIndex(of: source).map { $0 + 1 }
+    }
     let copy: PDFCopy
     let canUndo, canRedo: Bool
     var canEditPages: Bool { editor != nil && editor?.formInputs == nil }
 
     static func open(_ file: URL, access: PDFViewerFileAccess? = nil, password: String? = nil) async throws -> Self {
         let data: Data
-        if let access { data = try await access.read() } else { data = try Data(contentsOf: file) }
+        let length: Int?
+        if let access { (data, length) = try await access.read() }
+        else { data = try Data(contentsOf: file); length = nil }
+        var origins: PDFPageOrigins?
+        if let length, length > 0, length <= data.count {
+            origins = try? PDFPageOrigins(data.prefix(length))
+        }
         let reader = try PDFReadingDocument(data: data, password: password)
         let editor: PDFEditingDocument?
         do { editor = reader.isEncrypted ? nil : try PDFEditingDocument(data: data) }
         catch is PDFReadOnly { editor = nil }
-        return try await load(editor, id: await editor?.revision ?? UUID(), bytes: data, reader: reader, password: password)
+        return try await load(editor, id: await editor?.revision ?? UUID(), bytes: data, reader: reader, password: password,
+                              origins: origins, exactEdition: length == data.count)
     }
 
-    static func load(_ editor: PDFEditingDocument) async throws -> Self {
+    static func load(_ editor: PDFEditingDocument, origins: PDFPageOrigins? = nil) async throws -> Self {
         let id = await editor.revision
         let bytes = await editor.data
-        return try await load(editor, id: id, bytes: bytes, reader: PDFReadingDocument(data: bytes), password: nil)
+        return try await load(editor, id: id, bytes: bytes, reader: PDFReadingDocument(data: bytes), password: nil, origins: origins)
     }
 
     private static func load(_ editor: PDFEditingDocument?, id: UUID, bytes: Data, reader: PDFReadingDocument,
-                             password: String?) async throws -> Self {
+                             password: String?, origins: PDFPageOrigins?, exactEdition: Bool = false) async throws -> Self {
         let renderer = try PDFMetalDocument(data: bytes, password: password)
         guard reader.count <= 100_000 else { throw PDFUnsupported("viewer page count") }
         var sizes = [CGSize]()
@@ -70,9 +97,16 @@ struct ViewerRevision: Sendable {
         let canUndo = await editor?.canUndo ?? false
         let canRedo = await editor?.canRedo ?? false
         if let editor, id != (await editor.revision) { throw PDFUnsupported("stale revision") }
+        let order: [Int?]
+        if exactEdition {
+            order = (1...reader.count).map { $0 }
+        } else if let origins, let mapped = try? origins.order(in: bytes), mapped.count == reader.count {
+            order = mapped
+        } else { order = [] }
         return Self(
             id: id, reader: reader, editor: editor, renderer: renderer, sizes: sizes,
             numbering: ViewerNumbering(count: reader.count, labels: await reader.pageLabels()),
+            origins: origins, sourceCount: exactEdition ? reader.count : origins?.count ?? 0, sourcePages: order,
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 
@@ -178,7 +212,7 @@ extension PDFMetalDocument {
             openedFile = url
             current = loaded
             if access != nil, loaded.editor != nil { baseline = loaded.copy.data }
-            displayPage = min(max(1, initial), loaded.reader.count)
+            displayPage = loaded.physicalPage(initial) ?? min(max(1, initial), loaded.reader.count)
             jump = displayPage
         } catch let reason as PDFOpenError {
             if !Task.isCancelled && request == opening { unlock = reason }
@@ -210,7 +244,7 @@ extension PDFMetalDocument {
             defer { operation = false }
             do {
                 try await action(editor, old.id)
-                let updated = try await ViewerRevision.load(editor)
+                let updated = try await ViewerRevision.load(editor, origins: old.origins)
                 guard current?.id == old.id else { return }
                 selection = []
                 hits = []

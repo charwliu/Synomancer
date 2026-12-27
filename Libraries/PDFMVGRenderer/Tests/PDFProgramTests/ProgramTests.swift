@@ -303,6 +303,52 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.text, "中")
     }
 
+    @MainActor func testLibraryPageOriginsAcrossEditingAndReopening() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = fixture("", second: "")
+        try original.write(to: url)
+        let access = PDFViewerFileAccess(readEdition: {
+            let data = try Data(contentsOf: url)
+            return (data, data.starts(with: original) ? original.count : nil)
+        }, write: { _, edited, _ in try edited.write(to: url, options: .atomic) })
+        let model = ViewerModel()
+        await model.open(url, initial: 1, access: access)
+        func verify(_ pages: [Int?]) async throws {
+            for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(model.error)
+            XCTAssertEqual(model.current?.sourceCount, 2)
+            XCTAssertEqual(model.current?.sourcePages, pages)
+        }
+        try await verify([1, 2])
+        model.organize(.moveLater)
+        try await verify([2, 1])
+        model.organize(.duplicate)
+        try await verify([2, 1, nil])
+        model.organize(.insertBlank)
+        try await verify([2, 1, nil, nil])
+        model.change { editor, _ in await editor.undo() }
+        try await verify([2, 1, nil])
+        model.change { editor, _ in await editor.redo() }
+        try await verify([2, 1, nil, nil])
+        await model.save(access)
+        let opened = ViewerModel()
+        await opened.open(url, initial: 1, access: access)
+        XCTAssertEqual(opened.displayPage, 2)
+        XCTAssertEqual(opened.current?.sourcePage(1), 2)
+        XCTAssertNil(opened.current?.sourcePage(3))
+        XCTAssertNil(opened.current?.sourcePage(4))
+        opened.organize(.delete)
+        for _ in 0..<500 where opened.operation { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(opened.error)
+        XCTAssertNil(opened.current?.physicalPage(1))
+        XCTAssertEqual(opened.current?.physicalPage(2), 1)
+        try fixture("q Q", second: "").write(to: url, options: .atomic)
+        let foreign = try await ViewerRevision.open(url, access: access)
+        XCTAssertNil(foreign.sourcePage(1))
+        XCTAssertNil(foreign.physicalPage(1))
+    }
+
     @MainActor func testRecognizeCurrentPageAndSave() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }

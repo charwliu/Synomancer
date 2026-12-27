@@ -360,6 +360,26 @@ struct AnnotationWriter {
     }
 }
 
+/// Index pages by indirect reference, including generation. Valid only for
+/// incremental descendants of a byte-verified source in the same session.
+package struct PDFPageOrigins: Sendable {
+    private let numbers: [PDFObjectReference: Int]
+    package var count: Int { numbers.count }
+
+    package init(_ data: Data) throws {
+        let pages = try PDFObjectStore(data).pages
+        var result = [PDFObjectReference: Int]()
+        for (i, page) in pages.enumerated() {
+            guard result.updateValue(i + 1, forKey: page) == nil else { throw PDFUnsupported("shared page") }
+        }
+        numbers = result
+    }
+
+    package func order(in data: Data) throws -> [Int?] {
+        try PDFObjectStore(data).pages.map { numbers[$0] }
+    }
+}
+
 public enum PDFPageOperation: Sendable {
     case moveEarlier, moveLater, duplicate, insertBlank, delete
 }

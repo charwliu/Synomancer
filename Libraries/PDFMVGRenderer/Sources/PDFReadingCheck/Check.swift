@@ -232,10 +232,17 @@ import PDFPageProgram
                 let fragment = try await doc.selection(from: hit.start, to: hit.end)[0]
                 let old = try await doc.annotations(page.number)
                 if doc.count > 1 {
+                    let origins = try PDFPageOrigins(data)
                     try await editor.organize(.insertBlank, page: 1, expected: editor.revision)
+                    let inserted = try await origins.order(in: editor.data)
+                    guard inserted.count == doc.count + 1, inserted[1] == nil, inserted[2] == 2
+                    else { throw PDFUnsupported("inserted page anchors") }
                     try await editor.organize(.delete, page: 2, expected: editor.revision)
                     let before = try await doc.text(1)
                     try await editor.organize(.moveLater, page: 1, expected: editor.revision)
+                    let order = try await origins.order(in: editor.data)
+                    guard order.count == doc.count, order[0] == 2, order[1] == 1
+                    else { throw PDFUnsupported("moved page anchors") }
                     let moved = try PDFReadingDocument(data: await editor.data)
                     guard try await moved.text(2).text == before.text else { throw PDFUnsupported("reordered text") }
                     try await editor.organize(.moveEarlier, page: 2, expected: editor.revision)

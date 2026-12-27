@@ -8955,8 +8955,9 @@ struct ReaderLibraryTests {
             note.contents = "Second edit"
             let second = try expect(document.dataRepresentation())
             let fixedBase = try await library.file(for: item)
-            let reopenedData = try await library.independentPDFData(book: item, original: fixedBase)
-            precondition(reopenedData == edited)
+            let rewrite = try await library.independentPDFEdition(book: item, original: fixedBase)
+            let reopenedData = rewrite.data
+            precondition(reopenedData == edited && (rewrite.prefix != nil) == edited.starts(with: original))
             do {
                 _ = try await library.saveReadingPDF(second, book: item, revisionID: nil, pageCount: 1,
                                                      replacing: baseline)
@@ -9007,8 +9008,9 @@ struct ReaderLibraryTests {
         let revision = try await library.savePDFRevision(from: stage, bookID: original.id, expectedParent: nil, pages: pages)
         var selected = original
         selected.pdfRevisionID = revision.id
-        let baseline = try await library.independentPDFData(book: selected, original: target)
-        precondition(baseline == rotated)
+        let initial = try await library.independentPDFEdition(book: selected, original: target)
+        let baseline = initial.data
+        precondition(baseline == rotated && initial.prefix == rotated.count)
         let twin = try await library.savePDFRevision(from: stage, bookID: original.id, expectedParent: revision.id, pages: pages)
         precondition(twin.file == revision.file && twin.id != revision.id)
         do {
@@ -9048,7 +9050,9 @@ struct ReaderLibraryTests {
             preconditionFailure("Overwrote a different branch")
         } catch ReaderFailure.pdfRevisionChanged {}
         try await library.choosePDFRevision(revision.id, for: original.id, expected: nil)
-        let final = try await library.independentPDFData(book: selected, original: target)
+        let reopenedEdition = try await library.independentPDFEdition(book: selected, original: target)
+        let final = reopenedEdition.data
+        precondition(reopenedEdition.prefix == rotated.count)
         let immutable = try Data(contentsOf: await library.file(for: revision))
         let disk = try Data(contentsOf: target)
         let reply = try await PDFReadingDocument(data: final).annotations(1).last

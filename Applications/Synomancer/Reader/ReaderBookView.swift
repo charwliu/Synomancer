@@ -84,7 +84,8 @@ struct ReaderBookView: View {
     @State private var loadID = UUID()
     #if canImport(PDFMVGRenderer)
     @State private var independentBook: ReaderBook?
-    @State private var independentPages: [String]?
+    @State private var independentPages: ReaderPDFPageOrder?
+    @State private var showPDFBookmarks = false
     #endif
     @State private var readingLease: ReaderReadingLease?
 
@@ -113,26 +114,57 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
+    #if canImport(PDFMVGRenderer)
+    private func independentIndex(_ location: ReaderLocation?) -> Int? {
+        guard let location else { return nil }
+        if let independentPages { return independentPages.index(for: location) }
+        return ReaderPDFAnchor.pageID(for: location).flatMap(ReaderPDFAnchor.originalIndex(of:))
+    }
+
+    private var independentNavigation: PDFViewerNavigation {
+        let resume = pendingResume?.request
+        let target = independentIndex(resume?.location ?? jump?.location)
+        let session = loadID
+        return PDFViewerNavigation(request: resume?.id.uuidString ?? jump?.id, page: target.map { $0 + 1 },
+                                   bookmarks: { showPDFBookmarks = true }) { page, count, user, request in
+            guard session == loadID, let opened = independentBook else { return }
+            if request != nil, request == jump?.id { jump = nil }
+            let active = opened.pdfRevisionID == book?.pdfRevisionID
+            guard active, let page, page > 0, page <= count,
+                  independentPages == nil || independentPages?.ids.count == count else {
+                if let request, request == resume?.id.uuidString, let resume { didResumePosition(resume.id, nil, false) }
+                if request == nil || !active { lastPosition = nil }
+                return
+            }
+            let id = independentPages?.ids[page - 1] ?? ReaderPDFAnchor.originalID(at: page - 1)
+            let location = ReaderLocation(pageIndex: page - 1, pdfPageID: id, progression: Double(page) / Double(count))
+            if let resume, request == resume.id.uuidString {
+                didResumePosition(resume.id, location, page == count)
+            } else {
+                if !user { didRestorePDFPosition(location) }
+                updateLocation(location, page == count, user)
+            }
+        }
+    }
+    #endif
+
     @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
         #if canImport(PDFMVGRenderer)
         // Library notifications may change the selected revision while a
         // document is dirty. Keep reads and writes bound to the opened edition.
         if let book = independentBook {
             let location = handoffStart ?? initialLocation ?? book.location
-            let index = independentPages.map { pages in
-                ReaderPDFAnchor.index(in: pages, id: location?.pdfPageID, legacyIndex: location?.pageIndex)
-                    ?? ReaderPDFAnchor.nearbyIndex(in: pages, location: location)
-            } ?? min(100_000, max(0, location?.pageIndex ?? 0))
-            // The copy can change page order. Never publish its page numbers as
-            // original-book positions or attach library marks to the wrong page.
+            let index = independentIndex(location) ?? independentPages.map {
+                ReaderPDFAnchor.nearbyIndex(in: $0.ids, location: location)
+            } ?? 0
             let store = library
-            let access = PDFViewerFileAccess {
-                try await store.independentPDFData(book: book, original: file)
-            } write: { baseline, edited, pages in
+            let access = PDFViewerFileAccess(readEdition: {
+                try await store.independentPDFEdition(book: book, original: file)
+            }, write: { baseline, edited, pages in
                 _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
                                                    replacing: baseline)
-            }
-            PDFViewer(file: file, initialPage: index + 1, access: access,
+            })
+            PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 independentBook = nil
             }
@@ -140,6 +172,16 @@ struct ReaderBookView: View {
             .printCommand(\.readerPrint, active: isActive)
             #endif
             .id(book.generation)
+            .sheet(isPresented: $showPDFBookmarks) {
+                VStack {
+                    HStack {
+                        Button("Add Bookmark") { addBookmark() }.disabled(lastPosition == nil || changingBookmark)
+                        Spacer()
+                        Button("Done") { showPDFBookmarks = false }
+                    }
+                    bookmarkPanel.content(afterSelection: { showPDFBookmarks = false }, pageOrder: independentPages?.indices)
+                }.padding().frame(minWidth: 280, minHeight: 320)
+            }
         } else {
             libraryPDF(file: file, book: book)
         }
@@ -251,6 +293,11 @@ struct ReaderBookView: View {
                             await load()
                             return
                         }
+                        #if canImport(PDFMVGRenderer)
+                        if let opened = independentBook, opened.pdfRevisionID != state.book.pdfRevisionID {
+                            lastPosition = nil
+                        }
+                        #endif
                         book = state.book
                         if bookmarks != state.bookmarks { bookmarks = state.bookmarks }
                     } else {
@@ -525,7 +572,7 @@ struct ReaderBookView: View {
             #if canImport(PDFMVGRenderer)
             // Snapshot the setting once. Changes in another tab must not close
             // a live editor. The immutable page order belongs to this revision.
-            independentPages = revisionPages
+            independentPages = revisionPages.map(ReaderPDFPageOrder.init)
             independentBook = independent ? prepared.book : nil
             #endif
             readingLease = prepared.lease
@@ -558,6 +605,7 @@ struct ReaderBookView: View {
         #if canImport(PDFMVGRenderer)
         independentBook = nil
         independentPages = nil
+        showPDFBookmarks = false
         #endif
         loadID = UUID()
         book = nil

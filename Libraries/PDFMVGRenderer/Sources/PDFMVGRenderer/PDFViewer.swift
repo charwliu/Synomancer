@@ -4,11 +4,31 @@ import UniformTypeIdentifiers
 
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
+/// Page numbers here refer to the immutable library edition, starting at one.
+/// A nil page means there is no corresponding page in that edition.
+@MainActor public struct PDFViewerNavigation {
+    let request: String?
+    let page: Int?
+    let bookmarks: () -> Void
+    let report: (Int?, Int, Bool, String?) -> Void
+
+    public init(request: String?, page: Int?, bookmarks: @escaping () -> Void,
+                report: @escaping (_ page: Int?, _ count: Int, _ userNavigation: Bool, _ request: String?) -> Void) {
+        self.request = request
+        self.page = page
+        self.bookmarks = bookmarks
+        self.report = report
+    }
+}
+
 /// A standalone viewer exports through the document picker. A host may
 /// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
     let file: URL
     let access: PDFViewerFileAccess?
+    let navigation: PDFViewerNavigation?
+    @State private var handledRequest: String?
+    @State private var awaitingPage: Int?
     let initialPage: Int
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
@@ -36,11 +56,12 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
 
     public init(
         file: URL, initialPage: Int = 1, access: PDFViewerFileAccess? = nil,
-        recognize: PDFViewerRecognition? = nil, onPage: @escaping (Int, Int) -> Void = { _, _ in },
+        navigation: PDFViewerNavigation? = nil, recognize: PDFViewerRecognition? = nil, onPage: @escaping (Int, Int) -> Void = { _, _ in },
         onClose: @escaping (Int) -> Void
     ) {
         self.file = file
         self.access = access
+        self.navigation = navigation
         self.recognize = recognize
         self.initialPage = initialPage
         self.onPage = onPage
@@ -137,7 +158,18 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
             }
             #endif
         }
+        .onChange(of: model.current?.id, initial: true) {
+            guard let revision = model.current else { return }
+            awaitingPage = navigation == nil ? nil : model.jump
+            if !followRequest(revision) {
+                navigation?.report(revision.sourcePage(model.displayPage), revision.sourceCount, false, nil)
+            }
+        }
+        .onChange(of: navigation?.request) {
+            if let revision = model.current { _ = followRequest(revision) }
+        }
         .task(id: file) {
+            handledRequest = nil
             unlockTask?.cancel()
             password = ""
             tool = .scroll
@@ -201,9 +233,27 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         }
     }
 
+    private func followRequest(_ revision: ViewerRevision) -> Bool {
+        guard let navigation, let request = navigation.request, request != handledRequest else { return false }
+        handledRequest = request
+        guard let source = navigation.page, let page = revision.physicalPage(source) else {
+            navigation.report(nil, revision.sourceCount, false, request)
+            model.error = "This page is unavailable in the current PDF."
+            return true
+        }
+        model.displayPage = page
+        model.jump = page
+        awaitingPage = page
+        navigation.report(source, revision.sourceCount, true, request)
+        return true
+    }
+
     private func controls(_ revision: ViewerRevision) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
+                if let navigation {
+                    Button(action: navigation.bookmarks) { Label("Bookmarks", systemImage: "bookmark") }
+                }
                 Button {
                     model.jump = model.displayPage - 1
                 } label: {
@@ -412,11 +462,17 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                         let visible = viewport.intersection(r)
                         return visible.isNull ? 0 : visible.width * visible.height
                     }
+                    guard revision.id == model.current?.id else { return }
+                    if let target = awaitingPage {
+                        guard let frame = positions[target], area(frame) > 0 else { return }
+                        awaitingPage = nil
+                    }
                     if let best = positions.max(by: { area($0.value) < area($1.value) }), area(best.value) > 0,
                         model.displayPage != best.key, model.jump == nil
                     {
                         model.displayPage = best.key
                         onPage(best.key, revision.reader.count)
+                        navigation?.report(revision.sourcePage(best.key), revision.sourceCount, true, nil)
                     }
                 }
                 .onChange(of: zoom) {
@@ -424,6 +480,9 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 }
                 .onChange(of: model.jump, initial: true) {
                     if let page = model.jump {
+                        if navigation != nil {
+                            awaitingPage = frames[page]?.intersects(CGRect(origin: .zero, size: proxy.size)) == true ? nil : page
+                        }
                         scroll.scrollTo(page, anchor: .top)
                         model.jump = nil
                     }
