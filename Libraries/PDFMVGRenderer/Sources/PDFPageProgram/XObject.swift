@@ -146,14 +146,14 @@ extension Interpreter {
 extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
-    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool) throws {
+    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?) throws {
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
         commands.insert(.save, at: 0)
         commands.append(.restore)
         for i in 0..<CGPDFArrayGetCount(annotations) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing) else { continue }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults) else { continue }
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
@@ -178,7 +178,7 @@ enum AnnotationAppearance {
     case generated(GeneratedAppearance)
 }
 
-func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppearance? {
+func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
@@ -192,7 +192,7 @@ func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppe
     guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "BM") else {
         throw PDFUnsupported("annotation visibility or blending")
     }
-    if !has(item, "AP") { return .generated(try GeneratedAppearance(item)) }
+    if !has(item, "AP") { return .generated(try GeneratedAppearance(item, defaults: defaults)) }
     // An explicit appearance carries its own opacity. CA is used only
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.

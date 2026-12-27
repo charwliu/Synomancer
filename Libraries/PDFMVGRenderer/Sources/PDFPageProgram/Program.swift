@@ -70,7 +70,8 @@ public struct PageProgram: Sendable {
         let engine = try Self.interpret(page, geometry, cache, pixels)
         let d = try require(page.dictionary)
         if annotations != .omitted, has(d, "Annots") {
-            try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print)
+            try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
+                                   defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") })
         }
         for (face, batch) in engine.batches {
             try batch.resolve(into: &engine.outlines.paths[face, default: [:]], segments: &engine.segments)

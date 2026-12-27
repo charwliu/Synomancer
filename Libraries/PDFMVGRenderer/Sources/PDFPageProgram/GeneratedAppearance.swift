@@ -78,9 +78,10 @@ struct GeneratedAppearance {
         return (size, color)
     }
 
-    init(_ item: Dict, replacement: String? = nil) throws {
+    init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil) throws {
         let kind = try require(name(item, "Subtype"))
-        guard (!has(item, "AP") || (kind == "FreeText" && replacement != nil)), !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
+        guard (!has(item, "AP") || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+              !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "OC"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
         }
@@ -97,7 +98,8 @@ struct GeneratedAppearance {
         let opacity = try scalar(item, "CA", kind == "Highlight" ? 0.32 : 1)
         alpha = (opacity * 1e6).rounded() / 1e6
         guard (0...1).contains(opacity) else { throw PDFUnsupported("annotation opacity") }
-        func color(_ key: String, default fallback: [Double]) throws -> [Double] {
+        func color(_ key: String, default fallback: [Double], from source: Dict? = nil) throws -> [Double] {
+            let item = source ?? item
             guard has(item, key) else { return fallback }
             let values = try require(list(item, key))
             let count = CGPDFArrayGetCount(values)
@@ -162,6 +164,48 @@ struct GeneratedAppearance {
         }
         let finish = fill.isEmpty ? (stroke ? "S" : "n") : (stroke ? "B" : "f")
         switch kind {
+        case "Widget":
+            let info = try WidgetInfo(item)
+            let field = info.field
+            let mk = try has(item, "MK") ? require(dict(item, "MK")) : nil
+            if let mk {
+                guard try scalar(mk, "R", 0) == 0, !has(mk, "I") else { throw PDFUnsupported("widget style") }
+                let background = try color("BG", default: [], from: mk)
+                if !background.isEmpty {
+                    body += try paint(background) + "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re f\n"
+                }
+            }
+            let border = try mk.map { try color("BC", default: [], from: $0) } ?? (field.isCheckbox ? [0] : [])
+            if width > 0, !border.isEmpty {
+                guard min(box.width, box.height) > width else { throw PDFUnsupported("widget border") }
+                let b = box.insetBy(dx: width / 2, dy: width / 2)
+                body += try paint(border, stroke: true)
+                body += try "\(pointString(b.origin)) \(numberString(b.width)) \(numberString(b.height)) re S\n"
+            }
+            if field.isCheckbox {
+                if checked ?? (field.value != nil && field.value != "Off") {
+                    let side = min(box.width, box.height)
+                    let points = [CGPoint(x: box.midX - side * 0.3, y: box.midY),
+                                  CGPoint(x: box.midX - side * 0.08, y: box.midY - side * 0.25),
+                                  CGPoint(x: box.midX + side * 0.3, y: box.midY + side * 0.28)]
+                    body += try "[] 0 d 0 G \(numberString(side * 0.1)) w " + path(points, closed: false) + "S"
+                }
+            } else if field.type == "Tx" {
+                guard !field.password else { break }
+                guard info.flags & (1_048_576 | 16_777_216 | 33_554_432) == 0,
+                      !info.hierarchy.contains(where: { has($0, "RV") }) else { throw PDFUnsupported("complex widget") }
+                let text = replacement ?? field.value ?? ""
+                guard !text.isEmpty else { break }
+                let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
+                let q = info.source("Q", defaults: defaults) ?? item
+                let alignment = try has(q, "Q") ? integer(q, "Q") : 0
+                guard alignment <= 2 else { throw PDFUnsupported("field alignment") }
+                let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
+                let appearance = try TextAppearance(text: text, box: CGRect(origin: .zero, size: box.size),
+                    pageToUser: transform, requested: style.size == 0 ? min(144, max(4, box.height - 4)) : style.size,
+                    shrink: true, alignment: alignment, multiline: info.flags & 4096 != 0)
+                body += try paint(style.color) + appearance.paths
+            } else { throw PDFUnsupported("widget type") }
         case "FreeText":
             guard !has(item, "RC"), !has(item, "DS"), !has(item, "CL"), !has(item, "RD"),
                   try scalar(item, "Rotate", 0) == 0, try scalar(item, "Q", 0) == 0 else {

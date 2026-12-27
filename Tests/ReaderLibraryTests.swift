@@ -8602,6 +8602,36 @@ struct ReaderLibraryTests {
         precondition(written.count == 2 && written.allSatisfy(\.hasAppearanceStream))
         print("Saved imported PDF shapes and Chinese comments with standard normal appearances")
 
+        let formURL = root.appending(path: "Fill.pdf")
+        let form = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 250] /Resources <<>> /Contents 8 0 R /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [10 40 180 78] /MK << /BC [0] /BG [1] >> /F 4 >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (Confirm) /Rect [15 115 35 135] /V /Off /F 4 >>",
+            "<< /FT /Tx /T (Name) /V (Empty) /Kids [4 0 R] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length 4 >>\nstream\nq Q\nendstream"
+        ])
+        try form.write(to: formURL)
+        let opened = try await ReaderLibrary.openDirect(ReaderImportSource(formURL), storage: root.appending(path: "Forms"))
+        let fill = try PDFEditingDocument(data: form)
+        try await fill.apply([
+            .init(page: 1, action: .setText(index: 0, value: "中文姓名")),
+            .init(page: 1, action: .setChecked(index: 1, value: true))
+        ], expected: fill.revision)
+        let filled = await fill.data
+        _ = try await opened.library.saveReadingPDF(filled, book: opened.book, revisionID: nil, pageCount: 1, replacing: form)
+        let persisted = try Data(contentsOf: formURL)
+        precondition(persisted == filled && persisted.starts(with: form))
+        let fields = try await PDFReadingDocument(data: persisted).annotations(1)
+        precondition(fields.map { $0.field?.value } == ["中文姓名", "Yes"])
+        let external = try expect(PDFDocument(data: persisted))
+        let widgets = try expect(external.page(at: 0)).annotations
+        precondition(widgets.count == 2 && widgets.allSatisfy(\.hasAppearanceStream))
+        precondition(widgets[0].widgetStringValue == "中文姓名" && widgets[1].buttonWidgetState == .onState)
+        print("Reopened filled text and checkbox widgets in both readers")
+
         let url = root.appending(path: "Original.pdf")
         try makePDF(url, pages: 1)
         let original = try Data(contentsOf: url)

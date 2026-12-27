@@ -40,33 +40,49 @@ func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
     return value as String
 }
 
-private func widget(_ d: Dict) throws -> PDFReadingField {
-    var node: Dict? = d
-    var seen = Set<Dict>()
-    var names = [String]()
-    var type: String?
-    var value: String?
-    var flags: Int?
-    while let current = node {
-        guard seen.count < 64, seen.insert(current).inserted else { throw PDFUnsupported("field hierarchy") }
-        if let part = string(current, "T") { names.append(part) }
-        if type == nil { type = name(current, "FT") }
-        if flags == nil, has(current, "Ff") {
-            var bits: CGPDFInteger = 0
-            guard CGPDFDictionaryGetInteger(current, "Ff", &bits), bits >= 0 else {
-                throw PDFUnsupported("field flags")
-            }
-            flags = Int(bits)
-        }
-        if value == nil, has(current, "V") { value = string(current, "V") ?? name(current, "V") }
-        node = dict(current, "Parent")
+/// The dictionaries are borrowed from the current CGPDFDocument only.
+struct WidgetInfo {
+    let field: PDFReadingField
+    let flags: Int
+    let hierarchy: [Dict]
+
+    func source(_ key: String, defaults: Dict?) -> Dict? {
+        hierarchy.first { has($0, key) } ?? defaults
     }
-    let mask = flags ?? 0
-    let password = type == "Tx" && mask & (1 << 13) != 0
-    return .init(
-        name: names.reversed().joined(separator: "."), type: try require(type, "field type"),
-        value: password ? nil : value, readOnly: mask & 1 != 0, password: password,
-        isCheckbox: type == "Btn" && mask & (32768 | 65536) == 0)
+
+    init(_ item: Dict) throws {
+        var chain = [Dict]()
+        var node: Dict? = item
+        while let current = node {
+            guard chain.count < 64, !chain.contains(current) else { throw PDFUnsupported("field hierarchy") }
+            chain.append(current)
+            node = try has(current, "Parent") ? require(dict(current, "Parent")) : nil
+        }
+        hierarchy = chain
+        func owner(_ key: String) -> Dict? { chain.first { has($0, key) } }
+        let type = try require(owner("FT").flatMap { name($0, "FT") }, "field type")
+        var bits: CGPDFInteger = 0
+        if let d = owner("Ff") {
+            guard CGPDFDictionaryGetInteger(d, "Ff", &bits), bits >= 0 else { throw PDFUnsupported("field flags") }
+        }
+        flags = Int(bits)
+        let password = type == "Tx" && flags & 8192 != 0
+        let checkbox = type == "Btn" && flags & (32768 | 65536) == 0
+        var value: String?
+        if !password {
+            if let d = owner("V") {
+                if checkbox { value = try require(name(d, "V")) }
+                else if type == "Tx" { value = try require(string(d, "V")) }
+                else { value = string(d, "V") ?? name(d, "V") }
+            } else if checkbox { value = name(item, "AS") }
+        }
+        let names = chain.reversed().compactMap { string($0, "T") }
+        let locked = chain.contains { has($0, "A") || has($0, "AA") }
+        let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
+        field = .init(name: names.joined(separator: "."), type: type, value: value,
+                      readOnly: locked || flags & 1 != 0 || annotationFlags & 0x2e3 != 0,
+                      password: password, isCheckbox: checkbox)
+    }
 }
 
 extension PDFReadingDocument {
@@ -117,7 +133,7 @@ extension PDFReadingDocument {
             let rect = try numbers(list(annotation, "Rect"), 4)
             let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
                 .standardized.applying(geometry.userToPage)
-            let field = kind == "Widget" ? try widget(annotation) : nil
+            let field = kind == "Widget" ? try WidgetInfo(annotation).field : nil
             result.append(
                 .init(
                     id: index, kind: kind, bounds: bounds,

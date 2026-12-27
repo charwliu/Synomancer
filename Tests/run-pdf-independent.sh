@@ -60,6 +60,15 @@ def page_order(path):
     data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])
     return [(p["object"], p.get("label")) for p in json.loads(data)["pages"]]
 
+widget = Path(sys.argv[1]) / "generated-widget.pdf"
+form = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=acroform", str(widget)]))["acroform"]
+fields = {field["fullname"]: field for field in form["fields"]}
+if (len(form["fields"]) != 2 or fields["label"]["value"] != "u:表单"
+        or fields["label"]["quadding"] != 2 or not fields["flag"]["ischeckbox"]
+        or fields["flag"]["value"] != "/Accept" or fields["flag"]["annotation"]["appearancestate"] != "/Accept"):
+    raise SystemExit("Saved form value, alignment or checkbox state changed")
+print("Verified inherited text and checkbox state")
+
 for source in map(Path, sys.argv[2:]):
     original = page_order(source)
     if original != page_order(Path(sys.argv[1]) / source.name):

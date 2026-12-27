@@ -7,6 +7,7 @@ import PDFObjectStore
 package func vectorPrintSource(_ bytes: Data) throws -> Data {
     let document = try PDFEditingDocument.open(bytes)
     guard document.allowsPrinting else { throw PDFUnsupported("printing denied") }
+    let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
     for n in 1...document.numberOfPages {
         try Task.checkCancellation()
@@ -26,7 +27,7 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
         for i in 0..<count {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: true) else { continue }
+            guard let appearance = try annotationAppearance(item, printing: true, defaults: defaults) else { continue }
             switch appearance {
             case .generated(let drawing):
                 forms.append((try drawing.write(to: store), .identity))

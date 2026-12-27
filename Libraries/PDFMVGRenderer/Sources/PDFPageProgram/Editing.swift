@@ -333,10 +333,17 @@ public actor PDFEditingDocument {
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("widget index")
                     }
+                    var entry: Dict?
+                    guard let native, CGPDFArrayGetDictionary(native, i, &entry), let entry else {
+                        throw PDFUnsupported("widget dictionary")
+                    }
+                    let defaults = doc.catalog.flatMap { dict($0, "AcroForm") }
                     let updated: Data
                     switch edit.action {
-                    case .setText(_, let value): updated = try store.updateField(old[i], text: value, checked: nil)
-                    case .setChecked(_, let value): updated = try store.updateField(old[i], text: nil, checked: value)
+                    case .setText(_, let value):
+                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: value, checked: nil)
+                    case .setChecked(_, let value):
+                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: value)
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }

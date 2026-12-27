@@ -116,4 +116,88 @@ extension ProgramTests {
             _ = try program(fixture("", annotation: "/Annots [<< /F 2 /Rect [10 12 50 50] \(item) >>]"))
         }
     }
+
+    @MainActor func testMissingWidgetAppearances() async throws {
+        let data = fixture("", rotation: 90, annotation: "/Annots [10 0 R 12 0 R]",
+            catalog: "/AcroForm << /Fields [11 0 R 12 0 R] /DA (/F 0 Tf 1 0 0 rg) /DR << /Font << /F 6 0 R >> >> >>",
+            extraObjects: [
+                "<< /Subtype /Widget /Parent 11 0 R /F 4 /Rect [10 40 86 68] /MK << /BC [0] /BG [1 1 0] >> >>",
+                "<< /FT /Tx /T (label) /Q 2 /V (Old) /MaxLen 6 /Kids [10 0 R] >>",
+                "<< /Subtype /Widget /FT /Btn /T (flag) /F 4 /V /Accept /Rect [10 12 30 32] >>"
+            ])
+        func pixels(_ data: Data) async throws -> Data {
+            let revision = try await ViewerRevision.load(PDFEditingDocument(data: data))
+            let image = try await revision.image(1, width: 120)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let editor = try PDFEditingDocument(data: data)
+        let original = try await pixels(data)
+        let printed = try await pixels(vectorPrintSource(data))
+        XCTAssertEqual(original, printed)
+        try await editor.apply([.init(page: 1, action: .setText(index: 0, value: "Old")),
+                                .init(page: 1, action: .setChecked(index: 1, value: true))], expected: editor.revision)
+        let first = await editor.data
+        let materialized = try await pixels(first)
+        XCTAssertEqual(materialized, original)
+        let syntax = String(decoding: first.dropFirst(data.count), as: UTF8.self)
+        XCTAssertTrue(syntax.contains("1.000000 0.000000 0.000000 rg"))
+        XCTAssertTrue(syntax.contains("1.000000 1.000000 0.000000 rg"))
+        try await editor.apply([.init(page: 1, action: .setChecked(index: 1, value: false))], expected: editor.revision)
+        let unchecked = try await pixels(editor.data)
+        XCTAssertNotEqual(unchecked, original)
+        try await editor.apply([.init(page: 1, action: .setText(index: 0, value: "表单")),
+                                .init(page: 1, action: .setChecked(index: 1, value: true))], expected: editor.revision)
+        let saved = await editor.data
+        let fields = try await PDFReadingDocument(data: saved).annotations(1)
+        XCTAssertEqual(fields.map { $0.field?.value }, ["表单", "Accept"])
+        let visible = try await pixels(saved)
+        XCTAssertNotEqual(original, visible)
+        let printAfter = try await pixels(vectorPrintSource(saved))
+        XCTAssertEqual(visible, printAfter)
+        await editor.undo()
+        let undone = try await pixels(editor.data)
+        XCTAssertEqual(undone, unchecked)
+        await editor.redo()
+        let restored = await editor.data
+        XCTAssertEqual(restored, saved)
+        if let output = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try await editor.save(to: URL(fileURLWithPath: output).appendingPathComponent("generated-widget.pdf"),
+                                  expected: editor.revision)
+        }
+        do {
+            try await editor.apply([.init(page: 1, action: .setText(index: 0, value: "toolong"))], expected: editor.revision)
+            XCTFail("Ignored inherited MaxLen")
+        } catch {}
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, saved)
+    }
+
+    @MainActor func testProtectedWidgets() async throws {
+        for flags in [8192, 1] {
+            let data = fixture("", annotation: "/Annots [10 0 R]", catalog: "/AcroForm << /Fields [11 0 R] >>",
+                extraObjects: [
+                    "<< /Subtype /Widget /F 4 /Rect [10 40 86 68] /Contents (secret) /Parent 11 0 R >>",
+                    "<< /FT /Tx /T (label) /V (secret) /Ff \(flags) /Kids [10 0 R] >>"
+                ])
+            let item = try await PDFReadingDocument(data: data).annotations(1)[0]
+            let pageProgram = try program(data)
+            if flags == 8192 {
+                XCTAssertNil(item.field?.value)
+                XCTAssertNil(item.contents)
+                let blank = try program(fixture("", annotation:
+                    "/Annots [<< /Subtype /Widget /FT /Tx /Rect [10 40 86 68] >>]"))
+                XCTAssertEqual(pageProgram.commands.count, blank.commands.count)
+            } else {
+                XCTAssertEqual(item.field?.readOnly, true)
+                XCTAssertEqual(item.field?.value, "secret")
+            }
+            let editor = try PDFEditingDocument(data: data)
+            do {
+                try await editor.apply([.init(page: 1, action: .setText(index: 0, value: "x"))], expected: editor.revision)
+                XCTFail("Edited protected widget")
+            } catch {}
+            let original = await editor.data
+            XCTAssertEqual(original, data)
+        }
+    }
 }

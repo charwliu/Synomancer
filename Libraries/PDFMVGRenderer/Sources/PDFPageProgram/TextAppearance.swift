@@ -10,7 +10,8 @@ import PDFObjectStore
 struct TextAppearance {
     let paths: String
 
-    init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: CGFloat, shrink: Bool) throws {
+    init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: CGFloat, shrink: Bool,
+         alignment: Int = 0, multiline: Bool = false) throws {
         guard box.width > 4, box.height > 4, box.width < 1e6, box.height < 1e6,
             (4...144).contains(requested), text.utf8.count <= 8192
         else { throw PDFUnsupported("text box") }
@@ -30,7 +31,7 @@ struct TextAppearance {
                 language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
             lines = try fonts.layout(input, request: request, extent: box.width - 4)
             if lines.allSatisfy({ $0.origin.y + $0.descent <= box.height - 4 && $0.advance <= box.width - 4 }),
-                !shrink || lines.count == 1
+                !shrink || multiline || lines.count == 1
             {
                 break
             }
@@ -40,6 +41,7 @@ struct TextAppearance {
         var stream = ""
         var remaining = 160_000
         for line in lines {
+            let offset = (box.width - 4 - line.advance) * Double(alignment) / 2
             for run in line.blob.runs {
                 for glyph in run.glyphs {
                     try Task.checkCancellation()
@@ -56,7 +58,7 @@ struct TextAppearance {
                         let v = (g?.b ?? 0) * x + (g?.d ?? 1) * y + (g?.ty ?? 0) + glyph.position.y
                         let t = run.runToUser
                         return CGPoint(
-                            x: box.minX + 2 + line.origin.x + t.a * u + t.c * v + t.tx,
+                            x: box.minX + 2 + offset + line.origin.x + t.a * u + t.c * v + t.tx,
                             y: box.minY + 2 + line.origin.y + t.b * u + t.d * v + t.ty
                         ).applying(pageToUser)
                     }
@@ -141,13 +143,15 @@ extension PDFObjectStore {
 
     /// Change a single terminal field. For a shared field, changing only
     /// one widget's appearance would leave the others stale, so reject it.
-    func updateField(_ value: PDFValue, text: String?, checked: Bool?) throws -> Data {
+    func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?) throws -> Data {
         let widget = try dictionary(value)
         guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, widget["AA"] == nil,
             widget["F"] == nil || (widget["F"]?.integer ?? -1) & 0x2e3 == 0
         else {
             throw PDFUnsupported("locked or scripted widget")
         }
+        let info = try WidgetInfo(item)
+        guard !info.field.readOnly else { throw PDFUnsupported("protected field") }
         var inherited = widget
         let parent = widget["Parent"]?.reference
         let owner: PDFDictionary
@@ -172,7 +176,7 @@ extension PDFObjectStore {
         let token: Data
         if let text {
             guard inherited["FT"]?.name == "Tx", flags & (8192 | 1_048_576 | 16_777_216 | 33_554_432) == 0,
-                inherited["RV"] == nil, widget["MK"] == nil, !text.contains("\u{0}")
+                inherited["RV"] == nil, !text.contains("\u{0}")
             else {
                 throw PDFUnsupported("unsupported text field")
             }
@@ -181,25 +185,33 @@ extension PDFObjectStore {
             if let length = inherited["MaxLen"] {
                 guard let max = length.integer, text.utf16.count <= max else { throw PDFUnsupported("field length") }
             }
-            patch["AP"] = try textForm(widget, text: text, multiline: multiline)
+            let form = try GeneratedAppearance(item, replacement: text, defaults: defaults).write(to: self)
+            patch["AP"] = Data("<< /N \(form.token) >>".utf8)
             token = try Data(stringToken(text).utf8)
         } else if let checked {
             guard inherited["FT"]?.name == "Btn", flags & (32768 | 65536) == 0 else {
                 throw PDFUnsupported("not checkbox")
             }
-            let ap = try dictionary(require(widget["AP"]))
-            let states = try dictionary(require(ap["N"]))
-            guard states.count == 2, states["Off"] != nil, let on = states.keys.first(where: { $0 != "Off" }),
-                on.utf8.allSatisfy({
-                    (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
-                })
-            else {
-                throw PDFUnsupported("checkbox states")
+            let on: String
+            if let entry = widget["AP"] {
+                let ap = try dictionary(entry)
+                let states = try dictionary(require(ap["N"]))
+                guard states.count == 2, states["Off"] != nil else { throw PDFUnsupported("checkbox states") }
+                on = try require(states.keys.first(where: { $0 != "Off" }))
+                let form = try dictionary(require(states[checked ? on : "Off"]))
+                guard form["Subtype"]?.name == "Form" else { throw PDFUnsupported("checkbox appearance") }
+            } else {
+                on = [info.field.value, name(item, "AS")].compactMap { $0 }.first { $0 != "Off" } ?? "Yes"
             }
-            let selection = checked ? on : "Off"
-            let form = try dictionary(require(states[selection]))
-            guard form["Subtype"]?.name == "Form" else { throw PDFUnsupported("checkbox appearance") }
-            token = Data(("/" + selection).utf8)
+            guard (1...127).contains(on.utf8.count), on.utf8.allSatisfy({
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+            }) else { throw PDFUnsupported("checkbox export name") }
+            if widget["AP"] == nil {
+                let off = try GeneratedAppearance(item, checked: false).write(to: self)
+                let mark = try GeneratedAppearance(item, checked: true).write(to: self)
+                patch["AP"] = Data("<< /N << /Off \(off.token) /\(on) \(mark.token) >> >>".utf8)
+            }
+            token = Data(("/" + (checked ? on : "Off")).utf8)
             patch["AS"] = token
         } else {
             throw PDFUnsupported("field action")

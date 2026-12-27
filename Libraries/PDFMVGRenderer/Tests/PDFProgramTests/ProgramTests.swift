@@ -8,7 +8,7 @@ import XCTest
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
-    catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil
+    catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = []
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -61,6 +61,7 @@ func fixture(
                                                      with: "/Contents [4 0 R \(objects.count + 1) 0 R]")
         objects.append(stream(continuation))
     }
+    objects.append(contentsOf: extraObjects)
     var pdf = "%PDF-1.7\n"
     var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
     for (i, obj) in objects.enumerated() {
