@@ -1406,13 +1406,35 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
-    private func checkImageFrame(stretchX: Bool, stretchY: Bool, dx: Double, dy: Double) async throws {
-        let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(stretchX ? 32 : 2)' height='\(stretchY ? 32 : 2)'"
+    func testMixedScaleImage() async throws {
+        // Magnify one axis 16× and compress the other to half size.
+        for horizontal in [true, false] {
+            for shift in [0.0, 0.125] {
+                try await checkImageFrame(stretchX: horizontal, stretchY: !horizontal,
+                                          dx: horizontal ? 0 : shift, dy: horizontal ? shift : 0,
+                                          compressShortAxis: true)
+            }
+        }
+    }
+
+    private func checkImageFrame(stretchX: Bool, stretchY: Bool, dx: Double, dy: Double,
+                                 compressShortAxis: Bool = false) async throws {
+        let shortSide = compressShortAxis ? 1 : 2
+        let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(stretchX ? 32 : shortSide)' height='\(stretchY ? 32 : shortSide)'"
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
         func sample(_ i: Int, stretched: Bool, shift: Double) -> (weight: Double, coverage: Double) {
             if stretched {
                 let t = max(0, min(1, (Double(i) + 0.5 - 16) / 16))
                 return ((t + 255 * t * t * (3 - 2 * t)) / 256, 1)
+            }
+            if compressShortAxis {
+                // The two centers are at 8.25+s and 8.75+s. The next
+                // pixel samples the clamped far edge of the bitmap.
+                switch i {
+                case 8: return (0.5 - 2 * shift, 1 - shift)
+                case 9: return (1, shift)
+                default: return (0, 0)
+                }
             }
             switch i {
             case 8: return (0, 1 - shift)

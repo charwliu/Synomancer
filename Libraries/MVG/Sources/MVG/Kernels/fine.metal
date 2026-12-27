@@ -512,9 +512,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                                 uv_frac = fract(clamped);
                             }
                         }
+                        float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
                         if (image.quality != IMAGE_QUALITY_MEDIUM) {
-                            // Sharpen magnified edges with a monotone cubic weight.
-                            float2 footprint = image.matrx.xy * image.matrx.xy + image.matrx.zw * image.matrx.zw;
                             uv_frac = mix(uv_frac, smoothstep(0.0f, 1.0f, uv_frac), saturate(1.0f - footprint));
                         }
                         if (image.quality == IMAGE_QUALITY_MEDIUM || image.quality == IMAGE_QUALITY_STABLE) {
@@ -549,7 +548,19 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                                                       image.alpha_type);
                         float4 fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
 
-                        float4 fg_i = pixel_format((fg_rgba * area[i]) * image.alpha, image.format);
+                        float coverage = area[i];
+                        bool mixed = !wide && image.quality == IMAGE_QUALITY_HIGH
+                            && min(footprint.x, footprint.y) < 1.0f && max(footprint.x, footprint.y) > 1.0f;
+                        // Integer endpoints in path_tiling move by 1e-6 per edge.
+                        // Restore full coverage before resolving half-byte ties.
+                        if (mixed && coverage >= 1.0f - 2e-6f) coverage = 1.0f;
+                        float4 fg_i = pixel_format((fg_rgba * coverage) * image.alpha, image.format);
+                        if (mixed && coverage == 1.0f) {
+                            // Match Quartz half-up without rounding the intermediate
+                            // color to bytes before compositing. Advance ties by one ULP.
+                            float4 next = as_type<float4>(as_type<uint4>(fg_i) + 1u);
+                            fg_i = select(fg_i, next, fract(fg_i * 255.0f) == 0.5f);
+                        }
                         rgba[i] = (rgba[i] * (1.0 - fg_i.a)) + fg_i;
                     }
                 }

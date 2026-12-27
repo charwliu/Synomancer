@@ -182,7 +182,10 @@ extension Planner {
         // loses neither area nor edge length in device space.
         let areaScale = abs(map.a * map.d - map.b * map.c)
         let preservesTexel = areaScale >= 1 && hypot(map.a, map.b) >= 1 && hypot(map.c, map.d) >= 1
-        guard (fx <= 1 && fy <= 1) || preservesTexel,
+        // Keep the magnified axis on its cubic kernel when the other
+        // footprint still fits the two linear taps (squared length ≤ 4).
+        let mixedScale = min(fx, fy) < 1 && max(fx, fy) <= 4
+        guard (fx <= 1 && fy <= 1) || preservesTexel || mixedScale,
               areaScale > 0, areaScale.isFinite, fx.isFinite, fy.isFinite,
               inverse.tx.isFinite, inverse.ty.isFinite else { return false }
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
