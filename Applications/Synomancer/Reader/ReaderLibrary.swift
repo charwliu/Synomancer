@@ -2277,8 +2277,8 @@ actor ReaderLibrary {
                 let insertedFile = try inserted.map { source in
                     let target = directory.appending(path: ReaderPendingPDFEdit.insertedName)
                     let (hash, bytes) = try Self.copyAndHash(source: source, destination: target)
-                    guard let document = PDFDocument(url: target), !ReaderPDFEditing.isProtected(document),
-                          document.allowsDocumentAssembly, document.pageCount > 0,
+                    guard let document = PDFCatalogSource(url: target), try document.inspection().allowsEditing,
+                          document.pageCount > 0,
                           pages.count + document.pageCount <= ReaderPDFRevision.maximumPages
                     else { throw ReaderFailure.unsupportedPDFEdit }
                     return ReaderFileIdentity(fingerprint: hash, bytes: bytes)
@@ -2442,8 +2442,24 @@ actor ReaderLibrary {
         let pages: [String]
         let manifest: [ReaderPDFEmbeddedAnnotation]
         if edit.command.usesIndependentReplay {
-            guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
-            if edit.command.hasPreparedPageContent {
+            guard edit.command.needsInsertedDocument == (edit.inserted != nil) else { throw ReaderFailure.unsupportedPDFEdit }
+            if let identity = edit.inserted, case .insert(let anchor) = edit.command {
+                let url = directory.appending(path: ReaderPendingPDFEdit.insertedName)
+                try Self.checkPDFEditFile(url, identity: identity)
+                guard let index = edit.pages.firstIndex(of: anchor), let source = PDFCatalogSource(url: url),
+                      source.pageCount > 0, edit.pages.count + source.pageCount <= ReaderPDFRevision.maximumPages
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                let host = try Data(contentsOf: input)
+                let incoming = try Data(contentsOf: url)
+                let result: Data
+                do { result = try PDFEditingDocument.inserting(incoming, into: host, after: index + 1) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw ReaderFailure.unsupportedPDFEdit }
+                try result.write(to: output, options: .atomic)
+                var ids = edit.pages
+                ids.insert(contentsOf: (0..<source.pageCount).map { _ in UUID().uuidString }, at: index + 1)
+                pages = ids
+            } else if edit.command.hasPreparedPageContent {
                 pages = edit.pages
                 try FileManager.default.copyItem(at: input, to: output)
             } else {
@@ -2459,7 +2475,7 @@ actor ReaderLibrary {
             manifest = (edit.embeddedAnnotations ?? []).filter { surviving.contains($0.pageID) }
             try Self.checkEditableSnapshot(output, pages: pages, manifest: manifest)
         } else {
-            (pages, manifest) = try replayPDFStructure(edit, input: input, output: output, directory: directory)
+            (pages, manifest) = try replayPDFStructure(edit, input: input, output: output)
         }
         let (hash, size) = try Self.hashBookFile(output)
         try Self.syncPDFEditFile(output)
@@ -2519,19 +2535,11 @@ actor ReaderLibrary {
         guard try verifiesManifest(manifest, pages: pages, source: source) else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
-    private func replayPDFStructure(_ edit: ReaderPendingPDFEdit, input: URL, output: URL, directory: URL)
+    private func replayPDFStructure(_ edit: ReaderPendingPDFEdit, input: URL, output: URL)
         throws -> ([String], [ReaderPDFEmbeddedAnnotation]) {
         let document = try Self.editablePDF(at: input, pages: edit.pages, command: edit.command)
-        let inserted = try edit.inserted.map { file in
-            let url = directory.appending(path: ReaderPendingPDFEdit.insertedName)
-            try Self.checkPDFEditFile(url, identity: file)
-            guard let pdf = PDFDocument(url: url) else { throw ReaderFailure.unsupportedPDFEdit }
-            return try ReaderPDFExportData.isolatingForms(in: pdf, from: document)
-        }
-        var insertedPages: ReaderPDFInsertedPages? = if let inserted, case .insert(let anchor) = edit.command,
-                                                           let index = edit.pages.firstIndex(of: anchor) {
-            ReaderPDFInsertedPages(document: inserted, startingAt: index + 1)
-        } else { nil }
+        guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
+        var insertedPages: ReaderPDFInsertedPages?
         if case .link(let link) = edit.command, link.replacing != nil {
             insertedPages = ReaderPDFInsertedPages(document: document, startingAt: 0)
             if link.preservesDestination != true, let target = link.replacing,
@@ -2545,7 +2553,7 @@ actor ReaderLibrary {
         let outlineTargets: [ObjectIdentifier: ReaderPDFEditing.OutlineTarget] = if case .outline(let change) = edit.command {
             ReaderPDFEditing.outlineTargets(in: document, before: change)
         } else { [:] }
-        let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: inserted)
+        let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: nil)
         let outlineEntries: [ReaderPDFEditing.OutlineEntry]?
         if case .outline = edit.command {
             var preserved = ReaderPDFInsertedPages(document: document, startingAt: 0)
@@ -2576,17 +2584,14 @@ actor ReaderLibrary {
         }
         let order = ReaderPDFPageOrder(pages)
         let manifest = (edit.embeddedAnnotations ?? []).filter { order.indices[$0.pageID] != nil }
-        // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
         if case .outline(.add(let label, let pageID, let after)) = edit.command, let outlineEntries,
            let index = order.indices[pageID],
            let data = try? ReaderPDFExportData.insertingOutline(in: input, title: label.trimmingCharacters(in: .whitespacesAndNewlines),
                                                                pageIndex: index, after: after, expected: outlineEntries) {
             try data.write(to: output, options: .atomic)
         } else {
-            try withExtendedLifetime(inserted) {
-                try ReaderPDFAnnotations.writeSnapshot(document, to: output, order: order, manifest: manifest,
-                                                       insertedPages: insertedPages)
-            }
+            try ReaderPDFAnnotations.writeSnapshot(document, to: output, order: order, manifest: manifest,
+                                                   insertedPages: insertedPages)
         }
         let reopened = try Self.editablePDF(at: output, pages: pages, command: edit.command)
         if let outlineEntries, outlineEntries != ReaderPDFEditing.outlineEntries(in: reopened) {

@@ -123,7 +123,7 @@ private final class Removal {
         if let first = target.array?.first?.reference { return removed.contains(first) }
         if let key = target.name { return legacy.contains(key) }
         if case .scalar = target.kind, !names.isEmpty, target.raw != Data("null".utf8) {
-            return try names.contains(stringBytes(target))
+            return try names.contains(target.stringBytes())
         }
         return false
     }
@@ -174,7 +174,7 @@ private final class Removal {
             for i in stride(from: 0, to: entries.count, by: 2) {
                 let label = try store.resolve(entries[i])
                 if try targetsRemoved(entries[i + 1]) {
-                    guard try names.insert(stringBytes(label)).inserted else { throw PDFObjectError.invalid }
+                    guard try names.insert(label.stringBytes()).inserted else { throw PDFObjectError.invalid }
                     continue
                 }
                 low = low ?? label.raw
@@ -244,54 +244,5 @@ private final class Removal {
             try store.replace(child.ref, with: PDFObjectStore.encode(child.fields, replacing: patch))
         }
         return children
-    }
-
-    /// Destination names are byte strings. Literal and hexadecimal notation
-    /// can denote the same entry, including PDF octal escapes.
-    func stringBytes(_ value: PDFValue) throws -> Data {
-        guard value.range.count <= 65536 else { throw PDFObjectError.limit }
-        let raw = Array(value.raw)
-        guard raw.count >= 2 else { throw PDFObjectError.invalid }
-        var result = Data()
-        if raw.first == 60, raw.last == 62 {
-            var high: UInt8?
-            for c in raw.dropFirst().dropLast() where ![0, 9, 10, 12, 13, 32].contains(c) {
-                guard let digit = UInt8(String(UnicodeScalar(c)), radix: 16) else { throw PDFObjectError.invalid }
-                if let h = high { result.append(h | digit); high = nil }
-                else { high = digit << 4 }
-            }
-            if let high { result.append(high) }
-            return result
-        }
-        guard raw.first == 40, raw.last == 41 else { throw PDFObjectError.invalid }
-        var i = 1
-        while i < raw.count - 1 {
-            let c = raw[i]
-            i += 1
-            if c == 13 {
-                if raw[i] == 10 { i += 1 }
-                result.append(10)
-            } else if c == 92 {
-                guard i < raw.count - 1 else { throw PDFObjectError.invalid }
-                let next = raw[i]
-                i += 1
-                switch next {
-                case 10: continue
-                case 13: if raw[i] == 10 { i += 1 }
-                case 48...55:
-                    var byte = next - 48
-                    for _ in 0..<2 {
-                        guard (48...55).contains(raw[i]) else { break }
-                        byte = (byte << 3) | (raw[i] - 48)
-                        i += 1
-                    }
-                    result.append(byte)
-                default:
-                    let escapes: [UInt8: UInt8] = [110: 10, 114: 13, 116: 9, 98: 8, 102: 12]
-                    result.append(escapes[next] ?? next)
-                }
-            } else { result.append(c) }
-        }
-        return result
     }
 }

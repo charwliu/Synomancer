@@ -74,6 +74,10 @@ extension PDFObjectStore {
             guard budget >= 0 else { throw PDFObjectError.limit }
             entries.append((destination, bytes))
         }
+        return try encodeLabels(entries)
+    }
+
+    func encodeLabels(_ entries: [(Int, Data)]) throws -> Data {
         // Each number-tree leaf has at most 64 key/value pairs.
         var children = [String]()
         for i in stride(from: 0, to: entries.count, by: 64) {

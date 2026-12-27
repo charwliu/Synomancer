@@ -1,0 +1,231 @@
+import Foundation
+
+extension PDFObjectStore {
+    /// Insert only the source page graph. Catalog actions and outlines from
+    /// the other file must not replace the resident document's navigation.
+    package func insert(_ other: PDFObjectStore, after index: Int, labels: [(Int, Data)],
+                        fieldNames: [Int: Data]) throws -> [PDFObjectReference] {
+        guard pages.indices.contains(index), pages.count + other.pages.count <= 100_000,
+              let root = trailer["Root"], let catalogID = root.reference,
+              let incoming = other.trailer["Root"],
+              let parent = try object(pages[index]).dictionary?["Parent"]?.reference else { throw PDFObjectError.invalid }
+        let catalog = try dictionary(root)
+        let source = try other.dictionary(incoming)
+        guard catalog["StructTreeRoot"] == nil, source["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
+        let copier = PageImporter(source: other, destination: self)
+        try copier.readDestinations(source)
+        let added = try other.pages.map { try copier.assign($0) }
+        var patch = [String: Data]()
+        if !labels.isEmpty { patch["PageLabels"] = try encodeLabels(labels) }
+        if let form = source["AcroForm"] {
+            patch["AcroForm"] = try copier.mergeForm(form, resident: catalog["AcroForm"], names: fieldNames)
+        }
+        for page in other.pages { try copier.copyPage(page, parent: parent) }
+        try copier.finish()
+        var cursor: Ref? = parent
+        var seen = Set<Ref>()
+        while let ref = cursor {
+            guard seen.count < 64, seen.insert(ref).inserted, let fields = try object(ref).dictionary,
+                  let n = fields["Count"]?.integer, (1...pages.count).contains(n) else { throw PDFObjectError.invalid }
+            var changed = ["Count": Data(String(n + added.count).utf8)]
+            if ref == parent {
+                guard let kids = fields["Kids"], var entries = try resolve(kids).array?.map({ $0.reference }),
+                      let offset = entries.firstIndex(of: pages[index]), !entries.contains(nil) else { throw PDFObjectError.invalid }
+                entries.insert(contentsOf: added.map(Optional.some), at: offset + 1)
+                changed["Kids"] = Data(("[" + entries.compactMap { $0?.token }.joined(separator: " ") + "]").utf8)
+            }
+            try replace(ref, with: Self.encode(fields, replacing: changed))
+            cursor = fields["Parent"]?.reference
+        }
+        if !patch.isEmpty { try replace(catalogID, with: Self.encode(catalog, replacing: patch)) }
+        var order = pages
+        order.insert(contentsOf: added, at: index + 1)
+        return order
+    }
+}
+
+private final class PageImporter {
+    typealias Ref = PDFObjectReference
+    let source: PDFObjectStore
+    let destination: PDFObjectStore
+    var mapping = [Ref: Ref]()
+    let pages: Set<Ref>
+    var pending = [Ref]()
+    var renamed = [Ref: Data]()
+    var names = [Data: PDFValue]()
+    var legacy = PDFDictionary()
+    var budget = 2_000_000
+
+    init(source: PDFObjectStore, destination: PDFObjectStore) {
+        pages = Set(source.pages)
+        self.source = source
+        self.destination = destination
+    }
+
+    func assign(_ ref: Ref) throws -> Ref {
+        if let known = mapping[ref] { return known }
+        guard mapping.count < 250_000 else { throw PDFObjectError.limit }
+        let result = try destination.allocate()
+        mapping[ref] = result
+        return result
+    }
+
+    func readDestinations(_ catalog: PDFDictionary) throws {
+        if let value = catalog["Dests"] { legacy = try source.dictionary(value) }
+        guard let tree = catalog["Names"], let root = try source.dictionary(tree)["Dests"] else { return }
+        var pending = [root]
+        var seen = Set<Ref>()
+        while let value = pending.popLast() {
+            try Task.checkCancellation()
+            budget -= 1
+            guard budget > 0, pending.count < 100_000 else { throw PDFObjectError.limit }
+            if let ref = value.reference, !seen.insert(ref).inserted { throw PDFObjectError.invalid }
+            let fields = try source.dictionary(value)
+            if let kids = fields["Kids"], let children = try source.resolve(kids).array {
+                pending += children
+            } else if let pairs = fields["Names"], let entries = try source.resolve(pairs).array,
+                      entries.count.isMultiple(of: 2) {
+                for i in stride(from: 0, to: entries.count, by: 2) {
+                    guard names.count < 100_000 else { throw PDFObjectError.limit }
+                    let key = try source.resolve(entries[i]).stringBytes()
+                    guard names.updateValue(entries[i + 1], forKey: key) == nil else { throw PDFObjectError.invalid }
+                }
+            } else { throw PDFObjectError.invalid }
+        }
+    }
+
+    func explicit(_ value: PDFValue) throws -> PDFValue {
+        let raw = try source.resolve(value)
+        let result: PDFValue
+        if raw.array != nil {
+            result = raw
+        } else {
+            let named: PDFValue?
+            if let name = raw.name { named = legacy[name] }
+            else { named = try names[raw.stringBytes()] }
+            guard let named else { throw PDFObjectError.unsupported }
+            let resolved = try source.resolve(named)
+            result = try resolved.dictionary?["D"].map(source.resolve) ?? resolved
+        }
+        guard let array = result.array, (2...6).contains(array.count),
+              let ref = array[0].reference, pages.contains(ref), array[1].name != nil else {
+            throw PDFObjectError.invalid
+        }
+        for coordinate in array.dropFirst(2) {
+            switch coordinate.kind {
+            case .integer, .scalar, .reference: break
+            default: throw PDFObjectError.invalid
+            }
+        }
+        return result
+    }
+
+    func copyPage(_ ref: Ref, parent: Ref) throws {
+        try Task.checkCancellation()
+        guard let output = mapping[ref], var page = try source.object(ref).dictionary,
+              page["B"] == nil, page["StructParents"] == nil else { throw PDFObjectError.unsupported }
+        var ancestor = page.removeValue(forKey: "Parent")
+        var depth = 0
+        while let value = ancestor {
+            depth += 1
+            guard depth <= 64 else { throw PDFObjectError.invalid }
+            let node = try source.dictionary(value)
+            for key in ["MediaBox", "CropBox", "Rotate", "Resources"] where page[key] == nil {
+                page[key] = node[key]
+            }
+            ancestor = node["Parent"]
+        }
+        guard let media = page["MediaBox"] else { throw PDFObjectError.invalid }
+        if page["CropBox"] == nil { page["CropBox"] = media }
+        var patch = ["Parent": Data(parent.token.utf8)]
+        if page["Resources"] == nil { patch["Resources"] = Data("<<>>".utf8) }
+        if page["Rotate"] == nil { patch["Rotate"] = Data("0".utf8) }
+        try destination.replace(output, with: encode(page, patch: patch))
+    }
+
+    func mergeForm(_ form: PDFValue, resident: PDFValue?, names: [Int: Data]) throws -> Data {
+        let incoming = try source.dictionary(form)
+        let current = try resident.map(destination.dictionary) ?? [:]
+        let roots = try incoming["Fields"].map { try source.resolve($0).array ?? [] } ?? []
+        var fields = try current["Fields"].map { try destination.resolve($0).array?.map(\.raw) ?? [] } ?? []
+        for (index, root) in roots.enumerated() {
+            guard let id = root.reference else { throw PDFObjectError.unsupported }
+            renamed[id] = names[index]
+            fields.append(try copy(root))
+        }
+        var array = Data([91])
+        for field in fields { array.append(field); array.append(32) }
+        array.append(93)
+        var patch = ["Fields": array]
+        for (key, value) in incoming where key != "Fields" && current[key] == nil {
+            patch[key] = try copy(value)
+        }
+        return try PDFObjectStore.encode(current, replacing: patch)
+    }
+
+    func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
+        var updates = patch
+        let localLink = fields["Subtype"]?.name == "Link"
+        if localLink, let dest = fields["Dest"] {
+            // Normalize both direct and named destinations to the same explicit
+            // action as the clipboard writer. Ignore legacy placeholder actions.
+            var action = Data("<< /S /GoTo /D ".utf8)
+            action.append(try copy(explicit(dest)))
+            action.append(Data(" >>".utf8))
+            updates["A"] = action
+        }
+        for (key, value) in fields where updates[key] == nil {
+            if localLink && key == "Dest" { continue }
+            if key == "D" && fields["S"]?.name == "GoTo" {
+                updates[key] = try copy(explicit(value))
+            } else { updates[key] = try copy(value) }
+        }
+        return try PDFObjectStore.encode([:], replacing: updates)
+    }
+
+    func copy(_ value: PDFValue) throws -> Data {
+        budget -= 1
+        guard budget >= 0 else { throw PDFObjectError.limit }
+        if budget.isMultiple(of: 512) { try Task.checkCancellation() }
+        switch value.kind {
+        case .reference(let ref):
+            if mapping[ref] == nil { pending.append(ref) }
+            return try Data(assign(ref).token.utf8)
+        case .array(let items):
+            var data = Data([91])
+            for item in items {
+                data.append(try copy(item))
+                guard data.count < 32 << 20 else { throw PDFObjectError.limit }
+                data.append(32)
+            }
+            data.append(93)
+            return data
+        case .dictionary(let fields): return try encode(fields)
+        default: return value.raw
+        }
+    }
+
+    func finish() throws {
+        while let ref = pending.popLast() {
+            let value = try source.object(ref)
+            guard let output = mapping[ref] else { throw PDFObjectError.invalid }
+            var data: Data
+            if let fields = value.dictionary {
+                if let type = fields["Type"]?.name, ["Pages", "Page", "Catalog"].contains(type) {
+                    throw PDFObjectError.unsupported
+                }
+                var patch = [String: Data]()
+                patch["T"] = renamed[ref]
+                let stream = try source.encodedStream(ref, value: value)
+                if let stream { patch["Length"] = Data(String(stream.count).utf8) }
+                data = try encode(fields, patch: patch)
+                if let stream {
+                    data.append(Data("\nstream\n".utf8))
+                    data.append(stream)
+                    data.append(Data("\nendstream".utf8))
+                }
+            } else { data = try copy(value) }
+            try destination.replace(output, with: data)
+        }
+    }
+}

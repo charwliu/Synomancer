@@ -627,6 +627,21 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-insertion" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let host = try makeSourcePDF(in: root, "Host.pdf", text: "Before", more: ["After"])
+            for file in pdfFixtureArguments {
+                try await checkInsertedBook(root: root, host: host, sample: URL(fileURLWithPath: file))
+            }
+            try await checkEditedPDFDestinations(in: root.appending(path: "Navigation"), host: host)
+            try await checkInsertedPDFFitDestinations(in: root.appending(path: "Fit"), host: host)
+            try await checkPDFNamedDestinations(in: root.appending(path: "Names"), host: host)
+            try await checkPDFButtonRoundTrip(root: root.appending(path: "Buttons"))
+            print("Verified inserted page labels, fit views, named links and separate form fields")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-journal" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -13257,6 +13272,58 @@ struct ReaderLibraryTests {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
         print("Protected PDF printing preserved crop, rotation and printable ink at 150 DPI and honored printing permissions")
+    }
+
+    @MainActor
+    private static func checkInsertedBook(root: URL, host: URL, sample: URL) async throws {
+        let home = root.appending(path: UUID().uuidString)
+        let library = ReaderLibrary(root: home)
+        let original = try Data(contentsOf: host)
+        let incoming = try Data(contentsOf: sample)
+        let book = try await library.importBook(from: host)
+        let ids = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.insert(after: ids[0]), input: host, inserted: sample,
+                                                  scope: book.generation, expectedParent: nil, pages: ids)
+        let reopened = ReaderLibrary(root: home)
+        let result = try await reopened.commitPDFEdit(edit)
+        let file = try await reopened.file(for: result.revision)
+        let bytes = try Data(contentsOf: file)
+        let source = try PDFReadingSnapshot(data: incoming)
+        let output = try PDFReadingSnapshot(data: bytes)
+        let before = try PDFReadingSnapshot(data: original)
+        let imported = try PDFReadingDocument(data: incoming)
+        let saved = try PDFReadingDocument(data: bytes)
+        let labels = await imported.pageLabels()
+        let written = await saved.pageLabels()
+        let pages = result.revision.pages
+        precondition(bytes.starts(with: original) && output.count == source.count + 2 && result.selected)
+        precondition(pages.first == ids[0] && pages.last == ids[1] && Set(pages).count == output.count)
+        let first = try output.text(1).text, last = try output.text(output.count).text
+        let expectedFirst = try before.text(1).text, expectedLast = try before.text(2).text
+        precondition(first == expectedFirst && last == expectedLast)
+        var links = 0
+        for n in 1...source.count {
+            let old = try source.text(n), new = try output.text(n + 1)
+            precondition(old.text == new.text && old.size == new.size)
+            if !labels.isEmpty { precondition(written.count == output.count && written[n] == labels[n - 1]) }
+            let targets = try await imported.annotations(n)
+            let actual = try await saved.annotations(n + 1)
+            precondition(targets.count == actual.count)
+            for (a, b) in zip(targets, actual) {
+                if case .page(let target) = a.link {
+                    precondition(b.link == .page(target + 1))
+                    links += 1
+                }
+            }
+        }
+        let unchanged = try Data(contentsOf: sample)
+        precondition(unchanged == incoming)
+        let replay = try await reopened.commitPDFEdit(edit)
+        precondition(replay.revision == result.revision)
+        if let directory = ProcessInfo.processInfo.environment["PDF_INSERT_OUTPUT"] {
+            try bytes.write(to: URL(fileURLWithPath: directory).appending(path: sample.lastPathComponent))
+        }
+        print("Verified inserted book", source.count, "pages", links, "internal links", sample.lastPathComponent)
     }
 
     @MainActor

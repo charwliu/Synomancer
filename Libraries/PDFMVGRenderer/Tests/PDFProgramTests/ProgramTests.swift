@@ -567,6 +567,44 @@ final class ProgramTests: XCTestCase {
         } catch {}
     }
 
+    @MainActor func testInsertPageGraphWithCollidingNamesAndBinaryContent() async throws {
+        let host = fixture("", second: "", catalog: "/Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >>")
+        let source = fixture("BT /F 10 Tf 12 22 Td (A) Tj ET", rotation: 90,
+                             annotation: "/Annots [12 0 R]", second: "",
+                             catalog: "/PageLabels << /Nums [0 << /S /r /St 5 >>] >> /Names << /Dests << /Names [(here) [10 0 R /Fit]] >> >>",
+                             baseFont: "Helvetica", extraObjects: [
+                                "<< /Subtype /Link /Rect [12 20 24 30] /A << /S /GoTo /D (here) >> >>"
+                             ])
+        let inserted = try PDFEditingDocument.inserting(source, into: host, after: 1)
+        XCTAssertTrue(inserted.starts(with: host))
+        let pdf = try PDFReadingDocument(data: inserted)
+        let links = try await pdf.annotations(2)
+        let labels = await pdf.pageLabels()
+        let text = try await pdf.text(2)
+        let geometry = try await pdf.geometry(2)
+        XCTAssertEqual(labels, ["1", "v", "vi", "4"])
+        XCTAssertEqual(links.first?.link, .page(3))
+        XCTAssertEqual(geometry.rotation, 90)
+        XCTAssertEqual(text.text, "A")
+        let nested = fixture("", second: "", branches: true)
+        let added = try PDFEditingDocument.inserting(nested, into: source, after: 1)
+        let reader = try PDFReadingSnapshot(data: added)
+        XCTAssertEqual(try reader.geometry(2).rotation, 90)
+        XCTAssertEqual(try reader.geometry(3).rotation, 0)
+        let payload = "binary endstream endobj 22 0 R"
+        let stream = "<< /Length 11 0 R >>\nstream\n" + payload + "\nendstream"
+        let withStream = fixture("", annotation: "/PrivateData 10 0 R",
+                                 extraObjects: [stream, String(payload.utf8.count)])
+        let copied = try PDFEditingDocument.inserting(withStream, into: host, after: 1)
+        XCTAssertNotNil(copied.dropFirst(host.count).range(of: Data(payload.utf8)))
+        let bad = fixture("", annotation: "/PrivateData 10 0 R", extraObjects: [stream, "1"])
+        XCTAssertThrowsError(try PDFEditingDocument.inserting(bad, into: host, after: 1))
+        let protected = fixture("", catalog: "/Perms << >>")
+        XCTAssertThrowsError(try PDFEditingDocument.inserting(protected, into: host, after: 1))
+        XCTAssertThrowsError(try PDFEditingDocument.inserting(source, into: protected, after: 1))
+        XCTAssertThrowsError(try PDFEditingDocument.inserting(source, into: host, after: 0))
+    }
+
     @MainActor func testRetainedPagesPruneLinksAndKeepOutlineChildren() async throws {
         let catalog = """
             /OpenAction [10 0 R /Fit] /Outlines 12 0 R
