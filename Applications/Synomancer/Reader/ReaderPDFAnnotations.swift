@@ -2,6 +2,7 @@ import CoreText
 import PDFKit
 import struct PDFPageProgram.PDFSnapshotAnnotation
 import struct PDFPageProgram.PDFSnapshotDrawing
+import struct PDFPageProgram.PDFStampImage
 import struct PDFPageProgram.PDFInkColor
 import enum PDFPageProgram.PDFPageEdit
 import enum PDFPageProgram.PDFMarkupStyle
@@ -1816,7 +1817,15 @@ enum ReaderPDFAnnotations {
     /// Describe library marks without constructing PDFKit pages or annotations.
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
         guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil,
-              mark.signatureAppearance == nil, mark.textStyle == nil, mark.callout == nil else { return nil }
+              mark.textStyle == nil, mark.callout == nil else { return nil }
+        if let appearance = mark.signatureAppearance ?? mark.stamp?.image {
+            guard let image = appearance.image() else { return nil }
+            let stamp = try PDFStampImage(image, tint: mark.signatureColor?.cgColor)
+            let rotation = mark.signatureRotation ?? mark.stamp?.rotation ?? 0
+            return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: 1,
+                         action: .imageStamp(in: mark.bounds, image: stamp, signature: mark.kind == .signature, rotation: rotation))
+        }
         let style = mark.shapeStyle
         let fallback: AnnotationColor = mark.isStickyNote && mark.color == nil ? .yellow : resolvedPreviewColor(for: mark)
         let stroke = mark.signatureColor ?? mark.penStyle?.color ?? style?.stroke ?? mark.noteStyle?.color

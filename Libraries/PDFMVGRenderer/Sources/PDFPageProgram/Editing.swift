@@ -34,6 +34,8 @@ public enum PDFPageEdit: Sendable {
     case line(from: CGPoint, to: CGPoint, arrow: Bool, width: CGFloat, color: PDFInkColor)
     case polyline(points: [CGPoint], closed: Bool, width: CGFloat, color: PDFInkColor)
     case note(at: CGPoint, text: String, color: PDFInkColor)
+    /// Rotation is counterclockwise in the visible page. Signatures keep their aspect ratio.
+    case imageStamp(in: CGRect, image: PDFStampImage, signature: Bool, rotation: Int)
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
@@ -113,6 +115,7 @@ struct AnnotationWriter {
         let kind: String
         var extra = ""
         var body = ""
+        var resources = ""
         var margin: CGFloat = 1
         switch action {
         case .markup(let style, let quads, let tint):
@@ -206,6 +209,16 @@ struct AnnotationWriter {
             body = "\(stroke) w 1 J 1 j \(points[0]) m "
             for point in points.dropFirst() { body += point + " l " }
             body += closed ? "h S" : "S"
+        case .imageStamp(let box, let image, let signature, let rotation):
+            kind = "Stamp"
+            color = .init(red: 0, green: 0, blue: 0)
+            margin = 0
+            bounds = box.applying(map)
+            let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
+            let transform = snapshot == nil ? flip.concatenating(map) : map
+            body = try image.paint(in: box, signature: signature, rotation: rotation, transform: transform)
+            resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
+            extra = signature ? "/Name /Signature" : "/Name /Custom"
         case .freeText(let box, let text, let size, let tint):
             guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
             let textMap = snapshot == nil ? map : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
@@ -262,7 +275,7 @@ struct AnnotationWriter {
         let appearance = try store.allocate()
         let stream = """
             << /Type /XObject /Subtype /Form /BBox \(box)
-            /Resources << /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(snapshot?.drawing?.resources ?? "") >> >>
+            /Resources << \(resources) /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(snapshot?.drawing?.resources ?? "") >> >>
             /Length \(paint.utf8.count) >>
             stream
             \(paint)endstream

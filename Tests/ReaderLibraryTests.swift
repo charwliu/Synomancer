@@ -9338,6 +9338,30 @@ struct ReaderLibraryTests {
             }
             marks.append(mark)
         }
+        let signatureImage = CGContext(data: nil, width: 32, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        signatureImage.setFillColor(CGColor(red: 0, green: 0.25, blue: 0.6, alpha: 1))
+        signatureImage.fill(CGRect(x: 3, y: 6, width: 24, height: 4))
+        let imageBytes = NSMutableData()
+        let imageDestination = CGImageDestinationCreateWithData(imageBytes, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(imageDestination, signatureImage.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(imageDestination))
+        let imageSignature = ReaderPDFSignatureAppearance.importingImage(imageBytes as Data)!
+        let imageStamp = ReaderPDFStamp(text: "图片", standard: nil, color: .init(red: 0, green: 0, blue: 1, alpha: 1),
+                                        image: imageSignature, rotation: 90)
+        var pasted = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1],
+                                   bounds: CGRect(x: 156, y: 40, width: 45, height: 90),
+                                   kind: .stamp, contents: imageStamp.text, stamp: imageStamp)
+        pasted.author = "作者 A"
+        var signed = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1],
+                                   bounds: CGRect(x: 155, y: 145, width: 90, height: 45),
+                                   kind: .signature, contents: "签名")
+        signed.author = "作者 A"
+        signed.signatureAppearance = imageSignature
+        signed.signatureRotation = 180
+        signed.signatureColor = .init(red: 1, green: 0, blue: 0, alpha: 0.6)
+        marks += [pasted, signed]
         try await library.addPDFMarks(marks)
         var source = original
         var parent: ReaderPDFRevision?
@@ -9380,7 +9404,7 @@ struct ReaderLibraryTests {
                 expected = []
             }
         }
-        print("Verified incremental library snapshots for styled geometry, variable ink, replacement and complete deletion")
+        print("Verified incremental library snapshots for styled geometry, variable ink, image stamps and signatures, replacement and complete deletion")
     }
 
     private static func checkPDFAnnotationSnapshots(in directory: URL, original: URL) async throws {

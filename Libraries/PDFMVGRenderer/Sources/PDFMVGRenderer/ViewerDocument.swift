@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Metal
 import PDFPageProgram
 import SwiftUI
@@ -242,6 +243,35 @@ extension PDFMetalDocument {
         change(target: target) { editor, id in
             try await editor.organize(operation, page: page, expected: id)
         }
+    }
+
+    func insertImage(_ url: URL, page: Int, signature: Bool) {
+        guard let revision = current, revision.canEditPages, revision.sizes.indices.contains(page - 1) else { return }
+        let size = revision.sizes[page - 1]
+        change(target: page) { editor, id in
+            let action = try Self.imageAction(url, pageSize: size, signature: signature)
+            try await editor.apply([.init(page: page, action: action)], expected: id)
+        }
+    }
+
+    nonisolated static func imageAction(_ url: URL, pageSize: CGSize, signature: Bool) throws -> PDFPageEdit {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard url.isFileURL, let count = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              (1...(32 << 20)).contains(count),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { throw PDFUnsupported("Cannot load stamp image") }
+        let scale = min(min(pageSize.width * 0.4, 180) / CGFloat(image.width),
+                        min(pageSize.height * 0.3, 120) / CGFloat(image.height))
+        let w = CGFloat(image.width) * scale
+        let h = CGFloat(image.height) * scale
+        let box = CGRect(x: (pageSize.width - w) / 2, y: (pageSize.height - h) / 2, width: w, height: h)
+        return .imageStamp(in: box, image: try PDFStampImage(image), signature: signature, rotation: 0)
     }
 
     func edit(_ commands: [PDFEdit]) {

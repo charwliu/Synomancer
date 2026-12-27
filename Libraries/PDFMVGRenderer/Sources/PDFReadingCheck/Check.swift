@@ -90,6 +90,23 @@ import PDFPageProgram
                 let shapes = try await reopened.annotations(1)
                 guard shapes.count == originalMarks.count + 1, shapes.last?.contents == "虚线椭圆",
                       try await reopened.text(1).text == doc.text(1).text else { throw PDFUnsupported("saved shape") }
+                guard let ink = CGContext(data: nil, width: 48, height: 24, bitsPerComponent: 8, bytesPerRow: 192,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { throw PDFUnsupported("stamp context") }
+                ink.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 0.6))
+                ink.fillEllipse(in: CGRect(x: 2, y: 3, width: 24, height: 18))
+                guard let image = ink.makeImage() else { throw PDFUnsupported("stamp image") }
+                let stamp = PDFSnapshotAnnotation(page: 1, name: UUID().uuidString, bounds: box,
+                    contents: "签名", author: "Synomancer", modified: nil, opacity: 1,
+                    action: .imageStamp(in: box, image: try PDFStampImage(image), signature: true, rotation: 180))
+                let signed = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [stamp])
+                let stampFile = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "signature-" + URL(fileURLWithPath: path).lastPathComponent)
+                try signed.write(to: stampFile, options: .withoutOverwriting)
+                let verified = try PDFReadingDocument(data: Data(contentsOf: stampFile))
+                let signatures = try await verified.annotations(1)
+                guard signatures.count == originalMarks.count + 1, signatures.last?.contents == "签名",
+                      try await verified.text(1).text == doc.text(1).text else { throw PDFUnsupported("saved signature") }
                 let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
                     "outline-" + URL(fileURLWithPath: path).lastPathComponent)
                 let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))

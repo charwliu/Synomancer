@@ -28,7 +28,7 @@ extension Interpreter {
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
             guard w > 0, h > 0, w <= ((64 << 20) - imageBytes) / 4 / h, try integer(d, "BitsPerComponent") == 8,
-                !["SMask", "Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
+                !["Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill, color.components.w == 1 else {
                 throw PDFUnsupported("image opacity")
@@ -129,8 +129,24 @@ extension Interpreter {
                     }
                 }
             }
-            // Raw components have opaque alpha. vImage already decoded JPEG
-            // into premultiplied RGBA. Both can be uploaded without conversion.
+            if has(d, "SMask") {
+                guard let mask = stream(d, "SMask"), let info = CGPDFStreamGetDictionary(mask),
+                      name(info, "Subtype") == "Image", name(info, "ColorSpace") == "DeviceGray",
+                      try integer(info, "Width") == w, try integer(info, "Height") == h,
+                      try integer(info, "BitsPerComponent") == 8,
+                      !["Matte", "SMask", "Mask", "ImageMask", "OC"].contains(where: { has(info, $0) })
+                else { throw PDFUnsupported("image soft mask") }
+                let range = has(info, "Decode") ? try numbers(list(info, "Decode"), 2) : [0, 1]
+                let alpha = try decoded(mask)
+                guard alpha.count == w * h else { throw PDFUnsupported("image mask length") }
+                for i in 0..<(w * h) {
+                    if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                    let x = Double(alpha[i]) / 255
+                    let a = Int((255 * min(1, max(0, range[0] * (1 - x) + range[1] * x))).rounded())
+                    for j in 0..<3 { rgba[4 * i + j] = UInt8((Int(rgba[4 * i + j]) * a + 127) / 255) }
+                    rgba[4 * i + 3] = UInt8(a)
+                }
+            }
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
             images.append(
                 try ImageResource(

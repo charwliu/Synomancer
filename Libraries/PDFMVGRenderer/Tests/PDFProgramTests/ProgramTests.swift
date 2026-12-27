@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import Metal
 @testable import PDFMVGRenderer
 import XCTest
@@ -835,6 +836,76 @@ final class ProgramTests: XCTestCase {
         await editor.undo()
         let restored = try await links(2)
         XCTAssertEqual(restored.first?.link, .page(1))
+    }
+
+    func testGrayscaleSoftMaskAndDecode() throws {
+        func masked(_ extra: String) throws -> PageProgram {
+            try program(fixture("/Im Do", mask: "/SMask 10 0 R", rgb: true, extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray
+                /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 5 \(extra) >>
+                stream
+                00FF>
+                endstream
+                """]))
+        }
+        XCTAssertEqual(try masked("").resources.images.values.first?.bytes, [0, 0, 0, 0, 171, 205, 239, 255])
+        XCTAssertEqual(try masked("/Decode [1 0]").resources.images.values.first?.bytes, [18, 52, 86, 255, 0, 0, 0, 0])
+        XCTAssertThrowsError(try masked("/Matte [0 0 0]"))
+        XCTAssertThrowsError(try masked("/SMask 10 0 R"))
+    }
+
+    @MainActor func testTransparentImageStampAndTintedSignature() async throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 64,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let image = try XCTUnwrap(context.makeImage())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let imported = try ViewerModel.imageAction(url, pageSize: CGSize(width: 80, height: 60), signature: true)
+        guard case .imageStamp(let frame, _, true, 0) = imported else { return XCTFail("image import") }
+        XCTAssertEqual(frame, CGRect(x: 24, y: 22, width: 32, height: 16))
+        try Data("broken".utf8).write(to: url)
+        XCTAssertThrowsError(try ViewerModel.imageAction(url, pageSize: frame.size, signature: false))
+        let stamp = try PDFStampImage(image)
+        let signature = try PDFStampImage(image, tint: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
+        let data = fixture("0 1 0 rg 8 10 80 60 re f")
+        let box = CGRect(x: 20, y: 10, width: 40, height: 40)
+        for angle in [0, 90, 180, 270] {
+            let editor = try PDFEditingDocument(data: data)
+            let action = PDFPageEdit.imageStamp(in: box, image: stamp, signature: false, rotation: angle)
+            try await editor.apply([.init(page: 1, action: action)], expected: editor.revision)
+            let saved = await editor.data
+            XCTAssertTrue(saved.starts(with: data))
+            let marks = try await PDFReadingDocument(data: saved).annotations(1)
+            XCTAssertEqual(marks.map(\.bounds), [box])
+            let tile = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 80, height: 60))
+            let dx = [10, 0, -10, 0][angle / 90]
+            let dy = [0, -10, 0, 10][angle / 90]
+            func pixel(_ direction: Int) -> [UInt8] {
+                var bytes = [UInt8](repeating: 0, count: 4)
+                let region = MTLRegionMake2D(40 + dx * direction, 30 + dy * direction, 1, 1)
+                tile.texture.getBytes(&bytes, bytesPerRow: 4, from: region, mipmapLevel: 0)
+                return bytes
+            }
+            XCTAssertEqual(pixel(-1), [255, 0, 0, 255], "angle \(angle)")
+            XCTAssertEqual(pixel(1), [0, 255, 0, 255], "angle \(angle)")
+            try await editor.apply([.init(page: 1, action: .move(index: 0, by: CGSize(width: 3, height: 2)))],
+                                   expected: editor.revision)
+            let moved = try await PDFReadingDocument(data: editor.data).annotations(1)
+            XCTAssertEqual(moved.map(\.bounds), [box.offsetBy(dx: 3, dy: 2)])
+        }
+        let mark = PDFSnapshotAnnotation(page: 1, name: "signed", bounds: box, contents: "签名", author: "作者",
+            modified: nil, opacity: 1, action: .imageStamp(in: box, image: signature, signature: true, rotation: 0))
+        let signed = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [mark])
+        let samples = try XCTUnwrap(program(signed).resources.images.values.first?.bytes)
+        XCTAssertEqual(Array(samples.prefix(4)), [128, 0, 0, 128])
+        XCTAssertEqual(Array(samples.suffix(4)), [0, 0, 0, 0])
+        let removed = try PDFEditingDocument.snapshotting(signed, removing: ["signed": 1], adding: [])
+        XCTAssertTrue(try program(removed).resources.images.isEmpty)
     }
 
     @MainActor func testStyledSnapshotGeometryAndAppearance() async throws {

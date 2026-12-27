@@ -7,6 +7,14 @@ import SwiftUI
     @MainActor static func main() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        if CommandLine.arguments[1] == "--signatures" {
+            let directory = URL(fileURLWithPath: CommandLine.arguments[2])
+            for path in CommandLine.arguments.dropFirst(3) {
+                let source = URL(fileURLWithPath: path)
+                try await verifySignature(source, directory.appendingPathComponent("signature-" + source.lastPathComponent))
+            }
+            return
+        }
         if CommandLine.arguments[1] == "--shapes" {
             for path in CommandLine.arguments.dropFirst(2) {
                 try await verifyShapes(URL(fileURLWithPath: path))
@@ -45,6 +53,41 @@ import SwiftUI
             }
         }
         throw PDFUnsupported("no page pixels displayed")
+    }
+
+    static func verifySignature(_ source: URL, _ signed: URL) async throws {
+        let data = try Data(contentsOf: signed)
+        let reader = try PDFReadingDocument(data: data)
+        guard let item = try await reader.annotations(1).last, item.kind == "Stamp", item.contents == "签名"
+        else { throw PDFUnsupported("missing signature annotation") }
+        let size = try await reader.geometry(1).size
+        let width = size.width * 2
+        let original = try await PDFMetalDocument(data: Data(contentsOf: source)).pageImage(page: 1, width: width)
+        let updated = try await PDFMetalDocument(data: data).pageImage(page: 1, width: width)
+        guard updated.width == original.width, updated.height == original.height,
+              updated.bitsPerPixel == 32, original.bitsPerPixel == 32,
+              let a = original.dataProvider?.data, let b = updated.dataProvider?.data,
+              let left = CFDataGetBytePtr(a), let right = CFDataGetBytePtr(b) else {
+            throw PDFUnsupported("signature raster")
+        }
+        defer { withExtendedLifetime((a, b)) {} }
+        let box = item.bounds.applying(.init(scaleX: CGFloat(updated.width) / size.width,
+                                             y: CGFloat(updated.height) / size.height)).integral
+        var changed = 0
+        for y in 0..<updated.height {
+            for x in 0..<updated.width {
+                let i = y * original.bytesPerRow + 4 * x
+                let j = y * updated.bytesPerRow + 4 * x
+                if left[i] == right[j], left[i + 1] == right[j + 1],
+                   left[i + 2] == right[j + 2], left[i + 3] == right[j + 3] { continue }
+                guard box.contains(CGPoint(x: x, y: y)) else { throw PDFUnsupported("signature changed outside its box") }
+                changed += 1
+            }
+        }
+        guard changed > 0, CGFloat(changed) < box.width * box.height / 2 else {
+            throw PDFUnsupported("missing or opaque signature")
+        }
+        print("MVG reopened transparent signature", signed.lastPathComponent, changed)
     }
 
     // PDFReadingCheck writes these four shapes before its final document link.

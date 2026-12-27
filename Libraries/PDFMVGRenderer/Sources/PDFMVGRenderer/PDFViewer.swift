@@ -23,6 +23,8 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     @State private var frames = [Int: CGRect]()
     @State private var scope = UUID()
     @State private var exporting = false
+    @State private var importingImage = false
+    @State private var imageTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var showCorrections = false
@@ -87,6 +89,16 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 pages(revision)
                     .id(revision.id)
                     .disabled(model.operation)
+                    .fileImporter(isPresented: $importingImage, allowedContentTypes: [.png, .jpeg, .heic, .tiff]) { result in
+                        guard let target = imageTarget, target.revision == model.current?.id else { return }
+                        imageTarget = nil
+                        switch result {
+                        case .success(let url):
+                            model.insertImage(url, page: target.page, signature: target.signature)
+                            tool = .move
+                        case .failure(let error): model.error = error.localizedDescription
+                        }
+                    }
                     .fileExporter(
                         isPresented: $exporting, document: revision.copy, contentType: .pdf,
                         defaultFilename: file.deletingPathExtension().lastPathComponent + "-edited"
@@ -257,6 +269,18 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
                 if revision.canEditPages {
+                    Menu {
+                        Button("Image stamp…") {
+                            imageTarget = (revision.id, model.displayPage, false)
+                            importingImage = true
+                        }
+                        Button("Signature image…") {
+                            imageTarget = (revision.id, model.displayPage, true)
+                            importingImage = true
+                        }
+                    } label: {
+                        Label("Insert image", systemImage: "photo.badge.plus")
+                    }
                     Button {
                         showCorrections = true
                     } label: {
