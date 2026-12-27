@@ -303,6 +303,32 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.text, "中")
     }
 
+    func testReadingPointUsesVisiblePaperAndUnrotatedCropCoordinates() async throws {
+        for angle in [0, 90, 180, 270] {
+            let reader = try PDFReadingDocument(data: fixture("", rotation: angle))
+            let geometry = try await reader.geometry(1)
+            let size = CGSize(width: geometry.size.width * 5, height: geometry.size.height * 5)
+            let viewport = CGSize(width: 110, height: 100)
+            let paper = ViewerPageViewport(geometry: geometry, size: size, viewport: viewport)
+            let point = CGPoint(x: 59, y: 34)
+            let margin = ViewerPageViewport.margin
+            let anchor = paper.anchor(for: point, margin: margin)
+            let frame = CGRect(x: (viewport.width - size.width) * anchor.x,
+                               y: margin + (viewport.height - size.height - 2 * margin) * anchor.y,
+                               width: size.width, height: size.height)
+            let actual = try XCTUnwrap(paper.center(in: frame))
+            XCTAssertEqual(actual.x, point.x, accuracy: 1e-7)
+            XCTAssertEqual(actual.y, point.y, accuracy: 1e-7)
+            XCTAssertNil(paper.local(CGPoint(x: 7, y: 20)))
+            XCTAssertNil(paper.local(CGPoint(x: CGFloat.nan, y: 20)))
+            XCTAssertNil(paper.center(in: frame.offsetBy(dx: 1000, dy: 0)))
+            let edge = try XCTUnwrap(paper.center(in: CGRect(origin: CGPoint(x: 10, y: 30), size: size)))
+            let local = try XCTUnwrap(paper.local(edge))
+            XCTAssertEqual(local.x, 50, accuracy: 1e-7)
+            XCTAssertEqual(local.y, 35, accuracy: 1e-7)
+        }
+    }
+
     @MainActor func testLibraryPageOriginsAcrossEditingAndReopening() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }

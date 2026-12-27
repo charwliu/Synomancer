@@ -45,6 +45,7 @@ struct ViewerRevision: Sendable {
     let editor: PDFEditingDocument?
     let renderer: PDFMetalDocument
     let sizes: [CGSize]
+    let geometries: [PageGeometry]
     let numbering: ViewerNumbering
     let origins: PDFPageOrigins?
     let sourceCount: Int
@@ -89,10 +90,10 @@ struct ViewerRevision: Sendable {
                              password: String?, origins: PDFPageOrigins?, exactEdition: Bool = false) async throws -> Self {
         let renderer = try PDFMetalDocument(data: bytes, password: password)
         guard reader.count <= 100_000 else { throw PDFUnsupported("viewer page count") }
-        var sizes = [CGSize]()
+        var geometries = [PageGeometry]()
         for n in 1...reader.count {
             try Task.checkCancellation()
-            sizes.append(try await reader.geometry(n).size)
+            geometries.append(try await reader.geometry(n))
         }
         let canUndo = await editor?.canUndo ?? false
         let canRedo = await editor?.canRedo ?? false
@@ -104,7 +105,7 @@ struct ViewerRevision: Sendable {
             order = mapped
         } else { order = [] }
         return Self(
-            id: id, reader: reader, editor: editor, renderer: renderer, sizes: sizes,
+            id: id, reader: reader, editor: editor, renderer: renderer, sizes: geometries.map(\.size), geometries: geometries,
             numbering: ViewerNumbering(count: reader.count, labels: await reader.pageLabels()),
             origins: origins, sourceCount: exactEdition ? reader.count : origins?.count ?? 0, sourcePages: order,
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)

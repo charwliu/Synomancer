@@ -61,9 +61,14 @@ import SwiftUI
         let source = try PDFReadingDocument(data: original)
         guard source.count > 3 else { throw PDFUnsupported("multi-page bookmark sample") }
         let page = source.count - 1
-        let size = try await source.geometry(page).size
+        let geometry = try await source.geometry(page)
+        let size = geometry.size
+        let previousSize = window.frame.size
+        window.setContentSize(CGSize(width: 720, height: 400))
+        defer { window.setContentSize(previousSize) }
         let editor = try PDFEditingDocument(data: original)
-        let box = CGRect(x: size.width * 0.25, y: size.height * 0.2, width: size.width * 0.5, height: 70)
+        let box = CGRect(x: size.width * 0.25, y: size.height * 0.73 - 35, width: size.width * 0.5, height: 70)
+        let point = CGPoint(x: box.midX, y: box.midY).applying(geometry.userToPage.inverted())
         try await editor.apply([.init(page: page, action: .square(box, width: 9, color: .yellow))],
                                expected: editor.revision)
         try await editor.organize(.moveEarlier, page: page, expected: editor.revision)
@@ -72,18 +77,25 @@ import SwiftUI
                                          write: { _, _, _ in throw PDFUnsupported("unexpected save") })
         var position: Int?
         var received = false
-        func viewer(_ request: String?) -> PDFViewer {
-            let navigation = PDFViewerNavigation(request: request, page: page, bookmarks: {}) { current, count, _, key in
+        var scrolled: CGPoint?
+        func viewer(_ request: String?, reopening: Bool = false) -> PDFViewer {
+            let navigation = PDFViewerNavigation(request: request, page: page, initialPoint: reopening ? point : nil,
+                                                 targetPoint: point, bookmarks: {}) { current, count, user, key, visible in
                 position = current
-                if key == "bookmark" && count == source.count && current == page { received = true }
+                if reopening, user, key == nil, current == page { scrolled = visible }
+                if count == source.count, current == page, visible == point,
+                   reopening ? !user : (key == "bookmark" && user) { received = true }
             }
-            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
+            return PDFViewer(file: file, initialPage: reopening ? page : 1, access: access,
+                             navigation: navigation, onClose: { _ in })
         }
-        let host = NSHostingView(rootView: viewer(nil))
+        var host = NSHostingView(rootView: viewer(nil))
         window.contentView = host
         for _ in 0..<100 where position == nil { try await Task.sleep(for: .milliseconds(60)) }
         guard position == 1 else { throw PDFUnsupported("initial library location") }
         host.rootView = viewer("bookmark")
+        var reopened = false
+        var resized = false
         for _ in 0..<120 {
             try await Task.sleep(for: .milliseconds(80))
             let area = host.bounds.insetBy(dx: 60, dy: 90)
@@ -104,7 +116,38 @@ import SwiftUI
                 if row * 5 > pixels.pixelsWide / 3 { rows.append(y) }
             }
             if yellow > 100, let first = rows.first, let last = rows.last, last - first > 30 {
-                print("Visible bookmark after page move", page, "to", page - 1, "yellow samples", yellow)
+                if !reopened {
+                    reopened = true
+                    received = false
+                    host = NSHostingView(rootView: viewer(nil, reopening: true))
+                    window.contentView = host
+                    continue
+                }
+                if !resized {
+                    resized = true
+                    received = false
+                    window.setContentSize(CGSize(width: 840, height: 400))
+                    continue
+                }
+                func pageScroll(_ view: NSView) -> NSScrollView? {
+                    if let scroll = view as? NSScrollView, scroll.contentView.bounds.height > 200,
+                       (scroll.documentView?.bounds.height ?? 0) > 1000 { return scroll }
+                    for child in view.subviews {
+                        if let result = pageScroll(child) { return result }
+                    }
+                    return nil
+                }
+                guard let scroll = pageScroll(host) else { throw PDFUnsupported("missing page scroll view") }
+                let clip = scroll.contentView
+                let start = clip.bounds.origin
+                scrolled = nil
+                clip.scroll(to: CGPoint(x: start.x, y: start.y + 30))
+                scroll.reflectScrolledClipView(clip)
+                for _ in 0..<40 where scrolled == nil { try await Task.sleep(for: .milliseconds(50)) }
+                guard let scrolled, position == page,
+                      abs(scrolled.applying(geometry.userToPage).y - box.midY) > 5
+                else { throw PDFUnsupported("missing progress after scrolling within a page") }
+                print("Visible page point after bookmark, move, reopen, resize and scroll", page, "to", page - 1, "yellow samples", yellow)
                 return
             }
         }

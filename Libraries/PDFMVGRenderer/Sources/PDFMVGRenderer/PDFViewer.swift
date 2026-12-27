@@ -10,15 +10,73 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     let request: String?
     let page: Int?
     let bookmarks: () -> Void
-    let report: (Int?, Int, Bool, String?) -> Void
+    let initialPoint: CGPoint?
+    let targetPoint: CGPoint?
+    let report: (Int?, Int, Bool, String?, CGPoint?) -> Void
 
     public init(request: String?, page: Int?, bookmarks: @escaping () -> Void,
                 report: @escaping (_ page: Int?, _ count: Int, _ userNavigation: Bool, _ request: String?) -> Void) {
+        self.init(request: request, page: page, initialPoint: nil, targetPoint: nil, bookmarks: bookmarks) {
+            page, count, user, request, _ in report(page, count, user, request)
+        }
+    }
+
+    /// All points use unrotated PDF user space, including the crop origin.
+    public init(request: String?, page: Int?, initialPoint: CGPoint?, targetPoint: CGPoint?,
+                bookmarks: @escaping () -> Void,
+                report: @escaping (Int?, Int, Bool, String?, CGPoint?) -> Void) {
+        self.initialPoint = initialPoint
+        self.targetPoint = targetPoint
         self.request = request
         self.page = page
         self.bookmarks = bookmarks
         self.report = report
     }
+}
+
+struct ViewerPageViewport {
+    let geometry: PageGeometry
+    let size: CGSize
+    let viewport: CGSize
+
+    func local(_ point: CGPoint?) -> CGPoint? {
+        guard let point, point.x.isFinite, point.y.isFinite, geometry.userBounds.contains(point) else { return nil }
+        let p = point.applying(geometry.userToPage)
+        return CGPoint(x: p.x * size.width / geometry.size.width, y: p.y * size.height / geometry.size.height)
+    }
+
+    func center(in frame: CGRect) -> CGPoint? {
+        let paper = frame.intersection(CGRect(origin: .zero, size: viewport))
+        guard !paper.isEmpty else { return nil }
+        return CGPoint(x: (paper.midX - frame.minX) * geometry.size.width / frame.width,
+                       y: (paper.midY - frame.minY) * geometry.size.height / frame.height)
+            .applying(geometry.userToPage.inverted())
+    }
+
+    static let margin: CGFloat = 6
+
+    func anchor(for point: CGPoint?, margin: CGFloat = 0) -> UnitPoint {
+        guard let p = local(point) else { return .top }
+        // scrollTo aligns the same fraction of page and viewport.
+        func fraction(_ value: CGFloat, _ extent: CGFloat, _ visible: CGFloat) -> CGFloat {
+            guard extent > visible else { return 0.5 }
+            return min(1, max(0, (value - visible / 2) / (extent - visible)))
+        }
+        return UnitPoint(x: fraction(p.x, size.width, viewport.width),
+                         y: fraction(p.y + margin, size.height + margin * 2, viewport.height))
+    }
+}
+
+private struct ViewerLayout: Equatable {
+    let revision: UUID
+    let viewport: CGSize
+    let width: CGFloat
+}
+
+private struct ViewerScroll: Equatable {
+    let layout: ViewerLayout
+    let page: Int?
+    let request: String?
 }
 
 /// A standalone viewer exports through the document picker. A host may
@@ -28,7 +86,9 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     let access: PDFViewerFileAccess?
     let navigation: PDFViewerNavigation?
     @State private var handledRequest: String?
-    @State private var awaitingPage: Int?
+    @State private var settled: ViewerLayout?
+    @State private var observedCenter: CGPoint?
+    @State private var focus: (source: Int?, point: CGPoint?)?
     let initialPage: Int
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
@@ -158,18 +218,8 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
             }
             #endif
         }
-        .onChange(of: model.current?.id, initial: true) {
-            guard let revision = model.current else { return }
-            awaitingPage = navigation == nil ? nil : model.jump
-            if !followRequest(revision) {
-                navigation?.report(revision.sourcePage(model.displayPage), revision.sourceCount, false, nil)
-            }
-        }
-        .onChange(of: navigation?.request) {
-            if let revision = model.current { _ = followRequest(revision) }
-        }
         .task(id: file) {
-            handledRequest = nil
+            if model.current == nil { handledRequest = nil; settled = nil; focus = nil }
             unlockTask?.cancel()
             password = ""
             tool = .scroll
@@ -231,21 +281,6 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         unlockTask = Task {
             await model.open(file, initial: initialPage, access: access, password: input)
         }
-    }
-
-    private func followRequest(_ revision: ViewerRevision) -> Bool {
-        guard let navigation, let request = navigation.request, request != handledRequest else { return false }
-        handledRequest = request
-        guard let source = navigation.page, let page = revision.physicalPage(source) else {
-            navigation.report(nil, revision.sourceCount, false, request)
-            model.error = "This page is unavailable in the current PDF."
-            return true
-        }
-        model.displayPage = page
-        model.jump = page
-        awaitingPage = page
-        navigation.report(source, revision.sourceCount, true, request)
-        return true
     }
 
     private func controls(_ revision: ViewerRevision) -> some View {
@@ -439,19 +474,95 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         }
     }
 
+    private func restore(_ command: ViewerScroll, revision: ViewerRevision, scroll: ScrollViewProxy) async {
+        let layout = command.layout
+        guard layout.viewport.width > 0, layout.viewport.height > 0 else { return }
+        let request = command.request == handledRequest ? nil : command.request
+        guard request != nil || command.page != nil || settled != layout else { return }
+        let page: Int
+        let point: CGPoint?
+        if let request {
+            guard let source = navigation?.page, let target = revision.physicalPage(source) else {
+                handledRequest = request
+                navigation?.report(nil, revision.sourceCount, false, request, nil)
+                model.error = "This page is unavailable in the current PDF."
+                return
+            }
+            page = target
+            point = navigation?.targetPoint
+        } else {
+            page = command.page ?? model.displayPage
+            guard revision.sizes.indices.contains(page - 1) else { model.jump = nil; return }
+            let source = revision.sourcePage(page)
+            if settled == nil {
+                point = source == initialPage ? navigation?.initialPoint : nil
+            } else if settled != layout, source == focus?.source, source != nil || settled?.revision == revision.id {
+                point = focus?.point
+            } else { point = nil }
+        }
+        let geometry = revision.geometries[page - 1]
+        let size = CGSize(width: layout.width, height: layout.width * geometry.size.height / geometry.size.width)
+        let paper = ViewerPageViewport(geometry: geometry, size: size, viewport: layout.viewport)
+        let anchor = paper.anchor(for: point, margin: ViewerPageViewport.margin)
+        let local = paper.local(point)
+        let viewport = CGRect(origin: .zero, size: layout.viewport)
+        let user = request != nil || (command.page != nil && settled?.revision == revision.id)
+        var previousFrame: CGRect?
+        for attempt in 0..<24 {
+            guard !Task.isCancelled, revision.id == model.current?.id else { return }
+            if attempt.isMultiple(of: 6), previousFrame == nil { scroll.scrollTo(page, anchor: anchor) }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            guard !Task.isCancelled, revision.id == model.current?.id, model.jump == command.page else { return }
+            guard let frame = frames[page], abs(frame.width - size.width) < 2,
+                  let center = paper.center(in: frame) else { previousFrame = nil; continue }
+            if let local {
+                let target = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
+                guard viewport.insetBy(dx: -1, dy: -1).contains(target) else { previousFrame = nil; continue }
+            }
+            // LazyVStack can adjust the offset as it measures adjacent pages.
+            // Separate the actual visible center from the requested bookmark,
+            // which may be off-center when the viewport reaches a paper edge.
+            if previousFrame != frame { previousFrame = frame; continue }
+            observedCenter = center
+            let source = revision.sourcePage(page)
+            let visible = local == nil ? center : point
+            focus = (source, visible)
+            settled = layout
+            if let request { handledRequest = request }
+            if model.displayPage != page { onPage(page, revision.reader.count) }
+            model.displayPage = page
+            model.jump = nil
+            navigation?.report(source, revision.sourceCount, user, request, visible)
+            return
+        }
+        settled = layout
+        model.jump = nil
+        if let request {
+            handledRequest = request
+            navigation?.report(nil, revision.sourceCount, false, request, nil)
+        }
+        model.error = "Could not display the requested PDF page."
+    }
+
     private func pages(_ revision: ViewerRevision) -> some View {
         GeometryReader { proxy in
             let width = max(80, proxy.size.width - 32) * zoom
+            let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width)
+            let command = ViewerScroll(layout: layout, page: model.jump, request: navigation?.request)
             ScrollViewReader { scroll in
                 ScrollView([.horizontal, .vertical]) {
-                    LazyVStack(spacing: 12) {
+                    // Keep the gap inside each row. LazyVStack otherwise shifts
+                    // the viewport by half a gap as neighboring pages appear.
+                    LazyVStack(spacing: 0) {
                         ForEach(1...revision.reader.count, id: \.self) { page in
                             ViewerPage(
                                 model: model, revision: revision, page: page, width: width, tool: tool, scope: scope
                             )
+                            .padding(.vertical, ViewerPageViewport.margin)
                             .id(page)
                         }
-                    }.padding(12).frame(minWidth: proxy.size.width)
+                    }.padding(.horizontal, 12).padding(.vertical, ViewerPageViewport.margin)
+                        .frame(minWidth: proxy.size.width)
                 }
                 .coordinateSpace(name: scope)
                 .background(.gray.opacity(0.18))
@@ -462,31 +573,25 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                         let visible = viewport.intersection(r)
                         return visible.isNull ? 0 : visible.width * visible.height
                     }
-                    guard revision.id == model.current?.id else { return }
-                    if let target = awaitingPage {
-                        guard let frame = positions[target], area(frame) > 0 else { return }
-                        awaitingPage = nil
-                    }
-                    if let best = positions.max(by: { area($0.value) < area($1.value) }), area(best.value) > 0,
-                        model.displayPage != best.key, model.jump == nil
-                    {
+                    guard revision.id == model.current?.id, settled == layout, model.jump == nil,
+                          navigation?.request == nil || navigation?.request == handledRequest,
+                          let best = positions.max(by: { area($0.value) < area($1.value) }), area(best.value) > 0
+                    else { return }
+                    let paper = ViewerPageViewport(geometry: revision.geometries[best.key - 1],
+                                                   size: best.value.size, viewport: proxy.size)
+                    guard let point = paper.center(in: best.value) else { return }
+                    if model.displayPage != best.key {
                         model.displayPage = best.key
                         onPage(best.key, revision.reader.count)
-                        navigation?.report(revision.sourcePage(best.key), revision.sourceCount, true, nil)
+                    } else if let previous = observedCenter, hypot(point.x - previous.x, point.y - previous.y) < 0.5 {
+                        return
                     }
+                    let source = revision.sourcePage(best.key)
+                    observedCenter = point
+                    focus = (source, point)
+                    navigation?.report(source, revision.sourceCount, true, nil, point)
                 }
-                .onChange(of: zoom) {
-                    scroll.scrollTo(model.displayPage, anchor: .top)
-                }
-                .onChange(of: model.jump, initial: true) {
-                    if let page = model.jump {
-                        if navigation != nil {
-                            awaitingPage = frames[page]?.intersects(CGRect(origin: .zero, size: proxy.size)) == true ? nil : page
-                        }
-                        scroll.scrollTo(page, anchor: .top)
-                        model.jump = nil
-                    }
-                }
+                .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
                 .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
             }
         }

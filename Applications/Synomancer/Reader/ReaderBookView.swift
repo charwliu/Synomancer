@@ -123,10 +123,18 @@ struct ReaderBookView: View {
 
     private var independentNavigation: PDFViewerNavigation {
         let resume = pendingResume?.request
-        let target = independentIndex(resume?.location ?? jump?.location)
+        let destination = resume?.location ?? jump?.location
+        let target = independentIndex(destination)
+        let opening = handoffStart ?? initialLocation ?? independentBook?.location
+        func point(_ location: ReaderLocation?) -> CGPoint? {
+            guard independentIndex(location) != nil, let value = location?.pdfPagePoint,
+                  (0...4).contains(value.displayBox), value.x.isFinite, value.y.isFinite else { return nil }
+            return CGPoint(x: value.x, y: value.y)
+        }
         let session = loadID
         return PDFViewerNavigation(request: resume?.id.uuidString ?? jump?.id, page: target.map { $0 + 1 },
-                                   bookmarks: { showPDFBookmarks = true }) { page, count, user, request in
+                                   initialPoint: point(opening), targetPoint: point(destination),
+                                   bookmarks: { showPDFBookmarks = true }) { page, count, user, request, visible in
             guard session == loadID, let opened = independentBook else { return }
             if request != nil, request == jump?.id { jump = nil }
             let active = opened.pdfRevisionID == book?.pdfRevisionID
@@ -137,7 +145,15 @@ struct ReaderBookView: View {
                 return
             }
             let id = independentPages?.ids[page - 1] ?? ReaderPDFAnchor.originalID(at: page - 1)
-            let location = ReaderLocation(pageIndex: page - 1, pdfPageID: id, progression: Double(page) / Double(count))
+            let saved = request == nil ? opening : destination
+            let anchor = visible.map { value -> ReaderPDFPagePoint in
+                if let previous = saved?.pdfPagePoint, independentIndex(saved) == page - 1,
+                   point(saved) == value { return previous }
+                // PDFDisplayBox.cropBox is persisted as 1 in the library schema.
+                return .init(x: value.x, y: value.y, displayBox: 1)
+            }
+            let location = ReaderLocation(pageIndex: page - 1, pdfPageID: id,
+                                          progression: Double(page) / Double(count), pdfPagePoint: anchor)
             if let resume, request == resume.id.uuidString {
                 didResumePosition(resume.id, location, page == count)
             } else {
