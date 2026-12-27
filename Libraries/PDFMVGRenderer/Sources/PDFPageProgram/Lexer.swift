@@ -128,23 +128,41 @@ struct Lexer {
             }
             return .bytes(bytes)
         }
+        // Numeric operands and operators dominate text streams. Read them
+        // directly from the bounded stream, copying only escaped PDF names.
         if c == 47 { i += 1 }
+        let start = i
+        var escaped = false
         while let b = byte, !space(b), ![40, 41, 60, 62, 91, 93, 123, 125, 47, 37].contains(b) {
-            guard bytes.count < 256 else { throw PDFUnsupported("token length") }
-            i += 1
+            guard (escaped ? bytes.count : i - start) < 256 else { throw PDFUnsupported("token length") }
             if c == 47 && b == 35 {
+                if !escaped {
+                    bytes.append(contentsOf: data[start..<i])
+                    escaped = true
+                }
+                i += 1
                 let h = try take()
                 let l = try take()
                 bytes.append(try hex(h) << 4 | hex(l))
             } else {
-                bytes.append(b)
+                if escaped { bytes.append(b) }
+                i += 1
             }
         }
-        guard !bytes.isEmpty, !bytes.contains(0), let s = String(bytes: bytes, encoding: .utf8) else {
+        if escaped {
+            guard !bytes.contains(0), let name = String(bytes: bytes, encoding: .utf8) else {
+                throw PDFUnsupported("delimiter")
+            }
+            return .name(name)
+        }
+        let token = UnsafeRawBufferPointer(rebasing: data[start..<i])
+        guard !token.isEmpty, let s = String(bytes: token, encoding: .utf8) else {
             throw PDFUnsupported("delimiter")
         }
         if c == 47 { return .name(s) }
-        if let n = Double(s), abs(n) < 1e8, bytes.allSatisfy({ (48...57).contains($0) || [43, 45, 46].contains($0) }) {
+        if (48...57).contains(c) || c == 43 || c == 45 || c == 46,
+           token.allSatisfy({ (48...57).contains($0) || [43, 45, 46].contains($0) }),
+           let n = Double(s), abs(n) < 1e8 {
             return .value(n)
         }
         return .op(s)

@@ -59,7 +59,7 @@ extension Interpreter {
             var rgba = [UInt8](repeating: 255, count: w * h * 4)
             if format == .jpegEncoded {
                 guard !has(d, "Decode"), CFDataGetLength(samples) <= 32 << 20,
-                    let source = CGImageSourceCreateWithData(samples, nil),
+                    let source = CGImageSourceCreateWithData(samples, [kCGImageSourceShouldCache: false] as CFDictionary),
                     let image = CGImageSourceCreateImageAtIndex(
                         source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
                     image.width == w, image.height == h, image.colorSpace?.numberOfComponents == channels,
@@ -68,6 +68,7 @@ extension Interpreter {
                         bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
                 else { throw PDFUnsupported("JPEG dimensions or color") }
+                defer { CGImageSourceRemoveCacheAtIndex(source, 0) }
                 let input = try profile.map { try require(image.copy(colorSpace: $0), "JPEG profile") } ?? image
                 try rgba.withUnsafeMutableBytes { ptr in
                     var buffer = vImage_Buffer(

@@ -85,14 +85,14 @@ final class MetalSubmission: @unchecked Sendable {
             pdf = true
             return true
         }) else { return }
-        // Submit before publishing the driver. Otherwise warm can take the
-        // encoder lock first and postpone the primer until after compilation.
-        var glyphs = try? Pipelines.pdf(device: device, glyphOnly: true)
-        startOutlineQueue(coverage: try? glyphs?.coverageState())
+        // Vector compilation takes the pipeline cache locks but never
+        // the encoder lock. Overlap it with the first queue submission.
         DispatchQueue.global(qos: .userInitiated).async { [device] in
             // Compilation failures are reported by warm on the actual draw.
             _ = try? Pipelines.pdf(device: device, glyphOnly: false)
         }
+        var glyphs = try? Pipelines.pdf(device: device, glyphOnly: true)
+        startOutlineQueue(coverage: try? glyphs?.coverageState())
     }
 
     private func ensurePipelines(_ plan: RasterPlan) throws {

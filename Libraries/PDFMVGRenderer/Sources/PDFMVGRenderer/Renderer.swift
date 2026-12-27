@@ -20,6 +20,15 @@ public actor PDFMetalDocument {
         Task.detached(priority: .userInitiated) {
             let metal = try device.withLock { cached -> any MTLDevice in
                 if let cached { return cached }
+                #if os(macOS)
+                // Avoid default-device policy discovery only when there is
+                // exactly one choice. Respect system policy on multi-GPU Macs.
+                let devices = MTLCopyAllDevices()
+                if devices.count == 1, !devices[0].isHeadless, !devices[0].isRemovable {
+                    cached = devices[0]
+                    return devices[0]
+                }
+                #endif
                 guard let found = MTLCreateSystemDefaultDevice() else { throw MVGError.deviceMismatch }
                 cached = found
                 return found

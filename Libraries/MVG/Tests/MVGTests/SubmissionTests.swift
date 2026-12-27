@@ -123,6 +123,27 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testPDFPaperFoldingRequiresExactClipsAndOpaquePaper() {
+        func fold(edge: Float = 32, ink: RGBA = .white, split: Bool = false) -> Scene {
+            let page = VectorPath.rect(0, 0, 32, 32)
+            var scene = Scene()
+            scene.beginClip(page)
+            scene.fill(page, with: .solid(ink))
+            scene.beginClip(.rect(0, 0, edge, 32))
+            if split { scene.endClip(); scene.beginClip(page) }
+            scene.fill(.rect(2, 3, 22, 1), with: .solid(RGBA(0, 0, 0)))
+            scene.endClip()
+            scene.endClip()
+            DirectText.foldPaper(&scene, width: 32, height: 32)
+            return scene
+        }
+        XCTAssertEqual(fold().background, .white)
+        XCTAssertEqual(fold().draws.count, 1)
+        XCTAssertEqual(fold(edge: 31.99).draws.count, 6)
+        XCTAssertEqual(fold(ink: RGBA(1, 1, 1, 0.5)).draws.count, 6)
+        XCTAssertEqual(fold(split: true).draws.count, 8)
+    }
+
     func testPDFCoverReservesEnoughTilesOnFirstSubmission() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 32 << 20, inFlight: 1, maxRetries: 0))

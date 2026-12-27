@@ -71,11 +71,14 @@ final class ResidentGlyphSheet {
     private let color: Bool
     private var slots = [UInt64: SIMD2<Int>]()
     private var shelf = Shelf()
+    private let localID: UUID?
+    private var localPositions: [SIMD2<Int>]?
     private let metadata: CPULease
 
     init?(device: any MTLDevice, pool: ResourcePool, page: AtlasPage) {
         // A page-local atlas can reuse this sheet only for the same prepared
         // page. Match the transient shelf dimensions without reserving slack.
+        localID = page.pageLocal ? page.id : nil
         let width = page.pageLocal ? page.width : 1024
         let height = page.pageLocal ? page.height : (page.color && page.height <= 512 ? 512 : 1024)
         let d = Surface(width: width, height: height, coverageOnly: !page.color).descriptor
@@ -86,8 +89,9 @@ final class ResidentGlyphSheet {
             d.usage = .shaderRead
         }
         let size = device.heapTextureSizeAndAlign(descriptor: d).size
+        let metadataBytes = page.pageLocal ? 4096 + page.stamps.count * 32 : 4096 * 64
         guard size <= pool.budget.gpuBytes / 8,
-              let metadata = try? pool.retainCPU(4096 * 64), pool.pinAtlas(size) else { return nil }
+              let metadata = try? pool.retainCPU(metadataBytes), pool.pinAtlas(size) else { return nil }
         guard let texture = device.makeTexture(descriptor: d), texture.allocatedSize <= size else {
             pool.releasePinned(size)
             return nil
@@ -141,6 +145,20 @@ final class ResidentGlyphSheet {
         if let cached = instanceLock.withLock({ buffers[page.id] }) {
             return .init(texture: texture, positions: [], owner: self, instances: cached)
         }
+        // A page-local sheet is immutable after the first upload. Its
+        // stamps are never shared, so one ordered UV array replaces the
+        // cross-page stamp dictionary even if the vertex buffer was evicted.
+        if let localID {
+            guard localID == page.id else { return nil }
+            if let localPositions {
+                return .init(texture: texture, positions: localPositions, owner: self)
+            }
+            guard writable, let binding = try? AtlasBinding.transient(page, texture: texture) else { return nil }
+            localPositions = binding.positions
+            if !binding.jobs.isEmpty { instanceLock.withLock { pending = true } }
+            return .init(texture: texture, positions: binding.positions, owner: self, jobs: binding.jobs)
+        }
+        guard !page.pageLocal else { return nil }
         var next = shelf
         var positions = [SIMD2<Int>]()
         positions.reserveCapacity(page.stamps.count)

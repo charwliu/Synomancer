@@ -170,6 +170,9 @@ struct RasterPlan: Sendable {
                 MVGFrameTrace.current?.directDraws(atlases.count)
                 return
             }
+            if options.textRasterization == .pageLocalAtlas && !wide {
+                DirectText.foldPaper(&replay.scene, width: part.width, height: part.height)
+            }
             try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
                        target: -1, rect: .init(x: 0, y: y, width: part.width, height: part.height))
         }

@@ -58,6 +58,34 @@ struct DirectText: Sendable {
         scissors = regions
     }
 
+    // The PDF recorder wraps all ink in two page clips with opaque
+    // paper between them. Exact canvas edges need no coverage masks.
+    static func foldPaper(_ scene: inout Scene, width: Int, height: Int) {
+        let draws = scene.draws
+        let canvas = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+        guard draws.count > 5, scene.background == .clear,
+              draws.prefix(3).allSatisfy({ $0.stroke == nil && rectangle($0) == canvas }),
+              case .clip(.clip, 1) = draws[0].operation,
+              case .paint(.solid(let paper)) = draws[1].operation,
+              paper.value == SIMD4<Float>(repeating: 1),
+              case .clip(.clip, 1) = draws[2].operation,
+              case .end = draws[draws.count - 2].operation, case .end = draws.last?.operation else { return }
+        var depth = 0
+        let content = draws.dropFirst(3).dropLast(2)
+        for draw in content {
+            switch draw.operation {
+            case .clip: depth += 1
+            case .end:
+                guard depth > 0 else { return }
+                depth -= 1
+            default: break
+            }
+        }
+        guard depth == 0 else { return }
+        scene.background = paper
+        scene.draws = Array(content)
+    }
+
     private static func rectangle(_ draw: Scene.Draw) -> Rect2D? {
         let path = draw.path.commands
         guard path.count == 5 || path.count == 6,

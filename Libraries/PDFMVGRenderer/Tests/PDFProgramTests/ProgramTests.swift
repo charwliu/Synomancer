@@ -76,6 +76,29 @@ final class ProgramTests: XCTestCase {
             }
         }
 
+        func testFontAdmissionPreservesRecentlyUsedFaces() throws {
+            let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
+            let subset = "<< /Subtype /TrueType /Encoding /WinAnsiEncoding /FirstChar 65 /Widths [600] "
+                + "/FontDescriptor << /FontFile2 7 0 R >> >>"
+            let faces = (0...8).map { "/Subset\($0) \(subset)" }.joined(separator: " ")
+            let data = fixture("", annotation: faces, font: try Data(contentsOf: url))
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1))
+            let dictionary = try XCTUnwrap(page.dictionary)
+            let cache = PageFontCache()
+            func load(_ index: Int) throws -> PageFont {
+                try cache.load(XCTUnwrap(dict(dictionary, "Subset\(index)")), page: page)
+            }
+            let first = try load(0)
+            let second = try load(1)
+            for i in 2...7 { _ = try load(i) }
+            XCTAssertTrue(try load(0) === first)
+            _ = try load(8)
+            XCTAssertTrue(try load(0) === first)
+            XCTAssertFalse(try load(1) === second)
+        }
+
         func testEmbeddedAdvancesAndInvisibleText() throws {
             let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
             guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
@@ -199,6 +222,22 @@ final class ProgramTests: XCTestCase {
             "/Fm Do", "BI", "<0", "[2", "/A gs 2 Tr", String(repeating: "q ", count: 129),
         ] {
             XCTAssertThrowsError(try program(fixture(content, form: "/Fm Do")), content)
+        }
+    }
+
+    func testTokenSlicesAndEscapedNames() throws {
+        try Data("/#41B#43 /F#31 +.25 -3. T*".utf8).withUnsafeBytes { bytes in
+            var lexer = Lexer(data: bytes)
+            guard case .name("ABC") = try lexer.next(), case .name("F1") = try lexer.next(),
+                case .value(0.25) = try lexer.next(), case .value(-3) = try lexer.next(),
+                case .op("T*") = try lexer.next() else { return XCTFail() }
+        }
+        for input in ["/X#00", "/#F", "/#FF", String(repeating: "x", count: 257),
+                      "/" + String(repeating: "#41", count: 257)] {
+            try Data(input.utf8).withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                var lexer = Lexer(data: bytes)
+                XCTAssertThrowsError(try lexer.next())
+            }
         }
     }
 

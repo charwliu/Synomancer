@@ -145,7 +145,7 @@ final class PageFont {
     }
 
     func store(_ key: Int, _ glyph: GlyphID, _ outline: [PathElement2D]) {
-        let cost = outline.count * MemoryLayout<PathElement2D>.stride + 64
+        let cost = outline.capacity * MemoryLayout<PathElement2D>.stride + 64
         if outlineBytes + cost <= 1 << 20, outlines[key] == nil {
             outlineBytes += cost
             outlines[key] = (glyph, outline)
@@ -212,17 +212,25 @@ final class OutlineBatch {
 /// escape to a different document or outlive their backing page resources.
 package final class PageFontCache {
     private var entries = [Dict: (PageFont, CGPDFPage)]()
+    private var recency = [Dict]()
     private var bytes = 0
     package init() {}
 
     func load(_ d: Dict, page: CGPDFPage) throws -> PageFont {
-        if let entry = entries[d] { return entry.0 }
-        let entry = try PageFont(d)
-        if entries.count >= 8 || bytes + entry.byteCount > 16 << 20 {
-            entries.removeAll()
-            bytes = 0
+        if let entry = entries[d] {
+            recency.removeAll { $0 == d }
+            recency.append(d)
+            return entry.0
         }
+        let entry = try PageFont(d)
+        // Small embedded subsets should not flush the book's body fonts.
+        // Evict only the oldest faces needed to admit this one.
         if entry.byteCount <= 16 << 20 {
+            while entries.count >= 8 || bytes + entry.byteCount > 16 << 20 {
+                let oldest = recency.removeFirst()
+                if let old = entries.removeValue(forKey: oldest) { bytes -= old.0.byteCount }
+            }
+            recency.append(d)
             bytes += entry.byteCount
             entries[d] = (entry, page)
         }
