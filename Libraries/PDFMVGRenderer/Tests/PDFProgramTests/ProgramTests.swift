@@ -259,6 +259,33 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testRawICCScanDisplaysOnMetal() async throws {
+        let output = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: output))
+        var bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &bounds, nil))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let source = Data(Array(repeating: [UInt8(200), 40, 80], count: 64 * 64).flatMap { $0 })
+        let provider = try XCTUnwrap(CGDataProvider(data: source as CFData))
+        let image = try XCTUnwrap(CGImage(width: 64, height: 64, bitsPerComponent: 8, bitsPerPixel: 24,
+            bytesPerRow: 192, space: space, bitmapInfo: [], provider: provider,
+            decode: nil, shouldInterpolate: true, intent: .perceptual))
+        pdf.beginPDFPage(nil)
+        pdf.draw(image, in: bounds)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let data = output as Data
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+        let page = try XCTUnwrap(doc.page(at: 1))
+        let engine = try PageProgram.interpret(page, PageGeometry(page), PageFontCache(), nil)
+        XCTAssertEqual(engine.images.count, 1)
+        XCTAssertFalse(engine.profiles.isEmpty)
+        let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: bounds.size)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        tile.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(32, 32, 1, 1), mipmapLevel: 0)
+        XCTAssertEqual(pixel, [80, 40, 200, 255])
+    }
+
     @MainActor func testLegacyOCRBoundaryAndSplitTokens() async throws {
         let overlay = "Q\nq\nBT\n3 Tr\n/SynomancerOCR6 10 Tf 12 45 Td <0001> Tj ET Q"
         for prefix in ["", "\n"] {

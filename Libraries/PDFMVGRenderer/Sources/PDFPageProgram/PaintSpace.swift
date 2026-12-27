@@ -2,6 +2,15 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 
+func renderingIntent(_ name: String) -> CGColorRenderingIntent {
+    switch name {
+    case "AbsoluteColorimetric": .absoluteColorimetric
+    case "Perceptual": .perceptual
+    case "Saturation": .saturation
+    default: .relativeColorimetric
+    }
+}
+
 /// Fill and stroke have distinct color spaces in the graphics state.
 /// Conversion only produces paint components. MVG still rasterizes the path.
 enum PaintSpace {
@@ -15,7 +24,7 @@ enum PaintSpace {
         }
     }
 
-    func brush(_ values: [Double], alpha: Double) throws -> Brush {
+    func brush(_ values: [Double], alpha: Double, intent: CGColorRenderingIntent) throws -> Brush {
         guard values.count == count, values.allSatisfy({ (0...1).contains($0) }) else {
             throw PDFUnsupported("color components")
         }
@@ -26,7 +35,7 @@ enum PaintSpace {
         case .profile(let space):
             guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
                   let color = CGColor(colorSpace: space, components: v.map { CGFloat($0) } + [1]),
-                  let converted = color.converted(to: srgb, intent: .relativeColorimetric, options: nil),
+                  let converted = color.converted(to: srgb, intent: intent, options: nil),
                   let components = converted.components, components.count == 4 else {
                 throw PDFUnsupported("color conversion")
             }
@@ -48,22 +57,28 @@ extension Interpreter {
             var stream: Stream?
             guard let table, let values = list(table, key), CGPDFArrayGetCount(values) == 2,
                   CGPDFArrayGetName(values, 0, &tag), let tag, strcmp(tag, "ICCBased") == 0,
-                  CGPDFArrayGetStream(values, 1, &stream), let stream,
-                  let fields = CGPDFStreamGetDictionary(stream), !has(fields, "Range") else {
+                  CGPDFArrayGetStream(values, 1, &stream), let stream else {
                 throw PDFUnsupported("paint color space")
             }
-            if let cached = profiles[stream] { return .profile(cached) }
-            let bytes = try decoded(stream)
-            profileBytes += bytes.count
-            guard profiles.count < 64, profileBytes <= 16 << 20,
-                  let space = CGColorSpace(iccData: bytes as CFData),
-                  [.monochrome, .rgb, .cmyk].contains(space.model),
-                  try integer(fields, "N") == space.numberOfComponents else {
-                throw PDFUnsupported("paint color space")
-            }
-            profiles[stream] = space
-            return .profile(space)
+            return .profile(try iccProfile(stream))
         }
+    }
+
+    func iccProfile(_ stream: Stream) throws -> CGColorSpace {
+        if let cached = profiles[stream] { return cached }
+        guard let fields = CGPDFStreamGetDictionary(stream), !has(fields, "Range") else {
+            throw PDFUnsupported("ICC profile range")
+        }
+        let bytes = try decoded(stream)
+        profileBytes += bytes.count
+        guard profiles.count < 64, profileBytes <= 16 << 20,
+              let space = CGColorSpace(iccData: bytes as CFData),
+              [.monochrome, .rgb, .cmyk].contains(space.model),
+              try integer(fields, "N") == space.numberOfComponents else {
+            throw PDFUnsupported("ICC color space")
+        }
+        profiles[stream] = space
+        return space
     }
 }
 
@@ -71,7 +86,7 @@ extension State {
     mutating func setPaint(_ space: PaintSpace, values: [Double]?, stroking: Bool) throws {
         guard case .solid(let old) = stroking ? stroke : fill else { throw PDFUnsupported("paint state") }
         let initial = space.count == 4 ? [0.0, 0, 0, 1] : [Double](repeating: 0, count: space.count)
-        let value = try space.brush(values ?? initial, alpha: old.components.w)
+        let value = try space.brush(values ?? initial, alpha: old.components.w, intent: intent)
         if stroking {
             strokeSpace = space
             stroke = value

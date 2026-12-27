@@ -44,7 +44,7 @@ extension Interpreter {
                 guard let space = list(d, "ColorSpace"), CGPDFArrayGetName(space, 0, &tag), let tag,
                     String(cString: tag) == "ICCBased", CGPDFArrayGetStream(space, 1, &icc), let icc
                 else { throw PDFUnsupported("image color space") }
-                profile = try require(CGColorSpace(iccData: decoded(icc) as CFData), "ICC")
+                profile = try iccProfile(icc)
                 channels = profile?.numberOfComponents ?? 0
                 guard channels == 1 || channels == 3 else { throw PDFUnsupported("ICC components") }
             }
@@ -58,29 +58,46 @@ extension Interpreter {
             let samples = try require(CGPDFStreamCopyData(s, &format))
             imageBytes += w * h * 4
             var rgba = [UInt8](repeating: 255, count: w * h * 4)
-            if format == .jpegEncoded {
-                guard !has(d, "Decode"), CFDataGetLength(samples) <= 32 << 20,
-                    let source = CGImageSourceCreateWithData(samples, [kCGImageSourceShouldCache: false] as CFDictionary),
-                    let image = CGImageSourceCreateImageAtIndex(
-                        source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
-                    image.width == w, image.height == h, image.colorSpace?.numberOfComponents == channels,
-                    let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+            if format == .jpegEncoded || profile != nil {
+                let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
+                guard !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
                     var target = vImage_CGImageFormat(
                         bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
-                else { throw PDFUnsupported("JPEG dimensions or color") }
-                defer { CGImageSourceRemoveCacheAtIndex(source, 0) }
-                let input = try profile.map { try require(image.copy(colorSpace: $0), "JPEG profile") } ?? image
+                else { throw PDFUnsupported("image decode or color") }
+                target.renderingIntent = intent
+                var jpegSource: CGImageSource?
+                defer { if let jpegSource { CGImageSourceRemoveCacheAtIndex(jpegSource, 0) } }
+                let input: CGImage
+                if format == .jpegEncoded {
+                    guard CFDataGetLength(samples) <= 32 << 20,
+                        let source = CGImageSourceCreateWithData(samples, [kCGImageSourceShouldCache: false] as CFDictionary),
+                        let image = CGImageSourceCreateImageAtIndex(
+                            source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
+                        image.width == w, image.height == h, image.colorSpace?.numberOfComponents == channels
+                    else { throw PDFUnsupported("JPEG dimensions or color") }
+                    jpegSource = source
+                    input = try profile.map { try require(image.copy(colorSpace: $0), "JPEG profile") } ?? image
+                } else {
+                    guard format == .raw, CFDataGetLength(samples) == w * h * channels, let profile,
+                          let provider = CGDataProvider(data: samples),
+                          let image = CGImage(width: w, height: h, bitsPerComponent: 8,
+                              bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile,
+                              bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
+                              decode: nil, shouldInterpolate: interpolate != 0, intent: intent)
+                    else { throw PDFUnsupported("ICC image samples") }
+                    input = image
+                }
                 try rgba.withUnsafeMutableBytes { ptr in
                     var buffer = vImage_Buffer(
                         data: ptr.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
                     guard
                         vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
                             == kvImageNoError
-                    else { throw PDFUnsupported("JPEG decode") }
+                    else { throw PDFUnsupported("image color conversion") }
                 }
             } else {
-                guard format == .raw, profile == nil else { throw PDFUnsupported("image encoding") }
+                guard format == .raw else { throw PDFUnsupported("image encoding") }
                 guard CFDataGetLength(samples) == w * h * channels else { throw PDFUnsupported("image sample length") }
                 // The default Decode maps each 8-bit component to itself.
                 try withExtendedLifetime(samples) {

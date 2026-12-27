@@ -5,6 +5,7 @@ import GraphicsCoreCG
 
 struct State {
     var ctm = CGAffineTransform.identity
+    var intent = CGColorRenderingIntent.relativeColorimetric
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
@@ -232,11 +233,9 @@ final class Interpreter {
                     guard case .array(let a) = args[0] else { throw PDFUnsupported("dash") }
                     state.dash = try a.map { try $0.scalar() }
                     state.phase = try args[1].scalar()
-                case "ri" where reading:
-                    // Rendering intent affects color conversion only. Validate
-                    // the operand without changing text positions or mappings.
+                case "ri":
                     try arity(1)
-                    _ = try args[0].key()
+                    state.intent = renderingIntent(try args[0].key())
                 case "gs":
                     try arity(1)
                     let states = try require(dict(require(resources), "ExtGState"))

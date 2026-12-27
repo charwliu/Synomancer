@@ -379,7 +379,7 @@ OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会
 
 ### P0 与 P1 的实现边界
 
-[PDFMVGRenderer](../PDFMVGRenderer/Package.swift) 是可选的本地 Swift 包。PDFPageProgram 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。JPEG 通过 ImageIO 和 Accelerate 解码。静态批注只支持可解析的普通 Form 外观。交互、页面标签和链接沿用阅读器宿主，独立文档语义和写回仍待迁移。
+[PDFMVGRenderer](../PDFMVGRenderer/Package.swift) 是可选的本地 Swift 包。PDFPageProgram 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。JPEG 通过 ImageIO 和 Accelerate 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
 
 PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。阅读器的 PDF Rendering 设置默认 Quartz。选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
 
