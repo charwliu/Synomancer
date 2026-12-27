@@ -14,7 +14,24 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 ## 正文排版后端
 
-通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。默认值和旧版阅读设置均使用 `.coreText`。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
+### 独立 HB 产品
+
+只需要 HarfBuzz 排版时，在 SwiftPM 中依赖 `.product(name: "EBookLayoutHB", package: "EBook")`，导入 `EBookLayoutHB`。该产品只提供 `.harfBuzz`，默认外观和未指定后端的旧配置都使用 HB。它提供章节排版和页面几何，不包含阅读器、系统绘制器或 Metal 绘制器。
+
+`Sources/EBookLayoutHB` 是指向 `EBookLayout` 的相对符号链接。两个目标共用源文件，独立目标用 `EBOOK_HB_ONLY` 在编译时排除原生字体、排字器、字形提取器和 AppKit 词典接口。数学表达式模型来自 `SwiftMathCore`，不引入 `SwiftMath` 的原生字体加载器。两个模块的排版类型分别编译，宿主应按需选择一个产品。
+
+在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
+
+```sh
+swift build --product EBookLayoutHB
+Tests/verify-hb-layout.sh release
+```
+
+脚本默认运行多语言正文、Ruby、公式和固定版式 SVG 用例。设置 `EBOOK_REAL_PROFILE_DIR` 可追加该目录中 `English.epub` 和 `Chinese.epub` 的指定样章。设置 `EBOOK_WHERE_MONEY_IS_FIXTURE` 可追加解包样书的索引章节。未配置样书时只运行内置用例。
+
+### 双后端产品
+
+使用原有 `EBook` 产品时，通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。默认值和旧版阅读设置均使用 `.coreText`。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
 
 选择 HB 后，流式正文、固定页文本框、表格、横竖混排块、浮动图注、跨栏插图、Ruby 和纵中横共用 HB 排版和命中几何。浮动区域由 HB 路径排版避让。HBSystemFonts 直接扫描可读的系统及用户字体目录，缓存 OpenType 字体和 TTC/OTC 集合成员，按语言与完整字素选择缺字回退字体。EPUB 内嵌字体只在当前排版中使用。HB 路径自行解析字体与段落样式，不调用 Core Text 匹配字体或排版。沙盒不可读的字体无法参与匹配。复杂页面可能使用系统绘制器，绘制器沿用已排好的字形。可通过 `layout.textBackend` 或 `line.textBackend` 查询实际后端。
 

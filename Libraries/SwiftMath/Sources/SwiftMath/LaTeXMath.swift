@@ -1,3 +1,4 @@
+import SwiftMathCore
 import Foundation
 
 /// Parses the supported LaTeX math syntax into the same boxes used by EPUB MathML.

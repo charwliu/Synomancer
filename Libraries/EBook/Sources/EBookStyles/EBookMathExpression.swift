@@ -5,7 +5,7 @@
 
 import PublicationCore
 import Foundation
-import SwiftMath
+import SwiftMathCore
 
 /**
  * @brief 描述章节正文中的单个嵌入式或块级数学公式条目。
@@ -23,8 +23,8 @@ public struct EBookFormula: Sendable {
     public let description: String
 }
 
-/// @brief 统一重导出自 `SwiftMath` 的数学表达式抽象语法树类型。
-public typealias EBookMathExpression = SwiftMath.EBookMathExpression
+/// @brief 统一重导出自 `SwiftMathCore` 的数学表达式抽象语法树类型。
+public typealias EBookMathExpression = SwiftMathCore.EBookMathExpression
 
 extension EBookMathExpression {
     /**

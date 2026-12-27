@@ -4,9 +4,13 @@ import PackageDescription
 let package = Package(
     name: "SwiftMath",
     platforms: [.macOS(.v14), .iOS(.v17)],
-    products: [.library(name: "SwiftMath", targets: ["SwiftMath"])],
+    products: [
+        .library(name: "SwiftMathCore", targets: ["SwiftMathCore"]),
+        .library(name: "SwiftMath", targets: ["SwiftMath"])
+    ],
     targets: [
-        .target(name: "SwiftMath"),
+        .target(name: "SwiftMathCore"),
+        .target(name: "SwiftMath", dependencies: ["SwiftMathCore"]),
         .testTarget(name: "SwiftMathTests", dependencies: ["SwiftMath"])
     ]
 )

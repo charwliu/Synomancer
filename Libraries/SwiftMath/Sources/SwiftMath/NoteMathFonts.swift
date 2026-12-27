@@ -1,3 +1,4 @@
+@_exported import SwiftMathCore
 import CoreText
 import Foundation
 

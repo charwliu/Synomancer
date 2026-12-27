@@ -5,7 +5,11 @@
 
 import PublicationCore
 import EBookStyles
+#if !EBOOK_HB_ONLY
 import CoreText
+#else
+import CoreGraphics
+#endif
 import Foundation
 
 extension EBookLayout {
@@ -778,8 +782,10 @@ public struct EBookTableLayout {
          hb: EBookHBText? = nil, layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
         self.axes = axes
+        #if !EBOOK_HB_ONLY
         let typesetter = hb == nil ? CTTypesetterCreateWithAttributedString(text) : nil
         let verticalSetter = hb == nil && axes.vertical ? CTFramesetterCreateWithAttributedString(text) : nil
+        #endif
         let string = text.string as NSString
         let reading = chapter.text.string as NSString
         let padding = self.padding
@@ -793,6 +799,7 @@ public struct EBookTableLayout {
                 return try EBookLayout.hbCell(hb, range: range, extent: extent - 2 * padding,
                                              mode: axes.mode, alignment: alignment)
             }
+            #if !EBOOK_HB_ONLY
             if let verticalSetter {
                 return try EBookLayout.verticalTableLines(verticalSetter, text: string, range: range,
                                                                inline: max(1, extent - 2 * padding), mode: axes.mode)
@@ -801,6 +808,9 @@ public struct EBookTableLayout {
             let laidOut = try Self.lines(in: range, using: typesetter, string: string,
                                          width: extent - 2 * padding, text: text, alignment: alignment)
             return (laidOut, laidOut.last?.bounds.maxY ?? 0)
+            #else
+            throw PublicationReadError.resourceLimit
+            #endif
         }
         let caption = try table.caption.map { try lines($0, extent: inline, alignment: 0) }
         captionBlock = caption.map { $0.block > 0 ? $0.block + 2 * padding : 0 } ?? 0
@@ -1137,15 +1147,21 @@ public struct EBookTableLayout {
         let value = string.substring(with: NSRange(range))
         let sample = String(value.prefix(512))
         let attributes = text.attributes(at: range.lowerBound, effectiveRange: nil)
-        let clean = attributes.filter { $0.key.rawValue != kCTRunDelegateAttributeName as String }
+        #if !EBOOK_HB_ONLY
+        let clean = attributes.filter { $0.key.rawValue != TextAttribute.runDelegate as String }
+        #endif
         func measure(_ part: Substring) throws -> CGFloat {
             if let hb {
                 let start = range.lowerBound + part.startIndex.utf16Offset(in: sample)
                 return try hb.measure(start..<(start + part.utf16.count), extent: 1_000_000).width
             }
+            #if !EBOOK_HB_ONLY
             let value = String(part)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: clean))
             return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            #else
+            throw PublicationReadError.resourceLimit
+            #endif
         }
         let tokens = sample.split(whereSeparator: { character in
             character.isWhitespace || character.unicodeScalars.contains { (0x2e80...0x9fff).contains($0.value) }
@@ -1168,6 +1184,7 @@ public struct EBookTableLayout {
      * @return 生成的排版文本行数组。
      * @throws 当任务被取消时抛出 `CancellationError`。
      */
+    #if !EBOOK_HB_ONLY
     private static func lines(in range: Range<Int>, using typesetter: CTTypesetter, string: NSString,
                               width: CGFloat, text: NSAttributedString, alignment: CGFloat) throws -> [EBookLayout.Line] {
         var offset = range.lowerBound
@@ -1185,7 +1202,7 @@ public struct EBookTableLayout {
             let laidOut = EBookLayout.makeLine(line, baseline: CGPoint(x: max(0, pen), y: top + ascent), mode: .horizontal)
             lines.append(laidOut)
             var leading: CGFloat = 0
-            if let style = text.attribute(.init(kCTParagraphStyleAttributeName as String), at: offset, effectiveRange: nil) {
+            if let style = text.attribute(.init(TextAttribute.paragraphStyle as String), at: offset, effectiveRange: nil) {
                 CTParagraphStyleGetValueForSpecifier(style as! CTParagraphStyle, .lineSpacingAdjustment, MemoryLayout<CGFloat>.size, &leading)
             }
             top = laidOut.bounds.maxY + max(2, leading)
@@ -1193,4 +1210,5 @@ public struct EBookTableLayout {
         }
         return lines
     }
+    #endif
 }

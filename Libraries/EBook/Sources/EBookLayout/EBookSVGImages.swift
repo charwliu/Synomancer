@@ -5,7 +5,11 @@
 
 import EBookStyles
 import CoreGraphics
+#if !EBOOK_HB_ONLY
 import CoreText
+#else
+import CoreGraphics
+#endif
 import Foundation
 import SVG
 
@@ -23,7 +27,7 @@ public final class EBookSVGImages {
         /// @brief 已完成排版的固定页面绘制描述。
         let page: EBookFixedPage
         /// @brief 供文本图层绘制使用的 Core Text 帧排版器。
-        let text: CTFramesetter?
+        let text: NativeFramesetter?
 
         /**
          * @brief 创建布局缓存项。
@@ -33,7 +37,11 @@ public final class EBookSVGImages {
          */
         init(_ page: EBookFixedPage, text: NSAttributedString?) {
             self.page = page
+            #if !EBOOK_HB_ONLY
             self.text = text.map { CTFramesetterCreateWithAttributedString($0) }
+            #else
+            self.text = nil
+            #endif
         }
     }
 
@@ -96,7 +104,7 @@ public final class EBookSVGImages {
      */
     private let textBackend: LayoutAppearance.TextBackend
 
-    public init(publication: any LayoutPublication, textBackend: LayoutAppearance.TextBackend = .coreText) {
+    public init(publication: any LayoutPublication, textBackend: LayoutAppearance.TextBackend = .defaultBackend) {
         self.textBackend = textBackend
         self.publication = publication
         resources = EBookSVGResources(publication: publication)
@@ -192,11 +200,15 @@ public final class EBookSVGImages {
         }
         guard let layout = layout(for: document, reference: reference, viewport: rect.size,
                                   svgImageElement: svgImageElement) else { return false }
+        #if !EBOOK_HB_ONLY
         let drawText: EBookFixedPage.DrawText? = layout.text.map { setter in
             { _, range, rect, mode, canvas in
                 EBookFixedPage.drawTextFrame(range, in: rect, mode: mode, using: setter, context: canvas)
             }
         }
+        #else
+        let drawText: EBookFixedPage.DrawText? = nil
+        #endif
         layout.page.draw(in: context, scale: Self.density(in: context), drawText: drawText) { reference, frame, canvas, _, isSVGImageElement, sampling in
             guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
                   traversal.remainingImages > 0 else { return }
