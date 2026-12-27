@@ -33,33 +33,41 @@ struct PDFCopy: FileDocument {
 struct ViewerRevision: Sendable {
     let id: UUID
     let reader: PDFReadingDocument
-    let editor: PDFEditingDocument
+    let editor: PDFEditingDocument?
     let renderer: PDFMetalDocument
     let sizes: [CGSize]
     let copy: PDFCopy
     let canUndo, canRedo: Bool
 
-    static func open(_ file: URL, access: PDFViewerFileAccess? = nil) async throws -> Self {
+    static func open(_ file: URL, access: PDFViewerFileAccess? = nil, password: String? = nil) async throws -> Self {
         let data: Data
         if let access { data = try await access.read() } else { data = try Data(contentsOf: file) }
-        return try await load(PDFEditingDocument(data: data))
+        let reader = try PDFReadingDocument(data: data, password: password)
+        let editor = reader.isEncrypted ? nil : try PDFEditingDocument(data: data)
+        return try await load(editor, id: await editor?.revision ?? UUID(), bytes: data, reader: reader, password: password)
     }
 
     static func load(_ editor: PDFEditingDocument) async throws -> Self {
         let id = await editor.revision
         let bytes = await editor.data
-        let reader = try PDFReadingDocument(data: bytes)
-        let renderer = try PDFMetalDocument(data: bytes)
+        return try await load(editor, id: id, bytes: bytes, reader: PDFReadingDocument(data: bytes), password: nil)
+    }
+
+    private static func load(_ editor: PDFEditingDocument?, id: UUID, bytes: Data, reader: PDFReadingDocument,
+                             password: String?) async throws -> Self {
+        let renderer = try PDFMetalDocument(data: bytes, password: password)
         guard reader.count <= 100_000 else { throw PDFUnsupported("viewer page count") }
         var sizes = [CGSize]()
         for n in 1...reader.count {
             try Task.checkCancellation()
             sizes.append(try await reader.geometry(n).size)
         }
-        guard id == (await editor.revision) else { throw PDFUnsupported("stale revision") }
+        let canUndo = await editor?.canUndo ?? false
+        let canRedo = await editor?.canRedo ?? false
+        if let editor, id != (await editor.revision) { throw PDFUnsupported("stale revision") }
         return Self(
             id: id, reader: reader, editor: editor, renderer: renderer, sizes: sizes,
-            copy: PDFCopy(bytes), canUndo: await editor.canUndo, canRedo: await editor.canRedo)
+            copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 
     // A presentation copy of the completed MVG texture. The page never goes
@@ -93,6 +101,7 @@ struct ViewerRevision: Sendable {
 @MainActor @Observable final class ViewerModel {
     var current: ViewerRevision?
     var error: String?
+    var unlock: PDFOpenError?
     var selection = [PDFTextFragment]()
     var hits = [PDFTextMatch]()
     var hitIndex = 0
@@ -116,9 +125,10 @@ struct ViewerRevision: Sendable {
         searching = false
     }
 
-    func open(_ url: URL, initial: Int, access: PDFViewerFileAccess? = nil) async {
+    func open(_ url: URL, initial: Int, access: PDFViewerFileAccess? = nil, password: String? = nil) async {
         cancel()
         current = nil
+        unlock = nil
         baseline = nil
         canWrite = false
         dirty = false
@@ -129,12 +139,14 @@ struct ViewerRevision: Sendable {
         hits = []
         error = nil
         do {
-            let loaded = try await ViewerRevision.open(url, access: access)
+            let loaded = try await ViewerRevision.open(url, access: access, password: password)
             try Task.checkCancellation()
             current = loaded
-            if access != nil { baseline = loaded.copy.data }
+            if access != nil, loaded.editor != nil { baseline = loaded.copy.data }
             displayPage = min(max(1, initial), loaded.reader.count)
             jump = displayPage
+        } catch let reason as PDFOpenError {
+            if !Task.isCancelled { unlock = reason }
         } catch is CancellationError {} catch { self.error = String(describing: error) }
     }
 
@@ -153,15 +165,15 @@ struct ViewerRevision: Sendable {
         }
     }
 
-    func change(target: Int? = nil, _ action: @Sendable @escaping (ViewerRevision) async throws -> Void) {
-        guard let old = current, !operation else { return }
+    func change(target: Int? = nil, _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
+        guard let old = current, let editor = old.editor, !operation else { return }
         cancel()
         operation = true
         Task {
             defer { operation = false }
             do {
-                try await action(old)
-                let updated = try await ViewerRevision.load(old.editor)
+                try await action(editor, old.id)
+                let updated = try await ViewerRevision.load(editor)
                 guard current?.id == old.id else { return }
                 selection = []
                 hits = []
@@ -181,13 +193,13 @@ struct ViewerRevision: Sendable {
         case .moveLater, .insertBlank, .duplicate: page + 1
         case .delete: page
         }
-        change(target: target) { revision in
-            try await revision.editor.organize(operation, page: page, expected: revision.id)
+        change(target: target) { editor, id in
+            try await editor.organize(operation, page: page, expected: id)
         }
     }
 
     func edit(_ commands: [PDFEdit]) {
-        change { revision in try await revision.editor.apply(commands, expected: revision.id) }
+        change { editor, id in try await editor.apply(commands, expected: id) }
     }
 
     func mark(_ style: PDFMarkupStyle) {

@@ -5,6 +5,7 @@ import GraphicsCoreCG
 
 struct State {
     var ctm = CGAffineTransform.identity
+    var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     mutating func alpha(_ d: Dict) throws {
@@ -46,6 +47,8 @@ final class Interpreter {
     var images = [ImageResource]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
+    var profiles = [Stream: CGColorSpace]()
+    var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
     let cache: PageFontCache
@@ -227,13 +230,22 @@ final class Interpreter {
                     try arity(1)
                     let states = try require(dict(require(resources), "ExtGState"))
                     try state.alpha(require(dict(states, args[0].key())))
-                case "g", "G", "rg", "RG":
-                    let v = try nums(op.count == 1 ? 1 : 3)
-                    guard case .solid(let old) = op == "g" || op == "rg" ? state.fill : state.stroke else {
-                        throw PDFUnsupported("color")
+                case "cs", "CS":
+                    try arity(1)
+                    let space = try paintSpace(args[0].key(), resources: resources)
+                    try state.setPaint(space, values: nil, stroking: op == "CS")
+                case "sc", "SC", "scn", "SCN":
+                    let stroking = op == "SC" || op == "SCN"
+                    let space = stroking ? state.strokeSpace : state.fillSpace
+                    try state.setPaint(space, values: nums(space.count), stroking: stroking)
+                case "g", "G", "rg", "RG", "k", "K":
+                    let space: PaintSpace
+                    switch op {
+                    case "g", "G": space = .gray
+                    case "rg", "RG": space = .rgb
+                    default: space = .profile(CGColorSpaceCreateDeviceCMYK())
                     }
-                    let color = Brush.solid(try SRGBA(v[0], v.count == 1 ? v[0] : v[1], v.last!, old.components.w))
-                    if op == "g" || op == "rg" { state.fill = color } else { state.stroke = color }
+                    try state.setPaint(space, values: nums(space.count), stroking: op == op.uppercased())
                 case "m": path.move(to: point(try nums(2), 0))
                 case "l": path.addLine(to: point(try nums(2), 0))
                 case "c", "v", "y":

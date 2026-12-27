@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
     let onClose: (Int) -> Void
     @State private var model = ViewerModel()
     @State private var query = ""
+    @State private var password = ""
+    @State private var unlockTask: Task<Void, Never>?
     @State private var zoom = 1.0
     @State private var tool = ViewerTool.scroll
     @State private var frames = [Int: CGRect]()
@@ -60,14 +62,34 @@ import UniformTypeIdentifiers
                         case .failure(let e): model.error = e.localizedDescription
                         }
                     }
+            } else if let unlock = model.unlock {
+                VStack(spacing: 12) {
+                    Label("Locked PDF", systemImage: "lock").font(.headline)
+                    SecureField("Password", text: $password)
+                        .textFieldStyle(.roundedBorder).onSubmit(unlockPDF)
+                    if unlock == .incorrectPassword {
+                        Text("Incorrect password").foregroundStyle(.red)
+                    }
+                    Button("Open read-only", action: unlockPDF)
+                }.frame(maxWidth: 320).padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
         }
-        .task(id: file) { await model.open(file, initial: initialPage, access: access) }
-        .onDisappear { model.cancel() }
+        .task(id: file) {
+            unlockTask?.cancel()
+            password = ""
+            tool = .scroll
+            await model.open(file, initial: initialPage, access: access)
+        }
+        .onDisappear {
+            password = ""
+            unlockTask?.cancel()
+            model.cancel()
+        }
         .confirmationDialog("Replace the PDF file with this version?", isPresented: $confirmingWrite, titleVisibility: .visible) {
             if let access {
                 Button("Save PDF") { Task { await model.save(access) } }
@@ -91,8 +113,8 @@ import UniformTypeIdentifiers
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
         .sheet(isPresented: $showCorrections) {
-            if let revision = model.current {
-                ViewerCorrections(model: model, editor: revision.editor, page: model.displayPage)
+            if let editor = model.current?.editor {
+                ViewerCorrections(model: model, editor: editor, page: model.displayPage)
             }
         }
         .sheet(isPresented: $showOutline) {
@@ -104,6 +126,15 @@ import UniformTypeIdentifiers
             if let revision = model.current {
                 ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
             }
+        }
+    }
+
+    private func unlockPDF() {
+        let input = password
+        password = ""
+        unlockTask?.cancel()
+        unlockTask = Task {
+            await model.open(file, initial: initialPage, access: access, password: input)
         }
     }
 
@@ -139,14 +170,18 @@ import UniformTypeIdentifiers
                     Label("Zoom in", systemImage: "plus.magnifyingglass")
                 }
                 Picker("Tool", selection: $tool) {
-                    ForEach(ViewerTool.allCases, id: \.self) { item in
+                    ForEach(ViewerTool.allCases.filter {
+                        $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.editor != nil)
+                    }, id: \.self) { item in
                         Image(systemName: item.rawValue).accessibilityLabel(Text(item.title)).tag(item)
                     }
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 218)
                 Menu {
-                    Button("Highlight") { model.mark(.highlight) }
-                    Button("Underline") { model.mark(.underline) }
-                    Button("Strike through") { model.mark(.strikeOut) }
+                    if revision.editor != nil {
+                        Button("Highlight") { model.mark(.highlight) }
+                        Button("Underline") { model.mark(.underline) }
+                        Button("Strike through") { model.mark(.strikeOut) }
+                    }
                     Button("Copy") {
                         let value = model.selection.map(\.text).joined(separator: "\n")
                         #if os(macOS)
@@ -159,10 +194,12 @@ import UniformTypeIdentifiers
                 } label: {
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
-                Button {
-                    showCorrections = true
-                } label: {
-                    Label("Correct text", systemImage: "character.cursor.ibeam")
+                if revision.editor != nil {
+                    Button {
+                        showCorrections = true
+                    } label: {
+                        Label("Correct text", systemImage: "character.cursor.ibeam")
+                    }
                 }
                 Button {
                     showOutline = true
@@ -174,46 +211,50 @@ import UniformTypeIdentifiers
                 } label: {
                     Label("Annotations", systemImage: "list.bullet")
                 }
-                Button {
-                    model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
-                } label: {
-                    Label("Rotate", systemImage: "rotate.right")
-                }
-                Menu {
-                    Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
-                    Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
-                    Button("Duplicate page") { model.organize(.duplicate) }
-                    Button("Insert blank page after") { model.organize(.insertBlank) }
-                    Button("Delete page", role: .destructive) { model.organize(.delete) }
-                        .disabled(revision.reader.count <= 1)
-                } label: {
-                    Label("Organize pages", systemImage: "rectangle.stack")
-                }
-                Button {
-                    model.change { await $0.editor.undo() }
-                } label: {
-                    Label("Undo", systemImage: "arrow.uturn.backward")
-                }
-                .disabled(!revision.canUndo)
-                Button {
-                    model.change { await $0.editor.redo() }
-                } label: {
-                    Label("Redo", systemImage: "arrow.uturn.forward")
-                }
-                .disabled(!revision.canRedo)
-                if access != nil {
+                if revision.editor != nil {
                     Button {
-                        confirmingWrite = true
+                        model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
                     } label: {
-                        Label("Save PDF", systemImage: "square.and.arrow.down")
-                    }.disabled(!model.canWrite)
+                        Label("Rotate", systemImage: "rotate.right")
+                    }
+                    Menu {
+                        Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
+                        Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
+                        Button("Duplicate page") { model.organize(.duplicate) }
+                        Button("Insert blank page after") { model.organize(.insertBlank) }
+                        Button("Delete page", role: .destructive) { model.organize(.delete) }
+                            .disabled(revision.reader.count <= 1)
+                    } label: {
+                        Label("Organize pages", systemImage: "rectangle.stack")
+                    }
+                    Button {
+                        model.change { editor, _ in await editor.undo() }
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!revision.canUndo)
+                    Button {
+                        model.change { editor, _ in await editor.redo() }
+                    } label: {
+                        Label("Redo", systemImage: "arrow.uturn.forward")
+                    }
+                    .disabled(!revision.canRedo)
+                    if access != nil {
+                        Button {
+                            confirmingWrite = true
+                        } label: {
+                            Label("Save PDF", systemImage: "square.and.arrow.down")
+                        }.disabled(!model.canWrite)
+                    }
+                    Button {
+                        exporting = true
+                    } label: {
+                        Label("Save a copy", systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Label("Read-only", systemImage: "lock")
                 }
-                Button {
-                    exporting = true
-                } label: {
-                    Label("Save a copy", systemImage: "square.and.arrow.up")
-                }
-                TextField("Find", text: $query).textFieldStyle(.roundedBorder).frame(width: 150)
+                TextField("Find", text: $query).disabled(!revision.reader.allowsCopying).textFieldStyle(.roundedBorder).frame(width: 150)
                     .onSubmit { model.search(query) }
                 if model.searching { ProgressView().controlSize(.small) }
                 if !model.hits.isEmpty {
@@ -325,6 +366,9 @@ import UniformTypeIdentifiers
                 Text(item.kind).font(.headline)
                 if case .web(let url) = item.link {
                     Link(url.absoluteString, destination: url)
+                } else if model.current?.editor == nil {
+                    Text(item.field?.password == true ? "••••" : item.field?.value ?? item.contents ?? "")
+                        .textSelection(.disabled)
                 } else if let field = item.field {
                     Text(field.name)
                     if field.type == "Tx", !field.password, !field.readOnly {
@@ -506,7 +550,7 @@ private struct ViewerCorrections: View {
                         Button("Replace text") {
                             let replacement = draft
                             dismiss()
-                            model.change { try await $0.editor.correct(selected, text: replacement) }
+                            model.change { editor, _ in try await editor.correct(selected, text: replacement) }
                         }.disabled(draft == selected.text || draft.count != selected.text.count)
                     }
                 }

@@ -67,11 +67,8 @@ public actor PDFMetalDocument {
 
     /// Document errors are synchronous. Metal initialization overlaps the first
     /// page recording and reports device or queue errors through render.
-    public init(data: Data) throws {
-        guard let source = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(source), doc.isUnlocked else {
-            throw PDFUnsupported("locked or invalid document")
-        }
-        document = doc
+    public init(data: Data, password: String? = nil) throws {
+        document = try openReadingSource(data, password: password)
         startup = Self.standby.withLock { slot in
             defer { slot = nil }
             return slot ?? Self.makeDriver()

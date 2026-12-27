@@ -1,6 +1,23 @@
 import CoreGraphics
 import Foundation
 
+public enum PDFOpenError: Error, Equatable {
+    case passwordRequired, incorrectPassword
+}
+
+package func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
+    guard let provider = CGDataProvider(data: data as CFData), let source = CGPDFDocument(provider) else {
+        throw PDFUnsupported("invalid document")
+    }
+    if !source.isUnlocked {
+        guard let password else { throw PDFOpenError.passwordRequired }
+        guard !password.utf8.contains(0), password.withCString({ source.unlockWithPassword($0) }),
+              source.isUnlocked else { throw PDFOpenError.incorrectPassword }
+    }
+    guard source.numberOfPages > 0 else { throw PDFUnsupported("empty document") }
+    return source
+}
+
 /// One immutable source revision. Indices are one-based and positions are
 /// scoped to this instance. No display driver is created for text operations.
 public actor PDFReadingDocument {
@@ -12,10 +29,13 @@ public actor PDFReadingDocument {
     private let cache = PageFontCache()
     private var recent = [PDFReadingPage]()
 
-    public init(data: Data) throws {
-        guard let provider = CGDataProvider(data: data as CFData), let source = CGPDFDocument(provider),
-            source.isUnlocked, source.numberOfPages > 0
-        else { throw PDFUnsupported("locked or invalid document") }
+    public nonisolated let isEncrypted: Bool
+    public nonisolated let allowsCopying: Bool
+
+    public init(data: Data, password: String? = nil) throws {
+        let source = try openReadingSource(data, password: password)
+        isEncrypted = source.isEncrypted
+        allowsCopying = source.allowsCopying
         document = source
         count = source.numberOfPages
     }

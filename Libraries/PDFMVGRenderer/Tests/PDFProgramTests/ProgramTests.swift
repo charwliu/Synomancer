@@ -558,6 +558,63 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), reopened.copy.data)
     }
 
+    @MainActor func testPasswordProtectedReadOnlySession() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for password in ["reader", ""] {
+            let options = [kCGPDFContextOwnerPassword: "owner", kCGPDFContextUserPassword: password,
+                           kCGPDFContextAccessPermissions: 0] as CFDictionary
+            var bounds = CGRect(x: 0, y: 0, width: 100, height: 80)
+            let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &bounds, options))
+            context.beginPDFPage(nil)
+            context.fill(CGRect(x: 10, y: 20, width: 25, height: 20))
+            context.endPDFPage()
+            context.closePDF()
+            let data = try Data(contentsOf: url)
+            let model = ViewerModel()
+            await model.open(url, initial: 1)
+            if !password.isEmpty {
+                XCTAssertEqual(model.unlock, .passwordRequired)
+                await model.open(url, initial: 1, password: "incorrect")
+                XCTAssertEqual(model.unlock, .incorrectPassword)
+                await model.open(url, initial: 1, password: password)
+            }
+            let revision = try XCTUnwrap(model.current)
+            XCTAssertNil(model.unlock)
+            XCTAssertNil(revision.editor)
+            XCTAssertTrue(revision.reader.isEncrypted)
+            XCTAssertFalse(revision.reader.allowsCopying)
+            do { _ = try await revision.reader.text(1); XCTFail("copy permission") } catch {}
+            XCTAssertThrowsError(try PDFEditingDocument(data: data))
+            model.organize(.insertBlank)
+            XCTAssertFalse(model.operation || model.dirty || model.canWrite)
+            _ = try await revision.image(1, width: 200)
+        }
+    }
+
+    func testPaintSpacesAndGraphicsState() throws {
+        let page = try program(fixture("""
+            /A gs /DeviceRGB cs /DeviceGray CS 1 0 0 scn 0.25 SCN
+            q 0.1 g 0 0 1 RG Q
+            12 12 10 10 re B
+            0 1 0 sc 0.75 SC 22 22 10 10 re B
+            0 0 0 1 k 32 32 10 10 re f
+            """))
+        var colors = [SIMD4<Double>]()
+        for command in page.commands {
+            guard case .path(_, let paint) = command else { continue }
+            if case .solid(let fill) = paint.fill { colors.append(fill.components) }
+            if case .solid(let stroke) = paint.stroke { colors.append(stroke.components) }
+        }
+        XCTAssertEqual(colors.count, 5)
+        XCTAssertEqual(colors.prefix(4).map { $0 }, [
+            SIMD4(1,0,0,0.5), SIMD4(0.25,0.25,0.25,1),
+            SIMD4(0,1,0,0.5), SIMD4(0.75,0.75,0.75,1)
+        ])
+        XCTAssertThrowsError(try program(fixture("/DeviceRGB cs 0 sc")))
+        XCTAssertThrowsError(try program(fixture("/Pattern cs /Unknown scn")))
+    }
+
     func testStrictRejection() {
         for content in [
             "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
