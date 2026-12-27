@@ -4435,6 +4435,40 @@ extension LayoutTests {
         }
     }
 
+    @MainActor
+    func testHBDefaultAtlasFractionalBaselines() async throws {
+        let prose = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 60)
+        let book = try LayoutBook(["<p style='line-height:1.35'>\(prose)</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 640, height: 800),
+                                 appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0)))
+        let metal = try EBookMetalPageRenderer.makeDefault()
+        let trace = MVGFrameTrace()
+        let image = try await MVGFrameTrace.$current.withValue(trace) { try await metal.render(snapshot) }
+        XCTAssertGreaterThan(trace.directGlyphBatches, 0)
+        assertFixedPixels(try rgba(SystemPageRenderer().render(snapshot)), try rgba(image),
+                          label: "HB fractional baselines")
+    }
+
+    func testHBArabicPDFSearch() throws {
+        let word = "العربية"
+        let book = try LayoutBook(["<p>Latin \(word)</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 500, height: 300),
+                                 appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let data = try SystemPageRenderer().pdfData(for: layout)
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertTrue(try XCTUnwrap(page.string).contains(word))
+        let matches = document.findString(word, withOptions: [])
+        XCTAssertEqual(matches.count, 1)
+        let bounds = try XCTUnwrap(matches.first).bounds(for: page)
+        let selection = layout.selectionRects(for: 6..<13, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        XCTAssertEqual(bounds.minX, selection.minX, accuracy: 2)
+        XCTAssertEqual(bounds.maxX, selection.maxX, accuracy: 2)
+    }
+
     func testHBSearchablePDF() throws {
         let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
         let size = CGSize(width: 500, height: 300)

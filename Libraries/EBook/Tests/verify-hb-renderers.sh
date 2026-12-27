@@ -26,7 +26,7 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as folder:
     subprocess.run([sys.argv[1]], env=dict(os.environ, HB_PROBE_OUTPUT=folder), check=True)
-    expected = {"sample.xhtml.pdf": ["Latin", "中文"], "fixed.svg.pdf": ["Book", "River"]}
+    expected = {"sample.xhtml.pdf": ["Latin", "中文", "العربية"], "fixed.svg.pdf": ["Book", "River"]}
     files = set(Path(folder).glob("*.pdf"))
     if not expected.keys() <= {pdf.name for pdf in files}:
         sys.exit("Missing built-in PDF output")

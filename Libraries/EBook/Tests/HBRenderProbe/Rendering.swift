@@ -42,7 +42,7 @@ func checkRendering(_ layout: EBookLayout, name: String, fixed: Bool) async thro
             throw ProbeError.invalidPDF(name)
         } catch EBookError.invalidIndex {}
     }
-    let metal = try EBookMetalPageRenderer.makeDefault(quantizeHB: false)
+    let metal = try EBookMetalPageRenderer.makeDefault()
     var maximum = 0.0
     for index in layout.pages.indices {
         guard let page = document.page(at: index + 1), page.getBoxRect(.mediaBox).size == layout.pages[index].size

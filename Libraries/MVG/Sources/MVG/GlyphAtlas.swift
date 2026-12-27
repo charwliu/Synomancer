@@ -305,7 +305,7 @@ extension PageReplay {
             // the last quarter carry into the correct destination pixel.
             let snap = options.textRasterization == .quarterPixelAtlas && plan.outlines[key] != nil
             let x = snap ? (transform.tx * 4).rounded(.toNearestOrEven) / 4 : transform.tx
-            let y = snap ? transform.ty.rounded(.toNearestOrEven) : transform.ty
+            let y = snap ? (transform.ty * 4).rounded(.toNearestOrEven) / 4 : transform.ty
             let origin = CGPoint(x: floor(x), y: floor(y))
             let phase = Point2D(x - origin.x, y - origin.y)
             let local = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,

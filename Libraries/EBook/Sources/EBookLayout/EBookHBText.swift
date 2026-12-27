@@ -302,13 +302,29 @@ extension EBookHBText {
         // Do not materialize PDF fonts for bitmap tiles.
         guard context.width == 0, !glyphRange.isEmpty else { return }
         let run = blob.runs[index]
-        guard let font = (blob.fonts as? HBFonts)?.graphicsFont(run.font) else { return }
+        guard let fonts = blob.fonts as? HBFonts, let font = fonts.graphicsFont(run.font) else { return }
         var ids: [CGGlyph] = []
         var positions: [CGPoint] = []
         for glyph in run.glyphs[glyphRange] {
             guard let id = CGGlyph(exactly: glyph.id.value) else { return }
             ids.append(id)
             positions.append(CGPoint(x: glyph.position.x, y: -glyph.position.y))
+        }
+        // Nominal Arabic letters are often wider than their joined forms.
+        // Match the shaped advance to avoid false spaces in extracted words.
+        var scales = [Int: CGFloat]()
+        if run.orientation == .horizontal, let mapping = blob.mapping {
+            for cluster in mapping.clusters where cluster.runIndex == index && cluster.glyphRange.count == 1 {
+                let slot = cluster.glyphRange.lowerBound
+                guard glyphRange.contains(slot),
+                      let letter = fonts.arabicPDFGlyph(for: cluster.source, in: run.font),
+                      let id = CGGlyph(exactly: letter.id.value) else { continue }
+                let scale = run.glyphs[slot].advance.x / (run.fontSize * letter.advanceInEm)
+                guard scale.isFinite, scale > 0 else { continue }
+                let offset = slot - glyphRange.lowerBound
+                ids[offset] = id
+                scales[offset] = scale
+            }
         }
         let matrix = context.textMatrix
         let position = context.textPosition
@@ -320,7 +336,15 @@ extension EBookHBText {
         context.setFont(font)
         context.setFontSize(run.fontSize)
         context.setTextDrawingMode(.invisible)
-        context.showGlyphs(ids, at: positions)
+        if scales.isEmpty {
+            context.showGlyphs(ids, at: positions)
+        } else {
+            for i in ids.indices {
+                context.textMatrix = CGAffineTransform(a: scales[i] ?? 1, b: 0, c: 0, d: 1,
+                                                       tx: positions[i].x, ty: positions[i].y)
+                context.showGlyphs([ids[i]], at: [.zero])
+            }
+        }
         context.restoreGState()
         context.textMatrix = matrix
         context.textPosition = position

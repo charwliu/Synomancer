@@ -101,6 +101,23 @@ public struct HBFonts: FontResources {
         faces[id]?.graphicsFont()
     }
 
+    /// Quartz may omit contextual Arabic glyphs from ToUnicode. Resolve the
+    /// source letter through cmap, keeping ligatures and marked clusters intact.
+    @_spi(PDFText)
+    public func arabicPDFGlyph(for range: GraphicsCore.TextRange, in id: FontID) -> (id: GlyphID, advanceInEm: Double)? {
+        guard let face = faces[id], let span = try? range.source.convert(range, to: .utf8).bounds,
+              (2...4).contains(span.count) else { return nil }
+        let text = range.source.text
+        let start = text.utf8.index(text.utf8.startIndex, offsetBy: span.lowerBound)
+        let scalar = text.unicodeScalars[start]
+        guard scalar.utf8.count == span.count, scalar.properties.isAlphabetic,
+              hb_unicode_script(hb_unicode_funcs_get_default(), scalar.value) == HB_SCRIPT_ARABIC else { return nil }
+        var glyph: hb_codepoint_t = 0
+        guard hb_font_get_nominal_glyph(face.font, scalar.value, &glyph) != 0, glyph != 0 else { return nil }
+        let advance = Double(hb_font_get_glyph_h_advance(face.font, glyph)) / face.scale
+        return advance > 0 ? (GlyphID(glyph), advance) : nil
+    }
+
     public func face(_ id: FontID) throws -> FontFace {
         let face = try lookup(id)
         var extents = hb_font_extents_t()
