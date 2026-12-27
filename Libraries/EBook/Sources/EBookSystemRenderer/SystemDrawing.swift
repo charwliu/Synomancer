@@ -182,17 +182,19 @@ extension EBookLayout {
      * @param context 目标 Core Graphics 绘制上下文。
      */
     public func draw(_ page: EBookNativePage, in context: CGContext) {
-        EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
-            try SVGSystemRenderer.draw(scene, in: target)
-        }) {
-            let screen = page.isScreen || context.width > 0
-            if page.tableOnly {
-                page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
-                                      highlights: page.highlights, rubyMatch: page.rubyMatch, screen: screen)
-            } else {
-                page.layout.draw(page: page.index, in: context, selection: page.selection,
-                                 highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
-                                 tableViewport: page.tableViewport, screen: screen)
+        PDFText.withRecording(in: context) {
+            EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
+                try SVGSystemRenderer.draw(scene, in: target)
+            }) {
+                let screen = page.isScreen || context.width > 0
+                if page.tableOnly {
+                    page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
+                                          highlights: page.highlights, rubyMatch: page.rubyMatch, screen: screen)
+                } else {
+                    page.layout.draw(page: page.index, in: context, selection: page.selection,
+                                     highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
+                                     tableViewport: page.tableViewport, screen: screen)
+                }
             }
         }
     }
