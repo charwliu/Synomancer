@@ -107,6 +107,29 @@ import PDFPageProgram
                 let signatures = try await verified.annotations(1)
                 guard signatures.count == originalMarks.count + 1, signatures.last?.contents == "签名",
                       try await verified.text(1).text == doc.text(1).text else { throw PDFUnsupported("saved signature") }
+                let vector = try PDFVectorStamp(name: "Custom", label: "审阅", color: .red)
+                let typed = try PDFVectorStamp(name: "Signature", label: "River 陈", rotation: 90, color: .red)
+                let stampEditor = try PDFEditingDocument(data: data)
+                let geometry = try await doc.geometry(1)
+                let area = CGRect(x: geometry.size.width / 2 - 78, y: geometry.size.height / 2 - 20, width: 150, height: 40)
+                try await stampEditor.apply([
+                    .init(page: 1, action: .vectorStamp(in: area, stamp: vector)),
+                    .init(page: 1, action: .vectorStamp(in: area.offsetBy(dx: 0, dy: 48), stamp: typed))
+                ], expected: stampEditor.revision)
+                let vectorURL = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "vector-" + URL(fileURLWithPath: path).lastPathComponent)
+                try await stampEditor.save(to: vectorURL, expected: stampEditor.revision)
+                let savedVector = try Data(contentsOf: vectorURL)
+                let next = try PDFEditingDocument(data: savedVector)
+                let before = try await PDFReadingDocument(data: savedVector).annotations(1)
+                guard before.suffix(2).map(\.contents) == ["审阅", "River 陈"] else { throw PDFUnsupported("stamp labels") }
+                try await next.apply([.init(page: 1, action: .comment(index: before[before.count - 2].id, text: "已审阅"))],
+                                     expected: next.revision)
+                let changed = await next.data
+                let review = try PDFReadingDocument(data: changed)
+                guard changed.starts(with: savedVector), try await review.annotations(1).suffix(2).map(\.contents) == ["已审阅", "River 陈"],
+                      try await review.text(1).text == doc.text(1).text else { throw PDFUnsupported("updated stamp") }
+                try changed.write(to: vectorURL, options: .atomic)
                 let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
                     "outline-" + URL(fileURLWithPath: path).lastPathComponent)
                 let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))

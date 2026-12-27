@@ -35,6 +35,7 @@ public enum PDFPageEdit: Sendable {
     case polyline(points: [CGPoint], closed: Bool, width: CGFloat, color: PDFInkColor)
     case note(at: CGPoint, text: String, color: PDFInkColor)
     /// Rotation is counterclockwise in the visible page. Signatures keep their aspect ratio.
+    case vectorStamp(in: CGRect, stamp: PDFVectorStamp)
     case imageStamp(in: CGRect, image: PDFStampImage, signature: Bool, rotation: Int)
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
@@ -209,6 +210,21 @@ struct AnnotationWriter {
             body = "\(stroke) w 1 J 1 j \(points[0]) m "
             for point in points.dropFirst() { body += point + " l " }
             body += closed ? "h S" : "S"
+        case .vectorStamp(let box, let stamp):
+            kind = "Stamp"
+            color = stamp.color
+            margin = 0
+            bounds = box.applying(map)
+            let angle = (stamp.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
+            body = try stamp.paint(in: bounds, angle: angle)
+            extra = "/Name /\(stamp.name)"
+            if snapshot == nil {
+                let text = stamp.detail.map { stamp.label + "\n" + $0 } ?? stamp.label
+                extra += try " /Contents \(stringToken(text))"
+                if stamp.name == "Custom" || stamp.name == "Signature" {
+                    extra += " /SynomancerStampAngle \(angle)"
+                }
+            }
         case .imageStamp(let box, let image, let signature, let rotation):
             kind = "Stamp"
             color = .init(red: 0, green: 0, blue: 0)
@@ -271,16 +287,8 @@ struct AnnotationWriter {
             bounds = snapshot.bounds
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
-        let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
-        let appearance = try store.allocate()
-        let stream = """
-            << /Type /XObject /Subtype /Form /BBox \(box)
-            /Resources << \(resources) /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(snapshot?.drawing?.resources ?? "") >> >>
-            /Length \(paint.utf8.count) >>
-            stream
-            \(paint)endstream
-            """
-        try store.replace(appearance, with: Data(stream.utf8))
+        let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, resources: resources,
+                                  states: snapshot?.drawing?.resources ?? "")
         let annotation = try store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
@@ -288,6 +296,37 @@ struct AnnotationWriter {
             """
         try store.replace(annotation, with: Data(description.utf8))
         return Data(annotation.token.utf8)
+    }
+    private func form(box: String, rgb: String, body: String, alpha: Double, resources: String, states: String) throws
+        -> PDFObjectReference {
+        let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
+        let appearance = try store.allocate()
+        let stream = """
+            << /Type /XObject /Subtype /Form /BBox \(box)
+            /Resources << \(resources) /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(states) >> >>
+            /Length \(paint.utf8.count) >>
+            stream
+            \(paint)endstream
+            """
+        try store.replace(appearance, with: Data(stream.utf8))
+        return appearance
+    }
+
+    func updatedStamp(_ entry: Dict, text: String) throws -> Data {
+        guard let design = name(entry, "Name"), design == "Custom" || design == "Signature" else {
+            throw PDFUnsupported("stamp design")
+        }
+        let angle = try integer(entry, "SynomancerStampAngle")
+        let c = try numbers(list(entry, "C"), 3)
+        let rect = try numbers(list(entry, "Rect"), 4)
+        let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
+        let stamp = try PDFVectorStamp(name: design, label: text, rotation: angle,
+                                       color: .init(red: c[0], green: c[1], blue: c[2]))
+        let body = try stamp.paint(in: bounds, angle: angle)
+        let box = try "[" + rect.map { try numberString($0) }.joined(separator: " ") + "]"
+        let rgb = try c.map { try numberString($0) }.joined(separator: " ")
+        let ref = try form(box: box, rgb: rgb, body: body, alpha: 1, resources: "", states: "")
+        return Data("<< /N \(ref.token) >>".utf8)
     }
 }
 
@@ -471,6 +510,13 @@ public actor PDFEditingDocument {
                         if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         var changes = try ["Contents": Data(stringToken(text).utf8)]
+                        if subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
+                            var nativeStamp: Dict?
+                            guard let native, CGPDFArrayGetDictionary(native, i, &nativeStamp), let nativeStamp else {
+                                throw PDFUnsupported("stamp metadata")
+                            }
+                            changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
+                        }
                         if subtype == "FreeText" {
                             guard annotation["RC"] == nil, annotation["Rotate"] == nil else {
                                 throw PDFUnsupported("rich or rotated free text")

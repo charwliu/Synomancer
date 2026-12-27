@@ -103,7 +103,7 @@ public struct PDFSnapshotDrawing: Sendable {
         ink = pen
     }
 
-    private static func encode(_ path: CGPath) throws -> String {
+    static func encode(_ path: CGPath) throws -> String {
         var output = ""
         var cursor = CGPoint.zero
         var first = CGPoint.zero

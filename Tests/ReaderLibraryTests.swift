@@ -9362,6 +9362,23 @@ struct ReaderLibraryTests {
         signed.signatureRotation = 180
         signed.signatureColor = .init(red: 1, green: 0, blue: 0, alpha: 0.6)
         marks += [pasted, signed]
+        var typed = signed
+        typed.id = UUID().uuidString
+        typed.signatureAppearance = .typed("River 陈")
+        typed.signatureRotation = 270
+        typed.contents = "键入签名备注"
+        marks.append(typed)
+        let custom = ReaderPDFStamp(text: "已阅", standard: nil, color: imageStamp.color)
+        let dated = ReaderPDFStamp(text: "审阅", standard: nil, color: imageStamp.color, timestamp: .dateAndTime)
+        for (i, design) in (ReaderPDFStamp.standardStamps + [custom, dated]).enumerated() {
+            var stamp = design.applied(at: Date(timeIntervalSince1970: 0), timeZone: .gmt)
+            stamp.rotation = (i % 4) * 90
+            let box = CGRect(x: 16 + (i % 3) * 80, y: 20 + (i / 3) * 25, width: 75, height: 22)
+            var item = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1], bounds: box,
+                                     kind: .stamp, contents: stamp.annotationContents, stamp: stamp)
+            item.author = "作者 A"
+            marks.append(item)
+        }
         try await library.addPDFMarks(marks)
         var source = original
         var parent: ReaderPDFRevision?

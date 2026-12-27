@@ -24,6 +24,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var importingImage = false
+    @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var imageTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var confirming = false
     @State private var confirmingWrite = false
@@ -165,7 +166,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         }
         .sheet(
             isPresented: Binding(
-                get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil },
+                get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
         .sheet(isPresented: $showCorrections) {
@@ -270,6 +271,14 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 }.disabled(model.selection.isEmpty)
                 if revision.canEditPages {
                     Menu {
+                        Button("Text stamp…") {
+                            model.draft = ""
+                            stampTarget = (revision.id, model.displayPage, false)
+                        }
+                        Button("Type signature…") {
+                            model.draft = ""
+                            stampTarget = (revision.id, model.displayPage, true)
+                        }
                         Button("Image stamp…") {
                             imageTarget = (revision.id, model.displayPage, false)
                             importingImage = true
@@ -279,7 +288,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                             importingImage = true
                         }
                     } label: {
-                        Label("Insert image", systemImage: "photo.badge.plus")
+                        Label("Stamps and signatures", systemImage: "signature")
                     }
                     Button {
                         showCorrections = true
@@ -464,6 +473,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         model.note = nil
         model.linkBox = nil
         model.textBox = nil
+        stampTarget = nil
     }
     private var notePanel: some View {
         @Bindable var model = model
@@ -511,6 +521,26 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 }
             } else if let (page, box) = model.linkBox {
                 ViewerLink(model: model, page: page, box: box, existing: nil, close: closeNote)
+            } else if let target = stampTarget, let revision = model.current, revision.id == target.revision,
+                      revision.sizes.indices.contains(target.page - 1) {
+                Text(target.signature ? "Type signature" : "Text stamp").font(.headline)
+                TextField("Text", text: $model.draft)
+                Button("Add") {
+                    do {
+                        let size = revision.sizes[target.page - 1]
+                        let w = min(180, size.width * 0.45), h = min(48, size.height * 0.2)
+                        let box = CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+                        let stamp = try PDFVectorStamp(name: target.signature ? "Signature" : "Custom", label: model.draft,
+                            color: target.signature ? PDFInkColor(red: 0.07, green: 0.07, blue: 0.07) : .red)
+                        model.edit([.init(page: target.page, action: .vectorStamp(in: box, stamp: stamp))])
+                        tool = .move
+                        closeNote()
+                    } catch {
+                        closeNote()
+                        model.error = String(describing: error)
+                    }
+                }.disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                           model.draft.utf8.count > 1024)
             } else if let (page, box) = model.textBox {
                 Text("Text box").font(.headline)
                 TextEditor(text: $model.draft).frame(minHeight: 100)

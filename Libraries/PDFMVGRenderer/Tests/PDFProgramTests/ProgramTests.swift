@@ -838,6 +838,56 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.first?.link, .page(1))
     }
 
+    @MainActor func testVectorStampRoundTripAndRelabel() async throws {
+        XCTAssertThrowsError(try PDFVectorStamp(name: "Bad /Name", label: "A", color: .red))
+        XCTAssertThrowsError(try PDFVectorStamp(name: "Signature", label: " ", color: .red))
+        XCTAssertThrowsError(try PDFVectorStamp(name: "Custom", label: "A", rotation: 45, color: .red))
+        for (i, name) in ["Custom", "Signature", "Revised", "Witness", "SignHere", "InitialHere",
+                          "Check", "Cross", "BlackCheck", "BlackCross", "Approved"].enumerated() {
+            let angle = i % 4 * 90
+            let original = fixture("", rotation: angle)
+            let box = CGRect(x: 5, y: 8, width: 48, height: 28)
+            let stamp = try PDFVectorStamp(name: name, label: "审核 River", detail: name == "Revised" ? "12:30" : nil,
+                                           rotation: angle, color: .red)
+            let editor = try PDFEditingDocument(data: original)
+            try await editor.apply([.init(page: 1, action: .vectorStamp(in: box, stamp: stamp))], expected: editor.revision)
+            let bytes = await editor.data
+            XCTAssertTrue(bytes.starts(with: original))
+            let payload = String(decoding: bytes.dropFirst(original.count), as: UTF8.self)
+            XCTAssertTrue(payload.contains("/Name /" + name))
+            XCTAssertFalse(payload.contains("/Subtype /Image"))
+            let reader = try PDFReadingDocument(data: bytes)
+            let item = try await reader.annotations(1).first
+            XCTAssertEqual(item?.kind, "Stamp")
+            XCTAssertEqual(item?.bounds, box)
+            XCTAssertEqual(item?.contents, name == "Revised" ? "审核 River\n12:30" : "审核 River")
+            let size = try await reader.geometry(1).size
+            func pixels(_ data: Data) async throws -> Data {
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 3 * size.width)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            let before = try await pixels(bytes)
+            let blank = try await pixels(original)
+            XCTAssertNotEqual(before, blank, name)
+            let reopened = try PDFEditingDocument(data: bytes)
+            try await reopened.apply([.init(page: 1, action: .comment(index: 0, text: "新标签"))], expected: reopened.revision)
+            let revised = await reopened.data
+            let after = try await pixels(revised)
+            if name == "Custom" || name == "Signature" {
+                XCTAssertNotEqual(before, after, name)
+                XCTAssertNotEqual(after, blank, name)
+            } else {
+                XCTAssertEqual(before, after, name)
+            }
+            let updated = try await PDFReadingDocument(data: revised).annotations(1).first
+            XCTAssertEqual(updated?.identifier, item?.identifier)
+            XCTAssertEqual(updated?.contents, "新标签")
+            await reopened.undo()
+            let undone = await reopened.data
+            XCTAssertEqual(undone, bytes)
+        }
+    }
+
     func testGrayscaleSoftMaskAndDecode() throws {
         func masked(_ extra: String) throws -> PageProgram {
             try program(fixture("/Im Do", mask: "/SMask 10 0 R", rgb: true, extraObjects: ["""

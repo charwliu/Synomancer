@@ -9,17 +9,20 @@ import PDFObjectStore
 /// viewing a copy does not require the author's fonts.
 struct TextAppearance {
     let paths: String
+    let inkBounds: CGRect
 
     init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: CGFloat, shrink: Bool,
-         alignment: Int = 0, multiline: Bool = false) throws {
+         alignment: Int = 0, multiline: Bool = false, measure: Bool = false,
+         families: [String] = ["Helvetica", "PingFang SC", "SF Arabic"]) throws {
         guard box.width > 4, box.height > 4, box.width < 1e6, box.height < 1e6,
             (4...144).contains(requested), text.utf8.count <= 8192
         else { throw PDFUnsupported("text box") }
         if text.isEmpty {
+            inkBounds = .null
             paths = ""
             return
         }
-        let families = ["Helvetica", "PingFang SC", "SF Arabic"]
+        let ink = measure ? CGMutablePath() : nil
         let fonts = try HBSystemFonts.shared.fonts(for: text, families: families)
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
@@ -67,13 +70,16 @@ struct TextAppearance {
                         switch element {
                         case .move(let p):
                             current = point(p)
+                            ink?.move(to: current)
                             stream += try pointString(current) + " m\n"
                         case .line(let p):
                             current = point(p)
+                            ink?.addLine(to: current)
                             stream += try pointString(current) + " l\n"
                         case .quad(let control, let end):
                             let c = point(control)
                             let b = point(end)
+                            ink?.addQuadCurve(to: b, control: c)
                             func handle(_ a: CGPoint) -> CGPoint {
                                 CGPoint(x: (a.x + 2 * c.x) / 3, y: (a.y + 2 * c.y) / 3)
                             }
@@ -82,9 +88,12 @@ struct TextAppearance {
                             current = b
                         case .cubic(let a, let b, let end):
                             current = point(end)
+                            ink?.addCurve(to: current, control1: point(a), control2: point(b))
                             stream += try
                                 "\(pointString(point(a))) \(pointString(point(b))) \(pointString(current)) c\n"
-                        case .close: stream += "h\n"
+                        case .close:
+                            ink?.closeSubpath()
+                            stream += "h\n"
                         }
                     }
                     if !outline.isEmpty { stream += "f\n" }
@@ -92,6 +101,7 @@ struct TextAppearance {
             }
         }
         paths = stream
+        inkBounds = ink?.boundingBoxOfPath ?? .null
     }
 }
 

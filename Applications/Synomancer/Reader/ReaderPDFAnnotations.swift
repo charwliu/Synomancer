@@ -3,6 +3,7 @@ import PDFKit
 import struct PDFPageProgram.PDFSnapshotAnnotation
 import struct PDFPageProgram.PDFSnapshotDrawing
 import struct PDFPageProgram.PDFStampImage
+import struct PDFPageProgram.PDFVectorStamp
 import struct PDFPageProgram.PDFInkColor
 import enum PDFPageProgram.PDFPageEdit
 import enum PDFPageProgram.PDFMarkupStyle
@@ -1818,6 +1819,24 @@ enum ReaderPDFAnnotations {
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
         guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil,
               mark.textStyle == nil, mark.callout == nil else { return nil }
+        if case .typed(let label) = mark.signatureAppearance {
+            let ink = mark.signatureColor ?? mark.penStyle?.color ?? .init(red: 0.07, green: 0.07, blue: 0.07, alpha: 1)
+            let signature = try PDFVectorStamp(name: "Signature", label: label, rotation: mark.signatureRotation ?? 0,
+                                               color: .init(red: ink.red, green: ink.green, blue: ink.blue))
+            return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: ink.alpha,
+                         action: .vectorStamp(in: mark.bounds, stamp: signature))
+        }
+        if let stamp = mark.stamp, stamp.image == nil {
+            let name = stamp.timestamp == nil ? stamp.standard?.rawValue ?? "Custom" : "Revised"
+            let ink = stamp.color
+            let design = try PDFVectorStamp(name: name, label: stamp.text, detail: stamp.revisionLine,
+                                            rotation: stamp.rotation ?? 0,
+                                            color: .init(red: ink.red, green: ink.green, blue: ink.blue))
+            return .init(page: page, name: mark.id, bounds: mark.bounds, contents: mark.contents,
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: ink.alpha,
+                         action: .vectorStamp(in: mark.bounds, stamp: design))
+        }
         if let appearance = mark.signatureAppearance ?? mark.stamp?.image {
             guard let image = appearance.image() else { return nil }
             let stamp = try PDFStampImage(image, tint: mark.signatureColor?.cgColor)
