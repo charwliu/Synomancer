@@ -37,5 +37,21 @@ PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"
 done
+python3 - "$out" "${files[@]}" <<'CHECK'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+def page_order(path):
+    data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])
+    return [(p["object"], p.get("label")) for p in json.loads(data)["pages"]]
+
+for source in map(Path, sys.argv[2:]):
+    original = page_order(source)
+    if original != page_order(Path(sys.argv[1]) / source.name):
+        raise SystemExit("Page identity or authored numbering changed")
+    print("Verified page identity and labels", len(original))
+CHECK
 "$bin/PDFViewerSmoke" "${files[0]}"
 echo "Verified copies in $out"

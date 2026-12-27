@@ -350,9 +350,12 @@ public actor PDFEditingDocument {
         case .duplicate, .delete:
             order = try store.resizeTree(at: index, blank: nil, delete: operation == .delete)
         }
+        try store.reorderLabels(order, duplicateOf: operation == .duplicate ? index : nil)
         let candidate = try store.export()
         let reopened = try Self.open(candidate)
-        guard reopened.numberOfPages == order.count, try PDFObjectStore(candidate).pages == order else {
+        let parsed = try PDFObjectStore(candidate)
+        if operation == .delete { try parsed.validateRemoval(of: store.pages[index], from: store) }
+        guard reopened.numberOfPages == order.count, parsed.pages == order else {
             throw PDFUnsupported("reopen page order")
         }
         let prior = Dictionary(uniqueKeysWithValues: store.pages.enumerated().map { ($0.element, $0.offset + 1) })

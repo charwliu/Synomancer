@@ -416,6 +416,16 @@ final class ProgramTests: XCTestCase {
         } catch {}
         let unchanged = await linked.data
         XCTAssertEqual(unchanged,protected)
+        let removable = fixture("",annotation:"/Annots [<< /Subtype /Link /Dest [3 0 R /Fit] /Rect [10 10 20 20] >>]",
+            second:"",catalog:"/Outlines << /First << /Title (First) /Dest [3 0 R /Fit] >> >>")
+        let other = try PDFEditingDocument(data:removable)
+        do { try await other.organize(.delete,page:1,expected:other.revision); XCTFail("outline target") } catch {}
+        try await other.organize(.delete,page:2,expected:other.revision)
+        let kept = try PDFReadingDocument(data:await other.data)
+        let entries = try await kept.outline()
+        let links = try await kept.annotations(1)
+        XCTAssertEqual(entries.first?.link,.page(1))
+        XCTAssertEqual(links.first?.link,.page(1))
     }
 
     @MainActor func testOutlineAndNamedLinks() async throws {
@@ -484,6 +494,32 @@ final class ProgramTests: XCTestCase {
         await editor.undo()
         let restored = try await editor.bodyRuns(page:1)
         XCTAssertEqual(restored.map(\.text),["ABC","D"])
+    }
+
+    @MainActor func testLabelsFollowSourcePages() async throws {
+        let data = fixture("", second:"", catalog:"/PageLabels << /Nums [0 << /S /r /St 5 /P (test) >>] >>")
+        let editor = try PDFEditingDocument(data:data)
+        try await editor.organize(.moveLater,page:1,expected:editor.revision)
+        try await editor.organize(.duplicate,page:1,expected:editor.revision)
+        try await editor.organize(.insertBlank,page:2,expected:editor.revision)
+        let saved = await editor.data
+        let provider = try XCTUnwrap(CGDataProvider(data:saved as CFData))
+        let doc = try XCTUnwrap(CGPDFDocument(provider))
+        let labels = try XCTUnwrap(dict(try XCTUnwrap(doc.catalog),"PageLabels"))
+        let kids = try XCTUnwrap(list(labels,"Kids"))
+        var leaf: Dict?
+        XCTAssertTrue(CGPDFArrayGetDictionary(kids,0,&leaf))
+        let nums = try XCTUnwrap(list(try XCTUnwrap(leaf),"Nums"))
+        XCTAssertEqual(CGPDFArrayGetCount(nums),8)
+        for (position, value) in [6,6,3,5].enumerated() {
+            var item: Dict?
+            XCTAssertTrue(CGPDFArrayGetDictionary(nums,position*2+1,&item))
+            let fields = try XCTUnwrap(item)
+            XCTAssertEqual(try integer(fields,"St"),value)
+            XCTAssertEqual(PDFPageProgram.name(fields,"S"),position == 2 ? "D" : "r")
+            XCTAssertEqual(string(fields,"P"),position == 2 ? nil : "test")
+        }
+        withExtendedLifetime(doc) {}
     }
 
     func testStrictRejection() {

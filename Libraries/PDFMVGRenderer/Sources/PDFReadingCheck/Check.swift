@@ -50,6 +50,8 @@ import PDFPageProgram
                 let fragment = try await doc.selection(from: hit.start, to: hit.end)[0]
                 let old = try await doc.annotations(page.number)
                 if doc.count > 1 {
+                    try await editor.organize(.insertBlank, page: 1, expected: editor.revision)
+                    try await editor.organize(.delete, page: 2, expected: editor.revision)
                     let before = try await doc.text(1)
                     try await editor.organize(.moveLater, page: 1, expected: editor.revision)
                     let moved = try PDFReadingDocument(data: await editor.data)

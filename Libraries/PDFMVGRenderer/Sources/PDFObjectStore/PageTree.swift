@@ -69,22 +69,21 @@ extension PDFObjectStore {
         let page = try node(pages[index])
         guard let parent = page["Parent"]?.reference, let root = trailer["Root"] else { throw PDFObjectError.invalid }
         let catalog = try dictionary(root)
-        guard catalog["PageLabels"] == nil, catalog["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
+        guard catalog["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
         var expected = pages
         var kids = try children(node(parent))
         guard let slot = kids.firstIndex(of: pages[index]) else { throw PDFObjectError.invalid }
         if delete {
-            // Do not orphan widgets, bookmarks, named destinations or links.
-            let references = ["AcroForm", "Outlines", "Names", "Dests", "OpenAction", "Threads", "AA"]
-            guard kids.count > 1, pages.count > 1, references.allSatisfy({ catalog[$0] == nil }) else {
+            guard kids.count > 1, pages.count > 1, page["B"] == nil, page["AA"] == nil else {
                 throw PDFObjectError.unsupported
             }
-            for id in pages {
-                try Task.checkCancellation()
-                let leaf = try node(id)
-                guard leaf["AA"] == nil, leaf["B"] == nil else { throw PDFObjectError.unsupported }
-                if let annotations = leaf["Annots"], try resolve(annotations).array?.isEmpty != true {
-                    throw PDFObjectError.unsupported
+            if let annotations = page["Annots"] {
+                guard let entries = try resolve(annotations).array, entries.count <= 4096 else {
+                    throw PDFObjectError.limit
+                }
+                for entry in entries {
+                    let item = try dictionary(entry)
+                    guard let kind = item["Subtype"]?.name, kind != "Widget" else { throw PDFObjectError.unsupported }
                 }
             }
             kids.remove(at: slot)
@@ -120,5 +119,43 @@ extension PDFObjectStore {
             cursor = fields["Parent"]?.reference
         }
         return expected
+    }
+
+    /// Walk the new catalog, including stream dictionaries but never stream
+    /// payloads. The original page object remains in the incremental history.
+    /// A reference from a surviving link, outline or field must block deletion.
+    package func validateRemoval(of page: PDFObjectReference, from original: PDFObjectStore) throws {
+        var forbidden: Set<Ref> = [page]
+        if let annots = try original.node(page)["Annots"] {
+            guard let items = try original.resolve(annots).array else { throw PDFObjectError.invalid }
+            for item in items {
+                if let ref = item.reference { forbidden.insert(ref) }
+            }
+        }
+        guard let root = trailer["Root"] else { throw PDFObjectError.invalid }
+        var visited = Set<Ref>()
+        var remaining = 2_000_000
+        var byteLimit = 128 << 20
+        var pending = [root]
+        while let value = pending.popLast() {
+            if remaining % 512 == 0 { try Task.checkCancellation() }
+            remaining -= 1
+            guard remaining >= 0, pending.count < 250_000 else { throw PDFObjectError.limit }
+            switch value.kind {
+            case .reference(let id):
+                guard !forbidden.contains(id) else { throw PDFObjectError.unsupported }
+                if visited.insert(id).inserted {
+                    let child = try object(id)
+                    byteLimit -= child.range.count
+                    guard byteLimit >= 0 else { throw PDFObjectError.limit }
+                    pending.append(child)
+                }
+            case .dictionary(let fields):
+                guard fields["S"]?.name != "JavaScript" else { throw PDFObjectError.unsupported }
+                pending.append(contentsOf: fields.values)
+            case .array(let items): pending.append(contentsOf: items)
+            default: break
+            }
+        }
     }
 }
