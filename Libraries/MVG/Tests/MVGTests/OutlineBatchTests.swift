@@ -32,6 +32,33 @@ final class OutlineBatchTests: XCTestCase {
         XCTAssertEqual(pool.snapshot.cpuBytes, 0)
     }
 
+    func testUnevenOutlineChunksPreservePlacementOrder() throws {
+        guard ProcessInfo.processInfo.activeProcessorCount > 1 else { throw XCTSkip("Requires two CPUs") }
+        let pool = try ResourcePool(.init(cpuBytes: 4 << 20, gpuBytes: 1024, inFlight: 1))
+        let contour: [PathElement2D] = [.move(.init(1, 1)), .quad(.init(7, 15), .init(13, 1)), .close]
+        let simple = try RecordedPath(contour)
+        let complex = try RecordedPath(Array(repeating: contour, count: 24).flatMap { $0 })
+        // Cluster expensive outlines at the start. Neither the chunk count nor
+        // the worker count divides this batch evenly.
+        var jobs = [OutlineBatch.Job]()
+        for i in 0..<251 {
+            let box = Rect2D(x: Double(i % 5) - 4, y: 0, width: 20, height: 20)
+            let x = Double(i % 4) / 4
+            let y = Double(i / 4 % 4) / 4
+            jobs.append(.init(path: i < 37 ? complex : simple, box: box,
+                              local: .init(a: 1, b: 0, c: 0, d: 1, tx: x, ty: y)))
+        }
+        do {
+            let result = try XCTUnwrap(OutlineBatch.render(jobs, area: jobs.count * 400, pool: pool))
+            XCTAssertEqual(result.stamps.count, jobs.count)
+            for (job, stamp) in zip(jobs, result.stamps) {
+                XCTAssertEqual(job.box, stamp.box)
+                XCTAssertEqual(try job.render().pixels, stamp.pixels)
+            }
+        }
+        XCTAssertEqual(pool.snapshot.cpuBytes, 0)
+    }
+
     func testPhaseCoverageSharesOnlyMatchingOutlines() throws {
         let pool = try ResourcePool(.init(cpuBytes: 4 << 20, gpuBytes: 1024, inFlight: 1))
         let path = try RecordedPath([.move(.init(-2, 0)), .quad(.init(3, 13), .init(8, 0)),

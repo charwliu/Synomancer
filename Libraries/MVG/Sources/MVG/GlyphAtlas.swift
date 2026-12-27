@@ -185,16 +185,19 @@ final class AtlasBuilder {
         guard stamp.color == color, instances.count < 65536 else { return false }
         let w = Int(box.width), h = Int(box.height)
         guard w <= Self.side, h <= Self.side else { throw MVGError.capacityExceeded }
-        if slots[key] == nil {
+        let index: Int
+        if let existing = slots[key] {
+            index = existing
+        } else {
             if x + w > Self.side { y += row; x = 0; row = 0 }
             guard y + h <= Self.side else { return false }
-            slots[key] = stamps.count
+            index = stamps.count
+            slots[key] = index
             stamps.append(stamp)
             x += w
             width = max(width, x)
             row = max(row, h)
         }
-        guard let index = slots[key] else { throw MVGError.invalidState }
         indices.append(index)
         instances.append(.init(destination: .init(Float(box.minX), Float(box.minY), Float(w), Float(h)),
                                source: .init(0, 0, Float(w), Float(h)), tint: tint))
@@ -364,7 +367,8 @@ extension PageReplay {
         defer { outlineBatch.items.removeAll(keepingCapacity: true) }
         let items = outlineBatch.items
         var jobs = [OutlineBatch.Job]()
-        var slots = [StampKey: Int]()
+        var slots = [StampKey: Int](minimumCapacity: items.count)
+        jobs.reserveCapacity(items.count)
         var area = 0
         for item in items where !atlasCache.contains(item.key) && slots[item.key] == nil {
             slots[item.key] = jobs.count
@@ -523,25 +527,38 @@ struct OutlineBatch {
         let bytes = area + workers * 96 * 96 * 4 + jobs.count * MemoryLayout<Stamp>.stride
         guard workers > 1, let lease = try? pool.retainCPU(bytes) else { return nil }
         try Task.checkCancellation()
-        let results = OSAllocatedUnfairLock(initialState: [Int: Result<[Stamp], Error>]())
+        // Complex outlines vary widely in cost. Claim small ranges dynamically,
+        // keeping the scratch bitmap per worker and publishing in input order.
+        let chunks = max(workers, jobs.count / 6)
+        let results = OSAllocatedUnfairLock(initialState: (
+            next: workers, parts: [Result<[Stamp], Error>?](repeating: nil, count: chunks)))
+        let usesCoverage = jobs.contains { $0.shape != nil }
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
-            let start = jobs.count * worker / workers
-            let end = jobs.count * (worker + 1) / workers
-            let part = Result {
-                let scratch = jobs[start..<end].contains { $0.shape != nil } ? Coverage() : nil
-                return try jobs[start..<end].map { job in
-                    if let scratch, job.shape != nil { return try scratch.draw(job) }
-                    return try job.render()
+            let scratch = usesCoverage ? Coverage() : nil
+            var chunk = worker
+            while chunk < chunks {
+                let start = jobs.count * chunk / chunks
+                let end = jobs.count * (chunk + 1) / chunks
+                let part = Result {
+                    try jobs[start..<end].map { job in
+                        if let scratch, job.shape != nil { return try scratch.draw(job) }
+                        return try job.render()
+                    }
+                }
+                let completed = chunk
+                chunk = results.withLock { state in
+                    state.parts[completed] = part
+                    defer { state.next += 1 }
+                    return state.next
                 }
             }
-            results.withLock { $0[worker] = part }
         }
         try Task.checkCancellation()
-        let ordered = try results.withLock { parts in
+        let ordered = try results.withLock { state in
             var stamps = [Stamp]()
             stamps.reserveCapacity(jobs.count)
-            for i in 0..<workers {
-                guard let part = parts[i] else { throw MVGError.invalidState }
+            for i in 0..<chunks {
+                guard let part = state.parts[i] else { throw MVGError.invalidState }
                 stamps += try part.get()
             }
             return stamps
