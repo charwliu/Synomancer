@@ -4717,21 +4717,15 @@ struct ReaderPDFView: View {
         let cache = try await library.cachedPDFRecognition(fingerprint, profile: profile)
         let recognized = try await searchPages.recognizedPassages(cache, pageIDs: ids)
         let hits = try await textIndex.aiBookHits(for: question, recognizedPDFText: recognized.mapValues { $0.map(\.text) })
+        let passages = try await searchPages.bookPassages(hits, recognized: recognized,
+                                                          fingerprint: fingerprint, pageIDs: ids)
         try Task.checkCancellation()
         guard isTabActive, canExtractText, self.document === document,
               fingerprint == documentFingerprint, profile == recognitionProfile else {
             throw CancellationError()
         }
-        let passages = hits.compactMap { hit -> ReaderAITextPassage? in
-            if hit.passage == 0 || !hit.pdfFragments.isEmpty {
-                return ReaderAIPDFCitation.bookPassage(for: hit, in: document, fingerprint: fingerprint, pageIDs: ids)
-            }
-            guard let options = recognized[hit.unit], options.indices.contains(hit.passage - 1) else { return nil }
-            return ReaderAIPDFCitation.recognizedText([options[hit.passage - 1]], in: document, index: hit.unit,
-                                                       fingerprint: fingerprint, pageIDs: ids)
-        }
         guard !passages.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
-        return Array(passages.prefix(ReaderAIBookSearch.maximumPassages))
+        return passages
     }
 
     private var aiPanel: some View {

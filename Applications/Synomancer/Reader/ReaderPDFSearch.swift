@@ -1,6 +1,7 @@
 import EBookSystemRenderer
 import Foundation
-import PDFKit
+import CoreGraphics
+import PDFPageProgram
 
 enum ReaderPDFMatchNavigation {
     // One row per matching page in increasing page order. Prefer the selected
@@ -25,39 +26,6 @@ enum ReaderPDFMatchNavigation {
         if !forward { return index == 0 ? pages.last : pages[index - 1] }
         if index < pages.count, pages[index][keyPath: id] == pivot { index += 1 }
         return index == pages.count ? pages.first : pages[index]
-    }
-
-    // PDFKit sometimes gives an offscreen page a valid text range but empty bounds.
-    // Resolve the same range on a fresh page, never using that copy as the jump target.
-    static func recoveredRegion(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
-        guard selection.numberOfTextRanges(on: page) > 0, let document = page.document else { return nil }
-        let range = selection.range(at: 0, on: page)
-        guard range.location != NSNotFound, range.length > 0, let original = page.string,
-              let sourceRange = Range(range, in: original) else { return nil }
-        let copy: PDFDocument
-        let index: Int
-        if let url = document.documentURL, url.isFileURL, let reopened = PDFDocument(url: url), !reopened.isLocked {
-            copy = reopened
-            index = document.index(for: page)
-        } else if let data = page.dataRepresentation, let single = PDFDocument(data: data) {
-            copy = single
-            index = 0
-        } else {
-            return nil
-        }
-        guard let fresh = copy.page(at: index), fresh.bounds(for: displayBox) == page.bounds(for: displayBox),
-              let match = fresh.selection(for: range), match.string == String(original[sourceRange]) else { return nil }
-        return region(for: match, on: fresh, displayBox: displayBox)
-    }
-
-    static func region(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
-        let paper = page.bounds(for: displayBox)
-        for line in selection.selectionsByLine() {
-            let region = line.bounds(for: page).intersection(paper)
-            if !region.isEmpty { return region }
-        }
-        let bounds = selection.bounds(for: page).intersection(paper)
-        return bounds.isEmpty ? nil : bounds
     }
 }
 
@@ -168,12 +136,21 @@ enum ReaderPDFNativeSearch {
         let range: Range<Int>
     }
 
-    static func passages(on page: PDFPage, text: String) throws -> [ReaderSearchPassage] {
+    static func passages(on page: PDFReadingPage, geometry: PageGeometry) throws -> [ReaderSearchPassage] {
+        guard !page.text.isEmpty else { return [] }
+        let lines = try page.lines(geometry: geometry).map {
+            ReaderPDFTranslation.Line(text: $0.text, page: page.number - 1,
+                bounds: $0.bounds.applying(geometry.userToPage), sourceRange: $0.range)
+        }
+        return try passages(text: page.text, columns: ReaderPDFTranslation.searchColumns(in: lines))
+    }
+
+    private static func passages(text: String, columns: [[[ReaderPDFTranslation.Line]]]) throws -> [ReaderSearchPassage] {
         let source = text as NSString
         var raw = ReaderSearchPassage(text: text)
         var projections: [ReaderSearchPassage] = []
         var placed: [(range: Range<Int>, column: Int)] = []
-        for (column, paragraphs) in ReaderPDFTranslation.searchColumns(on: page).enumerated() {
+        for (column, paragraphs) in columns.enumerated() {
             for paragraph in paragraphs {
                 try Task.checkCancellation()
                 let lines = paragraph.compactMap { line -> Line? in
@@ -246,26 +223,6 @@ enum ReaderPDFNativeSearch {
         }
         return ReaderTranslationText.isCJK(end) && ReaderTranslationText.isCJK(start)
     }
-
-    static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
-        func exact(_ range: NSRange, text expected: String) -> PDFSelection? {
-            guard range.location >= 0, range.location <= page.numberOfCharacters,
-                  range.length > 0, range.length <= page.numberOfCharacters - range.location,
-                  let selection = page.selection(for: range), let text = selection.string,
-                  ReaderSearchText.normalize(text) == ReaderSearchText.normalize(expected) else { return nil }
-            return selection
-        }
-        if hit.pdfFragments.isEmpty { return exact(hit.range, text: hit.match) }
-        guard let document = page.document else { return nil }
-        var pieces: [PDFSelection] = []
-        for fragment in hit.pdfFragments {
-            guard let selection = exact(NSRange(fragment.range), text: fragment.text) else { return nil }
-            pieces.append(selection)
-        }
-        let result = PDFSelection(document: document)
-        result.add(pieces)
-        return result
-    }
 }
 
 /// Only ranges cross the actor boundary. Revalidate them against the live
@@ -273,24 +230,12 @@ enum ReaderPDFNativeSearch {
 struct ReaderPDFBoundaryMatch: Sendable {
     let firstPage: Int
     let fragments: [ReaderPDFSearchFragment]
-
-    func selection(in document: PDFDocument) -> PDFSelection? {
-        let result = PDFSelection(document: document)
-        for (offset, fragment) in fragments.enumerated() {
-            guard let page = document.page(at: firstPage + offset),
-                  fragment.range.upperBound <= page.numberOfCharacters,
-                  let piece = page.selection(for: NSRange(fragment.range)),
-                  piece.string == fragment.text else { return nil }
-            result.add(piece)
-        }
-        return result
-    }
 }
 
 actor ReaderPDFSearchPages {
     private let file: URL
-    private var document: PDFDocument?
-    private var summarySource: ReaderCitedPDFSource?
+    private var document: PDFReadingSnapshot?
+    private var citedSource: ReaderCitedPDFSource?
     private let readingLease: ReaderReadingLease?
 
     init(file: URL, readingLease: ReaderReadingLease? = nil) {
@@ -302,9 +247,9 @@ actor ReaderPDFSearchPages {
         try await PDFRenderScheduler.shared.waitForForeground()
         defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
-        guard let page = try openDocument().page(at: index) else { throw ReaderFailure.missingBook }
-        guard let text = page.string, !text.isEmpty else { return [] }
-        return try ReaderPDFNativeSearch.passages(on: page, text: text)
+        let pdf = try openDocument()
+        guard (0..<pdf.count).contains(index) else { throw ReaderFailure.missingBook }
+        return try ReaderPDFNativeSearch.passages(on: pdf.text(index + 1), geometry: pdf.geometry(index + 1))
     }
 
     private var curvedPages: IndexSet?
@@ -315,14 +260,15 @@ actor ReaderPDFSearchPages {
         let needle = ReaderSearchText.normalize(query)
         guard needle.count > 1 else { return [] }
         let pdf = try openDocument()
-        guard pdf.pageCount > 1, let catalog = pdf.page(at: 0)?.pageRef?.document?.catalog,
+        guard pdf.count > 1, let source = CGPDFDocument(file as CFURL), source.numberOfPages == pdf.count,
+              !source.isEncrypted, source.allowsCopying, let catalog = source.catalog,
               CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return [] }
         if curvedPages == nil {
             var pages = IndexSet()
-            for index in 0..<pdf.pageCount {
+            for index in 0..<pdf.count {
                 try Task.checkCancellation()
                 try await PDFRenderScheduler.shared.waitForForeground()
-                if let ref = pdf.page(at: index)?.pageRef, EBookPDFTextContours(page: ref) != nil {
+                if let ref = source.page(at: index + 1), EBookPDFTextContours(page: ref) != nil {
                     pages.insert(index)
                 }
             }
@@ -336,13 +282,14 @@ actor ReaderPDFSearchPages {
         // pages too far away to take part, even for a multi-page phrase.
         var candidates = IndexSet()
         for run in curvedPages.rangeView {
-            candidates.insert(integersIn: max(0, run.lowerBound - length)..<min(pdf.pageCount, run.upperBound + length))
+            candidates.insert(integersIn: max(0, run.lowerBound - length)..<min(pdf.count, run.upperBound + length))
         }
         for index in candidates {
             if let last = window.last, last.index + 1 != index { window.removeAll() }
             try Task.checkCancellation()
             try await PDFRenderScheduler.shared.waitForForeground()
-            guard let text = pdf.page(at: index)?.string, !text.isEmpty else {
+            let text = try pdf.text(index + 1).text
+            guard !text.isEmpty else {
                 window.removeAll()
                 continue
             }
@@ -402,20 +349,52 @@ actor ReaderPDFSearchPages {
                          recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
         defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
-        if summarySource == nil {
-            do { summarySource = try ReaderCitedPDFSource(file: file, fingerprint: fingerprint, pages: pageIDs) }
-            catch is CancellationError { throw CancellationError() }
-            catch { throw ReaderFailure.missingBook }
-        }
-        guard let source = summarySource, source.fingerprint == fingerprint, source.ids == pageIDs else {
-            throw ReaderAIBookSummary.Failure.sourceChanged
-        }
+        let source = try citationSource(fingerprint: fingerprint, pageIDs: pageIDs)
         return try source.summaryContents(at: index, recognized: recognized, completedOCR: completedOCR)
     }
 
-    private func openDocument() throws -> PDFDocument {
+    func bookPassages(_ hits: [ReaderSearchHit], recognized: [Int: [ReaderAIPDFOCRPassage]],
+                      fingerprint: String, pageIDs: [String]) throws -> [ReaderAITextPassage] {
+        defer { withExtendedLifetime(readingLease) {} }
+        let source = try citationSource(fingerprint: fingerprint, pageIDs: pageIDs)
+        guard !source.reader.isEncrypted, source.reader.allowsCopying else { throw ReaderFailure.missingBook }
+        var results = [ReaderAITextPassage]()
+        for hit in hits {
+            try Task.checkCancellation()
+            if hit.passage == 0 || !hit.pdfFragments.isEmpty {
+                if let part = try source.indexedPassage(hit, context: true) { results.append(part) }
+            } else if hit.passage > 0, let options = recognized[hit.unit], options.indices.contains(hit.passage - 1),
+                      pageIDs.indices.contains(hit.unit) {
+                let crop = try source.reader.geometry(hit.unit + 1).userBounds
+                if let part = ReaderAIPDFCitation.recognizedText([options[hit.passage - 1]], crop: crop, index: hit.unit,
+                                                                fingerprint: fingerprint, pageIDs: pageIDs) {
+                    results.append(part)
+                }
+            }
+            if results.count == ReaderAIBookSearch.maximumPassages { break }
+        }
+        return results
+    }
+
+    private func citationSource(fingerprint: String, pageIDs: [String]) throws -> ReaderCitedPDFSource {
+        if citedSource == nil {
+            do { citedSource = try ReaderCitedPDFSource(file: file, fingerprint: fingerprint, pages: pageIDs) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ReaderFailure.missingBook }
+        }
+        guard let source = citedSource, source.fingerprint == fingerprint, source.ids == pageIDs else {
+            throw ReaderAIBookSummary.Failure.sourceChanged
+        }
+        return source
+    }
+
+    private func openDocument() throws -> PDFReadingSnapshot {
         if let document { return document }
-        guard let opened = PDFDocument(url: file), !opened.isEncrypted, opened.allowsCopying else {
+        let opened: PDFReadingSnapshot
+        do { opened = try PDFReadingSnapshot(data: Data(contentsOf: file, options: .mappedIfSafe)) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ReaderFailure.missingBook }
+        guard !opened.isEncrypted, opened.allowsCopying else {
             throw ReaderFailure.missingBook
         }
         document = opened

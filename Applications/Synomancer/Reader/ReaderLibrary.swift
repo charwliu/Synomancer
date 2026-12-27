@@ -8144,9 +8144,8 @@ extension ReaderLibrary {
                 let target: ReaderAICitationTarget
                 let quote: String
                 if file.document.format == .pdf {
-                    guard let pdf = PDFDocument(url: file.url),
-                          let part = ReaderAIPDFCitation.bookPassage(for: hit, in: pdf, fingerprint: fingerprint,
-                            pageIDs: file.pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)),
+                    let pdf = try ReaderCitedPDFSource(file: file.url, fingerprint: fingerprint, pages: file.pages)
+                    guard let part = try pdf.indexedPassage(hit, context: true),
                           let citation = part.citation else { throw unavailable }
                     target = citation
                     quote = part.text
@@ -9013,19 +9012,17 @@ extension ReaderLibrary {
             return .init(label: ref.label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: source.pageIDs[ref.unit],
                                                           regions: passage.regions), text: passage.text)
         }
-        guard let pdf = PDFDocument(url: source.url), let page = pdf.page(at: ref.unit),
-              !pdf.isEncrypted, pdf.allowsCopying else { throw missing }
-        // Rebuild page fragments, including hits spanning interleaved PDF text runs.
-        let passages = try ReaderPDFNativeSearch.passages(on: page, text: page.string ?? "")
+        let pdf = try ReaderCitedPDFSource(file: source.url, fingerprint: fingerprint, pages: source.pageIDs)
+        guard !pdf.reader.isEncrypted, pdf.reader.allowsCopying else { throw missing }
+        let page = try pdf.reader.text(ref.unit + 1)
+        let passages = try ReaderPDFNativeSearch.passages(on: page, geometry: pdf.reader.geometry(ref.unit + 1))
         guard passages.indices.contains(ref.passage), !hit.normalizedQuery.isEmpty else { throw missing }
         let passage = passages[ref.passage]
         guard let original = ReaderSearchText.hits(in: passage.text, normalizedQuery: hit.normalizedQuery,
                   unit: ref.unit, passage: ref.passage, limit: 1, removingLayout: passage.layoutRemovals,
                   pdfGeometry: passage.pdfGeometry).first,
               original.range == match, original.match.utf8.elementsEqual(text.utf8),
-              let selection = ReaderPDFNativeSearch.selection(for: original, on: page),
-              let target = ReaderAIPDFCitation.capture(selection, in: pdf, fingerprint: fingerprint,
-                                                       pageIDs: source.pageIDs)?.citation else { throw missing }
+              let target = try pdf.indexedPassage(original, context: false)?.citation else { throw missing }
         return target
     }
 }

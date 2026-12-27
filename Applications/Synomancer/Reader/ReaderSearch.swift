@@ -13,7 +13,7 @@ struct ReaderSearchDocument: Sendable {
     // Advance the affected formats when passage boundaries or normalization change.
     var key: String {
         let languages = languagePreferences.isEmpty ? "" : "@\(languagePreferences.joined(separator: ","))"
-        return "\(textVersion ?? (format == .pdf ? 3 : 2))\(languages):\(keySuffix)"
+        return "\(textVersion ?? (format == .pdf ? 4 : 2))\(languages):\(keySuffix)"
     }
     var matchingVersions: String { "*:\(keySuffix)" }
 

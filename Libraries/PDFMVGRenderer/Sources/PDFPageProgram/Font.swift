@@ -20,13 +20,14 @@ final class PageFont {
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
+    private var mappedOnly = false
     var instance: SIMD2<UInt64> {
         guard let source else { return .zero }
         return byteCount == 0 ? source.face.instance : source.fonts.scope
     }
 
     func decodedCharacter(_ code: Int) -> String? {
-        guard let byte = UInt8(exactly: code) else { return nil }
+        guard !mappedOnly, let byte = UInt8(exactly: code) else { return nil }
         if standardEncoding {
             switch code {
             case 39: return "’"
@@ -49,7 +50,11 @@ final class PageFont {
     init(_ root: Dict) throws {
         let subtype = name(root, "Subtype")
         simple = subtype == "TrueType" || subtype == "Type1"
-        if subtype == "Type1" {
+        // Embedded Type 1 fonts can provide all the text metrics and
+        // mappings without a drawable outline. Never guess a custom encoding.
+        let mappedType1 = subtype == "Type1" && has(root, "Widths") && stream(root, "ToUnicode") != nil
+            && dict(root, "FontDescriptor").map { has($0, "FontFile") || has($0, "FontFile3") } == true
+        if subtype == "Type1", !mappedType1 {
             let base = try require(name(root, "BaseFont"))
             let descriptor = dict(root, "FontDescriptor")
             guard ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
@@ -92,11 +97,13 @@ final class PageFont {
             switch name(root, "Encoding") {
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
-            default: throw PDFUnsupported("simple font encoding")
+            default:
+                guard mappedType1 else { throw PDFUnsupported("simple font encoding") }
+                mappedOnly = true
             }
             let first = try integer(root, "FirstChar")
             let a = try require(list(root, "Widths"))
-            guard CGPDFArrayGetCount(a) <= 256 else { throw PDFUnsupported("Widths") }
+            guard (0...255).contains(first), (1...(256 - first)).contains(CGPDFArrayGetCount(a)) else { throw PDFUnsupported("Widths") }
             for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) }
         } else {
             var descendant: Dict?
@@ -140,6 +147,14 @@ final class PageFont {
             return try FontMetrics(
                 unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
                 capHeight: nil, xHeight: nil)
+        }
+        if mappedType1 {
+            source = nil
+            darkened = nil
+            darkFace = nil
+            byteCount = 0
+            metrics = try descriptorMetrics()
+            return
         }
         // OCR exports use Identity-H, a ToUnicode map and descriptor metrics.
         // Their invisible text needs no outline, and must not select a substitute.

@@ -2178,13 +2178,17 @@ struct ReaderLibraryTests {
         }
         precondition(page.selection(for: match.range)?.string == "precise needle")
         let readable = PDFDocument(url: url)!
-        let fingerprint = String(repeating: "d", count: 64)
+        func digest(_ file: URL) throws -> String {
+            SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
+        }
+        let fingerprint = try digest(url)
         let pagesIDs = ReaderPDFAnchor.originalPages(count: readable.pageCount)
-        let retrieved = ReaderAIPDFCitation.bookPassage(for: match, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs)!
+        let retrieved = try await pages.bookPassages([match], recognized: [:], fingerprint: fingerprint, pageIDs: pagesIDs).first!
         precondition(retrieved.text == "The precise needle appears here.")
         precondition(ReaderAIPDFCitation.resolve(retrieved.citation!, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) != nil)
         let stale = ReaderSearchHit(unit: 0, passage: 0, range: match.range, match: "stale", excerpt: "stale")
-        precondition(ReaderAIPDFCitation.bookPassage(for: stale, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) == nil)
+        let staleResults = try await pages.bookPassages([stale], recognized: [:], fingerprint: fingerprint, pageIDs: pagesIDs)
+        precondition(staleResults.isEmpty)
 
         let wrappedURL = root.appending(path: "Wrapped text.pdf")
         var wrappedBox = CGRect(x: 0, y: 0, width: 480, height: 340)
@@ -2265,8 +2269,8 @@ struct ReaderLibraryTests {
             precondition(selection.selectionsByLine().count == 2 && hit.match.contains("\n"))
             precondition(hit.normalizedMatch == query)
             if query == "火车站" {
-                let passage = ReaderAIPDFCitation.bookPassage(for: hit, in: wrappedDocument, fingerprint: fingerprint,
-                                                              pageIDs: ReaderPDFAnchor.originalPages(count: 1))
+                let passage = try await wrappedPages.bookPassages([hit], recognized: [:], fingerprint: digest(wrappedURL),
+                                                                  pageIDs: ReaderPDFAnchor.originalPages(count: 1)).first
                 precondition(passage?.text.contains(query) == true && passage?.citation != nil)
             }
         }
@@ -2305,10 +2309,12 @@ struct ReaderLibraryTests {
             }
             precondition(hit.pdfFragments.map(\.text) == parts && hit.excerpt.contains(query))
             precondition(selection.selectionsByLine().count == 2 && ReaderPDFTranslation.text(for: selection) == query)
-            let citation = ReaderAIPDFCitation.bookPassage(for: hit, in: columns, fingerprint: fingerprint, pageIDs: columnsIDs)
+            let columnHash = try digest(columnsURL)
+            let citation = try await columnsLoader.bookPassages([hit], recognized: [:], fingerprint: columnHash,
+                                                                pageIDs: columnsIDs).first
             precondition(citation?.text == query)
             let restored = citation?.citation.flatMap {
-                ReaderAIPDFCitation.resolve($0, in: columns, fingerprint: fingerprint, pageIDs: columnsIDs)
+                ReaderAIPDFCitation.resolve($0, in: columns, fingerprint: columnHash, pageIDs: columnsIDs)
             }
             precondition(restored.map(ReaderPDFTranslation.text(for:)) == query)
             var staleHit = hit
@@ -5608,6 +5614,8 @@ struct ReaderLibraryTests {
         let reader = try PDFReadingDocument(data: data)
         let fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let ids = ReaderPDFAnchor.originalPages(count: pdf.pageCount)
+        let loader = ReaderPDFSearchPages(file: url)
+        let native = try ReaderCitedPDFSource(file: url, fingerprint: fingerprint, pages: ids)
         var relocated = 0, verified = 0
         for index in 0..<pdf.pageCount {
             let page = pdf.page(at: index)!
@@ -5622,6 +5630,32 @@ struct ReaderLibraryTests {
                 preconditionFailure("Could not create original citation on page \(index + 1)")
             }
             let independent = try await reader.text(index + 1)
+            let passages = try await loader.passages(on: index)
+            guard let raw = passages.first, raw.text == independent.text,
+                  let row = try independent.lines(geometry: native.reader.geometry(index + 1))
+                    .map(\.text).max(by: { $0.count < $1.count }) else { preconditionFailure("Page extraction \(index + 1)") }
+            // A raw row may join a numbered question with a separate column.
+            // A rejected hit must actually straddle a column break.
+            if let logical = raw.text.split(separator: "\n").max(by: { $0.count < $1.count }) {
+                let query = ReaderSearchText.normalize(String(logical.prefix(8)))
+                let plain = ReaderSearchText.hits(in: raw.text, normalizedQuery: query,
+                    unit: index, passage: 0, limit: 1, removingLayout: raw.layoutRemovals)
+                if let first = plain.first, let breaks = raw.pdfGeometry?.breaks,
+                   breaks.contains(where: { first.range.location < $0 && $0 < NSMaxRange(first.range) }) {
+                    let projected = ReaderSearchText.hits(in: raw.text, normalizedQuery: query,
+                        unit: index, passage: 0, limit: 1, removingLayout: raw.layoutRemovals, pdfGeometry: raw.pdfGeometry)
+                    precondition(projected.first?.range != first.range)
+                    print("Excluded a cross-column hit on page", index + 1)
+                }
+            }
+            guard let hit = ReaderSearchText.hits(in: raw.text, normalizedQuery: ReaderSearchText.normalize(String(row.prefix(8))),
+                    unit: index, passage: 0, limit: 1, removingLayout: raw.layoutRemovals, pdfGeometry: raw.pdfGeometry).first
+            else { preconditionFailure("Missing page \(index + 1) hit for \(row.prefix(8)), breaks \(String(describing: raw.pdfGeometry?.breaks))") }
+            guard let exact = try native.indexedPassage(hit, context: false), exact.text == hit.match,
+                  let target = exact.citation, try native.resolve(target).highlights[index + 1]?.isEmpty == false
+            else { preconditionFailure("Missing exact citation on page \(index + 1) for \(hit.match)") }
+            guard let context = try native.indexedPassage(hit, context: true), context.text.contains(hit.match)
+            else { preconditionFailure("Independent search citation on page \(index + 1)") }
             let range = entries[0].ranges[0]
             do {
                 let resolved = try ReaderCitedPDF.resolveRange(range, on: independent, target: saved)

@@ -301,6 +301,10 @@ enum ReaderPDFTranslation {
         columns(in: lines).flatMap { $0 }
     }
 
+    static func searchColumns(in lines: [Line]) -> [[[Line]]] {
+        columns(in: lines).map(paragraphLines)
+    }
+
     static func searchColumns(on page: PDFPage, keepsWrappedSpanningRows: Bool = false) -> [[[Line]]] {
         columns(in: readingLines(on: page, pageIndex: 0), keepsWrappedSpanningRows: keepsWrappedSpanningRows)
             .map(paragraphLines)

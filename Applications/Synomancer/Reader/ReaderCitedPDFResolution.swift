@@ -191,6 +191,53 @@ struct ReaderCitedPDFSource {
         catch { return nil }
     }
 
+    /// Check exact source offsets again when a stored search result becomes a citation.
+    func indexedPassage(_ hit: ReaderSearchHit, context: Bool) throws -> ReaderAITextPassage? {
+        guard ids.indices.contains(hit.unit), !reader.isEncrypted, reader.allowsCopying else { return nil }
+        let page = try reader.text(hit.unit + 1)
+        let source = page.text as NSString
+        let limit = ReaderAIBookSearch.passageCharacters
+        var ranges = [Range<Int>]()
+        let text: String
+        if hit.pdfFragments.isEmpty {
+            guard hit.passage == 0, hit.range.location >= 0, hit.range.location < source.length,
+                  hit.range.length > 0, hit.range.length <= source.length - hit.range.location,
+                  source.substring(with: hit.range).utf8.elementsEqual(hit.match.utf8) else { return nil }
+            var range = hit.range.location..<NSMaxRange(hit.range)
+            if context {
+                guard let expanded = ReaderAICurrentText.boundedRange(in: source, within: 0..<source.length,
+                    at: range.lowerBound, limit: limit), expanded.upperBound >= range.upperBound else { return nil }
+                range = expanded
+            }
+            if hit.normalizedMatch == nil { return try nativePassage(on: page, range: range) }
+            // Keep every source character except the measured layout gaps.
+            // Store the surviving ranges so reopening requires no layout heuristics.
+            let raw = try ReaderPDFNativeSearch.passages(on: page, geometry: reader.geometry(page.number)).first
+            var cursor = range.lowerBound
+            for gap in raw?.layoutRemovals ?? [] where gap.overlaps(range) {
+                if cursor < gap.lowerBound { ranges.append(cursor..<gap.lowerBound) }
+                cursor = max(cursor, gap.upperBound)
+            }
+            if cursor < range.upperBound { ranges.append(cursor..<range.upperBound) }
+            guard (1...128).contains(ranges.count) else { return nil }
+            text = try page.passage(utf16: ranges).map(\.text).joined()
+        } else {
+            ranges = hit.pdfFragments.map(\.range)
+            let fragments = try page.passage(utf16: ranges)
+            guard fragments.count == hit.pdfFragments.count, let first = fragments.first,
+                  zip(fragments, hit.pdfFragments).allSatisfy({ $0.text.utf8.elementsEqual($1.text.utf8) }) else { return nil }
+            text = fragments.dropFirst().reduce(into: first.text) { ReaderTranslationText.append($1.text, to: &$0) }
+        }
+        guard !text.isEmpty, !text.contains("\u{fffd}"), !context || text.count <= limit,
+              ReaderSearchText.normalize(text).contains(hit.normalizedMatch ?? ReaderSearchText.normalize(hit.match))
+        else { return nil }
+        let entry = ReaderAIPDFPageRanges(pageID: ids[hit.unit], ranges: ranges)
+        let target = ReaderAICitationTarget(label: String(appLocalized: "Page \(page.number)"),
+            anchor: .pdf(fingerprint: fingerprint, pages: [entry]), text: text)
+        guard try resolve(target).text == text else { return nil }
+        return ReaderAITextPassage(text: text, citation: target)
+    }
+
     func currentText(at index: Int) throws -> ReaderAICurrentText? {
         guard ids.indices.contains(index), !reader.isEncrypted, reader.allowsCopying else { return nil }
         let page = try reader.text(index + 1)
@@ -315,7 +362,8 @@ struct ReaderCitedPDFSource {
             let joined = pieces.joined(separator: "\n")
             if target.matches(joined) { text = joined }
             else if let segmented, target.matches(segmented) { text = segmented }
-            else if entries.count > 1, entries.allSatisfy({ $0.ranges.count == 1 }), let first = pieces.first {
+            else if entries.count == 1, target.matches(pieces.joined()) { text = pieces.joined() }
+            else if entries.count == 1 || entries.allSatisfy({ $0.ranges.count == 1 }), let first = pieces.first {
                 let continuous = pieces.dropFirst().reduce(into: first) { ReaderTranslationText.append($1, to: &$0) }
                 guard target.matches(continuous) else { throw unavailable }
                 text = continuous

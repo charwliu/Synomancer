@@ -1,6 +1,8 @@
 import EBookSystemRenderer
 import Foundation
 import PDFKit
+import struct PDFPageProgram.PDFReadingPage
+import struct PDFPageProgram.PageGeometry
 import os
 import SwiftUI
 #if os(macOS)
@@ -5038,5 +5040,134 @@ struct ReaderPageJumpView: View {
     private func jump(to index: Int) {
         onGo(index)
         dismiss()
+    }
+}
+
+// Adapt validated page ranges only at the legacy view boundary.
+extension ReaderPDFMatchNavigation {
+    // PDFKit sometimes gives an offscreen page a valid text range but empty bounds.
+    // Resolve the same range on a fresh page, never using that copy as the jump target.
+    static func recoveredRegion(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
+        guard selection.numberOfTextRanges(on: page) > 0, let document = page.document else { return nil }
+        let range = selection.range(at: 0, on: page)
+        guard range.location != NSNotFound, range.length > 0, let original = page.string,
+              let sourceRange = Range(range, in: original) else { return nil }
+        let copy: PDFDocument
+        let index: Int
+        if let url = document.documentURL, url.isFileURL, let reopened = PDFDocument(url: url), !reopened.isLocked {
+            copy = reopened
+            index = document.index(for: page)
+        } else if let data = page.dataRepresentation, let single = PDFDocument(data: data) {
+            copy = single
+            index = 0
+        } else {
+            return nil
+        }
+        guard let fresh = copy.page(at: index), fresh.bounds(for: displayBox) == page.bounds(for: displayBox),
+              let match = fresh.selection(for: range), match.string == String(original[sourceRange]) else { return nil }
+        return region(for: match, on: fresh, displayBox: displayBox)
+    }
+
+    static func region(for selection: PDFSelection, on page: PDFPage, displayBox: PDFDisplayBox) -> CGRect? {
+        let paper = page.bounds(for: displayBox)
+        for line in selection.selectionsByLine() {
+            let region = line.bounds(for: page).intersection(paper)
+            if !region.isEmpty { return region }
+        }
+        let bounds = selection.bounds(for: page).intersection(paper)
+        return bounds.isEmpty ? nil : bounds
+    }
+}
+
+extension ReaderPDFNativeSearch {
+    static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
+        guard let source = page.pageRef, let display = page.string,
+              let native = try? PDFReadingPage.nativeText(on: source) else { return nil }
+        let indexed = native.text
+        // Align by ordinal, never by the nearest occurrence of a repeated word.
+        let same = indexed.utf8.elementsEqual(display.utf8)
+        func offsets(_ text: String) -> [Int] {
+            var result = [Int]()
+            var index = 0
+            for scalar in text.unicodeScalars {
+                let length = scalar.utf16.count
+                if !scalar.properties.isWhitespace { result.append(contentsOf: index..<(index + length)) }
+                index += length
+            }
+            return result
+        }
+        let ordered = same || indexed.filter({ !$0.isWhitespace }).utf8.elementsEqual(display.filter({ !$0.isWhitespace }).utf8)
+        let from = !same && ordered ? offsets(indexed) : []
+        let to = !same ? offsets(display) : []
+        // Column traversal differs on some pages. Match by the first glyph's
+        // physical center and check all characters, including repeated words.
+        func positioned(_ range: NSRange, expected: String) -> NSRange? {
+            guard let geometry = try? PageGeometry(source),
+                  let quad = try? native.passage(utf16: [range.location..<NSMaxRange(range)]).first?.quads.first
+            else { return nil }
+            let center = CGPoint(x: (quad.topLeft.x + quad.bottomRight.x) / 2,
+                                 y: (quad.topLeft.y + quad.bottomRight.y) / 2)
+                .applying(geometry.userToPage.inverted())
+            let compact = String(display.filter { !$0.isWhitespace }) as NSString
+            let term = String(expected.filter { !$0.isWhitespace })
+            guard !term.isEmpty, compact.length == to.count else { return nil }
+            var cursor = 0
+            var match: NSRange?
+            while cursor < compact.length {
+                let found = compact.range(of: term, options: .literal, range: NSRange(cursor..<compact.length))
+                if found.location == NSNotFound { break }
+                cursor = found.location + 1
+                let start = to[found.location]
+                let first = (display as NSString).rangeOfComposedCharacterSequence(at: start)
+                guard NSMaxRange(first) <= page.numberOfCharacters,
+                      let glyph = page.selection(for: first),
+                      glyph.bounds(for: page).insetBy(dx: -1, dy: -1).contains(center) else { continue }
+                guard match == nil else { return nil }
+                match = NSRange(start..<(to[NSMaxRange(found) - 1] + 1))
+            }
+            return match
+        }
+        func exact(_ range: NSRange, text expected: String) -> PDFSelection? {
+            guard range.location >= 0, range.length > 0, range.location < indexed.utf16.count,
+                  range.length <= indexed.utf16.count - range.location,
+                  (indexed as NSString).substring(with: range).utf8.elementsEqual(expected.utf8) else { return nil }
+            var mapped = range
+            if !ordered {
+                guard let candidate = positioned(range, expected: expected) else { return nil }
+                mapped = candidate
+            } else if !same {
+                guard from.count == to.count, let first = from.firstIndex(where: { $0 >= range.location }),
+                      let last = from.lastIndex(where: { $0 < NSMaxRange(range) }), first <= last else { return nil }
+                mapped = NSRange(to[first]..<(to[last] + 1))
+            }
+            guard NSMaxRange(mapped) <= page.numberOfCharacters, let selection = page.selection(for: mapped),
+                  let text = selection.string, text.filter({ !$0.isWhitespace }) == expected.filter({ !$0.isWhitespace })
+            else { return nil }
+            return selection
+        }
+        if hit.pdfFragments.isEmpty { return exact(hit.range, text: hit.match) }
+        guard let document = page.document else { return nil }
+        var pieces: [PDFSelection] = []
+        for fragment in hit.pdfFragments {
+            guard let selection = exact(NSRange(fragment.range), text: fragment.text) else { return nil }
+            pieces.append(selection)
+        }
+        let result = PDFSelection(document: document)
+        result.add(pieces)
+        return result
+    }
+}
+
+extension ReaderPDFBoundaryMatch {
+    func selection(in document: PDFDocument) -> PDFSelection? {
+        let result = PDFSelection(document: document)
+        for (offset, fragment) in fragments.enumerated() {
+            guard let page = document.page(at: firstPage + offset),
+                  fragment.range.upperBound <= page.numberOfCharacters,
+                  let piece = page.selection(for: NSRange(fragment.range)),
+                  piece.string == fragment.text else { return nil }
+            result.add(piece)
+        }
+        return result
     }
 }

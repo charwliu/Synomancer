@@ -397,6 +397,41 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
     }
 
+    func testEmbeddedType1CustomEncodingUsesUnicodeAndWidths() throws {
+        let cmap = "2 beginbfchar <21> <4E2D> <22> <6587> endbfchar"
+        let data = fixture("BT /T 12 Tf 12 42 Td 3 Tr <2122> Tj ET",
+            annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+                """
+                << /Type /Font /Subtype /Type1 /BaseFont /Subset /FirstChar 33 /LastChar 34 /Widths [1000 1000]
+                /FontDescriptor << /Ascent 900 /Descent -100 /FontFile 12 0 R >>
+                /Encoding << /Differences [33 /gid9544 /gid20036] >> /ToUnicode 11 0 R >>
+                """,
+                "<< /Length \(cmap.utf8.count) >>\nstream\n\(cmap)\nendstream",
+                "<< /Length 0 >>\nstream\n\nendstream"
+            ])
+        let reader = try PDFReadingSnapshot(data: data)
+        let page = try reader.text(1)
+        XCTAssertEqual(page.text, "中文")
+        let line = try XCTUnwrap(page.lines(geometry: reader.geometry(1)).first)
+        XCTAssertEqual(line.bounds.width, 24, accuracy: 0.01)
+    }
+
+    func testReadingLineRangesKeepRepeatedAndSupplementaryText() throws {
+        let data = fixture("""
+            BT /G 8 Tf 12 54 Td (AB) Tj 44 0 Td (AB) Tj
+            -44 -18 Td /Span << /ActualText <FEFF0020D83DDE00000A004100420020> >> BDC (DD) Tj EMC ET
+            """, rotation: 90, baseFont: "Helvetica")
+        let reader = try PDFReadingSnapshot(data: data)
+        let page = try reader.text(1)
+        let lines = try page.lines(geometry: reader.geometry(1))
+        XCTAssertEqual(lines.map(\.text), ["AB", "AB", "😀", "AB"])
+        XCTAssertTrue(zip(lines, lines.dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound })
+        for line in lines {
+            XCTAssertEqual((page.text as NSString).substring(with: NSRange(line.range)), line.text)
+            XCTAssertEqual(try page.passage(utf16: [line.range]).first?.text, line.text)
+        }
+    }
+
     func testNativeWordsUsePDFSpaceAndKeepInvisibleOCR() throws {
         for angle in [0, 90, 180, 270] {
             let data = fixture("""
