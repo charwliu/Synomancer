@@ -9,12 +9,19 @@ import PDFPageProgram
             let doc = try PDFReadingDocument(data: data)
             var missing = 0
             var clusters = 0
+            var lineCount = 0
             var pages = 0
             var previous: PDFReadingPage?
             var crossing: (PDFTextPosition, PDFTextPosition)?
             var term = ""
             for n in 1...doc.count {
                 let page = try await doc.text(n)
+                let rows = try await doc.lines(n)
+                let geometry = try await doc.geometry(n)
+                let area = CGRect(origin: .zero, size: geometry.size).insetBy(dx: -0.001, dy: -0.001)
+                guard rows.allSatisfy({ !$0.text.isEmpty && area.contains($0.bounds.applying(geometry.userToPage)) })
+                else { throw PDFUnsupported("line outside page") }
+                lineCount += rows.count
                 missing += page.unmapped
                 clusters += page.clusters.count
                 guard let head = page.clusters.first, let tail = page.clusters.last else { continue }
@@ -32,7 +39,7 @@ import PDFPageProgram
                 previous = page
             }
             let labels = await doc.pageLabels()
-            print("page labels", labels.count)
+            print("page labels", labels.count, "translation lines", lineCount)
             let outline = try await doc.outline()
             print("outline", outline.count, "resolved", outline.filter { $0.link != nil }.count)
             let hits = try await doc.find(term)

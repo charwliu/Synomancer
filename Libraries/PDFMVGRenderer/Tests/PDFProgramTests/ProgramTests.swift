@@ -245,6 +245,32 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testTranslationLinesPreserveUserCoordinatesAndColumnGaps() async throws {
+        var reference: [CGRect]?
+        for angle in [0, 90, 180, 270] {
+            let data = fixture("""
+                BT /G 8 Tf 12 54 Td (A B) Tj 44 0 Td (C) Tj
+                -44 -18 Td /Span << /ActualText (Desk) >> BDC (DD) Tj EMC
+                0 -40 Td (OUT) Tj ET
+                """, rotation: angle, baseFont: "Helvetica")
+            let rows = try await PDFReadingDocument(data: data).lines(1)
+            XCTAssertEqual(rows.map(\.text), ["A B", "C", "Desk"])
+            let boxes = rows.map(\.bounds)
+            XCTAssertEqual(boxes.count, 3)
+            guard boxes.count == 3 else { continue }
+            XCTAssertEqual(boxes[0].minX, 12, accuracy: 0.001)
+            XCTAssertEqual(boxes[1].minX, 56, accuracy: 0.001)
+            XCTAssertTrue(boxes[2].contains(CGPoint(x: 13, y: 36)))
+            if let reference {
+                for (a, b) in zip(reference, boxes) {
+                    XCTAssertEqual(a.midX, b.midX, accuracy: 0.001)
+                    XCTAssertEqual(a.midY, b.midY, accuracy: 0.001)
+                }
+            }
+            reference = boxes
+        }
+    }
+
     @MainActor func testIndependentReadingAndActions() async throws {
         let data = fixture("", annotation: """
             /Annots [

@@ -1,7 +1,8 @@
 import EBookStyles
 #if os(macOS) || os(iOS)
 import Foundation
-import PDFKit
+import CoreGraphics
+import PDFPageProgram
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -37,11 +38,16 @@ struct TranslationSource: Sendable {
     @concurrent func catalog() async throws -> BookTranslation.Catalog {
         try await validate()
         if document.format == .pdf {
-            guard let pdf = PDFDocument(url: url), pdf.pageCount > 0 else { throw ReaderFailure.missingBook }
-            var result = BookTranslation.Catalog(units: pdf.pageCount)
-            let pages = ReaderPDFEditing.outlineEntries(in: pdf).compactMap(\.page)
-            result.starts = Set(pages.filter { (0..<pdf.pageCount).contains($0) }).sorted().map {
-                .init(unit: $0, offset: 0)
+            let pdf = try PDFReadingDocument(data: Data(contentsOf: url, options: .mappedIfSafe))
+            var result = BookTranslation.Catalog(units: pdf.count)
+            do {
+                let pages = try await pdf.outline().compactMap { entry -> Int? in
+                    if case .page(let number) = entry.link { return number - 1 }
+                    return nil
+                }
+                result.starts = Set(pages).sorted().map { .init(unit: $0, offset: 0) }
+            } catch is PDFUnsupported {
+                result.unresolved.append("无法读取原书目录，已按阅读顺序核对。")
             }
             try await validate()
             return result
@@ -93,13 +99,13 @@ struct TranslationSource: Sendable {
         try await validate()
         let result: ReaderLocation
         if document.format == .pdf {
-            guard let pdf = PDFDocument(url: url), (0..<pdf.pageCount).contains(block.unit),
-                  pages == nil || pages?.count == pdf.pageCount else { throw ReaderFailure.externalBookChanged }
+            guard let pdf = CGPDFDocument(url as CFURL), (0..<pdf.numberOfPages).contains(block.unit),
+                  pages == nil || pages?.count == pdf.numberOfPages else { throw ReaderFailure.externalBookChanged }
             var location = ReaderLocation(pageIndex: block.unit, pdfPageID: pages?[block.unit])
             if let region = block.structure?.pdfRegion {
-                guard let page = pdf.page(at: block.unit), !region.isEmpty,
-                      page.bounds(for: .cropBox).contains(region) else { throw ReaderFailure.externalBookChanged }
-                location.pdfPagePoint = .init(x: region.midX, y: region.midY, displayBox: PDFDisplayBox.cropBox.rawValue)
+                guard let page = pdf.page(at: block.unit + 1), !region.isEmpty,
+                      page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox)).contains(region) else { throw ReaderFailure.externalBookChanged }
+                location.pdfPagePoint = .init(x: region.midX, y: region.midY, displayBox: Int(CGPDFBox.cropBox.rawValue))
             }
             result = location
         } else {
@@ -126,19 +132,30 @@ struct TranslationSource: Sendable {
             let languages = UserDefaults.standard.string(forKey: "readerPDFRecognitionLanguages") ?? ""
             let profile = ReaderPDFRecognition.profile(for: languages.split(separator: ",").map(String.init))
             let cache = try await library.cachedPDFRecognition(document.fingerprint, profile: profile)
-            guard let pdf = PDFDocument(url: url), !pdf.isEncrypted, !pdf.isLocked, pdf.allowsCopying else {
-                throw ReaderFailure.missingBook
-            }
-            let ids = pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)
-            guard ids.count == pdf.pageCount else { throw ReaderFailure.externalBookChanged }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
+                  !pdf.isEncrypted, pdf.isUnlocked, pdf.allowsCopying else { throw ReaderFailure.missingBook }
+            let reader = try PDFReadingDocument(data: data)
+            let ids = pages ?? ReaderPDFAnchor.originalPages(count: reader.count)
+            guard ids.count == reader.count else { throw ReaderFailure.externalBookChanged }
             for index in ids.indices {
                 try Task.checkCancellation()
-                guard let page = pdf.page(at: index) else { extraction.missing(index); continue }
-                var lines = ReaderPDFTranslation.readingLines(on: page, pageIndex: index)
+                guard let page = pdf.page(at: index + 1) else { extraction.missing(index); continue }
+                let rotation = Int(page.rotationAngle)
+                var lines = [ReaderPDFTranslation.Line]()
+                do {
+                    lines = try await reader.lines(index + 1).compactMap { row in
+                        guard let bounds = ReaderPDFTranslation.displayed(row.bounds, rotation: rotation) else { return nil }
+                        return .init(text: row.text, page: index, bounds: bounds)
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { try Task.checkCancellation() }
                 if lines.isEmpty {
                     let target = ReaderPDFRecognitionTarget(pageID: ids[index], index: index, region: nil)
-                    let recognized = cache[ids[index]] ?? (try? ReaderPDFRecognition.recognize(source: url, target: target, profile: profile)) ?? []
-                    lines = ReaderPDFTranslation.recognitionLines(recognized, page: index, rotation: page.rotation)
+                    let recognized = cache[ids[index]] ?? (try? ReaderPDFRecognition.translationScan(
+                        in: pdf, target: target, profile: profile)) ?? []
+                    try Task.checkCancellation()
+                    lines = ReaderPDFTranslation.recognitionLines(recognized, page: index, rotation: rotation)
                 }
                 try extraction.append(page, index: index, lines: lines, fingerprint: document.fingerprint)
             }

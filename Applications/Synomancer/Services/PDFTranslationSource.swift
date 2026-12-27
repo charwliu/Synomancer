@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS)
-import PDFKit
+import CoreGraphics
+import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -168,11 +169,11 @@ struct PDFTranslationSource {
         return output as Data
     }
 
-    mutating func append(_ page: PDFPage, index: Int, lines: [Line], fingerprint: String) throws {
+    mutating func append(_ page: CGPDFPage, rotation override: Int? = nil, index: Int, lines: [Line], fingerprint: String) throws {
         let paragraphs = Self.paragraphs(lines)
-        let crop = page.bounds(for: .cropBox)
-        let rotation = page.rotation
-        let placements = page.pageRef.map(PDFImagePlacements.read) ?? (rects: [], partial: true)
+        let crop = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
+        let rotation = override ?? Int(page.rotationAngle)
+        let placements = PDFImagePlacements.read(page)
         var warnings = [String]()
         var pageImage = false
         if placements.partial { warnings.append("部分 PDF 图像对象无法解析。") }
@@ -231,7 +232,7 @@ struct PDFTranslationSource {
                 if allowed { remainingImages -= 1 }
                 if !allowed {
                     layout.warning = "插图超出工程限额，请从底本补齐。"
-                } else if let ref = page.pageRef, let data = Self.png(ref, region: region), data.count <= remainingBytes {
+                } else if let data = Self.png(page, region: region), data.count <= remainingBytes {
                     layout.png = data
                     remainingBytes -= data.count
                     if !matched { layout.warning = "未能唯一匹配 PDF 图注，请核对插图位置。" }

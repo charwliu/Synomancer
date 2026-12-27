@@ -365,6 +365,40 @@ struct ReaderLibraryTests {
             try await checkPDFEditingGaps(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-translation-books" {
+            let files = CommandLine.arguments.dropFirst(2)
+            precondition(!files.isEmpty)
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = ReaderLibrary(root: root)
+            let scope = try await library.researchLocation().scope
+            for path in files {
+                let url = URL(fileURLWithPath: path)
+                let pdf = CGPDFDocument(url as CFURL)!
+                let book = try await library.importBook(from: url)
+                let source = try await TranslationSource.open(book.id, generation: book.generation.number,
+                                                              scope: scope, library: library)
+                let catalog = try await source.catalog()
+                precondition(catalog.units == pdf.numberOfPages && catalog.unresolved.isEmpty)
+                let rows = try await source.blocks()
+                let body = rows.filter { !$0.source.isEmpty }
+                let textPages = Set(body.map(\.unit))
+                precondition(textPages == Set(0..<pdf.numberOfPages))
+                for row in body {
+                    guard let box = row.structure?.pdfRegion, let page = pdf.page(at: row.unit + 1),
+                          !box.isEmpty, page.getBoxRect(.cropBox).contains(box) else {
+                        fatalError("Invalid PDF source anchor in block \(row.id)")
+                    }
+                }
+                for row in [body.first!, body.last!] {
+                    let anchor = try await source.location(for: row)
+                    precondition(anchor.pageIndex == row.unit && anchor.pdfPagePoint != nil)
+                }
+                print("PASS PDF translation", textPages.count, "pages", body.count, "blocks",
+                      catalog.starts.count, "chapter pages", rows.filter { $0.issue != nil }.count, "review flags")
+            }
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--translation-source" {
             try await checkTranslationSource()
             return
@@ -41744,7 +41778,7 @@ extension ReaderLibraryTests {
         ])
         let document = PDFDocument(data: bytes)!
         var extraction = PDFTranslationSource()
-        try extraction.append(document.page(at: 0)!, index: 0, lines: [], fingerprint: "nested")
+        try extraction.append(document.page(at: 0)!.pageRef!, index: 0, lines: [], fingerprint: "nested")
         let images = extraction.rows.filter { $0.structure?.kind == .figure }
         precondition(images.compactMap { $0.structure?.pdfRegion } == [
             CGRect(x: 48, y: 70, width: 80, height: 60), CGRect(x: 200, y: 100, width: 30, height: 40)
@@ -41754,7 +41788,7 @@ extension ReaderLibraryTests {
         var adjacent = PDFTranslationSource()
         let label = ReaderPDFTranslation.Line(text: "Figure 1. Left", page: 0,
             bounds: CGRect(x: 50, y: -65, width: 155, height: 12))
-        try adjacent.append(document.page(at: 0)!, index: 0, lines: [label], fingerprint: "nested")
+        try adjacent.append(document.page(at: 0)!.pageRef!, index: 0, lines: [label], fingerprint: "nested")
         precondition(adjacent.rows.last?.structure?.references?.first?.target == 0)
         precondition(adjacent.rows[0].issue == nil && adjacent.rows[1].issue != nil)
         print("PASS nested Form, inherited resources, restored transform and adjacent image caption")
@@ -41941,7 +41975,7 @@ extension ReaderLibraryTests {
             original.rotation = angle
             var rotated = PDFTranslationSource()
             let plotted = ReaderPDFTranslation.displayed(bounds, rotation: angle)!
-            try rotated.append(original, index: 0, lines: [.init(text: "图 1 示意图", page: 0, bounds: plotted)],
+            try rotated.append(original.pageRef!, rotation: angle, index: 0, lines: [.init(text: "图 1 示意图", page: 0, bounds: plotted)],
                                fingerprint: "test")
             let actual = rotated.rows.first { $0.structure?.kind == .caption }!.structure!.pdfRegion!
             precondition(abs(actual.midX - bounds.midX) < 0.01 && abs(actual.midY - bounds.midY) < 0.01)
@@ -41952,7 +41986,7 @@ extension ReaderLibraryTests {
             .init(text: "图2 下方", page: 0, bounds: CGRect(x: 80, y: -192, width: 110, height: 12))
         ]
         var unsure = PDFTranslationSource()
-        try unsure.append(original, index: 0, lines: ambiguous, fingerprint: "test")
+        try unsure.append(original.pageRef!, index: 0, lines: ambiguous, fingerprint: "test")
         precondition(unsure.rows.count == 3 && unsure.rows.allSatisfy { $0.structure?.references == nil && $0.issue != nil })
         print("PASS four PDF rotations and ambiguous bilingual captions remain reviewable")
         let page = try await pdfSource.location(for: pdfBlocks[0])

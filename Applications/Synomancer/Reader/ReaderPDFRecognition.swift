@@ -146,6 +146,24 @@ enum ReaderPDFRecognition {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let image = try makeImage(cgPage, region: target.region)
+        let lines = try scan(image, target: target, profile: profile)
+        let native = try nativeTextRuns(on: page, in: image.target)
+        return lines.flatMap { scannedFragments(of: $0, native: native, on: page) }
+    }
+
+    // Whole-book translation calls this only when it has no usable native lines.
+    // Filtering Vision results against another text layer would drop the only copy.
+    static func translationScan(in document: CGPDFDocument, target: ReaderPDFRecognitionTarget,
+                                profile: ReaderPDFRecognitionProfile) throws -> [ReaderPDFRecognizedLine] {
+        try Task.checkCancellation()
+        guard !document.isEncrypted, document.isUnlocked, document.allowsCopying,
+              (0..<document.numberOfPages).contains(target.index),
+              let page = document.page(at: target.index + 1) else { throw ReaderFailure.unsupportedPDFEdit }
+        return try scan(makeImage(page, region: target.region), target: target, profile: profile)
+    }
+
+    private static func scan(_ image: PageImage, target: ReaderPDFRecognitionTarget,
+                             profile: ReaderPDFRecognitionProfile) throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
         let request = makeRequest()
         request.revision = profile.revision
@@ -154,7 +172,6 @@ enum ReaderPDFRecognition {
         let handler = VNImageRequestHandler(cgImage: image.bitmap)
         try handler.perform([request])
         try Task.checkCancellation()
-        let native = try nativeTextRuns(on: page, in: image.target)
         var lines: [ReaderPDFRecognizedLine] = []
         for observation in request.results ?? [] {
             guard let candidate = observation.topCandidates(1).first else { continue }
@@ -179,7 +196,7 @@ enum ReaderPDFRecognition {
             let glyphs = try locateGlyphs(in: visible, candidate: candidate, image: image)
             let line = ReaderPDFRecognizedLine(pageID: target.pageID, text: text, bounds: coordinates,
                                                baseline: baseline, confidence: candidate.confidence, glyphs: glyphs)
-            lines.append(contentsOf: scannedFragments(of: line, native: native, on: page))
+            lines.append(line)
         }
         return lines
     }

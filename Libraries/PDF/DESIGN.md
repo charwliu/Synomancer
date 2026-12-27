@@ -358,6 +358,8 @@ import PDF
 
 直接打开时，宿主通过 PDFViewerFileAccess 提供读取和写入方法。“保存 PDF”需要用户确认。ReaderLibrary 在协调写入期间校验来源、修订、上次保存的摘要和当前磁盘内容，文件已改变时拒绝覆盖，保留编辑会话。首次保存会保留原件供书库定位与引用继续使用，独立阅读器重开时读取上次写出的版本。另存副本通过系统文件选择器完成。从原阅读器弹出的副本编辑器不提供覆盖原文件的操作。
 
+整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 CGPDF。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译、OCR 去重和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
+
 [PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。宿主的引用、朗读、打印等功能仍使用 PDFKit。
 
 [PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
