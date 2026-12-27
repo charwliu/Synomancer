@@ -88,6 +88,7 @@ struct AllocationPlan {
 /// All allocations, uploads and pipeline checks precede the first encoder.
 /// No command buffer is retained by its own completion record.
 final class MetalWork: @unchecked Sendable {
+    private let residentSheets: [ResidentGlyphSheet]
     let glyphBuffers: [any MTLBuffer]
     let scratch: [any MTLBuffer]
     private struct Counters {
@@ -107,7 +108,7 @@ final class MetalWork: @unchecked Sendable {
     let hint: GrowthHint
     let growth: Int
 
-    init(device: any MTLDevice, plan: RasterPlan, allocation: AllocationPlan,
+    init(device: any MTLDevice, cache: ResidentGlyphCache, pool: ResourcePool, plan: RasterPlan, allocation: AllocationPlan,
          target: (any MTLTexture)?, hint: GrowthHint, growth: Int) throws {
         var remaining = allocation.bytes
         // Some simulator drivers report allocatedSize == 0. Never interpret
@@ -139,22 +140,33 @@ final class MetalWork: @unchecked Sendable {
             working = output
         }
         if target == nil && output.allocatedSize > allocation.outputBytes { throw MVGError.capacityExceeded }
-        textures = try plan.surfaces.map(make)
+        var sources = [Int: any MTLTexture]()
+        var owners = [ResidentGlyphSheet]()
         var glyphs = [any MTLBuffer]()
         for atlas in plan.atlases {
             let page = atlas.page
-            let texture = textures[atlas.source]
-            MVGFrameTrace.measure(.upload) {
-                page.pixels.withUnsafeBytes {
-                    texture.replace(region: MTLRegionMake2D(0, 0, page.width, page.height), mipmapLevel: 0,
-                                    withBytes: $0.baseAddress!, bytesPerRow: page.width * 4)
-                }
+            let binding = try MVGFrameTrace.measure(.upload) {
+                if let cached = cache.bind(page, device: device, pool: pool) { return cached }
+                return try AtlasBinding.transient(page, texture: make(plan.surfaces[atlas.source]))
             }
-            guard let buffer = page.instances.withUnsafeBytes({
-                device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
-            }) else { throw MVGError.capacityExceeded }
+            if let owner = binding.owner { owners.append(owner) }
+            sources[atlas.source] = binding.texture
+            guard let buffer = device.makeBuffer(length: page.bufferLength, options: .storageModeShared)
+            else { throw MVGError.capacityExceeded }
+            let dst = buffer.contents().bindMemory(to: GlyphInstance.self, capacity: page.instances.count)
+            for i in page.instances.indices {
+                let pos = binding.positions[page.indices[i]]
+                var instance = page.instances[i]
+                instance.source.x = Float(pos.x)
+                instance.source.y = Float(pos.y)
+                dst[i] = instance
+            }
             try charge(buffer.allocatedSize)
             glyphs.append(buffer)
+        }
+        residentSheets = owners
+        textures = try plan.surfaces.enumerated().map { index, surface in
+            try sources[index] ?? make(surface)
         }
         glyphBuffers = glyphs
         var buffers = [any MTLBuffer]()

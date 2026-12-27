@@ -25,7 +25,7 @@ vertex GlyphVertex glyph_vertex(uint vertexID [[vertex_id]], uint index [[instan
 fragment float4 glyph_fragment(GlyphVertex v [[stage_in]], texture2d<float, access::read> atlas [[texture(0)]],
                                constant uint &color [[buffer(0)]]) {
     float4 texel = atlas.read(uint2(v.texel));
-    float4 c = ((color & 1u) ? texel : float4(texel.a)) * v.tint;
+    float4 c = ((color & 1u) ? texel : float4(texel.r)) * v.tint;
     if (!(color & 2u) || c.a <= 0) return c;
     float3 rgb = c.rgb / c.a;
     float3 mag = abs(rgb);

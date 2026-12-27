@@ -17,6 +17,7 @@ final class PreparedWork: Sendable {
 final class MetalSubmission: @unchecked Sendable {
     let device: any MTLDevice
     let pool: ResourcePool
+    let glyphCache = ResidentGlyphCache()
     private let queue: any MTLCommandQueue
     private let lock = NSLock()
     private var pipelines: Pipelines?
@@ -39,6 +40,7 @@ final class MetalSubmission: @unchecked Sendable {
     private var history = ScratchHistory()
 
     func trim() {
+        glyphCache.clear()
         lock.withLock {
             pipelines = nil
             // Late completions write to the retired history.
@@ -57,6 +59,7 @@ final class MetalSubmission: @unchecked Sendable {
                 external: external, request: request, history: feedback), candidate.bytes <= available {
             return candidate
         }
+        glyphCache.clear()
         return try AllocationPlan(plan, device: device, growth: growth, external: external, request: request)
     }
 
@@ -101,7 +104,7 @@ final class MetalSubmission: @unchecked Sendable {
         do {
             let staging = try pool.retainCPU(prepared.plan.uploadBytes)
             defer { withExtendedLifetime(staging) {} }
-            let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
+            let work = try MetalWork(device: device, cache: glyphCache, pool: pool, plan: prepared.plan, allocation: allocation,
                                      target: target, hint: prepared.hint, growth: growth)
             return try encode(work, plan: prepared.plan, allocation: allocation, command: command).ticket
         } catch {
@@ -116,7 +119,7 @@ final class MetalSubmission: @unchecked Sendable {
             try Task.checkCancellation()
             let staging = try pool.retainCPU(prepared.plan.uploadBytes)
             defer { withExtendedLifetime(staging) {} }
-            let work = try MetalWork(device: device, plan: prepared.plan, allocation: allocation,
+            let work = try MetalWork(device: device, cache: glyphCache, pool: pool, plan: prepared.plan, allocation: allocation,
                                      target: target, hint: prepared.hint, growth: growth)
             MVGFrameTrace.current?.mark(.resources)
             guard let command = queue.makeCommandBuffer() else { throw MVGError.gpuFailure }

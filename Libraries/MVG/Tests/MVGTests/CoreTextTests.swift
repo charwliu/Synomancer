@@ -9,7 +9,7 @@ import Foundation
 import ImageIO
 import Metal
 import XCTest
-@testable import MVG
+@_spi(EBook) @testable import MVG
 
 private let canvas = PixelRect(x: 0, y: 0, width: 384, height: 80)
 private let bounds = Rect2D(x: 0, y: 0, width: 384, height: 80)
@@ -273,6 +273,47 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(data[center + 3], 255)
             XCTAssertEqual(data[center], red)
         }
+    }
+
+    func testResidentAtlasIncrementalUploadAndTrim() async throws {
+        let renderer = try MVGRenderer()
+        let provider = CoreTextFontProvider()
+        func draw(_ word: String) async throws -> (Int, [UInt8]) {
+            let list = try recordLine(text(word), provider: provider)
+            let trace = MVGFrameTrace()
+            let output = try await MVGFrameTrace.$current.withValue(trace) {
+                try await renderer.renderOutput(list, options: request())
+            }
+            return (trace.counters.atlasBytes, pixels(output.texture))
+        }
+        let first = try await draw("A")
+        let partial = try await draw("AB")
+        let reused = try await draw("AB")
+        XCTAssertGreaterThan(first.0, 0)
+        XCTAssertGreaterThan(partial.0, 0)
+        XCTAssertEqual(reused.0, 0)
+        XCTAssertTrue(partial.1 == reused.1)
+        await renderer.trim()
+        XCTAssertEqual(renderer.backend.pool.usage.resident, 0)
+        let cold = try await draw("AB")
+        XCTAssertEqual(cold.0, first.0 + partial.0)
+        XCTAssertTrue(cold.1 == reused.1)
+    }
+
+    func testAtlasTransientBudgetFallback() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        // The per-sheet allowance is below 1 MiB. Both the coverage and
+        // color runs must still render using the admitted transient surfaces.
+        let limited = try MVGRenderer(device: device, budget: .init(gpuBytes: 6 << 20, inFlight: 1, maxRetries: 2))
+        let list = try recordLine(text("ABC😀中文"), provider: CoreTextFontProvider())
+        let expected = try await renderer.renderOutput(list, options: request())
+        for _ in 0..<2 {
+            let output = try await limited.renderOutput(list, options: request())
+            XCTAssertTrue(pixels(output.texture) == pixels(expected.texture))
+        }
+        XCTAssertEqual(limited.backend.pool.usage.resident, 0)
+        XCTAssertLessThanOrEqual(limited.backend.pool.usage.peak, 6 << 20)
     }
 
     func testAtlasReuseAndThreeInFlightPages() async throws {

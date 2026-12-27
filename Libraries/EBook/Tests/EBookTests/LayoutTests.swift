@@ -1843,6 +1843,7 @@ extension LayoutTests {
             let image = try await operation()
             return (image, (CACurrentMediaTime() - start) * 1000)
         }
+        var reused = Set<String>()
         func metal(_ frame: EBookMetalWindow.Frame, _ kind: String, _ systemMS: Double) async throws -> (CGImage, Double) {
             guard profile else { return try await timed { try await window.display(frame) } }
             let trace = MVGFrameTrace()
@@ -1855,7 +1856,9 @@ extension LayoutTests {
             XCTAssertTrue(trace.overflows.isEmpty, "Unexpected scratch retry in the reference viewport")
             XCTAssertGreaterThanOrEqual(values[.wait] ?? 0, values[.gpu] ?? 0)
             XCTAssertGreaterThan(values[.gpu] ?? 0, 0, "GPU timestamps unavailable")
-            XCTAssertGreaterThan(counters.atlasBytes, 0)
+            if kind == "first" { XCTAssertGreaterThan(counters.atlasBytes, 0) }
+            if counters.atlasBytes == 0 { reused.insert(kind) }
+            XCTAssertGreaterThan(counters.hits + counters.misses, 0)
             let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(values[$0] ?? 0)" }
             print("EBook40 \(kind) system=\(systemMS) total=\(result.1) " + fields.joined(separator: " ")
                   + " hits=\(counters.hits) misses=\(counters.misses) bytes=\(counters.atlasBytes)"
@@ -1884,6 +1887,7 @@ extension LayoutTests {
             assertFixedPixels(try rgba(reference), try rgba(output), label: "reverse \(i)")
             moves.append(gpu); cpuMoves.append(cpu)
         }
+        if profile { XCTAssertEqual(reused, ["turn", "scroll"]) }
         summarize("turn system", cpuTurns)
         summarize("turn metal", turns)
         summarize("scroll system", cpuMoves)

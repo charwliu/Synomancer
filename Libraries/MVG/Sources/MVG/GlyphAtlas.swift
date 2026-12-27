@@ -16,7 +16,10 @@ private struct StampKey: Hashable {
     let aa: TextAntialiasing
 }
 
-private struct Stamp {
+// A stamp inherits the complete StampKey identity. A cache miss always gets
+// a new ID, including when the CPU cache was purged between recordings.
+struct Stamp: Sendable {
+    let id = UUID()
     let box: Rect2D
     let pixels: [UInt8]
     let color: Bool
@@ -58,7 +61,7 @@ final class GlyphAtlasCache {
 
 struct GlyphInstance: Sendable {
     var destination: SIMD4<Float>
-    let source: SIMD4<Float>
+    var source: SIMD4<Float>
     let tint: SIMD4<Float>
 }
 
@@ -66,7 +69,8 @@ struct AtlasPage: Sendable {
     let id: UUID
     let generation: Int
     let width, height: Int
-    let pixels: [UInt8]
+    let stamps: [Stamp]
+    let indices: [Int]
     let instances: [GlyphInstance]
     let bounds: Rect2D
     let color: Bool
@@ -75,8 +79,9 @@ struct AtlasPage: Sendable {
 
 final class AtlasBuilder {
     private static let side = 1024
-    private var slots = [StampKey: CGPoint]()
-    private var uploads = [(Int, Int, Stamp)]()
+    private var slots = [StampKey: Int]()
+    private var stamps = [Stamp]()
+    private var indices = [Int]()
     private var instances = [GlyphInstance]()
     private var x = 0, y = 0, row = 0, width = 0
     private var bounds = Rect2D.null
@@ -95,15 +100,16 @@ final class AtlasBuilder {
         if slots[key] == nil {
             if x + w > Self.side { y += row; x = 0; row = 0 }
             guard y + h <= Self.side else { return false }
-            slots[key] = CGPoint(x: x, y: y)
-            uploads.append((x, y, stamp))
+            slots[key] = stamps.count
+            stamps.append(stamp)
             x += w
             width = max(width, x)
             row = max(row, h)
         }
-        guard let uv = slots[key] else { throw MVGError.invalidState }
+        guard let index = slots[key] else { throw MVGError.invalidState }
+        indices.append(index)
         instances.append(.init(destination: .init(Float(box.minX), Float(box.minY), Float(w), Float(h)),
-                               source: .init(Float(uv.x), Float(uv.y), Float(w), Float(h)), tint: tint))
+                               source: .init(0, 0, Float(w), Float(h)), tint: tint))
         bounds = bounds.union(box)
         return true
     }
@@ -111,19 +117,11 @@ final class AtlasBuilder {
     func freeze(canvas: Rect2D) -> AtlasPage {
         let height = y + row
         let cropped = bounds.intersection(canvas)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        for (left, top, stamp) in uploads {
-            let stride = Int(stamp.box.width) * 4
-            for line in 0..<Int(stamp.box.height) {
-                let dest = ((top + line) * width + left) * 4
-                pixels[dest..<(dest + stride)] = stamp.pixels[(line * stride)..<((line + 1) * stride)]
-            }
-        }
         for i in instances.indices {
             instances[i].destination.x -= Float(cropped.minX)
             instances[i].destination.y -= Float(cropped.minY)
         }
-        return .init(id: UUID(), generation: generation, width: width, height: height, pixels: pixels,
+        return .init(id: UUID(), generation: generation, width: width, height: height, stamps: stamps, indices: indices,
                      instances: instances, bounds: cropped, color: color)
     }
 }
@@ -204,8 +202,15 @@ extension PageReplay {
                     context.scaleBy(x: 1, y: -1)
                     context.draw(image, in: try GraphicsCG.rect(rect))
                 }
-                return Stamp(box: box, pixels: Array(UnsafeRawBufferPointer(start: data, count: w * h * 4)),
-                             color: native?.color ?? (bitmap?.isColor == true))
+                let color = native?.color ?? (bitmap?.isColor == true)
+                let source = UnsafeRawBufferPointer(start: data, count: w * h * 4)
+                // Keep Core Graphics rasterization identical. Only coverage is
+                // sampled for tinted glyphs, so store its original byte in R8.
+                let pixels = color ? Array(source) : [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
+                    for i in 0..<(w * h) { dst[i] = source[4 * i + 3] }
+                    count = w * h
+                }
+                return Stamp(box: box, pixels: pixels, color: color)
             }
             let alpha = state.fill * ink.value.w
             let tint = stamp.color ? SIMD4<Float>(repeating: state.fill)

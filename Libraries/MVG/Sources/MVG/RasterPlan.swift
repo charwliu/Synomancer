@@ -47,11 +47,13 @@ struct Surface: Sendable {
     var floating = false
     var renderTarget = false
     var halfPrecision = false
+    var coverageOnly = false
 
     var descriptor: MTLTextureDescriptor {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget || halfPrecision ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
+        if coverageOnly { d.pixelFormat = .r8Unorm; d.usage = .shaderRead }
         if renderTarget { d.usage = [.shaderRead, .renderTarget] }
         d.storageMode = .shared
         return d
@@ -152,7 +154,7 @@ struct RasterPlan: Sendable {
             case .atlas(let page):
                 surfaces.append(.init(width: Int(page.bounds.width), height: Int(page.bounds.height), floating: wide, renderTarget: true))
                 atlases.append((page, id, surfaces.count))
-                surfaces.append(.init(width: page.width, height: page.height))
+                surfaces.append(.init(width: page.width, height: page.height, coverageOnly: !page.color))
             case .text(let text, let inputs):
                 surfaces.append(.init(width: rect.width, height: rect.height, floating: wide))
                 try append(text, sources: inputs, aa: .area, target: id, rect: local)
@@ -545,7 +547,11 @@ extension RasterPlan {
         for batch in batches {
             bytes += batch.encoding.storageBytes + batch.inputs.storageBytes
         }
-        for atlas in atlases { bytes += atlas.page.pixels.storageBytes + atlas.page.instances.storageBytes }
+        for atlas in atlases {
+            let page = atlas.page
+            bytes += page.stamps.storageBytes + page.indices.storageBytes + page.instances.storageBytes
+            for stamp in page.stamps { bytes += stamp.pixels.storageBytes }
+        }
         for passes in effects.values {
             bytes += passes.storageBytes
             for pass in passes { bytes += pass.values.storageBytes }

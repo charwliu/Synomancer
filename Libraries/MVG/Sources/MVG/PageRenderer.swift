@@ -43,7 +43,7 @@ public actor MVGRenderer {
     private var compiler: Compiler
     private let atlas: GlyphAtlasCache
     var atlasStats: (hits: Int, misses: Int) { (atlas.hits, atlas.misses) }
-    func evictAtlas() { atlas.clear() }
+    func evictAtlas() { atlas.clear(); backend.glyphCache.clear() }
     // Remember overflow feedback when a host prepares the same tile again.
     // No textures or scenes are retained by the hints.
     private struct Key: Hashable {
@@ -139,7 +139,7 @@ public actor MVGRenderer {
             lease = try backend.pool.retainCPU(bytes, images: images, staging: plan.uploadBytes)
         }
         trace?.atlas(hits: atlas.hits - before.0, misses: atlas.misses - before.1,
-                     bytes: plan.atlases.reduce(0) { $0 + $1.page.pixels.count })
+                     bytes: 0)
         try MVGFrameTrace.measure(.warm) { try backend.warm(plan) }
         try Task.checkCancellation()
         let m = options.pageToPixels

@@ -154,6 +154,16 @@ final class ResourcePool: @unchecked Sendable {
         }
     }
 
+    // Optional cache storage never queues behind work or consumes a submission slot.
+    func pinAtlas(_ bytes: Int) -> Bool {
+        lock.withLock {
+            guard waiting.isEmpty, bytes > 0, bytes <= budget.gpuBytes - used.resident else { return false }
+            used.pinned += bytes
+            used.peak = max(used.peak, used.resident)
+            return true
+        }
+    }
+
     func releasePinned(_ bytes: Int) {
         update {
             used.pinned -= bytes
