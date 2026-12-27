@@ -11,18 +11,32 @@ public struct HBFonts: FontResources {
     private let ordered: [OpenTypeFace]
 
     public init(files: [URL]) throws {
-        try self.init(files: files, sharedScope: nil)
+        try self.init(files: files, embedded: [])
+    }
+
+    /// Embedded resources precede installed files when matching equivalent faces.
+    public init(files: [URL], embedded: [Data]) throws {
+        try self.init(files: files, sharedScope: nil, embedded: embedded)
     }
 
     /// Attach supplementary faces to a resource scope owned by a different font provider.
     @_spi(FontTables)
-    public init(files: [URL], sharedScope: SIMD2<UInt64>?) throws {
+    public init(files: [URL], sharedScope: SIMD2<UInt64>?, embedded: [Data] = []) throws {
         let scope = sharedScope ?? SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
         self.scope = scope
-        ordered = try files.enumerated().flatMap { fileIndex, file in
-            guard let blob = hb_blob_create_from_file_or_fail(file.path) else {
-                throw FontError.invalidResource
+        ordered = try (0..<(embedded.count + files.count)).flatMap { fileIndex in
+            let resource: OpaquePointer?
+            if fileIndex < embedded.count {
+                let data = embedded[fileIndex]
+                guard !data.isEmpty, let count = UInt32(exactly: data.count) else { throw FontError.invalidResource }
+                resource = data.withUnsafeBytes {
+                    hb_blob_create_or_fail($0.baseAddress?.assumingMemoryBound(to: CChar.self), count,
+                                           HB_MEMORY_MODE_DUPLICATE, nil, nil)
+                }
+            } else {
+                resource = hb_blob_create_from_file_or_fail(files[fileIndex - embedded.count].path)
             }
+            guard let blob = resource else { throw FontError.invalidResource }
             defer { hb_blob_destroy(blob) }
             let count = hb_face_count(blob)
             guard count > 0 else { throw FontError.invalidResource }

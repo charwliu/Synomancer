@@ -12,13 +12,37 @@ build_reader_module() {
         -emit-library -static "${sources[@]}" -o "$out/lib$module.a"
 }
 
+# Mirror the GraphicsCore package's Clang targets for standalone swiftc builds.
+build_reader_hb_dependencies() {
+    local out="$1" root="$PWD/Libraries/GraphicsCore/Sources" module
+    shift
+    local flags=(-O2)
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -target) flags+=(-target "$2"); shift ;;
+            -sdk) flags+=(-isysroot "$2"); shift ;;
+        esac
+        shift
+    done
+    for module in CHarfBuzz CTextBoundary; do
+        mkdir -p "$out/$module"
+        printf 'module %s { header "%s" export * }\n' "$module" "$root/$module/include/$module.h" \
+            > "$out/$module/module.modulemap"
+    done
+    xcrun clang++ "${flags[@]}" -std=c++17 -I "$root/CHarfBuzz/include" \
+        -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
+    xcrun clang "${flags[@]}" -I "$root/CTextBoundary/include" \
+        -c "$root/CTextBoundary/Boundary.c" -o "$out/CTextBoundary.o"
+}
+
 build_ebook_modules() {
     local out="$1" module
     shift
     mkdir -p "$out"
-    ebook_flags=(-I "$out")
+    build_reader_hb_dependencies "$out" "$@"
+    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" -lc++ -licucore)
     local package
-    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT CSS SwiftMath SVG SVGSystemRenderer; do
+    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT GraphicsCoreHB CSS SwiftMath SVG SVGSystemRenderer; do
         case "$module" in
             GraphicsCore*) package=GraphicsCore ;;
             SVG*) package=SVG ;;

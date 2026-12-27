@@ -16,6 +16,7 @@ import struct GraphicsCore.TextBlob
 import class GraphicsCore.TextIndexMap
 import GraphicsCoreCG
 import GraphicsCoreCT
+import GraphicsCoreHB
 import os
 #if os(macOS)
 import AppKit
@@ -216,6 +217,11 @@ public final class EBookLayout {
      * @brief 描述单章排版所需的视口、外观、分栏与锚点配置。
      */
     public struct Configuration: Equatable, Sendable {
+        public var textBackend: LayoutAppearance.TextBackend {
+            get { appearance.textBackend }
+            set { appearance.textBackend = newValue }
+        }
+
         /**
          * @brief 指定某一章节中强行开启新页的源文本起始偏移锚点。
          */
@@ -396,7 +402,7 @@ public final class EBookLayout {
     }
 
     /**
-     * @brief 表示单行排版文本的几何边界、基线位置与 Core Text 行对象。
+     * @brief 表示单行排版文本的几何边界、基线位置与所选后端的行对象。
      */
     public struct Line {
         /// @brief 该行在栏坐标系下的外接排版边界矩形。
@@ -408,7 +414,9 @@ public final class EBookLayout {
         /// @brief 该行的书写方向模式（横排、竖排右至左或竖排左至右）。
         public let mode: EBookWritingMode
         /// @brief 底层 Core Text 排版行对象。
-        fileprivate let line: CTLine
+        fileprivate let line: CTLine?
+        fileprivate var hb: HBLine? = nil
+        public var textBackend: LayoutAppearance.TextBackend { hb == nil ? .coreText : .harfBuzz }
         /// @brief 标记该行是否属于浮动图注（用于在主文本流隐藏图注时仍允许命中与选区）。
         fileprivate var isFloatingCaption = false
         /// @brief 可选的行内局部索引到章节排版索引的投影映射。
@@ -435,6 +443,15 @@ public final class EBookLayout {
          */
         fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> CGFloat? {
             guard let raw = stringIndex(index, affinity: affinity) else { return nil }
+            if let hb {
+                let stops = hb.mapping.carets.filter { $0.point.bounds.lowerBound == raw }
+                let match = stops.first { $0.affinity == (affinity == .before ? .upstream : .downstream) }
+                guard let stop = match ?? stops.first else {
+                    return raw == layoutRange.upperBound ? hb.advance : nil
+                }
+                return mode == .horizontal ? stop.position.x : stop.position.y
+            }
+            guard let line else { return nil }
             return CTLineGetOffsetForStringIndex(line, raw, nil)
         }
 
@@ -460,7 +477,7 @@ public final class EBookLayout {
          */
         func translated(x: CGFloat, y: CGFloat) -> Line {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
-                 layoutRange: layoutRange, mode: mode, line: line, isFloatingCaption: isFloatingCaption, projection: projection)
+                 layoutRange: layoutRange, mode: mode, line: line, hb: hb, isFloatingCaption: isFloatingCaption, projection: projection)
         }
     }
 
@@ -969,6 +986,8 @@ public final class EBookLayout {
     public let chapter: EBookChapter
     /// @brief 本次排版使用的配置参数。
     public let configuration: Configuration
+    /// @brief 各章节、表格单元格和固定页正文共用的排版后端。
+    public var textBackend: LayoutAppearance.TextBackend { configuration.textBackend }
     /// @brief 章节解析后的主导书写模式（横排或竖排）。
     public let writingMode: EBookWritingMode
     /// @brief 排版生成的全部页面数组。
@@ -1060,7 +1079,7 @@ public final class EBookLayout {
         self.chapter = chapter
         self.package = package
         self.configuration = configuration
-        let svgImages = previous?.svgImages ?? EBookSVGImages(publication: package)
+        let svgImages = previous?.svgImages ?? EBookSVGImages(publication: package, textBackend: configuration.textBackend)
         self.svgImages = svgImages
         var imageDimensions = imageDimensions
         if let reference = chapter.standaloneIllustration?.image, imageDimensions[reference] == .pending {
@@ -1094,7 +1113,7 @@ public final class EBookLayout {
         if chapter.fixedMarkup {
             var imageSizes: [String: CGSize] = [:]
             let layoutText = text
-            let authorPage = try EBookFixedPage(chapter: chapter, css: css, text: text.attributed,
+            let authorPage = try EBookFixedPage(chapter: chapter, css: css, text: text.attributed, hb: text.hb,
                                                      definitionText: typography.svgDefinitionText,
                                                      svgTextInstance: typography.svgTextInstance,
                                                      viewport: documentViewport,
@@ -1131,7 +1150,8 @@ public final class EBookLayout {
             }
             let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
             let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
-            if let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty || writingMode == .horizontal,
+            let hb = tables.isEmpty && layoutText.rectangularFlow && end > 0 ? layoutText.hb : nil
+            if hb == nil, let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty || writingMode == .horizontal,
                let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size, mode: writingMode,
                                                before: min(firstTable ?? end, pageStart ?? end, authoredBreaks.first ?? end)) {
                 prefix.append(page)
@@ -1140,6 +1160,10 @@ public final class EBookLayout {
             let continuation = prefix.last?.continuedCaption
             let mixed = tables.isEmpty && !text.horizontalBlocks.isEmpty
             func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
+                if let hb {
+                    return try Self.paginateHB(hb, bounds: bounds, mode: typography.writingMode, viewport: size,
+                                               range: range, opening: range.lowerBound == 0 ? openingLeaf : nil)
+                }
                 if mixed {
                     return try Self.paginateMixedWritingModes(layoutText, bounds: bounds, mode: typography.writingMode,
                                                               viewport: size, range: range, openingLeaf: openingLeaf)
@@ -2385,23 +2409,41 @@ public final class EBookLayout {
      * @return 排版字符串偏移及可选强制亲和方向；未命中有效正文字符时返回 `nil`。
      */
     private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
-        let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
+        if let hb = line.hb {
+            let point = line.mode == .horizontal ? CGPoint(x: coordinate, y: 0) : CGPoint(x: 0, y: coordinate)
+            guard let hit = try? hb.hitTest(GraphicsCG.point(point), nearest: true) else { return nil }
+            let index = hit.caret.point.bounds.lowerBound
+            let affinity: TextAffinity = hit.caret.affinity == .upstream ? .before : .after
+            if let projection = line.projection {
+                for fragment in hb.fragments where fragment.style.attachment != nil {
+                    let box = fragment.bounds
+                    let start = line.mode == .horizontal ? box.origin.x : box.origin.y
+                    if coordinate > start, coordinate < start + (line.mode == .horizontal ? box.size.width : box.size.height) {
+                        return nil
+                    }
+                }
+                return projection.originalIndex(at: index, affinity: affinity).map { ($0, affinity) }
+            }
+            return (index, affinity)
+        }
+        guard let native = line.line else { return nil }
+        let candidate = CTLineGetStringIndexForPosition(native, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
         guard let projection = line.projection else {
             return (min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound), nil)
         }
         // Core Text returns either adjacent caret when the tap is in the advance of an
         // invisible inline box. Its reserved paper area is owned by the box, not the prose.
-        for run in CTLineGetGlyphRuns(line.line) as! [CTRun] {
+        for run in CTLineGetGlyphRuns(native) as! [CTRun] {
             let range = CTRunGetStringRange(run)
             guard range.length == 1, range.location == candidate || range.location + 1 == candidate,
                   projection.originalRange(for: range.location..<range.location + 1) == nil,
                   (CTRunGetAttributes(run) as NSDictionary)[kCTRunDelegateAttributeName] != nil else { continue }
             let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
-            if let interval = Self.caretBounds(on: line.line, range: range.location..<range.location + 1, width: width),
+            if let interval = Self.caretBounds(on: native, range: range.location..<range.location + 1, width: width),
                interval.lowerBound < coordinate, coordinate < interval.upperBound { return nil }
         }
-        let raw = CTLineGetStringRange(line.line)
+        let raw = CTLineGetStringRange(native)
         let atEnd = candidate == raw.location + raw.length
         if let original = projection.originalIndex(at: candidate, affinity: atEnd ? .before : .after) {
             return (original, atEnd ? .before : nil)
@@ -2421,11 +2463,12 @@ public final class EBookLayout {
         if let placement = combinedPlacements(on: line).first(where: { $0.rect.contains(point) }) {
             let group = placement.item.group
             let x = (point.x - placement.baseline.x) / group.scale.width
-            let index = CTLineGetStringIndexForPosition(group.line, CGPoint(x: x, y: 0))
+            let result = layoutHit(at: x, on: group.line)
+            let index = result?.offset ?? kCFNotFound
             if index != kCFNotFound {
                 let local = min(max(0, index), group.source.count)
                 let affinity: TextAffinity = local == group.source.count ? .before
-                    : Self.caretAffinity(on: group.line, at: local, to: x)
+                    : result?.affinity ?? group.line.line.map { Self.caretAffinity(on: $0, at: local, to: x) } ?? .after
                 let offset = scalarBoundary(group.source.lowerBound + local, affinity: affinity)
                 if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
                     return Hit(logicalOffset: offset, source: source, affinity: affinity)
@@ -2439,7 +2482,7 @@ public final class EBookLayout {
         guard text.alternative(at: ownership) == nil, line.isFloatingCaption || !text.isConcealedCaption(at: ownership) else { return nil }
         let edge = hit.affinity ?? (offset == line.layoutRange.upperBound ? .before : nil)
         guard let raw = line.stringIndex(offset, affinity: edge ?? .after) else { return nil }
-        let affinity = edge ?? Self.caretAffinity(on: line.line, at: raw, to: coordinate)
+        let affinity = edge ?? line.line.map { Self.caretAffinity(on: $0, at: raw, to: coordinate) } ?? .after
         let source = text.sourceOffset(forLayout: offset)
         let logical = scalarBoundary(source, affinity: affinity)
         guard let point = chapter.text.sourcePoint(at: logical, affinity: affinity) else { return nil }
@@ -2517,7 +2560,7 @@ public final class EBookLayout {
     private func rubyHit(at point: CGPoint, on line: Line) -> Hit? {
         for note in rubyPlacements(on: line) where note.bounds.contains(point) {
             let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
-            let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
+            let offset = layoutHit(at: along / note.scale, on: note.group.line)?.offset ?? kCFNotFound
             if offset != kCFNotFound, let source = note.group.reading.sourcePoint(at: offset, affinity: .after) {
                 return Hit(logicalOffset: note.group.base.lowerBound, source: source, affinity: .after, isRuby: true)
             }
@@ -3020,8 +3063,14 @@ public final class EBookLayout {
             guard let leading = line.inlineOffset(at: start), let trailing = line.inlineOffset(at: end, affinity: .before),
                   leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let query = NSMutableAttributedString(string: word)
+            if line.hb != nil {
+                let styled = text.attributed.attributedSubstring(from: NSRange(start..<end))
+                let baseline = CGPoint(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
+                return DictionaryPresentation(string: styled, baseline: baseline)
+            }
+            guard let native = line.line else { continue }
             var styled = 0
-            for run in CTLineGetGlyphRuns(line.line) as! [CTRun] {
+            for run in CTLineGetGlyphRuns(native) as! [CTRun] {
                 guard let source = line.originalRange(of: run) else { continue }
                 let a = max(start, source.lowerBound)
                 let b = min(end, source.upperBound)
@@ -3079,21 +3128,27 @@ public final class EBookLayout {
                 }) {
                     let group = placement.item.group
                     let local = offset - group.source.lowerBound
-                    let inline = CTLineGetOffsetForStringIndex(group.line, local, nil)
+                    guard let inline = group.line.inlineOffset(at: local, affinity: edge.affinity) else { continue }
                     let rect = placement.rect.intersection(column.bounds)
                     guard !rect.isEmpty, inline.isFinite else { return nil }
                     let x = min(max(placement.x(at: inline), rect.minX), rect.maxX)
                     let knob = CGPoint(x: x, y: edge == .start ? rect.minY - 3 : rect.maxY + 3)
                     return SelectionCaret(bar: CGRect(x: x - 1, y: rect.minY, width: 2, height: rect.height), knob: knob)
                 }
-                let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
-                let run = runs.first { candidate in
-                    line.originalRange(of: candidate)?.contains(character) == true
+                let inline: CGFloat
+                if let native = line.line {
+                    let runs = CTLineGetGlyphRuns(native) as! [CTRun]
+                    let run = runs.first { candidate in
+                        line.originalRange(of: candidate)?.contains(character) == true
+                    }
+                    guard let raw = line.stringIndex(target, affinity: edge.affinity) else { continue }
+                    let visual = run.flatMap { line.mode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: native) }
+                    inline = visual.map { Self.caret(on: native, at: raw, inside: $0) }
+                        ?? CTLineGetOffsetForStringIndex(native, raw, nil)
+                } else {
+                    guard let offset = line.inlineOffset(at: target, affinity: edge.affinity) else { continue }
+                    inline = offset
                 }
-                guard let raw = line.stringIndex(target, affinity: edge.affinity) else { continue }
-                let visual = run.flatMap { line.mode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: line.line) }
-                let inline = visual.map { Self.caret(on: line.line, at: raw, inside: $0) }
-                    ?? CTLineGetOffsetForStringIndex(line.line, raw, nil)
                 guard inline.isFinite else { return nil }
                 let visible = line.bounds.intersection(column.bounds)
                 guard !visible.isEmpty else { return nil }
@@ -3149,33 +3204,73 @@ public final class EBookLayout {
                 let combinations = combinedPlacements(on: line).filter { selection.overlaps($0.item.group.source) }
                 rectangles += combinations.flatMap { combinedSelection(selection, in: $0) }
                     .map { $0.intersection(column.bounds) }.filter { !$0.isEmpty }
-                let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
-                // Projected inlines contain invisible object runs that can widen or heighten
-                // the line. The object reserves layout space, while selection follows the text.
-                let hasInlineObject = line.projection != nil && runs.contains { run in
-                    line.originalRange(of: run) == nil
-                        && (CTRunGetAttributes(run) as NSDictionary)[kCTRunDelegateAttributeName] != nil
-                }
-                for run in runs {
-                    guard let range = line.originalRange(of: run) else { continue }
-                    if !line.isFloatingCaption, text.isConcealedCaption(at: range.lowerBound) { continue }
-                    if text.alternative(at: range.lowerBound) != nil ||
-                        formulas.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) ||
-                        combinations.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) { continue }
-                    let lower = max(range.lowerBound, start, line.layoutRange.lowerBound)
-                    let upper = min(range.upperBound, end, line.layoutRange.upperBound)
-                    guard lower < upper, let first = line.stringIndex(lower),
-                          let last = line.stringIndex(upper, affinity: .before) else { continue }
-                    let nativeVertical = (CTRunGetAttributes(run) as NSDictionary)[kCTVerticalFormsAttributeName] as? Bool == true
-                    let visual = line.mode == .horizontal && !nativeVertical
-                        ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
-                    if let visual {
-                        let a = Self.caret(on: line.line, at: first, inside: visual)
-                        let b = Self.caret(on: line.line, at: last, inside: visual)
-                        let band = hasInlineObject ? Self.selectionBand(for: run, upright: line.mode != .horizontal && nativeVertical) : nil
-                        let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a), band: band)
-                            .intersection(column.bounds)
-                        if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
+                if let hb = line.hb {
+                    let span = max(start, line.layoutRange.lowerBound)..<min(end, line.layoutRange.upperBound)
+                    let local = line.projection.map { projection in
+                        projection.spans.compactMap { part -> Range<Int>? in
+                            let overlap = part.original.clamped(to: span)
+                            guard !overlap.isEmpty else { return nil }
+                            let shift = part.local.lowerBound - part.original.lowerBound
+                            return (overlap.lowerBound + shift)..<(overlap.upperBound + shift)
+                        }
+                    } ?? [span]
+                    let firstCell = rectangles.count
+                    for interval in local {
+                        if let query = try? hb.mapping.coverage.source.range(interval, in: .utf16),
+                           let selections = try? hb.selection(query) {
+                            for cell in selections {
+                                let i = line.projection?.originalRange(for: cell.range.bounds)?.lowerBound ?? cell.range.bounds.lowerBound
+                                if !line.isFloatingCaption, text.isConcealedCaption(at: i) { continue }
+                                if text.alternative(at: i) != nil || formulas.contains(where: { $0.item.layoutOffset == i })
+                                    || combinations.contains(where: { $0.item.layoutOffset == i }) { continue }
+                                for contour in cell.contours {
+                                    let box = contour.reduce(CGRect.null) { rect, point in
+                                        rect.union(CGRect(x: line.baseline.x + point.x, y: line.baseline.y + point.y,
+                                                          width: 0, height: 0))
+                                    }.intersection(column.bounds)
+                                    guard !box.isEmpty else { continue }
+                                    // Keep bidi gaps and attachment boundaries, but coalesce
+                                    // adjacent graphemes sharing the same typographic band.
+                                    if rectangles.count > firstCell, let last = rectangles.last,
+                                       (line.mode == .horizontal
+                                            ? last.minY == box.minY && last.height == box.height
+                                            : last.minX == box.minX && last.width == box.width),
+                                       last.insetBy(dx: -0.01, dy: -0.01).intersects(box) {
+                                        rectangles[rectangles.count - 1] = last.union(box)
+                                    } else { rectangles.append(box) }
+                                }
+                            }
+                        }
+                    }
+                } else if let native = line.line {
+                    let runs = CTLineGetGlyphRuns(native) as! [CTRun]
+                    // Projected inlines contain invisible object runs that can widen or heighten
+                    // the line. The object reserves layout space, while selection follows the text.
+                    let hasInlineObject = line.projection != nil && runs.contains { run in
+                        line.originalRange(of: run) == nil
+                            && (CTRunGetAttributes(run) as NSDictionary)[kCTRunDelegateAttributeName] != nil
+                    }
+                    for run in runs {
+                        guard let range = line.originalRange(of: run) else { continue }
+                        if !line.isFloatingCaption, text.isConcealedCaption(at: range.lowerBound) { continue }
+                        if text.alternative(at: range.lowerBound) != nil ||
+                            formulas.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) ||
+                            combinations.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) { continue }
+                        let lower = max(range.lowerBound, start, line.layoutRange.lowerBound)
+                        let upper = min(range.upperBound, end, line.layoutRange.upperBound)
+                        guard lower < upper, let first = line.stringIndex(lower),
+                              let last = line.stringIndex(upper, affinity: .before) else { continue }
+                        let nativeVertical = (CTRunGetAttributes(run) as NSDictionary)[kCTVerticalFormsAttributeName] as? Bool == true
+                        let visual = line.mode == .horizontal && !nativeVertical
+                            ? Self.runBounds(run) : Self.verticalRunBounds(run, on: native)
+                        if let visual {
+                            let a = Self.caret(on: native, at: first, inside: visual)
+                            let b = Self.caret(on: native, at: last, inside: visual)
+                            let band = hasInlineObject ? Self.selectionBand(for: run, upright: line.mode != .horizontal && nativeVertical) : nil
+                            let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a), band: band)
+                                .intersection(column.bounds)
+                            if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
+                        }
                     }
                 }
                 if underline {
@@ -3387,8 +3482,17 @@ public final class EBookLayout {
         let extractor = artworkFonts.makeExtractor()
         var fontIDs = Set<FontID>()
         // Ruby and combined text have local CTLine indices. Selection stays in chapter coordinates.
-        func appendLine(_ line: CTLine, baseline: CGPoint, vertical: Bool, scale: CGSize,
+        func appendLine(_ row: Line, baseline: CGPoint, vertical: Bool, scale: CGSize,
                         source: TextIndexMap, inlineOffsets: Set<Int>) throws {
+            if let hb = row.hb {
+                var map = CGAffineTransform(a: scale.width, b: 0, c: 0, d: scale.height, tx: baseline.x, ty: baseline.y)
+                try EBookHBText.paint(hb, at: .zero) { path, ink in
+                    guard let transformed = path.copy(using: &map) else { throw ArtworkError.unsupported }
+                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(transformed)))
+                }
+                return
+            }
+            guard let line = row.line else { throw ArtworkError.unsupported }
             let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
             guard !paints.isEmpty else { return }
             let transform = vertical
@@ -3408,6 +3512,7 @@ public final class EBookLayout {
 
         lazy var layoutString = text.attributed.string as NSString
         var hasInlineObjects = false
+        var hasHBText = false
         for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
@@ -3455,8 +3560,15 @@ public final class EBookLayout {
                         inlineObjects.append((combined, rubies, formulas, images))
                     }
                 }
-                try appendLine(line.line, baseline: line.baseline, vertical: vertical,
-                               scale: CGSize(width: 1, height: 1), source: artworkTextIndex, inlineOffsets: inlineOffsets)
+                if let hb = line.hb {
+                    try EBookHBText.paint(hb, at: line.baseline) { path, ink in
+                        builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                    }
+                    hasHBText = true
+                } else {
+                    try appendLine(line, baseline: line.baseline, vertical: vertical,
+                                   scale: CGSize(width: 1, height: 1), source: artworkTextIndex, inlineOffsets: inlineOffsets)
+                }
             }
             // Match native column stacking: all text, then each line's combined text, ruby, formulas and pictures.
             for row in inlineObjects {
@@ -3500,7 +3612,7 @@ public final class EBookLayout {
                 if !visible.isEmpty { try builder.fill(LayoutDecoration.selectionInk, in: visible) }
             }
         }
-        guard !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
+        guard hasHBText || !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)
         return (artwork, selectedRects, highlightRects)
@@ -3715,8 +3827,8 @@ public final class EBookLayout {
      * @return 栏局部坐标系下的图像矩形。
      */
     private func inlineImageRect(_ attachment: EBookLayoutText.Attachment, on line: Line) -> CGRect {
-        let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
-        let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
+        let a = line.inlineOffset(at: attachment.layoutOffset) ?? 0
+        let b = line.inlineOffset(at: attachment.layoutOffset + 1, affinity: .before) ?? a
         let inline = min(a, b)
         let origin = line.mode == .horizontal
             ? CGPoint(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height)
@@ -3846,7 +3958,14 @@ public final class EBookLayout {
                   a.isFinite, b.isFinite else { return nil }
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
-            let width = CGFloat(CTLineGetTypographicBounds(group.line, &ascent, &descent, nil))
+            let width: CGFloat
+            if let hb = group.line.hb {
+                width = hb.advance
+                ascent = line.mode == .horizontal ? hb.ascent : hb.descent
+                descent = line.mode == .horizontal ? hb.descent : hb.ascent
+            } else if let native = group.line.line {
+                width = CGFloat(CTLineGetTypographicBounds(native, &ascent, &descent, nil))
+            } else { return nil }
             guard width.isFinite, width > 0 else { return nil }
             let scale = min(1, max(0.55, abs(b - a) / width))
             let along = (a + b - width * scale) / 2
@@ -3871,7 +3990,15 @@ public final class EBookLayout {
      * @return 栏局部坐标系下的注音高亮矩形数组。
      */
     private func rubySearchRects(for range: Range<Int>, in note: RubyPlacement, mode: EBookWritingMode) -> [CGRect] {
-        let line = note.group.line
+        let row = note.group.line
+        guard let line = row.line else {
+            guard let a = row.inlineOffset(at: range.lowerBound),
+                  let b = row.inlineOffset(at: range.upperBound, affinity: .before) else { return [] }
+            let offset = min(a, b) * note.scale, width = abs(b - a) * note.scale
+            return mode == .horizontal
+                ? [CGRect(x: note.baseline.x + offset, y: note.bounds.minY, width: width, height: note.bounds.height)]
+                : [CGRect(x: note.bounds.minX, y: note.baseline.y + offset, width: note.bounds.width, height: width)]
+        }
         return (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
             let indices = CTRunGetStringRange(run)
             let start = max(range.lowerBound, indices.location)
@@ -3920,13 +4047,20 @@ public final class EBookLayout {
         if overlap == group.source { return [placement.rect] }
         let lower = overlap.lowerBound - group.source.lowerBound
         let upper = overlap.upperBound - group.source.lowerBound
-        return (CTLineGetGlyphRuns(group.line) as! [CTRun]).compactMap { run in
+        guard let native = group.line.line else {
+            guard let a = group.line.inlineOffset(at: lower),
+                  let b = group.line.inlineOffset(at: upper, affinity: .before) else { return [] }
+            let left = placement.x(at: min(a, b)), right = placement.x(at: max(a, b))
+            return [CGRect(x: left, y: placement.rect.minY, width: right - left, height: placement.rect.height)
+                    .intersection(placement.rect)]
+        }
+        return (CTLineGetGlyphRuns(native) as! [CTRun]).compactMap { run in
             let range = CTRunGetStringRange(run)
             let start = max(lower, range.location)
             let end = min(upper, range.location + range.length)
             guard start < end, let visual = Self.runBounds(run) else { return nil }
-            let a = placement.x(at: Self.caret(on: group.line, at: start, inside: visual))
-            let b = placement.x(at: Self.caret(on: group.line, at: end, inside: visual))
+            let a = placement.x(at: Self.caret(on: native, at: start, inside: visual))
+            let b = placement.x(at: Self.caret(on: native, at: end, inside: visual))
             return CGRect(x: min(a, b), y: placement.rect.minY, width: abs(b - a), height: placement.rect.height)
                 .intersection(placement.rect)
         }
@@ -3943,10 +4077,15 @@ public final class EBookLayout {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: placement.baseline.x, y: placement.baseline.y)
+        guard let native = group.line.line else {
+            context.scaleBy(x: group.scale.width, y: group.scale.height)
+            if let hb = group.line.hb { EBookHBText.draw(hb, at: .zero, in: context) }
+            return
+        }
         context.scaleBy(x: group.scale.width, y: -group.scale.height)
         context.textMatrix = .identity
         context.textPosition = .zero
-        CTLineDraw(group.line, context)
+        CTLineDraw(native, context)
     }
 
     /**
@@ -3960,11 +4099,16 @@ public final class EBookLayout {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: note.baseline.x, y: note.baseline.y)
+        guard let native = note.group.line.line else {
+            context.scaleBy(x: note.scale, y: note.scale)
+            if let hb = note.group.line.hb { EBookHBText.draw(hb, at: .zero, in: context) }
+            return
+        }
         context.scaleBy(x: note.scale, y: -note.scale)
         if mode != .horizontal { context.rotate(by: -.pi / 2) }
         context.textMatrix = .identity
         context.textPosition = .zero
-        CTLineDraw(note.group.line, context)
+        CTLineDraw(native, context)
     }
 
     /**
@@ -3975,6 +4119,16 @@ public final class EBookLayout {
      * @param context 目标 Core Graphics 上下文。
      */
     private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
+        if column.lines.first?.hb != nil {
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.clip(to: column.bounds)
+            for line in column.lines {
+                guard let hb = line.hb else { continue }
+                EBookHBText.draw(hb, at: line.baseline, in: context)
+            }
+            return
+        }
         let vertical = column.lines.first.map { $0.mode != .horizontal } ?? false
         context.saveGState()
         defer { context.restoreGState() }
@@ -3993,7 +4147,7 @@ public final class EBookLayout {
                 context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
                 if vertical { context.rotate(by: -.pi / 2) }
                 context.textPosition = .zero
-                CTLineDraw(line.line, context)
+                if let native = line.line { CTLineDraw(native, context) }
                 context.restoreGState()
             }
         }
@@ -4016,7 +4170,8 @@ public final class EBookLayout {
     private func drawLiftedDescenders(on line: Line, pageHeight: CGFloat, in context: CGContext) {
         let colorKey = kCTUnderlineColorAttributeName as String
         let liftKey = EBookTypography.verticalDescenderLift.rawValue
-        let runs = (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run -> (CTRun, CTFont, CGFloat, CGColor)? in
+        guard let native = line.line else { return }
+        let runs = (CTLineGetGlyphRuns(native) as! [CTRun]).compactMap { run -> (CTRun, CTFont, CGFloat, CGColor)? in
             let attributes = CTRunGetAttributes(run) as! [String: Any]
             guard let lift = attributes[liftKey] as? CGFloat, let color = attributes[colorKey],
                   let font = attributes[kCTFontAttributeName as String] else { return nil }
@@ -4318,8 +4473,8 @@ public final class EBookLayout {
         let start = chapterRange.lowerBound
         var offset = start
         let string = text.attributed.string as NSString
-        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
-        let captionSetter = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
+        let setter = text.hb == nil ? CTFramesetterCreateWithAttributedString(text.flowText) : nil
+        let captionSetter = setter != nil && text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
 
         // Only the opening fragment shares the previous chapter's spread.
         var firstSlot: CGRect { pages.isEmpty ? openingLeaf ?? bounds[0] : bounds[0] }
@@ -4387,7 +4542,7 @@ public final class EBookLayout {
             let tableAxes = axes[table.element.path] ?? EBookTableAxes(mode: mode, rightToLeft: false)
             let capacity = tableAxes.transpose(slot.size)
             let layout = try EBookTableLayout(table: table, text: text.attributed, chapter: chapter, css: css,
-                                                  width: capacity.width, fitColumn: inlineTables, axes: tableAxes,
+                                                  width: capacity.width, fitColumn: inlineTables, axes: tableAxes, hb: text.hb,
                                                   layoutRange: text.inclusiveLayoutRange)
             let whole = layout.whole
             if inlineTables, whole.width <= slot.width + 0.5, whole.height <= slot.height {
@@ -4492,8 +4647,8 @@ public final class EBookLayout {
                                     before end: Int) throws -> Page? {
         let limit = text.nextSpan(in: 0..<end)?.offset ?? end
         guard limit > 0 else { return nil }
-        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
-        let caption = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
+        let setter = text.hb == nil ? CTFramesetterCreateWithAttributedString(text.flowText) : nil
+        let caption = setter != nil && text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
         let fitted = try fillColumns(setter, captionSetter: caption, layoutText: text, string: text.attributed.string as NSString,
                                      range: 0..<limit, bounds: [leaf], mode: mode,
                                      pageHeight: viewport.height, allowClippedLine: false)
@@ -4631,7 +4786,7 @@ public final class EBookLayout {
      */
     private static func paginateMixedWritingModes(_ text: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
                                                    viewport: CGSize, range: Range<Int>, openingLeaf: CGRect? = nil) throws -> [Page] {
-        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
+        let setter = text.hb == nil ? CTFramesetterCreateWithAttributedString(text.flowText) : nil
         let string = text.attributed.string as NSString
         let start = range.lowerBound
         let end = range.upperBound
@@ -4672,9 +4827,14 @@ public final class EBookLayout {
                         if let cached = widths[block.range.lowerBound] {
                             width = cached
                         } else {
-                            let intrinsic = CTFramesetterSuggestFrameSizeWithConstraints(setter,
+                            let intrinsic: CGFloat
+                            if let hb = text.hb {
+                                intrinsic = try hb.measure(block.range, extent: rect.width).width
+                            } else if let setter {
+                                intrinsic = CTFramesetterSuggestFrameSizeWithConstraints(setter,
                                 CFRange(location: block.range.lowerBound, length: block.range.count), nil,
                                 CGSize(width: rect.width, height: CGFloat.greatestFiniteMagnitude), nil).width
+                            } else { throw PublicationReadError.resourceLimit }
                             width = block.style.fittedWidth(natural: ceil(intrinsic) + 2, available: rect.width)
                             widths[block.range.lowerBound] = width
                         }
@@ -4725,8 +4885,8 @@ public final class EBookLayout {
                                  viewport: CGSize, range: Range<Int>, continuedCaption initialCaption: Int?) throws -> [Page] {
         let text = layoutText.attributed
         guard text.length > 0 else { return [Page(size: viewport, columns: [], layoutRange: 0..<0)] }
-        let setter = CTFramesetterCreateWithAttributedString(layoutText.flowText)
-        let captionSetter = layoutText.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text) : setter
+        let setter = layoutText.hb == nil ? CTFramesetterCreateWithAttributedString(layoutText.flowText) : nil
+        let captionSetter = setter != nil && layoutText.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text) : setter
         let string = text.string as NSString
         let end = range.upperBound
         var offset = range.lowerBound
@@ -4803,7 +4963,7 @@ public final class EBookLayout {
                     append(prefix)
                     break
                 }
-                let plan = spanningPlan(image, in: page.size, spacing: spacing, end: end,
+                let plan = try spanningPlan(image, in: page.size, spacing: spacing, end: end,
                                         layoutText: layoutText, setter: setter, string: string)
                 if let prefix {
                     guard let balanced = try balancedPrefix(preceding, top: top, bottom: page.maxY - plan.height - spacing) else {
@@ -4888,9 +5048,14 @@ public final class EBookLayout {
      * @return 填充结果 `ColumnSet`。
      * @throws CancellationError 任务被取消时抛出。
      */
-    private static func fillColumns(_ setter: CTFramesetter, captionSetter: CTFramesetter, layoutText: EBookLayoutText, string: NSString,
+    private static func fillColumns(_ setter: CTFramesetter?, captionSetter: CTFramesetter?, layoutText: EBookLayoutText, string: NSString,
                                     range: Range<Int>, bounds: [CGRect], mode: EBookWritingMode,
                                     pageHeight: CGFloat, allowClippedLine: Bool) throws -> ColumnSet {
+        if let hb = layoutText.hbFlow {
+            return try fillHB(hb, layoutText: layoutText, range: range, bounds: bounds, mode: mode,
+                              pageHeight: pageHeight, allowClippedLine: allowClippedLine)
+        }
+        guard let setter, let captionSetter else { throw PublicationReadError.resourceLimit }
         var offset = range.lowerBound
         var columns: [Column] = []
         var floats: [FloatingImage] = []
@@ -5166,7 +5331,7 @@ public final class EBookLayout {
      * @return 缩放后图像尺寸、图注排版范围、图注高度以及整体占用高度。
      */
     private static func spanningPlan(_ image: EBookLayoutText.SpanningAttachment, in page: CGSize, spacing: CGFloat, end: Int,
-                                     layoutText: EBookLayoutText, setter: CTFramesetter, string: NSString)
+                                     layoutText: EBookLayoutText, setter: CTFramesetter?, string: NSString) throws
         -> (size: CGSize, caption: Range<Int>, captionHeight: CGFloat, height: CGFloat) {
         let next = layoutText.nextSpan(in: (image.offset + 1)..<end)?.offset ?? end
         let captionEnd = image.caption.map { min(next, layoutText.layoutOffset(forSource: $0.upperBound, affinity: .before)) }
@@ -5174,8 +5339,13 @@ public final class EBookLayout {
         while offset < (captionEnd ?? next), string.character(at: offset) == 0x0a { offset += 1 }
         let caption = offset..<max(offset, captionEnd ?? offset)
         guard !caption.isEmpty else { return (image.size, caption, 0, image.size.height) }
-        let measure = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: caption.lowerBound, length: caption.count),
+        let measure: CGSize
+        if let hb = layoutText.hb {
+            measure = try hb.measure(caption, extent: page.width)
+        } else if let setter {
+            measure = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: caption.lowerBound, length: caption.count),
             nil, CGSize(width: page.width, height: CGFloat.greatestFiniteMagnitude), nil)
+        } else { throw PublicationReadError.resourceLimit }
         let needed = ceil(measure.height) + 2
         let available = page.height - spacing
         let captionHeight = min(needed, max(available - image.size.height, available * 0.4))
@@ -5254,7 +5424,7 @@ public final class EBookLayout {
                 continue
             }
             if images.count < 24, item.end <= range.upperBound,
-               let image = placeFloat(item, top: max(top, clearedBottom(item.clearance, among: images)), bounds: bounds,
+               let image = try placeFloat(item, top: max(top, clearedBottom(item.clearance, among: images)), bounds: bounds,
                                       after: images, captionSetter: captionSetter, pageHeight: pageHeight) {
                 let adjusted = makeFrame(end: range.upperBound, images: images + [image])
                 let extent = CTFrameGetVisibleStringRange(adjusted)
@@ -5285,7 +5455,7 @@ public final class EBookLayout {
      * @return 栏内空间足够时返回 `PlacedFloat`，超出栏底时返回 `nil`。
      */
     private static func placeFloat(_ item: EBookLayoutText.FloatAttachment, top: CGFloat, bounds: CGRect,
-                                   after placed: [PlacedFloat], captionSetter: CTFramesetter, pageHeight: CGFloat) -> PlacedFloat? {
+                                   after placed: [PlacedFloat], captionSetter: CTFramesetter?, pageHeight: CGFloat, hb: EBookHBText? = nil) throws -> PlacedFloat? {
         let margin = item.margin
         let x = item.left ? bounds.minX + margin.left : bounds.maxX - margin.right - item.size.width
         let outerX = item.left ? bounds.minX : x - margin.left
@@ -5305,8 +5475,14 @@ public final class EBookLayout {
             return FloatingImage(layoutOffset: item.offset, reference: image.reference, rect: rect,
                                  exclusion: box, link: image.link, speech: image.speech)
         }
-        let caption = item.caption.map { caption in
+        let caption = try item.caption.map { caption in
             let rect = CGRect(x: x, y: y, width: item.size.width, height: caption.height)
+            if let hb {
+                var lines = try hbLines(hb, range: caption.layout, rect: rect, mode: .horizontal)
+                for index in lines.indices { lines[index].isFloatingCaption = true }
+                return Column(bounds: rect, lines: lines, frame: nil)
+            }
+            guard let captionSetter else { throw PublicationReadError.resourceLimit }
             let path = CGPath(rect: CGRect(x: x, y: pageHeight - rect.maxY, width: rect.width, height: rect.height), transform: nil)
             let frame = CTFramesetterCreateFrame(captionSetter, CFRange(location: caption.layout.lowerBound, length: caption.layout.count), path, nil)
             let raw = CTFrameGetLines(frame) as! [CTLine]
@@ -5355,7 +5531,7 @@ public final class EBookLayout {
         lines.map { line in
             let range = projection.originalRange(for: line.layoutRange) ?? 0..<0
             return Line(bounds: line.bounds, baseline: line.baseline, layoutRange: range, mode: line.mode,
-                        line: line.line, projection: projection)
+                        line: line.line, hb: line.hb, projection: projection)
         }
     }
 
@@ -5368,8 +5544,20 @@ public final class EBookLayout {
      */
     static func inlineObjects(_ lines: [Line], offsets: Set<Int>)
         -> [(offset: Int, baseline: CGPoint, lineBox: CGRect)] {
-        lines.flatMap { line in
-            (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run in
+        lines.flatMap { line -> [(Int, CGPoint, CGRect)] in
+            if let hb = line.hb {
+                return hb.fragments.compactMap { fragment in
+                    let offset = fragment.range.bounds.lowerBound
+                    guard offsets.contains(offset), fragment.style.attachment != nil else { return nil }
+                    let origin = fragment.bounds.origin
+                    let point = line.mode == .horizontal
+                        ? CGPoint(x: line.baseline.x + origin.x, y: line.baseline.y)
+                        : CGPoint(x: line.baseline.x, y: line.baseline.y + origin.y)
+                    return (offset, point, line.bounds)
+                }
+            }
+            guard let native = line.line else { return [] }
+            return (CTLineGetGlyphRuns(native) as! [CTRun]).compactMap { run in
                 let range = CTRunGetStringRange(run)
                 guard range.length == 1, offsets.contains(range.location), CTRunGetGlyphCount(run) > 0 else { return nil }
                 var origin = CGPoint.zero
@@ -5409,18 +5597,22 @@ public final class EBookLayout {
     private static func fixedPage(_ page: EBookFixedPage, text: NSAttributedString,
                                   configuration: Configuration) -> Page {
         let placement = fixedPlacement(page.size, configuration: configuration)
-        let setter = CTFramesetterCreateWithAttributedString(text)
+        let setter = configuration.textBackend == .coreText ? CTFramesetterCreateWithAttributedString(text) : nil
         var columns: [Column] = []
         var textLayers: [[Int]: Column] = [:]
         EBookFixedPage.forEachLayer(page.layers) { item in
             let layer = item.layer
             if case .positionedText(let text) = layer.content {
                 guard item.selectable, layer.svgVisible else { return }
-                let line = if let cluster = text.cluster {
-                    Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal,
+                let line: Line
+                if let hb = text.hb {
+                    line = hbLine(hb, baseline: text.baseline, mode: text.mode)
+                } else if let cluster = text.cluster {
+                    line = Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal,
                          line: text.line, projection: cluster.projection)
                 } else {
-                    makeLine(text.line, baseline: text.baseline, mode: .horizontal)
+                    guard let native = text.line else { return }
+                    line = makeLine(native, baseline: text.baseline, mode: .horizontal)
                 }
                 let crop = item.clip()
                 let transform = text.transform.concatenating(item.transform)
@@ -5444,6 +5636,7 @@ public final class EBookLayout {
             let lines: [Line]
             switch layer.content {
             case let .text(range, bounds, mode) where !range.isEmpty:
+                guard let setter else { return }
                 rect = bounds
                 let shaped = EBookFixedPage.textFrame(range, in: rect, mode: mode, height: page.size.height, using: setter)
                 frame = shaped
@@ -5650,7 +5843,7 @@ public final class EBookLayout {
      * @param predicate 单调布尔谓词。
      * @return 首个使 `predicate(index)` 为 `true` 的下标；若全不满足则返回 `count`。
      */
-    fileprivate static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {
+    static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {
         var lower = 0
         var upper = count
         while lower < upper {
@@ -5953,6 +6146,11 @@ private struct EBookLayoutText {
     private let floatEvents: [FloatEvent]
     /// @brief 在主文本流中被隐藏的浮动图注排版范围列表。
     private let concealedCaptions: [Range<Int>]
+    let hb: EBookHBText?
+    let hbFlow: EBookHBText?
+    var rectangularFlow: Bool {
+        horizontalBlocks.isEmpty && floatingImages.isEmpty && spanningImages.isEmpty && concealedCaptions.isEmpty
+    }
     /// @brief 指示本章是否存在需要单独排版绘制的浮动图注。
     var hasFloatingCaptions: Bool { !concealedCaptions.isEmpty }
     /// @brief 按排版偏移有序排列的跨栏插图列表。
@@ -6066,7 +6264,7 @@ private struct EBookLayoutText {
             for figure in chapter.elements where figure.name == "figure" {
                 try Task.checkCancellation()
                 guard let images = figures[figure.path], let first = images.first,
-                      let floating = Self.floatingFigure(figure, images: images, caption: captions[figure.path], column: maxAttachmentSize, viewport: viewport,
+                      let floating = try Self.floatingFigure(figure, images: images, caption: captions[figure.path], column: maxAttachmentSize, viewport: viewport,
                                                          chapter: chapter, typography: typography, css: css, dimensions: dimensions) else { continue }
                 grouped.formUnion(images.map(\.path))
                 floatingFigures[first.path] = Edit(sourceOffset: floating.caption?.source.lowerBound ?? figure.range.lowerBound,
@@ -6449,6 +6647,9 @@ private struct EBookLayoutText {
         horizontalBlocks = blocks
         self.attributed = NSAttributedString(attributedString: output)
         flowText = flowing.map { NSAttributedString(attributedString: $0) } ?? self.attributed
+        hb = typography.usesHB ? try EBookHBText(self.attributed, embedded: typography.embeddedFontData, mode: mode) : nil
+        hbFlow = typography.usesHB && flowing != nil
+            ? try EBookHBText(flowText, embedded: [], mode: mode, resources: hb?.fonts) : hb
     }
 
     /**
@@ -6915,7 +7116,7 @@ private struct EBookLayoutText {
     private static func floatingFigure(_ figure: EBookChapter.Element, images: [EBookChapter.Element],
                                        caption: EBookChapter.Element?, column: CGSize, viewport: CGSize, chapter: EBookChapter,
                                        typography: EBookTypography, css: EBookCSS,
-                                       dimensions: (EBookChapter.Element) -> CGSize) -> FloatAttachment? {
+                                       dimensions: (EBookChapter.Element) -> CGSize) throws -> FloatAttachment? {
         let style = css.declarations(for: figure)
         let source = chapter.text.string as NSString
         let index = min(caption?.range.lowerBound ?? figure.range.lowerBound, typography.attributed.length - 1)
@@ -6955,13 +7156,21 @@ private struct EBookLayoutText {
         var label: FloatAttachment.Caption?
         if let sourceRange = caption?.range {
             let text = typography.attributed.attributedSubstring(from: NSRange(sourceRange))
-            let setter = CTFramesetterCreateWithAttributedString(text)
-            let height = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
-                CGSize(width: width, height: CGFloat.greatestFiniteMagnitude), nil).height
-            let rect = CGRect(x: 0, y: 0, width: width, height: ceil(height) + 4)
-            guard rect.height < limit.height else { return nil }
-            let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
-            guard CTFrameGetVisibleStringRange(frame).length == text.length else { return nil }
+            let rect: CGRect
+            if typography.usesHB {
+                let hb = try EBookHBText(text, embedded: typography.embeddedFontData, mode: .horizontal)
+                let size = try hb.measure(0..<text.length, extent: width)
+                rect = CGRect(x: 0, y: 0, width: width, height: ceil(size.height) + 4)
+                guard rect.height < limit.height else { return nil }
+            } else {
+                let setter = CTFramesetterCreateWithAttributedString(text)
+                let height = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
+                    CGSize(width: width, height: CGFloat.greatestFiniteMagnitude), nil).height
+                rect = CGRect(x: 0, y: 0, width: width, height: ceil(height) + 4)
+                guard rect.height < limit.height else { return nil }
+                let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: rect, transform: nil), nil)
+                guard CTFrameGetVisibleStringRange(frame).length == text.length else { return nil }
+            }
             label = .init(source: sourceRange, height: rect.height)
         }
         let spacing = FloatAttachment.gap(in: column) / 2
@@ -7033,7 +7242,9 @@ private struct EBookLayoutText {
         style[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
         style[.init(kCTVerticalFormsAttributeName as String)] = mode != .horizontal
         style.removeValue(forKey: EBookTypography.verticalDescenderLift)
-        style[.init(kCTRunDelegateAttributeName as String)] = AttachmentMetrics.delegate(ascent: ascent, descent: descent, advance: advance)
+        let metrics = AttachmentMetrics(ascent: ascent, descent: descent, advance: advance)
+        style[.ebookAttachmentMetrics] = metrics
+        style[.init(kCTRunDelegateAttributeName as String)] = metrics.makeDelegate()
         return NSAttributedString(string: "\u{fffc}", attributes: style)
     }
 }
@@ -7056,7 +7267,7 @@ final class AttachmentMetrics {
      * @param descent 降部深度。
      * @param advance 沿行进距宽度。
      */
-    private init(ascent: CGFloat, descent: CGFloat, advance: CGFloat) {
+    init(ascent: CGFloat, descent: CGFloat, advance: CGFloat) {
         self.ascent = ascent
         self.descent = descent
         self.advance = advance
@@ -7071,12 +7282,16 @@ final class AttachmentMetrics {
      * @return 创建成功的 `CTRunDelegate`；底层创建失败时自动释放上下文并返回 `nil`。
      */
     static func delegate(ascent: CGFloat, descent: CGFloat, advance: CGFloat) -> CTRunDelegate? {
+        AttachmentMetrics(ascent: ascent, descent: descent, advance: advance).makeDelegate()
+    }
+
+    func makeDelegate() -> CTRunDelegate? {
         var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1,
             dealloc: { Unmanaged<AttachmentMetrics>.fromOpaque($0).release() },
             getAscent: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().ascent },
             getDescent: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().descent },
             getWidth: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().advance })
-        let context = Unmanaged.passRetained(AttachmentMetrics(ascent: ascent, descent: descent, advance: advance))
+        let context = Unmanaged.passRetained(self)
         guard let result = CTRunDelegateCreate(&callbacks, context.toOpaque()) else {
             context.release()
             return nil
@@ -7117,5 +7332,186 @@ public extension LayoutDecoration.Color {
         case .purple: (0.62, 0.43, 0.92)
         }
         return CGColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
+    }
+}
+
+private extension EBookLayout {
+    static func paginateHB(_ chapter: EBookHBText, bounds: [CGRect], mode: EBookWritingMode,
+                           viewport: CGSize, range: Range<Int>, opening: CGRect?) throws -> [Page] {
+        guard !range.isEmpty, let first = bounds.first else { return [] }
+        let vertical = mode != .horizontal
+        let setter = try chapter.setter(range, extent: vertical ? first.height : first.width)
+        guard setter.lines.count <= 120_000 else { throw PublicationReadError.resourceLimit }
+        var pages: [Page] = []
+        var index = 0
+        var offset = range.lowerBound
+        while offset < range.upperBound {
+            try Task.checkCancellation()
+            let start = offset
+            var columns: [Column] = []
+            let slots = pages.isEmpty ? opening.map { [$0] } ?? bounds : bounds
+            for slot in slots where offset < range.upperBound {
+                let frame = try setter.frame(startingAt: index, capacity: vertical ? slot.width : slot.height,
+                                             origin: GraphicsCG.point(slot.origin))
+                var lines = frame.lines
+                if lines.isEmpty {
+                    // A single oversize glyph or attachment must still consume its source.
+                    guard index < setter.lines.count else { throw PublicationReadError.resourceLimit }
+                    lines = [setter.lines[index]]
+                }
+                let rows = try lines.map { row -> Line in
+                    var baseline = try GraphicsCG.point(row.origin)
+                    if frame.lines.isEmpty {
+                        baseline = vertical
+                            ? CGPoint(x: mode == .verticalRightToLeft ? slot.maxX - row.descent : slot.minX + row.ascent,
+                                      y: slot.minY + row.origin.y)
+                            : CGPoint(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
+                    }
+                    return hbLine(row, baseline: baseline, mode: mode)
+                }
+                columns.append(Column(bounds: slot, lines: rows, frame: nil))
+                index += rows.count
+                offset = rows.last?.layoutRange.upperBound ?? offset
+            }
+            guard offset > start else { throw PublicationReadError.resourceLimit }
+            pages.append(Page(size: viewport, columns: columns, layoutRange: start..<offset))
+        }
+        return pages
+    }
+}
+
+extension EBookLayout {
+    static func hbLine(_ row: HBLine, baseline: CGPoint, mode: EBookWritingMode) -> Line {
+        let vertical = mode != .horizontal
+        let box = vertical
+            ? CGRect(x: baseline.x - row.ascent, y: baseline.y,
+                     width: row.ascent + row.descent, height: max(1, row.advance))
+            : CGRect(x: baseline.x, y: baseline.y - row.ascent,
+                     width: max(1, row.advance), height: row.ascent + row.descent)
+        return Line(bounds: box, baseline: baseline, layoutRange: row.consumed.bounds, mode: mode,
+                    line: nil, hb: row)
+    }
+
+    static func hbLines(_ hb: EBookHBText, range: Range<Int>, rect: CGRect, mode: EBookWritingMode,
+                        alignment: CGFloat? = nil) throws -> [Line] {
+        guard !range.isEmpty, !rect.isEmpty else { return [] }
+        let vertical = mode != .horizontal
+        let setter = try hb.setter(range, extent: vertical ? rect.height : rect.width, mode: mode, alignment: alignment)
+        let frame = try setter.frame(capacity: vertical ? rect.width : rect.height, origin: GraphicsCG.point(rect.origin))
+        return try frame.lines.map { hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode) }
+    }
+
+    static func hbCell(_ hb: EBookHBText, range: Range<Int>, extent: CGFloat, mode: EBookWritingMode,
+                       alignment: CGFloat) throws -> (lines: [Line], block: CGFloat) {
+        guard !range.isEmpty else { return ([], 0) }
+        let rows = try hb.setter(range, extent: max(1, extent), mode: mode, alignment: alignment).lines
+        let lines = try rows.map { hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode) }
+        guard let last = lines.last else { return ([], 0) }
+        switch mode {
+        case .horizontal: return (lines, last.bounds.maxY)
+        case .verticalLeftToRight: return (lines, last.bounds.maxX)
+        case .verticalRightToLeft:
+            let block = -last.bounds.minX
+            return (lines.map { $0.translated(x: block, y: 0) }, block)
+        }
+    }
+
+    private static func fillHB(_ hb: EBookHBText, layoutText: EBookLayoutText, range: Range<Int>,
+                               bounds: [CGRect], mode: EBookWritingMode, pageHeight: CGFloat,
+                               allowClippedLine: Bool) throws -> ColumnSet {
+        var offset = range.lowerBound
+        var columns: [Column] = []
+        var floats: [FloatingImage] = []
+        for rect in bounds where offset < range.upperBound && !rect.isEmpty {
+            try Task.checkCancellation()
+            var placed: [PlacedFloat] = []
+            var clearances: [CGRect] = []
+            func fit(to end: Int, adding image: PlacedFloat? = nil) throws -> [Line] {
+                guard end > offset else { return [] }
+                let holes = placed.map(\.exclusion) + clearances + (image.map { [$0.exclusion] } ?? [])
+                return try hb.frame(offset..<end, in: rect, mode: mode, exclusions: holes).map {
+                    hbLine($0, baseline: try GraphicsCG.point($0.origin), mode: mode)
+                }
+            }
+            func cleared(_ side: EBookLayoutText.FloatClearance?) -> CGFloat {
+                guard let side else { return rect.minY }
+                return placed.filter { side.applies(toLeft: $0.left) }.map(\.exclusion.maxY).max() ?? rect.minY
+            }
+            var lines = try fit(to: range.upperBound)
+            for event in layoutText.floatEvents(in: offset..<range.upperBound) {
+                let first = event.offset == offset
+                let anchor = lines.first { $0.layoutRange.contains(event.offset) }
+                guard first || anchor != nil else { break }
+                let top = first ? rect.minY : max(rect.minY, anchor?.bounds.minY ?? rect.minY)
+                switch event {
+                case let .clearance(_, side):
+                    let bottom = cleared(side)
+                    if bottom > top {
+                        clearances.append(CGRect(x: rect.minX, y: top, width: rect.width, height: bottom - top))
+                        lines = try fit(to: range.upperBound)
+                    }
+                    continue
+                case .image(let item):
+                    if placed.count < 24, item.end <= range.upperBound,
+                       let image = try placeFloat(item, top: max(top, cleared(item.clearance)), bounds: rect,
+                            after: placed, captionSetter: nil, pageHeight: pageHeight, hb: layoutText.hb) {
+                        let adjusted = try fit(to: range.upperBound, adding: image)
+                        if first || (adjusted.last?.layoutRange.upperBound ?? offset) >= item.end {
+                            lines = adjusted
+                            placed.append(image)
+                            continue
+                        }
+                    }
+                    lines = try fit(to: item.offset)
+                }
+                break
+            }
+            if lines.isEmpty, placed.isEmpty, allowClippedLine {
+                let string = layoutText.flowText.string as NSString
+                let end = min(range.upperBound, NSMaxRange(string.rangeOfComposedCharacterSequence(at: offset)))
+                if let row = try hb.setter(offset..<end, extent: mode == .horizontal ? rect.width : rect.height,
+                                           mode: mode).lines.first {
+                    let baseline = mode == .horizontal ? CGPoint(x: rect.minX, y: rect.minY + row.ascent)
+                        : CGPoint(x: mode == .verticalRightToLeft ? rect.maxX - row.descent : rect.minX + row.ascent, y: rect.minY)
+                    lines = [hbLine(row, baseline: baseline, mode: mode)]
+                }
+            }
+            if !lines.isEmpty { columns.append(Column(bounds: rect, lines: lines, frame: nil)) }
+            columns += placed.compactMap(\.caption)
+            floats += placed.flatMap(\.images)
+            offset = max(lines.last?.layoutRange.upperBound ?? offset, placed.last?.end ?? offset)
+        }
+        return ColumnSet(columns: columns, floats: floats, end: offset)
+    }
+}
+
+extension EBookLayout {
+    static func inlineLine(_ value: NSAttributedString, mode: EBookWritingMode, fonts: HBFonts?) throws -> Line {
+        guard let fonts else {
+            return makeLine(CTLineCreateWithAttributedString(value), baseline: .zero, mode: mode)
+        }
+        let text = try EBookHBText(value, embedded: [], mode: mode, resources: fonts)
+        guard let row = try text.setter(0..<value.length, extent: 1_000_000).lines.first else {
+            throw PublicationReadError.resourceLimit
+        }
+        return hbLine(row, baseline: .zero, mode: mode)
+    }
+}
+
+extension EBookLayout.Line {
+    func horizontalInk() throws -> (CGFloat, CGRect) {
+        if let line {
+            return (CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)), CTLineGetBoundsWithOptions(line, .useGlyphPathBounds))
+        }
+        guard let hb else { return (0, .null) }
+        var bounds = CGRect.null
+        try EBookHBText.paint(hb, at: .zero) { path, _ in bounds = bounds.union(path.boundingBoxOfPath) }
+        return (hb.advance, bounds.applying(CGAffineTransform(scaleX: 1, y: -1)))
+    }
+}
+
+extension EBookLayout.Line {
+    func drawEmbeddedText(in context: CGContext) {
+        if let hb { EBookHBText.draw(hb, at: baseline, in: context) }
     }
 }

@@ -17652,6 +17652,16 @@
         }
       }
     },
+    "Text Layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字排版引擎"
+          }
+        }
+      }
+    },
     "Text Size %@" : {
       "localizations" : {
         "zh-Hans" : {

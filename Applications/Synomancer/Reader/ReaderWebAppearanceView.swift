@@ -42,6 +42,10 @@ struct ReaderWebAppearanceView: View {
             }
             .disabled(!fixed && appearance.flow == .scrolled)
         }
+        Picker("Text Layout", selection: $appearance.textBackend) {
+            Text(verbatim: "Core Text").tag(ReaderWebAppearance.TextBackend.coreText)
+            Text(verbatim: "HarfBuzz").tag(ReaderWebAppearance.TextBackend.harfBuzz)
+        }
         if fixed {
             if showsFixedSpreads {
                 Picker("Page Layout", selection: $appearance.columns) {

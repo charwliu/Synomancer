@@ -6,6 +6,7 @@
 import PublicationCore
 import EBookStyles
 import CoreText
+import GraphicsCoreHB
 import Foundation
 
 /**
@@ -73,6 +74,8 @@ public enum EBookWritingMode: String, Sendable {
  * 表格书写轴、SVG 文本实例化回调以及字体嵌入回退结果。
  */
 public struct EBookTypography {
+    let usesHB: Bool
+    let embeddedFontData: [Data]
     /// @brief 竖排侧放拉丁小写降部字母的光学抬升量自定义属性键。
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
     /// @brief 标记局部元素书写模式（如固定版式、表格或横排块）的自定义属性键。
@@ -362,13 +365,13 @@ public struct EBookTypography {
     }
 
     /**
-     * @brief 已预排版完成的注音（Ruby）条目，关联正文基础文本范围与注音 `CTLine`。
+     * @brief 已预排版完成的注音（Ruby）条目，关联正文基础文本范围与注音行。
      */
     struct Ruby {
         /// @brief 原始章节注音语义描述。
         let source: EBookChapter.RubyReading
         /// @brief 已应用字体与回退的注音文本行。
-        let line: CTLine
+        let line: EBookLayout.Line
         /// @brief 基准正文字体的上升部高度。
         let baseAscent: CGFloat
         /// @brief 注音文本使用的字号（点）。
@@ -390,8 +393,8 @@ public struct EBookTypography {
         let source: Range<Int>
         /// @brief 合成行的局部索引基于该字符串，独立于正文中的占位符。
         let string: String
-        /// @brief 横排合成后的 `CTLine`。
-        let line: CTLine
+        /// @brief 横排合成后的排版行。
+        let line: EBookLayout.Line
         /// @brief 所处竖排正文的基准字号（em）。
         let em: CGFloat
         /// @brief 将合成行居中对齐到竖排中心线所需的绘制原点偏移。
@@ -828,6 +831,17 @@ public struct EBookTypography {
                 else { horizontalRanges.append(range.location..<(range.location + range.length)) }
             }
         }
+        // Share resources across annotations. In particular, avoid copying an
+        // embedded font for every reading or upright number in the chapter.
+        let inlineFonts: HBFonts?
+        if appearance.textBackend == .harfBuzz, !chapter.rubyReadings.isEmpty || !combinationScopes.isEmpty {
+            let sample = NSMutableAttributedString(attributedString: output)
+            for reading in chapter.rubyReadings {
+                let style = output.attributes(at: reading.base.lowerBound, effectiveRange: nil)
+                sample.append(NSAttributedString(string: reading.text.string, attributes: style))
+            }
+            inlineFonts = try EBookHBText(sample, embedded: embedded.resources, mode: .horizontal).fonts
+        } else { inlineFonts = nil }
         rubyGroups = try chapter.rubyReadings.map { reading in
             try Task.checkCancellation()
             let start = reading.base.lowerBound
@@ -843,7 +857,8 @@ public struct EBookTypography {
             attributes[Self.fontFamily] = output.attribute(Self.fontFamily, at: start, effectiveRange: nil)
             let annotation = NSMutableAttributedString(string: reading.text.string, attributes: attributes)
             Self.applyFontFallbacks(to: annotation)
-            return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
+            let line = try EBookLayout.inlineLine(annotation, mode: vertical ? .verticalRightToLeft : .horizontal, fonts: inlineFonts)
+            return Ruby(source: reading, line: line,
                         baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
         }
         Self.applyFontFallbacks(to: output)
@@ -851,12 +866,14 @@ public struct EBookTypography {
         try Task.checkCancellation()
         if hasVertical { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
         combinedText = if hasVertical, !combinationScopes.isEmpty {
-            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
+            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges, fonts: inlineFonts)
         } else { [] }
         if chapter.fixedMarkup {
             Self.formatSVGVerticalForms(in: output)
             Self.formatSVGVerticalForms(in: definitionOutput)
         }
+        usesHB = appearance.textBackend == .harfBuzz
+        embeddedFontData = usesHB ? embedded.resources : []
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
         // Reflowable text never instantiates SVG definitions. Release the style table here.
@@ -1058,6 +1075,7 @@ public struct EBookTypography {
         let publication: (any LayoutPublication)?
         /// @brief 资源路径到已解码 `CTFontDescriptor` 列表的缓存。
         private var descriptors: [String: [CTFontDescriptor]] = [:]
+        private(set) var resources: [Data] = []
         /// @brief 单次排版允许加载的嵌入字体剩余字节预算（初始 64 MiB）。
         private var remainingBytes = 64 * 1024 * 1024
 
@@ -1124,6 +1142,7 @@ public struct EBookTypography {
                 remainingBytes -= data.count
                 // The descriptor retains its font data, scoped to the layout without registration.
                 result = (CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor]) ?? []
+                if !result.isEmpty { resources.append(data) }
             }
             descriptors[reference.path] = result
             return result
@@ -1179,7 +1198,8 @@ public struct EBookTypography {
      * @throws 当任务被取消时抛出 `CancellationError`。
      */
     private static func combineText(in attributed: NSAttributedString, source: EBookText,
-                                    styles: [[Int]: Style], scopes: [[Int]: [Int]], excluding horizontal: [Range<Int>]) throws -> [CombinedText] {
+                                    styles: [[Int]: Style], scopes: [[Int]: [Int]], excluding horizontal: [Range<Int>],
+                                    fonts: HBFonts?) throws -> [CombinedText] {
         let text = source.string as NSString
         let runs = source.plainTextRuns()
         let owners = runs.map { Array($0.path.dropLast()) }
@@ -1206,7 +1226,7 @@ public struct EBookTypography {
                     let blanks: Set<UInt16> = [0x09, 0x0c, 0x0d, 0x20]
                     while lower < upper, blanks.contains(text.character(at: lower)) { lower += 1 }
                     while upper > lower, blanks.contains(text.character(at: upper - 1)) { upper -= 1 }
-                    if let item = combinedLine(in: attributed, range: lower..<upper) { groups.append(item) }
+                    if let item = try combinedLine(in: attributed, range: lower..<upper, fonts: fonts) { groups.append(item) }
                     start = end + 1
                 }
             case .digits(let limit):
@@ -1218,7 +1238,7 @@ public struct EBookTypography {
                     guard digit, offset - start <= limit,
                           !(start == range.lowerBound && joinedBefore && isDigit(start - 1)),
                           !(offset == range.upperBound && joinedAfter && isDigit(offset)) else { continue }
-                    if let item = combinedLine(in: attributed, range: start..<offset) { groups.append(item) }
+                    if let item = try combinedLine(in: attributed, range: start..<offset, fonts: fonts) { groups.append(item) }
                 }
             }
         }
@@ -1232,7 +1252,7 @@ public struct EBookTypography {
      * @param range 待合成文本的 UTF-16 范围。
      * @return 构建成功的 `CombinedText`；范围为空或字形墨迹边界无效时返回 `nil`。
      */
-    private static func combinedLine(in attributed: NSAttributedString, range: Range<Int>) -> CombinedText? {
+    private static func combinedLine(in attributed: NSAttributedString, range: Range<Int>, fonts: HBFonts?) throws -> CombinedText? {
         guard !range.isEmpty else { return nil }
         let text = NSMutableAttributedString(attributedString: attributed.attributedSubstring(from: NSRange(range)))
         let font = text.attribute(.init(kCTFontAttributeName as String), at: 0, effectiveRange: nil) as! CTFont
@@ -1245,9 +1265,8 @@ public struct EBookTypography {
         // A horizontal cell does not use the optical lift applied to sideways vertical runs.
         text.removeAttribute(verticalDescenderLift, range: full)
         text.addAttribute(.init(kCTVerticalFormsAttributeName as String), value: false, range: full)
-        let line = CTLineCreateWithAttributedString(text)
-        let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let line = try EBookLayout.inlineLine(text, mode: .horizontal, fonts: fonts)
+        let (advance, ink) = try line.horizontalInk()
         guard advance.isFinite, advance > 0, !ink.isEmpty, !ink.isInfinite else { return nil }
         let left = min(0, ink.minX)
         let right = max(advance, ink.maxX)

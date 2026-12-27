@@ -21,6 +21,19 @@ final class LayoutTests: XCTestCase {
         return try HBFonts(files: urls)
     }
 
+    func testEmbeddedFontData() throws {
+        let file = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Requires Helvetica") }
+        let embedded = try HBFonts(files: [], embedded: [Data(contentsOf: file)])
+        let input = try whole("office")
+        let glyphs = try embedded.shape(input, request: request()).runs.flatMap(\.glyphs)
+        XCTAssertFalse(glyphs.isEmpty)
+        let reference = try HBFonts(files: [file]).shape(input, request: request()).runs.flatMap(\.glyphs)
+        XCTAssertEqual(glyphs.map(\.id), reference.map(\.id))
+        XCTAssertThrowsError(try HBFonts(files: [], embedded: [Data()]))
+        XCTAssertThrowsError(try HBFonts(files: [], embedded: [Data("invalid".utf8)]))
+    }
+
     func testVisualOrderAndFallback() throws {
         let fonts = try fonts()
         let source = TextIndexMap("🙂aبج12z")

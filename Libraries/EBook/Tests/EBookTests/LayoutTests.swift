@@ -1295,7 +1295,7 @@ extension LayoutTests {
                                configuration: .init(viewport: CGSize(width: 480, height: 285), appearance: appearance))
     }
 
-    private func verticalTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated) throws -> EBookLayout {
+    private func verticalTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated, backend: LayoutAppearance.TextBackend = .coreText) throws -> EBookLayout {
         let rows = (1...26).map { index in
             let number = String(format: "%02d", index)
             let pair = index % 2 == 1 ? "<td rowspan='2'>批次\(number)</td>" : ""
@@ -1318,6 +1318,7 @@ extension LayoutTests {
         let book = try LayoutBook([markup], standalone: true)
         var appearance = LayoutAppearance(columns: .single)
         appearance.flow = flow
+        appearance.textBackend = backend
         appearance.theme = .paper
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
                                configuration: .init(viewport: CGSize(width: 340, height: 480), appearance: appearance))
@@ -1498,6 +1499,16 @@ extension LayoutTests {
 
     @MainActor
     func testVerticalRubySnapshots() async throws {
+        try await checkVerticalRubySnapshots(.coreText)
+    }
+
+    @MainActor
+    func testHBVerticalRubySnapshots() async throws {
+        try await checkVerticalRubySnapshots(.harfBuzz)
+    }
+
+    @MainActor
+    private func checkVerticalRubySnapshots(_ backend: LayoutAppearance.TextBackend) async throws {
         for direction in ["vertical-rl", "vertical-lr"] {
             let markup = """
             <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja"><body style="writing-mode: \(direction)">
@@ -1508,7 +1519,8 @@ extension LayoutTests {
             let book = try LayoutBook([markup], standalone: true)
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 280, height: 320), appearance: .init(columns: .single)))
+                configuration: .init(viewport: CGSize(width: 280, height: 320), appearance: .init(columns: .single, textBackend: backend)))
+            XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == backend })
             XCTAssertEqual(layout.writingMode, direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
             XCTAssertEqual(layout.pages.count, 1)
             let readings = chapter.rubyReadings
@@ -1541,6 +1553,16 @@ extension LayoutTests {
 
     @MainActor
     func testVerticalCombinedTextSnapshots() async throws {
+        try await checkVerticalCombinedTextSnapshots(.coreText)
+    }
+
+    @MainActor
+    func testHBVerticalCombinedTextSnapshots() async throws {
+        try await checkVerticalCombinedTextSnapshots(.harfBuzz)
+    }
+
+    @MainActor
+    private func checkVerticalCombinedTextSnapshots(_ backend: LayoutAppearance.TextBackend) async throws {
         for direction in ["vertical-rl", "vertical-lr"] {
             let markup = """
             <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(direction); font-size: 30px">
@@ -1553,7 +1575,8 @@ extension LayoutTests {
             let book = try LayoutBook([markup], standalone: true)
             let chapter = try book.chapter(at: 0)
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: CGSize(width: 440, height: 340), appearance: .init(columns: .single)))
+                configuration: .init(viewport: CGSize(width: 440, height: 340), appearance: .init(columns: .single, textBackend: backend)))
+            XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == backend })
             XCTAssertEqual(layout.writingMode, direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
             XCTAssertEqual(layout.pages.count, 1)
             XCTAssertEqual(layout.visibleText(onPage: 0), chapter.text.string)
@@ -1593,7 +1616,7 @@ extension LayoutTests {
         }
     }
 
-    private func mixedLayout(_ direction: String, flow: LayoutAppearance.Flow) throws -> EBookLayout {
+    private func mixedLayout(_ direction: String, flow: LayoutAppearance.Flow, backend: LayoutAppearance.TextBackend = .coreText) throws -> EBookLayout {
         let lines = (1...64).map { "<p>Entry \($0). The river meets the sea beyond the eastern hills.</p>" }.joined()
         let ending = flow == .scrolled ? "<aside>Fin.</aside>" : ""
         let markup = """
@@ -1612,6 +1635,7 @@ extension LayoutTests {
         let book = try LayoutBook([markup], standalone: true)
         var appearance = LayoutAppearance(columns: .single)
         appearance.flow = flow
+        appearance.textBackend = backend
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
                                configuration: .init(viewport: CGSize(width: 490, height: 390), appearance: appearance))
     }
@@ -3140,5 +3164,236 @@ extension LayoutTests {
             XCTAssertEqual(address.rest, "brightness(1)")
             XCTAssertEqual(address.rest.startIndex, filter.index(filter.startIndex, offsetBy: prefix.count + token.count))
         }
+    }
+}
+
+extension LayoutTests {
+    @MainActor
+    func testHBBackendSwitch() async throws {
+        let legacy = try JSONEncoder().encode(LayoutAppearance())
+        var appearance = try JSONDecoder().decode(LayoutAppearance.self, from: legacy)
+        XCTAssertEqual(appearance.textBackend, .coreText)
+        appearance.columns = .double
+        let book = try LayoutBook([String(repeating: "<p>Hello <strong>world</strong> Cafe\u{301} 你好 بالعربية.</p>", count: 24)])
+        let chapter = try book.chapter(at: 0)
+        var config = EBookLayout.Configuration(viewport: CGSize(width: 640, height: 270), appearance: appearance)
+        let original = try EBookLayout(package: book, chapter: chapter, configuration: config)
+        XCTAssertEqual(original.textBackend, .coreText)
+        config.textBackend = .harfBuzz
+        XCTAssertNotEqual(config.appearance, appearance)
+        XCTAssertEqual(try JSONDecoder().decode(LayoutAppearance.self, from: JSONEncoder().encode(config.appearance)),
+                       config.appearance)
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
+        XCTAssertEqual(layout.textBackend, .harfBuzz)
+        XCTAssertGreaterThan(layout.pages.count, 1)
+        XCTAssertEqual(layout.pages[0].columns.count, 2)
+        var offset = 0
+        for index in layout.pages.indices {
+            let range = try XCTUnwrap(layout.logicalRange(onPage: index))
+            XCTAssertEqual(range.lowerBound, offset)
+            offset = range.upperBound
+            XCTAssertTrue(layout.pages[index].columns.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
+        }
+        XCTAssertEqual(offset, chapter.text.string.utf16.count)
+        let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Hello")))
+        let rect = try XCTUnwrap(layout.selectionRects(for: range, onPage: 0).first)
+        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.minX + 0.1, y: rect.midY), onPage: 0))
+        XCTAssertEqual(hit.logicalOffset, range.lowerBound)
+        let native = EBookNativePage(layout: layout, index: 0, selection: nil, highlights: [])
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(native))
+        let system = SystemPageRenderer()
+        let pixels = try rgba(system.render(snapshot))
+        XCTAssertTrue(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 128 && pixels[$0+3] > 0 })
+        let direct = try rgba(640, 270) { canvas in
+            canvas.translateBy(x: 0, y: 270)
+            canvas.scaleBy(x: 1, y: -1)
+            system.draw(native, in: canvas)
+        }
+        assertFixedPixels(direct, pixels, label: "HarfBuzz direct and snapshot")
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: XCTUnwrap(MTLCreateSystemDefaultDevice())))
+        assertFixedPixels(try await rgba(metal.render(snapshot)), pixels, label: "HarfBuzz MVG and system")
+        config.textBackend = .coreText
+        XCTAssertEqual(config.appearance, appearance)
+        let restored = try EBookLayout(package: book, chapter: chapter, configuration: config)
+        XCTAssertEqual(restored.pages.count, original.pages.count)
+        XCTAssertEqual(restored.pages.first?.columns.first?.lines.first?.textBackend, .coreText)
+    }
+
+    func testHBVerticalRuby() throws {
+        let book = try LayoutBook(["""
+        <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja"><body style="writing-mode: vertical-rl">
+        <p>朝の<ruby>東京<rt>とうきょう</rt></ruby>を歩く。</p></body></html>
+        """], standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 280, height: 320),
+                                 appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        XCTAssertEqual(layout.textBackend, .harfBuzz)
+        let reading = try XCTUnwrap(chapter.rubyReadings.first)
+        let match = EBookChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+        let frame = try XCTUnwrap(layout.rubySearchRects(for: match, onPage: 0).first)
+        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: frame.midX, y: frame.midY), onPage: 0))
+        XCTAssertTrue(hit.isRuby)
+        XCTAssertEqual(hit.logicalOffset, reading.base.lowerBound)
+        XCTAssertNotNil(try EBookTextPageSnapshot(.init(layout: layout, index: 0, selection: reading.base)))
+    }
+
+    func testHBVerticalAndTablePagination() throws {
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 360, height: 300),
+                                                appearance: .init(columns: .single, textBackend: .harfBuzz))
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let prose = String(repeating: "<p>清晨的渡口，薄雾沿着河岸慢慢散去。</p>", count: 10)
+            let book = try LayoutBook(["""
+            <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(direction)">\(prose)</body></html>
+            """], standalone: true)
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0), configuration: config)
+            XCTAssertEqual(layout.textBackend, .harfBuzz)
+            XCTAssertGreaterThan(layout.pages.count, 1)
+            let lines = layout.pages[0].columns.flatMap(\.lines)
+            let first = try XCTUnwrap(lines.first)
+            let second = try XCTUnwrap(lines.dropFirst().first)
+            XCTAssertEqual(first.baseline.x > second.baseline.x, direction == "vertical-rl")
+            let point = CGPoint(x: first.bounds.midX, y: first.bounds.midY)
+            let hit = try XCTUnwrap(layout.hit(at: point, onPage: 0))
+            XCTAssertFalse(layout.selectionRects(for: hit.logicalOffset..<(hit.logicalOffset + 1), onPage: 0).isEmpty)
+        }
+        let rows = String(repeating: "<tr><td>Cell</td><td>Value</td></tr>", count: 32)
+        let table = try LayoutBook(["<table><tbody>\(rows)</tbody></table>"])
+        let layout = try EBookLayout(package: table, chapter: table.chapter(at: 0), configuration: config)
+        XCTAssertEqual(layout.textBackend, .harfBuzz)
+        let fragments = layout.pages.compactMap { $0.table?.fragment }
+        XCTAssertFalse(fragments.isEmpty)
+        for fragment in fragments {
+            let lines = fragment.cells.flatMap(\.lines)
+            XCTAssertFalse(lines.isEmpty)
+            XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+            let first = try XCTUnwrap(lines.first)
+            let hit = try XCTUnwrap(layout.tableHit(at: CGPoint(x: first.bounds.midX, y: first.bounds.midY), in: fragment))
+            XCTAssertTrue(fragment.source.contains(hit.logicalOffset))
+        }
+        XCTAssertGreaterThan(layout.pages.compactMap { $0.table?.fragment }.count, 1)
+    }
+}
+
+extension LayoutTests {
+    func testHBMixedAndVerticalTables() throws {
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let mixed = try mixedLayout(direction, flow: .paginated, backend: .harfBuzz)
+            let lines = mixed.pages.flatMap(\.columns).flatMap(\.lines)
+            XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+            XCTAssertTrue(lines.contains { $0.mode == .horizontal })
+            XCTAssertTrue(lines.contains { $0.mode == mixed.writingMode })
+            XCTAssertEqual(mixed.pages.indices.map { mixed.visibleText(onPage: $0) }.joined(), mixed.chapter.text.string)
+            let word = try XCTUnwrap(mixed.chapter.element(withFragment: "word")?.range)
+            let rect = try XCTUnwrap(mixed.selectionRects(for: word, onPage: 0).first)
+            let hit = try XCTUnwrap(mixed.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+            XCTAssertTrue(word.contains(hit.logicalOffset))
+            let table = try verticalTableLayout(direction, backend: .harfBuzz)
+            let cells = table.pages.compactMap(\.table).flatMap(\.fragment.cells)
+            XCTAssertTrue(cells.contains { $0.repeatHeading })
+            XCTAssertTrue(cells.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz && $0.mode == table.writingMode })
+            XCTAssertTrue(table.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
+        }
+    }
+
+    @MainActor
+    func testHBFixedLayout() async throws {
+        let size = CGSize(width: 480, height: 640)
+        let book = try LayoutBook(["""
+        <p style="position:absolute;left:80px;top:100px">Fixed <strong>text</strong></p>
+        <div style="position:absolute;left:40px;top:220px">Before <span style="display:inline-block;width:90px">box</span> after</div>
+        """], fixed: size)
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: size, appearance: .init(textBackend: .harfBuzz)))
+        let lines = layout.pages[0].columns.flatMap(\.lines)
+        XCTAssertGreaterThan(lines.count, 1)
+        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        XCTAssertNotNil(layout.fixedTextPoint(for: 0, onPage: 0))
+        let rect = try XCTUnwrap(layout.selectionRects(for: 0..<5, onPage: 0).first)
+        XCTAssertNotNil(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+        let page = EBookNativePage(layout: layout, index: 0, selection: nil)
+        let pixels = try rgba(480, 640) { context in
+            context.translateBy(x: 0, y: 640)
+            context.scaleBy(x: 1, y: -1)
+            SystemPageRenderer().draw(page, in: context)
+        }
+        XCTAssertTrue(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 128 && pixels[$0+3] > 0 })
+    }
+
+    func testHBFloatsAndSpanningFigures() throws {
+        let art = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="85"><rect width="140" height="85"/></svg>"#.utf8)
+        let prose = String(repeating: "A river flows through the city. ", count: 24)
+        for side in ["left", "right"] {
+            let book = try LayoutBook(["<p><img src='art.svg' style='float:\(side);width:100px'/>\(prose)</p>"],
+                                      images: ["art.svg": art])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: CGSize(width: 420, height: 390),
+                                     appearance: .init(columns: .single, textBackend: .harfBuzz)))
+            let image = try XCTUnwrap(layout.pages.first?.floatingImages.first)
+            let lines = layout.pages[0].columns.flatMap(\.lines)
+            XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+            XCTAssertTrue(lines.contains { $0.bounds.minY < image.rect.maxY })
+            XCTAssertTrue(lines.contains { $0.bounds.minY > image.rect.maxY })
+            XCTAssertFalse(lines.contains { $0.bounds.intersects(image.rect.insetBy(dx: 1, dy: 1)) })
+        }
+        let book = try LayoutBook(["<p>Before</p><figure style='column-span:all'><img src='art.svg'/><figcaption>Caption</figcaption></figure><p>\(prose)</p>"],
+                                  images: ["art.svg": art])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 680, height: 410),
+                                 appearance: .init(columns: .double, textBackend: .harfBuzz)))
+        XCTAssertEqual(layout.pages.flatMap(\.spanningImages).count, 1)
+        XCTAssertTrue(layout.pages.flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
+    }
+}
+
+extension LayoutTests {
+    @MainActor
+    func testHBFixedSVGText() async throws {
+        let size = CGSize(width: 240, height: 240)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="240" height="240">
+        <text x="120" y="80" font-size="24" text-anchor="middle">Book</text>
+        <text x="12" y="165">River <tspan x="110" y="180">bank</tspan></text></svg>
+        """
+        let book = try LayoutBook([svg], fixed: size, standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(textBackend: .harfBuzz)))
+        let lines = layout.pages[0].columns.flatMap(\.lines)
+        XCTAssertGreaterThanOrEqual(lines.count, 3)
+        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Book")))
+        let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        XCTAssertFalse(rect.isEmpty)
+        XCTAssertEqual(rect.midX, 120, accuracy: 2)
+        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
+        XCTAssertTrue(range.contains(hit.logicalOffset))
+        let pixels = try rgba(240, 240) { context in
+            context.translateBy(x: 0, y: 240)
+            context.scaleBy(x: 1, y: -1)
+            SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: context)
+        }
+        XCTAssertTrue(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 128 && pixels[$0 + 3] > 0 })
+    }
+
+    func testHBFloatCaptionAndClearance() throws {
+        let image = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80"/></svg>"#.utf8)
+        let book = try LayoutBook(["""
+        <figure style="float:left;width:135px"><img src="art.svg"/><figcaption>River</figcaption></figure>
+        <p>Near the shore.</p><p style="clear:both">Below the picture.</p>
+        """], images: ["art.svg": image])
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 480, height: 420),
+                                 appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let placed = try XCTUnwrap(layout.pages.first?.floatingImages.first)
+        let caption = try XCTUnwrap(layout.pages[0].columns.flatMap(\.lines).first {
+            $0.bounds.midY > placed.rect.maxY && placed.exclusion.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
+        })
+        XCTAssertEqual(caption.textBackend, .harfBuzz)
+        XCTAssertGreaterThanOrEqual(caption.bounds.minY, placed.rect.maxY)
+        let word = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "Below")))
+        let rect = try XCTUnwrap(layout.selectionRects(for: word, onPage: 0).first)
+        XCTAssertGreaterThanOrEqual(rect.minY, placed.exclusion.maxY - 1)
     }
 }

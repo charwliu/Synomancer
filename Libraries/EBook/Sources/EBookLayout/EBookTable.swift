@@ -775,24 +775,29 @@ public struct EBookTableLayout {
     init(table: EBookTable, text: NSAttributedString, chapter: EBookChapter, css: EBookCSS,
          width available: CGFloat, fitColumn: Bool,
          axes: EBookTableAxes = .init(mode: .horizontal, rightToLeft: false),
-         layoutRange: (Range<Int>) -> Range<Int>) throws {
+         hb: EBookHBText? = nil, layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
         self.axes = axes
-        let typesetter = CTTypesetterCreateWithAttributedString(text)
-        let verticalSetter = axes.vertical ? CTFramesetterCreateWithAttributedString(text) : nil
+        let typesetter = hb == nil ? CTTypesetterCreateWithAttributedString(text) : nil
+        let verticalSetter = hb == nil && axes.vertical ? CTFramesetterCreateWithAttributedString(text) : nil
         let string = text.string as NSString
         let reading = chapter.text.string as NSString
         let padding = self.padding
         let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
-                                     vertical: axes.vertical, layoutRange: layoutRange) { _ in 2 * padding }
+                                     vertical: axes.vertical, hb: hb, layoutRange: layoutRange) { _ in 2 * padding }
         let inline = x.last!
         func lines(_ element: EBookChapter.Element, extent: CGFloat, alignment: CGFloat) throws
             -> (lines: [EBookLayout.Line], block: CGFloat) {
             let range = layoutRange(element.range)
+            if let hb {
+                return try EBookLayout.hbCell(hb, range: range, extent: extent - 2 * padding,
+                                             mode: axes.mode, alignment: alignment)
+            }
             if let verticalSetter {
                 return try EBookLayout.verticalTableLines(verticalSetter, text: string, range: range,
                                                                inline: max(1, extent - 2 * padding), mode: axes.mode)
             }
+            guard let typesetter else { throw PublicationReadError.resourceLimit }
             let laidOut = try Self.lines(in: range, using: typesetter, string: string,
                                          width: extent - 2 * padding, text: text, alignment: alignment)
             return (laidOut, laidOut.last?.bounds.maxY ?? 0)
@@ -877,7 +882,7 @@ public struct EBookTableLayout {
      */
     static func columnEdges(for table: EBookTable, text: NSAttributedString, css: EBookCSS,
                             available: CGFloat, fitColumn: Bool, fixed: Bool = false, vertical: Bool = false,
-                            authoredWidth: CGFloat? = nil, inlineSpacing: CGFloat = 0,
+                            authoredWidth: CGFloat? = nil, inlineSpacing: CGFloat = 0, hb: EBookHBText? = nil,
                             layoutRange: (Range<Int>) -> Range<Int>,
                             mediaWidth: (EBookChapter.Element) -> CGFloat = { _ in 0 },
                             horizontalPadding: (EBookTable.Cell) -> CGFloat) throws -> [CGFloat] {
@@ -901,7 +906,7 @@ public struct EBookTableLayout {
             let style = css.declarations(for: cell.element)
             let padding = horizontalPadding(cell)
             let range = layoutRange(cell.element.range)
-            let metrics = measure(range, text: text, string: string,
+            let metrics = try measure(range, text: text, string: string, hb: hb,
                                   minimumTrack: minimumTrack, padding: padding)
             let minimumGlyph: CGFloat
             if vertical, !range.isEmpty,
@@ -1127,21 +1132,26 @@ public struct EBookTableLayout {
      * @return 包含最小宽度与首选宽度的 `CellMeasure`。
      */
     private static func measure(_ range: Range<Int>, text: NSAttributedString, string: NSString,
-                                minimumTrack: CGFloat, padding: CGFloat) -> CellMeasure {
+                                hb: EBookHBText?, minimumTrack: CGFloat, padding: CGFloat) throws -> CellMeasure {
         guard !range.isEmpty else { return CellMeasure(minimum: minimumTrack, preferred: minimumTrack) }
         let value = string.substring(with: NSRange(range))
         let sample = String(value.prefix(512))
         let attributes = text.attributes(at: range.lowerBound, effectiveRange: nil)
         let clean = attributes.filter { $0.key.rawValue != kCTRunDelegateAttributeName as String }
-        func measure(_ value: String) -> CGFloat {
+        func measure(_ part: Substring) throws -> CGFloat {
+            if let hb {
+                let start = range.lowerBound + part.startIndex.utf16Offset(in: sample)
+                return try hb.measure(start..<(start + part.utf16.count), extent: 1_000_000).width
+            }
+            let value = String(part)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: clean))
             return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         }
         let tokens = sample.split(whereSeparator: { character in
             character.isWhitespace || character.unicodeScalars.contains { (0x2e80...0x9fff).contains($0.value) }
         })
-        let widest = tokens.map { measure(String($0.prefix(48))) }.max() ?? 0
-        let natural = sample.split(separator: "\n").map { measure(String($0)) }.max() ?? 0
+        let widest = try tokens.map { try measure($0.prefix(48)) }.max() ?? 0
+        let natural = try sample.split(separator: "\n").map { try measure($0) }.max() ?? 0
         let minimum = max(minimumTrack, min(220, widest + padding))
         return CellMeasure(minimum: minimum, preferred: max(minimum, min(260, natural + padding)))
     }

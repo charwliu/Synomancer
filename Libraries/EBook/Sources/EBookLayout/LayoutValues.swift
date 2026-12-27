@@ -10,6 +10,18 @@ import Foundation
  * @brief 描述电子书排版的阅读外观与版式偏好设置。
  */
 public struct LayoutAppearance: Codable, Equatable, Sendable {
+    public enum TextBackend: String, Codable, Sendable {
+        case coreText
+        case harfBuzz
+    }
+
+    // Missing in existing per-book settings. Canonicalize the default for cache equality.
+    private var textLayoutBackend: TextBackend?
+    public var textBackend: TextBackend {
+        get { textLayoutBackend ?? .coreText }
+        set { textLayoutBackend = newValue == .coreText ? nil : newValue }
+    }
+
     /**
      * @brief 阅读配色主题模式。
      */
@@ -153,7 +165,7 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
     public init(theme: Theme = .light, flow: Flow = .paginated, font: Font = .publication, textSize: Int = 100,
                 lineSpacing: LineSpacing = .publication, letterSpacing: LetterSpacing = .publication,
                 margins: Margins = .publication, columns: Columns = .automatic, fixedZoom: FixedZoom = .fitPage,
-                pageTurnEffect: PageTurnEffect? = nil) {
+                pageTurnEffect: PageTurnEffect? = nil, textBackend: TextBackend = .coreText) {
         self.theme = theme
         self.flow = flow
         self.font = font
@@ -164,6 +176,7 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
         self.columns = columns
         self.fixedZoom = fixedZoom
         self.pageTurnEffect = pageTurnEffect
+        self.textBackend = textBackend
     }
 
     /// @brief 当前选用的配色主题。

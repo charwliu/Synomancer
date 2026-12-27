@@ -409,7 +409,7 @@ XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前
 
 ### 分页和相邻章节
 
-**重排与固定版式。** Swift 排版层将段落转换为带属性文本，使用 Core Text 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，文字单元格仍由 Core Text 排版。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖[文字规范](#文字与注音)中的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[Apple Core Text 排版指南](https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/LayoutOperations/LayoutOperations.html)
+**重排与固定版式。** Swift 排版层将段落转换为带属性文本，由阅读设置选择 Core Text 或 GraphicsCoreHB 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，表格单元格、图注和固定页文本框沿用同一排版后端。HB 使用栏位减去浮动排斥区域后的路径排版，并将局部字形位置映射回章节 UTF-16 索引。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖[文字规范](#文字与注音)中的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[Apple Core Text 排版指南](https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/LayoutOperations/LayoutOperations.html)
 
 **连续滚动。** 原生重排阅读器预排相邻线性章节，在同一滚动区域中双向接续。每章末页只保留有内容的区域和页边距。横排沿纵向滚动，竖排沿列的阅读方向横向滚动。续读记录视口中主要可见页的首个可见正文位置。重新打开、按锚点跳转或重排时，将对应的正文行定位到阅读方向的视口起始边。相邻章节异步载入时，按实际绘制的页面坐标校准位置，用户开始滚动后交还位置控制。找不到正文行的图像或表格位置沿用页级定位。滚到全书最后一个线性章节的实际末端才记为已读，竖排从右向左时书末位于视口左侧。
 

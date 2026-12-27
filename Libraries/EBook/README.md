@@ -12,6 +12,12 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
 
+## 正文排版后端
+
+通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。默认值和旧版阅读设置均使用 `.coreText`。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
+
+选择 HB 后，流式正文、固定页文本框、表格、横竖混排块、浮动图注、跨栏插图、Ruby 和纵中横共用 HB 排版和命中几何。浮动区域由 HB 路径排版避让。字体发现和样式转换仍使用 Apple 字体接口。复杂页面可能使用系统绘制器，绘制器沿用已排好的字形。可通过 `layout.textBackend` 或 `line.textBackend` 查询实际后端。
+
 ## 验证
 
 在本目录运行包测试，模拟器名称可按本机配置替换。
