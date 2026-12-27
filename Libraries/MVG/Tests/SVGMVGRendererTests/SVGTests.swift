@@ -197,7 +197,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testHarfBuzzSynthesizesBoldForTheItalicFaceThatCoversEachGlyph() throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "FontSelection", withExtension: "ttc",
                                                    subdirectory: "Fixtures"))
-        let fonts = try HarfBuzzFonts(files: [font])
+        let fonts = try HBFonts(files: [font])
         func shape(_ text: String, face: String?, weight: Double) throws -> TextBlob {
             let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
             return try fonts.shape(input, request: FontRequest(

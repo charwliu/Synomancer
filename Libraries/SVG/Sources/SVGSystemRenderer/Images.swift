@@ -28,15 +28,6 @@ func bitmap(_ width: Int, _ height: Int) throws -> CGContext {
     return context
 }
 
-extension SVGCoreTextProvider: SVGImageDecoder {
-    /// @brief 标识当前解码器关联的字体注册表作用域，用于区分图像缓存归属。
-    package var imageScope: SIMD2<UInt64> { registry.scope }
-
-    package func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
-        try decodeSVGImage(bytes, type: type, id: id, maxPixels: maxPixels)
-    }
-}
-
 #if canImport(GraphicsCoreHB)
 extension SVGHarfBuzzProvider: SVGImageDecoder {
     package func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
@@ -55,7 +46,7 @@ extension SVGHarfBuzzProvider: SVGImageDecoder {
  * @return 已应用 EXIF 方向变换并转换为正向预乘 RGBA8 布局的 `ImageResource`。
  * @throws 当任务被取消时抛出 `CancellationError`；格式不受支持时抛出 `SVGError.unsupported`；图像无效或元数据不匹配时抛出 `SVGError.invalidDocument`；像素尺寸超限时抛出 `SVGError.limitExceeded`。
  */
-private func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
+package func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
     try Task.checkCancellation()
     let uti: String
     if bytes.starts(with: [137,80,78,71,13,10,26,10]) { uti = "public.png" }

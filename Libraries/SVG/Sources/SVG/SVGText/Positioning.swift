@@ -183,8 +183,8 @@ extension SVGTextRequest {
         let fontScales = try shaped.sizeAdjustScales(fontSizeAdjust)
         let vertical = font.orientation != .horizontal
         var pen = 0.0
-        var nativeVerticalPens = vertical ? original.runs.map { run -> Double? in
-            run.orientation != .horizontal && run.glyphs.contains { $0.advance.y != 0 && $0.advance.x == 0 } ? 0 : nil
+        let nativeVertical = vertical ? original.runs.map { run in
+            run.orientation != .horizontal && run.glyphs.contains { $0.advance.y != 0 && $0.advance.x == 0 }
         } : []
         var baselines: [Affine2D] = []
         var decorationSpacing: [Double] = []
@@ -276,9 +276,7 @@ extension SVGTextRequest {
                 shift = (metrics.ascent - metrics.descent) * fontSize / 2
             }
             let cross = (vertical ? -x : y) + shift - normalShift
-            let nativePen = vertical ? nativeVerticalPens[c.runIndex] : nil
-            let base = nativePen ?? pen
-            if nativePen != nil { nativeVerticalPens[c.runIndex] = base + unadjustedWidth }
+            let base = pen
             pen += unadjustedWidth
             guard adjust.scale > 0, fontSize > 0 else { continue }
             let rotation = p?.radians ?? 0
@@ -329,7 +327,7 @@ extension SVGTextRequest {
                 ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: 0)
                 : Affine2D(translationX: -first.position.x * fontScale, y: 0)
             var placement = offset
-            if upright && nativePen == nil && first.position.x == 0 {
+            if upright && !(vertical && nativeVertical[c.runIndex]) && first.position.x == 0 {
                 // Faces lacking a horizontal vertical-origin inset.
                 placement = Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: fontSize / 2)
             }

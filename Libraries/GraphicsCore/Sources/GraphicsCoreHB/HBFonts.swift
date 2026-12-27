@@ -5,7 +5,7 @@ import Foundation
 import ImageIO
 
 /// A collection of application-supplied OpenType fonts. It does not register system fonts.
-public struct HarfBuzzFonts: FontResources {
+public struct HBFonts: FontResources {
     public let scope: SIMD2<UInt64>
     private let faces: [FontID: OpenTypeFace]
     private let ordered: [OpenTypeFace]
@@ -349,7 +349,7 @@ private enum CJKFallback {
     }
 }
 
-extension HarfBuzzFonts {
+extension HBFonts {
     /// Shapes a text range with the supplied faces, selecting fallback at grapheme boundaries.
     public func shape(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
         guard let blob = try shape(input, request: request, primaryFamilyOnly: false) else {
@@ -365,16 +365,25 @@ extension HarfBuzzFonts {
         return try shape(input, request: request, primaryFamilyOnly: true)
     }
 
-    private func shape(_ input: GraphicsCore.TextRange, request: FontRequest, primaryFamilyOnly: Bool) throws -> TextBlob? {
+    private struct Segment {
+        let face: OpenTypeFace?
+        let style: HBTextStyle
+        var bytes: Range<Int>
+        let level: UInt8
+        let visual: Int32
+        var script: hb_script_t?
+    }
+
+    private func select(_ text: String, style: HBTextStyle, byteStart: Int, unitStart: Int,
+                        order: VisualOrder?, primaryFamilyOnly: Bool, typesetting: Bool,
+                        containsKana: Bool) throws -> [Segment]? {
+        let request = style.font
         let familyNames = request.descriptor.families.map { $0.lowercased() }
         let families = primaryFamilyOnly ? familyNames.prefix(1) : familyNames[...]
         let candidates = primaryFamilyOnly
             ? ordered.filter { face in families.contains(where: face.names.contains) }
             : ordered
         if primaryFamilyOnly && candidates.isEmpty { return nil }
-        let source = input.source
-        let bounds = try source.convert(input, to: .utf8).bounds
-        let text = String(decoding: Array(source.text.utf8).dropFirst(bounds.lowerBound).prefix(bounds.count), as: UTF8.self)
         let italic: Bool
         switch request.style {
         case .normal: italic = false
@@ -453,36 +462,32 @@ extension HarfBuzzFonts {
             appendExactMatches(for: family)
         }
         guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
-        let suffix = CJKFallback.familySuffix(for: request.language, containsKana: text.contains(where: CJKFallback.containsKana))
+        let suffix = CJKFallback.familySuffix(for: request.language, containsKana: containsKana)
         let japanese = suffix == "jp"
         let localized = CJKFallback.preferredFamilies(suffix: suffix)
             .flatMap { family in fallback.filter { $0.names.contains(family) } }
-        var segments: [(OpenTypeFace, Range<Int>)] = []
-        var offset = 0
+        var segments: [Segment] = []
+        var unit = unitStart
+        var inherited: hb_script_t?
+        var offset = byteStart
+        var instances: [FontID: OpenTypeFace] = [:]
         for character in text {
             let end = offset + String(character).utf8.count
+            let level = order?.levels[unit] ?? 0
+            if style.attachment != nil || (typesetting && character == "\t") {
+                segments.append(Segment(face: nil, style: style, bytes: offset..<end, level: level,
+                                        visual: order?.indices[unit] ?? 0, script: nil))
+                offset = end
+                unit += character.utf16.count
+                continue
+            }
             let requestedFace = requested.first { $0.covers(character) }
             if primaryFamilyOnly && requestedFace == nil { return nil }
-            let face = requestedFace
+            let baseFace = requestedFace
                 ?? (CJKFallback.usesLocalizedFace(character, japanese: japanese)
                     ? localized.first { $0.covers(character) } : nil)
                 ?? fallback.first { $0.covers(character) }
                 ?? primary
-            if let last = segments.last, last.0 === face {
-                segments[segments.count - 1].1 = last.1.lowerBound..<end
-            } else {
-                segments.append((face, offset..<end))
-            }
-            offset = end
-        }
-
-        let utf8 = Array(text.utf8)
-        guard utf8.count <= Int(Int32.max) else { throw FontError.limitExceeded }
-        var runs: [GlyphRun] = []
-        var clusters: [GlyphCluster] = []
-        var instances: [FontID: OpenTypeFace] = [:]
-        for (baseFace, segment) in segments {
-            try Task.checkCancellation()
             let face: OpenTypeFace
             if let instance = instances[baseFace.id] {
                 face = instance
@@ -491,6 +496,128 @@ extension HarfBuzzFonts {
                                              embolden: embolden[baseFace.id, default: 0])
                 instances[baseFace.id] = face
             }
+            if segments.last?.level != level { inherited = nil }
+            if request.script == nil, let script = character.unicodeScalars.lazy.map({
+                hb_unicode_script(hb_unicode_funcs_get_default(), $0.value)
+            }).first(where: { $0 != HB_SCRIPT_COMMON && $0 != HB_SCRIPT_INHERITED && $0 != HB_SCRIPT_UNKNOWN }) {
+                inherited = script
+            }
+            if let last = segments.last, last.face === face, last.level == level,
+               last.script == nil || last.script == inherited {
+                segments[segments.count - 1].bytes = last.bytes.lowerBound..<end
+                segments[segments.count - 1].script = inherited
+            } else {
+                segments.append(Segment(face: face, style: style, bytes: offset..<end, level: level,
+                                        visual: order?.indices[unit] ?? 0, script: inherited))
+            }
+            offset = end
+            unit += character.utf16.count
+        }
+        return segments
+    }
+
+    private func shape(_ input: GraphicsCore.TextRange, request: FontRequest,
+                       primaryFamilyOnly: Bool) throws -> TextBlob? {
+        let style = HBTextStyle(font: request)
+        let styled = try StyledInput(input, base: style, overrides: [])
+        return try compose(input, styled: styled, primaryFamilyOnly: primaryFamilyOnly).map(\.blob)
+    }
+
+    func compose(_ input: GraphicsCore.TextRange, styled: StyledInput, primaryFamilyOnly: Bool = false,
+                 order: VisualOrder? = nil, paragraph: HBParagraphStyle? = nil,
+                 expansion: [Int: Double] = [:], insets: [Int: HBInsets] = [:],
+                 initialAdvance: Double = 0) throws -> ComposedLine? {
+        let request = styled.base.font
+        let source = input.source
+        let bounds = try source.convert(input, to: .utf8).bounds
+        let text = try input.substring()
+        let vertical = request.orientation != .horizontal
+        let order = try order ?? (vertical || text.isEmpty ? nil :
+            VisualOrder.paragraph(text, direction: .natural) { resolve in
+                try resolve(0..<text.utf16.count)
+            })
+        let units = try source.convert(input, to: .utf16).bounds
+        var segments: [Segment] = []
+        let containsKana = text.contains(where: CJKFallback.containsKana)
+        for span in styled.starting(at: units.lowerBound) {
+            if span.range.bounds.lowerBound >= units.upperBound { break }
+            let part = try source.range(span.range.bounds.clamped(to: units), in: .utf16)
+            let byteStart = try source.convert(part, to: .utf8).bounds.lowerBound - bounds.lowerBound
+            let content = try part.bounds == units ? text : part.substring()
+            guard let items = try select(content, style: span.style, byteStart: byteStart,
+                                         unitStart: part.bounds.lowerBound - units.lowerBound,
+                                         order: vertical ? nil : order, primaryFamilyOnly: primaryFamilyOnly,
+                                         typesetting: paragraph != nil, containsKana: containsKana) else { return nil }
+            segments += items
+        }
+        if !vertical { segments.sort { $0.visual < $1.visual } }
+
+        let utf8 = Array(text.utf8)
+        guard utf8.count <= Int(Int32.max) else { throw FontError.limitExceeded }
+        var runs: [GlyphRun] = []
+        var clusters: [GlyphCluster] = []
+        var variants: [FontID: OpenTypeFace] = [:]
+        var pen = Point2D(x: vertical ? 0 : initialAdvance, y: vertical ? initialAdvance : 0)
+        var carets: [TextCaret] = []
+        var fragments: [HBFragment] = []
+        func point(_ along: Double, _ cross: Double) -> Point2D {
+            vertical ? Point2D(x: cross, y: along) : Point2D(x: along, y: cross)
+        }
+        func inline() -> Double { vertical ? pen.y : pen.x }
+        for item in segments {
+            try Task.checkCancellation()
+            let segment = item.bytes, style = item.style, request = style.font
+            let cross = -style.baselineOffset
+            let bytes = try source.range((bounds.lowerBound + segment.lowerBound)..<(bounds.lowerBound + segment.upperBound),
+                                         in: .utf8)
+            let span = try source.convert(bytes, to: input.unit)
+            let inset = insets[span.bounds.lowerBound] ?? HBInsets()
+            let startPen = inline() + inset.before, firstCaret = carets.count
+            pen = point(startPen, cross)
+            func fragment(_ ascent: Double, _ descent: Double, run: Int?) throws {
+                let advance = inline() - startPen
+                let height = ascent + descent
+                guard advance.isFinite, height.isFinite, height >= 0, (cross - ascent).isFinite,
+                      (cross + descent).isFinite else { throw FontError.invalidRun }
+                let size = Size2D(width: vertical ? height : advance, height: vertical ? advance : height)
+                let rect = Rect2D(origin: point(startPen, cross - ascent), size: size)
+                func decoration(_ underline: Bool) -> Rect2D? {
+                    guard let face = item.face else { return nil }
+                    func metric(_ tag: hb_ot_metrics_tag_t) -> Double {
+                        var value: hb_position_t = 0
+                        hb_ot_metrics_get_position_with_fallback(face.font, tag, &value)
+                        return Double(value) * request.size / face.scale
+                    }
+                    let thickness = abs(metric(underline ? HB_OT_METRICS_TAG_UNDERLINE_SIZE
+                                                         : HB_OT_METRICS_TAG_STRIKEOUT_SIZE))
+                    let offset = metric(underline ? HB_OT_METRICS_TAG_UNDERLINE_OFFSET
+                                                  : HB_OT_METRICS_TAG_STRIKEOUT_OFFSET)
+                    let center = vertical ? (underline ? request.size / 2 : 0) : -offset
+                    let size = Size2D(width: vertical ? thickness : advance, height: vertical ? advance : thickness)
+                    return Rect2D(origin: point(startPen, cross + center - thickness / 2), size: size)
+                }
+                fragments.append(HBFragment(range: span, style: style, runIndex: run, bounds: rect,
+                    underlineBounds: style.underline ? decoration(true) : nil,
+                    strikethroughBounds: style.strikethrough ? decoration(false) : nil,
+                    caretRange: firstCaret..<carets.count))
+            }
+            guard let face = item.face else {
+                guard let paragraph else { throw FontError.invalidRun }
+                let object = style.attachment
+                let advance = object?.advance ?? paragraph.tabAdvance(at: startPen)
+                let rtl = !vertical && item.level % 2 == 1
+                let end = point(startPen + advance, cross)
+                let lo = span.bounds.lowerBound, hi = span.bounds.upperBound
+                carets.append(TextCaret(point: try source.range(lo..<lo, in: input.unit),
+                                        affinity: .downstream, position: rtl ? end : pen))
+                carets.append(TextCaret(point: try source.range(hi..<hi, in: input.unit),
+                                        affinity: .upstream, position: rtl ? pen : end))
+                pen = end
+                try fragment(object?.ascent ?? request.size / 2, object?.descent ?? request.size / 2, run: nil)
+                continue
+            }
+            if faces[face.id] == nil { variants[face.id] = face }
+            let rtl = !vertical && item.level % 2 == 1
             guard let buffer = hb_buffer_create() else {
                 throw FontError.limitExceeded
             }
@@ -504,8 +631,10 @@ extension HarfBuzzFonts {
             }
             if let script = request.script {
                 hb_buffer_set_script(buffer, hb_script_from_string(script, -1))
+            } else if let script = item.script {
+                hb_buffer_set_script(buffer, script)
             }
-            if request.orientation != .horizontal { hb_buffer_set_direction(buffer, HB_DIRECTION_TTB) }
+            hb_buffer_set_direction(buffer, vertical ? HB_DIRECTION_TTB : (rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR))
             hb_buffer_guess_segment_properties(buffer)
             let features = request.features.values.sorted { $0.key < $1.key }.map { tag, value in
                 hb_feature_t(tag: hb_tag_from_string(tag, -1), value: UInt32(clamping: value), start: 0, end: .max)
@@ -518,9 +647,9 @@ extension HarfBuzzFonts {
             let ends = Dictionary(uniqueKeysWithValues: zip(starts, starts.dropFirst() + [segment.upperBound]))
             var glyphs: [PositionedGlyph] = []
             let scale = request.size / face.scale
-            var pen = Point2D(x: 0, y: 0)
             var index = 0
             while index < Int(count) {
+                let origin = pen
                 let first = index
                 let start = Int(info[index].cluster)
                 repeat {
@@ -534,14 +663,74 @@ extension HarfBuzzFonts {
                 } while index < Int(count) && Int(info[index].cluster) == start
                 guard let end = ends[start] else { throw FontError.invalidRun }
                 let range = try source.range((bounds.lowerBound + start)..<(bounds.lowerBound + end), in: .utf8)
-                clusters.append(GlyphCluster(source: try source.convert(range, to: input.unit),
+                let span = try source.convert(range, to: input.unit)
+                let extra = style.tracking + (expansion[span.bounds.lowerBound] ?? 0)
+                if extra != 0 {
+                    let last = glyphs[index - 1]
+                    let delta = max(extra, (vertical ? origin.y : origin.x) - inline())
+                    let advance = point((vertical ? last.advance.y : last.advance.x) + delta,
+                                        vertical ? last.advance.x : last.advance.y)
+                    glyphs[index - 1] = PositionedGlyph(id: last.id, position: last.position, advance: advance)
+                    pen = point(inline() + delta, cross)
+                }
+                try carets.appendStops(for: span, from: origin, to: pen,
+                                       direction: hb_buffer_get_direction(buffer), font: face.font,
+                                       glyph: index == first + 1 ? glyphs[first] : nil, scale: scale)
+                clusters.append(GlyphCluster(source: span,
                                              runIndex: runs.count, glyphRange: first..<index))
             }
+            if paragraph != nil {
+                if vertical {
+                    try fragment(request.size / 2, request.size / 2, run: runs.count)
+                } else {
+                    var metrics = hb_font_extents_t()
+                    guard hb_font_get_h_extents(face.font, &metrics) != 0 else { throw FontError.invalidResource }
+                    try fragment(Double(metrics.ascender) * scale, -Double(metrics.descender) * scale, run: runs.count)
+                }
+            }
+            pen = point(inline() + inset.after, cross)
             runs.append(try GlyphRun(font: face.id, fontSize: request.size, glyphs: glyphs,
                 orientation: request.orientation, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)))
         }
-        let variants = instances.values.filter { faces[$0.id] == nil }
-        let resources = variants.isEmpty ? self : Self(base: self, variants: variants)
-        return try TextBlob(mapping: TextMapping(runs: runs, coverage: input, clusters: clusters, carets: []), fonts: resources)
+        let resources = variants.isEmpty ? self : Self(base: self, variants: Array(variants.values))
+        let mapping = try TextMapping(runs: runs, coverage: input, clusters: clusters, carets: carets)
+        return try ComposedLine(blob: TextBlob(mapping: mapping, fonts: resources),
+                                fragments: fragments, advance: inline())
+    }
+}
+
+private extension Array where Element == TextCaret {
+    mutating func appendStops(for span: GraphicsCore.TextRange, from start: Point2D, to end: Point2D,
+                              direction: hb_direction_t, font: OpaquePointer, glyph: PositionedGlyph?,
+                              scale: Double) throws {
+        let source = span.source
+        let parts = try source.graphemes(overlapping: span)
+        let rtl = direction == HB_DIRECTION_RTL
+        var edges = [(span.bounds.lowerBound, rtl ? end : start)]
+        // Only expose internal stops if GDEF supplies an unambiguous coordinate
+        // for every internal grapheme boundary. Otherwise keep the cluster atomic.
+        if parts.count > 1, let glyph {
+            var count = UInt32(parts.count - 1)
+            var offsets = [hb_position_t](repeating: 0, count: Int(count))
+            let total = hb_ot_layout_get_ligature_carets(font, direction, glyph.id.value, 0, &count, &offsets)
+            if total == offsets.count, count == total {
+                let vertical = direction == HB_DIRECTION_TTB
+                let positions = offsets.map {
+                    vertical ? glyph.position.y - Double($0) * scale : glyph.position.x + Double($0) * scale
+                }.sorted(by: rtl ? (>) : (<))
+                for (part, value) in zip(parts, positions) {
+                    let point = vertical ? Point2D(x: start.x, y: value) : Point2D(x: value, y: start.y)
+                    edges.append((part.bounds.upperBound, point))
+                }
+            }
+        }
+        edges.append((span.bounds.upperBound, rtl ? start : end))
+        for (a, b) in zip(edges, edges.dropFirst()) {
+            for (edge, affinity) in [(a, TextAffinity.downstream), (b, .upstream)] {
+                let point = try source.range(edge.0..<edge.0, in: span.unit)
+                guard try source.caret(at: point, affinity: affinity) == point else { continue }
+                append(TextCaret(point: point, affinity: affinity, position: edge.1))
+            }
+        }
     }
 }

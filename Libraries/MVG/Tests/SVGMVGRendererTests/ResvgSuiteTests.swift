@@ -921,7 +921,7 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func japaneseFallbackReference(_ actual: SVGScene, suiteFont: URL, appleFonts: [URL]?) throws -> Data {
-        let fonts = try HarfBuzzFonts(files: appleFonts ?? [suiteFont])
+        let fonts = try HBFonts(files: appleFonts ?? [suiteFont])
         let faces = appleFonts == nil ? Array(repeating: "Mplus1p-Regular", count: 3)
             : ["PingFangSC-Regular", "HiraginoSans-W3", "PingFangTC-Regular"]
         let text = "刃直海角骨入"
@@ -1607,7 +1607,7 @@ final class ResvgSuiteTests: XCTestCase {
         return results
     }
 
-    private func shaped(_ string: String, fonts: HarfBuzzFonts, families: [String] = ["Noto Sans"],
+    private func shaped(_ string: String, fonts: HBFonts, families: [String] = ["Noto Sans"],
                         face: String? = nil, weight: Double = 400, style: FontStyle = .normal,
                         language: String? = nil) throws -> TextBlob {
         let range = try TextIndexMap(string).range(0..<string.utf8.count, in: .utf8)
@@ -1618,7 +1618,7 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func checkHarfBuzzBoldItalic(_ files: [URL], hasRealFace: Bool) throws {
-        let fonts = try HarfBuzzFonts(files: files)
+        let fonts = try HBFonts(files: files)
         let boldItalic = try shaped("Text", fonts: fonts, weight: 700, style: .italic)
         let boldRun = try XCTUnwrap(boldItalic.runs.first)
         if hasRealFace {
@@ -1648,7 +1648,7 @@ final class ResvgSuiteTests: XCTestCase {
     }
 
     private func checkHarfBuzzJapaneseFallback(_ files: [URL]) throws {
-        let fonts = try HarfBuzzFonts(files: files)
+        let fonts = try HBFonts(files: files)
         let japanese = try shaped("漢カー", fonts: fonts, families: ["Hiragino Sans"], language: "ja")
         let inferred = try shaped("漢カー", fonts: fonts)
         let explicit = try shaped("漢カー", fonts: fonts, language: "ja-JP")

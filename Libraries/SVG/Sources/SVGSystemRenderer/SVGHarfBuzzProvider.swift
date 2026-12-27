@@ -7,11 +7,11 @@ import SVG
 /// SVG text layout using application-supplied fonts and HarfBuzz's native OpenType backend.
 public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
     package var imageScope: SIMD2<UInt64> { fonts.scope }
-    private let fonts: HarfBuzzFonts
+    private let fonts: HBFonts
     private let genericFamilies: [String: String]
 
     public init(fontFiles: [URL], genericFamilies: [String: String] = [:]) throws {
-        fonts = try HarfBuzzFonts(files: fontFiles)
+        fonts = try HBFonts(files: fontFiles)
         self.genericFamilies = genericFamilies
     }
 

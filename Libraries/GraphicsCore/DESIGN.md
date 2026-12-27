@@ -10,7 +10,83 @@
 
 目标为一个包提供三个独立产品及同名 Target。GraphicsCore 使用 Swift 标准库和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
-GraphicsCoreHB 是额外的可选塑形产品，使用包内 CHarfBuzz 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
+GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTextBoundary 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
+
+[HBFonts.layout](Sources/GraphicsCoreHB/Typesetter.swift) 支持统一样式和富文本两种入口。
+调用方传入字体文件，系统 ICU 通过 CTextBoundary 提供双向算法和断行机会。
+横排按段落解析方向，软换行继承段落上下文。竖排沿正 y 轴推进，列按书写方向排列。
+当整词无法放入一行时按字素换行，至少容纳一个完整字素。
+每行的 `consumed` 包含行末换行符和溢出的普通空格，`mapping.coverage` 仅覆盖实际排版的文字。
+绘制时先平移到 `origin`，命中测试时从段落坐标减去同一个原点。
+连字内部仅使用 GDEF 提供的完整光标数据，否则按整簇命中和选择。
+只需 HB 的 SVG 调用方可使用 `SVGHBRenderer`，原有 `SVGSystemRenderer` 入口仍提供两种后端。
+
+### GraphicsCoreHB 富文本
+
+传入同一 `TextIndexMap` 上互不重叠的 [HBSpan](Sources/GraphicsCoreHB/RichText.swift)。
+范围可混用 UTF-8、UTF-16、Unicode 标量单位，边界须落在完整字素之间。每个片段提供完整样式，
+间隙继承默认样式。同一排版任务共用横排或竖排方向。各片段可指定不同的字体、语言、
+OpenType 特性、字距、基线偏移、前景色、背景色、下划线、删除线及链接。
+段首样式决定方向、缩进、段间距、行高、制表位和对齐。两端对齐仅扩展非末行，
+优先使用词间空格，无空格时使用允许断行的簇边界，含制表符的行保留制表位置。
+
+[HBAttributedText](Sources/GraphicsCoreHB/AttributedText.swift) 对 Foundation 富文本做不可变快照。
+使用 `.hbStyle` 或单项 `.hbFont`、`.hbForeground`、`.hbTracking` 等属性，单项属性优先。
+这里使用 GraphicsCore 值类型，不会把系统 CTFont、NSFont 或平台段落对象自动转成 HB 样式。
+以下示例中的 `fonts` 为已加载字体文件的 `HBFonts`，`body` 和 `heading` 为 `FontRequest`。
+
+```swift
+let text = NSMutableAttributedString(string: "标题\n正文")
+text.addAttributes([.hbFont: heading, .hbUnderline: true], range: NSRange(location: 0, length: 2))
+let snapshot = try HBAttributedText(text, defaultStyle: .init(font: body))
+let setter = try snapshot.framesetter(fonts: fonts, extent: 320)
+let page = try setter.frame(capacity: 480)
+```
+
+[HBFramesetter](Sources/GraphicsCoreHB/Framesetter.swift) 先对全文断行，再按固定行宽或列高分配矩形页面。
+下一页从 `page.nextLineIndex` 继续。若整行放不下，返回空页且索引不前进。
+页面查询使用页面所在坐标系，单行查询使用行基线局部坐标。
+按视觉顺序读取 `line.fragments`。宿主绘制背景、`runIndex` 对应的字形及装饰线，
+使用 `underlineBounds`、`strikethroughBounds` 和样式颜色。单个 U+FFFC 可绑定
+`HBAttachment`，由宿主按其标识和片段矩形绘制图片或公式。
+制表符和附件保留光标和选择区域，不生成占位字形。
+
+#### 异形文本框、Ruby 与连字符
+
+公开类型统一使用 `HB` 前缀，调用方使用 `HBFonts`、`HBSpan`、`HBLine` 和 `HBFrame` 等名称。
+模块名仍为 `GraphicsCoreHB`，旧类型名没有兼容别名。
+
+[HBTextPath](Sources/GraphicsCoreHB/PathFrame.swift) 接收直线、二次和三次贝塞尔曲线构成的复合路径，
+默认使用奇偶填充，也支持非零环绕。开放子路径按填充规则隐式闭合。
+排版器在展平路径上按整行高度寻找安全区间，按实际行度量重新检查，保守避开与边界相交的区域。
+孔洞两侧的同行片段分别产生一条 `HBLine`，竖排时沿列搜索。容差控制曲线展平误差，
+可用区间约束排版框，字形墨迹若有悬垂可由绘制端按原路径裁切。
+异形框换页时保持原始输入和样式，用 `visibleRange.bounds.upperBound` 作为 `startingAt`。
+空范围表示没有进展，须停止或更换文本框。
+
+```swift
+let source = TextIndexMap("漢字 typography")
+let input = try source.range(0..<source.text.utf16.count, in: .utf16)
+var annotated = HBTextStyle(font: body)
+annotated.ruby = try HBRuby("かんじ", font: reading, gap: 1)
+let span = HBSpan(range: try source.range(0..<2, in: .utf16), style: annotated)
+var paragraph = HBParagraphStyle()
+paragraph.hyphenation = .automatic(language: "en-US")
+let page = try fonts.frame(input, defaultStyle: .init(font: body), spans: [span],
+                           path: HBTextPath(outline, rule: .evenOdd), paragraph: paragraph)
+```
+
+示例中 `reading` 是与正文同方向的小字号 `FontRequest`，`outline` 是宿主给出的路径元素数组。
+[HBRuby](Sources/GraphicsCoreHB/Supplements.swift) 也可以通过 `.hbRuby` 指定。
+一个注音片段作为一个断行单位，支持前后两侧和起点、居中、终点对齐。
+横排默认置于上方，竖排从右往左时默认置于右侧。较宽的注音会为基字预留空间。
+[HBHyphenation](Sources/GraphicsCoreHB/Hyphenation.swift) 默认只识别软连字符 U+00AD。
+自动模式按单词首字的字体语言或指定的后备语言查询 Core Foundation 词典，
+语言缺少词典时保留手动断字和普通换行。连字符与正文共同试排，单词两侧至少各留两个 UTF-16 单元。
+按字素强制换行时不做自动断字。含注音、断字标记或制表符的行保留自然间距。
+
+绘制正文后遍历 `line.supplements`，在 `line.origin + supplement.origin` 绘制其独立的
+`blob`。注音和新增的连字符不进入原文，命中与选择通过 `supplement.source` 回到正文索引。
 
 HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。同一请求字族有粗体，
 而覆盖当前字素的斜体字面的可用字重落在常规或中等范围时，可以按字重差增厚该字面的轮廓。
@@ -18,7 +94,7 @@ HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。�
 `wght` 轴仍由调用方控制。地区回退在请求字族缺字时生效。日文地区字面可覆盖
 长音符和共用标点。`und-Jpan` 指向日文地区回退。未标语言或标为 `und` 的片段含假名时，
 可用假名确定日文回退。地区候选同时识别 Noto CJK 字族名与独立发布的地区短字族名。
-[HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HarfBuzzFonts.swift)
+[HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HBFonts.swift)
 
 SVGSystemRenderer 可经包间 SPI 将本地补充字体关联到现有资源作用域。
 共享作用域中的实例 ID 独立分配，字体资源仍由实际塑形后端持有。

@@ -3,11 +3,12 @@
  * @brief 提供基于 CoreText 的 SVG 文本排版、字形塑形及通用字体族回退实现。
  */
 
+import Foundation
 import GraphicsCore
+import SVGHBRenderer
 import GraphicsCoreCT
 import SVG
 #if canImport(GraphicsCoreHB)
-import Foundation
 @_spi(FontTables) import GraphicsCoreHB
 #endif
 
@@ -20,7 +21,7 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
     /// @brief 管理字体查找、回退及字形提取的 CoreText 字体注册表。
     let registry: any CoreTextFontRegistry
 #if canImport(GraphicsCoreHB)
-    private let supplementaryFonts: HarfBuzzFonts?
+    private let supplementaryFonts: HBFonts?
 #endif
 
     /**
@@ -43,7 +44,7 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
                 supplementaryFontFiles: [URL]) throws {
         self.registry = registry
         supplementaryFonts = supplementaryFontFiles.isEmpty ? nil
-            : try HarfBuzzFonts(files: supplementaryFontFiles, sharedScope: registry.scope)
+            : try HBFonts(files: supplementaryFontFiles, sharedScope: registry.scope)
     }
 #endif
 
@@ -84,5 +85,14 @@ public struct SVGCoreTextProvider: SVGTextProvider, SVGTextShaper {
                                    language: spec.language, script: spec.script,
                                    features: spec.features, orientation: spec.orientation)
         return try registry.makeExtractor().shape(input, request: font)
+    }
+}
+
+extension SVGCoreTextProvider: SVGImageDecoder {
+    /// @brief 标识当前解码器关联的字体注册表作用域，用于区分图像缓存归属。
+    package var imageScope: SIMD2<UInt64> { registry.scope }
+
+    package func decode(_ bytes: Data, type: String?, id: ImageID, maxPixels: Int) throws -> ImageResource {
+        try decodeSVGImage(bytes, type: type, id: id, maxPixels: maxPixels)
     }
 }

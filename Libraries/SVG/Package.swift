@@ -6,16 +6,21 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "SVG", targets: ["SVG"]),
+        .library(name: "SVGHBRenderer", targets: ["SVGHBRenderer"]),
         .library(name: "SVGSystemRenderer", targets: ["SVGSystemRenderer"])
     ],
     dependencies: [.package(path: "../GraphicsCore"), .package(path: "../CSS")],
     targets: [
         .target(name: "SVG", dependencies: ["GraphicsCore", "CSS"]),
-        .target(name: "SVGSystemRenderer", dependencies: [
+        .target(name: "SVGHBRenderer", dependencies: [
             "SVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "GraphicsCoreHB", package: "GraphicsCore")
+        ], path: "Sources/SVGSystemRenderer"),
+        .target(name: "SVGSystemRenderer", dependencies: [
+            "SVGHBRenderer", "SVG", "GraphicsCore",
             .product(name: "GraphicsCoreCT", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
-        ]),
+        ], path: "Sources/SVGSystemRendererCT"),
         .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGSystemRenderer", "GraphicsCore", "CSS"], resources: [.copy("Fixtures")])
     ]
 )

@@ -27,7 +27,7 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testHarfBuzzVariableFontInstances() throws {
-        let fonts = try HarfBuzzFonts(files: [variableFont()])
+        let fonts = try HBFonts(files: [variableFont()])
         let family = "GC Test Triangle"
         let source = TextIndexMap("A")
         let range = try source.range(0..<1, in: .utf8)
@@ -85,7 +85,7 @@ final class ComparisonTests: XCTestCase {
     func testHarfBuzzVariableAxesPreserveStaticFallback() throws {
         let staticFont = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
         let file = try XCTUnwrap(CTFontCopyAttribute(staticFont, kCTFontURLAttribute) as? URL)
-        let fonts = try HarfBuzzFonts(files: [variableFont(), file])
+        let fonts = try HBFonts(files: [variableFont(), file])
         let source = TextIndexMap("AΩ")
         let range = try source.range(0..<source.text.utf8.count, in: .utf8)
         func shape(axes: [String: Double]) throws -> TextBlob {

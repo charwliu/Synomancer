@@ -16,7 +16,7 @@ final class NotoSerifCJKTests: XCTestCase {
             throw XCTSkip("Set MVG_NOTO_SERIF_CJK_VF to the official NotoSerifCJK-VF.otf.ttc")
         }
         let url = URL(fileURLWithPath: path)
-        let fonts = try HarfBuzzFonts(files: [url])
+        let fonts = try HBFonts(files: [url])
         XCTAssertEqual(fonts.fonts.count, 5)
         // The collection orders its faces JP, KR, SC, TC, HK.
         let cases: [(language: String, suffix: String, index: UInt64)] = [

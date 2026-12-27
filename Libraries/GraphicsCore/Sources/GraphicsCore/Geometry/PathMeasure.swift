@@ -346,3 +346,60 @@ public struct PathMeasure: Sendable {
         return Rect2D(origin: origin, size: size)
     }
 }
+
+extension PathMeasure {
+    /// Inline intervals whose entire cross-axis strip lies inside the flattened
+    /// fill. Sweep the middle scanline, excluding the projected boundary of the
+    /// open strip so a small hole between the two outer scanlines is not missed.
+    package func interiorIntervals(across band: Range<Double>, vertical: Bool,
+                                   rule: FillRule) throws -> [Range<Double>] {
+        struct Event {
+            let position: Double
+            let winding, obstruction: Int
+        }
+        var events: [Event] = []
+        let middle = band.lowerBound + (band.upperBound - band.lowerBound) / 2
+        for group in [edges, closures] {
+            for edge in group {
+                let a = vertical ? edge.from.x : edge.from.y
+                let b = vertical ? edge.to.x : edge.to.y
+                if max(a, b) <= band.lowerBound || min(a, b) >= band.upperBound { continue }
+                let x = vertical ? edge.from.y : edge.from.x
+                let y = vertical ? edge.to.y : edge.to.x
+                func project(_ v: Double) -> Double {
+                    if v == a { return x }
+                    if v == b { return y }
+                    return x + (y - x) * ((v - a) / (b - a))
+                }
+                if (a <= middle && middle < b) || (b <= middle && middle < a) {
+                    events.append(Event(position: project(middle), winding: a < b ? 1 : -1, obstruction: 0))
+                }
+                let p = a == b ? x : project(max(band.lowerBound, min(a, b)))
+                let q = a == b ? y : project(min(band.upperBound, max(a, b)))
+                if p != q {
+                    events.append(Event(position: min(p, q), winding: 0, obstruction: 1))
+                    events.append(Event(position: max(p, q), winding: 0, obstruction: -1))
+                }
+            }
+        }
+        try Task.checkCancellation()
+        events.sort { $0.position < $1.position }
+        var intervals: [Range<Double>] = []
+        var winding = 0, blocked = 0
+        var previous = events.first?.position ?? 0
+        for event in events {
+            let inside = rule == .evenOdd ? winding % 2 != 0 : winding != 0
+            if previous < event.position, inside, blocked == 0 {
+                if let last = intervals.last, last.upperBound == previous {
+                    intervals[intervals.count - 1] = last.lowerBound..<event.position
+                } else {
+                    intervals.append(previous..<event.position)
+                }
+            }
+            winding += event.winding
+            blocked += event.obstruction
+            previous = event.position
+        }
+        return intervals
+    }
+}

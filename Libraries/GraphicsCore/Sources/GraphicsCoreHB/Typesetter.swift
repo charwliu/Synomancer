@@ -1,0 +1,316 @@
+import CTextBoundary
+import GraphicsCore
+
+public enum HBAlignment: Sendable {
+    case start, center, end, justified, natural
+}
+
+extension HBFonts {
+    /// Typeset a uniform style. The extent is width for rows and height for columns.
+    /// Start/end refer to the low/high coordinate of the inline axis.
+    public func layout(_ input: TextRange, request: FontRequest, extent: Double,
+                       direction: HBDirection = .natural, alignment: HBAlignment = .start,
+                       lineSpacing: Double = 0) throws -> [HBLine] {
+        var paragraph = HBParagraphStyle()
+        paragraph.direction = direction
+        paragraph.alignment = alignment
+        paragraph.lineSpacing = lineSpacing
+        paragraph.spacingAfter = lineSpacing
+        return try layout(input, defaultStyle: HBTextStyle(font: request), spans: [],
+                          extent: extent, paragraph: paragraph)
+    }
+
+    /// Each override supplies a complete style. Ranges may use any index unit on the same source.
+    public func layout(_ input: TextRange, defaultStyle: HBTextStyle, spans: [HBSpan],
+                       extent: Double, paragraph defaults: HBParagraphStyle = .init()) throws -> [HBLine] {
+        try typeset(input, defaultStyle: defaultStyle, spans: spans, extent: extent,
+                    paragraph: defaults, flow: nil, resume: nil)
+    }
+
+    func typeset(_ input: TextRange, defaultStyle: HBTextStyle, spans: [HBSpan], extent: Double,
+                 paragraph defaults: HBParagraphStyle, flow: PathFlow?, resume: Int?) throws -> [HBLine] {
+        guard extent > 0, extent.isFinite else { throw FontError.invalidRun }
+        let styled = try StyledInput(input, base: defaultStyle, overrides: spans)
+        let request = defaultStyle.font
+        let source = input.source
+        for offset in [input.bounds.lowerBound, input.bounds.upperBound] {
+            let point = try source.range(offset..<offset, in: input.unit)
+            guard try source.caret(at: point, affinity: .downstream) == point else {
+                throw TextIndexError.splitGrapheme
+            }
+        }
+        let vertical = request.orientation != .horizontal
+        let reverse = request.orientation == .verticalRightToLeft
+        var lines: [HBLine] = []
+        var cross = 0.0
+        func range(_ start: Int, _ end: Int) throws -> TextRange {
+            try source.convert(source.range(start..<end, in: .utf16), to: input.unit)
+        }
+        func paragraph(_ start: Int, _ end: Int, through boundary: Int) throws {
+            try Task.checkCancellation()
+            if let resume, resume > end {
+                if resume < boundary { throw TextIndexError.splitGrapheme }
+                return
+            }
+            let continued = (resume ?? start) > start
+            let span = try range(start, end)
+            let initial = styled.starting(at: start).first?.style ?? defaultStyle
+            let settings = initial.paragraph ?? defaultStyle.paragraph ?? defaults
+            try settings.validate(extent: extent)
+            var blockStart = cross
+            if !continued { cross += settings.spacingBefore }
+            var head = continued ? settings.headIndent : settings.firstLineHeadIndent ?? settings.headIndent
+            var available: Double {
+                let width = flow.map { $0.slot.upperBound - $0.slot.lowerBound } ?? extent
+                return width - head - settings.tailIndent
+            }
+            var rtl = !vertical && settings.direction == .rightToLeft
+
+            func prepare() throws {
+                try flow?.prepare(cross: &cross, minimum: max(initial.font.size, settings.minimumLineHeight),
+                                  rtl: rtl, inset: head + settings.tailIndent, spacing: settings.lineSpacing)
+            }
+            func append(_ line: ComposedLine, consumed: TextRange, final: Bool) throws -> Bool {
+                let blob = line.blob
+                guard let mapping = blob.mapping else { throw FontError.invalidRun }
+                var ascent = 0.0, descent = 0.0, leading = 0.0
+                for fragment in line.fragments {
+                    let rect = fragment.bounds
+                    let top = vertical ? rect.origin.x : rect.origin.y
+                    ascent = max(ascent, -top)
+                    descent = max(descent, top + (vertical ? rect.size.width : rect.size.height))
+                    if let index = fragment.runIndex {
+                        let run = blob.runs[index]
+                        let metrics = try blob.fonts.face(run.font).metrics
+                        leading = max(leading, metrics.leading * run.fontSize)
+                    }
+                }
+                for item in line.supplements {
+                    let top = vertical ? item.bounds.origin.x : item.bounds.origin.y
+                    ascent = max(ascent, -top)
+                    descent = max(descent, top + (vertical ? item.bounds.size.width : item.bounds.size.height))
+                }
+                if line.fragments.isEmpty {
+                    ascent = initial.font.size / 2
+                    descent = ascent
+                }
+                let slack = max(0, available - line.advance)
+                let offset = switch settings.alignment {
+                case .start: 0.0
+                case .center: slack / 2
+                case .end: slack
+                case .natural, .justified: rtl ? slack : 0.0
+                }
+                let position = (flow?.slot.lowerBound ?? 0) + (rtl ? settings.tailIndent : head) + offset
+                let natural = ascent + descent + leading
+                var height = max(settings.minimumLineHeight, natural * settings.lineHeightMultiple)
+                if let flow {
+                    guard flow.accept(width: line.advance, available: available, required: max(height, natural),
+                                      cross: &cross, spacing: settings.lineSpacing) else { return false }
+                    height = flow.height
+                    blockStart = cross
+                }
+                let padding = (height - natural) / 2
+                let local = reverse ? -cross - descent - padding : cross + ascent + padding
+                let baseline = flow?.baseline(local) ?? local
+                let origin = vertical ? Point2D(x: baseline, y: position) : Point2D(x: position, y: baseline)
+                let blockEnd = cross + height
+                let spacing = final ? settings.spacingAfter : settings.lineSpacing
+                if let flow {
+                    flow.finish(cross: &cross, final: final, spacing: spacing)
+                } else {
+                    cross = blockEnd + spacing
+                }
+                guard cross.isFinite, line.advance.isFinite, baseline.isFinite else { throw FontError.invalidRun }
+                lines.append(HBLine(supplements: line.supplements, fragments: line.fragments,
+                                    blob: blob, mapping: mapping, origin: origin, blockRange: blockStart..<blockEnd,
+                                    advance: line.advance, ascent: ascent, descent: descent, leading: leading,
+                                    consumed: consumed, vertical: vertical))
+                blockStart = cross
+                head = settings.headIndent
+                return true
+            }
+
+            if start == end || (resume == end && end < boundary) {
+                let point = try range(end, end)
+                let caret = TextCaret(point: point, affinity: .downstream, position: Point2D(x: 0, y: 0))
+                let mapping = try TextMapping(runs: [], coverage: point, clusters: [], carets: [caret])
+                let line = try ComposedLine(blob: TextBlob(mapping: mapping, fonts: self), fragments: [], advance: 0)
+                repeat {
+                    try prepare()
+                } while try !append(line, consumed: range(end, boundary), final: true)
+                return
+            }
+            guard end - start <= Int32.max else { throw FontError.limitExceeded }
+            let text = try span.substring()
+            var allowed = [UInt8](repeating: 0, count: end - start + 1)
+            let units = Array(text.utf16)
+            guard gc_breaks(units, Int32(end - start), initial.font.language ?? "", &allowed) != 0
+            else { throw FontError.invalidRun }
+            let utf16 = try source.range(start..<end, in: .utf16)
+            let hyphens = try settings.hyphenation.opportunities(text, start: start, styles: styled)
+            var groups: [RubyGroup] = []
+            var blocked = Set<Int>()
+            for run in styled.starting(at: start) {
+                if run.range.bounds.lowerBound >= end { break }
+                guard let ruby = run.style.ruby else { continue }
+                let base = try source.convert(run.range, to: input.unit)
+                let mark = try Mark(ruby.text, font: ruby.font, fonts: self)
+                groups.append(RubyGroup(source: base, ruby: ruby, mark: mark))
+                for offset in run.range.bounds.dropFirst() { blocked.insert(offset - start) }
+            }
+            let edges = [0] + (try source.graphemes(overlapping: utf16)).compactMap { part -> Int? in
+                let edge = part.bounds.upperBound - start
+                return blocked.contains(edge) ? nil : edge
+            }
+            try VisualOrder.paragraph(text, direction: settings.direction) { resolve in
+                let offset = max(0, (resume ?? start) - start)
+                guard var first = edges.firstIndex(of: offset) else { throw TextIndexError.splitGrapheme }
+                if flow != nil {
+                    rtl = try !vertical && resolve(0..<edges[1]).rightToLeft
+                }
+                while first < edges.count - 1 {
+                    try Task.checkCancellation()
+                    try prepare()
+                    func measure(_ last: Int, hyphen: String? = nil, expansion: [Int: Double] = [:]) throws -> ComposedLine {
+                        let slice = edges[first]..<edges[last]
+                        let part = try range(start + slice.lowerBound, start + slice.upperBound)
+                        let order = try resolve(slice)
+                        rtl = !vertical && order.rightToLeft
+                        let lastStyle = styled.starting(at: start + slice.upperBound - 1).first?.style ?? initial
+                        let dash = try hyphen.map { try Mark($0, font: lastStyle.font, fonts: self) }
+                        let prefix = rtl ? dash?.width ?? 0 : 0
+                        func shape(_ insets: [Int: HBInsets]) throws -> ComposedLine {
+                            guard let line = try compose(part, styled: styled, order: order, paragraph: settings,
+                                                         expansion: expansion, insets: insets, initialAdvance: prefix)
+                            else { throw FontError.missingGlyph }
+                            return line
+                        }
+                        var line = try shape([:])
+                        let active = groups.filter { $0.source.bounds.overlaps(part.bounds) }
+                        var insets: [Int: HBInsets] = [:]
+                        for group in active { try group.reserve(in: line, insets: &insets) }
+                        if !insets.isEmpty { line = try shape(insets) }
+                        line.supplements = try active.map { try $0.place(in: line) }
+                        if let dash {
+                            let anchor = try range(start + edges[last - 1], start + slice.upperBound)
+                            let mark = try dash.place(.hyphen, source: anchor, along: rtl ? 0 : line.advance,
+                                                      baseline: -lastStyle.baselineOffset)
+                            line.supplements.append(mark)
+                            if !rtl { line.advance += dash.width }
+                        }
+                        return line
+                    }
+                    // Probe only a bounded prefix of the remaining paragraph. Shape actual
+                    // line ends so ligatures and joining forms reflect the chosen break.
+                    var low = first + 1, high = edges.count
+                    var result = try measure(low)
+                    while result.advance <= available && low + 1 < high {
+                        let probe = min(high - 1, low + (low - first))
+                        let candidate = try measure(probe)
+                        if candidate.advance > available { high = probe; break }
+                        low = probe
+                        result = candidate
+                    }
+                    while result.advance <= available && low + 1 < high {
+                        let mid = (low + high) / 2
+                        let candidate = try measure(mid)
+                        if candidate.advance <= available {
+                            low = mid
+                            result = candidate
+                        } else { high = mid }
+                    }
+                    // Consume overflow spaces at a soft break with the preceding
+                    // word, without drawing a separate whitespace-only line.
+                    var afterSpaces = low
+                    while afterSpaces + 1 < edges.count && units[edges[afterSpaces]] == 0x20
+                            && edges[afterSpaces + 1] == edges[afterSpaces] + 1 {
+                        afterSpaces += 1
+                    }
+                    var last = low
+                    var inserted: String?
+                    if low < edges.count - 1 && !settings.wrapByCharacter {
+                        while last > first {
+                            let edge = edges[last]
+                            let soft = units[edge - 1] == 0xad
+                            if allowed[edge] != 0 && !soft { break }
+                            if let dash = hyphens[edge], !blocked.contains(edge - 1) {
+                                let candidate = try measure(last, hyphen: dash)
+                                if candidate.advance <= available {
+                                    inserted = dash
+                                    result = candidate
+                                    break
+                                }
+                            }
+                            last -= 1
+                        }
+                    }
+                    if inserted == nil && afterSpaces > low && allowed[edges[afterSpaces]] != 0 {
+                        last = afterSpaces
+                    } else if last == first {
+                        last = low
+                    }
+                    if last < low && inserted == nil { result = try measure(last) }
+                    let next = last == edges.count - 1 ? boundary : start + edges[last]
+                    let final = last == edges.count - 1
+                    if !final, settings.alignment == .justified, result.supplements.isEmpty, result.advance < available,
+                       let mapping = result.blob.mapping, !units[edges[first]..<edges[last]].contains(9) {
+                        let expansion = try mapping.justification(available - result.advance,
+                                                                 paragraphStart: start, allowed: allowed)
+                        if !expansion.isEmpty {
+                            result = try measure(min(last, low), expansion: expansion)
+                        }
+                    }
+                    if try append(result, consumed: range(start + edges[first], next), final: final) {
+                        first = last
+                    }
+                }
+            }
+        }
+
+        var start = try source.convert(input, to: .utf16).bounds.lowerBound
+        var offset = start
+        do {
+            for character in try input.substring() {
+                let next = offset + character.utf16.count
+                if character.isNewline {
+                    try paragraph(start, offset, through: next)
+                    start = next
+                }
+                offset = next
+            }
+            try paragraph(start, offset, through: offset)
+        } catch PathFlow.Stop.full {
+            // A path can run out of usable intervals before the source ends.
+        }
+        return lines
+    }
+}
+
+private extension TextMapping {
+    /// Prefer inter-word spaces. For unspaced writing use legal internal break
+    /// opportunities only, preserving punctuation rules and ligatures.
+    func justification(_ slack: Double, paragraphStart: Int, allowed: [UInt8]) throws -> [Int: Double] {
+        let logical = clusters.sorted { $0.source.bounds.lowerBound < $1.source.bounds.lowerBound }
+        var spaces: [Int] = [], breaks: [Int] = []
+        var pending: [Int] = []
+        var previous: TextRange?
+        for cluster in logical {
+            let span = cluster.source
+            if try span.substring() == " " {
+                if previous != nil { pending.append(span.bounds.lowerBound) }
+                continue
+            }
+            if let previous {
+                let end = try span.source.convert(previous, to: .utf16).bounds.upperBound
+                if allowed[end - paragraphStart] != 0 { breaks.append(previous.bounds.lowerBound) }
+                spaces += pending
+                pending.removeAll(keepingCapacity: true)
+            }
+            previous = span
+        }
+        let targets = spaces.isEmpty ? breaks : spaces
+        guard !targets.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: targets.map { ($0, slack / Double(targets.count)) })
+    }
+}
