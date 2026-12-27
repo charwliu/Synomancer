@@ -28,7 +28,7 @@ import enum GraphicsCore.TextIndexError
     /// Captures the page at its natural extent along the scroll axis.
     public init?(continuous page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
-        guard page.layout.configuration.appearance.flow == .scrolled else { return nil }
+        guard !page.tableOnly, page.layout.configuration.appearance.flow == .scrolled else { return nil }
         let crop = page.layout.continuousFrame(onPage: page.index, mode: page.layout.writingMode)
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }

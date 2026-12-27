@@ -24,6 +24,13 @@ import EBookLayout
         /// The visible portion of this page, measured from the viewport origin.
         public let frame: CGRect
 
+        /// Exposed portion in the table's unscrolled fragment coordinates.
+        public var visibleTableContentRect: CGRect? {
+            guard let table = placement.page.tableViewport else { return nil }
+            let exposed = table.contentRect(visiblePageRect)
+            return exposed.isEmpty ? nil : exposed
+        }
+
         public var selectionRects: [CGRect] { visibleRects(placement.page.selectionRects) }
         public var highlightRects: [[CGRect]] { placement.page.highlightRects.map(visibleRects) }
 
@@ -45,6 +52,9 @@ import EBookLayout
     public struct Position: Sendable {
         public let page: EBookTextPageSnapshot
         public let pagePoint: CGPoint
+
+        /// Use this for tableHit without applying the outer scroll offset twice.
+        public var tablePoint: CGPoint? { page.tableViewport?.contentPoint(pagePoint) }
     }
 
     package let viewport: EBookArtworkSurface.Viewport

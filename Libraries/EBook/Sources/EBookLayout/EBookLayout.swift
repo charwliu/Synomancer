@@ -561,6 +561,14 @@ public final class EBookLayout {
     public struct TableViewport: Sendable {
         public let frame: CGRect
         public let contentOrigin: CGPoint
+        public let offset: CGFloat
+
+        /// Intersect the outer page exposure with the inner table clip before unscrolling.
+        public func contentRect(_ pageRect: CGRect) -> CGRect {
+            let exposed = pageRect.intersection(frame)
+            guard !exposed.isEmpty else { return .null }
+            return exposed.offsetBy(dx: -contentOrigin.x, dy: -contentOrigin.y)
+        }
 
         public func pageRect(_ local: CGRect) -> CGRect {
             local.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y).intersection(frame)
@@ -593,10 +601,17 @@ public final class EBookLayout {
             max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
         }
 
+        fileprivate func centeredOffset(for anchor: CGRect) -> CGFloat {
+            let distance = needsVerticalScroll ? anchor.midY - frame.midY : anchor.midX - frame.midX
+            return min(max(0, distance), maximumScrollOffset)
+        }
+
         /// Scroll coordinates are physical, independent of the surrounding column order.
         public func viewport(at offset: CGFloat) -> TableViewport {
-            let delta = displacement(offset.isFinite ? min(max(0, offset), maximumScrollOffset) : 0)
-            return TableViewport(frame: frame, contentOrigin: CGPoint(x: frame.minX - delta.x, y: frame.minY - delta.y))
+            let clamped = offset.isFinite ? min(max(0, offset), maximumScrollOffset) : 0
+            let delta = displacement(clamped)
+            return TableViewport(frame: frame, contentOrigin: CGPoint(x: frame.minX - delta.x, y: frame.minY - delta.y),
+                                 offset: clamped)
         }
 
         /**
@@ -1994,6 +2009,13 @@ public final class EBookLayout {
      */
     private func continuousLeadingOffset(of target: CGRect, onPage index: Int, mode: EBookWritingMode) -> CGFloat {
         let frame = continuousFrame(onPage: index, mode: mode)
+        // The inner scroller will center the target. Restore the outer stack using
+        // its position after that pan, even when both axes are horizontal.
+        let target = pages[index].table.map { table -> CGRect in
+            guard table.needsScroll else { return target }
+            let delta = table.displacement(table.centeredOffset(for: target))
+            return target.offsetBy(dx: -delta.x, dy: -delta.y)
+        } ?? target
         switch mode {
         case .horizontal: return target.minY - frame.minY
         case .verticalLeftToRight: return target.minX - frame.minX
@@ -2095,8 +2117,8 @@ public final class EBookLayout {
             return rectangles.contains { !$0.intersection(visible).isEmpty }
         }
         if table.needsScroll && tableOffset == nil { return false }
-        let scroll = table.displacement(tableOffset ?? 0)
-        let exposure = visible.intersection(table.frame).offsetBy(dx: scroll.x, dy: scroll.y)
+        let exposure = table.viewport(at: tableOffset ?? 0).contentRect(visible)
+            .offsetBy(dx: table.frame.minX, dy: table.frame.minY)
         return rectangles.contains { !$0.intersection(exposure).isEmpty }
     }
 
@@ -2227,9 +2249,7 @@ public final class EBookLayout {
         let visible: CGRect
         if let table = page.table {
             if table.needsScroll && tableOffset == nil { return nil }
-            let scroll = table.displacement(tableOffset ?? 0)
-            visible = rect.intersection(table.frame)
-                .offsetBy(dx: scroll.x - table.frame.minX, dy: scroll.y - table.frame.minY)
+            visible = table.viewport(at: tableOffset ?? 0).contentRect(rect)
             columns = table.fragment.cells.filter { !$0.repeatHeading }.map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
         } else {
             visible = rect.intersection(page.fixedDrawing?.rect ?? CGRect(origin: .zero, size: page.size))
@@ -2284,7 +2304,10 @@ public final class EBookLayout {
             if let offset = firstVisibleTextOffset(onPage: index, in: rect, tableOffset: tableOffset) { return offset }
             // A sliver of trailing cell padding must not win over text on the next
             // fragment. A leading edge or repeated header still represents this page.
-            if writingMode != .horizontal, configuration.appearance.flow == .scrolled, !table.needsScroll {
+            if writingMode != .horizontal, configuration.appearance.flow == .scrolled {
+                // A missing inner offset or exposed cell padding cannot identify
+                // a data row. Let the next visible page supply the reading anchor.
+                if table.needsScroll { return nil }
                 let visible = rect.intersection(table.frame)
                 guard !visible.isEmpty else { return nil }
                 let atStart = writingMode == .verticalRightToLeft
@@ -2596,8 +2619,7 @@ public final class EBookLayout {
         let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
             ?? readingAnchorRects(at: offset, onPage: index)
         guard let anchor = rectangles.first else { return nil }
-        let offset = table.needsVerticalScroll ? anchor.midY - table.frame.midY : anchor.midX - table.frame.midX
-        return min(max(0, offset), table.maximumScrollOffset)
+        return table.centeredOffset(for: anchor)
     }
 
     /**
