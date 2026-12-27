@@ -709,11 +709,36 @@ final class SceneBuilder {
         let outputID = ObjectIdentifier(output)
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
-        if (definition == nil || clipViewport != nil), (style["transform-box"]?.tokens ?? "view-box") == "view-box" {
-            local = try svgApplyTransformOrigin(local, style["transform-origin"]?.tokens,
-                                                reference: clipViewport ?? userBox, viewport: shapes.viewport,
-                                                verticalInlineAxis: style.verticalViewportInlineAxis,
-                                                fontContext: fontContext)
+        var sizedShape: Shapes.Outline?
+        var originMeasure: PathMeasure?
+        let transformBox = style["transform-box"]?.tokens.lowercased() ?? "view-box"
+        if definition == nil || clipViewport != nil {
+            var origin = style["transform-origin"]?.tokens
+            var reference = transformBox == "view-box" ? clipViewport ?? userBox : nil
+            if (transformBox == "fill-box" || transformBox == "content-box"),
+               Self.shapeElements.contains(node.name),
+               local.a != 1 || local.b != 0 || local.c != 0 || local.d != 1 {
+                // Resolve the pivot in local geometry before composing the instance or parent.
+                let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
+                guard !outline.path.isEmpty else { return }
+                guard outline.path.count <= segments else { throw SVGError.limitExceeded }
+                sizedShape = outline
+                origin = origin ?? "0 0"
+                if let bounds = outline.roundedBox?.bounds ?? measures[id]?.bounds {
+                    reference = bounds
+                } else if geometry != nil {
+                    reference = try PathMeasure.bounds(of: outline.path, transformedBy: .identity)
+                } else {
+                    let measure = try PathMeasure(outline.path, tolerance: 0.1)
+                    originMeasure = measure
+                    reference = measure.bounds
+                }
+            }
+            if let reference {
+                local = try svgApplyTransformOrigin(local, origin, reference: reference,
+                                                    viewport: shapes.viewport, verticalInlineAxis: style.verticalViewportInlineAxis,
+                                                    fontContext: fontContext)
+            }
         }
         if let definition { local = try Geometry64.compose(definition, local) }
         var childSize = user
@@ -765,12 +790,11 @@ final class SceneBuilder {
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
         let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
-        let sizedShape: Shapes.Outline?
-        if node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
+        if sizedShape == nil, node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
             let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
             guard !outline.path.isEmpty else { return }
             sizedShape = outline
-        } else { sizedShape = nil }
+        }
         ancestors.insert(id)
         let commandStart = output.commands.count
         if geometry == nil { output.commands.append(.push(instance, local)) }
@@ -873,7 +897,7 @@ final class SceneBuilder {
             let measure: PathMeasure
             if let existing = measures[id] { measure = existing }
             else {
-                measure = try PathMeasure(path, tolerance: 0.1)
+                measure = try originMeasure ?? PathMeasure(path, tolerance: 0.1)
                 if node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds

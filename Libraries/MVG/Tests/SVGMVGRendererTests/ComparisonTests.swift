@@ -1261,6 +1261,35 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testShapeFillBoxOriginMatchesExplicitPixels() async throws {
+        let windows = try [PixelRegion(x: 13, y: 8, width: 64, height: 50),
+                           PixelRegion(x: 43, y: 33, width: 76, height: 48)]
+        // Scaling about (56,36) maps the rectangle to [24,88) × [12,60).
+        var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+        for y in 12..<60 {
+            for x in 24..<88 {
+                let i = 4 * (y * 128 + x)
+                expected[i + 2] = 255
+                expected[i + 3] = 255
+            }
+        }
+        for (name, attributes) in [
+            ("fill", "transform-box='fill-box' transform-origin='center'"),
+            ("content", "style='transform-box: content-box; transform-origin: 50% 50%'"),
+            ("view", "transform-origin='56 36'"),
+        ] {
+            let drawing = try scene("""
+            <svg width="128" height="96">
+              <rect x="40" y="24" width="32" height="24" fill="blue" transform="scale(2)" \(attributes)/>
+            </svg>
+            """)
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "box-origin-\(name)", replayRegions: windows)
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+    }
+
     func testUseConicPatternMatchesExplicitPixels() async throws {
         let windows = try [PixelRegion(x: 13, y: 20, width: 64, height: 50),
                            PixelRegion(x: 43, y: 33, width: 76, height: 85)]

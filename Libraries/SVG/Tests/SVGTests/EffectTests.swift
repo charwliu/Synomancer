@@ -885,6 +885,33 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(maps.map(\.ty), [-35, 0])
     }
 
+    func testShapeFillBoxOriginUsesLocalGeometry() throws {
+        let drawing = try scene("""
+        <defs>
+          <path id="arch" d="M20 20 Q40 60 60 20Z" stroke="blue" stroke-width="8"
+                style="transform-box: fill-box; transform-origin: 25% bottom" transform="scale(2)"/>
+        </defs>
+        <use href="#arch" x="80"/>
+        <ellipse id="oval" cx="35" cy="60" rx="10" ry="6" transform-box="content-box"
+                 transform-origin="center" transform="scale(2)"/>
+        <rect id="default" x="100" y="10" width="20" height="10" transform-box="fill-box"
+              transform="scale(.5)"/>
+        """)
+        var maps = [String: Affine2D]()
+        for command in drawing.commands {
+            if case .push(let key, let map) = command { maps[key.node] = map }
+        }
+        // The quadratic reaches y=40, not the control point's y=60.
+        XCTAssertEqual(maps["arch"]?.tx, -30)
+        XCTAssertEqual(maps["arch"]?.ty, -40)
+        XCTAssertEqual(maps["oval"]?.tx, -35)
+        XCTAssertEqual(maps["oval"]?.ty, -60)
+        XCTAssertEqual(maps["default"]?.tx, 50)
+        XCTAssertEqual(maps["default"]?.ty, 5)
+        XCTAssertNotNil(drawing.hitTest(.init(x: 130, y: 10)))
+        XCTAssertNil(drawing.hitTest(.init(x: 130, y: 54)))
+    }
+
     func testUseConicPatternUsesExactHostBounds() throws {
         // Both ellipse projections have radius hypot(20, 48) = 52. The
         // rounded rectangle adds the support of its inner 2 × 2 rectangle.
