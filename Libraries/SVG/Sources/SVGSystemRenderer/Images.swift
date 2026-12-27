@@ -175,7 +175,10 @@ extension Planner {
         let inverse = map.inverted()
         let fx = inverse.a * inverse.a + inverse.c * inverse.c
         let fy = inverse.b * inverse.b + inverse.d * inverse.d
-        guard fx < 1, fy < 1, map.a * map.d != map.b * map.c,
+        // A unit footprint keeps linear weights on that axis while the
+        // other axis still needs the magnification kernel.
+        guard fx <= 1, fy <= 1, fx < 1 || fy < 1,
+              map.a * map.d != map.b * map.c,
               inverse.tx.isFinite, inverse.ty.isFinite else { return false }
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
         guard let w = Int(exactly: pixels.width), let h = Int(exactly: pixels.height),
