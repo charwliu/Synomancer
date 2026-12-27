@@ -39216,6 +39216,62 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Library"))
         let book = try await library.importBook(from: input)
         let original = try await library.file(for: book)
+        if sample == nil {
+            let plain = root.appending(path: "Text.pdf")
+            let filled = root.appending(path: "FilledText.pdf")
+            try makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 280 240] /Annots [4 0 R] >>",
+                "<< /Subtype /Widget /FT /Tx /T (Name) /V (Before) /Rect [20 160 120 180] /P 3 0 R >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            ]).write(to: plain)
+            let (hash, size) = try ReaderLibrary.hashBookFile(plain)
+            let accepted = try await ReaderLibrary.writeTextForm(["Name": "After"], from: plain,
+                expected: .init(fingerprint: hash, bytes: size), to: filled)
+            precondition(accepted && ReaderPDFEditing.textFormValues(in: PDFDocument(url: filled)!) == ["Name": "After"])
+            precondition(ReaderPDFEditing.textFormValues(in: PDFDocument(url: plain)!) == ["Name": "Before"])
+            let independent = ReaderLibrary(root: root.appending(path: "Independent"))
+            let entry = try await independent.importBook(from: input)
+            var source = try await independent.file(for: entry)
+            var identity = ReaderFileIdentity(entry)
+            var parent: String?
+            let pages = ReaderPDFAnchor.originalPages(count: 1)
+            for (amount, total) in [("12.50", "19.75"), ("-2.30", "4.95")] {
+                let values = ["QuantityA": amount, "QuantityB": "7.25", "Total": total]
+                let staged = root.appending(path: "Incremental-\(amount).pdf")
+                var invalid = values
+                invalid["Total"] = "999.00"
+                do {
+                    _ = try await ReaderLibrary.writeTextForm(invalid, from: source, expected: identity, to: staged)
+                    preconditionFailure("Accepted inconsistent calculated output")
+                } catch ReaderFailure.unsupportedPDFEdit {}
+                do {
+                    let stale = ReaderFileIdentity(fingerprint: String(repeating: "0", count: 64), bytes: identity.bytes)
+                    _ = try await ReaderLibrary.writeTextForm(values, from: source, expected: stale, to: staged)
+                    preconditionFailure("Accepted stale source identity")
+                } catch ReaderFailure.externalBookChanged {}
+                precondition(!FileManager.default.fileExists(atPath: staged.path))
+                let written = try await ReaderLibrary.writeTextForm(values, from: source, expected: identity, to: staged)
+                precondition(written)
+                let bytes = try Data(contentsOf: staged)
+                let previous = try Data(contentsOf: source)
+                precondition(bytes.count > previous.count && bytes.starts(with: previous))
+                let pending = try await independent.queuePDFEdit(.saveForm, input: staged, inserted: nil,
+                    scope: entry.generation, expectedParent: parent, pages: pages)
+                let revision = try await independent.commitPDFEdit(pending).revision
+                parent = revision.id
+                identity = revision.file
+                source = try await independent.file(for: revision)
+                let saved = try Data(contentsOf: source)
+                precondition(saved == bytes)
+                let snapshot = try await PDFEditingDocument(data: saved).formSnapshot()
+                precondition(snapshot.values == values && !snapshot.canRotate)
+                let live = PDFDocument(url: source)!
+                precondition(ReaderPDFEditing.textFormValues(in: live) == values)
+            }
+            print("Verified two byte-preserving calculated form revisions and rejected a changed total")
+        }
         var document = PDFDocument(url: original)!
         let rule = ReaderPDFEditing.formCalculation(in: document)!
         let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
@@ -39476,7 +39532,11 @@ struct ReaderLibraryTests {
                                                   expectedParent: nil, pages: pages)
         let revision = try await library.commitPDFEdit(edit).revision
         let revisionURL = try await library.file(for: revision)
-        try checkFormTree(Data(contentsOf: revisionURL), expectedWidgets: 3)
+        let snapshotBytes = try Data(contentsOf: edited)
+        let formBytes = try Data(contentsOf: revisionURL)
+        precondition(snapshotBytes == formBytes)
+        precondition(ReaderPDFEditing.textFormValues(in: document) == nil)
+        checkFormTree(formBytes, expectedWidgets: 3)
         guard let saved = PDFDocument(url: revisionURL) else { preconditionFailure("Could not reopen saved form") }
         verify(saved, selected: [.onState, .offState, .onState], route: "Second")
 

@@ -2190,6 +2190,34 @@ actor ReaderLibrary {
         try store().pendingPDFEdits(for: bookID)
     }
 
+    /// Only use this path when the complete live field set survives an independent round trip.
+    static func writeTextForm(_ values: [String: String], from source: URL, expected: ReaderFileIdentity,
+                              to output: URL) async throws -> Bool {
+        try Task.checkCancellation()
+        let data = try Data(contentsOf: source)
+        guard data.count == expected.bytes,
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected.fingerprint
+        else { throw ReaderFailure.externalBookChanged }
+        let result: Data
+        do {
+            let editor = try PDFEditingDocument(data: data)
+            let snapshot = try await editor.formSnapshot()
+            guard !values.isEmpty, values.keys == snapshot.values.keys else { return false }
+            let changes = values.filter { snapshot.writable.contains($0.key) && snapshot.values[$0.key] != $0.value }
+            if !changes.isEmpty {
+                try await editor.apply(snapshot.edits(changes), expected: editor.revision)
+            }
+            result = await editor.data
+        } catch is CancellationError { throw CancellationError() }
+        catch { return false }
+        // A mismatch after writing must never trigger another serializer.
+        let reopened = try await PDFEditingDocument(data: result).formSnapshot()
+        guard reopened.values == values else { throw ReaderFailure.unsupportedPDFEdit }
+        try Task.checkCancellation()
+        try result.write(to: output, options: .atomic)
+        return true
+    }
+
     func queuePDFEdit(_ command: ReaderPDFEditing.Command, input: URL, inserted: URL?, scope: ReaderBookGeneration,
                       expectedParent: String?, pages: [String], fallback: [ReaderPDFEmbeddedAnnotation] = [],
                       expectedInput: ReaderFileIdentity? = nil)
@@ -2224,7 +2252,7 @@ actor ReaderLibrary {
                 let manifest: [ReaderPDFEmbeddedAnnotation]
                 var identity: ReaderFileIdentity
                 if command.usesIndependentReplay {
-                    try Self.checkEditableSnapshot(inputTarget, pages: pages)
+                    try Self.checkEditableSnapshot(inputTarget, pages: pages, command: command)
                 }
                 if command.usesIndependentReplay, fallback.isEmpty, try pdfMarks(for: scope, database: database).isEmpty {
                     manifest = []
@@ -2459,7 +2487,7 @@ actor ReaderLibrary {
                 var ids = edit.pages
                 ids.insert(contentsOf: (0..<source.pageCount).map { _ in UUID().uuidString }, at: index + 1)
                 pages = ids
-            } else if edit.command.hasPreparedPageContent {
+            } else if edit.command.hasPreparedSnapshot {
                 pages = edit.pages
                 try FileManager.default.copyItem(at: input, to: output)
             } else {
@@ -2473,7 +2501,7 @@ actor ReaderLibrary {
             }
             let surviving = Set(pages)
             manifest = (edit.embeddedAnnotations ?? []).filter { surviving.contains($0.pageID) }
-            try Self.checkEditableSnapshot(output, pages: pages, manifest: manifest)
+            try Self.checkEditableSnapshot(output, pages: pages, command: edit.command, manifest: manifest)
         } else {
             (pages, manifest) = try replayPDFStructure(edit, input: input, output: output)
         }
@@ -2527,11 +2555,18 @@ actor ReaderLibrary {
     }
 
     private static func checkEditableSnapshot(_ url: URL, pages: [String],
+                                              command: ReaderPDFEditing.Command? = nil,
                                               manifest: [ReaderPDFEmbeddedAnnotation] = []) throws {
         guard !pages.isEmpty, pages.count <= ReaderPDFRevision.maximumPages,
               pages.allSatisfy(ReaderPDFAnchor.valid), Set(pages).count == pages.count,
-              let source = PDFCatalogSource(url: url), source.pageCount == pages.count,
-              try source.inspection().allowsEditing else { throw ReaderFailure.unsupportedPDFEdit }
+              let source = PDFCatalogSource(url: url), source.pageCount == pages.count
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        let inspection = try source.inspection()
+        if !inspection.allowsEditing {
+            guard case .saveForm? = command, inspection.calculation != nil else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+        }
         guard try verifiesManifest(manifest, pages: pages, source: source) else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
@@ -2553,7 +2588,13 @@ actor ReaderLibrary {
         let outlineTargets: [ObjectIdentifier: ReaderPDFEditing.OutlineTarget] = if case .outline(let change) = edit.command {
             ReaderPDFEditing.outlineTargets(in: document, before: change)
         } else { [:] }
-        let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: nil)
+        let change: ReaderPDFEditing.Change
+        switch edit.command {
+        case .link(let link): change = .link(link)
+        case .outline(let outline): change = .outline(outline)
+        default: throw ReaderFailure.unsupportedPDFEdit
+        }
+        let pages = try ReaderPDFEditing.apply(change, document: document, pageIDs: edit.pages)
         let outlineEntries: [ReaderPDFEditing.OutlineEntry]?
         if case .outline = edit.command {
             var preserved = ReaderPDFInsertedPages(document: document, startingAt: 0)

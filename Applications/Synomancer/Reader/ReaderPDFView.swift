@@ -12379,6 +12379,21 @@ struct ReaderPDFView: View {
                    let source = document.documentURL {
                     editInput = source
                     identity = revision?.file ?? ReaderFileIdentity(fingerprint: book.id, bytes: book.bytes)
+                } else if case .saveForm = command, !removedOriginalAnnotations, fallback.isEmpty,
+                          revision?.embeddedAnnotations?.isEmpty != false, let source = document.documentURL,
+                          let values = ReaderPDFEditing.textFormValues(in: document) {
+                    let written = try await ReaderLibrary.writeTextForm(values, from: source,
+                        expected: revision?.file ?? ReaderFileIdentity(fingerprint: book.id, bytes: book.bytes),
+                        to: input)
+                    guard self.document === document, revision?.id == expected,
+                          ReaderPDFEditing.textFormValues(in: document) == values else {
+                        throw ReaderFailure.pdfRevisionChanged
+                    }
+                    if !written {
+                        try writePDFEditInput(document, to: input, fallback: fallback)
+                    }
+                    editInput = input
+                    identity = nil
                 } else {
                     try writePDFEditInput(document, to: input, fallback: fallback)
                     editInput = input

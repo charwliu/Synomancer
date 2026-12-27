@@ -183,10 +183,15 @@ enum ReaderPDFEditing {
             }
         }
 
+        var hasPreparedSnapshot: Bool {
+            if case .saveForm = self { return true }
+            return hasPreparedPageContent
+        }
+
         var usesIndependentReplay: Bool {
             switch self {
             case .rotate, .move, .reorder, .blank, .delete, .retain, .insert: true
-            default: hasPreparedPageContent
+            default: hasPreparedSnapshot
             }
         }
 
@@ -221,31 +226,17 @@ enum ReaderPDFEditing {
         }
     }
 
-    static func replay(_ command: Command, document: PDFDocument, pageIDs: [String],
-                       inserted: PDFDocument?) throws -> [String] {
-        let change: Change
-        switch command {
-        case .saveForm:
-            guard allowsFormSaving(protection(for: document)), document.allowsFormFieldEntry, document.pageCount == pageIDs.count
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            return pageIDs
-        case .rotate(let pages, let degrees): change = .rotate(pages, degrees)
-        case .delete(let pages): change = .delete(pages)
-        case .move(let pages, let direction): change = .move(pages, direction)
-        case .reorder(let pages): change = .reorder(pages)
-        case .blank(let page): change = .blank(after: page)
-        case .insert(let page):
-            guard let inserted else { throw ReaderFailure.unsupportedPDFEdit }
-            change = .insert(inserted, after: page)
-        case .retain(let pages): change = .retain(pages)
-        case .link(let edit): change = .link(edit)
-        case .outline(let edit): change = .outline(edit)
-        case .resize, .translate, .bodyText, .image:
-            guard !isProtected(document), document.allowsDocumentChanges, document.pageCount == pageIDs.count
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            return pageIDs
+    static func textFormValues(in document: PDFDocument) -> [String: String]? {
+        var values = [String: String]()
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { return nil }
+            for widget in page.annotations where widget.type == "Widget" {
+                guard widget.widgetFieldType == .text, let name = widget.fieldName, !name.isEmpty,
+                      values[name] == nil else { return nil }
+                values[name] = widget.widgetStringValue ?? ""
+            }
         }
-        return try apply(change, document: document, pageIDs: pageIDs)
+        return values.isEmpty ? nil : values
     }
 
     static func orderAfterDrop(in pages: [String], dragged: String, selected: Set<String>,
