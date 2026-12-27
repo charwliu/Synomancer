@@ -376,14 +376,30 @@ final class ComparisonTests: XCTestCase {
     private static let twoByTwoBitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
 
     func testNearestImageTexelBoundaries() async throws {
-        let bitmap = Self.twoByTwoBitmap
         let texels: [[UInt8]] = [
             [128, 0, 0, 128], [0, 255, 0, 255],
             [0, 0, 255, 255], [255, 255, 255, 255]
         ]
+        // Replicate each texel 7×7. The source quadrants stay identical,
+        // but 17/14 and 31/14 are not exactly representable in binary.
+        var pixels = [UInt8]()
+        for y in 0..<14 {
+            for x in 0..<14 { pixels += texels[(y / 7) * 2 + x / 7] }
+        }
+        let png = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil))
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try XCTUnwrap(CGImage(width: 14, height: 14, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 56, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let replicated = "data:image/png;base64," + png.base64EncodedString(options: [])
         // The middle row and column are equidistant. Choose the first texel.
         // Include a crop crossing both boundaries and a one-pixel reduction.
-        for size in [1, 3, 5, 7, 9, 11] {
+        for size in [1, 3, 5, 7, 9, 11, 17, 31] {
+            let bitmap = size > 11 ? replicated : Self.twoByTwoBitmap
             var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
             for y in 0..<size {
                 for x in 0..<size {

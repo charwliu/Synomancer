@@ -113,6 +113,23 @@ inline ulong read_u64(const device uint* p) {
     return ulong(p[0]) | (ulong(p[1]) << 32u);
 }
 
+// For integral placements use twice the pixel-center distance. The lower
+// texel owns exact ties. With 16-bit extents and <= 16384 source texels,
+// the numerator fits in uint even at the far edge of the image.
+inline float nearest_texel(float distance, float scale, float count) {
+    float span = scale * count;
+    float whole = round(span);
+    if (whole >= 1.0f && whole <= 65535.0f && count <= 16384.0f &&
+        abs(span - whole) <= as_type<float>(as_type<uint>(whole) + 1u) - whole &&
+        fract(distance) == 0.5f) {
+        uint twice = uint(clamp(2.0f * distance, 1.0f, 2.0f * whole - 1.0f));
+        return float((twice * uint(count) - 1u) / (2u * uint(whole)));
+    }
+    float cell = floor(distance / scale);
+    if (distance > (cell + 1.0f) * scale) return cell + 1.0f;
+    return distance <= cell * scale ? cell - 1.0f : cell;
+}
+
 inline void fixed_image_sample(const device uint* table, uint2 pixel, uint2 size,
                                thread float4 &quad, thread float2 &fraction) {
     constexpr ulong unit = 1ul << 40u;
@@ -468,9 +485,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                             } else {
                                 float2 scale = abs(image.matrx.xw);
                                 float2 distance = (my_xy - image.xlat) * sign(image.matrx.xw);
-                                float2 cell = floor(distance / scale);
-                                atlas_uv = select(cell, cell + 1.0f, distance > (cell + 1.0f) * scale);
-                                atlas_uv = select(atlas_uv, cell - 1.0f, distance <= cell * scale);
+                                atlas_uv = float2(nearest_texel(distance.x, scale.x, image.extents.x),
+                                                  nearest_texel(distance.y, scale.y, image.extents.y));
                             }
                         } else {
                             atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;

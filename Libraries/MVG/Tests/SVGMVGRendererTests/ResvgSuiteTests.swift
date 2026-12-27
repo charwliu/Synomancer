@@ -1501,6 +1501,60 @@ final class ResvgSuiteTests: XCTestCase {
         }
     }
 
+    // The pinned on-feImage PNG has an opaque white matte. Check the actual
+    // premultiplied colors against the embedded bitmap before any matte.
+    private func checkNearestFilterImage(_ data: Data, filtered: [UInt8], renderer: MVGRenderer?,
+                                         text: any SVGTextProvider) async throws {
+        let xml = String(decoding: data, as: UTF8.self)
+        let start = try XCTUnwrap(xml.range(of: "data:image/png;base64,")).upperBound
+        let end = try XCTUnwrap(xml[start...].firstIndex(of: "\""))
+        let encoded = xml[start..<end].filter { !$0.isWhitespace }
+        let png = try XCTUnwrap(Data(base64Encoded: encoded))
+        let image = try XCTUnwrap(Self.decode(png))
+        guard image.width == 64, image.height == 64, filtered.count == 500 * 500 * 4 else {
+            return XCTFail("Unexpected on-feImage fixture dimensions")
+        }
+        let source = try bitmap(64, 64)
+        source.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+        source.flush()
+        // Own the pixels across the asynchronous Metal draw below.
+        let bytes = Array(UnsafeRawBufferPointer(start: source.data, count: 64 * 64 * 4))
+
+        // The default filter region extends the 120-unit square by 10% on
+        // either side. Render that same 144-unit image without the filter.
+        let directXML = """
+        <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+          <image x="28" y="28" width="144" height="144" image-rendering="optimizeSpeed"
+                 href="data:image/png;base64,\(encoded)"/>
+          <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+        </svg>
+        """
+        let direct = try SVGDocument(data: Data(directXML.utf8), source: "direct.svg", limits: SVGLimits())
+            .scene(text: text)
+        var stage = "direct image"
+        let actual: [UInt8]
+        if let renderer {
+            actual = try await metalPixels(direct, width: 500, height: 500, renderer: renderer, stage: &stage)
+        } else {
+            actual = try systemPixels(direct, width: 500, height: 500)
+        }
+        XCTAssertTrue(actual == filtered, "on-feImage direct and filtered bytes differ")
+
+        // Integer pixel-center mapping with ties assigned to the lower texel.
+        let index = (0..<360).map { ((2 * $0 + 1) * 64 - 1) / 720 }
+        var rgb = 0, alpha = 0
+        for y in 0..<360 {
+            for x in 0..<360 {
+                let dst = ((y + 70) * 500 + x + 70) * 4
+                let src = (index[y] * 64 + index[x]) * 4
+                for c in 0..<3 where filtered[dst + c] != bytes[src + c] { rgb += 1 }
+                if filtered[dst + 3] != bytes[src + 3] { alpha += 1 }
+            }
+        }
+        XCTAssertEqual(rgb, 0, "on-feImage RGB channels")
+        XCTAssertEqual(alpha, 0, "on-feImage alpha")
+    }
+
     private func check(_ name: String, root: URL, referenceImagePath: String?, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
                        checkEquivalence: Bool, explicitBoldItalic: Bool,
@@ -1572,6 +1626,9 @@ final class ResvgSuiteTests: XCTestCase {
         var results = [Result]()
         do {
             let bytes = try systemPixels(scene, width: w, height: h)
+            if name == "painting/image-rendering/on-feImage.svg" {
+                try await checkNearestFilterImage(data, filtered: bytes, renderer: nil, text: text)
+            }
             var result = try compare(bytes, reference: reference, name: name, backend: "system",
                                      filterAlphaProbes: filterAlphaProbes)
             if let equivalent {
@@ -1584,6 +1641,9 @@ final class ResvgSuiteTests: XCTestCase {
         }
         do {
             let bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
+            if name == "painting/image-rendering/on-feImage.svg" {
+                try await checkNearestFilterImage(data, filtered: bytes, renderer: renderer, text: text)
+            }
             var result = try compare(bytes, reference: reference, name: name, backend: "metal",
                                      filterAlphaProbes: filterAlphaProbes)
             if let equivalent {

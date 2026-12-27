@@ -191,6 +191,10 @@ extension Planner {
         let size = CGSize(width: image.width, height: image.height)
         let map = device.translatedBy(x: rect.minX, y: rect.minY)
             .scaledBy(x: rect.width / size.width, y: rect.height / size.height)
+        // Keep the full device span: dividing by a rounded texel width can
+        // turn the exact midpoint of 17 pixels into 7.000000000000001.
+        let spanX = (device.a == 0 ? device.b : device.a) * rect.width
+        let spanY = (device.d == 0 ? device.c : device.d) * rect.height
         let inverse = map.inverted()
         let fx = inverse.a * inverse.a + inverse.c * inverse.c
         let fy = inverse.b * inverse.b + inverse.d * inverse.d
@@ -239,8 +243,8 @@ extension Planner {
                         let source: CGPoint
                         if aligned {
                             let dx = x + 0.5 - map.tx, dy = y + 0.5 - map.ty
-                            source = map.a == 0 ? CGPoint(x: dy / map.b, y: dx / map.c)
-                                : CGPoint(x: dx / map.a, y: dy / map.d)
+                            source = CGPoint(x: (map.a == 0 ? dy : dx) * size.width / spanX,
+                                             y: (map.a == 0 ? dx : dy) * size.height / spanY)
                         } else {
                             source = p
                         }
