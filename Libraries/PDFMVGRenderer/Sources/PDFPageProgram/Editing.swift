@@ -27,6 +27,9 @@ public enum PDFPageEdit: Sendable {
     case ink(paths: [[CGPoint]], width: CGFloat, color: PDFInkColor)
     case square(CGRect, width: CGFloat, color: PDFInkColor)
     case note(at: CGPoint, text: String, color: PDFInkColor)
+    case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
+    case setText(index: Int, value: String)
+    case setChecked(index: Int, value: Bool)
     case comment(index: Int, text: String)
     case remove(index: Int)
     case rotate(quarterTurns: Int)
@@ -41,16 +44,16 @@ public struct PDFEdit: Sendable {
     }
 }
 
-private func numberString(_ n: CGFloat) throws -> String {
+func numberString(_ n: CGFloat) throws -> String {
     guard n.isFinite, abs(n) < 1e7 else { throw PDFUnsupported("edit coordinates") }
     return String(format: "%.6f", Double(n))
 }
 
-private func pointString(_ p: CGPoint) throws -> String {
+func pointString(_ p: CGPoint) throws -> String {
     try numberString(p.x) + " " + numberString(p.y)
 }
 
-private func stringToken(_ text: String) throws -> String {
+func stringToken(_ text: String) throws -> String {
     guard text.utf8.count <= 65536 else { throw PDFUnsupported("annotation text length") }
     return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
 }
@@ -128,6 +131,17 @@ private struct AnnotationWriter {
             body = try
                 "\(numberString(width)) w \(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
             extra = try "/BS << /W \(numberString(width)) >>"
+        case .freeText(let box, let text, let size, let tint):
+            guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
+            let appearance = try TextAppearance(text: text, box: box, pageToUser: map, requested: size, shrink: false)
+            kind = "FreeText"
+            color = tint
+            margin = 0
+            bounds = box.applying(map)
+            body = appearance.paths
+            let style = try [map.a, map.b, map.c, map.d, size].map(numberString).joined(separator: " ")
+            extra = "/SynomancerText [\(style)] "
+            extra += try "/Contents \(stringToken(text)) /DA (/Helv \(numberString(size)) Tf 0 g) /Border [0 0 0]"
         case .note(let p, let text, let tint):
             kind = "Text"
             color = tint
@@ -241,6 +255,17 @@ public actor PDFEditingDocument {
                 case .rotate(let turns):
                     rotation = ((rotation % 360 + (turns % 4) * 90) % 360 + 360) % 360
                     patch["Rotate"] = Data(String(rotation).utf8)
+                case .setText(let i, _), .setChecked(let i, _):
+                    guard old.indices.contains(i), changed.insert(i).inserted else {
+                        throw PDFUnsupported("widget index")
+                    }
+                    let updated: Data
+                    switch edit.action {
+                    case .setText(_, let value): updated = try store.updateField(old[i], text: value, checked: nil)
+                    case .setChecked(_, let value): updated = try store.updateField(old[i], text: nil, checked: value)
+                    default: throw PDFUnsupported("field action")
+                    }
+                    if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                 case .comment(let i, _), .remove(let i):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
@@ -248,12 +273,18 @@ public actor PDFEditingDocument {
                     let annotation = try store.dictionary(old[i])
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
                     guard let subtype = annotation["Subtype"]?.name,
-                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square"].contains(subtype),
+                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText"].contains(subtype),
                         flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
                     else { throw PDFUnsupported("protected annotation") }
                     if case .comment(_, let text) = edit.action {
-                        let updated = try PDFObjectStore.encode(
-                            annotation, replacing: ["Contents": Data(stringToken(text).utf8)])
+                        var changes = try ["Contents": Data(stringToken(text).utf8)]
+                        if subtype == "FreeText" {
+                            guard annotation["RC"] == nil, annotation["Rotate"] == nil else {
+                                throw PDFUnsupported("rich or rotated free text")
+                            }
+                            changes["AP"] = try store.textForm(annotation, text: text, multiline: true)
+                        }
+                        let updated = try PDFObjectStore.encode(annotation, replacing: changes)
                         if let id = old[i].reference {
                             try store.replace(id, with: updated)
                         } else {

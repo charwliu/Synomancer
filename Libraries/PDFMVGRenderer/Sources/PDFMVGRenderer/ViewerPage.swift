@@ -6,6 +6,7 @@ enum ViewerTool: String, CaseIterable {
     case select = "selection.pin.in.out"
     case ink = "pencil"
     case square = "rectangle"
+    case freeText = "textformat"
     case note = "note.text"
     var title: LocalizedStringKey {
         switch self {
@@ -14,6 +15,7 @@ enum ViewerTool: String, CaseIterable {
         case .ink: "Draw"
         case .square: "Rectangle"
         case .note: "Add note"
+        case .freeText: "Text box"
         }
     }
 }
@@ -64,7 +66,7 @@ struct ViewerPage: View {
             }
             if !path.isEmpty {
                 Path { p in
-                    if tool == .square, let a = path.first, let b = path.last {
+                    if tool == .square || tool == .freeText, let a = path.first, let b = path.last {
                         p.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
                     } else {
                         p.addLines(path)
@@ -78,7 +80,7 @@ struct ViewerPage: View {
                         if case .page(let target) = item.link {
                             model.jump = target
                         } else {
-                            model.draft = item.contents ?? ""
+                            model.draft = item.field?.value ?? item.contents ?? ""
                             model.active = (page, item)
                         }
                     } label: {
@@ -111,17 +113,26 @@ struct ViewerPage: View {
                     if path.count > 1 {
                         model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
                     }
-                case .square:
+                case .square, .freeText:
                     let a = local(v.startLocation)
                     let b = local(v.location)
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
-                    if !box.isEmpty { model.edit([PDFEdit(page: page, action: .square(box, width: 2, color: .red))]) }
+                    if tool == .freeText {
+                        guard box.width >= 16, box.height >= 20 else {
+                            model.error = String(localized: "Drag to create a larger text box.")
+                            return
+                        }
+                        model.draft = ""
+                        model.textBox = (page, box)
+                    } else if !box.isEmpty {
+                        model.edit([PDFEdit(page: page, action: .square(box, width: 2, color: .red))])
+                    }
                 case .note:
                     model.draft = ""
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: [.ink, .square, .note].contains(tool) ? .gesture : .subviews
+            }, including: [.ink, .square, .note, .freeText].contains(tool) ? .gesture : .subviews
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))

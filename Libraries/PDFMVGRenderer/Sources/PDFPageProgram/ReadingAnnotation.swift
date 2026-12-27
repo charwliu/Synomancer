@@ -13,6 +13,7 @@ public struct PDFReadingField: Sendable {
     public let value: String?
     public let readOnly: Bool
     public let password: Bool
+    public let isCheckbox: Bool
 }
 
 public struct PDFReadingAnnotation: Sendable, Identifiable {
@@ -58,7 +59,8 @@ private func widget(_ d: Dict) throws -> PDFReadingField {
     let password = type == "Tx" && mask & (1 << 13) != 0
     return .init(
         name: names.reversed().joined(separator: "."), type: try require(type, "field type"),
-        value: password ? nil : value, readOnly: mask & 1 != 0, password: password)
+        value: password ? nil : value, readOnly: mask & 1 != 0, password: password,
+        isCheckbox: type == "Btn" && mask & (32768 | 65536) == 0)
 }
 
 extension PDFReadingDocument {

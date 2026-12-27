@@ -321,6 +321,45 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(pixel[2],255)
     }
 
+    @MainActor func testTextAppearancesAndCheckbox() async throws {
+        let data = fixture("",form:"0 0 0 rg 1 1 8 8 re f",annotation:"""
+            /Annots [
+              << /Subtype /Widget /FT /Tx /T (label) /V (old) /MaxLen 8 /Rect [9 44 87 68] >>
+              << /Subtype /Widget /FT /Btn /T (flag) /V /Off /AS /Off /Rect [10 10 20 20]
+                 /AP << /N << /Yes 5 0 R /Off 5 0 R >> >> >>
+            ]
+            """)
+        let editor = try PDFEditingDocument(data:data)
+        let box = CGRect(x:15,y:30,width:60,height:25)
+        try await editor.apply([
+            .init(page:1,action:.setText(index:0,value:"中英 AB")),
+            .init(page:1,action:.setChecked(index:1,value:true)),
+            .init(page:1,action:.freeText(in:box,text:"备注",size:11,color:.red))
+        ],expected:editor.revision)
+        let copy = await editor.data
+        let reading = try PDFReadingDocument(data:copy)
+        let items = try await reading.annotations(1)
+        XCTAssertEqual(items.map { $0.field?.value }, ["中英 AB","Yes",nil])
+        XCTAssertEqual(items[2].contents,"备注")
+        let tile = try await PDFMetalDocument(data:copy).render(page:1,pixels:CGSize(width:160,height:120))
+        var pixels = [UInt8](repeating:0,count:160*120*4)
+        tile.texture.getBytes(&pixels,bytesPerRow:640,from:MTLRegionMake2D(0,0,160,120),mipmapLevel:0)
+        XCTAssertTrue(pixels[0..<(160*50*4)].contains(where:{$0 < 128}))
+        XCTAssertTrue((60..<110).contains { y in
+            (30..<150).contains { x in pixels[(160*y+x)*4+1] < 128 }
+        })
+        try await editor.apply([.init(page:1,action:.comment(index:2,text:"注释")),
+                                .init(page:1,action:.setChecked(index:1,value:false))],expected:editor.revision)
+        let revised = try PDFReadingDocument(data:await editor.data)
+        let changed = try await revised.annotations(1)
+        XCTAssertEqual(changed[2].contents,"注释")
+        XCTAssertEqual(changed[1].field?.value,"Off")
+        do {
+            try await editor.apply([.init(page:1,action:.setText(index:0,value:"123456789"))],expected:editor.revision)
+            XCTFail("field length")
+        } catch {}
+    }
+
     func testStrictRejection() {
         for content in [
             "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",

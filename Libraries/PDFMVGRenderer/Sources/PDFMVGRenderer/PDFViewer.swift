@@ -74,7 +74,7 @@ import UniformTypeIdentifiers
         }
         .sheet(
             isPresented: Binding(
-                get: { model.note != nil || model.active != nil },
+                get: { model.note != nil || model.active != nil || model.textBox != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
         .sheet(isPresented: $showAnnotations) {
@@ -264,6 +264,7 @@ import UniformTypeIdentifiers
     private func closeNote() {
         model.active = nil
         model.note = nil
+        model.textBox = nil
     }
     private var notePanel: some View {
         @Bindable var model = model
@@ -274,8 +275,24 @@ import UniformTypeIdentifiers
                     Link(url.absoluteString, destination: url)
                 } else if let field = item.field {
                     Text(field.name)
-                    Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
-                } else if ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square"].contains(item.kind) {
+                    if field.type == "Tx", !field.password, !field.readOnly {
+                        TextEditor(text: $model.draft).frame(minHeight: 100)
+                        Button("Update field") {
+                            model.edit([.init(page: page, action: .setText(index: item.id, value: model.draft))])
+                            closeNote()
+                        }
+                    } else if field.isCheckbox, !field.readOnly {
+                        let checked = field.value != nil && field.value != "Off"
+                        Button(checked ? "Uncheck" : "Check") {
+                            model.edit([.init(page: page, action: .setChecked(index: item.id, value: !checked))])
+                            closeNote()
+                        }
+                    } else {
+                        Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
+                    }
+                } else if ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText"].contains(
+                    item.kind)
+                {
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
                         Button("Delete", role: .destructive) {
@@ -291,6 +308,19 @@ import UniformTypeIdentifiers
                 } else {
                     Text(item.contents ?? "")
                 }
+            } else if let (page, box) = model.textBox {
+                Text("Text box").font(.headline)
+                TextEditor(text: $model.draft).frame(minHeight: 100)
+                Button("Add") {
+                    model.edit([
+                        .init(
+                            page: page,
+                            action: .freeText(
+                                in: box, text: model.draft, size: 12,
+                                color: PDFInkColor(red: 0, green: 0, blue: 0)))
+                    ])
+                    closeNote()
+                }.disabled(model.draft.isEmpty)
             } else if let (page, point) = model.note {
                 Text("Note").font(.headline)
                 TextEditor(text: $model.draft).frame(minHeight: 100)
@@ -316,7 +346,7 @@ private struct ViewerAnnotations: View {
             List(items) { item in
                 Button {
                     dismiss()
-                    model.draft = item.contents ?? ""
+                    model.draft = item.field?.value ?? item.contents ?? ""
                     model.active = (page, item)
                 } label: {
                     Text(item.kind + "  " + (item.field?.name ?? item.contents ?? ""))

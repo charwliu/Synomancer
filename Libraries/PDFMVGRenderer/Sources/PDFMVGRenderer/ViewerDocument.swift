@@ -89,6 +89,7 @@ struct ViewerRevision: Sendable {
     var displayPage = 1
     var active: (Int, PDFReadingAnnotation)?
     var draft = ""
+    var textBox: (Int, CGRect)?
     var note: (Int, CGPoint)?
     var searchTask: Task<Void, Never>?
     var dragTask: Task<Void, Never>?
@@ -105,6 +106,7 @@ struct ViewerRevision: Sendable {
         dirty = false
         active = nil
         note = nil
+        textBox = nil
         selection = []
         hits = []
         error = nil
