@@ -357,6 +357,33 @@ struct ReaderLibraryTests {
             try checkPDFListCopy(sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-cached-ocr" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let sample = try makeSourcePDF(in: root, "OCR.pdf", text: "Test", more: ["Page two"])
+            try checkPDFRecognitionRaster(source: sample)
+            for file in pdfFixtureArguments {
+                let url = URL(fileURLWithPath: file)
+                let document = PDFDocument(url: url)!
+                let ids = ReaderPDFAnchor.originalPages(count: document.pageCount)
+                var cache: [String: [ReaderPDFRecognizedLine]] = [:]
+                for (index, id) in ids.enumerated() {
+                    let box = document.page(at: index)!.bounds(for: .cropBox)
+                    let rect = CGRect(x: box.midX, y: box.midY, width: 15, height: 10)
+                    cache[id] = [.init(pageID: id, text: "Page \(index)", bounds: rect)]
+                }
+                let passages = try await ReaderPDFSearchPages(file: url).recognizedPassages(cache, pageIDs: ids)
+                precondition(passages.count == ids.count)
+                for (index, id) in ids.enumerated() {
+                    precondition(passages[index]?.map(\.text) == ["Page \(index)"])
+                    precondition(passages[index]?.first?.regions == [cache[id]![0].bounds])
+                }
+                print("Verified cached OCR page mapping", ids.count, url.lastPathComponent)
+            }
+            try await checkKnowledgeIndex()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-recognition" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1876,6 +1903,27 @@ struct ReaderLibraryTests {
                 throw ReaderFailure.unsupportedPDFEdit
             }
             precondition(native.rotationAngle == rotation)
+            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".pdf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try data.write(to: url)
+            let ids = ReaderPDFAnchor.originalPages(count: fixture.pageCount)
+            let lines: [ReaderPDFRecognizedLine] = [
+                .init(pageID: ids[0], text: "Top", bounds: CGRect(x: 40, y: 150, width: 25, height: 12)),
+                .init(pageID: ids[0], text: "Bottom", bounds: CGRect(x: 40, y: 110, width: 25, height: 12)),
+                .init(pageID: ids[0], text: "Outside", bounds: requested),
+                .init(pageID: "unrelated", text: "Wrong", bounds: crop)
+            ]
+            let expected = ReaderAIPDFCitation.recognizedPassages(lines, on: page, pageID: ids[0])
+            let cached = try ReaderAIPDFCitation.cachedPassages([ids[0]: lines], file: url, pageIDs: ids)
+            precondition(cached.count == 1 && cached[0]?.flatMap(\.regions).count == 2)
+            precondition(cached[0]?.map(\.regions) == expected.map(\.regions))
+            precondition(cached[0]?.map(\.text) == expected.map(\.text))
+            for invalid in [Array(ids.dropLast()), Array(repeating: ids[0], count: ids.count)] where invalid != ids {
+                do {
+                    _ = try ReaderAIPDFCitation.cachedPassages([ids[0]: lines], file: url, pageIDs: invalid)
+                    preconditionFailure("Accepted a stale or ambiguous page map")
+                } catch ReaderFailure.missingBook {}
+            }
             let full = try ReaderPDFRecognition.rasterGeometry(native, region: nil)
             let selected = try ReaderPDFRecognition.rasterGeometry(native, region: requested)
             precondition(full.target == crop && selected.target == crop.intersection(requested))

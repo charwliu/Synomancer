@@ -91,11 +91,37 @@ enum ReaderAIPDFCitation {
 
     static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage,
                                    pageID: String) -> [ReaderAIPDFOCRPassage] {
-        let crop = page.bounds(for: .cropBox)
+        recognizedPassages(lines, crop: page.bounds(for: .cropBox), rotation: page.rotation, pageID: pageID)
+    }
+
+    /// Validate cached regions in the same unrotated user space used by OCR.
+    static func cachedPassages(_ cache: [String: [ReaderPDFRecognizedLine]], file: URL,
+                               pageIDs: [String]) throws -> [Int: [ReaderAIPDFOCRPassage]] {
+        try Task.checkCancellation()
+        guard !cache.isEmpty else { return [:] }
+        guard let document = CGPDFDocument(file as CFURL), document.isUnlocked, !document.isEncrypted,
+              document.allowsCopying, document.numberOfPages == pageIDs.count,
+              Set(pageIDs).count == pageIDs.count else { throw ReaderFailure.missingBook }
+        var result: [Int: [ReaderAIPDFOCRPassage]] = [:]
+        for (index, id) in pageIDs.enumerated() {
+            try Task.checkCancellation()
+            guard let lines = cache[id], !lines.isEmpty else { continue }
+            guard let page = document.page(at: index + 1) else { throw ReaderFailure.missingBook }
+            let crop = page.getBoxRect(.cropBox)
+            let rotation = Int(ReaderPDFRecognition.normalizedRotation(page.rotationAngle))
+            guard !crop.isEmpty, !crop.isInfinite, rotation.isMultiple(of: 90) else { continue }
+            let passages = recognizedPassages(lines, crop: crop, rotation: rotation, pageID: id)
+            if !passages.isEmpty { result[index] = passages }
+        }
+        return result
+    }
+
+    private static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], crop: CGRect,
+                                           rotation: Int, pageID: String) -> [ReaderAIPDFOCRPassage] {
         let valid = lines.filter { $0.pageID == pageID && !$0.bounds.isEmpty && crop.contains($0.bounds) }
         var passages: [ReaderAIPDFOCRPassage] = []
         let limit = ReaderAIBookSearch.passageCharacters
-        for paragraph in ReaderPDFTranslation.recognitionParagraphs(valid, rotation: page.rotation) {
+        for paragraph in ReaderPDFTranslation.recognitionParagraphs(valid, rotation: rotation) {
             var text = ""
             var regions: [CGRect] = []
             for line in paragraph {

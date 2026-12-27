@@ -8297,17 +8297,8 @@ extension ReaderLibrary {
             result.unavailable = true
             return result
         }
-        guard !snapshot.pages.isEmpty else { return result }
-        guard let pdf = PDFDocument(url: source.url), pdf.pageCount == source.total,
-              !pdf.isEncrypted, pdf.allowsCopying else { throw ReaderFailure.missingBook }
-        for (unit, id) in source.pageIDs.enumerated() {
-            try Task.checkCancellation()
-            guard let lines = snapshot.pages[id], !lines.isEmpty, let page = pdf.page(at: unit) else { continue }
-            let passages = ReaderAIPDFCitation.recognizedPassages(lines, on: page, pageID: id)
-            guard !passages.isEmpty else { continue }
-            result.passages[unit] = passages
-            if snapshot.completed.contains(id) { result.whole.insert(unit) }
-        }
+        result.passages = try ReaderAIPDFCitation.cachedPassages(snapshot.pages, file: source.url, pageIDs: source.pageIDs)
+        result.whole = Set(result.passages.keys.filter { snapshot.completed.contains(source.pageIDs[$0]) })
         return result
     }
 
@@ -8819,14 +8810,15 @@ extension ReaderLibrary {
             guard target.reflowRange(in: chapter, revision: fingerprint) == range else { throw missing }
             return target
         }
-        guard let pdf = PDFDocument(url: source.url), let page = pdf.page(at: ref.unit),
-              !pdf.isEncrypted, pdf.allowsCopying else { throw missing }
+        // OCR revisions were verified against freshly checked page geometry and permissions above.
         if ref.revision != source.document.key {
             guard let passages = ocr?.passages[ref.unit], passages.indices.contains(ref.passage) else { throw missing }
             let passage = passages[ref.passage]
             return .init(label: ref.label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: source.pageIDs[ref.unit],
                                                           regions: passage.regions), text: passage.text)
         }
+        guard let pdf = PDFDocument(url: source.url), let page = pdf.page(at: ref.unit),
+              !pdf.isEncrypted, pdf.allowsCopying else { throw missing }
         // Rebuild page fragments, including hits spanning interleaved PDF text runs.
         let passages = try ReaderPDFNativeSearch.passages(on: page, text: page.string ?? "")
         guard passages.indices.contains(ref.passage), !hit.normalizedQuery.isEmpty else { throw missing }
