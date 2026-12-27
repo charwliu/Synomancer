@@ -407,18 +407,37 @@ extension PathMeasure {
 extension PathMeasure {
     // Unlike fill measurement, stroke expansion must preserve open ends and
     // directionless segments. Reuse the adaptive curve subdivision only.
-    static func strokeContours(_ path: [PathElement2D],
-                               visit: ([Point2D], Bool) throws -> Void) throws {
+    struct StrokeEnds {
+        var incoming = [Int: StrokeEndpoint]()
+        var outgoing = [Int: StrokeEndpoint]()
+    }
+
+    static func strokeContours(_ path: [PathElement2D], radius: Double = 0,
+                               visit: ([Point2D], Bool, StrokeEnds) throws -> Void) throws {
+        var ends = StrokeEnds()
         var points = [Point2D]()
         var count = 0
         for item in path {
             if case .move(let p) = item {
-                if points.count > 1 { try visit(points, false) }
+                if points.count > 1 { try visit(points, false, ends) }
+                ends = StrokeEnds()
                 points = [p]
                 continue
             }
             guard let p = points.last else { throw GraphicsValueError.outOfRange }
             var builder = PathBuilder()
+            let index = points.count - 1
+            // The final chord cannot reconstruct the tangent or the signed
+            // radius needed by SVG arcs joins. Keep the original derivatives.
+            func record(_ a: Point2D, _ b: Point2D?, _ q: Point2D) {
+                guard radius > 0 else { return }
+                func xy(_ v: Point2D) -> SIMD2<Double> { .init(v.x, v.y) }
+                let factor = b == nil ? 0.5 : 2.0 / 3
+                ends.outgoing[index] = StrokeEndpoint(from: xy(p), through: xy(a), then: xy(b ?? q),
+                    last: xy(q), factor: factor, scale: radius, outgoing: true)
+                ends.incoming[points.count - 1] = StrokeEndpoint(from: xy(q), through: xy(b ?? a),
+                    then: xy(b == nil ? p : a), last: xy(p), factor: factor, scale: radius, outgoing: false)
+            }
             switch item {
             case .move: break
             case .line(let q): points.append(q)
@@ -426,20 +445,23 @@ extension PathMeasure {
                 try builder.flatten([p, a, q], tolerance: 0.025, depth: 0)
                 points.append(contentsOf: builder.edges.map(\.to))
                 if builder.edges.isEmpty { points.append(q) }
+                record(a, nil, q)
             case .cubic(let a, let b, let q):
                 try builder.flatten([p, a, b, q], tolerance: 0.025, depth: 0)
                 points.append(contentsOf: builder.edges.map(\.to))
                 if builder.edges.isEmpty { points.append(q) }
+                record(a, b, q)
             case .close:
                 if let start = points.first, points.count > 1 {
                     if start != p { points.append(start) }
-                    try visit(points, true)
+                    try visit(points, true, ends)
+                    ends = StrokeEnds()
                     points = [start]
                 }
             }
             count += max(1, builder.edges.count)
             guard count <= 500_000 else { throw ResourceError.limitExceeded }
         }
-        if points.count > 1 { try visit(points, false) }
+        if points.count > 1 { try visit(points, false, ends) }
     }
 }

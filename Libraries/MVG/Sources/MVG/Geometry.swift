@@ -98,7 +98,12 @@ struct RecordedPath: Sendable {
     let path: [PathElement2D]
     let bounds: Rect2D
 
-    init(_ path: [PathElement2D]) throws {
+    // Flattening a curve for stroke expansion does not turn it into
+    // integer-aligned line art for the coverage tie resolver.
+    let flattenedCurve: Bool
+
+    init(_ path: [PathElement2D], flattenedCurve: Bool = false) throws {
+        self.flattenedCurve = flattenedCurve
         var low = Point2D(.infinity, .infinity)
         var high = Point2D(-.infinity, -.infinity)
         func include(_ p: Point2D) throws {
@@ -129,7 +134,7 @@ struct RecordedPath: Sendable {
 extension RecordedPath {
     func applying(_ matrix: Affine2D) throws -> RecordedPath {
         guard !matrix.isIdentity else { return self }
-        return try RecordedPath(path.transformed(by: matrix))
+        return try RecordedPath(path.transformed(by: matrix), flattenedCurve: flattenedCurve)
     }
 }
 
@@ -192,7 +197,13 @@ extension RecordedPath {
 
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
         let centerline = try dashed(style)
-        do { return try Self(style.strokeOutline(centerline.path)) }
+        let curved = path.contains { element in
+            switch element {
+            case .quad, .cubic: true
+            default: false
+            }
+        }
+        do { return try Self(style.strokeOutline(centerline.path), flattenedCurve: curved) }
         catch ResourceError.limitExceeded { throw MVGError.capacityExceeded }
     }
 }

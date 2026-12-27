@@ -9,7 +9,7 @@ extension StrokeStyle {
         guard !dash.isEmpty else { return path }
         var result = [PathElement2D]()
         var budget = 500_000
-        try PathMeasure.strokeContours(path) { points, closed in
+        try PathMeasure.strokeContours(path) { points, closed, _ in
             var index = 0, offset = phase
             while offset > 0 && offset >= dash[index] {
                 offset -= dash[index]
@@ -77,8 +77,8 @@ extension StrokeStyle {
                 }
             }
         }
-        func joinAt(_ p: XY, _ a: XY, _ b: XY) {
-            let u = StrokeEndpoint(tangent: a), v = StrokeEndpoint(tangent: b)
+        func joinAt(_ p: XY, _ u: StrokeEndpoint, _ v: StrokeEndpoint) {
+            let a = u.tangent, b = v.tangent
             switch outlineJoin {
             case .miterClip(let limit): patch(u.miterClipJoin(to: v, limit: limit), at: p)
             case .arcs: patch(u.arcJoin(to: v, limit: miterLimit), at: p)
@@ -95,20 +95,30 @@ extension StrokeStyle {
                 }
             }
         }
-        try PathMeasure.strokeContours(path) { points, closed in
-            var first: XY?, last: XY?
-            for (p, q) in zip(points, points.dropFirst()) where p != q {
+        try PathMeasure.strokeContours(path, radius: radius) { points, closed, ends in
+            var first: StrokeEndpoint?, last: StrokeEndpoint?
+            for i in 1..<points.count where points[i - 1] != points[i] {
                 guard output.count < 2_000_000 else { throw ResourceError.limitExceeded }
-                let a = vector(p), b = vector(q), t = simd_normalize(b - a)
-                let n = XY(-t.y, t.x) * radius
-                output += [.move(point2(a + n)), .line(point2(b + n)), .line(point2(b - n)), .line(point2(a - n)), .close]
-                if let last { joinAt(a, last, t) } else { first = t }
-                last = t
+                let a = vector(points[i - 1]), b = vector(points[i])
+                let chord = StrokeEndpoint(tangent: simd_normalize(b - a))
+                let u = ends.outgoing[i - 1] ?? chord, v = ends.incoming[i] ?? chord
+                let n = XY(-u.tangent.y, u.tangent.x) * radius
+                let m = XY(-v.tangent.y, v.tangent.x) * radius
+                output += [.move(point2(a + n)), .line(point2(b + m)), .line(point2(b - m)), .line(point2(a - n)), .close]
+                if let last { joinAt(a, last, u) } else { first = u }
+                last = v
             }
-            if closed, let first, let last { joinAt(vector(points[0]), last, first) }
-            else {
-                patch(StrokeEndpoint.capPatch(startCap, outward: -(first ?? XY(1, 0))), at: vector(points[0]))
-                patch(StrokeEndpoint.capPatch(endCap, outward: last ?? XY(1, 0)), at: vector(points[points.count - 1]))
+            if closed, let first, let last {
+                joinAt(vector(points[0]), last, first)
+            } else if first == nil && startCap == .square && endCap == .square {
+                // A single square avoids an artificial edge at the midpoint
+                // when the pen is transformed before coverage evaluation.
+                let p = vector(points[0])
+                output += [.move(point2(p + XY(-radius, -radius))), .line(point2(p + XY(-radius, radius))),
+                           .line(point2(p + XY(radius, radius))), .line(point2(p + XY(radius, -radius))), .close]
+            } else {
+                patch(StrokeEndpoint.capPatch(startCap, outward: -(first?.tangent ?? XY(1, 0))), at: vector(points[0]))
+                patch(StrokeEndpoint.capPatch(endCap, outward: last?.tangent ?? XY(1, 0)), at: vector(points[points.count - 1]))
             }
         }
         return output

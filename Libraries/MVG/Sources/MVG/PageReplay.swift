@@ -304,7 +304,7 @@ final class PageReplay {
         var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
         // Both filled contours and strokes can straddle a half-byte coverage
         // tie when the tile origin changes under a rotation.
-        if !wide, case .solid = paint,
+        if !wide, !shape.flattenedCurve, case .solid = paint,
            matrix.a != 0, matrix.b != 0, matrix.c != 0, matrix.d != 0 {
             let isStroke = stroke != nil || state.outlinedStroke
             path.stableCoverage = path.commands.allSatisfy {
