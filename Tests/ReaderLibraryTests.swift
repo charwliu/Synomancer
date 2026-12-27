@@ -9301,7 +9301,7 @@ struct ReaderLibraryTests {
         let pages = ReaderPDFAnchor.originalPages(count: 2)
         let kinds: [ReaderPDFMark.Kind] = [.note, .highlight, .underline, .strikeOut, .squiggly,
                                           .rectangle, .ellipse, .ink, .signature, .textBox]
-        let marks = kinds.enumerated().map { index, kind in
+        var marks = kinds.enumerated().map { index, kind in
             let page = index % 2
             let box = CGRect(x: 20, y: 20 + (index / 2) * 32, width: kind == .note ? 18 : 115, height: 22)
             var item = ReaderPDFMark(bookID: book.id, pageIndex: page, pageID: pages[page],
@@ -9312,6 +9312,31 @@ struct ReaderLibraryTests {
             }
             if kind == .textBox { item.fontSize = 10 }
             return item
+        }
+        for index in 0..<5 {
+            let y = CGFloat(30 + 34 * index)
+            let points = [CGPoint(x: 162, y: y), CGPoint(x: 200, y: y + 16), CGPoint(x: 245, y: y)]
+            let kinds: [ReaderPDFMark.Kind] = [.arrow, .rectangle, .rectangle, .ellipse, .ink]
+            var mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0],
+                bounds: CGRect(x: 150, y: y - 8, width: 110, height: 32), kind: kinds[index], contents: "图形 \(index)")
+            mark.author = "作者 A"
+            switch index {
+            case 0:
+                mark.paths = [[points[0], points[1]]]
+                mark.shapeStyle = .init(width: 2, line: .dashDot, ends: .doubleArrow)
+            case 1, 2:
+                mark.vertexShape = .init(points: points, closed: index == 1)
+                if index == 1 {
+                    mark.shapeStyle = .init(line: .scalloped, pattern: .crosshatch, opacity: 0.6,
+                        fill: .init(red: 0, green: 1, blue: 0, alpha: 0.4), cloud: .init())
+                }
+            case 3:
+                mark.shapeStyle = .init(line: .dashed, pattern: .dots, patternRotation: 45)
+            default:
+                mark.paths = [points]
+                mark.penStyle = .init(width: 4, opacity: 0.7, variableWidth: true)
+            }
+            marks.append(mark)
         }
         try await library.addPDFMarks(marks)
         var source = original
@@ -9355,7 +9380,7 @@ struct ReaderLibraryTests {
                 expected = []
             }
         }
-        print("Verified incremental library snapshots for ten mark kinds, replacement and complete deletion")
+        print("Verified incremental library snapshots for styled geometry, variable ink, replacement and complete deletion")
     }
 
     private static func checkPDFAnnotationSnapshots(in directory: URL, original: URL) async throws {

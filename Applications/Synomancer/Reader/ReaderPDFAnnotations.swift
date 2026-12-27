@@ -1,6 +1,7 @@
 import CoreText
 import PDFKit
 import struct PDFPageProgram.PDFSnapshotAnnotation
+import struct PDFPageProgram.PDFSnapshotDrawing
 import struct PDFPageProgram.PDFInkColor
 import enum PDFPageProgram.PDFPageEdit
 import enum PDFPageProgram.PDFMarkupStyle
@@ -427,6 +428,36 @@ enum ReaderPDFPenDrawing {
         return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1).contains(point)
     }
 
+    /// Fill the stroke outlines together to avoid dark seams at pressure changes.
+    static func outlines(_ paths: [[CGPoint]], width: CGFloat, variable: Bool) -> CGPath {
+        let result = CGMutablePath()
+        for points in paths where points.count > 1 {
+            if points.allSatisfy({ $0 == points[0] }) {
+                result.addEllipse(in: CGRect(x: points[0].x - width / 2, y: points[0].y - width / 2,
+                                             width: width, height: width))
+                continue
+            }
+            let curve = CGMutablePath()
+            curve.move(to: points[0])
+            let last = points.count - 1
+            for index in 0..<last {
+                let handles = curveControls(in: points, from: index)
+                let segment = variable && last > 1 ? CGMutablePath() : curve
+                if segment !== curve { segment.move(to: points[index]) }
+                segment.addCurve(to: points[index + 1], control1: handles.first, control2: handles.second)
+                if segment !== curve {
+                    let t = (CGFloat(index) + 0.5) / CGFloat(last)
+                    result.addPath(segment.copy(strokingWithWidth: width * (0.5 + 0.5 * sin(t * .pi)),
+                                                lineCap: .round, lineJoin: .round, miterLimit: 1))
+                }
+            }
+            if !variable || last == 1 {
+                result.addPath(curve.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1))
+            }
+        }
+        return result
+    }
+
     private static func curveControls(in points: [CGPoint], from index: Int) -> (first: CGPoint, second: CGPoint) {
         let start = points[index]
         let end = points[index + 1]
@@ -483,25 +514,9 @@ enum ReaderPDFShapeDrawing {
         context.saveGState()
         context.setAlpha(style.opacity)
         defer { context.restoreGState() }
-        let path: CGPath
-        if kind == .arrow {
-            guard endpoints.count == 2 else { return }
-            let line = CGMutablePath()
-            line.move(to: endpoints[0])
-            line.addLine(to: endpoints[1])
-            path = line
-        } else {
-            let inset = min(style.width / 2, min(bounds.width, bounds.height) / 4)
-            let interior = style.line == .scalloped && style.cloud != nil
-                ? cloudRectangle(in: bounds, style: style) : bounds.insetBy(dx: inset, dy: inset)
-            if style.line == .scalloped && style.cloud != nil && kind == .rectangle {
-                let corners = [CGPoint(x: interior.minX, y: interior.minY), CGPoint(x: interior.maxX, y: interior.minY),
-                               CGPoint(x: interior.maxX, y: interior.maxY), CGPoint(x: interior.minX, y: interior.maxY)]
-                let spacing = max(5, style.width * 2 * (1 + (style.cloud?.intensity ?? 2) / 2))
-                path = cloudPath(corners, spacing: min(spacing, min(interior.width, interior.height)))
-            } else {
-                path = kind == .ellipse ? CGPath(ellipseIn: interior, transform: nil) : CGPath(rect: interior, transform: nil)
-            }
+        let path = outline(kind, style: style, bounds: bounds, endpoints: endpoints)
+        guard !path.isEmpty else { return }
+        if kind != .arrow {
             if let fill = style.fill {
                 context.setFillColor(fill.cgColor)
                 context.addPath(path)
@@ -535,7 +550,7 @@ enum ReaderPDFShapeDrawing {
         if style.line == .scalloped && !(kind == .rectangle && style.cloud != nil) {
             let intensity = style.cloud.map { 1 + $0.intensity / 2 } ?? 1
             let spacing = max(4, style.width * 2 * intensity, max(bounds.width, bounds.height) / 120)
-            drawScallopedBorder(kind, bounds: path.boundingBox, endpoints: endpoints, spacing: spacing, context: context)
+            context.addPath(scallopedBorder(kind, bounds: path.boundingBox, endpoints: endpoints, spacing: spacing))
         } else {
             context.addPath(path)
         }
@@ -549,6 +564,31 @@ enum ReaderPDFShapeDrawing {
             }
             context.endTransparencyLayer()
         }
+    }
+
+    static func outline(_ kind: ReaderPDFMark.Kind, style: ReaderPDFShapeStyle,
+                        bounds: CGRect, endpoints: [CGPoint]) -> CGPath {
+        let path: CGPath
+        if kind == .arrow {
+            guard endpoints.count == 2 else { return CGMutablePath() }
+            let line = CGMutablePath()
+            line.move(to: endpoints[0])
+            line.addLine(to: endpoints[1])
+            path = line
+        } else {
+            let inset = min(style.width / 2, min(bounds.width, bounds.height) / 4)
+            let interior = style.line == .scalloped && style.cloud != nil
+                ? cloudRectangle(in: bounds, style: style) : bounds.insetBy(dx: inset, dy: inset)
+            if style.line == .scalloped && style.cloud != nil && kind == .rectangle {
+                let corners = [CGPoint(x: interior.minX, y: interior.minY), CGPoint(x: interior.maxX, y: interior.minY),
+                               CGPoint(x: interior.maxX, y: interior.maxY), CGPoint(x: interior.minX, y: interior.maxY)]
+                let spacing = max(5, style.width * 2 * (1 + (style.cloud?.intensity ?? 2) / 2))
+                path = cloudPath(corners, spacing: min(spacing, min(interior.width, interior.height)))
+            } else {
+                path = kind == .ellipse ? CGPath(ellipseIn: interior, transform: nil) : CGPath(rect: interior, transform: nil)
+            }
+        }
+        return path
     }
 
     static func cloudRectangle(in bounds: CGRect, style: ReaderPDFShapeStyle) -> CGRect {
@@ -590,17 +630,18 @@ enum ReaderPDFShapeDrawing {
         return path
     }
 
-    private static func drawScallopedBorder(_ kind: ReaderPDFMark.Kind, bounds: CGRect, endpoints: [CGPoint],
-                                            spacing: CGFloat, context: CGContext) {
+    static func scallopedBorder(_ kind: ReaderPDFMark.Kind, bounds: CGRect, endpoints: [CGPoint],
+                                spacing: CGFloat) -> CGPath {
+        let path = CGMutablePath()
         func scallops(length: CGFloat, point: (CGFloat) -> CGPoint) {
             let count = max(1, Int(ceil(length / spacing)))
-            context.move(to: point(0))
+            path.move(to: point(0))
             for segment in 0..<count {
                 let start = point(CGFloat(segment) / CGFloat(count))
                 let end = point(CGFloat(segment + 1) / CGFloat(count))
                 let control = CGPoint(x: (start.x + end.x + start.y - end.y) / 2,
                                       y: (start.y + end.y + end.x - start.x) / 2)
-                context.addQuadCurve(to: end, control: control)
+                path.addQuadCurve(to: end, control: control)
             }
         }
         func edge(_ start: CGPoint, _ end: CGPoint) {
@@ -621,9 +662,10 @@ enum ReaderPDFShapeDrawing {
                            CGPoint(x: bounds.maxX, y: bounds.maxY), CGPoint(x: bounds.minX, y: bounds.maxY)]
             for index in corners.indices { edge(corners[index], corners[(index + 1) % corners.count]) }
         }
+        return path
     }
 
-    private static func arrowheads(_ endpoints: [CGPoint], ends: ReaderPDFShapeStyle.Ends, width: CGFloat) -> [CGPath] {
+    static func arrowheads(_ endpoints: [CGPoint], ends: ReaderPDFShapeStyle.Ends, width: CGFloat) -> [CGPath] {
         guard ends != .none, endpoints[0] != endpoints[1] else { return [] }
         let forward = arrowhead(from: endpoints[0], to: endpoints[1], width: width)
         return ends == .doubleArrow ? [forward, arrowhead(from: endpoints[1], to: endpoints[0], width: width)] : [forward]
@@ -685,20 +727,31 @@ enum ReaderPDFShapeDrawing {
     }
 
     static func drawPattern(_ pattern: ReaderPDFShapeStyle.Pattern, in rect: CGRect, context: CGContext) {
-        let gap = max(8, max(rect.width, rect.height) / 70)
         context.setLineWidth(0.65)
+        context.addPath(patternPath(pattern, in: rect))
+        if pattern == .dots || pattern == .stipple { context.fillPath() } else { context.strokePath() }
+    }
+
+    static func patternPath(_ pattern: ReaderPDFShapeStyle.Pattern, in rect: CGRect, rotation: Int = 0) -> CGPath {
+        if rotation != 0 {
+            let radius = hypot(rect.width, rect.height) / 2
+            let box = CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)
+            var matrix = CGAffineTransform(translationX: rect.midX, y: rect.midY).rotated(by: CGFloat(rotation) * .pi / 180)
+            return patternPath(pattern, in: box).copy(using: &matrix) ?? CGMutablePath()
+        }
+        let path = CGMutablePath()
+        let gap = max(8, max(rect.width, rect.height) / 70)
         switch pattern {
         case .none: break
         case .grid:
             for x in stride(from: rect.minX, through: rect.maxX, by: gap) {
-                context.move(to: CGPoint(x: x, y: rect.minY))
-                context.addLine(to: CGPoint(x: x, y: rect.maxY))
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x, y: rect.maxY))
             }
             for y in stride(from: rect.minY, through: rect.maxY, by: gap) {
-                context.move(to: CGPoint(x: rect.minX, y: y))
-                context.addLine(to: CGPoint(x: rect.maxX, y: y))
+                path.move(to: CGPoint(x: rect.minX, y: y))
+                path.addLine(to: CGPoint(x: rect.maxX, y: y))
             }
-            context.strokePath()
         case .weave:
             let tile = 3 * gap
             for x in stride(from: rect.minX, through: rect.maxX, by: tile) {
@@ -706,35 +759,34 @@ enum ReaderPDFShapeDrawing {
                     for index in 1...4 {
                         let d = CGFloat(index) * tile / 10
                         for origin in [CGPoint(x: x, y: y), CGPoint(x: x + tile / 2, y: y + tile / 2)] {
-                            context.move(to: CGPoint(x: origin.x + d, y: origin.y))
-                            context.addLine(to: CGPoint(x: origin.x + d, y: origin.y + tile / 2))
+                            path.move(to: CGPoint(x: origin.x + d, y: origin.y))
+                            path.addLine(to: CGPoint(x: origin.x + d, y: origin.y + tile / 2))
                         }
-                        context.move(to: CGPoint(x: x + tile / 2, y: y + d))
-                        context.addLine(to: CGPoint(x: x + tile, y: y + d))
-                        context.move(to: CGPoint(x: x, y: y + tile / 2 + d))
-                        context.addLine(to: CGPoint(x: x + tile / 2, y: y + tile / 2 + d))
+                        path.move(to: CGPoint(x: x + tile / 2, y: y + d))
+                        path.addLine(to: CGPoint(x: x + tile, y: y + d))
+                        path.move(to: CGPoint(x: x, y: y + tile / 2 + d))
+                        path.addLine(to: CGPoint(x: x + tile / 2, y: y + tile / 2 + d))
                     }
                 }
             }
-            context.strokePath()
         case .dots, .stipple:
             for (row, y) in stride(from: rect.minY, through: rect.maxY, by: gap).enumerated() {
                 let offset = pattern == .stipple && !row.isMultiple(of: 2) ? gap / 2 : 0
                 for x in stride(from: rect.minX + offset, through: rect.maxX, by: gap) {
-                    context.fillEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
+                    path.addEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
                 }
             }
         case .diagonal, .crosshatch:
             for x in stride(from: rect.minX - rect.height, through: rect.maxX, by: gap) {
-                context.move(to: CGPoint(x: x, y: rect.minY))
-                context.addLine(to: CGPoint(x: x + rect.height, y: rect.maxY))
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x + rect.height, y: rect.maxY))
                 if pattern == .crosshatch {
-                    context.move(to: CGPoint(x: x + rect.height, y: rect.minY))
-                    context.addLine(to: CGPoint(x: x, y: rect.maxY))
+                    path.move(to: CGPoint(x: x + rect.height, y: rect.minY))
+                    path.addLine(to: CGPoint(x: x, y: rect.maxY))
                 }
             }
-            context.strokePath()
         }
+        return path
     }
 }
 
@@ -1764,20 +1816,16 @@ enum ReaderPDFAnnotations {
     /// Describe library marks without constructing PDFKit pages or annotations.
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
         guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil,
-              mark.signatureAppearance == nil, mark.penStyle?.variableWidth != true,
-              mark.textStyle == nil, mark.callout == nil, mark.vertexShape == nil else { return nil }
+              mark.signatureAppearance == nil, mark.textStyle == nil, mark.callout == nil else { return nil }
         let style = mark.shapeStyle
-        if let style {
-            guard style.stroke != nil, style.fill == nil, style.pattern == .none,
-                  style.line == .solid, style.cloud == nil else { return nil }
-        }
         let fallback: AnnotationColor = mark.isStickyNote && mark.color == nil ? .yellow : resolvedPreviewColor(for: mark)
         let stroke = mark.signatureColor ?? mark.penStyle?.color ?? style?.stroke ?? mark.noteStyle?.color
         guard let rgb = stroke ?? components(fallback) else { return nil }
         let color = PDFInkColor(red: Double(rgb.red), green: Double(rgb.green), blue: Double(rgb.blue))
         let opacity = rgb.alpha * (style?.opacity ?? mark.penStyle?.opacity ?? 1)
         let action: PDFPageEdit
-        let bounds = mark.bounds
+        var drawing: PDFSnapshotDrawing?
+        let bounds = drawingBounds(for: mark)
         switch mark.kind {
         case .note:
             action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: mark.contents, color: color)
@@ -1791,17 +1839,61 @@ enum ReaderPDFAnnotations {
             action = try PDFSnapshotAnnotation.markup(kind, points: markupQuadrilaterals(for: mark), color: color)
         case .ink, .signature:
             guard let paths = mark.paths else { return nil }
-            action = .ink(paths: paths, width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2), color: color)
-        case .rectangle, .ellipse:
-            let width = style?.width ?? 2
-            guard bounds.width > width, bounds.height > width else { return nil }
-            let path = bounds.insetBy(dx: width / 2, dy: width / 2)
-            action = mark.kind == .rectangle ? .square(path, width: width, color: color)
-                                             : .ellipse(path, width: width, color: color)
+            let width = mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2)
+            action = .ink(paths: paths, width: width, color: color)
+            let outline = ReaderPDFPenDrawing.outlines(paths, width: width, variable: mark.penStyle?.variableWidth == true)
+            drawing = try PDFSnapshotDrawing(action: action, path: outline, stroke: true)
+        case .rectangle, .ellipse, .arrow:
+            let shape = style ?? ReaderPDFShapeStyle(width: 2, stroke: rgb)
+            let width = shape.width
+            let endpoints = mark.paths?.first ?? []
+            let path: CGPath
+            var heads = [CGPath]()
+            var border: CGPath?
+            var closed = true
+            var dashes = shape.line.dashes
+            if let vertex = mark.vertexShape {
+                closed = vertex.closed
+                path = vertexOutline(vertex, style: shape)
+                action = .polyline(points: vertex.points, closed: closed, width: width, color: color)
+            } else {
+                path = ReaderPDFShapeDrawing.outline(mark.kind, style: shape, bounds: bounds, endpoints: endpoints)
+                dashes = dashes.map { $0 * max(1, width / 2) }
+                if mark.kind == .arrow {
+                    guard endpoints.count == 2, endpoints[0] != endpoints[1] else { return nil }
+                    closed = false
+                    heads = ReaderPDFShapeDrawing.arrowheads(endpoints, ends: shape.ends, width: width)
+                    action = .line(from: endpoints[0], to: endpoints[1], arrow: !heads.isEmpty, width: width, color: color)
+                } else {
+                    action = mark.kind == .rectangle ? .square(bounds, width: width, color: color)
+                                                     : .ellipse(bounds, width: width, color: color)
+                }
+                if shape.line == .scalloped && !(mark.kind == .rectangle && shape.cloud != nil) {
+                    let intensity = shape.cloud.map { 1 + $0.intensity / 2 } ?? 1
+                    let spacing = max(4, width * 2 * intensity, max(bounds.width, bounds.height) / 120)
+                    border = ReaderPDFShapeDrawing.scallopedBorder(mark.kind, bounds: path.boundingBox,
+                                                                   endpoints: endpoints, spacing: spacing)
+                }
+            }
+            let fill = closed ? shape.fill : nil
+            let pattern = closed && shape.pattern != .none
+                ? ReaderPDFShapeDrawing.patternPath(shape.pattern, in: path.boundingBoxOfPath, rotation: shape.patternRotation ?? 0)
+                : nil
+            guard shape.stroke != nil || fill != nil || pattern != nil else { return nil }
+            drawing = try PDFSnapshotDrawing(action: action, path: path, border: border, heads: heads,
+                stroke: shape.stroke != nil, fill: fill.map { .init(red: $0.red, green: $0.green, blue: $0.blue) },
+                fillOpacity: shape.opacity * (fill?.alpha ?? 1), dashes: dashes,
+                cloud: shape.line == .scalloped ? shape.cloud?.intensity : nil, pattern: pattern,
+                dots: shape.pattern == .dots || shape.pattern == .stipple,
+                patternOpacity: mark.vertexShape == nil ? shape.opacity * 0.3 : opacity)
         case .textBox:
             guard !mark.contents.isEmpty, let size = mark.fontSize else { return nil }
             action = .freeText(in: bounds, text: mark.contents, size: size, color: color)
-        case .arrow, .stamp: return nil
+        case .stamp: return nil
+        }
+        if let drawing {
+            return .init(page: page, name: mark.id, bounds: bounds, contents: mark.contents,
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: opacity, drawing: drawing)
         }
         return .init(page: page, name: mark.id, bounds: bounds, contents: mark.contents,
                      author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: opacity, action: action)

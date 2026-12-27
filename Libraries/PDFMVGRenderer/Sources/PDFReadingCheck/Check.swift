@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PDFPageProgram
 
@@ -75,6 +76,20 @@ import PDFPageProgram
                       remaining.map(\.link) == originalMarks.map(\.link),
                       try await clean.text(1).text == doc.text(1).text else { throw PDFUnsupported("removed note") }
                 print("verified snapshot note and removal", doc.count)
+                let box = CGRect(x: center.x - 20, y: center.y - 12, width: 40, height: 24)
+                let ellipse = CGPath(ellipseIn: box.insetBy(dx: 1, dy: 1), transform: nil)
+                let drawing = try PDFSnapshotDrawing(action: .ellipse(box, width: 2, color: .yellow),
+                    path: ellipse, stroke: true, fill: .init(red: 0, green: 1, blue: 0), fillOpacity: 0.4, dashes: [4, 3])
+                let shape = PDFSnapshotAnnotation(page: 1, name: UUID().uuidString, bounds: box,
+                    contents: "虚线椭圆", author: "Synomancer", modified: nil, opacity: 1, drawing: drawing)
+                let styled = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [shape])
+                let shapeFile = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "shape-" + URL(fileURLWithPath: path).lastPathComponent)
+                try styled.write(to: shapeFile, options: .withoutOverwriting)
+                let reopened = try PDFReadingDocument(data: Data(contentsOf: shapeFile))
+                let shapes = try await reopened.annotations(1)
+                guard shapes.count == originalMarks.count + 1, shapes.last?.contents == "虚线椭圆",
+                      try await reopened.text(1).text == doc.text(1).text else { throw PDFUnsupported("saved shape") }
                 let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
                     "outline-" + URL(fileURLWithPath: path).lastPathComponent)
                 let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))

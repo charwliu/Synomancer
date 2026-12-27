@@ -837,6 +837,50 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.first?.link, .page(1))
     }
 
+    @MainActor func testStyledSnapshotGeometryAndAppearance() async throws {
+        let data = fixture("", rotation: 90, second: "")
+        let points = [CGPoint(x: 20, y: 20), CGPoint(x: 40, y: 50), CGPoint(x: 60, y: 20)]
+        let path = CGMutablePath()
+        path.move(to: points[0])
+        path.addQuadCurve(to: points[1], control: CGPoint(x: 20, y: 42))
+        path.addLine(to: points[2])
+        path.closeSubpath()
+        let hatch = CGMutablePath()
+        hatch.addLines(between: [CGPoint(x: 10, y: 29), CGPoint(x: 72, y: 29)])
+        let polygon = PDFPageEdit.polyline(points: points, closed: true, width: 2, color: .yellow)
+        let drawing = try PDFSnapshotDrawing(action: polygon, path: path, stroke: true,
+            fill: .init(red: 0, green: 1, blue: 0), fillOpacity: 0.4, dashes: [4, 3], cloud: 2, pattern: hatch)
+        let line = PDFPageEdit.line(from: points[0], to: points[2], arrow: true, width: 2, color: .yellow)
+        let shaft = CGMutablePath()
+        shaft.addLines(between: [points[0], points[2]])
+        let heads = [points[0], points[2]].map { point in
+            CGPath(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4), transform: nil)
+        }
+        let arrow = try PDFSnapshotDrawing(action: line, path: shaft, heads: heads, stroke: true)
+        XCTAssertThrowsError(try PDFSnapshotDrawing(action: line, path: shaft, stroke: true, fill: .yellow))
+        XCTAssertThrowsError(try PDFSnapshotDrawing(action: polygon, path: path, stroke: true, dashes: [0]))
+        let marks = [drawing, arrow].enumerated().map { index, graphic in
+            PDFSnapshotAnnotation(page: 1, name: "shape-\(index)", bounds: CGRect(x: 15, y: 15, width: 50, height: 40),
+                contents: "图形", author: "作者", modified: nil, opacity: 0.7, drawing: graphic)
+        }
+        let saved = try PDFEditingDocument.snapshotting(data, removing: [:], adding: marks)
+        let payload = String(decoding: saved.dropFirst(data.count), as: UTF8.self)
+            .replacingOccurrences(of: ".000000", with: "")
+        for field in ["/Vertices [20 20 40 50 60 20]", "/LE [/ClosedArrow /ClosedArrow]", "/L [20 20 60 20]",
+                      "/IC [0 1 0]", "/S /D /D [4 3]", "/BE << /S /C /I 2", "W n /Hatch gs", "40 50 c"] {
+            XCTAssertTrue(payload.contains(field), field)
+        }
+        let items = try await PDFReadingDocument(data: saved).annotations(1)
+        XCTAssertEqual(items.map(\.identifier), ["shape-0", "shape-1"])
+        let editor = try PDFEditingDocument(data: saved)
+        let moves = items.map { PDFEdit(page: 1, action: .move(index: $0.id, by: CGSize(width: 2, height: 3))) }
+        try await editor.apply(moves, expected: editor.revision)
+        let moved = await editor.data
+        let updated = try await PDFReadingDocument(data: moved).annotations(1)
+        XCTAssertEqual(updated.map(\.bounds), items.map { $0.bounds.offsetBy(dx: 2, dy: 3) })
+        _ = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 120, height: 160))
+    }
+
     @MainActor func testSnapshotReplacementPreservesPendingAndUnrelatedEntries() async throws {
         let data = fixture("", rotation: 90, annotation: """
             /Annots [<< /Subtype /Text /NM (pending) /Rect [12 12 28 28] /Contents (Waiting) >>

@@ -237,6 +237,10 @@ struct AnnotationWriter {
         }
         let rgb = try [color.r, color.g, color.b].map { try numberString(CGFloat($0)) }.joined(separator: " ")
         bounds = bounds.insetBy(dx: -margin, dy: -margin)
+        if let drawing = snapshot?.drawing {
+            if !drawing.ink { extra = drawing.attributes }
+            body = drawing.body
+        }
         var identifier = "(\(UUID().uuidString))"
         if let snapshot {
             guard (0...1).contains(snapshot.opacity), !snapshot.bounds.isEmpty, !snapshot.bounds.isInfinite else {
@@ -258,7 +262,7 @@ struct AnnotationWriter {
         let appearance = try store.allocate()
         let stream = """
             << /Type /XObject /Subtype /Form /BBox \(box)
-            /Resources << /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> >> >>
+            /Resources << /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(snapshot?.drawing?.resources ?? "") >> >>
             /Length \(paint.utf8.count) >>
             stream
             \(paint)endstream
@@ -267,7 +271,7 @@ struct AnnotationWriter {
         let annotation = try store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
-            /Rect \(box) /F 4 /C [\(rgb)] \(extra) /AP << /N \(appearance.token) >> >>
+            /Rect \(box) /F 4 /C [\(snapshot?.drawing?.stroked == false ? "" : rgb)] \(extra) /AP << /N \(appearance.token) >> >>
             """
         try store.replace(annotation, with: Data(description.utf8))
         return Data(annotation.token.utf8)
