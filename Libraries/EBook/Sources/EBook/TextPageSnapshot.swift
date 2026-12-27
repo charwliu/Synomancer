@@ -6,6 +6,7 @@ import enum GraphicsCore.TextIndexError
 /// One text page, including its already positioned glyphs and active markup.
 @_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
     package let surface: EBookArtworkSurface
+    package let staticPaper: Bool
     public var crop: CGRect { surface.crop }
     public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
     package let writingMode: EBookWritingMode
@@ -73,6 +74,8 @@ import enum GraphicsCore.TextIndexError
             return nil
         }
         try Task.checkCancellation()
+        staticPaper = page.fillsPaper && !page.tableOnly && page.tableViewport == nil
+            && page.selection == nil && page.highlights.isEmpty && page.rubyMatch == nil
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
         tableViewport = page.tableViewport
         writingMode = layout.writingMode

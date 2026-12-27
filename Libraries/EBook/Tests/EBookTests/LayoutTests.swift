@@ -1925,27 +1925,50 @@ extension LayoutTests {
         let system = SystemPageRenderer()
         let engine = try EBookMetalPageRenderer.makeDefault()
         let window = EBookMetalWindow(renderer: engine)
+        var adjacent: (index: Int, trace: MVGFrameTrace)?
+        var previous = -1
         func check(_ frame: EBookMetalWindow.Frame, _ kind: String, _ index: Int, reference: () throws -> CGImage) async throws {
             let t = CACurrentMediaTime()
             let image = try reference()
             let cpu = (CACurrentMediaTime() - t) * 1000
             let trace = MVGFrameTrace()
             let start = CACurrentMediaTime()
+            let hits = window.pageHits, promotions = window.promotions
             let result = try await MVGFrameTrace.$current.withValue(trace) { try await window.display(frame) }
             let elapsed = (CACurrentMediaTime() - start) * 1000
             XCTAssertEqual(result.width, 2064)
             XCTAssertEqual(result.height, 2752)
-            let times = trace.milliseconds
-            let counters = trace.counters
-            XCTAssertEqual(counters.submissions, trace.overflows.count + 1)
-            XCTAssertGreaterThan(times[.gpu] ?? 0, 0)
+            let promoted = window.promotions > promotions
+            if promoted { XCTAssertEqual(adjacent?.index, index) }
+            let work = promoted ? try XCTUnwrap(adjacent?.trace) : trace
+            let times = work.milliseconds
+            let counters = work.counters
+            let hit = window.pageHits > hits
+            if hit {
+                XCTAssertEqual(counters.submissions, 0)
+                XCTAssertNotEqual(kind, "scroll")
+            } else {
+                XCTAssertEqual(counters.submissions, work.overflows.count + 1)
+                XCTAssertGreaterThan(times[.gpu] ?? 0, 0)
+            }
             let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(times[$0] ?? 0)" }
-            let repeats = trace.instanceCounters
-            let reuse = trace.reuseCounters
+            let repeats = work.instanceCounters
+            let reuse = work.reuseCounters
             print("Book42 \(name) \(kind) index=\(index) total=\(elapsed) system=\(cpu) " + fields.joined(separator: " ")
                   + " bytes=\(counters.atlasBytes) attempts=\(counters.submissions)"
                   + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)"
-                  + " direct=\(trace.directGlyphBatches) compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
+                  + " cache=\(hit ? 1 : 0) promoted=\(promoted ? 1 : 0) direct=\(work.directGlyphBatches) compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
+            adjacent = nil
+            if kind != "scroll" {
+                let next = index + (index > previous ? 1 : -1)
+                previous = index
+                if sheets.indices.contains(next) {
+                    let background = MVGFrameTrace()
+                    adjacent = (next, background)
+                    MVGFrameTrace.$current.withValue(background) { window.prefetch(.page(sheets[next])) }
+                    await Task.yield()
+                }
+            }
             let a = try rgba(image), b = try rgba(result)
             assertFixedPixels(a, b, label: "\(name) \(kind) \(index)")
             #if FIXED_PAGE_QA
@@ -1961,6 +1984,10 @@ extension LayoutTests {
         for (n, i) in [0,1,2,0,1,0,2,1,2,0,2,0,1].enumerated() {
             try await check(.page(sheets[i]), n == 0 ? "first" : "turn", i) { try system.render(sheets[i]) }
         }
+        XCTAssertEqual(engine.statistics.readbacks, 3)
+        XCTAssertEqual(window.pageHits + window.promotions, 12)
+        XCTAssertLessThanOrEqual(window.cachedBytes, 144 << 20)
+        print("BookCache \(name) hits=\(window.pageHits) promotions=\(window.promotions) prefetched=\(window.prefetches) bytes=\(window.cachedBytes) reads=\(engine.statistics.readbacks)")
         for i in [0,1,2,3,2,1,0,3,1,2,1,0] {
             let view = try EBookTextViewportSnapshot(pages: scroll, leadingOffset: CGFloat(i) * 370.25,
                 size: size, pixelsPerPoint: 2)
@@ -1972,6 +1999,55 @@ extension LayoutTests {
         await window.releaseResources().value
         let drained = await engine.usage()
         XCTAssertEqual(drained.cpuBytes + drained.gpuBytes + drained.inFlight, 0)
+    }
+
+    @MainActor
+    func testBookPageCache() async throws {
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: engine)
+        let system = SystemPageRenderer()
+        let book = try LayoutBook(["<p>" + String(repeating: "Wind and water. ", count: 240) + "</p>"])
+        func layout(paper: Bool) throws -> EBookLayout {
+            var appearance = LayoutAppearance(columns: .single)
+            appearance.theme = paper ? .paper : .light
+            return try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: CGSize(width: 340, height: 290), appearance: appearance))
+        }
+        let day = try layout(paper: false), paper = try layout(paper: true)
+        func page(_ layout: EBookLayout, _ index: Int, scale: CGFloat = 2,
+                  selection: Range<Int>? = nil) throws -> EBookTextPageSnapshot {
+            try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: index, selection: selection),
+                                                 pixelsPerPoint: scale))
+        }
+        func check(_ snapshot: EBookTextPageSnapshot, hit: Bool) async throws {
+            let count = engine.statistics.readbacks
+            let output = try await window.display(.page(snapshot))
+            XCTAssertEqual(engine.statistics.readbacks, count + (hit ? 0 : 1))
+            assertFixedPixels(try rgba(system.render(snapshot)), try rgba(output), label: "cache")
+        }
+        try await check(page(day, 0), hit: false)
+        let token = window.generation
+        window.prefetch(.page(try page(day, 1)))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while window.prefetches == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(window.prefetches, 1)
+        XCTAssertEqual(window.generation, token)
+        for index in [1, 0, 1, 0] { try await check(page(day, index), hit: true) }
+        try await check(page(day, 0, selection: 0..<3), hit: false)
+        try await check(page(day, 0, scale: 1), hit: false)
+        try await check(page(paper, 0), hit: false)
+        try await check(page(day, 0), hit: true)
+        try await check(page(day, 1), hit: false) // evicted by the third distinct variant
+        let stale = try page(day, 2)
+        window.prefetch(.page(stale))
+        window.invalidate()
+        try await check(page(day, 1), hit: true)
+        try await check(stale, hit: false)
+        window.prefetch(.page(try page(day, 3)))
+        await window.releaseResources().value
+        XCTAssertEqual(window.cachedBytes, 0)
+        let usage = await engine.usage()
+        XCTAssertEqual(usage.gpuBytes + usage.cpuBytes + usage.inFlight, 0)
     }
 
     @MainActor
@@ -1988,7 +2064,8 @@ extension LayoutTests {
     private func exerciseWindow(profile: Bool) async throws {
         let system = SystemPageRenderer()
         let engine = try EBookMetalPageRenderer.makeDefault()
-        let window = EBookMetalWindow(renderer: engine)
+        // Keep the original per-submission benchmark independent of the page cache.
+        let window = EBookMetalWindow(renderer: engine, pageBudget: 0)
         let size = CGSize(width: 340, height: 290)
         func pages(_ name: String, scrolling: Bool) throws -> [EBookTextPageSnapshot] {
             let book = try LayoutBook(["<p>" + String(repeating: name + " harbor, sea and sky. ", count: 100) + "</p>"])

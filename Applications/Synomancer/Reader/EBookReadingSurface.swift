@@ -140,22 +140,33 @@ struct EBookReadingSurface: View {
 
     private func renderMetal(_ request: MetalRequest?) async {
         guard !Task.isCancelled else { return }
+        let previous = published?.request.sheets.first
         published = nil
         guard let request else {
             if !metalEnabled || scenePhase != .active || session.layout == nil { metalWindow.releaseResources() }
             else { metalWindow.invalidate() }
             return
         }
-        metalWindow.invalidate()
         do {
             let frame = try request.capture()
             let image = try await metalWindow.display(frame)
             try Task.checkCancellation()
             published = (request, image)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
+            guard case .page = frame, let sheet = request.sheets.first else { return }
+            let next = sheet.index + (previous?.layout === sheet.layout && (previous?.index ?? 0) > sheet.index ? -1 : 1)
+            guard sheet.layout.pages.indices.contains(next), next != 0 || sheet.layout.openingLeaf == nil else { return }
+            let token = metalWindow.generation
+            await Task.yield()
+            guard !Task.isCancelled, token == metalWindow.generation, published?.request == request else { return }
+            let neighbor = EBookNativePage(layout: sheet.layout, index: next)
+            if let page = try? EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale) {
+                metalWindow.prefetch(.page(page))
+            }
         } catch is CancellationError {
             return
         } catch {
+            metalWindow.invalidate()
             Self.renderLog.debug("System fallback generation \(metalWindow.generation) \(String(describing: error))")
         }
     }

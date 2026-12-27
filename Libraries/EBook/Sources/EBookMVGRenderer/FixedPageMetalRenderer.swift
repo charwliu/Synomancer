@@ -236,8 +236,22 @@ import EBookLayout
         }
     }
 
+    fileprivate struct Output: Sendable {
+        let image: CGImage
+        let tile: RenderedTile?
+    }
+
+    fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
+        try await output(viewport: page.surface.viewport, nativeCoreText: true) { try record(page.surface) }
+    }
+
     private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
                         record: () throws -> DisplayList) async throws -> CGImage {
+        try await output(viewport: viewport, nativeCoreText: nativeCoreText, record: record).image
+    }
+
+    private func output(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
+                        record: () throws -> DisplayList) async throws -> Output {
         do {
             try Task.checkCancellation()
             let width = viewport.pixelWidth, height = viewport.pixelHeight
@@ -275,7 +289,7 @@ import EBookLayout
             else { throw EBookFallbackReason.gpu }
             try Task.checkCancellation()
             trace?.mark(.image)
-            return image
+            return Output(image: image, tile: tile)
         } catch let error as MVGError {
             try Task.checkCancellation()
             switch error {
@@ -302,25 +316,86 @@ import EBookLayout
         case viewport(EBookTextViewportSnapshot)
         case fixed(EBookFixedViewportSnapshot)
 
-        fileprivate func draw(_ renderer: EBookMetalPageRenderer) async throws -> CGImage {
+        fileprivate func draw(_ renderer: EBookMetalPageRenderer) async throws -> EBookMetalPageRenderer.Output {
             switch self {
-            case .page(let page): try await renderer.render(page)
-            case .spread(let spread): try await renderer.render(spread)
-            case .viewport(let viewport): try await renderer.render(viewport)
-            case .fixed(let viewport): try await renderer.render(viewport)
+            case .page(let page): try await renderer.pageOutput(page)
+            case .spread(let spread): .init(image: try await renderer.render(spread), tile: nil)
+            case .viewport(let viewport): .init(image: try await renderer.render(viewport), tile: nil)
+            case .fixed(let viewport): .init(image: try await renderer.render(viewport), tile: nil)
             }
         }
     }
 
+    // Scope belongs to one immutable layout (including paper, typography and book).
+    // Bitmap IDs alone are local to a capture. Compare the actual decoded pixels.
+    private struct Key: Equatable {
+        struct Bitmap: Equatable {
+            let rect: CGRect
+            let width, height: Int
+            let bytes: [UInt8]
+        }
+        let scope: SIMD2<UInt64>
+        let index: Int
+        let crop: CGRect
+        let scale: CGFloat
+        let imageBytes: Int
+        let bitmaps: [Bitmap]
+
+        init?(_ frame: Frame) {
+            guard case .page(let page) = frame, page.staticPaper else { return nil }
+            let art = page.surface.artwork
+            scope = art.resources.scope
+            index = page.pageIndex
+            crop = page.crop
+            scale = page.pixelsPerPoint
+            imageBytes = art.resources.imageBytes
+            var images = [Bitmap]()
+            for command in art.commands {
+                switch command {
+                case .svg: return nil
+                case .image(let id, let rect):
+                    guard let image = art.resources.images[id] else { return nil }
+                    images.append(Bitmap(rect: rect, width: image.width, height: image.height, bytes: image.bytes))
+                default: break
+                }
+            }
+            bitmaps = images
+        }
+    }
+
+    private typealias Output = EBookMetalPageRenderer.Output
+    private typealias Job = Task<Output, Error>
     private var engine: EBookMetalPageRenderer?
-    private var pending: Task<CGImage, Error>?
-    private var speculative: Task<CGImage, Error>?
-    // Cancelling a task does not drain the underlying GPU submission.
-    // Keep superseded requests until they have actually exited.
-    private var active: [UUID: Task<CGImage, Error>] = [:]
+    private var pending: Job?
+    private var speculative: (key: Key, job: Job)?
+    private var active: [UUID: Job] = [:]
+    private let limit: Int
+    private var entries: [(key: Key, output: Output, cost: Int)] = []
+    public private(set) var cachedBytes = 0
+    public private(set) var pageHits = 0
+    public private(set) var prefetches = 0
+    public private(set) var promotions = 0
+
+    private func store(_ output: Output, for key: Key, adjacent: Bool) {
+        guard let tile = output.tile else { return }
+        let cost = tile.texture.allocatedSize + output.image.bytesPerRow * output.image.height + key.imageBytes
+        guard cost <= limit else { return }
+        // A speculative result may replace older neighbors, never the visible page.
+        if adjacent, let last = entries.last, last.cost > limit - cost { return }
+        while entries.count >= 3 || cachedBytes > limit - cost {
+            cachedBytes -= entries.removeFirst().cost
+        }
+        entries.insert((key, output, cost), at: adjacent ? max(0, entries.count - 1) : entries.count)
+        cachedBytes += cost
+    }
+
+    private func purge() {
+        entries.removeAll()
+        cachedBytes = 0
+    }
 
     private func submit(_ frame: Frame, on renderer: EBookMetalPageRenderer,
-                        priority: TaskPriority? = nil) -> Task<CGImage, Error> {
+                        priority: TaskPriority? = nil) -> Job {
         let id = UUID()
         let task = Task(priority: priority) { [weak self] in
             defer { self?.active[id] = nil }
@@ -333,13 +408,16 @@ import EBookLayout
     public private(set) var generation: UInt64 = 0
     public private(set) var path = EBookRenderPath.system
 
-    public init(renderer: EBookMetalPageRenderer? = nil) { engine = renderer }
+    public init(renderer: EBookMetalPageRenderer? = nil, pageBudget: Int = 144 << 20) {
+        engine = renderer
+        limit = max(0, pageBudget)
+    }
 
     public func invalidate() {
         generation &+= 1
         pending?.cancel()
         pending = nil
-        speculative?.cancel()
+        speculative?.job.cancel()
         speculative = nil
         path = .system
     }
@@ -349,6 +427,7 @@ import EBookLayout
     @discardableResult
     public func releaseResources() -> Task<Void, Never> {
         invalidate()
+        purge()
         let old = engine
         engine = nil
         let outstanding = Array(active.values)
@@ -360,34 +439,66 @@ import EBookLayout
     }
 
     public func prefetch(_ frame: Frame) {
-        speculative?.cancel()
-        guard let engine, pending == nil else { return }
+        guard let engine, pending == nil, let key = Key(frame),
+              !entries.contains(where: { $0.key == key }), speculative?.key != key else { return }
+        speculative?.job.cancel()
+        let token = generation
         let task = submit(frame, on: engine, priority: .utility)
-        speculative = task
+        speculative = (key, task)
         Task { [weak self] in
-            _ = await task.result
-            if self?.speculative == task { self?.speculative = nil }
+            let result = await task.result
+            guard let self, self.generation == token, self.speculative?.job == task else { return }
+            self.speculative = nil
+            if case .success(let output) = result {
+                self.store(output, for: key, adjacent: true)
+                self.prefetches += 1
+            }
         }
     }
 
-    /// The host keeps native content visible until a complete replacement is ready.
+    /// Promote an exact neighbor request. All other speculative work is superseded.
     public func display(_ frame: Frame) async throws -> CGImage {
         try Task.checkCancellation()
+        let key = limit > 0 ? Key(frame) : nil
+        var promoted: Job?
+        if let key, speculative?.key == key {
+            promotions += 1
+            promoted = speculative?.job
+            speculative = nil
+        }
         invalidate()
         let token = generation
         defer { if token == generation { pending = nil } }
+        if let key, let i = entries.firstIndex(where: { $0.key == key }) {
+            let hit = entries.remove(at: i)
+            entries.append(hit)
+            pageHits += 1
+            path = .mvg
+            return hit.output.image
+        }
         do {
             let renderer = try engine ?? EBookMetalPageRenderer.makeDefault()
             engine = renderer
-            let task = submit(frame, on: renderer)
-            pending = task
-            let image = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: { task.cancel() }
-            try Task.checkCancellation()
-            guard token == generation else { throw CancellationError() }
+            func run(_ task: Job) async throws -> Output {
+                pending = task
+                let output = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: { task.cancel() }
+                try Task.checkCancellation()
+                guard generation == token else { throw CancellationError() }
+                return output
+            }
+            let output: Output
+            do {
+                output = try await run(promoted ?? submit(frame, on: renderer))
+            } catch EBookFallbackReason.budget where generation == token && !entries.isEmpty {
+                try Task.checkCancellation()
+                purge()
+                output = try await run(submit(frame, on: renderer))
+            }
+            if let key { store(output, for: key, adjacent: false) }
             path = .mvg
-            return image
+            return output.image
         } catch {
             guard token == generation, !Task.isCancelled, !(error is CancellationError) else {
                 throw CancellationError()
