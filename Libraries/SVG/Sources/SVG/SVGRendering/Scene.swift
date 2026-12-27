@@ -958,10 +958,11 @@ final class SceneBuilder {
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
             let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
-                                    needsStroke: needsStroke)
-            if let fill = boxes.fill {
-                try geometry?.include(world.enclosing(boxes.stroke ?? fill))
-                if let clipAncestor { try includeClipBounds(fill, in: clipAncestor, strokeBounds: boxes.stroke) }
+                                    needsStroke: needsStroke) { fill, stroke in
+                // Under rotation or shear, the corners of the local union may
+                // belong to no text span. Union in the destination space instead.
+                try geometry?.include(world.enclosing(stroke ?? fill))
+                if let clipAncestor { try includeClipBounds(fill, in: clipAncestor, strokeBounds: stroke) }
             }
             stack[index].bounds = boxes.fill
             stack[index].projectedStroke = boxes.stroke

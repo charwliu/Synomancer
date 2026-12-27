@@ -1273,6 +1273,40 @@ final class ComparisonTests: XCTestCase {
         return expected
     }
 
+    func testAffineTextClipBox() async throws {
+        let reference = try scene("""
+        <svg width="80" height="80">
+          <clipPath id="c"><circle cx="40" cy="40" r="20"/></clipPath>
+          <g clip-path="url(#c)"><rect x="20" y="10" width="40" height="60" fill="red"/></g>
+        </svg>
+        """)
+        let quartzReference = try system(reference, 80, 80)
+        let metalReference = try await compare(reference, label: "affine-text-reference")
+        for (name, matrix, x, y) in [("shear", "1 0 -1 1", 40, 40), ("rotation", ".8 .6 -.6 .8", 24, 32)] {
+            for box in ["fill-box", "stroke-box"] {
+                let drawing = try scene("""
+                <svg width="80" height="80">
+                  <g clip-path="circle() \(box)">
+                    <rect x="20" y="10" width="40" height="60" fill="red"/>
+                    <text transform="matrix(\(matrix) 40 20)" font-size="4" visibility="hidden"><tspan
+                      x="0" y="0" stroke="blue" stroke-width="4">H</tspan><tspan
+                      x="\(x)" y="\(y)">H</tspan></text>
+                  </g>
+                </svg>
+                """)
+                let label = "affine-text-\(name)-\(box)"
+                let quartz = try system(drawing, 80, 80)
+                let metal = try await compare(drawing, label: label)
+                XCTAssertTrue(quartz == quartzReference, "Quartz \(label)")
+                XCTAssertTrue(metal == metalReference, "Metal \(label)")
+                for pixels in [quartz, metal] {
+                    XCTAssertEqual(pixels[4 * (18 * 80 + 40) + 3], 0, label)
+                    XCTAssertEqual(pixels[4 * (22 * 80 + 40) + 3], 255, label)
+                }
+            }
+        }
+    }
+
     func testTextStrokeClipBox() async throws {
         let expected = redSquarePixels()
         // The cell of a small H lies inside the square. Its 80-unit pen

@@ -16,6 +16,39 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testAffineTextClipBox() throws {
+        // Both origins project to x=40. The two small cells and their pens
+        // fit inside the visible rectangle, unlike the empty corners of their union.
+        for (matrix, x, y) in [("1 0 -1 1", 40, 40), (".8 .6 -.6 .8", 24, 32)] {
+            let content = """
+            <rect id="ink" x="20" y="10" width="40" height="60" aria-label="Rectangle"/>
+            <text transform="matrix(\(matrix) 40 20)" font-size="4" visibility="hidden"><tspan
+              x="0" y="0" stroke="blue" stroke-width="4">H</tspan><tspan
+              x="\(x)" y="\(y)">H</tspan></text>
+            """
+            for box in ["fill-box", "stroke-box"] {
+                let drawing = try scene("<g clip-path='circle() \(box)'>\(content)</g>")
+                let paths = drawing.definitions.values.flatMap { $0 }.compactMap { command -> [PathElement2D]? in
+                    guard case .path(let path, _, _) = command else { return nil }
+                    return path
+                }
+                let circle = try PathMeasure(XCTUnwrap(paths.first), tolerance: 0.05).bounds
+                XCTAssertEqual(circle, Rect2D(origin: .init(x: 20, y: 20), size: .init(width: 40, height: 40)))
+                XCTAssertNil(drawing.hitTest(.init(x: 40, y: 18)))
+                XCTAssertEqual(drawing.hitTest(.init(x: 40, y: 22))?.instance.node, "ink")
+
+                // Scaling the instance about the same left edge must leave x=20 fixed.
+                let instance = try scene("""
+                <defs><g id="pair">\(content)</g></defs>
+                <use href="#pair" transform-box="\(box)" transform="scale(2 1)"/>
+                """)
+                XCTAssertEqual(instance.accessibility.map(\.bounds), [
+                    Rect2D(origin: .init(x: 20, y: 10), size: .init(width: 80, height: 60))
+                ])
+            }
+        }
+    }
+
     func testTextStrokeClipBox() throws {
         func circle(_ box: String, onText: Bool, stroke: String) throws -> Rect2D {
             let clip = "clip-path='circle() \(box)'"

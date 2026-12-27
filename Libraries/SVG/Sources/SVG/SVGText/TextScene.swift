@@ -111,12 +111,13 @@ extension SceneBuilder {
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
      * @param inheritedLanguage 从当前渲染实例的祖先继承的语言声明（如有）。
      * @param needsStroke 是否需要为裁剪或变换原点收集描边框。
+     * @param project 在合并局部范围前，将各片段的填充框和描边框传给祖先测量。
      * @return 字形单元的填充框和按需收集的描边框，均为文字局部坐标。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
-                  needsStroke: Bool) throws -> (fill: Rect2D?, stroke: Rect2D?) {
+                  needsStroke: Bool, project: (Rect2D, Rect2D?) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
@@ -177,11 +178,12 @@ extension SceneBuilder {
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
         func include(_ cells: Rect2D, for part: TextPart) throws {
+            // Project each span before union and before visibility suppresses its ink.
+            let stroke = try needsStroke ? textStrokeBounds(cells, style: part.style, user: user) : nil
+            try project(cells, stroke)
             bounds = try bounds.map { try $0.union(cells) } ?? cells
-            // Expand each span separately, before visibility suppresses its ink.
-            if needsStroke {
-                let box = try textStrokeBounds(cells, style: part.style, user: user)
-                strokeBounds = try strokeBounds.map { try $0.union(box) } ?? box
+            if let stroke {
+                strokeBounds = try strokeBounds.map { try $0.union(stroke) } ?? stroke
             }
             try accumulateBounds(cells, for: part.node)
         }
