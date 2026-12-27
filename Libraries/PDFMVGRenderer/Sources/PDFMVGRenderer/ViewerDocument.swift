@@ -100,6 +100,8 @@ struct ViewerRevision: Sendable {
 
 @MainActor @Observable final class ViewerModel {
     var current: ViewerRevision?
+    private var openedFile: URL?
+    private var opening = UUID()
     var error: String?
     var unlock: PDFOpenError?
     var selection = [PDFTextFragment]()
@@ -126,6 +128,11 @@ struct ViewerRevision: Sendable {
     }
 
     func open(_ url: URL, initial: Int, access: PDFViewerFileAccess? = nil, password: String? = nil) async {
+        // SwiftUI may restart the task after a tab switch. Retain the
+        // editor, undo history and saved baseline for the same file.
+        if openedFile == url, current != nil { return }
+        let request = UUID()
+        opening = request
         cancel()
         current = nil
         unlock = nil
@@ -141,13 +148,17 @@ struct ViewerRevision: Sendable {
         do {
             let loaded = try await ViewerRevision.open(url, access: access, password: password)
             try Task.checkCancellation()
+            guard request == opening else { return }
+            openedFile = url
             current = loaded
             if access != nil, loaded.editor != nil { baseline = loaded.copy.data }
             displayPage = min(max(1, initial), loaded.reader.count)
             jump = displayPage
         } catch let reason as PDFOpenError {
-            if !Task.isCancelled { unlock = reason }
-        } catch is CancellationError {} catch { self.error = String(describing: error) }
+            if !Task.isCancelled && request == opening { unlock = reason }
+        } catch is CancellationError {} catch {
+            if !Task.isCancelled && request == opening { self.error = String(describing: error) }
+        }
     }
 
     func save(_ access: PDFViewerFileAccess) async {

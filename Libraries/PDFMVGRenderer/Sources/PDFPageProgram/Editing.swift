@@ -31,6 +31,7 @@ public enum PDFPageEdit: Sendable {
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
     case comment(index: Int, text: String)
+    case move(index: Int, by: CGSize)
     case remove(index: Int)
     case rotate(quarterTurns: Int)
 }
@@ -270,7 +271,7 @@ public actor PDFEditingDocument {
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
-                case .comment(let i, _), .remove(let i):
+                case .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
                     }
@@ -280,7 +281,12 @@ public actor PDFEditingDocument {
                         ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText"].contains(subtype),
                         flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
                     else { throw PDFUnsupported("protected annotation") }
-                    if case .comment(_, let text) = edit.action {
+                    if case .move(_, let delta) = edit.action {
+                        guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
+                        let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
+                                                                size: PageGeometry(page).size)
+                        if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                    } else if case .comment(_, let text) = edit.action {
                         var changes = try ["Contents": Data(stringToken(text).utf8)]
                         if subtype == "FreeText" {
                             guard annotation["RC"] == nil, annotation["Rotate"] == nil else {

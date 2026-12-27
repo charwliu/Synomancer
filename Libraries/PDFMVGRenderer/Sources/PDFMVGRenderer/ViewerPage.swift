@@ -4,6 +4,7 @@ import SwiftUI
 enum ViewerTool: String, CaseIterable {
     case scroll = "hand.draw"
     case select = "selection.pin.in.out"
+    case move = "arrow.up.and.down.and.arrow.left.and.right"
     case ink = "pencil"
     case square = "rectangle"
     case freeText = "textformat"
@@ -12,6 +13,7 @@ enum ViewerTool: String, CaseIterable {
         switch self {
         case .scroll: "Scroll"
         case .select: "Select text"
+        case .move: "Move annotation"
         case .ink: "Draw"
         case .square: "Rectangle"
         case .note: "Add note"
@@ -41,6 +43,18 @@ struct ViewerPage: View {
     @State private var annotations = [PDFReadingAnnotation]()
     @State private var path = [CGPoint]()
 
+    private func movement(_ start: CGPoint, _ end: CGPoint) -> (PDFReadingAnnotation, CGSize)? {
+        let size = revision.sizes[page - 1]
+        let hit = CGPoint(x: start.x / factor, y: start.y / factor)
+        guard let item = annotations.last(where: {
+            ["Ink", "Square", "Text", "FreeText", "Highlight", "Underline", "StrikeOut"].contains($0.kind)
+                && $0.bounds.contains(hit)
+        }), item.bounds.width <= size.width, item.bounds.height <= size.height else { return nil }
+        let dx = min(size.width - item.bounds.maxX, max(-item.bounds.minX, (end.x - start.x) / factor))
+        let dy = min(size.height - item.bounds.maxY, max(-item.bounds.minY, (end.y - start.y) / factor))
+        return (item, CGSize(width: dx, height: dy))
+    }
+
     private var factor: CGFloat { width / revision.sizes[page - 1].width }
     private struct Key: Hashable {
         let id: UUID
@@ -64,7 +78,15 @@ struct ViewerPage: View {
                     }
                 }.fill(Color.blue.opacity(0.28)).allowsHitTesting(false)
             }
-            if !path.isEmpty {
+            if tool == .move {
+                if let first = path.first, let last = path.last, let (item, delta) = movement(first, last) {
+                    let box = item.bounds.offsetBy(dx: delta.width, dy: delta.height)
+                    Rectangle().stroke(.blue, lineWidth: 2)
+                        .frame(width: box.width * factor, height: box.height * factor)
+                        .position(x: box.midX * factor, y: box.midY * factor)
+                        .allowsHitTesting(false)
+                }
+            } else if !path.isEmpty {
                 Path { p in
                     if tool == .square || tool == .freeText, let a = path.first, let b = path.last {
                         p.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
@@ -109,6 +131,10 @@ struct ViewerPage: View {
                 let scale = factor
                 func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / scale, y: p.y / scale) }
                 switch tool {
+                case .move:
+                    if let (item, delta) = movement(v.startLocation, v.location), delta != .zero {
+                        model.edit([.init(page: page, action: .move(index: item.id, by: delta))])
+                    }
                 case .ink:
                     if path.count > 1 {
                         model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
@@ -132,7 +158,7 @@ struct ViewerPage: View {
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: [.ink, .square, .note, .freeText].contains(tool) ? .gesture : .subviews
+            }, including: [.move, .ink, .square, .note, .freeText].contains(tool) ? .gesture : .subviews
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))

@@ -75,6 +75,8 @@ import PDFPageProgram
                 try await editor.apply(
                     [
                         PDFEdit(page: page.number, action: .comment(index: items[old.count + 1].id, text: "复核 ✓")),
+                        PDFEdit(page: page.number, action: .move(index: items[old.count + 2].id,
+                                                               by: CGSize(width: 7, height: 9))),
                         PDFEdit(page: page.number, action: .remove(index: items.last!.id)),
                         PDFEdit(page: doc.count, action: .rotate(quarterTurns: 1)),
                     ], expected: editor.revision)
@@ -88,6 +90,7 @@ import PDFPageProgram
                 let updated = try await edited.annotations(page.number)
                 guard try await edited.outline() == outline,
                     updated.count == old.count + 4, updated.last?.contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
+                    updated[old.count + 2].bounds == items[old.count + 2].bounds.offsetBy(dx: 7, dy: 9),
                     try await edited.text(page.number).text == page.text
                 else { throw PDFUnsupported("saved edit") }
                 print("verified page order and saved annotations", page.number)

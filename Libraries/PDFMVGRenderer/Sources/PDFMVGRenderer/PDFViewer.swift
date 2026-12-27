@@ -175,7 +175,7 @@ import UniformTypeIdentifiers
                     }, id: \.self) { item in
                         Image(systemName: item.rawValue).accessibilityLabel(Text(item.title)).tag(item)
                     }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 218)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
                 Menu {
                     if revision.editor != nil {
                         Button("Highlight") { model.mark(.highlight) }

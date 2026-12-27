@@ -522,6 +522,49 @@ final class ProgramTests: XCTestCase {
         withExtendedLifetime(doc) {}
     }
 
+    @MainActor func testMoveInkOnCroppedRotatedPages() async throws {
+        for rotation in [0, 90, 180, 270] {
+            let editor = try PDFEditingDocument(data: fixture("", rotation: rotation))
+            let ink = PDFPageEdit.ink(paths: [[CGPoint(x: 10, y: 12), CGPoint(x: 32, y: 35)]],
+                                       width: 2, color: .red)
+            try await editor.apply([.init(page: 1, action: ink)], expected: editor.revision)
+            let before = await editor.data
+            let items = try await PDFReadingDocument(data: before).annotations(1)
+            let item = try XCTUnwrap(items.first)
+            func move(_ delta: CGSize) async throws {
+                try await editor.apply([.init(page: 1, action: .move(index: item.id, by: delta))],
+                                       expected: editor.revision)
+            }
+            try await move(CGSize(width: 7, height: 9))
+            let moved = await editor.data
+            let after = try await PDFReadingDocument(data: moved).annotations(1)
+            XCTAssertEqual(after.first?.bounds, item.bounds.offsetBy(dx: 7, dy: 9))
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: moved as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1))
+            let annotations = try XCTUnwrap(list(try XCTUnwrap(page.dictionary), "Annots"))
+            var inkFields: Dict?
+            XCTAssertTrue(CGPDFArrayGetDictionary(annotations, 0, &inkFields))
+            var stroke: List?
+            let paths = try XCTUnwrap(list(try XCTUnwrap(inkFields), "InkList"))
+            XCTAssertTrue(CGPDFArrayGetArray(paths, 0, &stroke))
+            let points = try numbers(stroke, 4)
+            let map = try PageGeometry(page).userToPage
+            XCTAssertEqual(CGPoint(x: points[0], y: points[1]).applying(map), CGPoint(x: 17, y: 21))
+            XCTAssertEqual(CGPoint(x: points[2], y: points[3]).applying(map), CGPoint(x: 39, y: 44))
+            _ = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 80, height: 60))
+            let revision = await editor.revision
+            do {
+                try await move(CGSize(width: -100, height: 0))
+                XCTFail("Out of page movement succeeded")
+            } catch is PDFUnsupported {}
+            let unchanged = await editor.revision
+            XCTAssertEqual(unchanged, revision)
+            await editor.undo()
+            let restored = await editor.data
+            XCTAssertEqual(restored, before)
+        }
+    }
+
     @MainActor func testHostedSaveAndStaleWindow() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -545,6 +588,10 @@ final class ProgramTests: XCTestCase {
             XCTAssertTrue(model.canWrite && model.dirty)
         }
         try await edit(first)
+        let dirtyID = first.current?.id
+        await first.open(url, initial: 1, access: access)
+        XCTAssertEqual(first.current?.id, dirtyID)
+        XCTAssertTrue(first.dirty)
         await first.save(access)
         XCTAssertFalse(first.canWrite || first.dirty)
         try await edit(first)
