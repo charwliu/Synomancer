@@ -84,7 +84,7 @@ extension EBookMathExpression {
                 let width = node.attributes["width"] ?? "0"
                 let value = width.hasSuffix("em") ? Double(width.dropLast(2)) : Double(width).map { $0 / 16 }
                 let finite = value.flatMap { $0.isFinite ? $0 : nil } ?? 0
-                return .space(CGFloat(min(8, max(0, finite))))
+                return .space(min(8, max(0, finite)))
             case "semantics":
                 guard let presentation = children.first, !["annotation", "annotation-xml"].contains(presentation.name.lowercased()) else { return nil }
                 return try read(presentation, depth: depth + 1)
@@ -106,7 +106,7 @@ extension EBookMathExpression {
             case "math", "mrow", "mstyle", "mtd": return .group(contents)
             case "mfrac" where contents.count == 2:
                 let thickness = node.attributes["linethickness"] ?? "100%"
-                let rule: CGFloat
+                let rule: Double
                 if thickness.hasSuffix("%"), let value = Double(thickness.dropLast()), value.isFinite {
                     rule = min(4, max(0, value / 100))
                 } else { rule = thickness == "0" ? 0 : 1 }

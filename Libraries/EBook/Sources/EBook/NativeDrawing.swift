@@ -57,7 +57,7 @@ import EBookStyles
         self.fillsPaper = fillsPaper
         self.tableOnly = tableOnly
         tableViewport = !tableOnly && layout.pages.indices.contains(index)
-            ? layout.pages[index].table?.viewport(at: tableOffset) : nil
+            ? layout.pages[index].table?.pageViewport(offset: tableOffset) : nil
     }
 
     /**

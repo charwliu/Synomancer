@@ -79,11 +79,11 @@ import EBookLayout
     private struct BodyCache: Sendable {
         struct Key: Hashable {
             let scope: SIMD2<UInt64>
-            let baselines: [CGFloat]
+            let baselines: [Double]
             let atlas: Bool
             let page: Int
             let tableOnly: Bool
-            let offset: CGFloat?
+            let offset: Double?
             let column: Int?
         }
         struct State {
@@ -170,7 +170,7 @@ import EBookLayout
         let modes = [GlyphMode.replay(snapshot.leading.surface), .replay(snapshot.following.surface)]
         return try await render(viewport: snapshot.viewport, mode: modes.first { $0 != .paths } ?? .paths) {
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
-            let root = try viewportRecorder(crop: snapshot.crop)
+            let root = try viewportRecorder(crop: snapshot.pageCrop)
             let identity = identityMatrix
             try root.draw(list: record(snapshot.leading.surface, atlas: snapshot.leading.surface.artwork.hbAtlas), transform: identity, opacity: 1)
             try root.draw(list: record(snapshot.following.surface, atlas: snapshot.following.surface.artwork.hbAtlas), transform: identity, opacity: 1)
@@ -182,8 +182,8 @@ import EBookLayout
         try await render(viewport: snapshot.viewport, mode: .paths) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for item in snapshot.placements {
-                let placement = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: item.origin.x - item.page.crop.minX,
-                                                  ty: item.origin.y - item.page.crop.minY)
+                let placement = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: item.anchor.x - item.page.pageCrop.minX,
+                                                  ty: item.anchor.y - item.page.pageCrop.minY)
                 try root.draw(list: record(item.page.surface), transform: placement, opacity: 1)
             }
             return try root.finish()
@@ -210,7 +210,7 @@ import EBookLayout
         }
     }
 
-    private func viewportRecorder(crop: CGRect) throws -> MVGRecorder {
+    private func viewportRecorder(crop: Rect2D) throws -> MVGRecorder {
         let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
         let root = try MVGRecorder(bounds: coreRect(crop), resources: resources)
         try root.clip(rectanglePath(crop), rule: .nonZero)
@@ -297,7 +297,7 @@ import EBookLayout
             case .save: try recorder.save()
             case .restore: try recorder.restore()
             case .clip(let path): try recorder.clip(path, rule: .nonZero)
-            case .transform(let transform): try recorder.concat(Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: transform.tx, ty: transform.ty))
+            case .transform(let transform): try recorder.concat(transform)
             case .fill(let color, let rect):
                 try recorder.draw(path: rectanglePath(rect),
                                   paint: GraphicsCore.Paint(fill: .solid(color)))
@@ -339,10 +339,10 @@ import EBookLayout
         do {
             try Task.checkCancellation()
             let width = viewport.pixelWidth, height = viewport.pixelHeight
-            let scale = viewport.pixelsPerPoint
+            let scale = Double(viewport.pixelsPerPoint)
             let matrix = Affine2D(a: scale, b: 0, c: 0, d: scale,
                                               tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
-            let strip = update?.exposed ?? CGRect(x: 0, y: 0, width: width, height: height)
+            let strip = update?.exposed ?? Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))
             let request: RenderRequest
@@ -375,7 +375,7 @@ import EBookLayout
             trace?.mark(.pixels)
             let start = CFAbsoluteTimeGetCurrent()
             var slices = update?.retained ?? []
-            slices.append(.init(tile: tile, source: CGRect(origin: .zero, size: strip.size), origin: strip.origin))
+            slices.append(.init(tile: tile, source: Rect2D(origin: .zero, size: strip.size), origin: strip.origin))
             try pixels.withUnsafeMutableBytes { buffer in
                 for slice in slices {
                     try Task.checkCancellation()
@@ -430,28 +430,28 @@ import EBookLayout
     // Bitmap IDs alone are local to a capture. Compare the actual decoded pixels.
     struct Key: Equatable, Sendable {
         struct Bitmap: Equatable, Sendable {
-            let rect: CGRect
+            let rect: Rect2D
             let width, height: Int
             let bytes: [UInt8]
         }
         let scope: SIMD2<UInt64>
         let index: Int
-        let crop: CGRect
-        let scale: CGFloat
+        let crop: Rect2D
+        let scale: Double
         let imageBytes: Int
         let bitmaps: [Bitmap]
 
         let capture: UUID?
-        let tableOrigin: CGPoint?
+        let tableOrigin: Point2D?
 
         init?(_ frame: Frame, continuous: Bool = false) {
             guard case .page(let page) = frame, continuous || page.staticPaper else { return nil }
             capture = page.staticContent ? nil : page.captureID
-            tableOrigin = page.tableViewport?.contentOrigin
+            tableOrigin = page.tableViewport?.contentOrigin.pagePoint
             let art = page.surface.artwork
             scope = art.body?.layoutScope ?? art.resources.scope
             index = page.pageIndex
-            crop = page.crop
+            crop = page.pageCrop
             scale = page.pixelsPerPoint
             imageBytes = art.resources.imageBytes
             var images = [Bitmap]()
@@ -649,15 +649,13 @@ import EBookLayout
 
 private let identityMatrix = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
 
-private func coreRect(_ rect: CGRect) throws -> Rect2D {
-    guard !rect.isNull, !rect.isInfinite, rect.origin.x.isFinite, rect.origin.y.isFinite,
-          rect.size.width.isFinite, rect.size.height.isFinite, rect.size.width >= 0, rect.size.height >= 0
-    else { throw EBookFallbackReason.unsupported }
-    return Rect2D(origin: .init(x: rect.origin.x, y: rect.origin.y),
-                  size: .init(width: rect.width, height: rect.height))
+private func coreRect(_ rect: Rect2D) throws -> Rect2D {
+    guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
+          rect.width >= 0, rect.height >= 0 else { throw EBookFallbackReason.unsupported }
+    return rect
 }
 
-private func rectanglePath(_ rect: CGRect) throws -> [PathElement2D] {
+private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
     _ = try coreRect(rect)
     return [.move(.init(x: rect.minX, y: rect.minY)), .line(.init(x: rect.maxX, y: rect.minY)),
             .line(.init(x: rect.maxX, y: rect.maxY)), .line(.init(x: rect.minX, y: rect.maxY)), .close]

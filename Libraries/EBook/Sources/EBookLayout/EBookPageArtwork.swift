@@ -8,34 +8,39 @@ import SVG
 package struct EBookPageArtwork: Sendable {
     package enum Command: Sendable {
         case save, restore
-        case beginGroup(CGRect, CGFloat, CGBlendMode)
+        case beginGroup(Rect2D, Double, EBookCSS.BlendMode)
         case endGroup
         case clip([PathElement2D])
-        case transform(CGAffineTransform)
-        case fill(SRGBA, CGRect)
+        case transform(Affine2D)
+        case fill(SRGBA, Rect2D)
         case fillPath(SRGBA, [PathElement2D])
         case text(TextBlob, SRGBA)
         case svg(SVGScene)
-        case image(ImageID, CGRect)
+        case image(ImageID, Rect2D)
     }
 
     struct Hit: Sendable {
         let link: EBookChapter.Link?
-        let contains: @Sendable (CGPoint) -> Bool
+        let contains: @Sendable (Point2D) -> Bool
+
+        init(link: EBookChapter.Link?, contains: @escaping @Sendable (CGPoint) -> Bool) {
+            self.link = link
+            self.contains = { contains(CGPoint(x: $0.x, y: $0.y)) }
+        }
     }
 
-    package let bounds: CGRect
-    package let paper: CGRect
+    package let bounds: Rect2D
+    package let paper: Rect2D
     // Only the balanced body between underlays and the search overlay is reusable.
     package struct Body: Sendable {
         package let layoutScope: SIMD2<UInt64>
         package let page: Int
         package let tableOnly: Bool
-        package let offset: CGFloat?
+        package let offset: Double?
         package let range: Range<Int>
         // Page-space runs inside each column clip, before any external inline
         // objects. Order includes empty columns so overlay changes never rekey them.
-        package let baselines: [CGFloat]
+        package let baselines: [Double]
         package let columnInk: [Range<Int>]
     }
     // One-for-one replacements for outline commands. Decorations, clipping and
@@ -70,8 +75,9 @@ package struct EBookPageArtwork: Sendable {
     package let resources: ResourceTable
     let hits: [Hit]
 
-    package func link(at point: CGPoint) -> EBookChapter.Link? {
-        guard bounds.contains(point) else { return nil }
+    package func link(atPagePoint point: Point2D) -> EBookChapter.Link? {
+        guard point.x >= bounds.origin.x, point.y >= bounds.origin.y,
+              point.x < bounds.origin.x + bounds.size.width, point.y < bounds.origin.y + bounds.size.height else { return nil }
         return hits.last { $0.contains(point) }?.link
     }
 
@@ -144,7 +150,7 @@ package struct EBookPageArtwork: Sendable {
 
         mutating func fill(_ color: CGColor, in rect: CGRect) throws {
             guard !rect.isEmpty else { return }
-            commands.append(.fill(try Self.ink(color), rect))
+            commands.append(.fill(try Self.ink(color), rect.pageRect))
         }
 
         static func ink(_ color: CGColor) throws -> SRGBA {
@@ -164,7 +170,7 @@ package struct EBookPageArtwork: Sendable {
             strikes.append(try ImageResource(id: id, width: glyph.width, height: glyph.height, rowBytes: glyph.width * 4,
                                              format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: glyph.bytes))
             remainingImageBytes -= glyph.bytes.count
-            commands.append(.image(id, rect))
+            commands.append(.image(id, rect.pageRect))
         }
 
         mutating func image(_ source: CGImage, request: EBookDecodedImages.Request) throws -> ImageID {
@@ -191,7 +197,7 @@ package struct EBookPageArtwork: Sendable {
         func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
             let resources = try ResourceTable(scope: scope, images: Array(images.values) + strikes, fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookPageArtwork(bounds: bounds, paper: paper, hbAtlas: fonts == nil ? makeAtlas() : nil,
+            return EBookPageArtwork(bounds: bounds.pageRect, paper: paper.pageRect, hbAtlas: fonts == nil ? makeAtlas() : nil,
                                     body: body, commands: commands, resources: resources, hits: hits)
         }
 

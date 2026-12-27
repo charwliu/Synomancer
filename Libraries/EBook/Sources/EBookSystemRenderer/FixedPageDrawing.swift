@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
+import EBookLayout
 import GraphicsCoreHB
 @_spi(QuartzText) import GraphicsCoreHBCG
 import SVGHBRenderer
@@ -90,7 +91,7 @@ import SVGHBRenderer
         canvas.translateBy(x: 0, y: CGFloat(viewport.pixelHeight))
         canvas.scaleBy(x: viewport.pixelsPerPoint, y: -viewport.pixelsPerPoint)
         canvas.translateBy(x: -viewport.crop.minX, y: -viewport.crop.minY)
-        canvas.clip(to: viewport.crop)
+        canvas.clip(to: try GraphicsCG.rect(viewport.crop))
         if let stats { stats.setup = stats.now() - start }
         try paint(canvas)
         try Task.checkCancellation()
@@ -147,7 +148,7 @@ import SVGHBRenderer
     private func paint(_ snapshot: EBookArtworkSurface, in canvas: CGContext, batch: Bool = true, stats: EBookQuartzProfile? = nil) throws {
         canvas.saveGState()
         defer { canvas.restoreGState() }
-        canvas.clip(to: snapshot.crop)
+        canvas.clip(to: try GraphicsCG.rect(snapshot.crop))
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let sRGB = canvas.colorSpace else { throw EBookError.invalidConfiguration }
         var images: [ImageID: CGImage] = [:]
@@ -160,8 +161,8 @@ import SVGHBRenderer
             case .beginGroup(let bounds, let opacity, let blend):
                 canvas.saveGState()
                 canvas.setAlpha(opacity)
-                canvas.setBlendMode(blend)
-                canvas.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+                canvas.setBlendMode(blend.drawingMode)
+                canvas.beginTransparencyLayer(in: try GraphicsCG.rect(bounds), auxiliaryInfo: nil)
             case .endGroup:
                 canvas.endTransparencyLayer()
                 canvas.restoreGState()
@@ -170,10 +171,10 @@ import SVGHBRenderer
             case .clip(let path):
                 canvas.addPath(try GraphicsCG.path(path))
                 canvas.clip()
-            case .transform(let transform): canvas.concatenate(transform)
+            case .transform(let transform): canvas.concatenate(try GraphicsCG.transform(transform))
             case .fill(let color, let rect):
                 canvas.setFillColor(try GraphicsCG.color(color))
-                canvas.fill(rect)
+                canvas.fill(try GraphicsCG.rect(rect))
             case .fillPath(let color, let path):
                 canvas.setFillColor(try GraphicsCG.color(color))
                 if let runs, case .text(let blob, _) = runs[index],
@@ -225,7 +226,7 @@ import SVGHBRenderer
                 canvas.saveGState()
                 canvas.translateBy(x: rect.minX, y: rect.maxY)
                 canvas.scaleBy(x: 1, y: -1)
-                canvas.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                canvas.draw(image, in: CGRect(origin: .zero, size: try GraphicsCG.size(rect.size)))
                 canvas.restoreGState()
             }
         }

@@ -222,8 +222,13 @@ extension EBookCSSMeasurement {
 
 extension EBookCSS {
     static func drawingBlendMode(_ value: String?) -> CGBlendMode? {
-        guard let mode = blendMode(value) else { return nil }
-        switch mode {
+        blendMode(value)?.drawingMode
+    }
+}
+
+package extension EBookCSS.BlendMode {
+    var drawingMode: CGBlendMode {
+        switch self {
         case .normal: return .normal
         case .multiply: return .multiply
         case .screen: return .screen

@@ -118,7 +118,7 @@ public enum LaTeXMath {
                 guard try command() == "right" else { throw InvalidMath.syntax }
                 return .fenced(contents, open: left, close: try delimiter())
             case ",", ":", ";", " ", "quad", "qquad":
-                let spacing: CGFloat = switch name {
+                let spacing: Double = switch name {
                 case ",": 1 / 6
                 case ":": 2 / 9
                 case ";", " ": 1 / 3

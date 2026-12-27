@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CoreGraphics
+import GraphicsCore
 
 /**
  * @brief 描述页面到输出视口的裁切、适配与缩放配置。
@@ -23,7 +23,7 @@ public struct EBookViewport: Codable, Hashable, Sendable {
     }
 
     /// @brief 页面坐标系下的可见裁切区域。
-    public var crop: CGRect
+    public var crop: Rect2D
     /// @brief 基础适配模式，默认为 `.page`。
     public var fit: Fit = .page
     /// @brief 在基础适配比例之上额外叠加的缩放倍率，须为有限正数，默认为 `1`。
@@ -31,14 +31,45 @@ public struct EBookViewport: Codable, Hashable, Sendable {
     /// @brief 每个逻辑点对应的设备像素数（如 Retina 缩放因子），须为有限正数，默认为 `1`。
     public var pixelsPerPoint: Double = 1
     /// @brief 可选的页面局部聚焦区域；非空时先与 `crop` 求交再计算适配变换。
-    public var focusedRegion: CGRect?
+    public var focusedRegion: Rect2D?
 
     /**
      * @brief 使用指定的页面裁切矩形初始化视口配置。
      *
      * @param crop 页面坐标系下的裁切矩形。
      */
-    public init(crop: CGRect) { self.crop = crop }
+    public init(crop: Rect2D) { self.crop = crop }
+
+    // Preserve the original [[x,y],[width,height]] viewport representation.
+    private enum CodingKeys: CodingKey { case crop, fit, zoom, pixelsPerPoint, focusedRegion }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func rect(_ key: CodingKeys) throws -> Rect2D {
+            let pair = try c.decode([[Double]].self, forKey: key)
+            guard pair.count == 2, pair.allSatisfy({ $0.count == 2 }) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "Expected origin and size")
+            }
+            return Rect2D(x: pair[0][0], y: pair[0][1], width: pair[1][0], height: pair[1][1])
+        }
+        crop = try rect(.crop)
+        fit = try c.decode(Fit.self, forKey: .fit)
+        zoom = try c.decode(Double.self, forKey: .zoom)
+        pixelsPerPoint = try c.decode(Double.self, forKey: .pixelsPerPoint)
+        if c.contains(.focusedRegion), try !c.decodeNil(forKey: .focusedRegion) {
+            focusedRegion = try rect(.focusedRegion)
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        func pair(_ r: Rect2D) -> [[Double]] { [[r.minX, r.minY], [r.width, r.height]] }
+        try c.encode(pair(crop), forKey: .crop)
+        try c.encode(fit, forKey: .fit)
+        try c.encode(zoom, forKey: .zoom)
+        try c.encode(pixelsPerPoint, forKey: .pixelsPerPoint)
+        try c.encodeIfPresent(focusedRegion.map(pair), forKey: .focusedRegion)
+    }
 }
 
 /**
@@ -120,7 +151,7 @@ public struct EBookCaret: Sendable {
     /// @brief 光标对应的逻辑文档位置。
     public let location: EBookLocation
     /// @brief 光标在页面坐标系下的绘制矩形。
-    public let rect: CGRect
+    public let rect: Rect2D
 
     /**
      * @brief 创建文本光标几何信息。
@@ -128,7 +159,7 @@ public struct EBookCaret: Sendable {
      * @param location 光标对应的逻辑文档位置。
      * @param rect 光标在页面坐标系下的矩形范围。
      */
-    public init(location: EBookLocation, rect: CGRect) {
+    public init(location: EBookLocation, rect: Rect2D) {
         self.location = location
         self.rect = rect
     }
@@ -163,7 +194,7 @@ public protocol EBookAccessibilityElement: Sendable {
     /// @brief 面向辅助功能朗读的文本标签。
     var label: String { get }
     /// @brief 元素在页面坐标系下占据的一个或多个矩形区域。
-    var frames: [CGRect] { get }
+    var frames: [Rect2D] { get }
     /// @brief 元素关联的可选跳转目标（如链接或脚注目标）。
     var target: EBookTarget? { get }
 }
@@ -175,7 +206,7 @@ public protocol EBookTextCluster: Sendable {
     /// @brief 该文本簇对应的书脊与 UTF-16 原文范围。
     var span: EBookSpan { get }
     /// @brief 该文本簇在页面坐标系下的行框或字形矩形集合。
-    var rects: [CGRect] { get }
+    var rects: [Rect2D] { get }
     /// @brief 该文本簇内部各字符边界对应的光标位置集合。
     var carets: [EBookCaret] { get }
 }
@@ -185,7 +216,7 @@ public protocol EBookTextCluster: Sendable {
  */
 public protocol EBookBookmarkLeaf: Sendable {
     /// @brief 该叶单元在显示坐标中的边界矩形。
-    var bounds: CGRect { get }
+    var bounds: Rect2D { get }
     /// @brief 用于持久化书签或续读位置的稳定定位锚点。
     var anchor: EBookLocator { get }
 }
@@ -209,7 +240,7 @@ public protocol EBookInteractionMap: Sendable {
      * @param point 页面坐标系下的测试点。
      * @return 按命中优先级排列的命中结果列表；未命中时返回空数组。
      */
-    func hits(at point: CGPoint) -> [EBookHitResult]
+    func hits(at point: Point2D) -> [EBookHitResult]
 
     /**
      * @brief 查找距离页面指定坐标点最近的文本光标。
@@ -217,7 +248,7 @@ public protocol EBookInteractionMap: Sendable {
      * @param point 页面坐标系下的测试点。
      * @return 对应的光标信息；若该位置无可用文本光标则返回 `nil`。
      */
-    func caret(at point: CGPoint) -> EBookCaret?
+    func caret(at point: Point2D) -> EBookCaret?
 
     /**
      * @brief 计算指定原文范围在当前页面内的选区高亮矩形集合。
@@ -225,7 +256,7 @@ public protocol EBookInteractionMap: Sendable {
      * @param span 需要查询的书脊与 UTF-16 文本范围。
      * @return 页面坐标系下覆盖该范围的矩形数组。
      */
-    func selectionRects(for span: EBookSpan) -> [CGRect]
+    func selectionRects(for span: EBookSpan) -> [Rect2D]
 }
 
 /**
@@ -241,7 +272,7 @@ public protocol EBookPage: Sendable {
     /// @brief 生成本页的排版布局批次标识，用于校验渲染请求的修订一致性。
     var layoutID: UUID { get }
     /// @brief 页面在页面坐标系下的逻辑边界矩形。
-    var bounds: CGRect { get }
+    var bounds: Rect2D { get }
     /// @brief 本页涵盖的书脊与原文范围集合。
     var spans: [EBookSpan] { get }
     /// @brief 本页对应的交互命中与无障碍映射。
@@ -334,7 +365,7 @@ public enum EBookOverlayGeometry: Sendable {
     /// @brief 绑定到指定书脊和 UTF-16 文本范围的覆盖层。
     case text(EBookSpan)
     /// @brief 绑定到页面坐标系下固定矩形区域的覆盖层。
-    case region(CGRect)
+    case region(Rect2D)
 }
 
 /**
@@ -375,13 +406,13 @@ public struct EBookRenderOptions: Sendable {
     /// @brief 主题与前景/背景配色设置。
     public var appearance: EBookAppearance
     /// @brief 可选的目标输出逻辑尺寸；为 `nil` 时默认沿用页面自身逻辑尺寸。
-    public var targetSize: CGSize? = nil
+    public var targetSize: Size2D? = nil
     /// @brief 是否填充纸张背景色，默认为 `true`。
     public var fillsPaper = true
     /// @brief 本次渲染的调度优先级，默认为 `.visible`。
     public var priority: EBookPriority = .visible
     /// @brief 可选的页面坐标系脏区列表；为 `nil` 表示完整绘制，空数组表示无须重绘。
-    public var dirtyRects: [CGRect]?
+    public var dirtyRects: [Rect2D]?
 
     /**
      * @brief 使用指定的视口和外观初始化渲染选项。
@@ -425,7 +456,7 @@ public struct EBookRenderRequest: Sendable {
         let v = options.viewport
         guard v.zoom.isFinite, v.zoom > 0, v.pixelsPerPoint.isFinite, v.pixelsPerPoint > 0,
               v.crop.minX.isFinite, v.crop.minY.isFinite, v.crop.maxX.isFinite, v.crop.maxY.isFinite,
-              v.crop.size.width > 0, v.crop.size.height > 0, !v.crop.isInfinite, v.crop.intersects(page.bounds)
+              v.crop.size.width > 0, v.crop.size.height > 0, !v.crop.intersection(page.bounds).isEmpty
         else { throw EBookError.invalidConfiguration }
         self.page = page
         self.revision = revision
@@ -443,7 +474,7 @@ public protocol EBookPageSnapshot: Sendable {
     /// @brief 与本快照几何一致的交互命中和无障碍映射。
     var interaction: any EBookInteractionMap { get }
     /// @brief 从页面逻辑坐标映射到目标视口逻辑坐标的仿射变换矩阵。
-    var pageToViewport: CGAffineTransform { get }
+    var pageToViewport: Affine2D { get }
 }
 
 /**
@@ -466,7 +497,7 @@ public extension EBookRenderRequest {
      *
      * 优先返回 `options.targetSize`；未指定时回退为 `page.bounds.size`。
      */
-    var viewportSize: CGSize { options.targetSize ?? page.bounds.size }
+    var viewportSize: Size2D { options.targetSize ?? page.bounds.size }
 
     /**
      * @brief 计算从页面逻辑坐标到目标视口逻辑坐标的仿射变换矩阵。
@@ -478,40 +509,40 @@ public extension EBookRenderRequest {
      * 4. 水平方向居中对齐；纵向在 `.width` 模式下顶边对齐，其余模式居中对齐；
      * 5. 校验变换比例、平方及像素坐标偏移均未溢出为非有限数。
      *
-     * @return 页面坐标到视口坐标的 `CGAffineTransform`。
+     * @return 页面坐标到视口坐标的 `Affine2D`。
      * @throws `EBookError.invalidConfiguration` 当几何区域无效、像素维度溢出或变换结果包含非有限值时抛出。
      */
-    func viewportTransform() throws -> CGAffineTransform {
+    func viewportTransform() throws -> Affine2D {
         let v = options.viewport
         let size = viewportSize
-        func valid(_ rect: CGRect) -> Bool {
-            rect.size.width > 0 && rect.size.height > 0 && !rect.isInfinite &&
+        func valid(_ rect: Rect2D) -> Bool {
+            rect.size.width > 0 && rect.size.height > 0 &&
             [rect.minX, rect.maxX, rect.minY, rect.maxY].allSatisfy { $0.isFinite }
         }
-        func validPixels(_ length: CGFloat) -> Bool {
+        func validPixels(_ length: Double) -> Bool {
             let pixels = (length * v.pixelsPerPoint).rounded(.up)
             return pixels > 0 && Int(exactly: pixels) != nil
         }
-        guard valid(page.bounds), valid(v.crop), valid(CGRect(origin: .zero, size: size)),
+        guard valid(page.bounds), valid(v.crop), valid(Rect2D(origin: .zero, size: size)),
               validPixels(size.width), validPixels(size.height),
               v.focusedRegion.map(valid) ?? true else { throw EBookError.invalidConfiguration }
         let clip = page.bounds.intersection(v.crop)
         let source = clip.intersection(v.focusedRegion ?? clip)
         guard valid(source) else { throw EBookError.invalidConfiguration }
-        let fit: CGFloat
+        let fit: Double
         switch v.fit {
         case .page: fit = min(size.width / source.width, size.height / source.height)
         case .width: fit = size.width / source.width
         case .actualSize: fit = 1
         }
-        let scale = fit * CGFloat(v.zoom)
+        let scale = fit * v.zoom
         let x = size.width / 2 - source.midX * scale
         let y = v.fit == .width ? -source.minY * scale : size.height / 2 - source.midY * scale
-        let pixels = scale * CGFloat(v.pixelsPerPoint)
+        let pixels = scale * v.pixelsPerPoint
         guard scale > 0, pixels > 0,
               [scale, scale * scale, 1 / (scale * scale), pixels, x, y, x / scale, y / scale,
                x * v.pixelsPerPoint, y * v.pixelsPerPoint].allSatisfy({ $0.isFinite })
         else { throw EBookError.invalidConfiguration }
-        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y)
+        return Affine2D(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y)
     }
 }

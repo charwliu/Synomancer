@@ -43,7 +43,7 @@ let package = Package(
             "EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore", "EBook",
             "EBookSystemRenderer", "EBookMVGRenderer"
         ], path: "Tests/HBRenderProbe", swiftSettings: [.define("HB_RENDER_PROBE")]),
-        .target(name: "EBook", dependencies: bookDependencies + ["EBookLayout"]),
+        .target(name: "EBook", dependencies: bookDependencies + ["GraphicsCore", "EBookLayout"]),
         .target(name: "EBookRenderer", dependencies: ["EBook"]),
         .target(name: "EBookSystemRenderer", dependencies: [
             "EBook", "EBookRenderer", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",

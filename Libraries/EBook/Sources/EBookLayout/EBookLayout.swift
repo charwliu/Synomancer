@@ -10,6 +10,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import Foundation
 import struct GraphicsCore.Affine2D
+import struct GraphicsCore.Rect2D
 import struct GraphicsCore.FontID
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.TextBlob
@@ -576,7 +577,8 @@ public final class EBookLayout {
     public struct TableViewport: Sendable {
         public let frame: CGRect
         public let contentOrigin: CGPoint
-        public let offset: CGFloat
+        package let scrollOffset: Double
+        public var offset: CGFloat { scrollOffset }
 
         /// Intersect the outer page exposure with the inner table clip before unscrolling.
         public func contentRect(_ pageRect: CGRect) -> CGRect {
@@ -623,10 +625,15 @@ public final class EBookLayout {
 
         /// Scroll coordinates are physical, independent of the surrounding column order.
         public func viewport(at offset: CGFloat) -> TableViewport {
+            pageViewport(offset: offset)
+        }
+
+        package func pageViewport(offset: Double) -> TableViewport {
+            let offset = CGFloat(offset)
             let clamped = offset.isFinite ? min(max(0, offset), maximumScrollOffset) : 0
             let delta = displacement(clamped)
             return TableViewport(frame: frame, contentOrigin: CGPoint(x: frame.minX - delta.x, y: frame.minY - delta.y),
-                                 offset: clamped)
+                                 scrollOffset: clamped)
         }
 
         /**
@@ -3294,7 +3301,7 @@ public final class EBookLayout {
             paper = fixed.rect
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: paper, transform: nil))
-            builder.commands.append(.transform(fixed.transform))
+            builder.commands.append(.transform(try GraphicsCG.transform(fixed.transform)))
             try builder.fill(CGColor(gray: 1, alpha: 1), in: CGRect(origin: .zero, size: fixed.page.size))
             try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, text: { address, output in
                 guard let column = fixed.textLayers[address] else { return }
@@ -3315,7 +3322,7 @@ public final class EBookLayout {
                     builder.commands.append(.save)
                     try builder.clip(CGPath(rect: item.clip, transform: nil))
                     if let path = item.pathClip { try builder.clip(path) }
-                    builder.commands.append(.transform(item.transform))
+                    builder.commands.append(.transform(try GraphicsCG.transform(item.transform)))
                     let rect = underline ? underlineRect(item.rect, mode: writingMode) : item.rect
                     if let warp = item.warp {
                         let path = warp.outline(CGPath(rect: rect, transform: nil))
@@ -3354,7 +3361,7 @@ public final class EBookLayout {
             }
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: rect, transform: nil))
-            builder.commands += [.transform(.init(translationX: rect.minX, y: rect.minY)), .svg(scene), .restore]
+            builder.commands += [.transform(.init(a: 1, b: 0, c: 0, d: 1, tx: rect.minX, ty: rect.minY)), .svg(scene), .restore]
             return
         }
         let request = imageRequest(for: reference, in: rect, decodeSize: decodeSize, followsTheme: followsTheme, sampling: .auto)
@@ -3363,7 +3370,7 @@ public final class EBookLayout {
             throw EBookError.missingResource
         }
         let id = try builder.image(image, request: request)
-        builder.commands.append(.image(id, rect))
+        builder.commands.append(.image(id, rect.pageRect))
     }
 
     package func containsTableOrInlineArtwork(onPage index: Int) -> Bool {
@@ -3384,8 +3391,10 @@ public final class EBookLayout {
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
                              rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
-                             tableContent: CGRect?, tableViewport: TableViewport?, screenTransform: CGAffineTransform) throws
-        -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
+                             tableContent region: GraphicsCore.Rect2D?, tableViewport: TableViewport?, screenTransform matrix: Affine2D) throws
+        -> (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]]) {
+        let tableContent = try region.map(GraphicsCG.rect)
+        let screenTransform = try GraphicsCG.transform(matrix)
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
@@ -3523,7 +3532,7 @@ public final class EBookLayout {
                 }
                 for placement in row.formulas {
                     let item = placement.item
-                    builder.commands += [.save, .transform(placement.transform)]
+                    builder.commands += [.save, .transform(try GraphicsCG.transform(placement.transform))]
                     switch item.drawing {
                     case .math(let math):
                         let baseline = CGPoint(x: 0, y: item.ascent * item.pageScale)
@@ -3546,8 +3555,8 @@ public final class EBookLayout {
         }
         if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
         let body = EBookPageArtwork.Body(layoutScope: artworkScope, page: index, tableOnly: tableContent != nil,
-                                         offset: tableViewport?.offset, range: bodyStart..<builder.commands.count,
-                                         baselines: baselines, columnInk: columnInk)
+                                         offset: tableViewport?.scrollOffset, range: bodyStart..<builder.commands.count,
+                                         baselines: baselines.map { Double($0) }, columnInk: columnInk)
         if let rubyMatch {
             for rect in rubySearchRects(for: rubyMatch, onPage: index) {
                 let visible = tableViewport?.pageRect(rect) ?? rect
@@ -3556,7 +3565,7 @@ public final class EBookLayout {
         }
         guard hasHBText || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: body)
-        return (artwork, selectedRects, highlightRects)
+        return (artwork, selectedRects.map { $0.pageRect }, highlightRects.map { $0.map { $0.pageRect } })
     }
 
     private func appendTableGrid(_ table: TablePage, viewport: TableViewport?, to builder: inout EBookPageArtwork.Builder) throws {
@@ -3565,7 +3574,7 @@ public final class EBookLayout {
         let visible = frame.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -1, dy: -1)
         builder.commands.append(.save)
         try builder.clip(CGPath(rect: frame, transform: nil))
-        builder.commands.append(.transform(.init(translationX: origin.x, y: origin.y)))
+        builder.commands.append(.transform(.init(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)))
         try tableGridPaints(table.fragment, visible: visible) { paint in
             try Task.checkCancellation()
             switch paint {

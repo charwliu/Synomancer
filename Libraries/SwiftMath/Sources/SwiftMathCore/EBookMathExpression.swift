@@ -39,7 +39,7 @@ public indirect enum EBookMathExpression: Sendable {
     /// @brief 顺序水平排列的子表达式组合（对应 `math`/`mrow`/`mstyle`/`mtd` 等）。
     case group([Self])
     /// @brief 分数节点，包含分子、分母、分数线相对粗细与分式风格（对应 `mfrac`）。
-    case fraction(Self, Self, rule: CGFloat, style: FractionStyle = .automatic)
+    case fraction(Self, Self, rule: Double, style: FractionStyle = .automatic)
     /// @brief 根式节点，包含被开方表达式与可选根指数（对应 `msqrt`/`mroot`）。
     case radical(Self, index: Self?)
     /// @brief 顶部横线修饰节点。
@@ -53,7 +53,7 @@ public indirect enum EBookMathExpression: Sendable {
     /// @brief 二维矩阵或对齐表节点（对应 `mtable`/`mtr`/`mtd`）。
     case matrix([[Self]])
     /// @brief 显式水平空白间距节点，单位为 `em`（对应 `mspace`）。
-    case space(CGFloat)
+    case space(Double)
 
     /**
      * @brief 将当前数学表达式树展平为可读的纯文本线性表示。

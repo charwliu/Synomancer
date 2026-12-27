@@ -24389,7 +24389,7 @@ struct ReaderLibraryTests {
             for index in [0, 1, 0] {
                 let chapter = try publication.chapter(at: index)
                 let css = EBookCSS(chapter: chapter, publication: publication,
-                                        viewport: CGSize(width: width, height: 720))
+                                        viewport: .init(width: width, height: 720))
                 let style = css.declarations(for: chapter.element(withFragment: "probe")!)
                 precondition(style["font-size"] == (index == 0 ? "16px" : "24px"))
                 precondition(style["--gap"] == nil && style["margin-top"] == style["font-size"])
@@ -24401,7 +24401,7 @@ struct ReaderLibraryTests {
                                      stylesheet: "p { text-align: center; }")
         let other = try EPUBPackage(file: otherFile)
         let chapter = try other.chapter(at: 0)
-        let css = EBookCSS(chapter: chapter, publication: other, viewport: CGSize(width: 400, height: 720))
+        let css = EBookCSS(chapter: chapter, publication: other, viewport: .init(width: 400, height: 720))
         precondition(css.declarations(for: chapter.element(withFragment: "probe")!)["text-align"] == "center")
         print("PASS shared EPUB stylesheets preserve chapter variables, viewport rules and publication isolation")
     }
@@ -24442,7 +24442,7 @@ struct ReaderLibraryTests {
         ]
         var widths: [CGFloat] = []
         for (viewport, font, spacing, alignment) in cases {
-            let css = EBookCSS(chapter: chapter, publication: publication, viewport: viewport)
+            let css = EBookCSS(chapter: chapter, publication: publication, viewport: .init(width: viewport.width, height: viewport.height))
             let style = css.declarations(for: caption)
             precondition(style["font-size"] == font && style["letter-spacing"] == spacing && style["text-align"] == alignment,
                          "Unexpected media styles at \(viewport): \(style)")

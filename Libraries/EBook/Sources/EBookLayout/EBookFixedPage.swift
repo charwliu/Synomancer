@@ -1234,7 +1234,11 @@ public struct EBookFixedPage {
                     let members = index..<(index + group.layers)
                     builder.commands.append(.save)
                     if let clip = group.clip { try builder.clip(clip) }
-                    if group.isolated { builder.commands.append(.beginGroup(group.bounds, group.opacity, group.blendMode)) }
+                    if group.isolated {
+                        guard let blend = EBookCSS.BlendMode.allCases.first(where: { $0.drawingMode == group.blendMode })
+                        else { throw EBookPageArtwork.ArtworkError.unsupported }
+                        builder.commands.append(.beginGroup(group.bounds.pageRect, group.opacity, blend))
+                    }
                     try append(layers, in: members, scale: scale, prefix: prefix, skipping: groupIndex + 1, to: &builder)
                     if group.isolated { builder.commands.append(.endGroup) }
                     builder.commands.append(.restore)
@@ -1260,14 +1264,14 @@ public struct EBookFixedPage {
                 case .positionedImage(let placement):
                     guard placement.sampling == .auto else { throw ArtworkError.unsupported }
                     let transform = placement.transform
-                    builder.commands.append(.transform(transform))
+                    builder.commands.append(.transform(try GraphicsCG.transform(transform)))
                     if let clip = placement.clip { try builder.clip(CGPath(rect: clip, transform: nil)) }
                     let width = placement.rect.width * hypot(transform.a, transform.b)
                     let height = placement.rect.height * hypot(transform.c, transform.d)
                     try image(placement.reference, placement.rect, true, max(width, height) * scale, &builder)
                 case .embedded(let embedded):
                     let transform = embedded.transform
-                    builder.commands.append(.transform(transform))
+                    builder.commands.append(.transform(try GraphicsCG.transform(transform)))
                     let density = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
                     try append(embedded.layers, in: embedded.layers.indices, scale: scale * density, prefix: prefix + [index - 1], to: &builder)
                 default: throw ArtworkError.unsupported
@@ -1275,7 +1279,7 @@ public struct EBookFixedPage {
                 builder.commands.append(.restore)
             }
         }
-        if usesBlending { builder.commands.append(.beginGroup(CGRect(origin: .zero, size: size), 1, .normal)) }
+        if usesBlending { builder.commands.append(.beginGroup(CGRect(origin: .zero, size: size).pageRect, 1, .normal)) }
         try append(layers, in: layers.indices, scale: pageTransform.a, to: &builder)
         if usesBlending { builder.commands.append(.endGroup) }
         let paper = CGRect(origin: .zero, size: size).applying(pageTransform)

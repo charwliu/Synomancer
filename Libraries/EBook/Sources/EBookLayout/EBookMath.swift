@@ -164,7 +164,7 @@ public struct EBookMathLayout {
                         builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
                     }
                 case .rule(let rect):
-                    if !rect.isEmpty { builder.commands.append(.fill(ink, rect)) }
+                    if !rect.isEmpty { builder.commands.append(.fill(ink, rect.pageRect)) }
                 case let .stroke(points, thickness):
                     guard let first = points.first, points.count > 1 else { continue }
                     let path = CGMutablePath()
@@ -180,7 +180,7 @@ public struct EBookMathLayout {
             }
         }
         func appendGroup(_ items: [Drawing], transform: CGAffineTransform) throws {
-            builder.commands += [.save, .transform(transform)]
+            builder.commands += [.save, .transform(try GraphicsCG.transform(transform))]
             try append(items)
             builder.commands.append(.restore)
         }

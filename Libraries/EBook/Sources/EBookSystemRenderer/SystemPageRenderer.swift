@@ -5,6 +5,8 @@
 
 import CoreGraphics
 import EBook
+import GraphicsCore
+import GraphicsCoreCG
 
 /**
  * @brief 将不可变页面快照绘制到 Core Graphics 上下文的协议。
@@ -33,7 +35,7 @@ public protocol EBookPageDrawing {
     /// @brief 与快照几何一致的页面交互映射。
     public let interaction: any EBookInteractionMap
     /// @brief 从页面逻辑坐标到目标视口逻辑坐标的仿射变换矩阵。
-    public let pageToViewport: CGAffineTransform
+    public let pageToViewport: Affine2D
     /// @brief 在页面坐标系下重放预准备绘制命令的闭包。
     fileprivate let replay: @Sendable (CGContext) throws -> Void
 
@@ -47,7 +49,7 @@ public protocol EBookPageDrawing {
     public init(request: EBookRenderRequest, replay: @escaping @Sendable (CGContext) throws -> Void) throws {
         self.pageToViewport = try request.viewportTransform()
         for rect in request.options.dirtyRects ?? [] {
-            guard !rect.isInfinite, rect.size.width >= 0, rect.size.height >= 0,
+            guard rect.size.width >= 0, rect.size.height >= 0,
                   [rect.minX, rect.maxX, rect.minY, rect.maxY].allSatisfy({ $0.isFinite })
             else { throw EBookError.invalidConfiguration }
         }
@@ -90,10 +92,10 @@ public struct SystemPageRenderer: EBookPageDrawing, Sendable {
             context.restoreGState()
             context.textMatrix = matrix
         }
-        context.clip(to: CGRect(origin: .zero, size: request.viewportSize))
-        context.concatenate(prepared.pageToViewport)
-        context.clip(to: request.page.bounds.intersection(request.options.viewport.crop))
-        if let dirty { context.clip(to: dirty) }
+        context.clip(to: CGRect(origin: .zero, size: try GraphicsCG.size(request.viewportSize)))
+        context.concatenate(try GraphicsCG.transform(prepared.pageToViewport))
+        context.clip(to: try GraphicsCG.rect(request.page.bounds.intersection(request.options.viewport.crop)))
+        if let dirty { context.clip(to: try dirty.map(GraphicsCG.rect)) }
         try prepared.replay(context)
     }
 }

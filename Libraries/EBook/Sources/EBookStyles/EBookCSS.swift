@@ -721,7 +721,7 @@ public struct EBookCSS {
         return nil
     }
 
-    public enum BlendMode: Sendable, Hashable {
+    public enum BlendMode: Sendable, Hashable, CaseIterable {
         case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn
         case hardLight, softLight, difference, exclusion, hue, saturation, color, luminosity, plusLighter
     }

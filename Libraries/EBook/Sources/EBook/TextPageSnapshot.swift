@@ -1,8 +1,6 @@
-import CoreGraphics
+import GraphicsCore
 import Foundation
 import EBookLayout
-import enum GraphicsCore.FontError
-import enum GraphicsCore.TextIndexError
 
 /// One text page, including its already positioned glyphs and active markup.
 @_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
@@ -10,8 +8,8 @@ import enum GraphicsCore.TextIndexError
     package let staticPaper: Bool
     package let captureID = UUID()
     package let staticContent: Bool
-    public var crop: CGRect { surface.crop }
-    public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
+    public var pageCrop: Rect2D { surface.crop }
+    public var pixelsPerPoint: Double { surface.pixelsPerPoint }
     package let writingMode: EBookWritingMode
     public let spineIndex: Int
     public let pageIndex: Int
@@ -21,51 +19,50 @@ import enum GraphicsCore.TextIndexError
     public let selectionRange: Range<Int>?
     public let selectionCFI: String?
     /// Selection and highlight rectangles are in viewport points. Highlights retain input order.
-    public let selectionRects: [CGRect]
-    public let highlightRects: [[CGRect]]
+    public let selectionBoxes: [Rect2D]
+    public let highlightBoxes: [[Rect2D]]
 
     /// Returns nil for content that requires the existing native drawing path.
-    public init?(_ page: EBookNativePage, crop: CGRect? = nil, pixelsPerPoint: CGFloat = 1) throws {
+    public init?(_ page: EBookNativePage, region crop: Rect2D? = nil, pixelsPerPoint: Double = 1) throws {
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint, pairedChapter: false)
     }
 
     /// Captures the page at its natural extent along the scroll axis.
-    public init?(continuous page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
+    public init?(continuous page: EBookNativePage, pixelsPerPoint: Double = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
         guard !page.tableOnly, page.layout.configuration.appearance.flow == .scrolled else { return nil }
-        let crop = page.layout.continuousFrame(onPage: page.index, mode: page.layout.writingMode)
-        try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
+        let crop = page.layout.continuousRegion(onPage: page.index)
+        try self.init(page, region: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
     /// Captures paginated vertical prose and pages with tables or inline artwork.
-    public init?(paginatedInline page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
+    public init?(paginatedInline page: EBookNativePage, pixelsPerPoint: Double = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
         guard page.layout.configuration.appearance.flow == .paginated,
               page.layout.writingMode != .horizontal || page.layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
         try self.init(page, pixelsPerPoint: pixelsPerPoint)
     }
 
-    init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool,
-          spreadOrigin: CGPoint? = nil) throws {
+    init?(_ page: EBookNativePage, crop: Rect2D?, pixelsPerPoint: Double, pairedChapter: Bool,
+          spreadOrigin: Point2D? = nil) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
         let layout = page.layout
-        let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
-        let artworkBounds: CGRect
+        let bounds = Rect2D(origin: .zero, size: layout.pages[page.index].artworkSize)
+        let artworkBounds: Rect2D
         if page.tableOnly {
             guard let table = layout.pages[page.index].table else { return nil }
             // The native scroll view moves the entire fragment inside its own clip.
-            artworkBounds = CGRect(origin: table.frame.origin, size: CGSize(width: table.fragment.width,
-                                                                           height: table.fragment.height))
+            artworkBounds = table.contentBounds
         } else {
             artworkBounds = bounds
         }
         let viewport = try EBookArtworkSurface.Viewport(bounds: artworkBounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
         // Both leaves of a spread are rasterized in the same outer viewport.
         let origin = spreadOrigin ?? viewport.crop.origin
-        let pixels = CGAffineTransform(scaleX: pixelsPerPoint, y: pixelsPerPoint)
-            .translatedBy(x: -origin.x, y: -origin.y)
-        let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
+        let pixels = Affine2D(a: pixelsPerPoint, b: 0, c: 0, d: pixelsPerPoint,
+                              tx: -origin.x * pixelsPerPoint, ty: -origin.y * pixelsPerPoint)
+        let capture: (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]])
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
                                              highlights: page.highlights, rubyMatch: page.rubyMatch,
@@ -96,13 +93,13 @@ import enum GraphicsCore.TextIndexError
         // Panning may hide a selection endpoint without changing its chapter or CFI.
         if capture.selectedRects.isEmpty, let range = page.selection,
            layout.pages[page.index].table?.needsScroll == true,
-           !layout.tableSelectionRects(for: range, onPage: page.index).isEmpty {
+           layout.hasTableSelection(range, onPage: page.index) {
             selectionRange = range
         } else {
             selectionRange = capture.selectedRects.isEmpty ? nil : page.selection
         }
         selectionCFI = selectionRange.flatMap(layout.chapter.selector)
-        selectionRects = viewport.localRects(capture.selectedRects)
-        highlightRects = capture.highlightRects.map(viewport.localRects)
+        selectionBoxes = viewport.localRects(capture.selectedRects)
+        highlightBoxes = capture.highlightBoxes.map(viewport.localRects)
     }
 }

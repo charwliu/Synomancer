@@ -1,42 +1,40 @@
-import CoreGraphics
+import GraphicsCore
 import EBookLayout
 import EBookStyles
-import enum GraphicsCore.FontError
-import enum GraphicsCore.TextIndexError
 
 /// Fixed pages laid out by the same host geometry used for pan, panels and spread navigation.
 /// The origin places the top-left of the page crop, not the uncropped physical page.
 @_spi(Reader) public struct EBookFixedViewportSnapshot: Sendable {
     public struct Placement: Sendable {
         public let page: EBookFixedPageSnapshot
-        public let origin: CGPoint
-        public var frame: CGRect { CGRect(origin: origin, size: page.crop.size) }
-        public init(page: EBookFixedPageSnapshot, origin: CGPoint) {
+        public let anchor: Point2D
+        public var region: Rect2D { Rect2D(origin: anchor, size: page.pageCrop.size) }
+        public init(page: EBookFixedPageSnapshot, anchor origin: Point2D) {
             self.page = page
-            self.origin = origin
+            self.anchor = origin
         }
     }
 
     public let placements: [Placement]
-    public let crop: CGRect
+    public let pageCrop: Rect2D
     package let viewport: EBookArtworkSurface.Viewport
 
-    public init(placements: [Placement], viewport crop: CGRect, pixelsPerPoint: CGFloat = 1) throws {
+    public init(placements: [Placement], bounds crop: Rect2D, pixelsPerPoint: Double = 1) throws {
         guard !placements.isEmpty, crop.minX.isFinite, crop.minY.isFinite, crop.width > 0, crop.height > 0,
-              crop.maxX.isFinite, crop.maxY.isFinite, placements.allSatisfy({ $0.frame.maxX.isFinite && $0.frame.maxY.isFinite })
+              crop.maxX.isFinite, crop.maxY.isFinite, placements.allSatisfy({ $0.region.maxX.isFinite && $0.region.maxY.isFinite })
         else { throw EBookError.invalidConfiguration }
-        self.crop = crop
-        viewport = try .init(bounds: CGRect(origin: .zero, size: crop.size), crop: nil, pixelsPerPoint: pixelsPerPoint)
+        self.pageCrop = crop
+        viewport = try .init(bounds: Rect2D(origin: .zero, size: crop.size), crop: nil, pixelsPerPoint: pixelsPerPoint)
         self.placements = placements.compactMap { item in
-            guard crop.intersects(item.frame) else { return nil }
-            return Placement(page: item.page, origin: CGPoint(x: item.origin.x - crop.minX, y: item.origin.y - crop.minY))
+            guard !crop.intersection(item.region).isEmpty else { return nil }
+            return Placement(page: item.page, anchor: Point2D(x: item.anchor.x - crop.minX, y: item.anchor.y - crop.minY))
         }
     }
 
-    public func locate(_ point: CGPoint) -> (page: EBookFixedPageSnapshot, pagePoint: CGPoint)? {
+    public func locatePoint(_ point: Point2D) -> (page: EBookFixedPageSnapshot, pagePoint: Point2D)? {
         guard viewport.crop.contains(point) else { return nil }
-        for item in placements.reversed() where item.frame.contains(point) {
-            if let local = item.page.pagePoint(at: CGPoint(x: point.x - item.origin.x, y: point.y - item.origin.y)) {
+        for item in placements.reversed() where item.region.contains(point) {
+            if let local = item.page.pagePoint(atPosition: Point2D(x: point.x - item.anchor.x, y: point.y - item.anchor.y)) {
                 return (item.page, local)
             }
         }
@@ -48,29 +46,29 @@ import enum GraphicsCore.TextIndexError
 /// Coordinates accepted by the hit methods are viewport points, independent of pixel scale.
 @_spi(Reader) public struct EBookFixedPageSnapshot: Sendable {
     package let surface: EBookArtworkSurface
-    public let selectionRects: [CGRect]
-    public let highlightRects: [[CGRect]]
+    public let selectionBoxes: [Rect2D]
+    public let highlightBoxes: [[Rect2D]]
     public let selectionCFI: String?
     public let spineIndex: Int
     public let pageIndex: Int
-    public var crop: CGRect { surface.crop }
-    public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
+    public var pageCrop: Rect2D { surface.crop }
+    public var pixelsPerPoint: Double { surface.pixelsPerPoint }
 
     /// Returns nil when the page needs the existing native drawing path.
-    public init?(_ page: EBookNativePage, crop: CGRect? = nil, pixelsPerPoint: CGFloat = 1) throws {
+    public init?(_ page: EBookNativePage, region crop: Rect2D? = nil, pixelsPerPoint: Double = 1) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
         guard !page.tableOnly else { return nil }
-        let bounds = CGRect(origin: .zero, size: page.layout.pages[page.index].size)
+        let bounds = Rect2D(origin: .zero, size: page.layout.pages[page.index].artworkSize)
         let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
         do {
             let artwork = try page.layout.fixedArtwork(onPage: page.index, fillsPaper: page.fillsPaper,
                                                        selection: page.selection, highlights: page.highlights, rubyMatch: page.rubyMatch)
             spineIndex = page.layout.chapter.spineIndex
             pageIndex = page.index
-            selectionRects = page.selection.map { viewport.localRects(page.layout.selectionRects(for: $0, onPage: page.index)) } ?? []
+            selectionBoxes = page.selection.map { viewport.localRects(page.layout.selectionBoxes(for: $0, onPage: page.index)) } ?? []
             selectionCFI = page.selection.flatMap(page.layout.chapter.selector)
-            highlightRects = page.highlights.map { viewport.localRects(page.layout.selectionRects(for: $0.range, onPage: page.index)) }
+            highlightBoxes = page.highlights.map { viewport.localRects(page.layout.selectionBoxes(for: $0.range, onPage: page.index)) }
             surface = EBookArtworkSurface(artwork: artwork, viewport: viewport)
         } catch is TextIndexError {
             return nil
@@ -86,18 +84,18 @@ import enum GraphicsCore.TextIndexError
         try Task.checkCancellation()
     }
 
-    public func link(at point: CGPoint) -> EBookChapter.Link? {
-        pagePoint(at: point).flatMap(surface.artwork.link)
+    public func link(atPosition point: Point2D) -> EBookChapter.Link? {
+        pagePoint(atPosition: point).flatMap(surface.artwork.link(atPagePoint:))
     }
 
-    public func imagePoint(at point: CGPoint) -> LayoutPagePoint? {
+    public func imagePoint(atPosition point: Point2D) -> LayoutPagePoint? {
         let paper = surface.artwork.paper
-        guard let page = pagePoint(at: point), paper.contains(page) else { return nil }
+        guard let page = pagePoint(atPosition: point), paper.contains(page) else { return nil }
         return LayoutPagePoint(x: (page.x - paper.minX) / paper.width, y: (page.y - paper.minY) / paper.height)
     }
 
-    public func pagePoint(at point: CGPoint) -> CGPoint? {
-        let page = CGPoint(x: point.x + crop.minX, y: point.y + crop.minY)
-        return crop.contains(page) ? page : nil
+    public func pagePoint(atPosition point: Point2D) -> Point2D? {
+        let page = Point2D(x: point.x + pageCrop.minX, y: point.y + pageCrop.minY)
+        return pageCrop.contains(page) ? page : nil
     }
 }
