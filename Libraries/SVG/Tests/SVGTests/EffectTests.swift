@@ -396,6 +396,26 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testAffineObjectBoxFilterUsesProjectedRegionAndPrimitiveUnits() throws {
+        let drawing = try scene("""
+        <defs>
+          <filter id="base" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox">
+            <feOffset dx=".25" dy=".5"/>
+          </filter>
+          <filter id="f" href="#base"/>
+        </defs>
+        <g filter="url(#f)" clip-path="circle() stroke-box">
+          <polygon points="0,0 40,0 0,30" transform="matrix(.6 .8 -.8 .6 64 20)"
+                   stroke="blue" stroke-width="8" stroke-linejoin="round"/>
+        </g>
+        """)
+        let group = try XCTUnwrap(groups(drawing).first { !$0.filters.isEmpty })
+        // The three vertices span [40,88] x [20,52], excluding the stroke.
+        XCTAssertEqual(group.region, Rect2D(origin: .init(x: 40, y: 20), size: .init(width: 48, height: 32)))
+        guard case .offset(let delta) = group.filters.first else { return XCTFail("Missing offset") }
+        XCTAssertEqual(delta, Point2D(x: 12, y: 16))
+    }
+
     func testAffineObjectBoxMaskKeepsStrokeClipAndHitsIndependent() throws {
         let drawing = try scene("""
         <defs>

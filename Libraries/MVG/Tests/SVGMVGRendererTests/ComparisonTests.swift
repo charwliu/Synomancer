@@ -1243,7 +1243,11 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
-    func testAffineObjectBoxMaskMatchesExplicitPixels() async throws {
+    // Projected triangle spans [40,88] × [20,52]. The sheared quadratic has
+    // x = 40 + 80t - 40t² and y = 30 + 80t(1-t), hence [40,80] × [30,50].
+    private func affineBoxControls() throws -> (
+        cases: [(String, String, String, String, String, (Int, Int), (Int, Int))], windows: [PixelRegion]
+    ) {
         let cases = [
             ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20",
              "width='1' height='.5'", "x='40' y='20' width='48' height='16'", (64, 33), (64, 39)),
@@ -1254,6 +1258,48 @@ final class ComparisonTests: XCTestCase {
             PixelRegion(x: 32, y: 25, width: 64, height: 50),
             PixelRegion(x: 17, y: 19, width: 92, height: 61),
         ]
+        return (cases, windows)
+    }
+
+    func testAffineObjectBoxFilterMatchesExplicitPixels() async throws {
+        let (cases, windows) = try affineBoxControls()
+        for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
+            func drawing(_ area: String, _ primitive: String) throws -> SVGScene {
+                try scene("""
+                <svg width="128" height="100">
+                  <defs>
+                    <\(shape) id="shape" stroke="black" stroke-width="8" stroke-linejoin="round"/>
+                    <filter id="f" \(area)><feFlood flood-color="blue" \(primitive)/></filter>
+                  </defs>
+                  <g filter="url(#f)"><use href="#shape" transform="matrix(\(transform))"/></g>
+                </svg>
+                """)
+            }
+            let canvas = "filterUnits='userSpaceOnUse' x='0' y='0' width='128' height='100'"
+            // No filter or transformed geometry in the control.
+            let reference = try scene("<svg width='128' height='100'><rect fill='blue' \(explicitRect)/></svg>")
+            let quartz = try system(reference, 128, 100)
+            let metal = try await compare(reference, label: "filter-explicit-\(name)", replayRegions: windows)
+            let region = try drawing("x='0' y='0' " + unitRect, "")
+            let content = try drawing(canvas + " primitiveUnits='objectBoundingBox'", "x='0' y='0' " + unitRect)
+            for (kind, actual) in [("region", region), ("primitive", content)] {
+                let label = "filter-\(kind)-\(name)"
+                let systemPixels = try system(actual, 128, 100)
+                let metalPixels = try await compare(actual, label: label, replayRegions: windows)
+                XCTAssertTrue(systemPixels == quartz, label)
+                XCTAssertTrue(metalPixels == metal, label)
+                for pixels in [systemPixels, metalPixels] {
+                    for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
+                        let i = 4 * (point.1 * 128 + point.0)
+                        XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], label)
+                    }
+                }
+            }
+        }
+    }
+
+    func testAffineObjectBoxMaskMatchesExplicitPixels() async throws {
+        let (cases, windows) = try affineBoxControls()
         for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
             func drawing(_ area: String, _ content: String) throws -> SVGScene {
                 try scene("""
@@ -1292,16 +1338,7 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testAffineObjectBoxClipMatchesExplicitPixels() async throws {
-        let cases = [
-            ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20",
-             "width='1' height='.5'", "x='40' y='20' width='48' height='16'", (64, 33), (64, 39)),
-            ("arch", "path d='M0 0 Q0 40 40 0 Z'", "1 0 1 1 40 30",
-             "width='.5' height='1'", "x='40' y='30' width='20' height='20'", (56, 36), (64, 36)),
-        ]
-        let windows = try [
-            PixelRegion(x: 32, y: 25, width: 64, height: 50),
-            PixelRegion(x: 17, y: 19, width: 92, height: 61),
-        ]
+        let (cases, windows) = try affineBoxControls()
         for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
             func drawing(_ normalized: Bool) throws -> SVGScene {
                 let units = normalized ? "objectBoundingBox" : "userSpaceOnUse"

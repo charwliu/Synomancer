@@ -428,11 +428,11 @@ final class SceneBuilder {
             } else {
                 let frame = stack.removeLast()
                 if let index = frame.groupIndex {
-                    try finishGroup(index, style: frame.style, bounds: frame.bounds,
+                    try finishGroup(index, style: frame.style, bounds: frame.projectedFill ?? frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
                                     clipBounds: frame.clipBox == .stroke ? frame.projectedStroke : frame.projectedFill,
-                                    maskBounds: frame.projectedFill, maskDefinition: document.nodes[frame.id].name == "mask",
+                                    maskDefinition: document.nodes[frame.id].name == "mask",
                                     element: frame.id)
                 }
                 if let rect = frame.viewportClip {
@@ -783,7 +783,7 @@ final class SceneBuilder {
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
         let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
-        // Link only active clip and mask references in this output. Definitions have
+        // Link only active clip, mask and filter references in this output. Definitions have
         // independent coordinates and may be visited while a reference is active.
         let clipAncestor = try stack.last.flatMap { frame -> ClipAncestor? in
             guard frame.outputID == outputID else { return nil }
@@ -797,7 +797,10 @@ final class SceneBuilder {
         }
         let clipBox = !output.clipping && group != nil
             ? projectedClipBox(style["clip-path"]?.tokens) : nil
-        let needsFillBounds = clipBox == .fill || (group != nil && maskNeedsFillBounds(style["mask"]?.tokens))
+        let needsFillBounds = clipBox == .fill || (group != nil && (
+            maskNeedsFillBounds(style["mask"]?.tokens) ||
+            groupFilter(style, maskDefinition: maskDefinition)?.lowercased().contains("url(") == true
+        ))
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
         var fillProjection, strokeProjection: ClipProjection?
@@ -936,7 +939,7 @@ final class SceneBuilder {
             try gradients.charge()
             let transform = target.transform
             let i = target.index
-            // Object-relative masks and fill-box clips share one projection.
+            // URL filters, object-relative masks and fill-box clips share one projection.
             // A stroke-box on the same group can require a different union.
             var fill: Rect2D?
             if stack[i].needsFillBounds {
