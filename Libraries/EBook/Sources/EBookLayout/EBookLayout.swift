@@ -1095,8 +1095,8 @@ public final class EBookLayout {
             }
             let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
             let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
-            if let openingLeaf, prefix.isEmpty, writingMode == .horizontal, text.horizontalBlocks.isEmpty,
-               let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size,
+            if let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty,
+               let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size, mode: writingMode,
                                                before: min(firstTable ?? end, pageStart ?? end, authoredBreaks.first ?? end)) {
                 prefix.append(page)
             }
@@ -1130,17 +1130,18 @@ public final class EBookLayout {
                 lower = upper
             }
             var rendered = prefix + fragments
-            if paged, !mixed, !layoutText.endsWithPageBreak, typography.writingMode == .horizontal, let index = rendered.indices.last {
-                if openingLeaf == nil || index > 0 {
+            if paged, !mixed, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
+               openingLeaf == nil || index > 0 {
+                if writingMode == .horizontal {
                     Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
                                                      configuration: configuration, bounds: bounds)
                     rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
                                                                      configuration: configuration, bounds: bounds)
-                    if continuesChapters, rendered[index].continuation == nil {
-                        rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
-                                                                               in: package, configuration: configuration,
-                                                                               bounds: bounds)
-                    }
+                }
+                if continuesChapters, rendered[index].continuation == nil {
+                    rendered[index].continuation = Self.chapterContinuation(after: rendered[index], chapter: chapter,
+                                                                           in: package, configuration: configuration,
+                                                                           bounds: bounds, mode: writingMode)
                 }
             }
             pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
@@ -3278,8 +3279,7 @@ public final class EBookLayout {
             TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
-        let verticalProse = writingMode != .horizontal
-            && !pairedChapter && tables.isEmpty
+        let verticalProse = writingMode != .horizontal && tables.isEmpty
         let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
@@ -4406,18 +4406,19 @@ public final class EBookLayout {
      * @param text 当前章节的排版文本对象。
      * @param leaf 上一章尾页分配给本章的可用栏位矩形。
      * @param viewport 页面画布总尺寸。
+     * @param mode 开篇正文的书写方向，与出版物翻页方向分别处理。
      * @param end 允许排入开篇栏位的排版字符串上限偏移（遇表格、跨栏图或强制分页点截断）。
      * @return 成功排入内容时返回首页 `Page`，否则返回 `nil`。
      * @throws PublicationReadError 排版失败或任务取消时抛出。
      */
-    private static func openingPage(_ text: EBookLayoutText, in leaf: CGRect, viewport: CGSize,
+    private static func openingPage(_ text: EBookLayoutText, in leaf: CGRect, viewport: CGSize, mode: EBookWritingMode,
                                     before end: Int) throws -> Page? {
         let limit = text.nextSpan(in: 0..<end)?.offset ?? end
         guard limit > 0 else { return nil }
         let setter = CTFramesetterCreateWithAttributedString(text.flowText)
         let caption = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
         let fitted = try fillColumns(setter, captionSetter: caption, layoutText: text, string: text.attributed.string as NSString,
-                                     range: 0..<limit, bounds: [leaf], mode: .horizontal,
+                                     range: 0..<limit, bounds: [leaf], mode: mode,
                                      pageHeight: viewport.height, allowClippedLine: false)
         guard fitted.end > 0, !fitted.columns.isEmpty else { return nil }
         return Page(size: viewport, columns: fitted.columns, layoutRange: 0..<fitted.end, floatingImages: fitted.floats)
@@ -4452,7 +4453,8 @@ public final class EBookLayout {
               let images = try? measureImages(reflowImages(in: following), in: package),
               let layout = try? EBookLayout(package: package, chapter: following, configuration: configuration,
                                                  imageDimensions: images, previous: nil, openingLeaf: leaf),
-              let firstPage = layout.pages.first, firstPage.table == nil, !firstPage.columns.isEmpty,
+              layout.writingMode == .horizontal, let firstPage = layout.pages.first, firstPage.table == nil,
+              !firstPage.columns.isEmpty,
               firstPage.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
         return Continuation(layout: layout, frame: leaf)
     }
@@ -4465,16 +4467,17 @@ public final class EBookLayout {
      * @param package 所属出版物对象。
      * @param configuration 排版配置。
      * @param bounds 页面标准双栏矩形数组。
+     * @param mode 当前章书写方向，下一章方向一致时才承接。
      * @return 成功承接时返回 `isChapterOpening == true` 的 `Continuation`；否则返回 `nil`。
      */
     private static func chapterContinuation(after page: Page, chapter: EBookChapter,
                                             in package: any LayoutPublication, configuration: Configuration,
-                                            bounds: [CGRect]) -> Continuation? {
+                                            bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
         guard package is any ChapterFlowPublication, bounds.count == 2,
               page.table == nil, page.continuedCaption == nil, page.followingIllustration == nil,
               page.spanningImages.isEmpty, !page.columns.isEmpty,
               page.columns.allSatisfy({ bounds[0].contains($0.bounds) }),
-              let leaf = remainingTableColumns(in: page, bounds: bounds).last, leaf == bounds[1],
+              let leaf = remainingTableColumns(in: page, bounds: bounds, mode: mode).last, leaf == bounds[1],
               let section = package.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { package.spine[$0].isLinear }),
               configuration.canJoinPreviousPage(section),
               let following = try? package.chapter(at: section), !following.isFixedPage,
@@ -4482,7 +4485,7 @@ public final class EBookLayout {
               let images = try? measureImages(reflowImages(in: following), in: package),
               let layout = try? EBookLayout(package: package, chapter: following, configuration: configuration,
                                                  imageDimensions: images, previous: nil, openingLeaf: leaf),
-              layout.writingMode == .horizontal, let first = layout.pages.first, first.table == nil,
+              layout.writingMode == mode, layout.openingLeaf == leaf, let first = layout.pages.first, first.table == nil,
               !first.columns.isEmpty, first.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
         return Continuation(layout: layout, frame: leaf, isChapterOpening: true)
     }

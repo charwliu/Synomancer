@@ -25,7 +25,7 @@ private struct LayoutBook: ChapterFlowPublication {
     let chapterOpenings = EBookChapterOpenings()
     let decodedImages = EBookDecodedImages()
     let language: String? = "en"
-    let readingDirection: String? = nil
+    var readingDirection: String? = nil
     let spine: [ChapterModel.SpineItem]
     let chapters: [ParsedChapter]
     var chapterStyles: any ChapterStyleSupport.Type { TestStyles.self }
@@ -348,11 +348,34 @@ extension LayoutTests {
         XCTAssertEqual(try rgba(fallback.output), base)
     }
 
-    private func chapterSpread(rightToLeft: Bool) throws -> (leading: EBookNativePage, following: EBookNativePage) {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "cross-chapter-spread", withExtension: "epub",
-                                                  subdirectory: "Fixtures"))
-        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["dusk.xhtml", "dawn.xhtml"],
+    private func verticalSpreadBook(_ mode: String, following: String, rtl: Bool, forceBreak: Bool = false) throws -> LayoutBook {
+        let boundary = forceBreak ? "page-break-before: always" : ""
+        let more = String(repeating: "<p>岸边的柳树随风摇动，水面泛起细小的波纹。</p>", count: 30)
+        var book = try LayoutBook([
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(mode)">
+            <p>傍晚的渡口，最后一盏灯笼亮了。</p><p>远处升起了信号火，船只缓缓靠岸。</p></body></html>
+            """,
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(following)">
+            <p style="\(boundary)">潮水静静流过东边的栏杆。</p>\(more)</body></html>
+            """
+        ], standalone: true)
+        book.readingDirection = rtl ? "rtl" : "ltr"
+        return book
+    }
+
+    private func chapterSpread(rightToLeft: Bool, vertical: String? = nil) throws
+        -> (leading: EBookNativePage, following: EBookNativePage) {
+        let book: any ChapterFlowPublication
+        if let vertical {
+            book = try verticalSpreadBook(vertical, following: vertical, rtl: rightToLeft)
+        } else {
+            let url = try XCTUnwrap(Bundle.module.url(forResource: "cross-chapter-spread", withExtension: "epub",
+                                                      subdirectory: "Fixtures"))
+            book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["dusk.xhtml", "dawn.xhtml"],
                                       readingDirection: rightToLeft ? "rtl" : "ltr")
+        }
         let chapter = try book.chapter(at: 0)
         var appearance = LayoutAppearance()
         appearance.columns = .double
@@ -364,8 +387,8 @@ extension LayoutTests {
         XCTAssertTrue(continuation.isChapterOpening)
         let firstText = chapter.text.string as NSString
         let secondText = continuation.layout.chapter.text.string as NSString
-        let start = try XCTUnwrap(Range(firstText.range(of: "last lanterns"))).lowerBound
-        let end = try XCTUnwrap(Range(secondText.range(of: "east rail."))).upperBound
+        let start = try XCTUnwrap(Range(firstText.range(of: vertical == nil ? "last lanterns" : "最后一盏"))).lowerBound
+        let end = try XCTUnwrap(Range(secondText.range(of: vertical == nil ? "east rail." : "栏杆。"))).upperBound
         let leading = EBookNativePage(layout: layout, index: index, selection: start..<firstText.length)
         let following = EBookNativePage(layout: continuation.layout, index: 0,
                                                selection: 0..<end, fillsPaper: false)
@@ -378,11 +401,11 @@ extension LayoutTests {
         let system = SystemPageRenderer()
         let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
         let coordinator = EBookTextSpreadRenderer(system: { try system.render($0) }, mvg: metal.render)
-        for rtl in [false, true] {
-            let (leading, following) = try chapterSpread(rightToLeft: rtl)
+        for (rtl, vertical) in [(false, nil), (true, nil), (true, "vertical-rl"), (false, "vertical-lr")] {
+            let (leading, following) = try chapterSpread(rightToLeft: rtl, vertical: vertical)
             let chapter = leading.layout.chapter, next = following.layout.chapter
-            let leftSpeech = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "signal fires")))
-            let rightSpeech = try XCTUnwrap(Range((next.text.string as NSString).range(of: "The tide moves quietly")))
+            let leftSpeech = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: vertical == nil ? "signal fires" : "信号火")))
+            let rightSpeech = try XCTUnwrap(Range((next.text.string as NSString).range(of: vertical == nil ? "The tide moves quietly" : "潮水静静")))
             func page(_ native: EBookNativePage, speaking range: Range<Int>?) -> EBookNativePage {
                 let marks: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
                 return .init(layout: native.layout, index: native.index, selection: native.selection,
@@ -452,7 +475,7 @@ extension LayoutTests {
                                              in: context))
             }
             XCTAssertEqual(viaSheets, systemBytes)
-            let direction = rtl ? "RTL" : "LTR"
+            let direction = vertical ?? (rtl ? "RTL" : "LTR")
             let legacy = try rgba(width, height) { context in
                 context.translateBy(x: 0, y: CGFloat(height))
                 context.scaleBy(x: 1, y: -1)
@@ -493,9 +516,52 @@ extension LayoutTests {
         }
     }
 
+    func testVerticalChapterOpeningBoundaries() throws {
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 840, height: 330),
+                                                appearance: .init(columns: .double))
+        for mode in ["vertical-rl", "vertical-lr"] {
+            // Publication page progression and column progression are independent.
+            let rtl = mode == "vertical-lr"
+            let book = try verticalSpreadBook(mode, following: mode, rtl: rtl)
+            func section(_ book: LayoutBook, _ index: Int) throws -> EBookLayout {
+                try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: index),
+                                                configuration: config, imageDimensions: [:])
+            }
+            let host = try section(book, 0)
+            let opening = try XCTUnwrap(host.followingContinuation)
+            let next = try section(book, 1)
+            XCTAssertEqual(next.writingMode, rtl ? .verticalLeftToRight : .verticalRightToLeft)
+            XCTAssertEqual(host.positionPageCenters(onPage: 0).map { $0 > 0.5 }, [rtl, !rtl])
+            XCTAssertEqual(host.positionPageCenters(onPage: 0, includesContinuation: false).count, 1)
+            for page in [host.pages[0], opening.layout.pages[0]] {
+                let lines = page.columns.flatMap(\.lines)
+                let first = try XCTUnwrap(lines.first)
+                let second = try XCTUnwrap(lines.dropFirst().first)
+                XCTAssertEqual(first.baseline.x > second.baseline.x, mode == "vertical-rl")
+            }
+            XCTAssertEqual(next.openingLeaf, opening.frame)
+            XCTAssertEqual(opening.frame.midX < config.viewport.width / 2, rtl)
+            XCTAssertEqual(next.logicalRange(onPage: 0), opening.layout.logicalRange(onPage: 0))
+            XCTAssertGreaterThan(next.pages.count, 1)
+            XCTAssertEqual(next.pages.indices.map { next.visibleText(onPage: $0) }.joined(), next.chapter.text.string)
+            for other in [rtl ? "vertical-rl" : "vertical-lr", "horizontal-tb", mode] {
+                let separate = try verticalSpreadBook(mode, following: other, rtl: rtl, forceBreak: other == mode)
+                XCTAssertNil(try section(separate, 0).followingContinuation)
+                XCTAssertNil(try section(separate, 1).openingLeaf)
+            }
+        }
+    }
+
     @MainActor
     func testCrossChapterSpreadFallsBackAsAWhole() async throws {
-        let (leading, following) = try chapterSpread(rightToLeft: false)
+        for mode in [nil, "vertical-rl", "vertical-lr"] {
+            let (leading, following) = try chapterSpread(rightToLeft: mode == "vertical-rl", vertical: mode)
+            try await checkSpreadFallback(leading: leading, following: following)
+        }
+    }
+
+    @MainActor
+    private func checkSpreadFallback(leading: EBookNativePage, following: EBookNativePage) async throws {
         let spread = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: following))
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let system = SystemPageRenderer()

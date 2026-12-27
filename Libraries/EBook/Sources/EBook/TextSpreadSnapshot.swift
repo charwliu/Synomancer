@@ -1,7 +1,7 @@
 import CoreGraphics
 import EBookLayout
 
-/// The two horizontal leaves of a previously laid-out chapter continuation, in reading order.
+/// The two leaves of a previously laid-out chapter continuation, in reading order.
 /// Rendering and hit geometry share one spread crop. Neither leaf retains its layout.
 @_spi(Reader) public struct EBookTextSpreadSnapshot: Sendable {
     public struct Leaf: Sendable {
@@ -51,6 +51,7 @@ import EBookLayout
         let leadingPage = leading.layout.pages[leading.index]
         guard let continuation = leadingPage.continuation, continuation.isChapterOpening,
               continuation.layout === following.layout, following.index == 0,
+              leading.layout.writingMode == following.layout.writingMode,
               leadingPage.size == following.layout.pages[0].size,
               leading.layout.chapter.spineIndex < following.layout.chapter.spineIndex else { return nil }
         let firstFrame = leadingPage.columns.reduce(into: CGRect.null) { $0 = $0.union($1.bounds) }
