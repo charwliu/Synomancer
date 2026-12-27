@@ -3255,43 +3255,44 @@ public final class EBookLayout {
     }
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
-                             fillsPaper: Bool, pairedChapter: Bool) throws
+                             fillsPaper: Bool, pairedChapter: Bool, tableContent: CGRect?) throws
         -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
         let page = pages[index]
-        let tables = page.table.map { [$0] } ?? page.inlineTables
+        let dedicated = page.table.map { table in
+            TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
+        }
+        let tables = dedicated.map { [$0] } ?? page.inlineTables
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
               writingMode == .horizontal, flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
-        let bounds = CGRect(origin: .zero, size: page.size)
+        let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
         for table in tables { try appendTableGrid(table, to: &builder) }
+        func markupRects(_ range: Range<Int>, underline: Bool = false) -> [CGRect] {
+            guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return [] }
+            if let table = dedicated {
+                return tableSelectionRects(for: range, onPage: index, underline: underline).map {
+                    $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
+                }.filter { !$0.isEmpty }
+            }
+            return selectionRects(for: range, in: page.columns, underline: underline)
+        }
         var highlightRects = [[CGRect]]()
         for highlight in highlights {
-            let range = highlight.range
-            var rects: [CGRect] = []
-            if range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty {
-                let underline = highlight.style == .underline
-                if let table = page.table {
-                    rects = tableSelectionRects(for: range, onPage: index, underline: underline).map {
-                        $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
-                    }.filter { !$0.isEmpty }
-                } else {
-                    rects = selectionRects(for: range, in: page.columns, underline: underline)
-                }
-            }
+            let rects = markupRects(highlight.range, underline: highlight.style == .underline)
             for rect in rects { try builder.fill(highlight.ink, in: rect) }
             highlightRects.append(rects)
         }
-        let selectedRects = selection.map { selectionRects(for: $0, onPage: index) } ?? []
+        let selectedRects = selection.map { markupRects($0) } ?? []
         for rect in selectedRects { try builder.fill(LayoutDecoration.selectionInk, in: rect) }
         let columns: [Column]
-        if let table = page.table {
+        if let table = dedicated {
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: table.frame, transform: nil))
             let origin = table.frame.origin
@@ -3362,7 +3363,7 @@ public final class EBookLayout {
             hasInlineObjects = hasInlineObjects || !inlineObjects.isEmpty
             builder.commands.append(.restore)
         }
-        if page.table != nil { builder.commands.append(.restore) }
+        if dedicated != nil { builder.commands.append(.restore) }
         guard !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)

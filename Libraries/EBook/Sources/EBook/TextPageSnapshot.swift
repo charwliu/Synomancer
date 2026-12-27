@@ -47,8 +47,10 @@ import enum GraphicsCore.TextIndexError
         let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
         let artworkBounds: CGRect
         if page.tableOnly {
-            guard let table = layout.pages[page.index].table, !table.needsScroll else { return nil }
-            artworkBounds = table.frame
+            guard let table = layout.pages[page.index].table, !table.needsVerticalScroll else { return nil }
+            // The native scroll view moves the entire fragment inside its own clip.
+            artworkBounds = CGRect(origin: table.frame.origin, size: CGSize(width: table.fragment.width,
+                                                                           height: table.fragment.height))
         } else {
             artworkBounds = bounds
         }
@@ -57,7 +59,7 @@ import enum GraphicsCore.TextIndexError
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
                                              highlights: page.highlights, fillsPaper: page.fillsPaper && !page.tableOnly,
-                                             pairedChapter: pairedChapter)
+                                             pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil)
         } catch is EBookPageArtwork.ArtworkError {
             return nil
         } catch is TextIndexError {

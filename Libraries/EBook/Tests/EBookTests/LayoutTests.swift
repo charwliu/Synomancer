@@ -8,6 +8,11 @@ import SVG
 import SVGSystemRenderer
 import EBookStyles
 import PDFKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import XCTest
 @_spi(Reader) import EBook
 
@@ -998,6 +1003,124 @@ extension LayoutTests {
                 assertFixedPixels(pixels, try rgba(fragmentOutput.output),
                                   label: "table fragment \(index) 1.0× system/Metal")
             }
+        }
+    }
+
+    private func wideTableLayout() throws -> EBookLayout {
+        let cells = (0..<18).map { "<td>Port\($0)</td>" }.joined()
+        let book = try LayoutBook(["<table><tbody><tr>\(cells)</tr></tbody></table>"])
+        return try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                               configuration: .init(viewport: CGSize(width: 420, height: 320),
+                                                    appearance: .init(columns: .single)))
+    }
+
+    @MainActor
+    func testWideTableScrollSnapshots() async throws {
+        let layout = try wideTableLayout()
+        let index = try XCTUnwrap(layout.pages.firstIndex { $0.table?.needsHorizontalScroll == true })
+        let table = try XCTUnwrap(layout.pages[index].table)
+        XCTAssertFalse(table.needsVerticalScroll)
+        let cells = table.fragment.cells
+        XCTAssertEqual(cells.count, 18)
+        let first = try XCTUnwrap(cells.first)
+        let last = try XCTUnwrap(cells.last)
+        let selection = first.source.range.lowerBound..<last.source.range.upperBound
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let coordinator = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let speech = EBookLayout.Highlight(markID: nil, range: last.source.range, color: .blue)
+        let page = EBookNativePage(layout: layout, index: index, selection: selection,
+                                   highlights: [speech], tableOnly: true)
+        let backing = try XCTUnwrap(EBookTextPageSnapshot(page))
+        XCTAssertEqual(backing.crop.width, table.fragment.width, accuracy: 0.001)
+        XCTAssertEqual(backing.selectionRects.count, layout.tableSelectionRects(for: selection, onPage: index).count)
+        let image = try system.render(backing)
+        let native = try rgba(image.width, image.height) { context in
+            #if os(macOS)
+            // Compare the same glyph coverage as the system snapshot bitmap.
+            context.setShouldSmoothFonts(false)
+            #endif
+            context.translateBy(x: 0, y: CGFloat(image.height))
+            context.scaleBy(x: 1, y: -1)
+            context.clip(to: CGRect(origin: .zero, size: backing.crop.size))
+            system.draw(page, in: context)
+        }
+        assertFixedPixels(native, try rgba(image), label: "wide table native backing")
+        let result = try await coordinator.render(backing)
+        guard case .mvg = result.path else { return XCTFail("Expected full width Metal backing") }
+        assertFixedPixels(try rgba(image), try rgba(result.output), label: "wide table backing system/Metal")
+        let end = table.maximumScrollOffset
+        let viewport = CGRect(origin: .zero, size: table.frame.size)
+        #if os(macOS)
+        let scroll = NSScrollView(frame: viewport)
+        let content = NSImageView(frame: CGRect(origin: .zero, size: backing.crop.size))
+        content.image = NSImage(cgImage: image, size: backing.crop.size)
+        scroll.documentView = content
+        #else
+        let scroll = UIScrollView(frame: viewport)
+        let content = UIImageView(image: UIImage(cgImage: image))
+        content.frame = CGRect(origin: .zero, size: backing.crop.size)
+        scroll.addSubview(content)
+        scroll.contentSize = backing.crop.size
+        #endif
+        for cell in [first, cells[9], last] {
+            let offset = try XCTUnwrap(layout.tableScrollOffset(for: cell.source.range.lowerBound, onPage: index))
+            if cell.source.path == first.source.path { XCTAssertEqual(offset, 0) }
+            else if cell.source.path == last.source.path { XCTAssertEqual(offset, end) }
+            else { XCTAssertTrue(offset > 0 && offset < end) }
+            #if os(macOS)
+            scroll.contentView.scroll(to: CGPoint(x: offset, y: 0))
+            let actual = scroll.documentVisibleRect.minX
+            #else
+            scroll.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+            let actual = scroll.bounds.minX
+            #endif
+            XCTAssertEqual(actual, offset, accuracy: 1)
+            let crop = table.frame.offsetBy(dx: actual, dy: 0)
+            let line = try XCTUnwrap(cell.lines.first)
+            let local = CGPoint(x: line.bounds.midX - actual, y: line.bounds.midY)
+            XCTAssertTrue(viewport.contains(local))
+            let hit = try XCTUnwrap(layout.tableHit(at: CGPoint(x: local.x + actual, y: local.y), onPage: index))
+            XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
+            let point = try XCTUnwrap(layout.chapter.pointSelector(at: hit.logicalOffset, affinity: .after))
+            XCTAssertEqual(layout.chapter.logicalPoint(for: point, affinity: .after), hit.logicalOffset)
+            for scale: CGFloat in [1, 2] {
+                let visible = try XCTUnwrap(EBookTextPageSnapshot(page, crop: crop, pixelsPerPoint: scale))
+                XCTAssertEqual(layout.chapter.logicalRange(for: try XCTUnwrap(visible.selectionCFI)), selection)
+                XCTAssertTrue(visible.selectionRects.contains { $0.contains(local) })
+                let ink = visible.highlightRects.flatMap { $0 }
+                if offset == end { XCTAssertTrue(ink.contains { $0.contains(local) }) }
+                else { XCTAssertTrue(ink.isEmpty) }
+                let output = try await coordinator.render(visible)
+                guard case .mvg = output.path else { return XCTFail("Unexpected wide table fallback") }
+                assertFixedPixels(try rgba(system.render(visible)), try rgba(output.output),
+                                  label: "wide table x=\(offset) \(scale)× system/Metal")
+            }
+        }
+    }
+
+    @MainActor
+    func testWideTableWholePageFallback() async throws {
+        let layout = try wideTableLayout()
+        let index = try XCTUnwrap(layout.pages.firstIndex { $0.table?.needsHorizontalScroll == true })
+        let table = try XCTUnwrap(layout.pages[index].table)
+        let page = EBookNativePage(layout: layout, index: index, tableOnly: true)
+        let backing = try XCTUnwrap(EBookTextPageSnapshot(page))
+        let right = table.frame.offsetBy(dx: table.maximumScrollOffset, dy: 0)
+        let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: right))
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
+            _ = try await metal.render(partial)
+            throw EBookFallbackReason.missingResource
+        })
+        let full = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: index)))
+        for snapshot in [backing, full] {
+            let output = try await renderer.render(snapshot)
+            guard case .fallback(.missingResource) = output.path else { return XCTFail("Expected full replay") }
+            XCTAssertTrue(try rgba(output.output) == rgba(system.render(snapshot)))
         }
     }
 
