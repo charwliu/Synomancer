@@ -69,13 +69,16 @@ final class ResidentGlyphSheet {
     private let pool: ResourcePool
     let charge: Int
     private let color: Bool
-    private var slots = [UUID: SIMD2<Int>]()
+    private var slots = [UInt64: SIMD2<Int>]()
     private var shelf = Shelf()
     private let metadata: CPULease
 
     init?(device: any MTLDevice, pool: ResourcePool, page: AtlasPage) {
-        let height = page.color && page.height <= 512 ? 512 : 1024
-        let d = Surface(width: 1024, height: height, coverageOnly: !page.color).descriptor
+        // A page-local atlas can reuse this sheet only for the same prepared
+        // page. Match the transient shelf dimensions without reserving slack.
+        let width = page.pageLocal ? page.width : 1024
+        let height = page.pageLocal ? page.height : (page.color && page.height <= 512 ? 512 : 1024)
+        let d = Surface(width: width, height: height, coverageOnly: !page.color).descriptor
         if page.stamps.first?.needsCompute == true {
             d.storageMode = .private
             d.usage = [.shaderRead, .shaderWrite]

@@ -7,7 +7,7 @@ import XCTest
 
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = ""
+    mask: String = "", rgb: Bool = false
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -23,8 +23,8 @@ private func fixture(
         "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
         stream(encoded, "/Filter /ASCIIHexDecode"),
         stream(
-            "00FF>",
-            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
+            rgb ? "123456ABCDEF>" : "00FF>",
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /\(rgb ? "DeviceRGB" : "DeviceGray") /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
         ),
         "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /MacRomanEncoding /FirstChar 65 /LastChar 66 /Widths [400 450] /FontDescriptor << /FontFile2 7 0 R >> >>",
     ]
@@ -119,6 +119,11 @@ final class ProgramTests: XCTestCase {
 
     func testSourceImageAndMaskRejection() throws {
         let doc = try program(fixture("/Fm Do", form: "/Im Do"))
+        XCTAssertEqual(doc.resources.images.values.first?.bytes, [0, 0, 0, 255, 255, 255, 255, 255])
+        let inverted = try program(fixture("/Im Do", mask: "/Decode [1 0]"))
+        XCTAssertEqual(inverted.resources.images.values.first?.bytes, [255, 255, 255, 255, 0, 0, 0, 255])
+        let rgb = try program(fixture("/Im Do", rgb: true))
+        XCTAssertEqual(rgb.resources.images.values.first?.bytes, [18, 52, 86, 255, 171, 205, 239, 255])
         XCTAssertTrue(
             doc.commands.contains {
                 if case .image = $0 { return true }
@@ -168,12 +173,14 @@ final class ProgramTests: XCTestCase {
     }
 
     func testLexicalBoundaries() throws {
-        var lexer = Lexer(data: Data("% comment\n[(a\\053\\(b\\)) -45 <F>] TJ".utf8))
-        guard case .array(let items) = try lexer.next(), case .bytes(let first) = items[0],
-            case .bytes(let last) = items[2], case .op("TJ") = try lexer.next()
-        else { return XCTFail() }
-        XCTAssertEqual(first, Array("a+(b)".utf8))
-        XCTAssertEqual(last, [240])
+        try Data("% comment\n[(a\\053\\(b\\)) -45 <F>] TJ".utf8).withUnsafeBytes { bytes in
+            var lexer = Lexer(data: bytes)
+            guard case .array(let items) = try lexer.next(), case .bytes(let first) = items[0],
+                case .bytes(let last) = items[2], case .op("TJ") = try lexer.next()
+            else { return XCTFail() }
+            XCTAssertEqual(first, Array("a+(b)".utf8))
+            XCTAssertEqual(last, [240])
+        }
         for n in 0...32 {
             var bad = CIDFont(data: Data(repeating: 1, count: n))
             XCTAssertThrowsError(try bad.unpack())

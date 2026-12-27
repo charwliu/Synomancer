@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
-@_spi(EBook) @_spi(PDFReplay) @_spi(PDFImage) import MVG
+@_spi(PDFReplay) @_spi(PDFImage) import MVG
 @_exported import PDFPageProgram
 
 public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
@@ -47,7 +47,7 @@ public actor PDFMetalDocument {
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
             bounds.contains(rect), rect == rect.integral, rect.width * rect.height <= 16_000_000
         else { throw PDFUnsupported("pixel region") }
-        let request = try RenderRequest.outlinePage(
+        let request = try RenderRequest.pdfPage(
             pageToPixels: GraphicsCG.transform(
                 CGAffineTransform(scaleX: pixels.width / geometry.size.width, y: pixels.height / geometry.size.height)),
             region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)))

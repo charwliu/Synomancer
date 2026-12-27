@@ -44,7 +44,7 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
-    enum PageAtlas: Sendable { case outlines, quarterPixelOutlines }
+    enum PageAtlas: Sendable { case outlines, quarterPixelOutlines, pageLocal }
     let pageAtlas: PageAtlas?
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
@@ -57,6 +57,13 @@ public struct RenderRequest: Sendable {
     @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion, quantize: Bool = false) throws -> RenderRequest {
         try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
                           output: .sRGB, pageAtlas: quantize ? .quarterPixelOutlines : .outlines)
+    }
+
+    /// The caller retains the prepared viewport. Glyphs are local to this
+    /// recording and do not need a second CPU atlas cache between submissions.
+    @_spi(PDFReplay) public static func pdfPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
+        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
+                          output: .sRGB, pageAtlas: .pageLocal)
     }
 
     private init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling,
@@ -76,7 +83,9 @@ public struct RenderRequest: Sendable {
         let area = PixelRect(x: 0, y: 0, width: region.width, height: region.height)
         let shift = Affine2D(translationX: -Double(region.x), y: -Double(region.y))
         let mode: TextRasterization
-        if pageAtlas == .quarterPixelOutlines {
+        if pageAtlas == .pageLocal {
+            mode = .pageLocalAtlas
+        } else if pageAtlas == .quarterPixelOutlines {
             mode = .quarterPixelAtlas
         } else {
             mode = switch text {

@@ -5,6 +5,11 @@ extension Stamp {
     /// Subdivide in device space. The GPU integrates these directed edges
     /// over pixel squares, including the transparent border of each slot.
     static func vector(_ outline: RecordedPath, box: Rect2D, local: Affine2D) throws -> Stamp {
+        let edges = try vectorEdges(outline, box: box, local: local)
+        return Stamp(box: box, pixels: [], color: false, edges: edges)
+    }
+
+    static func vectorEdges(_ outline: RecordedPath, box: Rect2D, local: Affine2D) throws -> [SIMD4<Float>] {
         guard (1...1024).contains(box.width), (1...1024).contains(box.height) else {
             throw MVGError.capacityExceeded
         }
@@ -58,7 +63,7 @@ extension Stamp {
             }
         }
         try line(cursor, start)
-        return Stamp(box: box, pixels: [], color: false, edges: edges)
+        return edges
     }
 }
 

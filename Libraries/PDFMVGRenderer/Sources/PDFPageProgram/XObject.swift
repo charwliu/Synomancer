@@ -26,7 +26,7 @@ extension Interpreter {
         case "Image":
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
-            guard w > 0, h > 0, w * h * 4 <= (64 << 20) - imageBytes, try integer(d, "BitsPerComponent") == 8,
+            guard w > 0, h > 0, w <= ((64 << 20) - imageBytes) / 4 / h, try integer(d, "BitsPerComponent") == 8,
                 !["SMask", "Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill, color.components.w == 1 else {
@@ -79,14 +79,26 @@ extension Interpreter {
                 }
             } else {
                 guard format == .raw, profile == nil else { throw PDFUnsupported("image encoding") }
-                let samples = samples as Data
-                guard samples.count == w * h * channels else { throw PDFUnsupported("image sample length") }
-                for i in 0..<(w * h) {
-                    for c in 0...2 {
-                        let j = channels == 1 ? 0 : c
-                        let x = Double(samples[i * channels + j]) / 255
-                        let y = ranges[2 * j] * (1 - x) + ranges[2 * j + 1] * x
-                        rgba[4 * i + c] = UInt8((min(1, max(0, y)) * 255).rounded())
+                guard CFDataGetLength(samples) == w * h * channels else { throw PDFUnsupported("image sample length") }
+                // The default Decode maps each 8-bit component to itself.
+                try withExtendedLifetime(samples) {
+                    let bytes = try require(CFDataGetBytePtr(samples), "image samples")
+                    if !has(d, "Decode") {
+                        for i in 0..<(w * h) {
+                            let j = i * channels
+                            rgba[4 * i] = bytes[j]
+                            rgba[4 * i + 1] = bytes[channels == 1 ? j : j + 1]
+                            rgba[4 * i + 2] = bytes[j + channels - 1]
+                        }
+                    } else {
+                        for i in 0..<(w * h) {
+                            for c in 0...2 {
+                                let j = channels == 1 ? 0 : c
+                                let x = Double(bytes[i * channels + j]) / 255
+                                let y = ranges[2 * j] * (1 - x) + ranges[2 * j + 1] * x
+                                rgba[4 * i + c] = UInt8((min(1, max(0, y)) * 255).rounded())
+                            }
+                        }
                     }
                 }
             }

@@ -2,6 +2,7 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import Foundation
+import os
 import GraphicsCoreHB
 
 // HB face IDs include an immutable resource scope and instance. Custom
@@ -23,7 +24,9 @@ struct StampKey: Hashable {
 // A stamp inherits the complete StampKey identity. A cache miss always gets
 // a new ID, including when the CPU cache was purged between recordings.
 struct Stamp: Sendable {
-    let id = UUID()
+    // IDs are only compared inside this process, across all atlas builders.
+    private static let sequence = OSAllocatedUnfairLock(initialState: UInt64(0))
+    let id = Stamp.sequence.withLock { $0 += 1; return $0 }
     let box: Rect2D
     let pixels: [UInt8]
     let color: Bool
@@ -135,6 +138,7 @@ struct AtlasPage: Sendable {
     let instances: [GlyphInstance]
     let bounds: Rect2D
     let color: Bool
+    var pageLocal = false
     var storageBytes: Int {
         stamps.reduce(stamps.storageBytes + indices.storageBytes + instances.storageBytes) {
             $0 + $1.storageBytes
@@ -143,10 +147,46 @@ struct AtlasPage: Sendable {
     var bufferLength: Int { instances.count * MemoryLayout<GlyphInstance>.stride }
 }
 
+/// Immutable inputs to subdivision. The packing order is decided before any
+/// worker starts, so completion order cannot change UVs, blending or glyph IDs.
+struct AtlasOutline: Sendable {
+    let path: RecordedPath
+    let box: Rect2D
+    let local: Affine2D
+
+    func edges() throws -> [SIMD4<Float>] { try Stamp.vectorEdges(path, box: box, local: local) }
+
+    static func expand(_ jobs: [Self], into stamps: inout [Stamp]) throws {
+        guard !jobs.isEmpty else { return }
+        guard jobs.count == stamps.count else { throw MVGError.invalidState }
+        let batches = min(12, jobs.count / 32)
+        if batches < 2 {
+            for i in jobs.indices { stamps[i].edges = try jobs[i].edges() }
+            return
+        }
+        typealias Batch = Result<[[SIMD4<Float>]], Error>
+        let results = OSAllocatedUnfairLock(initialState: [Int: Batch]())
+        DispatchQueue.concurrentPerform(iterations: batches) { batch in
+            let start = jobs.count * batch / batches
+            let end = jobs.count * (batch + 1) / batches
+            let result = Batch { try jobs[start..<end].map { try $0.edges() } }
+            results.withLock { $0[batch] = result }
+        }
+        try Task.checkCancellation()
+        let completed = results.withLock { $0 }
+        for batch in 0..<batches {
+            let start = jobs.count * batch / batches
+            guard let result = completed[batch] else { throw MVGError.invalidState }
+            for (offset, edges) in try result.get().enumerated() { stamps[start + offset].edges = edges }
+        }
+    }
+}
+
 final class AtlasBuilder {
     private static let side = 1024
     private var slots = [StampKey: Int]()
     private var stamps = [Stamp]()
+    private var jobs = [AtlasOutline]()
     private var indices = [Int]()
     private var instances = [GlyphInstance]()
     private var x = 0, y = 0, row = 0, width = 0
@@ -159,7 +199,7 @@ final class AtlasBuilder {
         self.generation = generation
     }
 
-    fileprivate func add(_ stamp: Stamp, key: StampKey, at box: Rect2D, tint: SIMD4<Float>) throws -> Bool {
+    fileprivate func add(_ stamp: Stamp, key: StampKey, at box: Rect2D, tint: SIMD4<Float>, job: AtlasOutline?) throws -> Bool {
         guard stamp.color == color, instances.count < 65536 else { return false }
         if let first = stamps.first, first.needsCompute != stamp.needsCompute { return false }
         let w = Int(box.width), h = Int(box.height)
@@ -168,11 +208,13 @@ final class AtlasBuilder {
         if let existing = slots[key] {
             index = existing
         } else {
+            if job != nil && jobs.count >= 2048 { return false }
             if x + w > Self.side { y += row; x = 0; row = 0 }
             guard y + h <= Self.side else { return false }
             index = stamps.count
             slots[key] = index
             stamps.append(stamp)
+            if let job { jobs.append(job) }
             x += w
             width = max(width, x)
             row = max(row, h)
@@ -184,7 +226,8 @@ final class AtlasBuilder {
         return true
     }
 
-    func freeze(canvas: Rect2D) -> AtlasPage {
+    func freeze(canvas: Rect2D) throws -> AtlasPage {
+        try AtlasOutline.expand(jobs, into: &stamps)
         let height = y + row
         let cropped = bounds.intersection(canvas)
         for i in instances.indices {
@@ -192,15 +235,15 @@ final class AtlasBuilder {
             instances[i].destination.y -= Float(cropped.minY)
         }
         return .init(id: UUID(), generation: generation, width: width, height: height, stamps: stamps, indices: indices,
-                     instances: instances, bounds: cropped, color: color)
+                     instances: instances, bounds: cropped, color: color, pageLocal: !jobs.isEmpty)
     }
 }
 
 extension PageReplay {
-    func flushAtlas() {
+    func flushAtlas() throws {
         guard let builder = atlasBuilder else { return }
         atlasBuilder = nil
-        let page = MVGFrameTrace.measure(.packing) { builder.freeze(canvas: canvas) }
+        let page = try MVGFrameTrace.measure(.packing) { try builder.freeze(canvas: canvas) }
         appendAtlas(page)
     }
 
@@ -220,7 +263,15 @@ extension PageReplay {
             try Task.checkCancellation()
             let i = indices?[offset] ?? offset
             let key = GlyphKey(font: run.font, glyph: run.glyphs[i].id.value)
-            let transform = try matrix.compose(run.placement(at: i)).checked()
+            let placement = try run.placement(at: i)
+            let transform: Affine2D
+            if matrix.b == 0, matrix.c == 0, placement.b == 0, placement.c == 0 {
+                transform = try Affine2D(a: matrix.a * placement.a, b: 0, c: 0, d: matrix.d * placement.d,
+                                         tx: matrix.a * placement.tx + matrix.tx,
+                                         ty: matrix.d * placement.ty + matrix.ty).checkedGlyphPlacement()
+            } else {
+                transform = try matrix.compose(placement).checked()
+            }
             // Snap in device pixels before splitting so negative positions and
             // the last quarter carry into the correct destination pixel.
             let snap = options.textRasterization == .quarterPixelAtlas && plan.outlines[key] != nil
@@ -240,7 +291,7 @@ extension PageReplay {
             guard let outline else {
                 // Embedded strikes are images already. Keep their draw in
                 // paint order, even if a previous group owns the image slot.
-                flushAtlas()
+                try flushAtlas()
                 groupHasBitmap = true
                 try glyphs(run, brush: brush, state: state, matrix: matrix, plan: plan, indices: [i])
                 continue
@@ -248,6 +299,11 @@ extension PageReplay {
             let box = outline.bounds.applying(local).integral.insetBy(dx: -2, dy: -2)
             let dest = box.offsetBy(dx: origin.x, dy: origin.y)
             guard !dest.intersection(canvas).isEmpty else { continue }
+            if options.textRasterization == .pageLocalAtlas {
+                let job = AtlasOutline(path: outline, box: box, local: local)
+                try place(Stamp(box: box, pixels: [], color: false), identity, dest, tint, job: job)
+                continue
+            }
             let stamp = try atlasCache.stamp(identity) {
                 try Stamp.vector(outline, box: box, local: local)
             }
@@ -255,11 +311,11 @@ extension PageReplay {
         }
     }
 
-    private func place(_ stamp: Stamp, _ identity: StampKey, _ dest: Rect2D, _ tint: SIMD4<Float>) throws {
-        if try atlasBuilder?.add(stamp, key: identity, at: dest, tint: tint) != true {
-            flushAtlas()
+    private func place(_ stamp: Stamp, _ identity: StampKey, _ dest: Rect2D, _ tint: SIMD4<Float>, job: AtlasOutline? = nil) throws {
+        if try atlasBuilder?.add(stamp, key: identity, at: dest, tint: tint, job: job) != true {
+            try flushAtlas()
             let builder = AtlasBuilder(color: stamp.color, generation: atlasCache.generation)
-            guard try builder.add(stamp, key: identity, at: dest, tint: tint) else { throw MVGError.capacityExceeded }
+            guard try builder.add(stamp, key: identity, at: dest, tint: tint, job: job) else { throw MVGError.capacityExceeded }
             atlasBuilder = builder
         }
     }

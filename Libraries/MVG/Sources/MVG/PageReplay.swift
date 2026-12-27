@@ -150,13 +150,13 @@ final class PageReplay {
         func finishInstances() throws {
             guard let key = pending else { return }
             if !replayed {
-                flushAtlas()
+                try flushAtlas()
                 let pages = textures[start...].compactMap { source -> AtlasPage? in
                     if case .atlas(let page) = source { return page }
                     return nil
                 }
                 // A group with embedded strikes also contains image draws.
-                if !groupHasBitmap { atlasCache.store(pages, for: key) }
+                if !groupHasBitmap && options.textRasterization != .pageLocalAtlas { atlasCache.store(pages, for: key) }
                 groupHasBitmap = false
             }
             pending = nil

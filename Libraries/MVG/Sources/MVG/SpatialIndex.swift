@@ -2,9 +2,23 @@ import struct GraphicsCore.StrokeStyle
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 
+extension Affine2D {
+    func checkedGlyphPlacement() throws -> Self {
+        // For an axis-aligned matrix within these bounds both the inverse
+        // scales and the translated inverse are finite by construction.
+        if b == 0, c == 0, abs(a) >= 1e-12, abs(a) <= 1e12, abs(d) >= 1e-12, abs(d) <= 1e12,
+           abs(tx) <= 1e12, abs(ty) <= 1e12 { return self }
+        return try checked()
+    }
+}
+
 extension RecordedRun {
     func placement(at i: Int) throws -> Affine2D {
         let point = glyphs[i].position
+        // PDF runs already carry the complete linear transform on each glyph.
+        if fontSize == 1, runToUser.isIdentity, let t = glyphs[i].transform, t.tx == 0, t.ty == 0 {
+            return try Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: point.x, ty: point.y).checkedGlyphPlacement()
+        }
         return try runToUser.compose(.init(translationX: point.x, y: point.y))
             .compose(glyphs[i].transform ?? .identity)
             .compose(.init(scaleX: fontSize, y: fontSize)).checked()

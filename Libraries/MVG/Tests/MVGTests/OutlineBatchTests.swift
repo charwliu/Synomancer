@@ -43,6 +43,32 @@ final class OutlineBatchTests: XCTestCase {
         }
     }
 
+    func testAxisAlignedGlyphValidation() throws {
+        let flipped = Affine2D(a: 12, b: 0, c: 0, d: -12, tx: 3.5, ty: 24)
+        XCTAssertEqual(try flipped.checkedGlyphPlacement(), flipped)
+        let small = Affine2D(scaleX: 1e-14, y: 2)
+        XCTAssertEqual(try small.checkedGlyphPlacement(), small)
+        XCTAssertThrowsError(try Affine2D(scaleX: 0, y: 2).checkedGlyphPlacement())
+        XCTAssertThrowsError(try Affine2D(translationX: .infinity, y: 2).checkedGlyphPlacement())
+        XCTAssertThrowsError(try Affine2D(a: 1, b: 2, c: 2, d: 4, tx: 0, ty: 0).checkedGlyphPlacement())
+    }
+
+    func testPageLocalBatchesPreserveSlotOrderAndErrors() throws {
+        let path = try RecordedPath([.move(.init(1, 1)), .cubic(.init(2, 8), .init(3, 4), .init(7, 1)), .close])
+        let box = Rect2D(x: 0, y: 0, width: 10, height: 10)
+        var jobs = (0..<131).map {
+            AtlasOutline(path: path, box: box, local: .init(translationX: Double($0) / 131, y: 0))
+        }
+        var stamps = jobs.map { Stamp(box: $0.box, pixels: [], color: false) }
+        try AtlasOutline.expand(jobs, into: &stamps)
+        XCTAssertEqual(Set(stamps.map { $0.id }).count, jobs.count)
+        for (job, stamp) in zip(jobs, stamps) {
+            XCTAssertEqual(stamp.edges, try Stamp.vector(path, box: box, local: job.local).edges)
+        }
+        jobs[74] = AtlasOutline(path: path, box: .init(x: 0, y: 0, width: 1025, height: 10), local: .identity)
+        XCTAssertThrowsError(try AtlasOutline.expand(jobs, into: &stamps))
+    }
+
     func testCurveSubdivisionAndLimits() throws {
         let outline = try RecordedPath([.move(.init(1, 1)), .quad(.init(2, 8), .init(6, 1)),
                                         .cubic(.init(4, 2), .init(3, 4), .init(1, 1)), .close])

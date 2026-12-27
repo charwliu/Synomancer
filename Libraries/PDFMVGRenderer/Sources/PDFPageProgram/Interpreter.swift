@@ -57,7 +57,13 @@ final class Interpreter {
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
-        var lexer = Lexer(data: data)
+        try data.withUnsafeBytes { bytes in
+            try interpret(bytes, resources, depth: depth)
+        }
+    }
+
+    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int) throws {
+        var lexer = Lexer(data: bytes)
         var args = [Operand]()
         var stack = [State]()
         var path = CGMutablePath()

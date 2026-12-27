@@ -56,7 +56,7 @@ struct AllocationPlan {
             let length = stride * surface.height
             let tiled = external ? 0 : try pageAlignedAllocation(device.heapTextureSizeAndAlign(descriptor: d).size)
             if !external, plan.textPass != nil, request.format == .bgra8Unorm,
-               request.pageAtlas == .outlines || request.pageAtlas == .quarterPixelOutlines,
+               request.pageAtlas != nil,
                device.hasUnifiedMemory, device.supportsFamily(.apple4),
                length <= device.maxBufferLength,
                stride.isMultiple(of: device.minimumLinearTextureAlignment(for: request.format)) {

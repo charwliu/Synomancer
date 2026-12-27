@@ -19,7 +19,8 @@ enum Operand {
 
 /// Account for every operator, including ones a CGPDFScanner callback table would skip.
 struct Lexer {
-    let data: Data
+    // Only used synchronously inside the content stream’s withUnsafeBytes scope.
+    let data: UnsafeRawBufferPointer
     var i = 0
     var byte: UInt8? { i < data.count ? data[i] : nil }
     mutating func take() throws -> UInt8 {
