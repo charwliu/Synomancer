@@ -1942,11 +1942,11 @@ public final class EBookLayout {
             }
             return CGRect(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
         }
-        // A vertical table can break early to keep a row group together. Retain the
-        // page margins, but do not scroll through the unused width of every fragment.
-        let verticalTable = mode != .horizontal && mode == writingMode && page.table != nil
-            && configuration.appearance.flow == .scrolled
-        guard index == pages.count - 1 || verticalTable, page.fixedDrawing == nil, page.image == nil else { return sheet }
+        // Stack the visible table frame plus margins, excluding the inner scroll
+        // extent and unused page space. Keep ordinary horizontal fragments unchanged.
+        let trimTable = mode == writingMode && configuration.appearance.flow == .scrolled
+            && page.table.map { mode != .horizontal || $0.needsScroll } == true
+        guard index == pages.count - 1 || trimTable, page.fixedDrawing == nil, page.image == nil else { return sheet }
         var content = page.table?.frame ?? .null
         for column in page.columns {
             // A short horizontal line still occupies its entire fitted block in the vertical stack.
@@ -2034,7 +2034,7 @@ public final class EBookLayout {
     private func continuousLeadingOffset(of target: CGRect, onPage index: Int, mode: EBookWritingMode) -> CGFloat {
         let frame = continuousFrame(onPage: index, mode: mode)
         // The inner scroller will center the target. Restore the outer stack using
-        // its position after that pan, even when both axes are horizontal.
+        // its position after that pan, even when both scrollers share an axis.
         let target = pages[index].table.map { table -> CGRect in
             guard table.needsScroll else { return target }
             let delta = table.displacement(table.centeredOffset(for: target))
@@ -2326,12 +2326,12 @@ public final class EBookLayout {
         let page = pages[index]
         if let table = page.table {
             if let offset = firstVisibleTextOffset(onPage: index, in: rect, tableOffset: tableOffset) { return offset }
+            // Without a measured offset or visible glyphs, a scrolling table cannot
+            // supply an anchor. Let the next visible page provide it instead.
+            if table.needsScroll, configuration.appearance.flow == .scrolled { return nil }
             // A sliver of trailing cell padding must not win over text on the next
             // fragment. A leading edge or repeated header still represents this page.
             if writingMode != .horizontal, configuration.appearance.flow == .scrolled {
-                // A missing inner offset or exposed cell padding cannot identify
-                // a data row. Let the next visible page supply the reading anchor.
-                if table.needsScroll { return nil }
                 let visible = rect.intersection(table.frame)
                 guard !visible.isEmpty else { return nil }
                 let atStart = writingMode == .verticalRightToLeft

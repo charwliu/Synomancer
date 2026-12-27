@@ -427,13 +427,14 @@ struct EBookReadingSurface: View {
         let continuous = crop != nil && !joinsSpread
         var page = EBookPageView(layout: layout, index: index, viewportCrop: crop)
         let address = pageAddress(in: layout, index: index)
-        let sharedSpread = spreadCompanion != nil || artworkDrawnBySpread
         page.spreadCompanion = spreadCompanion
         if spreadCompanion != nil {
             page.spreadTableOffset = tableOffset(for: address, in: layout) ?? 0
         }
-        page.artworkDrawnBySpread = artworkDrawnBySpread
+        page.artworkDrawnExternally = artworkDrawnBySpread
         page.usesContinuousArtwork = continuous && session.continuousWritingMode == layout.writingMode
+        let scrollingTable = page.usesContinuousTableSnapshot
+        let allowsSpineDrag = layout.pages[index].table == nil || scrollingTable || spreadCompanion != nil || artworkDrawnBySpread
         let markup = pageMarkup(in: layout)
         page.selection = markup.selection
         page.highlights = layout.pageHighlights(markup.highlights, onPage: index)
@@ -446,9 +447,9 @@ struct EBookReadingSurface: View {
             page.rubyMatch = session.rubySearchMatch
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
         }
-        if artworkDrawnBySpread, layout.pages[index].table?.needsScroll == true,
+        if artworkDrawnBySpread || scrollingTable, layout.pages[index].table?.needsScroll == true,
            let start = speech.readingHighlight(for: session.speechID)?.start,
-           start.section == layout.chapter.spineIndex {
+           start.section == layout.chapter.spineIndex, layout.pageIndex(forLogicalOffset: start.offset) == index {
             page.tableFocus = start.offset
         }
         if let cursor = session.readingCursor, cursor.section == layout.chapter.spineIndex,
@@ -519,7 +520,7 @@ struct EBookReadingSurface: View {
         }
         #endif
         #if os(iOS)
-        if acceptsArrows, session.supportsSpineSelection, sharedSpread || layout.pages[index].table == nil, !usesPadTextSelection {
+        if acceptsArrows, session.supportsSpineSelection, allowsSpineDrag, !usesPadTextSelection {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
             page.onWordPressEnd = { cancelled in
                 // The enclosing gesture continues across pages. This also handles
@@ -595,7 +596,7 @@ struct EBookReadingSurface: View {
                     else { showPadMenu(.selection) }
                 }
             }
-            if session.supportsSpineSelection, sharedSpread || layout.pages[index].table == nil {
+            if session.supportsSpineSelection, allowsSpineDrag {
                 page.onPadSelectionDrag = { origin, current, beginsAtWord, fromPencil in
                     guard grabbedHandle == nil, let frame = pageFrames[address] else { return }
                     padMenuTarget = nil
@@ -1421,9 +1422,13 @@ struct EBookReadingSurface: View {
 
     private func pagePoint(at position: CGPoint, in layout: EBookLayout) -> (index: Int, point: CGPoint)? {
         let identity = ObjectIdentifier(layout)
-        guard let (key, frame) = pageFrames.first(where: {
-            !$0.key.tableContent && $0.key.layout == identity && $0.key.presentation == session.presentation
-                && $0.value.contains(position)
+        guard let (key, frame) = pageFrames.first(where: { key, frame in
+            guard !key.tableContent, key.layout == identity, key.presentation == session.presentation,
+                  layout.pages.indices.contains(key.page), frame.contains(position) else { return false }
+            // A cropped table's uncropped page can overlap the next page.
+            guard let mode = session.continuousWritingMode else { return true }
+            return layout.continuousFrame(onPage: key.page, mode: mode)
+                .offsetBy(dx: frame.minX, dy: frame.minY).contains(position)
         }) else { return nil }
         return (key.page, CGPoint(x: position.x - frame.minX, y: position.y - frame.minY))
     }
@@ -1432,7 +1437,9 @@ struct EBookReadingSurface: View {
         let continuation = session.visibleContinuation
         func selectionPoint(_ point: CGPoint, in layout: EBookLayout, index: Int) -> CGPoint? {
             guard let table = layout.pages[index].table else { return point }
-            guard continuation?.isChapterOpening == true else { return nil }
+            let scrolling = session.continuousWritingMode == .horizontal
+                && layout.writingMode == .horizontal && table.needsScroll
+            guard continuation?.isChapterOpening == true || scrolling else { return nil }
             let offset = tableOffset(for: pageAddress(in: layout, index: index), in: layout) ?? 0
             return table.viewport(at: offset).contentPoint(point)
         }
@@ -1445,7 +1452,6 @@ struct EBookReadingSurface: View {
         let layouts = session.continuousWritingMode == nil ? [session.layout].compactMap { $0 } : session.continuousLayouts
         for layout in layouts where !layout.chapter.isFixedPage {
             if let hit = pagePoint(at: position, in: layout),
-               session.continuousWritingMode.map({ layout.continuousFrame(onPage: hit.index, mode: $0).contains(hit.point) }) ?? true,
                let point = selectionPoint(hit.point, in: layout, index: hit.index) {
                 return (layout, hit.index, point)
             }

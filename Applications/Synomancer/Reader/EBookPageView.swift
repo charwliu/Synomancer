@@ -85,7 +85,7 @@ struct EBookPageView: View {
     var viewportCrop: CGRect?
     var spreadCompanion: SpreadCompanion?
     var spreadTableOffset: CGFloat = 0
-    var artworkDrawnBySpread = false
+    var artworkDrawnExternally = false
     var usesContinuousArtwork = false
     var selection: Range<Int>?
     var rubyMatch: EBookChapter.RubySearchMatch?
@@ -150,7 +150,7 @@ struct EBookPageView: View {
         // A new presentation also needs a paint acknowledgement on macOS.
         if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
             || previous.spreadTableOffset != spreadTableOffset
-            || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnBySpread != artworkDrawnBySpread
+            || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnExternally != artworkDrawnExternally
             || previous.usesContinuousArtwork != usesContinuousArtwork
             || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
@@ -162,20 +162,36 @@ struct EBookPageView: View {
         layout.pages.indices.contains(index) ? layout.pages[index].table : nil
     }
 
+    var usesContinuousTableSnapshot: Bool {
+        usesContinuousArtwork && viewportCrop != nil && layout.writingMode == .horizontal && table?.needsScroll == true
+    }
+
     var body: some View {
         if layout.pages.indices.contains(index) {
             let size = viewportCrop?.size ?? layout.pages[index].size
             if let table {
                 ZStack(alignment: .topLeading) {
                     // The table surface stays fragment-local for gestures and accessibility.
-                    // Paint both leaves once in spread coordinates behind that surface.
+                    // Paint the shared page or spread behind the transparent interaction surface.
                     if let spreadCompanion {
                         Canvas { graphics, _ in
                             graphics.withCGContext { drawSpread(spreadCompanion, in: $0, fillsPaper: true) }
                         }
                         .allowsHitTesting(false)
+                    } else if usesContinuousTableSnapshot, let viewportCrop {
+                        let offset = table.contentOffset(tableViewport)
+                        Canvas { graphics, _ in
+                            graphics.withCGContext { context in
+                                let page = EBookNativePage(layout: layout, index: index, selection: selection,
+                                                           highlights: highlights, rubyMatch: rubyMatch, tableOffset: offset)
+                                if !ReaderPageRenderer.drawText(page, scrollCrop: viewportCrop, in: context) {
+                                    ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, clip: viewportCrop), in: context)
+                                }
+                            }
+                        }
+                        .allowsHitTesting(false)
                     }
-                    (artworkDrawnBySpread || spreadCompanion != nil ? Color.clear
+                    (artworkDrawnExternally || spreadCompanion != nil || usesContinuousTableSnapshot ? Color.clear
                         : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme)))
                         .contentShape(Rectangle())
                         .onTapGesture { onBlankHit?() }
@@ -199,10 +215,10 @@ struct EBookPageView: View {
     }
 
     private var interactionPage: Self {
-        guard table != nil, spreadCompanion != nil else { return self }
+        guard table != nil, spreadCompanion != nil || usesContinuousTableSnapshot else { return self }
         var overlay = self
         overlay.spreadCompanion = nil
-        overlay.artworkDrawnBySpread = true
+        overlay.artworkDrawnExternally = true
         return overlay
     }
 
@@ -439,7 +455,7 @@ struct EBookPageView: View {
         let crop = table == nil ? viewportCrop : nil
         if let spreadCompanion {
             drawSpread(spreadCompanion, in: context, fillsPaper: fillsPaper)
-        } else if !artworkDrawnBySpread {
+        } else if !artworkDrawnExternally {
             let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
                                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)
             let painted = (crop == nil || usesContinuousArtwork)
@@ -596,7 +612,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         let update = page.updateKind(comparedTo: view.page)
-        let fillsPaper = !page.artworkDrawnBySpread && (!usesSharedPaper || page.table != nil)
+        let fillsPaper = !page.artworkDrawnExternally && (!usesSharedPaper || page.table != nil)
         let paperChanged = view.fillsPaper != fillsPaper
         view.page = page
         view.fillsPaper = fillsPaper
@@ -868,7 +884,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
             let previous = page
             let update = next.updateKind(comparedTo: previous)
             page = next
-            isOpaque = !next.artworkDrawnBySpread
+            isOpaque = !next.artworkDrawnExternally
             if update == .content {
                 isAccessibilityElement = next.table == nil
                 accessibilityLabel = next.table == nil ? next.accessibilityText : nil

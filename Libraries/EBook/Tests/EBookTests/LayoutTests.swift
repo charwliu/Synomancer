@@ -2113,9 +2113,10 @@ extension LayoutTests {
         let baselines = [try rgba(system.render(silent)), try rgba(quietGPU.output)]
         for snapshot in [initial, next, partial, advanced] {
             let rendered = try await renderer.render(snapshot)
-            guard case .mvg = rendered.path else { return XCTFail("Unexpected vertical viewport fallback") }
+            guard case .mvg = rendered.path else { return XCTFail("Unexpected continuous viewport fallback") }
             let cpu = try rgba(system.render(snapshot)), gpu = try rgba(rendered.output)
-            assertFixedPixels(cpu, gpu, label: "scroll \(direction) \(snapshot.crop.minX) \(snapshot.pixelsPerPoint)×")
+            let origin = snapshot.crop.minY == 0 ? snapshot.crop.minX : snapshot.crop.minY
+            assertFixedPixels(cpu, gpu, label: "scroll \(direction) \(origin) \(snapshot.pixelsPerPoint)×")
             if snapshot.crop == viewport {
                 let ink = snapshot.fragments.flatMap { $0.highlightRects.flatMap { $0 } }
                 let width = rendered.output.width
@@ -2151,7 +2152,7 @@ extension LayoutTests {
         let cells = ports.indices.map { vertical ? "<td>\(ports[$0])</td>" : "<td>Port\($0)</td>" }.joined()
         let book: LayoutBook
         if let prose {
-            let axis = vertical ? prose : "horizontal-tb"
+            let axis = vertical ? (prose == "horizontal-tb" ? "vertical-rl" : prose) : "horizontal-tb"
             book = try LayoutBook(["""
             <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
             body { writing-mode: \(prose); font-size: 18px }
@@ -2172,13 +2173,24 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testIndependentHorizontalTableContinuousSnapshots() async throws {
+        try await checkIndependentTableViewports(["horizontal-tb"])
+    }
+
+    @MainActor
     func testIndependentVerticalTableContinuousSnapshots() async throws {
-        for direction in ["vertical-rl", "vertical-lr"] {
+        try await checkIndependentTableViewports(["vertical-rl", "vertical-lr"])
+    }
+
+    @MainActor
+    private func checkIndependentTableViewports(_ directions: [String]) async throws {
+        for direction in directions {
             for vertical in [true, false] {
                 let layout = try scrollingTableLayout(vertical: vertical, prose: direction, flow: .scrolled)
                 let rtl = direction == "vertical-rl"
                 let mode = layout.writingMode
-                XCTAssertEqual(mode, rtl ? .verticalRightToLeft : .verticalLeftToRight)
+                let horizontal = direction == "horizontal-tb"
+                XCTAssertEqual(mode, horizontal ? .horizontal : (rtl ? .verticalRightToLeft : .verticalLeftToRight))
                 let index = try XCTUnwrap(layout.pages.firstIndex { $0.table?.needsScroll == true })
                 let table = try XCTUnwrap(layout.pages[index].table)
                 XCTAssertEqual(table.needsVerticalScroll, vertical)
@@ -2205,7 +2217,13 @@ extension LayoutTests {
                     let offset = try XCTUnwrap(layout.tableScrollOffset(for: cell.source.range.lowerBound, onPage: index))
                     let reading = try capture(index, offset, cell.source.range)
                     let quiet = try capture(index, offset, nil)
-                    let size = CGSize(width: reading.crop.width + prose.crop.width - 16, height: reading.crop.height)
+                    let extent = horizontal ? reading.crop.height : reading.crop.width
+                    let size = horizontal
+                        ? CGSize(width: reading.crop.width, height: extent + prose.crop.height - 16)
+                        : CGSize(width: extent + prose.crop.width - 16, height: reading.crop.height)
+                    if horizontal {
+                        XCTAssertEqual(reading.crop.maxY, table.frame.maxY + table.frame.minY, accuracy: 0.01)
+                    }
                     func view(_ tablePage: EBookTextPageSnapshot, _ body: EBookTextPageSnapshot,
                               _ start: CGFloat = 8, _ scale: CGFloat = 1) throws -> EBookTextViewportSnapshot {
                         try EBookTextViewportSnapshot(pages: [tablePage, body], leadingOffset: start,
@@ -2215,7 +2233,7 @@ extension LayoutTests {
                     let next = try view(quiet, spokenProse)
                     let silent = try view(quiet, prose)
                     let partial = try view(reading, prose, 36.5, 2)
-                    let advanced = try view(quiet, spokenProse, reading.crop.width - 1, 2)
+                    let advanced = try view(quiet, spokenProse, extent - 1, 2)
                     XCTAssertNil(advanced.fragments.first?.visibleTableContentRect)
                     XCTAssertTrue(advanced.fragments.first?.selectionRects.isEmpty == true)
                     let first = try XCTUnwrap(initial.fragments.first)
@@ -2224,8 +2242,20 @@ extension LayoutTests {
                     XCTAssertEqual(first.frame.minX > 0, rtl)
                     XCTAssertEqual(first.visibleTableContentRect?.origin, table.displacement(offset))
                     let clipped = try XCTUnwrap(partial.fragments.first?.visibleTableContentRect)
-                    XCTAssertLessThan(clipped.width, table.frame.width)
-                    XCTAssertEqual(clipped.minX, table.displacement(offset).x + (rtl ? 0 : 4.5), accuracy: 0.01)
+                    if horizontal {
+                        XCTAssertLessThan(clipped.height, table.frame.height)
+                        XCTAssertEqual(clipped.minY, table.displacement(offset).y + 4.5, accuracy: 0.01)
+                        XCTAssertEqual(clipped.minX, table.displacement(offset).x, accuracy: 0.01)
+                        // Use an edge parallel to the pan: the trailing edge can cut through a glyph.
+                        let padding = vertical
+                            ? CGRect(x: table.frame.minX, y: table.frame.minY, width: 0.25, height: table.frame.height)
+                            : CGRect(x: table.frame.minX, y: table.frame.maxY - 0.25, width: table.frame.width, height: 0.25)
+                        XCTAssertNil(layout.firstVisibleTextOffset(onPage: index, in: padding, tableOffset: offset))
+                        XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding, tableOffset: offset))
+                    } else {
+                        XCTAssertLessThan(clipped.width, table.frame.width)
+                        XCTAssertEqual(clipped.minX, table.displacement(offset).x + (rtl ? 0 : 4.5), accuracy: 0.01)
+                    }
                     for viewport in [initial, partial, next] {
                         XCTAssertEqual(viewport.fragments.map(\.placement.page.pageIndex), [index, after])
                         let speaking = viewport.fragments[0].highlightRects.isEmpty ? 1 : 0
@@ -2260,8 +2290,9 @@ extension LayoutTests {
                         let outer = try XCTUnwrap(layout.continuousLeadingOffset(forLogicalOffset: restored,
                                                                                  onPage: index, mode: mode))
                         let target = table.viewport(at: inner).pageRect(glyph)
-                        XCTAssertEqual(outer, rtl ? reading.crop.maxX - target.maxX : target.minX - reading.crop.minX,
-                                       accuracy: 0.01)
+                        let expected = horizontal ? target.minY - reading.crop.minY
+                            : (rtl ? reading.crop.maxX - target.maxX : target.minX - reading.crop.minX)
+                        XCTAssertEqual(outer, expected, accuracy: 0.01)
                     }
                     let axis = vertical ? "vertical" : "wide"
                     try await checkScrollingPixels(initial, next, partial, advanced, silent,
