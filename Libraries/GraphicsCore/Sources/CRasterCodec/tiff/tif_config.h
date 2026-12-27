@@ -83,7 +83,7 @@
 /* #undef JPEG_DUAL_MODE_8_12 */
 
 /* 8/12 bit dual mode JPEG built into libjpeg-turbo 3.0+ */
-/* #undef HAVE_JPEGTURBO_DUAL_MODE_8_12 */
+#define HAVE_JPEGTURBO_DUAL_MODE_8_12 1
 
 /* Support LERC compression */
 /* #undef LERC_SUPPORT */

@@ -21,8 +21,8 @@ for module in CRasterCodec BookCompression PublicationCore EPUBCore KindleCore K
 done
 for binary in "$bin/libEBookLayoutDynamic.dylib" "$bin/HBLayoutProbe"; do
     links=$(otool -L "$binary")
-    if grep -E 'ImageIO|ColorSync|CoreGraphics|CoreText' <<< "$links"; then
-        echo "$binary still links a platform graphics framework." >&2
+    if grep -E 'lib(jpeg|tiff|lcms|webp)|ImageIO|ColorSync|CoreGraphics|CoreText' <<< "$links"; then
+        echo "$binary links a platform graphics framework or external image codec." >&2
         failure=1
     fi
     symbols=$(nm -u "$binary")
@@ -35,7 +35,7 @@ done
 for binary in "$bin/SVGHBRenderer.o" "$bin/EBookSystemRenderer.o" "$bin/libEBookRendering.dylib" "$bin/HBRenderProbe"; do
     links=$(otool -L "$binary")
     symbols=$(nm -u "$binary")
-    if grep -E 'ImageIO|ColorSync|_k?CGImageSource|CoreText|GraphicsCoreCT|_k?CT[A-Z]' <<< "$links$symbols"; then
+    if grep -E 'lib(jpeg|tiff|lcms|webp)|ImageIO|ColorSync|_k?CGImageSource|CoreText|GraphicsCoreCT|_k?CT[A-Z]' <<< "$links$symbols"; then
         echo "$binary still references a platform decoder, color manager or Core Text." >&2
         failure=1
     fi

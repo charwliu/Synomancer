@@ -121,4 +121,117 @@ final class RasterDecoderTests: XCTestCase {
         Bd7///MlAAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAAAAAAAG+gAAA49QAAA5BYWVogAAAAAAAAJJ8AAA+EAAC2w1hZWiAA
         AAAAAABilwAAt4cAABjZcGFyYQAAAAAAAAAAAAEAAGNocm0AAAAAAAMAAAAAo9cAAFR7AABMzQAAmZoAACZmAAAPXA==
         """
+
+    func testTimedFrames() throws {
+        for sample in [animatedGIF, animatedWebP] {
+            let data = try XCTUnwrap(Data(base64Encoded: sample, options: .ignoreUnknownCharacters))
+            let first = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2))
+            XCTAssertEqual(first.frameCount, 2)
+            XCTAssertEqual(first.durationMilliseconds, 70)
+            XCTAssertEqual(Array(try XCTUnwrap(first.pixels).bytes.prefix(4)), [255, 0, 0, 255])
+            let metadata = try XCTUnwrap(RasterDecoder.decode(data, frameIndex: 1))
+            XCTAssertNil(metadata.pixels)
+            XCTAssertEqual(metadata.durationMilliseconds, 130)
+            let second = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1, frameIndex: 1))
+            XCTAssertEqual(Array(try XCTUnwrap(second.pixels).bytes), [0, 0, 255, 255])
+            XCTAssertNil(RasterDecoder.decode(data, frameIndex: 2))
+            XCTAssertNil(RasterDecoder.decode(data, frameIndex: -1))
+        }
+    }
+
+    func testJPEGCompressedTIFFAndCMYKProfiles() throws {
+        // Page 0 has shared JPEG tables and subsampled YCbCr. Page 1 is CMYK.
+        let pages = try XCTUnwrap(Data(base64Encoded: multiTIFF, options: .ignoreUnknownCharacters))
+        let first = try XCTUnwrap(RasterDecoder.decode(pages, mimeType: "image/tiff", maxSize: 3))
+        XCTAssertEqual(first.frameCount, 2)
+        XCTAssertEqual(first.size, .init(width: 3, height: 2))
+        let rgb = try XCTUnwrap(first.pixels).bytes
+        XCTAssertGreaterThan(rgb[0], 245)
+        XCTAssertLessThan(rgb[1], 10)
+        XCTAssertLessThan(rgb[2], 10)
+        XCTAssertNil(RasterDecoder.decode(pages, frameIndex: 2))
+
+        // Synthetic CMYK-to-Lab LUT maps pure cyan to neutral L*=50, K=0.
+        let jpeg = try XCTUnwrap(Data(base64Encoded: inkJPEG, options: .ignoreUnknownCharacters))
+        for (data, index) in [(jpeg, 0), (pages, 1)] {
+            let image = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2, frameIndex: index))
+            XCTAssertEqual(image.size, .init(width: 2, height: 1))
+            let pixel = try XCTUnwrap(image.pixels).bytes
+            for c in 0..<3 { XCTAssertEqual(Int(pixel[c]), 119, accuracy: 2) }
+            XCTAssertEqual(pixel[3], 255)
+        }
+    }
+
+    private let animatedGIF = """
+        R0lGODlhAgABAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABwAAACwAAAAAAgABAAACAgQKACH5BAANAAAALAAAAAAC
+        AAEAgAAA/wAAAAICBAoAOw==
+        """
+
+    private let animatedWebP = """
+        UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAAAAQU5JTQYAAAAAAP//AABBTk1GKAAAAAAAAAAAAAEAAAAAAEYAAAJWUDhMDwAA
+        AC8BAAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAEAAAAAAIIAAABWUDhMDwAAAC8BAAAABxDR//4HIqL/AQA=
+        """
+
+    private let multiTIFF = """
+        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
+        """
+
+    private let inkJPEG = """
+        /9j/7gAOQWRvYmUAZAAAAAAC/+IBcElDQ19QUk9GSUxFAAEBAAABYGxjbXMCEAAAc2NuckNNWUtMYWIgB+oADAAbAA8AJQAjYWNz
+        cEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAACd3RwdAAAAJwAAAAUQTJCMAAAALAAAACwWFlaIAAAAAAAAPbWAAEAAAAA0y1tZnQyAAAAAAQDAgAA
+        AQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAgACAAD//wAA//8AAP//AAD///8AgACAAAAAgACAAP8AgACAAAAA
+        gACAAP8AgACAAAAAgACAAP8AgACAAAAAgACAAH+AgACAAAAAgACAAH+AgACAAAAAgACAAH+AgACAAAAAgACAAH+AgACAAAAAgACA
+        AAAA//8AAP//AAD////bAEMAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
+        AQEBAQEBAf/bAEMBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
+        Af/AABQIAAEAAgQBEQACEQEDEQEEEQD/xAAVAAEBAAAAAAAAAAAAAAAAAAAJCv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEB
+        AAAAAAAAAAAAAAAAAAAJCv/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAOBAEAAhEDEQQAAD8AF8U6/hfw/9k=
+        """
+
+    func testAPNGPartialFramesAndDisposal() throws {
+        let encoded = """
+            iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACGFjVEwAAAAEAAAAAHzNZtAAAAAaZmNUTAAAAAAAAAACAAAAAQAA
+            AAAAAAAAAAEACgAA+Sm2eQAAAA5JREFUeJxj+M/A8B+EARH3A/3jxfXvAAAAGmZjVEwAAAABAAAAAQAAAAEAAAAAAAAAAAABAAoC
+            AYQ9iBAAAAARZmRBVAAAAAJ4nGNgYPjfAAACgwGAULdWegAAABpmY1RMAAAAAwAAAAEAAAABAAAAAQAAAAAAAQAKAQD0D+dsAAAA
+            EWZkQVQAAAAEeJxjYPjP8B8ABAEB/5oloioAAAAaZmNUTAAAAAUAAAABAAAAAQAAAAAAAAAAAAEACgAAwVB7lwAAABFmZEFUAAAA
+            BnicY2Bg+P8fAAMCAf/s1yrMAAAAAElFTkSuQmCC
+            """
+        var data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let info = try XCTUnwrap(RasterDecoder.decode(data))
+        XCTAssertEqual(info.frameCount, 4)
+        XCTAssertEqual(info.durationMilliseconds, 100)
+        let expected: [[UInt8]] = [
+            [255, 0, 0, 255, 255, 0, 0, 255],
+            [127, 0, 128, 255, 255, 0, 0, 255],
+            [255, 0, 0, 255, 0, 255, 0, 255],
+            [0, 0, 255, 255, 0, 0, 0, 0]
+        ]
+        for i in expected.indices.reversed() {
+            let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2, frameIndex: i)?.pixels)
+            XCTAssertEqual(Array(pixels.bytes), expected[i])
+        }
+        data[data.count - 18] ^= 1
+        XCTAssertNil(RasterDecoder.decode(data, maxSize: 2, frameIndex: 3))
+    }
 }

@@ -4,7 +4,13 @@ import Foundation
 public struct RasterInput: Sendable {
     public let size: Size2D
     public let pixels: RasterPixels?
-    public init(size: Size2D, pixels: RasterPixels?) {
+    public let frameCount: Int
+    /// Zero for untimed images and TIFF pages.
+    public let durationMilliseconds: Int
+
+    public init(size: Size2D, pixels: RasterPixels?, frameCount: Int = 1, durationMilliseconds: Int = 0) {
+        self.frameCount = frameCount
+        self.durationMilliseconds = durationMilliseconds
         self.size = size
         self.pixels = pixels
     }
@@ -12,11 +18,12 @@ public struct RasterInput: Sendable {
 
 public enum RasterDecoder {
     /// Returns oriented dimensions only when maxSize is nil. Otherwise decodes
-    /// the first frame as premultiplied sRGB RGBA8, without upscaling.
-    public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil) -> RasterInput? {
-        guard !Task.isCancelled, (maxSize ?? 1) > 0 else { return nil }
+    /// the selected zero-based frame as premultiplied sRGB RGBA8, without upscaling.
+    public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil,
+                              frameIndex: Int = 0) -> RasterInput? {
+        guard let index = Int32(exactly: frameIndex), index >= 0, !Task.isCancelled, (maxSize ?? 1) > 0 else { return nil }
         let raw = bytes.withUnsafeBytes { buffer in
-            gc_decode_raster(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, Int32(clamping: maxSize ?? 0))
+            gc_decode_raster(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, Int32(clamping: maxSize ?? 0), index)
         }
         let storage = raw.pixels.map { pointer in
             Data(bytesNoCopy: pointer, count: Int(raw.pixelWidth) * Int(raw.pixelHeight) * 4,
@@ -24,10 +31,14 @@ public enum RasterDecoder {
         }
         guard let type = raw.mime, mimeType == nil || mimeType == String(cString: type) else { return nil }
         let size = Size2D(width: Double(raw.width), height: Double(raw.height))
-        guard maxSize != nil else { return RasterInput(size: size, pixels: nil) }
+        func frame(_ pixels: RasterPixels?) -> RasterInput {
+            RasterInput(size: size, pixels: pixels, frameCount: Int(raw.frameCount),
+                        durationMilliseconds: Int(raw.durationMS))
+        }
+        guard maxSize != nil else { return frame(nil) }
         guard let storage, !Task.isCancelled else { return nil }
         let width = Int(raw.pixelWidth), height = Int(raw.pixelHeight)
-        return RasterInput(size: size, pixels: RasterPixels(width: width, height: height, bytesPerRow: width * 4,
+        return frame(RasterPixels(width: width, height: height, bytesPerRow: width * 4,
             bytes: storage))
     }
 }

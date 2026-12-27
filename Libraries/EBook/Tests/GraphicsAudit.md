@@ -14,7 +14,9 @@ checks undefined symbols and direct framework links in both the layout dynamic
 library and the independent HBLayoutProbe executable. Both pass. The audit also checks SVGHBRenderer,
 EBookSystemRenderer, libEBookRendering and HBRenderProbe for ImageIO,
 CGImageSource, ColorSync and Core Text. These four drawing targets allow
-Core Graphics. This scope excludes Apple frameworks’ internal dependencies.
+Core Graphics. Both layout and drawing products reject dynamic links to
+external JPEG, TIFF, WebP and Little CMS libraries. The audit excludes Apple
+frameworks’ internal dependencies.
 
 ## Rendering boundaries
 
@@ -22,10 +24,12 @@ Core Graphics. This scope excludes Apple frameworks’ internal dependencies.
   flattened at 0.01 layout units for boolean operations. The sweep splits
   at edge crossings and rejects excessive work or output complexity.
 - Layout and SVG share GraphicsCore.RasterDecoder. CRasterCodec uses
-  stb_image, libwebp and LibTIFF. Little CMS converts embedded RGB and gray
+  stb_image, libwebp, libjpeg-turbo and LibTIFF. Little CMS converts RGB, gray and CMYK
   profiles before premultiplication and downsampling. The device profile
-  command also runs synthetic ICC, alpha, orientation and invalid-input
-  regression cases independently of the book timings.
+  command also runs synthetic tests independently of the book timings.
+  These include a JPEG-compressed YCbCr TIFF page followed by a CMYK page,
+  an identically profiled CMYK JPEG, timed WebP and GIF frames and APNG
+  compositing with background and previous-frame disposal.
 - BookCanvas describes artwork operations. EBookSystemRenderer owns the
   platform canvas, offscreen buffers, gradient callbacks, preview drawing and
   PDF text recording. EBookMVGRenderer consumes GraphicsCore page snapshots.
@@ -38,17 +42,19 @@ at 2064 × 2752 pixels. First draw is the median of three measurements. Warm dra
 is the median of nine repeats. Times include image publication and exclude layout
 and renderer construction. They do not measure display refresh or a texture-only
 consumer. The English chapter has three images and the Chinese chapter
-has none. These timings measure page rendering, not isolated codec speed.
+has none. These timings measure page rendering. Separate MVG changes
+were present in the working tree during the device run, so the comparison
+does not isolate codec performance.
 
 | Sample page | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA channel difference, 0–255 | Pixels with any channel difference > 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.49 / 1.92 | 11.01 / 8.83 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.62 / 1.84 | 20.74 / 14.67 | 0.2836 | 0.0419% |
+| English 2 | 7.58 / 1.99 | 11.43 / 9.62 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.80 / 1.89 | 20.59 / 14.66 | 0.2836 | 0.0419% |
 
 The scroll sequence includes cache hits and strip updates. Across 36 frames per
-book, median Metal / Core Graphics times were 9.08 / 8.56 ms for English and
-4.12 / 17.67 ms for Chinese. The English scroll sequence did not show a Metal
-speedup. The single-page image differences compare renderers without designating
+book, median Metal / Core Graphics times were 8.89 / 8.93 ms for English and
+3.78 / 17.41 ms for Chinese. The English medians differed by only
+0.04 ms. The single-page image differences compare renderers without designating
 either renderer as ground truth.
 
 | Scroll sequence | Median RGBA difference | Pixels above 32, median |
@@ -56,6 +62,5 @@ either renderer as ground truth.
 | English | 0.6496 | 0.3467% |
 | Chinese | 0.3216 | 0.0544% |
 
-The device also passed 15 focused rendering tests and four independent
-raster tests. The separate layout and
-PDF probes covered 9 English, 19 Chinese and 30 Where Money Is pages.
+The device also passed 15 focused rendering tests and seven independent
+raster tests. The separate layout and PDF probes covered 9 English, 19 Chinese and 30 Where Money Is pages.

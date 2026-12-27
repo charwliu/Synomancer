@@ -49,17 +49,32 @@ static int jpeg_orientation(const uint8_t *p, size_t n) {
 
 #include "src/webp/demux.h"
 
-static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum) {
+static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum, int index) {
     GCRaster r = {0};
     WebPData data = {p, n};
     WebPDemuxer *dm = WebPDemux(&data);
     if (!dm) return r;
     uint32_t w = WebPDemuxGetI(dm, WEBP_FF_CANVAS_WIDTH);
     uint32_t h = WebPDemuxGetI(dm, WEBP_FF_CANVAS_HEIGHT);
-    if (!valid_extent(w, h)) {
+    r.frameCount = WebPDemuxGetI(dm, WEBP_FF_FRAME_COUNT);
+    WebPIterator frame;
+    if (!valid_extent(w, h) || r.frameCount > GCMaxFrames || index >= r.frameCount ||
+        !WebPDemuxGetFrame(dm, 1, &frame)) {
         WebPDemuxDelete(dm);
         return r;
     }
+    // WebPAnimDecoder accumulates durations in a signed int timestamp.
+    int elapsed = frame.duration;
+    for (int i = 0; i < index; ++i) {
+        if (!WebPDemuxNextFrame(&frame) || frame.duration > INT32_MAX - elapsed) {
+            WebPDemuxReleaseIterator(&frame);
+            WebPDemuxDelete(dm);
+            return (GCRaster){0};
+        }
+        elapsed += frame.duration;
+    }
+    r.durationMS = frame.duration;
+    WebPDemuxReleaseIterator(&frame);
     r.mime = "image/webp";
     r.orientation = 1;
     WebPChunkIterator chunk;
@@ -70,12 +85,14 @@ static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum) {
     }
     r.width = r.orientation >= 5 ? h : w;
     r.height = r.orientation >= 5 ? w : h;
-    if (maximum) {
+    if (maximum && (uint64_t)w * h * (index + 1) <= GCMaxWork) {
         // The animation decoder also handles still images and partial first frames.
         WebPAnimDecoder *decoder = WebPAnimDecoderNew(&data, NULL);
         uint8_t *raw;
         int timestamp;
-        if (decoder && WebPAnimDecoderGetNext(decoder, &raw, &timestamp)) {
+        for (int i = 0; decoder && i <= index; ++i) {
+            if (!WebPAnimDecoderGetNext(decoder, &raw, &timestamp)) break;
+            if (i != index) continue;
             if (WebPDemuxGetChunk(dm, "ICCP", 1, &chunk)) {
                 gc_apply_profile(raw, w * h, chunk.chunk.bytes, chunk.chunk.size);
                 WebPDemuxReleaseChunkIterator(&chunk);
@@ -88,13 +105,68 @@ static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum) {
     return r;
 }
 
+// Count image descriptors without inflating their LZW data. Extensions and
+// compressed data are chains of length-prefixed sub-blocks terminated by 0.
+static int gif_frames(const uint8_t *p, size_t n, int index, int *duration) {
+    if (n < 13) return 0;
+    size_t pos = 13 + ((p[10] & 128) ? 6u << (p[10] & 7) : 0);
+    int frames = 0, delay = 0;
+    while (pos < n) {
+        unsigned tag = p[pos++];
+        if (tag == 0x3b) return frames;
+        if (tag == 0x21 && pos < n) {
+            if (p[pos++] == 0xf9 && pos + 5 <= n && p[pos] == 4)
+                delay = short16(p + pos + 2, 1) * 10;
+        } else if (tag == 0x2c && pos + 9 <= n) {
+            if (frames == index) *duration = delay;
+            delay = 0;
+            if (++frames > GCMaxFrames) return 0;
+            unsigned flags = p[pos + 8];
+            pos += 10 + ((flags & 128) ? 6u << (flags & 7) : 0);
+        } else return 0;
+        while (pos < n) {
+            unsigned length = p[pos++];
+            if (!length) break;
+            pos += length;
+        }
+    }
+    return 0;
+}
+
+static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index) {
+    stbi__context context;
+    stbi__start_mem(&context, p, (int)n);
+    stbi__gif gif = {0};
+    for (int i = 0; i <= index; ++i) {
+        uint8_t *canvas = stbi__gif_load_next(&context, &gif, NULL, 4, gif.background);
+        if (!canvas || canvas != gif.out) break;
+        if (i == index) {
+            gc_finish(r, canvas, maximum);
+            break;
+        }
+        // Disposal 3 restores the saved pre-frame canvas. Disposal 2 clears
+        // the whole frame rectangle, including its transparent pixels.
+        if (((gif.eflags >> 2) & 7) == 2) {
+            for (int y = gif.start_y; y < gif.max_y; y += gif.line_size)
+                memset(canvas + y + gif.start_x, 0, gif.max_x - gif.start_x);
+            gif.eflags = 0;
+        }
+        if (gif.transparent >= 0) gif.pal[gif.transparent][3] = 255;
+        gif.transparent = -1;
+        gif.eflags &= 0x1c;
+    }
+    free(gif.out);
+    free(gif.history);
+    free(gif.background);
+}
+
 void gc_release_raster(uint8_t *pixels) { free(pixels); }
 
-GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum) {
+GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum, int index) {
     GCRaster r = {0};
-    if (!p || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
-    if (!memcmp(p, "II", 2) || !memcmp(p, "MM", 2)) return gc_tiff(p, n, maximum);
-    if (!memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4)) return decode_webp(p, n, maximum);
+    if (!p || index < 0 || index >= GCMaxFrames || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
+    if (!memcmp(p, "II", 2) || !memcmp(p, "MM", 2)) return gc_tiff(p, n, maximum, index);
+    if (!memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4)) return decode_webp(p, n, maximum, index);
     int w, h, channels;
     if (!stbi_info_from_memory(p, (int)n, &w, &h, &channels) ||
         !valid_extent(w, h)) return r;
@@ -108,12 +180,22 @@ GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum) {
     else return r;
     r.width = r.orientation >= 5 ? h : w;
     r.height = r.orientation >= 5 ? w : h;
+    if (p[0] == 137 && gc_apng(&r, p, n, maximum, index)) return r;
+    r.frameCount = p[0] == 'G' ? gif_frames(p, n, index, &r.durationMS) : 1;
+    if (index >= r.frameCount) return (GCRaster){0};
     if (!maximum) return r;
+    if (p[0] == 'G') {
+        if ((uint64_t)w * h * (index + 1) <= GCMaxWork) decode_gif(&r, p, n, maximum, index);
+        return r;
+    }
+    if (p[0] == 255) {
+        gc_jpeg(&r, p, n, maximum);
+        return r;
+    }
     int x, y;
     uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
     if (!raw || x != w || y != h) { stbi_image_free(raw); return r; }
     if (p[0] == 137) gc_png_profile(raw, w * h, p, n);
-    if (p[0] == 255) gc_jpeg_profile(raw, w * h, p, n);
     gc_finish(&r, raw, maximum);
     stbi_image_free(raw);
     return r;
@@ -153,4 +235,14 @@ void gc_finish(GCRaster *result, const uint8_t *raw, int maximum) {
         }
     }
     *result = r;
+}
+
+uint8_t *gc_png_rectangle(const uint8_t *p, size_t n, int w, int h) {
+    int x, y, channels;
+    uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
+    if (raw && (x != w || y != h)) {
+        stbi_image_free(raw);
+        return NULL;
+    }
+    return raw;
 }

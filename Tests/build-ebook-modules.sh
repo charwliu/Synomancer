@@ -34,8 +34,8 @@ build_reader_hb_dependencies() {
     mkdir -p "$out/CRasterCodec"
     printf 'module CRasterCodec { header "%s" export * }\n' "$raster/include/GCRaster.h" > "$out/CRasterCodec/module.modulemap"
     objects=$(mktemp -d "$out/CRasterCodec/objects.XXXXXX")
-    (cd "$objects" && xcrun clang "${flags[@]}" -DWEBP_USE_THREAD -I "$raster/include" -I "$raster/webp" -I "$raster/lcms" -I "$raster/tiff" \
-        -c "$raster"/*.c "$raster"/webp/src/{dec,demux,dsp,utils}/*.c "$raster"/{lcms,tiff}/*.c &&
+    (cd "$objects" && xcrun clang "${flags[@]}" -DWEBP_USE_THREAD -I "$raster/include" -I "$raster/webp" -I "$raster/lcms" -I "$raster/tiff" -I "$raster/jpeg" \
+        -c "$raster"/*.c "$raster"/webp/src/{dec,demux,dsp,utils}/*.c "$raster"/{lcms,tiff,jpeg,jpeg/wrapper}/*.c &&
         xcrun libtool -static -o ../../libCRasterCodec.a ./*.o && rm -- ./*.o)
     rmdir "$objects"
     xcrun clang++ "${flags[@]}" -std=c++17 -I "$root/CHarfBuzz/include" \

@@ -5,7 +5,16 @@ All codec sources are built into CRasterCodec for macOS and iOS. Deflate uses
 the SDK zlib. No external codec installation is needed.
 
 - stb_image.h 2.30 moved unchanged from EBook/CBookRaster. See the license
-  at the end of the file. Only PNG, JPEG, GIF and BMP are enabled.
+  at the end of the file. Used for PNG, GIF, BMP and JPEG header inspection.
+- [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz)
+  SHA-256 6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a.
+  This software is based in part on the work of the Independent JPEG Group.
+  See jpeg/README.ijg and jpeg/LICENSE.md. Selected the jpeg-static CMake
+  target sources with WITH_SIMD, WITH_TURBOJPEG and ENABLE_SHARED disabled,
+  plus their headers and generated jconfig.h, jconfigint.h and jversion.h.
+  Included C templates use .inc with matching include directives to keep
+  SwiftPM from compiling them separately. Both encoder and decoder objects
+  are needed by LibTIFF’s JPEG codec.
 - [libwebp 1.6.0](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz)
   SHA-256 e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564.
   Decoder, demuxer, common utilities, decoder DSP for scalar, ARM and x86.
@@ -15,14 +24,22 @@ the SDK zlib. No external codec installation is needed.
   SHA-256 672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a.
   libtiff C sources and headers, excluding Windows and disabled codecs.
   Generated tif_config.h, tiffconf.h and tiffvers.h with CMake on 64-bit
-  little-endian Darwin, setting jpeg, old-jpeg, lerc, jbig, libdeflate,
-  lzma, webp and zstd to OFF. See tiff/LICENSE.md.
+  little-endian Darwin. Enabled JPEG_SUPPORT, OJPEG_SUPPORT and
+  HAVE_JPEGTURBO_DUAL_MODE_8_12 in the generated headers. LERC, JBIG,
+  libdeflate, LZMA, WebP and Zstandard remain disabled. See tiff/LICENSE.md.
 - [Little CMS 2.20](https://downloads.sourceforge.net/project/lcms/lcms/2.20/lcms2-2.20.tar.gz)
   SHA-256 18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9.
   C sources, private header and public headers together in lcms/.
   See lcms/LICENSE.
 
-Only the first frame or directory is used. The maximum input is 48 MiB,
-32 million pixels and 32768 pixels per edge. RGB and gray ICC profiles up
-to 4 MiB are converted to sRGB using relative colorimetric intent. Missing,
-invalid or unsupported profiles leave samples in the default sRGB space.
+The default frame index is zero. GIF, animated WebP and APNG reconstruct
+the selected canvas without retaining an array of decoded frames. Each
+TIFF directory has independent dimensions, orientation and color metadata.
+Limits are 48 MiB of input, 32 million pixels, 32768 pixels per edge, 4096
+frames and 256 million cumulative canvas pixels per animation request.
+
+Little CMS converts RGB, gray and CMYK ICC profiles up to 4 MiB to sRGB
+using relative colorimetric intent. CMYK JPEG (including Adobe inversion
+and YCCK) and four-channel 8/16-bit separated TIFF use native ink samples.
+Without a usable profile, conventional CMYK uses multiplicative ink-to-RGB
+conversion. Other samples default to sRGB.

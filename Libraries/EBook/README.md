@@ -21,9 +21,11 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 公开几何参数使用 GraphicsCore 的 `Point2D`、`Size2D`、`Rect2D` 和 `Affine2D`。正文和 CSS 颜色使用 `RGBColor`，图像缓存使用 `RasterPixels`。需要系统图像或颜色时，导入 `EBookSystemRenderer`，使用 `systemImage` 和 `systemColor` 转换。SVG 预览和 PDF 导出也由该模块提供。
 
-排版、Reader 和 SVG 内嵌位图统一使用 [GraphicsCore.RasterDecoder](../GraphicsCore/Sources/GraphicsCore/Image/RasterDecoder.swift)。EPUB 支持 PNG、JPEG、GIF、BMP、WebP 和 TIFF，不调用 ImageIO 或 ColorSync。独立解码器对 JPEG、WebP 和 TIFF 应用方向变换，将 PNG、JPEG、WebP 和 TIFF 的 RGB 或灰度 ICC 配置转换为 sRGB，再生成预乘 RGBA 缩略图。无效或不支持的配置按 sRGB 处理。多帧位图取首帧，TIFF 取第一页。SVG 仍拒绝动画 GIF 和 APNG。
+排版、Reader 和 SVG 内嵌位图统一使用 [GraphicsCore.RasterDecoder](../GraphicsCore/Sources/GraphicsCore/Image/RasterDecoder.swift)。EPUB 支持 PNG、JPEG、GIF、BMP、WebP 和 TIFF，不调用 ImageIO 或 ColorSync。独立解码器对 JPEG、WebP 和 TIFF 应用方向变换，将 PNG、JPEG、WebP 和 TIFF 的 RGB 或灰度 ICC 配置转换为 sRGB，再生成预乘 RGBA 缩略图。JPEG 与四通道分色 TIFF 还支持 CMYK ICC。配置缺失或无效时，CMYK 使用油墨覆盖率换算，其他图像按 sRGB 处理。SVG 仍拒绝动画 GIF 和 APNG。
 
-单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits 和 CCITT 等，不支持 JPEG 压缩的 TIFF。详见[内置源码和许可](../GraphicsCore/Sources/CRasterCodec/SOURCE.md)。
+使用 `RasterDecoder.decode(data, maxSize: 1024, frameIndex: 1)` 可读取 GIF、动画 WebP、APNG 的第二帧或 TIFF 的第二页。省略 `maxSize` 只读取元数据，包括 `frameCount` 和 `durationMilliseconds`。EPUB 静态排版默认显示首帧。单个文件最多 4096 帧，一次动画解码最多累计处理 2.56 亿个画布像素。
+
+单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits、CCITT 和 JPEG 等压缩方式。详见[内置源码和许可](../GraphicsCore/Sources/CRasterCodec/SOURCE.md)。
 
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 

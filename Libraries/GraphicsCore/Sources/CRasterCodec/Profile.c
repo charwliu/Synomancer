@@ -4,17 +4,18 @@
 
 // Bound untrusted profiles independently of the image. A bad or incompatible
 // profile leaves the original straight samples intact, treated as sRGB.
-void gc_apply_profile(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len) {
-    if (!icc || len < 128 || len > GCMaxProfile || !rgba) return;
+static bool transform(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len, bool cmyk) {
+    if (!icc || len < 128 || len > GCMaxProfile || !rgba) return false;
     cmsContext ctx = cmsCreateContext(NULL, NULL);
-    if (!ctx) return;
+    if (!ctx) return false;
+    bool applied = false;
     cmsHPROFILE input = cmsOpenProfileFromMemTHR(ctx, icc, (cmsUInt32Number)len);
     cmsHPROFILE output = cmsCreate_sRGBProfileTHR(ctx);
     if (input && output) {
         cmsColorSpaceSignature space = cmsGetColorSpace(input);
         bool gray = space == cmsSigGrayData;
-        if (gray || space == cmsSigRgbData) {
-            cmsHTRANSFORM t = cmsCreateTransformTHR(ctx, input, gray ? TYPE_GRAY_8 : TYPE_RGBA_8,
+        if (cmyk ? space == cmsSigCmykData : (gray || space == cmsSigRgbData)) {
+            cmsHTRANSFORM t = cmsCreateTransformTHR(ctx, input, cmyk ? TYPE_CMYK_8 : gray ? TYPE_GRAY_8 : TYPE_RGBA_8,
                 output, TYPE_RGB_8, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_NOCACHE | cmsFLAGS_NOOPTIMIZE);
             if (t) {
                 uint8_t converted[3 * 1024], mono[1024];
@@ -22,17 +23,36 @@ void gc_apply_profile(uint8_t *rgba, size_t count, const uint8_t *icc, size_t le
                     unsigned batch = count > 1024 ? 1024 : (unsigned)count;
                     if (gray) for (unsigned i = 0; i < batch; ++i) mono[i] = rgba[i*4];
                     cmsDoTransform(t, gray ? mono : rgba, converted, batch);
-                    for (unsigned i = 0; i < batch; ++i) memcpy(rgba + 4*i, converted + 3*i, 3);
+                    for (unsigned i = 0; i < batch; ++i) {
+                        memcpy(rgba + 4*i, converted + 3*i, 3);
+                        if (cmyk) rgba[4*i+3] = 255;
+                    }
                     rgba += batch * 4;
                     count -= batch;
                 }
                 cmsDeleteTransform(t);
+                applied = true;
             }
         }
     }
     if (input) cmsCloseProfile(input);
     if (output) cmsCloseProfile(output);
     cmsDeleteContext(ctx);
+    return applied;
+}
+
+void gc_apply_profile(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len) {
+    transform(rgba, count, icc, len, false);
+}
+
+// Conventional ink coverage, 0 = paper. K is a color channel, never alpha.
+void gc_cmyk(uint8_t *ink, size_t count, const uint8_t *icc, size_t len) {
+    if (transform(ink, count, icc, len, true)) return;
+    for (size_t i = 0; i < count; ++i, ink += 4) {
+        for (int c = 0; c < 3; ++c)
+            ink[c] = ((255 - ink[c]) * (255 - ink[3]) + 127) / 255;
+        ink[3] = 255;
+    }
 }
 
 static uint32_t be32(const uint8_t *p) {
@@ -57,39 +77,4 @@ void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) 
         }
         i += len + 12;
     }
-}
-
-// APP2 fragments are numbered starting at one and may be out of order.
-void gc_jpeg_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) {
-    const uint8_t *parts[256] = {0};
-    size_t sizes[256], total = 0;
-    unsigned expected = 0, found = 0;
-    for (size_t i = 2; i + 4 <= n && data[i] == 255;) {
-        int marker = data[i+1];
-        if (marker == 255) { i++; continue; }
-        if (marker == 218 || marker == 217) break;
-        size_t len = 256u * data[i+2] + data[i+3];
-        if (len < 2 || len > n - i - 2) return;
-        if (marker == 226 && len >= 16 && !memcmp(data + i + 4, "ICC_PROFILE\0", 12)) {
-            unsigned seq = data[i+16], pieces = data[i+17];
-            if (!seq || seq > pieces || parts[seq] || (expected && expected != pieces)) return;
-            expected = pieces;
-            parts[seq] = data + i + 18;
-            sizes[seq] = len - 16;
-            total += sizes[seq];
-            if (total > GCMaxProfile) return;
-            found++;
-        }
-        i += len + 2;
-    }
-    if (!total || found != expected) return;
-    uint8_t *profile = malloc(total);
-    if (!profile) return;
-    size_t offset = 0;
-    for (unsigned j = 1; j <= expected; ++j) {
-        memcpy(profile + offset, parts[j], sizes[j]);
-        offset += sizes[j];
-    }
-    gc_apply_profile(rgba, count, profile, total);
-    free(profile);
 }

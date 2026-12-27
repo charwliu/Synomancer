@@ -57,7 +57,7 @@ package func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels
     guard type == nil || type == uti, let info = RasterDecoder.decode(bytes) else { throw SVGError.invalidDocument }
     let w = Int(info.size.width), h = Int(info.size.height)
     guard max(w, h) <= 16384, w <= maxPixels / h else { throw SVGError.limitExceeded }
-    if uti == "com.compuserve.gif", !singleGIFFrame(bytes) { throw SVGError.invalidDocument }
+    if uti == "com.compuserve.gif", info.frameCount != 1 { throw SVGError.invalidDocument }
     if uti == "public.png", hasAnimationControl(bytes) { throw SVGError.invalidDocument }
     let image = RasterDecoder.decode(bytes, maxSize: max(w, h))?.pixels
     try Task.checkCancellation()
@@ -67,31 +67,6 @@ package func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels
 }
 
 // Preserve the single-frame SVG policy without decoding an entire animation.
-private func singleGIFFrame(_ data: Data) -> Bool {
-    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-        func palette(_ flags: UInt8) -> Int { flags & 128 == 0 ? 0 : 6 << Int(flags & 7) }
-        guard bytes.count >= 13 else { return false }
-        var offset = 13 + palette(bytes[10]), found = false
-        while offset < bytes.count {
-            switch bytes[offset] {
-            case 0x3b: return found
-            case 0x21: offset += 2 // extension and label
-            case 0x2c:
-                guard !found, offset + 10 <= bytes.count else { return false }
-                found = true
-                offset += 11 + palette(bytes[offset + 9]) // descriptor, palette and LZW code size
-            default: return false
-            }
-            while offset < bytes.count {
-                let size = Int(bytes[offset])
-                offset += size + 1
-                if size == 0 { break }
-            }
-        }
-        return false
-    }
-}
-
 private func hasAnimationControl(_ data: Data) -> Bool {
     data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
         var offset = 8
