@@ -1998,7 +1998,11 @@ extension LayoutTests {
                         let image = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(snapshot) }
                         let elapsed = (CACurrentMediaTime() - start) * 1000
                         let counts = trace.counters
-                        print("Matched \(id) step=\(step) ms=\(elapsed) shared=\(engine.statistics.sharedImages) hits=\(counts.hits) misses=\(counts.misses) gpu=\(trace.milliseconds[.gpu] ?? 0)")
+                        let timings = trace.milliseconds
+                        let stages: [MVGFrameTrace.Stage] = [.compile, .glyphs, .packing, .upload, .wait, .gpu]
+                        let details = stages.map { "\($0.rawValue)=\(timings[$0] ?? 0)" }.joined(separator: " ")
+                        print("Matched \(id) step=\(step) ms=\(elapsed) shared=\(engine.statistics.sharedImages) " +
+                              "hits=\(counts.hits) misses=\(counts.misses) " + details)
                         XCTAssertGreaterThan(trace.directGlyphBatches, 0)
                         if step == 0 {
                             XCTAssertGreaterThan(counts.misses, 0)

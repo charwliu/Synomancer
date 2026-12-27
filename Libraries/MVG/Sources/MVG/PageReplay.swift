@@ -75,6 +75,8 @@ final class PageReplay {
     let wide: Bool
     let atlasCache: GlyphAtlasCache
     var atlasBuilder: AtlasBuilder?
+    var batchPageOutlines = false
+    var outlineBatch = OutlineBatch()
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
@@ -148,9 +150,10 @@ final class PageReplay {
         var pending: InstanceKey?
         var start = 0
         var replayed = false
-        func finishInstances() {
+        func finishInstances() throws {
             guard let key = pending else { return }
             if !replayed {
+                try flushOutlines()
                 flushAtlas()
                 // No non-text operation may enter this range.
                 let pages = textures[start...].compactMap { source -> AtlasPage? in
@@ -181,7 +184,7 @@ final class PageReplay {
                     let group = plan.spatial.textGroups[index]
                     try MVGFrameTrace.measure(.glyphs) {
                         if pending == nil || group != previousGroup {
-                            finishInstances()
+                            try finishInstances()
                             previousGroup = group
                             let key = InstanceKey(list: plan.id, first: index, transform: transform,
                                 canvas: canvas, indexed: indexed, raster: options.textRasterization,
@@ -202,7 +205,7 @@ final class PageReplay {
                     }
                     continue
                 }
-                finishInstances()
+                if pending != nil { try MVGFrameTrace.measure(.glyphs) { try finishInstances() } }
             }
             if options.antialiasing != .area,
                case .text(let run, let brush, let state) = command {
@@ -261,7 +264,7 @@ final class PageReplay {
                              plan: plan, indices: indices)
             }
         }
-        finishInstances()
+        try MVGFrameTrace.measure(.glyphs) { try finishInstances() }
         if let layer = textLayer { try compositeText(layer) }
     }
 
