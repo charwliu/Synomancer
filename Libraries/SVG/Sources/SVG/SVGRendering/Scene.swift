@@ -217,13 +217,23 @@ final class SceneBuilder {
         /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
         var useGeometry: UseGeometry?
+        // Nested origin probes and the paint pass visit the same instance tree.
+        // Keep empty results too, so nested empty groups cannot double the work.
+        var originBoxes: [SVGInstance: Rect2D?] = [:]
         var bounds: Rect2D?
     }
 
     // Measure the rendered geometry of a shadow tree in host coordinates,
     // without emitting paint, effects, hits or accessibility entries.
     final class UseGeometry {
+        let toScene: Affine2D
+        let stroke: Bool
         private(set) var bounds: Rect2D?
+
+        init(toScene: Affine2D, stroke: Bool = false) {
+            self.toScene = toScene
+            self.stroke = stroke
+        }
 
         func include(_ rect: Rect2D) throws {
             bounds = try bounds.map { try $0.union(rect) } ?? rect
@@ -608,7 +618,7 @@ final class SceneBuilder {
     }
 
     private func measureUse(_ target: Int, host: Frame) throws -> Rect2D? {
-        let geometry = UseGeometry()
+        let geometry = try UseGeometry(toScene: Geometry64.compose(output.toScene, host.world))
         output.useGeometry = geometry
         defer { output.useGeometry = nil }
         // Keep the host on the same ancestry stack so style inheritance,
@@ -617,6 +627,25 @@ final class SceneBuilder {
         try visit(target, root: host.root, parent: host.style, user: host.user, transform: .identity,
                   chain: host.chain, link: host.link)
         try drain(until: depth)
+        return geometry.bounds
+    }
+
+    // Reuse the geometry-only traversal, suppressing just the subject's transform.
+    // Descendant origins, use x/y, viewport mappings and switch selection still apply.
+    private func measureOrigin(_ instance: SVGInstance, placement: Affine2D, stroke: Bool,
+                               visitSubject: () throws -> Void) throws -> Rect2D? {
+        if let cached = output.originBoxes[instance] { return cached }
+        guard expansionDepth < 16 else { throw SVGError.limitExceeded }
+        let previous = output.useGeometry
+        let geometry = try UseGeometry(toScene: Geometry64.compose(previous?.toScene ?? output.toScene, placement),
+                                       stroke: stroke)
+        output.useGeometry = geometry
+        expansionDepth += 1
+        defer { output.useGeometry = previous; expansionDepth -= 1 }
+        let depth = stack.count
+        try visitSubject()
+        try drain(until: depth)
+        if previous != nil { output.originBoxes.updateValue(geometry.bounds, forKey: instance) }
         return geometry.bounds
     }
 
@@ -637,7 +666,7 @@ final class SceneBuilder {
      */
     private func visit(_ id: Int, root: Int, parent: CSSComputedStyle?, user: Size2D, transform: Affine2D,
                        chain: [String], link: String?, definition: Affine2D? = nil,
-                       clipViewport: Rect2D? = nil, asImage: Bool = false) throws {
+                       clipViewport: Rect2D? = nil, asImage: Bool = false, measuringSelf: Bool = false) throws {
         if id == 0, rootIsEmpty { return }
         guard ancestors.count < document.limits.depth else { throw SVGError.limitExceeded }
         try gradients.charge()
@@ -707,7 +736,7 @@ final class SceneBuilder {
         }
         let geometry = output.useGeometry
         let outputID = ObjectIdentifier(output)
-        var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
+        var local = try measuringSelf || node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
         let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
         var sizedShape: Shapes.Outline?
@@ -727,7 +756,17 @@ final class SceneBuilder {
         if resolveOrigin {
             var origin = style["transform-origin"]?.tokens
             var reference = transformBox == "view-box" ? clipViewport ?? userBox : nil
-            if let preparedImage {
+            if fillBox || strokeBox, needsPivot, definition == nil,
+               ["g", "a", "switch", "use", "text"].contains(node.name) || (node.name == "svg" && id != 0) {
+                let placement = try Geometry64.compose(transform, local)
+                guard (try? Geometry64.inverse(placement)) != nil else { return }
+                reference = try measureOrigin(instance, placement: placement, stroke: strokeBox) {
+                    try visit(id, root: root, parent: parent, user: user, transform: .identity,
+                              chain: chain, link: link, measuringSelf: true)
+                }
+                if geometry == nil { output.originBoxes.removeValue(forKey: instance) }
+                origin = origin ?? "0 0"
+            } else if let preparedImage {
                 reference = preparedImage.target
                 origin = origin ?? "0 0"
             } else if fillBox || strokeBox, needsPivot, Self.shapeElements.contains(node.name) {
@@ -832,7 +871,7 @@ final class SceneBuilder {
         // Link only active clip, mask and filter references in this output. Definitions have
         // independent coordinates and may be visited while a reference is active.
         let clipAncestor = try stack.last.flatMap { frame -> ClipAncestor? in
-            guard frame.outputID == outputID else { return nil }
+            guard geometry == nil, frame.outputID == outputID else { return nil }
             if frame.clipBox == .stroke || frame.needsFillBounds {
                 let needsStroke = frame.clipBox == .stroke || frame.clipAncestor?.needsStroke == true
                 return .init(needsStroke: needsStroke, index: stack.count - 1, transform: local)
@@ -916,7 +955,13 @@ final class SceneBuilder {
             if let geometry {
                 // Cubic quarter arcs can overshoot the true conic after an axis mix.
                 // The host paint must use the geometric box, not the drawn approximation.
-                if let box = sizedShape?.roundedBox {
+                if geometry.stroke, let pen = try originStroke(style, user: user) {
+                    let measure = try originMeasure ?? measures[id] ?? PathMeasure(path, tolerance: 0.1)
+                    let (box, projection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
+                        cornerRadii: sizedShape?.roundedBox?.radii, stroke: pen, world: world,
+                        nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke", needsLocalBox: true)
+                    try geometry.include(projectBounds(box, projection, in: world))
+                } else if let box = sizedShape?.roundedBox {
                     try geometry.include(projectedRoundedBoxBounds(box.bounds, cornerRadii: box.radii,
                                                                    halfWidth: 0, penToLocal: .identity, toReference: world))
                 } else {
@@ -1044,6 +1089,12 @@ final class SceneBuilder {
         return rect
     }
 
+    func textReferenceBounds(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Rect2D {
+        guard output.useGeometry?.stroke == true, let pen = try originStroke(style, user: user) else { return cells }
+        let radius = pen.width / 2
+        return try expandedStrokeBounds(cells, padding: .init(radius, radius))
+    }
+
     private func originStroke(_ style: CSSComputedStyle, user: Size2D) throws -> StrokeStyle? {
         switch style["stroke"]?.tokens.lowercased() {
         case nil, "none": return nil
@@ -1167,7 +1218,7 @@ final class SceneBuilder {
 
     private func strokePen(_ world: Affine2D, nonScaling: Bool) throws -> Affine2D {
         guard nonScaling else { return .identity }
-        let pen = try Geometry64.compose(output.toScene, world)
+        let pen = try Geometry64.compose(output.useGeometry?.toScene ?? output.toScene, world)
         return .init(a: pen.a, b: pen.b, c: pen.c, d: pen.d, tx: 0, ty: 0)
     }
 

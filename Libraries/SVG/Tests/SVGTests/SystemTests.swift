@@ -288,6 +288,56 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(c, 12, 22)[3], 0)
     }
 
+    func testContainerAndTextOrigins() throws {
+        let scene = try document("""
+            <defs><rect id="r" width="8" height="6" aria-label="r"/></defs>
+            <a href="#r" transform-box="fill-box" transform-origin="center" transform="scale(2)">
+              <use href="#r" x="20" y="10"/>
+              <rect x="32" y="10" width="4" height="6" visibility="hidden"/>
+              <rect width="64" height="32" display="none"/>
+            </a>
+            <use href="#r" x="48" y="10" transform-box="content-box" transform="scale(2)"/>
+            """).scene(text: provider)
+        XCTAssertEqual(scene.accessibility.map(\.bounds), [
+            Rect2D(origin: .init(x: 12, y: 7), size: .init(width: 16, height: 12)),
+            Rect2D(origin: .init(x: 48, y: 10), size: .init(width: 16, height: 12)),
+        ])
+        XCTAssertEqual(scene.hitTest(.init(x: 13, y: 8))?.link, "#r")
+        XCTAssertNil(scene.hitTest(.init(x: 30, y: 8)))
+    }
+
+    func testNestedContainerOriginInstances() throws {
+        let scene = try document("""
+            <defs>
+              <g id="inner" transform-box="border-box" transform="scale(2 1)">
+                <rect x="4" y="8" width="4" height="6" aria-label="box"/>
+              </g>
+            </defs>
+            <g transform-box="fill-box" transform-origin="center" transform="scale(1 2)">
+              <use href="#inner" stroke="red" stroke-width="4"/>
+              <use href="#inner" stroke="none" x="32"/>
+            </g>
+            """).scene(text: provider)
+        // Two instance pivots x=2 and x=4, outer pivot y=11.
+        XCTAssertEqual(scene.accessibility.map(\.bounds), [
+            Rect2D(origin: .init(x: 6, y: 5), size: .init(width: 8, height: 12)),
+            Rect2D(origin: .init(x: 36, y: 5), size: .init(width: 8, height: 12)),
+        ])
+    }
+
+    func testTextOriginUsesInlineStroke() throws {
+        func render(_ attributes: String) throws -> SVGScene {
+            try document("""
+                <text x="20" y="18" font-size="12" \(attributes)><tspan stroke="red" stroke-width="4">A</tspan>B</text>
+                """).scene(text: provider)
+        }
+        // The first character cell begins at x=20, its stroke extends left to x=18.
+        let scene = try render("transform-box='stroke-box' transform='scale(2 1)'")
+        let explicit = try render("transform='matrix(2 0 0 1 -18 0)'")
+        XCTAssertEqual(scene.accessibility.count, 1)
+        XCTAssertEqual(scene.accessibility.map(\.bounds), explicit.accessibility.map(\.bounds))
+    }
+
     func testStrokeBoxOriginUsesInstancePen() throws {
         let scene = try document("""
             <defs><rect id="box" x="20" y="10" width="16" height="8" aria-label="Box"

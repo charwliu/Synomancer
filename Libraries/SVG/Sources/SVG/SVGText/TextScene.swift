@@ -351,7 +351,8 @@ extension SceneBuilder {
             guard !layout.text.runs.isEmpty else { continue }
             let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
             if let cells {
-                bounds = try bounds.map { try $0.union(cells) } ?? cells
+                let box = try textReferenceBounds(cells, style: part.style, user: user)
+                bounds = try bounds.map { try $0.union(box) } ?? box
                 try accumulateBounds(cells, for: part.node)
             }
             if cells != nil, output.useGeometry != nil { continue }
@@ -362,7 +363,8 @@ extension SceneBuilder {
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
-                bounds = try bounds.map { try $0.union(measure.bounds) } ?? measure.bounds
+                let box = try textReferenceBounds(measure.bounds, style: part.style, user: user)
+                bounds = try bounds.map { try $0.union(box) } ?? box
                 try accumulateBounds(measure.bounds, for: part.node)
             }
             if !visible || output.useGeometry != nil { continue }

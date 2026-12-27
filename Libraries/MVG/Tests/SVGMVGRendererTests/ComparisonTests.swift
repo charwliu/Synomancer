@@ -1261,6 +1261,58 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testContainerAndTextOrigins() async throws {
+        let windows = try [PixelRegion(x: 17, y: 13, width: 72, height: 56)]
+        // Fill union [32,64) × [24,40) doubles about (48,32). The gap remains transparent.
+        for (name, body, intervals, rows) in [
+            ("group", """
+              <g transform-box="fill-box" transform-origin="center" transform="scale(2)" fill="red">
+                <rect x="32" y="24" width="8" height="16"/>
+                <g transform="translate(56 24)"><rect width="8" height="16"/></g>
+              </g>
+              """, [16..<32, 64..<80], 16..<48),
+            ("pen", """
+              <g transform-box="stroke-box" transform="scale(2)">
+                <path d="M40 32H60" stroke-linecap="square" stroke="red" stroke-width="4"
+                      vector-effect="non-scaling-stroke"/>
+              </g>
+              """, [39..<83], 31..<35),
+        ] {
+            let drawing = try scene("<svg width='128' height='96'>\(body)</svg>")
+            var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+            for y in rows {
+                for span in intervals {
+                    for x in span {
+                        let i = 4 * (y * 128 + x)
+                        expected[i] = 255
+                        expected[i + 3] = 255
+                    }
+                }
+            }
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "container-origin-\(name)", replayRegions: windows)
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+
+        // Centered horizontal text keeps x=48 fixed regardless of the font advance.
+        func lettering(_ attributes: String) throws -> SVGScene {
+            try scene("""
+                <svg width="128" height="96">
+                  <text x="48" y="48" text-anchor="middle" font-size="16" \(attributes)>AB</text>
+                </svg>
+                """)
+        }
+        let actual = try lettering("transform-box='content-box' transform-origin='center' transform='scale(2 1)'")
+        let control = try lettering("transform='matrix(2 0 0 1 -48 0)'")
+        let quartz = try system(actual, 128, 96)
+        XCTAssertTrue(quartz.contains { $0 != 0 })
+        XCTAssertTrue(try quartz == system(control, 128, 96))
+        let a = try await compare(actual, label: "text-origin", replayRegions: windows)
+        let b = try await compare(control, label: "text-explicit", replayRegions: windows)
+        XCTAssertTrue(a == b)
+    }
+
     func testStrokeBoxOriginMatchesExplicitPixels() async throws {
         let windows = try [PixelRegion(x: 13, y: 8, width: 64, height: 50),
                            PixelRegion(x: 43, y: 33, width: 76, height: 48)]
