@@ -1,5 +1,5 @@
 import GraphicsCore
-@_spi(SVGLayout) import GraphicsCoreHB
+@_spi(SVGLayout) @_spi(PDFText) import GraphicsCoreHB
 import XCTest
 
 final class LayoutTests: XCTestCase {
@@ -31,6 +31,21 @@ final class LayoutTests: XCTestCase {
         let justified = try fonts.shapeLine(input, defaultStyle: style, spans: [], justifiedTo: row.advance + 24)
         XCTAssertEqual(justified.advance, row.advance + 24, accuracy: 0.01)
         XCTAssertEqual(justified.mapping.coverage, input)
+    }
+
+    func testPDFUsesSelectedFaceOfEmbeddedCollection() throws {
+        let file = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Requires Helvetica") }
+        let embedded = try HBFonts(files: [], embedded: [Data(contentsOf: file)])
+        let other = try fonts()
+        var names = Set<String>()
+        for id in embedded.fonts {
+            let font = try XCTUnwrap(embedded.graphicsFont(id))
+            names.insert(try XCTUnwrap(font.postScriptName) as String)
+            XCTAssertNil(other.graphicsFont(id))
+        }
+        XCTAssertTrue(names.contains("Helvetica"))
+        XCTAssertTrue(names.contains("Helvetica-Bold"))
     }
 
     func testEmbeddedFontData() throws {

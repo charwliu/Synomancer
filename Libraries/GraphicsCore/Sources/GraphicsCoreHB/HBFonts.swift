@@ -65,6 +65,12 @@ public struct HBFonts: FontResources {
         return face
     }
 
+    /// Quartz needs the same glyph numbering as the face that shaped this run.
+    @_spi(PDFText)
+    public func graphicsFont(_ id: FontID) -> CGFont? {
+        faces[id]?.graphicsFont()
+    }
+
     public func face(_ id: FontID) throws -> FontFace {
         let face = try lookup(id)
         var extents = hb_font_extents_t()
@@ -167,6 +173,16 @@ private final class OpenTypeFace: @unchecked Sendable {
         let subfamily: String?
     }
 
+    // Variations and synthetic bold change the outlines, not the glyph IDs.
+    private let baseFace: OpenTypeFace?
+    private let graphicsLock = NSLock()
+    private lazy var cachedGraphicsFont = makeGraphicsFont()
+
+    func graphicsFont() -> CGFont? {
+        if let baseFace { return baseFace.graphicsFont() }
+        return graphicsLock.withLock { cachedGraphicsFont }
+    }
+
     let font: OpaquePointer
     let id: FontID
     let units: Int
@@ -185,6 +201,7 @@ private final class OpenTypeFace: @unchecked Sendable {
         units = Int(hb_face_get_upem(face))
         guard units > 0, hb_face_get_glyph_count(face) > 0 else { throw FontError.invalidResource }
         self.id = id
+        baseFace = nil
         font = hb_font_create(face)!
         hb_ot_font_set_funcs(font)
         baselines = Self.readBaselines(in: face)
@@ -211,6 +228,7 @@ private final class OpenTypeFace: @unchecked Sendable {
         id = FontID(scope: base.id.scope, instance: SIMD2(
             UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
         self.font = font
+        baseFace = base
         units = base.units
         baselines = base.baselines
         names = base.names
@@ -746,5 +764,83 @@ private extension Array where Element == TextCaret {
                 append(TextCaret(point: point, affinity: affinity, position: edge.1))
             }
         }
+    }
+}
+
+private extension OpenTypeFace {
+    private func makeGraphicsFont() -> CGFont? {
+        let face = hb_font_get_face(font)
+        let cmap = searchCMap()
+        if cmap == nil, let blob = hb_face_reference_blob(face) {
+            defer { hb_blob_destroy(blob) }
+            if hb_face_count(blob) == 1 { return Self.graphicsFont(from: blob) }
+        }
+        // Rebuild just the selected member of a collection. Opening the whole
+        // file with CGFont would silently use the first face for embedded TTCs.
+        guard let builder = hb_face_builder_create() else { return nil }
+        defer { hb_face_destroy(builder) }
+        var count = hb_face_get_table_tags(face, 0, nil, nil)
+        var tags = [hb_tag_t](repeating: 0, count: Int(count))
+        hb_face_get_table_tags(face, 0, &count, &tags)
+        for tag in tags {
+            let table: OpaquePointer?
+            if tag == 0x636d6170, let cmap {
+                table = cmap.withUnsafeBytes { buffer in
+                    hb_blob_create_or_fail(buffer.baseAddress?.assumingMemoryBound(to: CChar.self),
+                                           UInt32(buffer.count), HB_MEMORY_MODE_DUPLICATE, nil, nil)
+                }
+            } else {
+                table = hb_face_reference_table(face, tag)
+            }
+            guard let table else { return nil }
+            defer { hb_blob_destroy(table) }
+            guard hb_face_builder_add_table(builder, tag, table) != 0 else { return nil }
+        }
+        guard let blob = hb_face_reference_blob(builder) else { return nil }
+        defer { hb_blob_destroy(blob) }
+        return Self.graphicsFont(from: blob)
+    }
+
+    private static func graphicsFont(from blob: OpaquePointer) -> CGFont? {
+        var length: UInt32 = 0
+        guard let bytes = hb_blob_get_data(blob, &length),
+              let provider = CGDataProvider(data: Data(bytes: bytes, count: Int(length)) as CFData)
+        else { return nil }
+        return CGFont(provider)
+    }
+
+    /// Quartz reverses the cmap when emitting PDF text. Some CJK fonts map
+    /// both Kangxi radicals and unified ideographs to the same glyph. Prefer
+    /// the ordinary character over its lower-numbered radical alias.
+    private func searchCMap() -> [UInt32]? {
+        var glyph: UInt32 = 0
+        guard (0x2f00...0x2fd5).contains(where: { hb_font_get_nominal_glyph(font, $0, &glyph) != 0 }),
+              let codes = hb_set_create() else { return nil }
+        defer { hb_set_destroy(codes) }
+        hb_face_collect_unicodes(hb_font_get_face(font), codes)
+        var removedAlias = false
+        var code = UInt32.max
+        var groups: [UInt32] = []
+        while hb_set_next(codes, &code) != 0 {
+            guard hb_font_get_nominal_glyph(font, code, &glyph) != 0 else { continue }
+            if (0x2f00...0x2fd5).contains(code), let scalar = Unicode.Scalar(code),
+               let unified = String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars.first {
+                var other: UInt32 = 0
+                if hb_font_get_nominal_glyph(font, unified.value, &other) != 0, other == glyph {
+                    removedAlias = true
+                    continue
+                }
+            }
+            let n = groups.count
+            if n > 0, groups[n - 2] + 1 == code, groups[n - 1] + (code - groups[n - 3]) == glyph {
+                groups[n - 2] = code
+            } else {
+                groups += [code, code, glyph]
+            }
+        }
+        guard removedAlias else { return nil }
+        // Windows full Unicode cmap, format 12, with sequential glyph groups.
+        let header: [UInt32] = [1, 0x0003000a, 12, 0x000c0000, UInt32(16 + groups.count * 4), 0, UInt32(groups.count / 3)]
+        return (header + groups).map { $0.bigEndian }
     }
 }

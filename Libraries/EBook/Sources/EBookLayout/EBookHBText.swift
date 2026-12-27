@@ -2,7 +2,7 @@ import CoreText
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
-@_spi(SVGLayout) import GraphicsCoreHB
+@_spi(SVGLayout) @_spi(PDFText) import GraphicsCoreHB
 import PublicationCore
 
 /// Resolve publication and platform fonts once per chapter. The attributed string
@@ -321,6 +321,33 @@ extension EBookHBText {
         }
     }
 
+    /// Keep HB outlines as the visible artwork. Quartz records the already shaped
+    /// glyphs as searchable text without applying another shaping or layout pass.
+    private static func recordText(_ glyphs: ArraySlice<PositionedGlyph>, font: CGFont, size: CGFloat,
+                                   at baseline: CGPoint, in context: CGContext) {
+        guard !glyphs.isEmpty else { return }
+        var ids: [CGGlyph] = []
+        var positions: [CGPoint] = []
+        for glyph in glyphs {
+            guard let id = CGGlyph(exactly: glyph.id.value) else { return }
+            ids.append(id)
+            positions.append(CGPoint(x: glyph.position.x, y: -glyph.position.y))
+        }
+        let matrix = context.textMatrix
+        let position = context.textPosition
+        context.saveGState()
+        context.translateBy(x: baseline.x, y: baseline.y)
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = .identity
+        context.setFont(font)
+        context.setFontSize(size)
+        context.setTextDrawingMode(.invisible)
+        context.showGlyphs(ids, at: positions)
+        context.restoreGState()
+        context.textMatrix = matrix
+        context.textPosition = position
+    }
+
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
     /// Bitmap-only fonts require the system renderer if a snapshot cannot encode them.
     static func paint(_ line: HBLine, at baseline: CGPoint, bitmapContext: CGContext? = nil,
@@ -334,7 +361,12 @@ extension EBookHBText {
             guard geometryOnly || channels.w > 0 else { return }
             let ink = try SRGBA(channels.x, channels.y, channels.z, channels.w)
             let path = CGMutablePath()
-            for glyph in run.glyphs[cell?.glyphRange ?? run.glyphs.indices] {
+            let glyphs = run.glyphs[cell?.glyphRange ?? run.glyphs.indices]
+            // A bitmap has no searchable text layer. Do not materialize PDF fonts for screen tiles.
+            if let context = bitmapContext, context.width == 0, let font = (fonts as? HBFonts)?.graphicsFont(run.font) {
+                recordText(glyphs, font: font, size: run.fontSize, at: baseline, in: context)
+            }
+            for glyph in glyphs {
                 let transform = CGAffineTransform(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
                 if let outline = try fonts.outline(glyph.id, in: run.font) {

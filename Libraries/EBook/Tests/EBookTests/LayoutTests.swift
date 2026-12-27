@@ -2709,6 +2709,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testEffortlessEnglishAuthoredPageBreakAndContents() throws {
+        try checkEffortlessEnglishAuthoredPageBreakAndContents(.coreText)
+        try checkEffortlessEnglishAuthoredPageBreakAndContents(.harfBuzz)
+    }
+
+    private func checkEffortlessEnglishAuthoredPageBreakAndContents(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
         }
@@ -2716,7 +2721,7 @@ final class LayoutTests: XCTestCase {
                                      paths: ["text/part0000.html", "text/part0001.html"])
         for columns in [LayoutAppearance.Columns.single, .double] {
             let config = EBookLayout.Configuration(viewport: CGSize(width: 1100, height: 760),
-                                                   appearance: .init(columns: columns))
+                                                   appearance: .init(columns: columns, textBackend: backend))
             func layout(_ index: Int) throws -> EBookLayout {
                 let chapter = try book.chapter(at: index)
                 let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
@@ -2788,6 +2793,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testEffortlessEnglishChapterOneIllustrationLines() throws {
+        try checkEffortlessEnglishChapterOneIllustrationLines(.coreText)
+        try checkEffortlessEnglishChapterOneIllustrationLines(.harfBuzz)
+    }
+
+    private func checkEffortlessEnglishChapterOneIllustrationLines(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
         }
@@ -2798,7 +2808,7 @@ final class LayoutTests: XCTestCase {
         // Leave room for both drawings and their neighboring paragraphs.
         let size = CGSize(width: 1100, height: 3000)
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: images)
+            configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: backend)), imageDimensions: images)
         let column = try XCTUnwrap(layout.pages.first?.columns.first?.bounds)
         let excerpt = chapter.text.string as NSString
         let visible = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: size))
@@ -2824,6 +2834,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testEffortlessEnglishCalloutContinuesAcrossPages() throws {
+        try checkEffortlessEnglishCalloutContinuesAcrossPages(.coreText)
+        try checkEffortlessEnglishCalloutContinuesAcrossPages(.harfBuzz)
+    }
+
+    private func checkEffortlessEnglishCalloutContinuesAcrossPages(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
         }
@@ -2831,7 +2846,7 @@ final class LayoutTests: XCTestCase {
                                   paths: ["text/part0002.html"])
         let chapter = try book.chapter(at: 0)
         let size = CGSize(width: 440, height: 420)
-        let appearance = LayoutAppearance(theme: .paper, columns: .single)
+        let appearance = LayoutAppearance(theme: .paper, columns: .single, textBackend: backend)
         let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
         let callout = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "magglassbg" })
         let title = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "boxtitle" })
@@ -2931,6 +2946,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testEffortlessEnglishRotationLocatesAnchorInNaturalPages() throws {
+        try checkEffortlessEnglishRotationLocatesAnchorInNaturalPages(.coreText)
+        try checkEffortlessEnglishRotationLocatesAnchorInNaturalPages(.harfBuzz)
+    }
+
+    private func checkEffortlessEnglishRotationLocatesAnchorInNaturalPages(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
         }
@@ -2949,7 +2969,7 @@ final class LayoutTests: XCTestCase {
         let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         for viewport in [CGSize(width: 1376, height: 1032), CGSize(width: 1032, height: 1376)] {
             let layout = try EBookLayout(package: book, chapter: chapter,
-                configuration: .init(viewport: viewport, appearance: .init(columns: .double), singleColumnInPortrait: true),
+                configuration: .init(viewport: viewport, appearance: .init(columns: .double, textBackend: backend), singleColumnInPortrait: true),
                 imageDimensions: dimensions)
             let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: anchor))
             let range = try XCTUnwrap(layout.logicalRange(onPage: page))
@@ -2960,6 +2980,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testEffortlessEnglishChapterFourBulletList() throws {
+        try checkEffortlessEnglishChapterFourBulletList(.coreText)
+        try checkEffortlessEnglishChapterFourBulletList(.harfBuzz)
+    }
+
+    private func checkEffortlessEnglishChapterFourBulletList(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_EFFORTLESS_ENGLISH_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_EFFORTLESS_ENGLISH_FIXTURE to the original EPUB")
         }
@@ -2971,10 +2996,10 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(items.count, 11)
         let size = CGSize(width: 440, height: 3200)
         let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
-        let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: .init(), publication: book)
+        let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: .init(textBackend: backend), publication: book)
         XCTAssertEqual(items.compactMap { typography.listMarkers[$0.path] }, Array(repeating: "•", count: items.count))
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: size, appearance: .init(columns: .single)), imageDimensions: [:])
+            configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: backend)), imageDimensions: [:])
         let column = try XCTUnwrap(layout.pages.first?.columns.first)
         var itemTop: CGFloat = 0
         var bodyIndent: CGFloat?
@@ -2996,6 +3021,11 @@ final class LayoutTests: XCTestCase {
     }
 
     func testWhereMoneyIndexLeadingPadding() throws {
+        try checkWhereMoneyIndexLeadingPadding(.coreText)
+        try checkWhereMoneyIndexLeadingPadding(.harfBuzz)
+    }
+
+    private func checkWhereMoneyIndexLeadingPadding(_ backend: LayoutAppearance.TextBackend) throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_WHERE_MONEY_IS_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_WHERE_MONEY_IS_FIXTURE to the unpacked EPUB directory")
         }
@@ -3008,7 +3038,7 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(authoredStyle["padding-left"], "0.8em")
         XCTAssertEqual(authoredStyle["text-indent"], "-0.8em")
         let layout = try EBookLayout(package: book, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 480, height: 740), appearance: .init()), imageDimensions: [:])
+            configuration: .init(viewport: CGSize(width: 480, height: 740), appearance: .init(textBackend: backend)), imageDimensions: [:])
         let start = entry.range.lowerBound
         let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: start))
         let initial = try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: page).first)
@@ -3266,6 +3296,50 @@ extension LayoutTests {
 }
 
 extension LayoutTests {
+    func testHBSearchablePDF() throws {
+        let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
+        let size = CGSize(width: 500, height: 300)
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let lines = layout.pages[0].columns.flatMap(\.lines)
+        XCTAssertFalse(lines.isEmpty)
+        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        let data = NSMutableData()
+        var mediaBox = CGRect(origin: .zero, size: size)
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &mediaBox, nil))
+        pdf.beginPDFPage(nil)
+        pdf.translateBy(x: 0, y: size.height)
+        pdf.scaleBy(x: 1, y: -1)
+        SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: data as Data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "Quartz River 2026 中文 office")
+        let matches = document.findString("River", withOptions: [])
+        XCTAssertEqual(matches.count, 1)
+        let bounds = try XCTUnwrap(matches.first).bounds(for: page)
+        let selected = try XCTUnwrap(layout.selectionRects(for: 7..<12, onPage: 0).first)
+        XCTAssertEqual(bounds.midX, selected.midX, accuracy: 2)
+        XCTAssertEqual(size.height - bounds.midY, selected.midY, accuracy: 4)
+        // A searchable layer must not replace or obscure the visible HB artwork.
+        let pixels = try rgba(Int(size.width), Int(size.height)) { context in
+            page.draw(with: .mediaBox, to: context)
+        }
+        let region = selected.integral.intersection(mediaBox)
+        XCTAssertFalse(region.isEmpty)
+        guard !region.isEmpty else { return }
+        var ink = 0
+        for y in Int(region.minY)..<Int(region.maxY) {
+            for x in Int(region.minX)..<Int(region.maxX) {
+                let offset = (y * Int(size.width) + x) * 4
+                if pixels[offset] < 128 && pixels[offset + 3] > 128 { ink += 1 }
+            }
+        }
+        XCTAssertGreaterThan(ink, 20)
+    }
+
     @MainActor
     func testHBBackendSwitch() async throws {
         let legacy = try JSONEncoder().encode(LayoutAppearance())
