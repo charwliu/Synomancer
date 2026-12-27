@@ -8,6 +8,30 @@ import EBookStyles
 import CoreText
 import Foundation
 
+extension EBookLayout {
+    package enum TableGridPaint {
+        case fill(CGColor, CGRect)
+        case stroke(CGColor, CGRect, CGFloat)
+    }
+
+    /// Emits grid paint in the same fragment-local order for native drawing and page capture.
+    package func tableGridPaints(_ fragment: EBookTableLayout.Fragment, visible: CGRect,
+                                insetOuterBorder: Bool = false,
+                                paint: (TableGridPaint) throws -> Void) rethrows {
+        let dark = configuration.appearance.theme == .dark
+        let bounds = CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height)
+        let lineWidth: CGFloat = 0.65
+        let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
+        let header = CGColor(gray: dark ? 0.19 : 0.86, alpha: 0.48)
+        let border = CGColor(gray: dark ? 0.7 : 0.2, alpha: 0.45)
+        try paint(.fill(EBookTypography.background(configuration.appearance.theme), bounds))
+        for cell in fragment.cells where !cell.caption && cell.rect.intersects(visible) {
+            if cell.header { try paint(.fill(header, cell.rect)) }
+            try paint(.stroke(border, insetOuterBorder ? cell.rect.intersection(strokeBounds) : cell.rect, lineWidth))
+        }
+    }
+}
+
 /**
  * @brief 从章节元素树中解析出的逻辑 HTML 表格模型。
  *

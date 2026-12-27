@@ -130,22 +130,17 @@ extension EBookLayout {
      */
     private func drawTableGrid(_ fragment: EBookTableLayout.Fragment, in context: CGContext,
                                insetOuterBorder: Bool = false) {
-        let dark = configuration.appearance.theme == .dark
-        let bounds = CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height)
-        let lineWidth: CGFloat = 0.65
-        // Leave room for the outer stroke when the preview clip rounds down to a device pixel.
-        let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
-        context.setFillColor(EBookTypography.background(configuration.appearance.theme))
-        context.fill(bounds)
         let visible = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
-        for cell in fragment.cells where !cell.caption && cell.rect.intersects(visible) {
-            if cell.header {
-                context.setFillColor(CGColor(gray: dark ? 0.19 : 0.86, alpha: 0.48))
-                context.fill(cell.rect)
+        tableGridPaints(fragment, visible: visible, insetOuterBorder: insetOuterBorder) { paint in
+            switch paint {
+            case .fill(let color, let rect):
+                context.setFillColor(color)
+                context.fill(rect)
+            case .stroke(let color, let rect, let width):
+                context.setStrokeColor(color)
+                context.setLineWidth(width)
+                context.stroke(rect)
             }
-            context.setStrokeColor(CGColor(gray: dark ? 0.7 : 0.2, alpha: 0.45))
-            context.setLineWidth(lineWidth)
-            context.stroke(insetOuterBorder ? cell.rect.intersection(strokeBounds) : cell.rect)
         }
     }
 

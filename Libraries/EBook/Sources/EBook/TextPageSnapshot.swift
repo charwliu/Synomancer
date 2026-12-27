@@ -31,25 +31,32 @@ import enum GraphicsCore.TextIndexError
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
-    /// Captures a paginated text page that has inline artwork.
+    /// Captures a paginated text page that has a table or inline artwork.
     public init?(paginatedInline page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
         guard page.layout.configuration.appearance.flow == .paginated,
-              page.layout.containsInlineArtwork(onPage: page.index) else { return nil }
+              page.layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
         try self.init(page, pixelsPerPoint: pixelsPerPoint)
     }
 
     init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
-        guard !page.tableOnly, page.rubyMatch == nil else { return nil }
+        guard page.rubyMatch == nil else { return nil }
         let layout = page.layout
         let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
-        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
+        let artworkBounds: CGRect
+        if page.tableOnly {
+            guard let table = layout.pages[page.index].table, !table.needsScroll else { return nil }
+            artworkBounds = table.frame
+        } else {
+            artworkBounds = bounds
+        }
+        let viewport = try EBookArtworkSurface.Viewport(bounds: artworkBounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
         let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
-                                             highlights: page.highlights, fillsPaper: page.fillsPaper,
+                                             highlights: page.highlights, fillsPaper: page.fillsPaper && !page.tableOnly,
                                              pairedChapter: pairedChapter)
         } catch is EBookPageArtwork.ArtworkError {
             return nil

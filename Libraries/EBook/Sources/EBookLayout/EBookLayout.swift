@@ -14,6 +14,7 @@ import struct GraphicsCore.FontID
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.TextBlob
 import class GraphicsCore.TextIndexMap
+import GraphicsCoreCG
 import GraphicsCoreCT
 import os
 #if os(macOS)
@@ -3241,9 +3242,12 @@ public final class EBookLayout {
         builder.commands.append(.image(id, rect))
     }
 
-    package func containsInlineArtwork(onPage index: Int) -> Bool {
-        guard pages.indices.contains(index), text.hasInlineDrawings else { return false }
-        return pages[index].columns.contains { column in
+    package func containsTableOrInlineArtwork(onPage index: Int) -> Bool {
+        guard pages.indices.contains(index) else { return false }
+        let page = pages[index]
+        if page.table != nil || !page.inlineTables.isEmpty { return true }
+        guard text.hasInlineDrawings else { return false }
+        return page.columns.contains { column in
             column.lines.contains { line in
                 !text.attachments(in: line.layoutRange).isEmpty || !text.formulas(in: line.layoutRange).isEmpty
             }
@@ -3257,28 +3261,52 @@ public final class EBookLayout {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
         let page = pages[index]
-        guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil, page.table == nil,
-              page.inlineTables.isEmpty, page.floatingImages.isEmpty, page.spanningImages.isEmpty,
-              page.followingIllustration == nil, !page.columns.isEmpty,
+        let tables = page.table.map { [$0] } ?? page.inlineTables
+        guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
+              page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
+              !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
               writingMode == .horizontal, flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
+        for table in tables { try appendTableGrid(table, to: &builder) }
         var highlightRects = [[CGRect]]()
         for highlight in highlights {
             let range = highlight.range
-            let rects = range.lowerBound >= 0 && range.upperBound <= chapter.text.length && !range.isEmpty
-                ? selectionRects(for: range, in: page.columns, underline: highlight.style == .underline) : []
+            var rects: [CGRect] = []
+            if range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty {
+                let underline = highlight.style == .underline
+                if let table = page.table {
+                    rects = tableSelectionRects(for: range, onPage: index, underline: underline).map {
+                        $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
+                    }.filter { !$0.isEmpty }
+                } else {
+                    rects = selectionRects(for: range, in: page.columns, underline: underline)
+                }
+            }
             for rect in rects { try builder.fill(highlight.ink, in: rect) }
             highlightRects.append(rects)
         }
         let selectedRects = selection.map { selectionRects(for: $0, onPage: index) } ?? []
         for rect in selectedRects { try builder.fill(LayoutDecoration.selectionInk, in: rect) }
+        let columns: [Column]
+        if let table = page.table {
+            builder.commands.append(.save)
+            try builder.clip(CGPath(rect: table.frame, transform: nil))
+            let origin = table.frame.origin
+            // Inline cells already appear in page.columns. Dedicated pages keep them in fragment coordinates.
+            columns = table.fragment.cells.flatMap { cell in
+                let frame = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
+                return cell.lines.map { Column(bounds: frame, lines: [$0.translated(x: origin.x, y: origin.y)], frame: nil) }
+            }
+        } else {
+            columns = page.columns
+        }
         let extractor = artworkFonts.makeExtractor()
         var fontIDs = Set<FontID>()
         var hasInlineObjects = false
-        for column in page.columns {
+        for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
@@ -3334,10 +3362,31 @@ public final class EBookLayout {
             hasInlineObjects = hasInlineObjects || !inlineObjects.isEmpty
             builder.commands.append(.restore)
         }
-        guard !fontIDs.isEmpty || hasInlineObjects else { throw ArtworkError.unsupported }
+        if page.table != nil { builder.commands.append(.restore) }
+        guard !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)
         return (artwork, selectedRects, highlightRects)
+    }
+
+    private func appendTableGrid(_ table: TablePage, to builder: inout EBookPageArtwork.Builder) throws {
+        let frame = table.frame
+        let visible = CGRect(origin: .zero, size: frame.size).insetBy(dx: -1, dy: -1)
+        builder.commands.append(.save)
+        try builder.clip(CGPath(rect: frame, transform: nil))
+        builder.commands.append(.transform(.init(translationX: frame.minX, y: frame.minY)))
+        try tableGridPaints(table.fragment, visible: visible) { paint in
+            try Task.checkCancellation()
+            switch paint {
+            case .fill(let color, let rect):
+                try builder.fill(color, in: rect)
+            case .stroke(let color, let rect, let width):
+                let outline = CGPath(rect: rect, transform: nil)
+                    .copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(outline)))
+            }
+        }
+        builder.commands.append(.restore)
     }
 
     private static func artworkRunInks(_ line: CTLine, inlineOffsets: Set<Int>) throws -> [SRGBA] {

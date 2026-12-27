@@ -22,7 +22,9 @@ enum ReaderPageRenderer {
         guard transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) else { return false }
         do {
             let snapshot: EBookTextPageSnapshot?
-            if scrollCrop != nil {
+            if page.tableOnly {
+                snapshot = try EBookTextPageSnapshot(page, pixelsPerPoint: transform.a)
+            } else if scrollCrop != nil {
                 snapshot = try EBookTextPageSnapshot(continuous: page, pixelsPerPoint: transform.a)
             } else {
                 snapshot = try EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: transform.a)

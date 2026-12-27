@@ -866,6 +866,170 @@ extension LayoutTests {
             XCTAssertTrue(try rgba(recovered.output) == expected)
         }
     }
+
+    private func tableArtworkLayout() throws -> EBookLayout {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "horizontal-tables", withExtension: "epub",
+                                                  subdirectory: "Fixtures"))
+        let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
+        var appearance = LayoutAppearance(columns: .single)
+        appearance.theme = .paper
+        return try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                               configuration: .init(viewport: CGSize(width: 480, height: 285), appearance: appearance))
+    }
+
+    @MainActor
+    func testHorizontalTablePageSnapshots() async throws {
+        let layout = try tableArtworkLayout()
+        let chapter = layout.chapter
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let coordinator = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let inlineIndex = try XCTUnwrap(layout.pages.firstIndex { !$0.inlineTables.isEmpty })
+        let inline = try XCTUnwrap(layout.pages[inlineIndex].inlineTables.first)
+        let indices = layout.pages.indices.filter { layout.pages[$0].table != nil }
+        XCTAssertGreaterThan(indices.count, 2)
+        XCTAssertTrue(indices.allSatisfy { layout.pages[$0].table?.needsScroll == false })
+        let first = try XCTUnwrap(indices.first)
+        let continuation = try XCTUnwrap(indices.dropFirst().first)
+        let firstTable = try XCTUnwrap(layout.pages[first].table)
+        let nextTable = try XCTUnwrap(layout.pages[continuation].table)
+        let header = try XCTUnwrap(firstTable.fragment.cells.first { layout.tableCellText($0) == "Dock code" })
+        let repeated = try XCTUnwrap(nextTable.fragment.cells.first { $0.repeatHeading && $0.source.path == header.source.path })
+        XCTAssertEqual(repeated.source.range, header.source.range)
+        XCTAssertGreaterThan(try XCTUnwrap(layout.logicalRange(onPage: continuation)).lowerBound, header.source.range.upperBound)
+        func isDock(_ cell: EBookTableLayout.PlacedCell) -> Bool {
+            !cell.repeatHeading && cell.source.id?.hasPrefix("dock-") == true
+        }
+        let docks = indices.flatMap { index in
+            layout.pages[index].table?.fragment.cells.filter(isDock).compactMap {
+                layout.tableCellText($0).components(separatedBy: ", ").last
+            } ?? []
+        }.sorted()
+        let expected = (1...26).map { String(format: "Dock %02d", $0) }
+        XCTAssertEqual(docks, expected)
+
+        func bodyCell(_ fragment: EBookTableLayout.Fragment) throws -> EBookTableLayout.PlacedCell {
+            try XCTUnwrap(fragment.cells.first(where: isDock))
+        }
+        let upper = try bodyCell(firstTable.fragment), lower = try bodyCell(nextTable.fragment)
+        let span = upper.source.range.lowerBound..<lower.source.range.upperBound
+        let inlineCell = try XCTUnwrap(inline.fragment.cells.first { layout.tableCellText($0).hasSuffix("Compass") })
+
+        for (index, table, cell, selection) in [(inlineIndex, inline, inlineCell, inlineCell.source.range),
+                                                 (first, firstTable, upper, span), (continuation, nextTable, lower, span)] {
+            let size = layout.pages[index].size
+            let bounds = CGRect(origin: .zero, size: size)
+            let speech = EBookLayout.Highlight(markID: nil, range: cell.source.range, color: .blue)
+            let marked = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech])
+            let quiet = EBookNativePage(layout: layout, index: index, selection: selection)
+            let full = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: marked))
+            let crop = table.frame.insetBy(dx: -4, dy: -4).intersection(bounds)
+            let cropped = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: crop, pixelsPerPoint: 2))
+            let unspoken = try XCTUnwrap(EBookTextPageSnapshot(quiet))
+            let selectionCFI = try XCTUnwrap(full.selectionCFI)
+            XCTAssertEqual(chapter.logicalRange(for: selectionCFI), selection)
+            XCTAssertEqual(cropped.selectionCFI, selectionCFI)
+            XCTAssertEqual(chapter.logicalPoint(for: try XCTUnwrap(full.pageStartCFI), affinity: .after),
+                           layout.logicalRange(onPage: index)?.lowerBound)
+            XCTAssertEqual(full.selectionRects, layout.selectionRects(for: selection, onPage: index))
+            XCTAssertEqual(full.highlightRects.flatMap { $0 }, layout.selectionRects(for: speech.range, onPage: index))
+            XCTAssertFalse(full.selectionRects.isEmpty)
+            XCTAssertFalse(full.highlightRects.flatMap { $0 }.isEmpty)
+            let line = try XCTUnwrap(cell.lines.first)
+            let point = CGPoint(x: table.frame.minX + line.bounds.midX, y: table.frame.minY + line.bounds.midY)
+            let hit = try XCTUnwrap(layout.hit(at: point, onPage: index))
+            XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
+            let pointCFI = try XCTUnwrap(chapter.pointSelector(at: hit.logicalOffset, affinity: .after))
+            XCTAssertEqual(chapter.logicalPoint(for: pointCFI, affinity: .after), hit.logicalOffset)
+
+            let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(full)
+            guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
+            let width = normal.output.width, height = normal.output.height
+            let systemBytes = try rgba(normal.output)
+            let native = try rgba(width, height) { context in
+                context.translateBy(x: 0, y: CGFloat(height))
+                context.scaleBy(x: 1, y: -1)
+                system.draw(marked, in: context)
+            }
+            assertFixedPixels(native, systemBytes, label: "table page \(index) native")
+
+            let silent = try await coordinator.render(unspoken)
+            guard case .mvg = silent.path else { return XCTFail("Expected a complete Metal table page") }
+            let baselines = [try rgba(system.render(unspoken)), try rgba(silent.output)]
+            for snapshot in [full, cropped] {
+                let output = try await coordinator.render(snapshot)
+                guard case .mvg = output.path else { return XCTFail("Unexpected table page fallback") }
+                let metalBytes = try rgba(output.output)
+                assertFixedPixels(try rgba(system.render(snapshot)), metalBytes,
+                                  label: "table page \(index) \(snapshot.pixelsPerPoint)× system/Metal")
+                if snapshot.crop == full.crop {
+                    let highlightRects = full.highlightRects.flatMap { $0 }
+                    for (painted, baseline) in zip([systemBytes, metalBytes], baselines) {
+                        let changes = stride(from: 0, to: painted.count, by: 4).filter {
+                            painted[$0..<($0 + 4)] != baseline[$0..<($0 + 4)]
+                        }
+                        XCTAssertFalse(changes.isEmpty)
+                        XCTAssertTrue(changes.allSatisfy { offset in
+                            let pixel = offset / 4
+                            let center = CGPoint(x: Double(pixel % width) + 0.5, y: Double(pixel / width) + 0.5)
+                            return highlightRects.contains { $0.insetBy(dx: -1, dy: -1).contains(center) }
+                        }, "Narration ink must stay in its source cell")
+                    }
+                }
+            }
+            if index != inlineIndex {
+                let tableOnly = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [speech],
+                                                tableOnly: true)
+                let fragment = try XCTUnwrap(EBookTextPageSnapshot(tableOnly))
+                XCTAssertEqual(fragment.crop, table.frame)
+                XCTAssertEqual(fragment.selectionRects, layout.tableSelectionRects(for: selection, onPage: index))
+                XCTAssertEqual(fragment.selectionCFI, full.selectionCFI)
+                let image = try system.render(fragment)
+                let local = try rgba(image.width, image.height) { context in
+                    context.translateBy(x: 0, y: CGFloat(image.height))
+                    context.scaleBy(x: 1, y: -1)
+                    system.draw(tableOnly, in: context)
+                }
+                let pixels = try rgba(image)
+                assertFixedPixels(local, pixels, label: "table fragment \(index) native backing")
+                let fragmentOutput = try await coordinator.render(fragment)
+                guard case .mvg = fragmentOutput.path else { return XCTFail("Unexpected fragment-local fallback") }
+                assertFixedPixels(pixels, try rgba(fragmentOutput.output),
+                                  label: "table fragment \(index) 1.0× system/Metal")
+            }
+        }
+    }
+
+    @MainActor
+    func testHorizontalTableWholePageFallback() async throws {
+        let layout = try tableArtworkLayout()
+        let index = try XCTUnwrap(layout.pages.lastIndex { $0.table != nil })
+        let table = try XCTUnwrap(layout.pages[index].table)
+        let selection = try XCTUnwrap(layout.logicalRange(onPage: index))
+        let page = EBookNativePage(layout: layout, index: index, selection: selection)
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
+        let system = SystemPageRenderer()
+        let expected = try rgba(system.render(snapshot))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
+        let recovered = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: limited.render).render(snapshot)
+        guard case .fallback(.budget) = recovered.path else { return XCTFail("Expected a whole-page table fallback") }
+        XCTAssertTrue(try rgba(recovered.output) == expected)
+
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let header = try XCTUnwrap(table.fragment.cells.first { $0.repeatHeading })
+        let headRect = header.rect.offsetBy(dx: table.frame.minX, dy: table.frame.minY)
+        let partial = try XCTUnwrap(EBookTextPageSnapshot(page, crop: headRect))
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
+            _ = try await metal.render(partial)
+            throw EBookFallbackReason.missingResource
+        })
+        let lateFailure = try await renderer.render(snapshot)
+        guard case .fallback(.missingResource) = lateFailure.path else { return XCTFail("Expected full replay after a fragment error") }
+        XCTAssertTrue(try rgba(lateFailure.output) == expected)
+    }
 }
 
 final class LayoutTests: XCTestCase {
