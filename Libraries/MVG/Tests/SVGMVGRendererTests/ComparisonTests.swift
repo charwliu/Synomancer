@@ -1352,6 +1352,36 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testInlineTextBlend() async throws {
+        // Red screened over blue is magenta. In an isolated parent the child
+        // screens over transparency instead and remains red.
+        func document(_ span: String) throws -> SVGScene {
+            try scene("""
+            <svg width="80" height="80"><rect width="80" height="80" fill="blue"/>
+              <text font-size="24" fill="red">\(span)<tspan x="52" y="65">H</tspan></text>
+            </svg>
+            """)
+        }
+        for (style, child, color) in [
+            ("mix-blend-mode:screen", "", "magenta"),
+            ("isolation:isolate", "mix-blend-mode:screen", "red")
+        ] {
+            let drawing = try document("""
+            <tspan style="\(style)" x="8 52" y="30"><tspan style="\(child)">HH</tspan></tspan>
+            """)
+            let reference = try document("""
+            <tspan x="8 52" y="30" fill="\(color)">HH</tspan>
+            """)
+            let quartz = try system(drawing, 80, 80)
+            let expected = try system(reference, 80, 80)
+            let metal = try await compare(drawing, label: "inline-blend-\(color)")
+            let explicit = try await compare(reference, label: "inline-explicit-\(color)")
+            for (actual, control) in [(quartz, expected), (metal, explicit)] {
+                XCTAssertEqual(zip(actual, control).filter { $0 != $1 }.count, 0, style)
+            }
+        }
+    }
+
     func testInlineTextMask() async throws {
         // The midpoint of the combined text box lies in the gap between the Hs.
         let reference = try scene("""

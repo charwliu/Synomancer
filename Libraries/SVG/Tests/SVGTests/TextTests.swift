@@ -94,6 +94,21 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testInlineTextBlend() throws {
+        for (style, groups) in [("mix-blend-mode:screen", 1), ("isolation:isolate", 1),
+                                ("mix-blend-mode:normal", 0), ("mix-blend-mode:invalid", 0)] {
+            for content in ["HH", "<tspan>H</tspan><tspan>H</tspan>"] {
+                let drawing = try scene("""
+                <text font-size="24"><tspan x="8 52" y="30" style="\(style)">\(content)</tspan><tspan
+                  x="52" y="65">H</tspan></text>
+                """)
+                let starts = drawing.commands.filter { if case .beginGroup = $0 { return true }; return false }
+                XCTAssertEqual(starts.count, groups, "\(style) \(content)")
+                XCTAssertNotNil(drawing.hitTest(.init(x: 58, y: 24)))
+            }
+        }
+    }
+
     func testInlineTextMask() throws {
         for content in ["HH", "<tspan>H</tspan><tspan>H</tspan>"] {
             let drawing = try scene("""

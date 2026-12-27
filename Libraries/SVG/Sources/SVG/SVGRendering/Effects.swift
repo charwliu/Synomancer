@@ -238,15 +238,9 @@ extension SceneBuilder {
         output.clipping || maskDefinition ? nil : style["filter"]?.tokens
     }
 
-    /**
-     * @brief 检查样式是否需要开启离屏合成组，若需要则在命令流中占位并返回命令索引。
-     *
-     * @param style 当前元素的计算样式。
-     * @param maskDefinition 是否为被引用的 `mask` 定义根节点，其 opacity 和 filter 不适用。
-     * @return 占位的 `.beginGroup` 命令索引；若无需开启合成组则返回 `nil`。
-     * @throws 当 `opacity` 解析失败时抛出错误。
-     */
-    func reserveGroup(_ style: CSSComputedStyle, maskDefinition: Bool = false) throws -> Int? {
+    // Inline text needs the same group decision before it visits the first run.
+    func groupParameters(_ style: CSSComputedStyle, maskDefinition: Bool = false) throws
+        -> (opacity: Double, blend: SVGGroupBlend)? {
         let opacity = try output.clipping || maskDefinition ? 1 : style.opacity("opacity")
         let hasClip = (style["clip-path"]?.tokens ?? "none") != "none"
         let hasMask = !output.clipping && (style["mask"]?.tokens ?? "none") != "none"
@@ -258,6 +252,19 @@ extension SceneBuilder {
         } ?? SVGGroupBlend.normal
         let isolate = !output.clipping && style["isolation"]?.tokens.lowercased() == "isolate"
         guard isolate || blend != .normal || opacity < 1 || hasClip || hasMask || hasFilter else { return nil }
+        return (opacity, blend)
+    }
+
+    /**
+     * @brief 检查样式是否需要开启离屏合成组，若需要则在命令流中占位并返回命令索引。
+     *
+     * @param style 当前元素的计算样式。
+     * @param maskDefinition 是否为被引用的 `mask` 定义根节点，其 opacity 和 filter 不适用。
+     * @return 占位的 `.beginGroup` 命令索引；若无需开启合成组则返回 `nil`。
+     * @throws 当 `opacity` 解析失败时抛出错误。
+     */
+    func reserveGroup(_ style: CSSComputedStyle, maskDefinition: Bool = false) throws -> Int? {
+        guard let (opacity, blend) = try groupParameters(style, maskDefinition: maskDefinition) else { return nil }
         let index = output.commands.count
         // The final object box is known only after all children have contributed.
         output.commands.append(.beginGroup(.init(opacity: opacity, clip: nil, mask: nil, maskMode: .alpha,
