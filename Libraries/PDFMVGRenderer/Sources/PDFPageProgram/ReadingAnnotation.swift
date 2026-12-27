@@ -18,7 +18,7 @@ public struct PDFReadingField: Sendable {
 
 public struct PDFReadingAnnotation: Sendable, Identifiable {
     package static let editableKinds: Set<String> = [
-        "Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText",
+        "Text", "Highlight", "Underline", "StrikeOut", "Squiggly", "Ink", "Square", "FreeText",
         "Circle", "Line", "PolyLine", "Polygon"
     ]
     package var supportsEditing: Bool { Self.editableKinds.contains(kind) }

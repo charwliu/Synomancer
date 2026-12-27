@@ -241,6 +241,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     if revision.editor != nil {
                         Button("Highlight") { model.mark(.highlight) }
                         Button("Underline") { model.mark(.underline) }
+                        Button("Squiggly underline") { model.mark(.squiggly) }
                         Button("Strike through") { model.mark(.strikeOut) }
                     }
                     Button("Copy") {

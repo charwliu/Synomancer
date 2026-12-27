@@ -5,7 +5,7 @@ import XCTest
 
 @testable import PDFPageProgram
 
-private func fixture(
+func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
     catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil
@@ -72,7 +72,7 @@ private func fixture(
     return Data(pdf.utf8)
 }
 
-private func program(_ data: Data) throws -> PageProgram {
+func program(_ data: Data) throws -> PageProgram {
     let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
     let page = try XCTUnwrap(doc.page(at: 1))
     return try PageProgram(page: page, geometry: PageGeometry(page))

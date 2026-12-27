@@ -17,6 +17,7 @@ public enum PDFMarkupStyle: String, Sendable {
     case highlight = "Highlight"
     case underline = "Underline"
     case strikeOut = "StrikeOut"
+    case squiggly = "Squiggly"
 }
 
 /// Geometry is in the same page coordinates as PDFReadingPage, before
@@ -74,6 +75,21 @@ package func arrowWings(from start: CGPoint, to end: CGPoint, width: CGFloat) ->
     }
 }
 
+func ellipsePath(_ bounds: CGRect) throws -> String {
+    // Four cubic arcs with horizontal and vertical tangents.
+    let x = bounds.midX, y = bounds.midY
+    let a = bounds.width / 2, b = bounds.height / 2
+    let u = a * 0.5522847498307936, v = b * 0.5522847498307936
+    func p(_ dx: CGFloat, _ dy: CGFloat) throws -> String {
+        try pointString(CGPoint(x: x + dx, y: y + dy))
+    }
+    var body = try "\(p(a, 0)) m \(p(a, v)) \(p(u, b)) \(p(0, b)) c "
+    body += try "\(p(-u, b)) \(p(-a, v)) \(p(-a, 0)) c "
+    body += try "\(p(-a, -v)) \(p(-u, -b)) \(p(0, -b)) c "
+    body += try "\(p(u, -b)) \(p(a, -v)) \(p(a, 0)) c h"
+    return body
+}
+
 private struct AnnotationWriter {
     let store: PDFObjectStore
     let page: PDFObjectReference
@@ -99,6 +115,7 @@ private struct AnnotationWriter {
             kind = style.rawValue
             color = tint
             var points = ""
+            var remaining = 65536
             for quad in quads {
                 let p = try quad.points.map(convert)
                 let v = try p.map(pointString)
@@ -108,6 +125,9 @@ private struct AnnotationWriter {
                     alpha = 0.32
                     body += "\(v[0]) m \(v[1]) l \(v[2]) l \(v[3]) l h\n"
                 case .underline: body += "0.8 w \(v[3]) m \(v[2]) l S\n"
+                case .squiggly:
+                    margin = 2
+                    body += try "0.8 w " + squiggle(from: p[3], to: p[2], remaining: &remaining) + "S\n"
                 case .strikeOut:
                     func middle(_ a: CGPoint, _ b: CGPoint) throws -> String {
                         try pointString(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
@@ -147,17 +167,7 @@ private struct AnnotationWriter {
             extra = try "/BS << /W \(numberString(width)) >> /RD [\(String(repeating: numberString(width) + " ", count: 4))]"
             if case .ellipse = action {
                 kind = "Circle"
-                // Four cubic arcs with horizontal and vertical tangents.
-                let x = bounds.midX, y = bounds.midY
-                let a = bounds.width / 2, b = bounds.height / 2
-                let u = a * 0.5522847498307936, v = b * 0.5522847498307936
-                func p(_ dx: CGFloat, _ dy: CGFloat) throws -> String {
-                    try pointString(CGPoint(x: x + dx, y: y + dy))
-                }
-                body += try "\(p(a, 0)) m \(p(a, v)) \(p(u, b)) \(p(0, b)) c "
-                body += try "\(p(-u, b)) \(p(-a, v)) \(p(-a, 0)) c "
-                body += try "\(p(-a, -v)) \(p(-u, -b)) \(p(0, -b)) c "
-                body += try "\(p(u, -b)) \(p(a, -v)) \(p(a, 0)) c h S"
+                body += try ellipsePath(bounds) + " S"
             } else {
                 kind = "Square"
                 body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
@@ -342,6 +352,15 @@ public actor PDFEditingDocument {
                         (subtype == "Link" || PDFReadingAnnotation.editableKinds.contains(subtype)),
                         flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
                     else { throw PDFUnsupported("protected annotation") }
+                    func missingAppearance(text: String? = nil) throws -> Data? {
+                        guard annotation["AP"] == nil || (text != nil && annotation["SynomancerGenerated"]?.integer == 1)
+                        else { return nil }
+                        var item: Dict?
+                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                              name(item, "Subtype") == subtype else { throw PDFUnsupported("annotation mismatch") }
+                        let form = try GeneratedAppearance(item, replacement: text).write(to: store)
+                        return Data("<< /N \(form.token) >>".utf8)
+                    }
                     if subtype == "Link" {
                         guard flags & (1 | 2 | 32) == 0, annotation["AA"] == nil,
                               annotation["IRT"] == nil, annotation["StructParent"] == nil else {
@@ -359,7 +378,7 @@ public actor PDFEditingDocument {
                     } else if case .move(_, let delta) = edit.action {
                         guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
-                                                                size: PageGeometry(page).size)
+                                                                size: PageGeometry(page).size, appearance: missingAppearance())
                         if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         var changes = try ["Contents": Data(stringToken(text).utf8)]
@@ -367,7 +386,14 @@ public actor PDFEditingDocument {
                             guard annotation["RC"] == nil, annotation["Rotate"] == nil else {
                                 throw PDFUnsupported("rich or rotated free text")
                             }
-                            changes["AP"] = try store.textForm(annotation, text: text, multiline: true)
+                            if let appearance = try missingAppearance(text: text) {
+                                changes["AP"] = appearance
+                                changes["SynomancerGenerated"] = Data("1".utf8)
+                            } else {
+                                changes["AP"] = try store.textForm(annotation, text: text, multiline: true)
+                            }
+                        } else if let appearance = try missingAppearance() {
+                            changes["AP"] = appearance
                         }
                         let updated = try PDFObjectStore.encode(annotation, replacing: changes)
                         if let id = old[i].reference {

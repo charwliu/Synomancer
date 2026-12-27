@@ -1,0 +1,263 @@
+import CoreGraphics
+import Foundation
+import PDFObjectStore
+
+func squiggle(from a: CGPoint, to b: CGPoint, remaining: inout Int) throws -> String {
+    let x = b.x - a.x, y = b.y - a.y
+    let length = hypot(x, y)
+    guard length > 0, length < 1e6 else { throw PDFUnsupported("squiggle") }
+    let steps = max(2, Int(length / 2) * 2)
+    guard steps <= remaining else { throw PDFUnsupported("squiggle budget") }
+    remaining -= steps
+    var path = try pointString(a) + " m "
+    for j in 1...steps {
+        if j.isMultiple(of: 256) { try Task.checkCancellation() }
+        let t = Double(j) / Double(steps)
+        let offset = j.isMultiple(of: 2) ? 0 : min(0.5, 1.5 / length)
+        path += try pointString(CGPoint(x: a.x + t*x - offset*y, y: a.y + t*y + offset*x)) + " l "
+    }
+    return path
+}
+
+/// Drawing operators are built from checked numbers only. The form lives in
+/// PDF user space, so screen replay, print and incremental saves share the path.
+struct GeneratedAppearance {
+    let rect: CGRect
+    let alpha: Double
+    let operations: Data
+
+    func write(to store: PDFObjectStore) throws -> PDFObjectReference {
+        let form = try store.allocate()
+        let box = try "\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))"
+        let opacity = try numberString(alpha)
+        let prefix = "/GS gs\n"
+        let header = """
+        << /Type /XObject /Subtype /Form /BBox [\(box)]
+        /Resources << /ExtGState << /GS << /ca \(opacity) /CA \(opacity) >> >> >>
+        /Length \(prefix.utf8.count + operations.count) >>
+        stream
+
+        """
+        var data = Data((header + prefix).utf8)
+        data.append(operations)
+        data.append(Data("endstream".utf8))
+        try store.replace(form, with: data)
+        return form
+    }
+
+    /// Parse a limited default appearance. Never replay a DA string as content.
+    private static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double]) {
+        var size = 12.0
+        var color = [0.0]
+        if has(item, "DA") {
+            let spec = try require(string(item, "DA", limit: 4096))
+            try Data(spec.utf8).withUnsafeBytes { bytes in
+                var lexer = Lexer(data: bytes)
+                var args = [Operand]()
+                while let token = try lexer.next() {
+                    guard case .op(let op) = token else {
+                        guard args.count < 4 else { throw PDFUnsupported("text style operands") }
+                        args.append(token)
+                        continue
+                    }
+                    switch (op, args.count) {
+                    case ("Tf", 2):
+                        _ = try args[0].key()
+                        size = try args[1].scalar()
+                    case ("g", 1), ("rg", 3), ("k", 4):
+                        color = try args.map { try $0.scalar() }
+                    default: throw PDFUnsupported("text style operator")
+                    }
+                    args.removeAll()
+                }
+                guard args.isEmpty, color.allSatisfy({ (0...1).contains($0) }) else {
+                    throw PDFUnsupported("text style")
+                }
+            }
+        }
+        return (size, color)
+    }
+
+    init(_ item: Dict, replacement: String? = nil) throws {
+        let kind = try require(name(item, "Subtype"))
+        guard (!has(item, "AP") || (kind == "FreeText" && replacement != nil)), !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
+              !has(item, "LL"), !has(item, "Cap"), !has(item, "OC"), !has(item, "BM") else {
+            throw PDFUnsupported("custom annotation appearance")
+        }
+        let r = try numbers(list(item, "Rect"), 4)
+        let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
+        guard !box.isEmpty else { throw PDFUnsupported("annotation rectangle") }
+        rect = box
+        func scalar(_ d: Dict, _ key: String, _ fallback: Double) throws -> Double {
+            guard has(d, key) else { return fallback }
+            var n: CGPDFReal = 0
+            guard CGPDFDictionaryGetNumber(d, key, &n), n.isFinite else { throw PDFUnsupported(key) }
+            return n
+        }
+        let opacity = try scalar(item, "CA", kind == "Highlight" ? 0.32 : 1)
+        alpha = (opacity * 1e6).rounded() / 1e6
+        guard (0...1).contains(opacity) else { throw PDFUnsupported("annotation opacity") }
+        func color(_ key: String, default fallback: [Double]) throws -> [Double] {
+            guard has(item, key) else { return fallback }
+            let values = try require(list(item, key))
+            let count = CGPDFArrayGetCount(values)
+            guard [0, 1, 3, 4].contains(count) else { throw PDFUnsupported("annotation color") }
+            let components = try numbers(values, count)
+            guard components.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("annotation color") }
+            return components
+        }
+        func paint(_ components: [Double], stroke: Bool = false) throws -> String {
+            guard !components.isEmpty else { return "" }
+            let op = components.count == 1 ? "g" : (components.count == 3 ? "rg" : "k")
+            return try components.map { try numberString($0) }.joined(separator: " ") + " " + (stroke ? op.uppercased() : op) + "\n"
+        }
+        let tint = try color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
+        let fill = try color("IC", default: [])
+        var width = 1.0
+        var dash: List?
+        var dashed = false
+        if has(item, "BS") {
+            let style = try require(dict(item, "BS"))
+            let type = try has(style, "S") ? require(name(style, "S")) : "S"
+            guard type == "S" || type == "D" else { throw PDFUnsupported("border style") }
+            width = try scalar(style, "W", 1)
+            dashed = type == "D"
+            if dashed, has(style, "D") { dash = try require(list(style, "D")) }
+        } else if has(item, "Border") {
+            let border = try require(list(item, "Border"))
+            width = try number(border, 2)
+            if CGPDFArrayGetCount(border) == 4 {
+                guard CGPDFArrayGetArray(border, 3, &dash) else { throw PDFUnsupported("border dash") }
+                dashed = true
+            }
+        }
+        guard (0...1000).contains(width) else { throw PDFUnsupported("border width") }
+        let stroke = !tint.isEmpty && width > 0
+        var body = try paint(tint, stroke: true) + paint(fill) + "\(numberString(width)) w 1 J 1 j\n"
+        if dashed {
+            let count = dash.map(CGPDFArrayGetCount) ?? 1
+            guard (1...32).contains(count) else { throw PDFUnsupported("dash size") }
+            let lengths = try dash.map { try numbers($0, count) } ?? [3]
+            guard lengths.allSatisfy({ (0.01...10000).contains($0) }) else { throw PDFUnsupported("dash") }
+            body += try "[" + lengths.map { try numberString($0) }.joined(separator: " ") + "] 0 d\n"
+        }
+        var remaining = 65536
+        func points(_ array: List?, minimum: Int) throws -> [CGPoint] {
+            let a = try require(array)
+            let n = CGPDFArrayGetCount(a)
+            guard n.isMultiple(of: 2), n / 2 >= minimum, n / 2 <= remaining else { throw PDFUnsupported("point list") }
+            remaining -= n / 2
+            return try stride(from: 0, to: n, by: 2).map { i in
+                if i.isMultiple(of: 512) { try Task.checkCancellation() }
+                return try CGPoint(x: number(a, i), y: number(a, i + 1))
+            }
+        }
+        func path(_ vertices: [CGPoint], closed: Bool) throws -> String {
+            var result = ""
+            for (i, point) in vertices.enumerated() {
+                result += try pointString(point) + (i == 0 ? " m " : " l ")
+            }
+            if closed { result += "h " }
+            return result
+        }
+        let finish = fill.isEmpty ? (stroke ? "S" : "n") : (stroke ? "B" : "f")
+        switch kind {
+        case "FreeText":
+            guard !has(item, "RC"), !has(item, "DS"), !has(item, "CL"), !has(item, "RD"),
+                  try scalar(item, "Rotate", 0) == 0, try scalar(item, "Q", 0) == 0 else {
+                throw PDFUnsupported("complex free text")
+            }
+            let style = try Self.textStyle(item)
+            let text = try replacement ?? require(string(item, "Contents", limit: 32768))
+            if has(item, "C"), !tint.isEmpty {
+                body += try paint(tint) + "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re f\n"
+            }
+            if width > 0 {
+                let inset = box.insetBy(dx: width / 2, dy: width / 2)
+                guard !inset.isEmpty else { throw PDFUnsupported("text border") }
+                body += try paint(style.color, stroke: true)
+                body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re S\n"
+            }
+            let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
+            let appearance = try TextAppearance(text: text, box: CGRect(origin: .zero, size: box.size),
+                pageToUser: transform, requested: style.size == 0 ? 12 : style.size, shrink: style.size == 0)
+            body += try paint(style.color) + appearance.paths
+        case "Square", "Circle", "Link":
+            let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : Array(repeating: width / 2, count: 4)
+            guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2], box.height > d[1] + d[3] else {
+                throw PDFUnsupported("shape inset")
+            }
+            let inset = CGRect(x: box.minX + d[0], y: box.minY + d[1],
+                               width: box.width - d[0] - d[2], height: box.height - d[1] - d[3])
+            if kind == "Circle" { body += try ellipsePath(inset) }
+            else { body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
+            body += " " + finish
+        case "Line", "PolyLine", "Polygon":
+            let closed = kind == "Polygon"
+            let vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
+            guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
+            body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
+            if has(item, "LE"), stroke, !closed {
+                let ends = try require(list(item, "LE"))
+                guard CGPDFArrayGetCount(ends) == 2 else { throw PDFUnsupported("line endings") }
+                body += "\n[] 0 d\n"
+                for i in 0...1 {
+                    var raw: UnsafePointer<CChar>?
+                    guard CGPDFArrayGetName(ends, i, &raw), let raw else { throw PDFUnsupported("line end") }
+                    let style = String(cString: raw)
+                    if style == "None" { continue }
+                    guard style == "OpenArrow" || style == "ClosedArrow" else { throw PDFUnsupported("line end style") }
+                    let tip = i == 0 ? vertices[0] : vertices[vertices.count - 1]
+                    let from = i == 0 ? vertices[1] : vertices[vertices.count - 2]
+                    let wings = arrowWings(from: from, to: tip, width: width)
+                    guard wings.count == 2 else { throw PDFUnsupported("degenerate line") }
+                    let solid = style == "ClosedArrow"
+                    body += try path([wings[0], tip, wings[1]], closed: solid) + (solid ? finish : "S") + "\n"
+                }
+            }
+        case "Ink":
+            let ink = try require(list(item, "InkList"))
+            let count = CGPDFArrayGetCount(ink)
+            guard (1...4096).contains(count) else { throw PDFUnsupported("ink strokes") }
+            for i in 0..<count {
+                var line: List?
+                guard CGPDFArrayGetArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
+                var vertices = try points(line, minimum: 1)
+                if vertices.count == 1 { vertices.append(vertices[0]) }
+                body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")
+            }
+        case "Text":
+            body += try paint(tint) + "0 G 1 w \(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re B\n"
+            for fraction in [0.3, 0.5, 0.7] {
+                let y = box.minY + box.height * fraction
+                body += try path([CGPoint(x: box.minX + box.width * 0.2, y: y),
+                                  CGPoint(x: box.maxX - box.width * 0.2, y: y)], closed: false) + "S\n"
+            }
+        case "Highlight", "Underline", "StrikeOut", "Squiggly":
+            let quads = try points(list(item, "QuadPoints"), minimum: 4)
+            guard quads.count.isMultiple(of: 4), !tint.isEmpty else { throw PDFUnsupported("markup") }
+            body += try paint(tint)
+            for i in stride(from: 0, to: quads.count, by: 4) {
+                let a = quads[i], b = quads[i + 1], c = quads[i + 2], d = quads[i + 3]
+                // Readers use both perimeter order and paired, parallel edges.
+                let dx = b.x - a.x, dy = b.y - a.y
+                let paired = dx * (d.x - c.x) + dy * (d.y - c.y) > 0
+                let lower = paired ? (c, d) : (a, b)
+                let upper = paired ? (a, b) : (d, c)
+                if kind == "Highlight" {
+                    body += try path([upper.0, upper.1, lower.1, lower.0], closed: true)
+                } else if kind == "StrikeOut" {
+                    func mid(_ p: CGPoint, _ q: CGPoint) -> CGPoint { CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2) }
+                    body += try path([mid(upper.0, lower.0), mid(upper.1, lower.1)], closed: false)
+                } else if kind == "Underline" {
+                    body += try path([lower.0, lower.1], closed: false)
+                } else {
+                    body += try squiggle(from: lower.0, to: lower.1, remaining: &remaining)
+                }
+            }
+            body += kind == "Highlight" ? "f" : "S"
+        default: throw PDFUnsupported("missing appearance for \(kind)")
+        }
+        operations = Data((body + "\n").utf8)
+    }
+}

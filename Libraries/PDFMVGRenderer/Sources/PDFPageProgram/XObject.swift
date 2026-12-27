@@ -155,16 +155,27 @@ extension Interpreter {
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
             guard let appearance = try annotationAppearance(item, printing: printing) else { continue }
             state = State()
-            state.ctm = appearance.transform.concatenating(geometry.userToPage)
-            try object(appearance.normal, nil, 0)
+            switch appearance {
+            case .form(let stream, _, let transform):
+                state.ctm = transform.concatenating(geometry.userToPage)
+                try object(stream, nil, 0)
+            case .generated(let drawing):
+                var t = geometry.userToPage
+                state.ctm = t
+                state.fill = .solid(try SRGBA(0, 0, 0, drawing.alpha))
+                state.stroke = state.fill
+                commands.append(.save)
+                commands.append(.clip(try GraphicsCG.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
+                try run(drawing.operations, nil, depth: 1)
+                commands.append(.restore)
+            }
         }
     }
 }
 
-struct AnnotationAppearance {
-    let normal: Stream
-    let state: String?
-    let transform: CGAffineTransform
+enum AnnotationAppearance {
+    case form(Stream, String?, CGAffineTransform)
+    case generated(GeneratedAppearance)
 }
 
 func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppearance? {
@@ -172,11 +183,18 @@ func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppe
     if printing {
         guard flags & 6 == 4 else { return nil }
     } else if flags & 0x22 != 0 { return nil }
+    if name(item, "Subtype") == "Popup", !has(item, "AP") { return nil }
     if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
         try number(border, 2) == 0
     {
         return nil
     }
+    guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "BM") else {
+        throw PDFUnsupported("annotation visibility or blending")
+    }
+    if !has(item, "AP") { return .generated(try GeneratedAppearance(item)) }
+    // An explicit appearance carries its own opacity. CA is used only
+    // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
     // Never guess the selected state or execute a widget action.
     let ap = dict(item, "AP")
@@ -186,8 +204,7 @@ func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppe
         selected = stream(states, key)
         stateName = key
     }
-    guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "CA"), !has(item, "BM"),
-        let normal = selected, let d = CGPDFStreamGetDictionary(normal),
+    guard let normal = selected, let d = CGPDFStreamGetDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
     let values = try numbers(list(item, "Rect"), 4)
@@ -200,5 +217,5 @@ func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppe
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
         .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
         .translatedBy(x: -mapped.minX, y: -mapped.minY)
-    return AnnotationAppearance(normal: normal, state: stateName, transform: transform)
+    return .form(normal, stateName, transform)
 }

@@ -6,7 +6,7 @@ extension PDFObjectStore {
     /// The normal appearance is fitted to Rect by the PDF viewer. Translate
     /// only page-space geometry so authored appearance streams stay untouched.
     func movedAnnotation(_ fields: PDFDictionary, by delta: CGSize, pageToUser map: CGAffineTransform,
-                         size: CGSize) throws -> Data {
+                         size: CGSize, appearance: Data?) throws -> Data {
         guard delta.width.isFinite, delta.height.isFinite, delta != .zero,
               fields["A"] == nil, fields["AA"] == nil, fields["IRT"] == nil,
               fields["Path"] == nil, fields["Measure"] == nil else {
@@ -52,6 +52,10 @@ extension PDFObjectStore {
         }
 
         var patch = ["Rect": try translate(require(fields["Rect"]), key: "Rect")]
+        if let appearance {
+            patch["AP"] = appearance
+            if kind == "FreeText" { patch["SynomancerGenerated"] = Data("1".utf8) }
+        }
         for key in ["QuadPoints", "CL", "Vertices", "L"] {
             if let value = fields[key] { patch[key] = try translate(value, key: key) }
         }

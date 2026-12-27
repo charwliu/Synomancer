@@ -27,13 +27,18 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
             guard let appearance = try annotationAppearance(item, printing: true) else { continue }
-            let fields = try store.dictionary(items[i])
-            let ap = try store.dictionary(require(fields["AP"]))
-            var normal = try require(ap["N"])
-            if let key = appearance.state { normal = try require(store.dictionary(normal)[key]) }
-            let form = try require(normal.reference)
-            guard try store.dictionary(normal)["Subtype"]?.name == "Form" else { throw PDFUnsupported("print form") }
-            forms.append((form, appearance.transform))
+            switch appearance {
+            case .generated(let drawing):
+                forms.append((try drawing.write(to: store), .identity))
+            case .form(_, let state, let transform):
+                let fields = try store.dictionary(items[i])
+                let ap = try store.dictionary(require(fields["AP"]))
+                var normal = try require(ap["N"])
+                if let key = state { normal = try require(store.dictionary(normal)[key]) }
+                let form = try require(normal.reference)
+                guard try store.dictionary(normal)["Subtype"]?.name == "Form" else { throw PDFUnsupported("print form") }
+                forms.append((form, transform))
+            }
         }
         var patch = ["Annots": Data("[]".utf8)]
         if !forms.isEmpty {

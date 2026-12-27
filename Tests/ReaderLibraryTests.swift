@@ -8573,6 +8573,35 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkPDFSave(in root: URL) async throws {
+        let imported = root.appending(path: "No appearance.pdf")
+        let raw = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 250] /Resources <<>> /Contents 6 0 R /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 40 80 100] /C [1 0 0] /F 4 >>",
+            "<< /Type /Annot /Subtype /FreeText /Rect [15 115 175 190] /Contents (Note) /DA (/Helv 12 Tf 0 g) /F 4 >>",
+            "<< /Length 4 >>\nstream\nq Q\nendstream"
+        ])
+        try raw.write(to: imported)
+        let session = try await ReaderLibrary.openDirect(ReaderImportSource(imported), storage: root.appending(path: "No AP"))
+        let editor = try PDFEditingDocument(data: raw)
+        try await editor.apply([
+            .init(page: 1, action: .move(index: 0, by: CGSize(width: 10, height: 15))),
+            .init(page: 1, action: .comment(index: 1, text: "保存后重开"))
+        ], expected: editor.revision)
+        let changed = await editor.data
+        _ = try await session.library.saveReadingPDF(changed, book: session.book, revisionID: nil, pageCount: 1,
+                                                    replacing: raw)
+        let newBytes = try Data(contentsOf: imported)
+        precondition(newBytes == changed && newBytes.starts(with: raw))
+        let checked = try await PDFReadingDocument(data: newBytes).annotations(1)
+        precondition(checked[0].bounds == CGRect(x: 20, y: 165, width: 70, height: 60))
+        precondition(checked[1].contents == "保存后重开")
+        let crossCheck = try expect(PDFDocument(data: newBytes))
+        let written = try expect(crossCheck.page(at: 0)).annotations
+        precondition(written.count == 2 && written.allSatisfy(\.hasAppearanceStream))
+        print("Saved imported PDF shapes and Chinese comments with standard normal appearances")
+
         let url = root.appending(path: "Original.pdf")
         try makePDF(url, pages: 1)
         let original = try Data(contentsOf: url)
