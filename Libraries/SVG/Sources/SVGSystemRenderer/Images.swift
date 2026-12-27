@@ -173,8 +173,17 @@ extension Planner {
                 extent >= 1 && abs(low - low.rounded()) <= extent.ulp
                     && abs(high - high.rounded()) <= extent.ulp
             }
+            // Only exact integral spans establish a rational tie. For those,
+            // a pixel center hits an internal boundary iff the reduced
+            // source/destination ratio has an even numerator.
+            func hasTie(_ source: Int, _ extent: CGFloat) -> Bool {
+                guard let count = Int(exactly: extent), count > 0 else { return false }
+                return source.trailingZeroBitCount > count.trailingZeroBitCount
+            }
             if integralEdges(bounds.minX, bounds.maxX, bounds.width),
-               integralEdges(bounds.minY, bounds.maxY, bounds.height) { return false }
+               integralEdges(bounds.minY, bounds.maxY, bounds.height),
+               !hasTie(image.width, device.a == 0 ? bounds.height : bounds.width),
+               !hasTie(image.height, device.a == 0 ? bounds.width : bounds.height) { return false }
         }
         // Integral edges remove the coverage calculation, not the need to
         // interpolate between texels. A single texel has no transitions.
@@ -226,8 +235,18 @@ extension Planner {
                     let color: SIMD4<Double>
                     if nearest {
                         // Clamp partially covered pixels whose centers lie outside the image.
-                        let i = Int(min(size.width - 1, max(0, p.x)))
-                        let j = Int(min(size.height - 1, max(0, p.y)))
+                        // Subtract the origin before division to preserve exact ties.
+                        let source: CGPoint
+                        if aligned {
+                            let dx = x + 0.5 - map.tx, dy = y + 0.5 - map.ty
+                            source = map.a == 0 ? CGPoint(x: dy / map.b, y: dx / map.c)
+                                : CGPoint(x: dx / map.a, y: dy / map.d)
+                        } else {
+                            source = p
+                        }
+                        // Equidistant texels use the lower source index.
+                        let i = Int(min(size.width - 1, max(0, ceil(source.x) - 1)))
+                        let j = Int(min(size.height - 1, max(0, ceil(source.y) - 1)))
                         color = sample(i, j)
                     } else {
                         let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))

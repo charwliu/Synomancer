@@ -195,7 +195,11 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
             case DRAWTAG_FILL_IMAGE:
             {
                 info[di] = draw_flags;
-                Transform inv = transform_inverse(transform);
+                // Keep diagonal nearest transforms in forward form. Inverting
+                // translation separately can move a texel tie across its edge.
+                bool nearestPad = ((scene[dd + 2u] >> 8u) & 0x3fu) == 0u;
+                bool diagonal = all(transform.matrx.yz == 0.0f);
+                Transform inv = nearestPad && diagonal ? transform : transform_inverse(transform);
                 info[di + 1u] = as_type<uint>(inv.matrx.x);
                 info[di + 2u] = as_type<uint>(inv.matrx.y);
                 info[di + 3u] = as_type<uint>(inv.matrx.z);

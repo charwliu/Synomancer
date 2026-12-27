@@ -373,11 +373,35 @@ final class ComparisonTests: XCTestCase {
         [0, 64, 64, 64], [160, 160, 160, 160], [32, 0, 0, 32],
     ]
 
+    private static let twoByTwoBitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+
+    func testNearestImageTexelBoundaries() async throws {
+        let bitmap = Self.twoByTwoBitmap
+        let texels: [[UInt8]] = [
+            [128, 0, 0, 128], [0, 255, 0, 255],
+            [0, 0, 255, 255], [255, 255, 255, 255]
+        ]
+        // The middle row and column are equidistant. Choose the first texel.
+        // Include a crop crossing both boundaries and a one-pixel reduction.
+        for size in [1, 3, 5, 7, 9, 11] {
+            var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+            for y in 0..<size {
+                for x in 0..<size {
+                    let index = (y > size / 2 ? 2 : 0) + (x > size / 2 ? 1 : 0)
+                    let start = ((8 + y) * 48 + 8 + x) * 4
+                    expected[start..<(start + 4)] = texels[index][...]
+                }
+            }
+            let frame = "x='8' y='8' width='\(size)' height='\(size)' image-rendering='crisp-edges'"
+            try await checkImagePlacement(frame, bitmap: bitmap, expected: expected)
+        }
+    }
+
     func testFractionalNearestImageCoverage() async throws {
         // Pixel centers select a single texel. Only the outer edges
         // attenuate its premultiplied channels, including alpha.
-        for shift in [0.25, 0.75] {
-            let indices = shift == 0.25 ? [0, 1, 2, 2] : [0, 0, 1, 2]
+        for shift in [0.25, 0.5, 0.75] {
+            let indices = shift < 0.5 ? [0, 1, 2, 2] : [0, 0, 1, 2]
             let coverage = [1 - shift, 1, 1, shift]
             var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
             for y in 0..<4 {
@@ -1395,7 +1419,7 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testShearedUnitImage() async throws {
-        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        let bitmap = Self.twoByTwoBitmap
         // x' = x + y/2. The row centers shift by 1/4 and 3/4.
         // The edge trapezoids cover (3/4, 1/4) then (1/4, 3/4).
         // Center pixels interpolate the two premultiplied row colors.
@@ -1470,7 +1494,7 @@ final class ComparisonTests: XCTestCase {
 
     private func checkImageFrame(width: Int, height: Int, dx: Double, dy: Double) async throws {
         let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(width)' height='\(height)'"
-        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        let bitmap = Self.twoByTwoBitmap
         func sample(_ i: Int, length: Int, shift: Double) -> (weight: Double, coverage: Double) {
             if length == 32 {
                 let t = max(0, min(1, (Double(i) + 0.5 - 16) / 16))
@@ -1541,7 +1565,7 @@ final class ComparisonTests: XCTestCase {
 
     func testIntegralImageMagnification() async throws {
         // Red has alpha 128. Green, blue and white are opaque.
-        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        let bitmap = Self.twoByTwoBitmap
         // The two texel centers land at 16 and 32. A unit pixel has
         // footprint 1/16 of the distance between them on either axis.
         func fraction(_ pixel: Int) -> Double {
@@ -1584,7 +1608,7 @@ final class ComparisonTests: XCTestCase {
 
     func testAxisImageSubregionCoverage() async throws {
         // 2x2 texels: half-alpha red and opaque green over blue and white.
-        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        let bitmap = Self.twoByTwoBitmap
         let placement = "x='8.25' y='6.5' width='32' height='24' preserveAspectRatio='none'"
         let variants: [(String, (Int, Int) -> Int)] = [
             ("matrix(1 0 0 1 0 0)", { x, y in y * 48 + x }),
