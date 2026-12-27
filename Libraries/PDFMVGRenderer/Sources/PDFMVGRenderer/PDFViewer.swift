@@ -22,6 +22,7 @@ import UniformTypeIdentifiers
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var showCorrections = false
+    @State private var showPages = false
     @State private var showOutline = false
     @State private var showAnnotations = false
 
@@ -117,6 +118,11 @@ import UniformTypeIdentifiers
                 ViewerCorrections(model: model, editor: editor, page: model.displayPage)
             }
         }
+        .sheet(isPresented: $showPages) {
+            if let revision = model.current {
+                ViewerPages(revision: revision, current: model.displayPage) { model.jump = $0 }
+            }
+        }
         .sheet(isPresented: $showOutline) {
             if let revision = model.current {
                 ViewerOutline(reader: revision.reader) { model.jump = $0 }
@@ -147,7 +153,15 @@ import UniformTypeIdentifiers
                     Label("Previous page", systemImage: "chevron.left")
                 }
                 .disabled(model.displayPage <= 1)
-                Text("\(model.displayPage) / \(revision.reader.count)").monospacedDigit()
+                Button {
+                    showPages = true
+                } label: {
+                    HStack {
+                        Image(systemName: "square.grid.2x2")
+                        Text(verbatim: revision.numbering.title(model.displayPage) + " / " + String(revision.reader.count))
+                            .monospacedDigit().lineLimit(1).frame(maxWidth: 180)
+                    }
+                }.help("Browse pages or go to a page")
                 Button {
                     model.jump = model.displayPage + 1
                 } label: {

@@ -36,6 +36,7 @@ struct ViewerRevision: Sendable {
     let editor: PDFEditingDocument?
     let renderer: PDFMetalDocument
     let sizes: [CGSize]
+    let numbering: ViewerNumbering
     let copy: PDFCopy
     let canUndo, canRedo: Bool
 
@@ -67,6 +68,7 @@ struct ViewerRevision: Sendable {
         if let editor, id != (await editor.revision) { throw PDFUnsupported("stale revision") }
         return Self(
             id: id, reader: reader, editor: editor, renderer: renderer, sizes: sizes,
+            numbering: ViewerNumbering(count: reader.count, labels: await reader.pageLabels()),
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 

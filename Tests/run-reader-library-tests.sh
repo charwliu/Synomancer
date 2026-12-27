@@ -51,6 +51,8 @@ source Tests/build-ebook-modules.sh
 module_dir="$build_dir/EBook"
 module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
 build_ebook_modules "$module_dir" "${module_flags[@]}"
+build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDFLabelCore.a")
 for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")

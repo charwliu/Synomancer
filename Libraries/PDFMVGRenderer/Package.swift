@@ -8,11 +8,11 @@ let package = Package(
         .library(name: "PDFMVGRenderer", targets: ["PDFMVGRenderer"]),
         .library(name: "PDFPageProgram", targets: ["PDFPageProgram"])
     ],
-    dependencies: [.package(path: "../GraphicsCore"), .package(path: "../MVG")],
+    dependencies: [.package(path: "../PDF"), .package(path: "../GraphicsCore"), .package(path: "../MVG")],
     targets: [
         .target(name: "PDFObjectStore"),
         .target(name: "PDFPageProgram", dependencies: [
-            "PDFObjectStore",
+            "PDFObjectStore", .product(name: "PDFLabelCore", package: "PDF"),
             "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),

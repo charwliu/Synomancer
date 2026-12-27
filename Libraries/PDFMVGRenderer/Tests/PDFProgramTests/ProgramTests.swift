@@ -496,6 +496,28 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.map(\.text),["ABC","D"])
     }
 
+    @MainActor func testPrintedPageNavigation() async throws {
+        for (spec, expected) in [
+            ("/S /R /St 9", ["IX", "X"]),
+            ("/S /a /St 26", ["z", "aa"]),
+            ("/S /A /St 28", ["BB", "CC"]),
+            ("/P <FEFF7B2C> /S /D /St 8", ["第8", "第9"]),
+            ("/P (Plate)", ["Plate", "Plate"]),
+            ("/S /r /St 0", []),
+        ] {
+            let data = fixture("", second: "", catalog: "/PageLabels << /Nums [0 << \(spec) >>] >>")
+            let labels = try await PDFReadingDocument(data: data).pageLabels()
+            XCTAssertEqual(labels, expected)
+        }
+        let numbering = ViewerNumbering(count: 4, labels: ["iv", "iv", "1", ""])
+        XCTAssertEqual(numbering.matches(" iv "), [1, 2])
+        XCTAssertEqual(numbering.matches("1"), [1, 3])
+        XCTAssertEqual(numbering.matches("4"), [4])
+        XCTAssertEqual(numbering.matches("0"), [])
+        XCTAssertEqual(numbering.title(2), "iv · 2")
+        XCTAssertEqual(numbering.title(4), "4")
+    }
+
     @MainActor func testLabelsFollowSourcePages() async throws {
         let data = fixture("", second:"", catalog:"/PageLabels << /Nums [0 << /S /r /St 5 /P (test) >>] >>")
         let editor = try PDFEditingDocument(data:data)
@@ -503,6 +525,8 @@ final class ProgramTests: XCTestCase {
         try await editor.organize(.duplicate,page:1,expected:editor.revision)
         try await editor.organize(.insertBlank,page:2,expected:editor.revision)
         let saved = await editor.data
+        let labelsAfterEditing = try await PDFReadingDocument(data: saved).pageLabels()
+        XCTAssertEqual(labelsAfterEditing, ["testvi", "testvi", "3", "testv"])
         let provider = try XCTUnwrap(CGDataProvider(data:saved as CFData))
         let doc = try XCTUnwrap(CGPDFDocument(provider))
         let labels = try XCTUnwrap(dict(try XCTUnwrap(doc.catalog),"PageLabels"))

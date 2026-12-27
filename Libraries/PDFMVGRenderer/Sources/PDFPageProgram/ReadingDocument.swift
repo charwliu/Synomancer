@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFLabelCore
 
 public enum PDFOpenError: Error, Equatable {
     case passwordRequired, incorrectPassword
@@ -45,6 +46,11 @@ public actor PDFReadingDocument {
             throw PDFUnsupported("page index")
         }
         return page
+    }
+
+    /// Invalid optional numbering must not prevent reading the document.
+    public func pageLabels() -> [String] {
+        (try? PDFPageLabels.display(in: document)) ?? []
     }
 
     public func geometry(_ number: Int) throws -> PageGeometry { try PageGeometry(source(number)) }

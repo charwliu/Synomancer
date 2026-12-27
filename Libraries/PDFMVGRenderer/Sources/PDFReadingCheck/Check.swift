@@ -31,6 +31,8 @@ import PDFPageProgram
                 }
                 previous = page
             }
+            let labels = await doc.pageLabels()
+            print("page labels", labels.count)
             let outline = try await doc.outline()
             print("outline", outline.count, "resolved", outline.filter { $0.link != nil }.count)
             let hits = try await doc.find(term)
@@ -88,7 +90,7 @@ import PDFPageProgram
                 try await editor.save(to: dest, expected: editor.revision)
                 let edited = try PDFReadingDocument(data: Data(contentsOf: dest))
                 let updated = try await edited.annotations(page.number)
-                guard try await edited.outline() == outline,
+                guard await edited.pageLabels() == labels, try await edited.outline() == outline,
                     updated.count == old.count + 4, updated.last?.contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
                     updated[old.count + 2].bounds == items[old.count + 2].bounds.offsetBy(dx: 7, dy: 9),
                     try await edited.text(page.number).text == page.text
