@@ -8,6 +8,8 @@ import SVG
 package struct EBookPageArtwork: Sendable {
     package enum Command: Sendable {
         case save, restore
+        case beginGroup(CGRect, CGFloat, CGBlendMode)
+        case endGroup
         case clip([PathElement2D])
         case transform(CGAffineTransform)
         case fill(SRGBA, CGRect)
@@ -24,6 +26,14 @@ package struct EBookPageArtwork: Sendable {
 
     package let bounds: CGRect
     package let paper: CGRect
+    // Only the balanced body between underlays and the search overlay is reusable.
+    package struct Body: Sendable {
+        package let page: Int
+        package let tableOnly: Bool
+        package let offset: CGFloat?
+        package let range: Range<Int>
+    }
+    package let body: Body?
     package let commands: [Command]
     package let resources: ResourceTable
     let hits: [Hit]
@@ -84,10 +94,10 @@ package struct EBookPageArtwork: Sendable {
             return id
         }
 
-        func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil) throws -> EBookPageArtwork {
+        func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
             let resources = try ResourceTable(scope: scope, images: Array(images.values), fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookPageArtwork(bounds: bounds, paper: paper, commands: commands, resources: resources, hits: hits)
+            return EBookPageArtwork(bounds: bounds, paper: paper, body: body, commands: commands, resources: resources, hits: hits)
         }
 
         private static let rgbaBitmapInfo =

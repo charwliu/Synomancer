@@ -75,6 +75,7 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
     }
 }
 
+@_spi(Reader) public typealias EBookFixedViewportRenderer = EBookArtworkRenderer<EBookFixedViewportSnapshot>
 @_spi(Reader) public typealias EBookFixedPageRenderer = EBookArtworkRenderer<EBookFixedPageSnapshot>
 @_spi(Reader) public typealias EBookTextPageRenderer = EBookArtworkRenderer<EBookTextPageSnapshot>
 @_spi(Reader) public typealias EBookTextSpreadRenderer = EBookArtworkRenderer<EBookTextSpreadSnapshot>

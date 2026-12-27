@@ -3,9 +3,11 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 import Metal
+import os
 @_spi(EBook) import MVG
 import SVGMVGRenderer
 import EBookRenderer
+import EBookLayout
 @_spi(Reader) import EBook
 
 /// Opt-in renderer for supported page snapshots. Pixel readback is used for the same image
@@ -13,7 +15,77 @@ import EBookRenderer
 @_spi(Reader) public struct EBookMetalPageRenderer: Sendable {
     private let renderer: MVGRenderer
 
-    public init(renderer: MVGRenderer) {
+    private let cache: BodyCache
+    public var statistics: Statistics { cache.state.withLock { $0.stats } }
+
+    public struct Statistics: Sendable {
+        public fileprivate(set) var hits = 0, misses = 0, bytes = 0, peakBytes = 0
+        public fileprivate(set) var readbacks = 0
+        public fileprivate(set) var readbackSeconds = 0.0
+    }
+
+    private struct BodyCache: Sendable {
+        struct Key: Hashable {
+            let scope: SIMD2<UInt64>
+            let page: Int
+            let tableOnly: Bool
+            let offset: CGFloat?
+        }
+        struct State {
+            var entries: [(key: Key, list: DisplayList, bytes: Int)] = []
+            var stats = Statistics()
+            var generation: UInt64 = 0
+        }
+        let state = OSAllocatedUnfairLock(initialState: State())
+        let limit: Int
+
+        func resolve(_ key: Key, bytes: Int, build: () throws -> DisplayList) throws -> DisplayList {
+            let (hit, generation) = state.withLock { state -> (DisplayList?, UInt64) in
+                if let i = state.entries.firstIndex(where: { $0.key == key }) {
+                    let entry = state.entries.remove(at: i)
+                    state.entries.append(entry)
+                    state.stats.hits += 1
+                    return (entry.list, state.generation)
+                }
+                state.stats.misses += 1
+                return (nil, state.generation)
+            }
+            if let hit { return hit }
+            let list = try build()
+            try Task.checkCancellation()
+            if bytes <= limit {
+                state.withLock { state in
+                    guard generation == state.generation, !state.entries.contains(where: { $0.key == key }) else { return }
+                    while state.stats.bytes > limit - bytes || state.entries.count >= 24 {
+                        state.stats.bytes -= state.entries.removeFirst().bytes
+                    }
+                    state.entries.append((key, list, bytes))
+                    state.stats.bytes += bytes
+                    state.stats.peakBytes = max(state.stats.peakBytes, state.stats.bytes)
+                }
+            }
+            return list
+        }
+    }
+
+    public func usage() async -> MVGUsage { await renderer.usage() }
+
+    public func trim() async {
+        cache.state.withLock {
+            $0.entries.removeAll()
+            $0.stats.bytes = 0
+            $0.generation &+= 1
+        }
+        await renderer.trim()
+    }
+
+    public static func makeDefault() throws -> Self {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw EBookFallbackReason.gpu }
+        return try Self(renderer: MVGRenderer(device: device))
+    }
+
+    public init(renderer: MVGRenderer, listBudget: Int = 8 << 20) {
+        cache = BodyCache(limit: max(0, listBudget))
         self.renderer = renderer
     }
 
@@ -32,6 +104,18 @@ import EBookRenderer
             let identity = try GraphicsCG.transform(CGAffineTransform.identity)
             try root.draw(list: record(snapshot.leading.surface), transform: identity, opacity: 1)
             try root.draw(list: record(snapshot.following.surface), transform: identity, opacity: 1)
+            return try root.finish()
+        }
+    }
+
+    public func render(_ snapshot: EBookFixedViewportSnapshot) async throws -> CGImage {
+        try await render(viewport: snapshot.viewport, nativeCoreText: false) {
+            let root = try viewportRecorder(crop: snapshot.viewport.crop)
+            for item in snapshot.placements {
+                let placement = CGAffineTransform(translationX: item.origin.x - item.page.crop.minX,
+                                                  y: item.origin.y - item.page.crop.minY)
+                try root.draw(list: record(item.page.surface), transform: GraphicsCG.transform(placement), opacity: 1)
+            }
             return try root.finish()
         }
     }
@@ -60,9 +144,53 @@ import EBookRenderer
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
                                        resources: snapshot.artwork.resources)
         try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
-        for command in snapshot.artwork.commands {
+        let art = snapshot.artwork
+        // Embedded bitmaps and nested SVGs can be replaced without changing the font scope.
+        // Do not retain their external resources under a text-only key.
+        if let body = art.body, !body.range.isEmpty, art.resources.images.isEmpty,
+           !art.commands.contains(where: { if case .svg = $0 { true } else { false } }) {
+            try replay(art.commands[..<body.range.lowerBound], into: recorder)
+            let commands = art.commands[body.range]
+            let key = BodyCache.Key(scope: art.resources.scope, page: body.page,
+                                    tableOnly: body.tableOnly, offset: body.offset)
+            var bytes = 512 + commands.count * MemoryLayout<EBookPageArtwork.Command>.stride
+            for command in commands {
+                switch command {
+                case .text(let blob, _):
+                    for run in blob.runs { bytes += 256 + run.glyphs.count * MemoryLayout<PositionedGlyph>.stride }
+                case .clip(let path), .fillPath(_, let path): bytes += path.count * MemoryLayout<PathElement2D>.stride
+                default: break
+                }
+            }
+            let list = try cache.resolve(key, bytes: bytes) {
+                let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: art.resources)
+                try replay(commands, into: inner)
+                return try inner.finish()
+            }
+            try recorder.draw(list: list, transform: GraphicsCG.transform(.identity), opacity: 1)
+            try replay(art.commands[body.range.upperBound...], into: recorder)
+        } else {
+            try replay(art.commands[...], into: recorder)
+        }
+        return try recorder.finish()
+    }
+
+    private func replay(_ commands: ArraySlice<EBookPageArtwork.Command>, into recorder: MVGRecorder) throws {
+        for command in commands {
             try Task.checkCancellation()
             switch command {
+            case .beginGroup(let bounds, let opacity, let mode):
+                let blend: MVGBlend = switch mode {
+                case .normal: .normal
+                case .multiply: .multiply
+                case .screen: .screen
+                case .overlay: .overlay
+                case .darken: .darken
+                case .lighten: .lighten
+                default: throw EBookFallbackReason.unsupported
+                }
+                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(bounds), opacity: Double(opacity), blend: blend))
+            case .endGroup: try recorder.endLayer()
             case .save: try recorder.save()
             case .restore: try recorder.restore()
             case .clip(let path): try recorder.clip(path, rule: .nonZero)
@@ -80,7 +208,6 @@ import EBookRenderer
             case .image(let id, let rect): try recorder.draw(image: id, in: GraphicsCG.rect(rect))
             }
         }
-        return try recorder.finish()
     }
 
     private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
@@ -99,10 +226,13 @@ import EBookRenderer
             let tile = try await renderer.render(compiled, request: request)
             try Task.checkCancellation()
             var pixels = Data(count: width * height * 4)
+            let start = CFAbsoluteTimeGetCurrent()
             pixels.withUnsafeMutableBytes { buffer in
                 tile.texture.getBytes(buffer.baseAddress!, bytesPerRow: width * 4,
                                       from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
             }
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
             let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             guard let provider = CGDataProvider(data: pixels as CFData), let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
                   let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,

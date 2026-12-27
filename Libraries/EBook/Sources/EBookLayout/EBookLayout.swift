@@ -546,6 +546,10 @@ public final class EBookLayout {
         public var inlineTables: [TablePage] = []
         /// @brief 吸纳自下一独立插图章节并绘制在当前页剩余栏位中的插图。
         fileprivate var followingIllustration: FollowingIllustration?
+
+        package var illustrationBounds: CGRect {
+            (image?.rect ?? .null).union(followingIllustration?.placement.rect ?? .null)
+        }
         /// @brief 承接在当前页剩余栏位中的下一章节开篇续排信息。
         public var continuation: Continuation?
         /// @brief 若跨栏插图的图注未在当前页排完，记录该图注在排版字符串中的结束偏移。
@@ -3374,36 +3378,69 @@ public final class EBookLayout {
         return true
     }
 
-    package func fixedArtwork(onPage index: Int, fillsPaper: Bool) throws -> EBookPageArtwork {
+    package func fixedArtwork(onPage index: Int, fillsPaper: Bool, selection: Range<Int>?, highlights: [Highlight],
+                              rubyMatch: EBookChapter.RubySearchMatch?) throws -> EBookPageArtwork {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         guard pages.indices.contains(index) else { throw EBookError.invalidIndex }
         let page = pages[index]
-        guard page.columns.isEmpty, page.table == nil, page.inlineTables.isEmpty,
+        guard page.table == nil, page.inlineTables.isEmpty,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               page.continuation == nil else { throw ArtworkError.unsupported }
         let bounds = CGRect(origin: .zero, size: page.size)
-        var builder = EBookPageArtwork.Builder()
+        var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
+        var fontIDs = Set<FontID>()
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
         let paper: CGRect
         if let fixed = page.fixedDrawing {
-            guard fixed.textLayers.isEmpty else { throw ArtworkError.unsupported }
+            let extractor = artworkFonts.makeExtractor()
             paper = fixed.rect
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: paper, transform: nil))
             builder.commands.append(.transform(fixed.transform))
             try builder.fill(CGColor(gray: 1, alpha: 1), in: CGRect(origin: .zero, size: fixed.page.size))
-            try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform) { reference, rect, svgElement, decodeSize, artwork in
+            try fixed.page.appendArtwork(to: &builder, pageTransform: fixed.transform, text: { address, output in
+                guard let column = fixed.textLayers[address] else { return }
+                try output.clip(CGPath(rect: column.bounds, transform: nil))
+                for line in column.lines {
+                    try Self.appendArtworkLine(line, baseline: line.baseline, vertical: line.mode != .horizontal,
+                                               scale: CGSize(width: 1, height: 1), source: artworkTextIndex, inlineOffsets: [],
+                                               extractor: extractor, builder: &output, fontIDs: &fontIDs)
+                }
+            }) { reference, rect, svgElement, decodeSize, artwork in
                 try appendArtworkImage(.init(reference: reference, rect: rect), to: &artwork,
                                        svgImageElement: svgElement, decodeSize: decodeSize)
             }
             builder.commands.append(.restore)
+            func overlay(_ range: Range<Int>, color: CGColor, underline: Bool) throws {
+                guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return }
+                for item in fixedSelection(range, columns: page.columns, drawing: fixed) {
+                    guard !item.clip.isEmpty else { continue }
+                    builder.commands.append(.save)
+                    try builder.clip(CGPath(rect: item.clip, transform: nil))
+                    if let path = item.pathClip { try builder.clip(path) }
+                    builder.commands.append(.transform(item.transform))
+                    let rect = underline ? underlineRect(item.rect, mode: writingMode) : item.rect
+                    if let warp = item.warp {
+                        let path = warp.outline(CGPath(rect: rect, transform: nil))
+                        builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(path)))
+                    } else { try builder.fill(color, in: rect) }
+                    builder.commands.append(.restore)
+                }
+            }
+            for mark in highlights { try overlay(mark.range, color: mark.ink, underline: mark.style == .underline) }
+            if let selection { try overlay(selection, color: LayoutDecoration.selectionInk, underline: false) }
+            if let rubyMatch {
+                for rect in rubySearchRects(for: rubyMatch, onPage: index) {
+                    try builder.fill(LayoutDecoration.selectionInk, in: rect)
+                }
+            }
         } else if let image = page.image, chapter.isFixedPage {
             paper = image.rect
             try appendArtworkImage(image, to: &builder)
         } else {
             throw ArtworkError.unsupported
         }
-        return try builder.finish(bounds: bounds, paper: paper)
+        return try builder.finish(bounds: bounds, paper: paper, fonts: fontIDs.isEmpty ? nil : artworkFonts.freeze(fontIDs))
     }
 
     private func appendArtworkImage(_ placement: ImagePlacement, to builder: inout EBookPageArtwork.Builder,
@@ -3435,11 +3472,15 @@ public final class EBookLayout {
     package func containsTableOrInlineArtwork(onPage index: Int) -> Bool {
         guard pages.indices.contains(index) else { return false }
         let page = pages[index]
-        if page.table != nil || !page.inlineTables.isEmpty { return true }
+        if page.table != nil || !page.inlineTables.isEmpty || page.image != nil || page.followingIllustration != nil
+            || !page.floatingImages.isEmpty || !page.spanningImages.isEmpty || !flowBoxFragments(onPage: index).isEmpty {
+            return true
+        }
         guard text.hasInlineDrawings else { return false }
         return page.columns.contains { column in
             column.lines.contains { line in
                 !text.attachments(in: line.layoutRange).isEmpty || !text.formulas(in: line.layoutRange).isEmpty
+                    || !text.rubies(in: line.layoutRange).isEmpty
             }
         }
     }
@@ -3460,16 +3501,24 @@ public final class EBookLayout {
         // chapter's writing mode or require a separate page rendering path.
         let verticalProse = writingMode != .horizontal
         let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
-        guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
-              page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
-              !page.columns.isEmpty || !tables.isEmpty,
-              page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
-              rubyMatch == nil || verticalProse,
-              flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
+        guard !chapter.isFixedPage, page.fixedDrawing == nil,
+              !page.columns.isEmpty || !tables.isEmpty || page.image != nil || page.followingIllustration != nil
+                || !page.floatingImages.isEmpty || !page.spanningImages.isEmpty,
+              page.continuation == nil || pairedChapter else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
+        // Preserve native stacking. Box edges are already split by the paginator.
+        for fragment in flowBoxFragments(onPage: index) {
+            if let background = fragment.background { try builder.fill(background, in: fragment.rect) }
+            for (path, color) in fragment.borderPaints {
+                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(path)))
+            }
+        }
         for table in tables { try appendTableGrid(table, viewport: tableViewport, to: &builder) }
+        for image in page.floatingImages {
+            try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
+        }
         func markupRects(_ range: Range<Int>, underline: Bool = false) -> [CGRect] {
             guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return [] }
             if let table = dedicated {
@@ -3487,6 +3536,7 @@ public final class EBookLayout {
         }
         let selectedRects = selection.map { markupRects($0) } ?? []
         for rect in selectedRects { try builder.fill(LayoutDecoration.selectionInk, in: rect) }
+        let bodyStart = builder.commands.count
         let columns: [Column]
         if let table = dedicated {
             builder.commands.append(.save)
@@ -3505,34 +3555,14 @@ public final class EBookLayout {
         // Ruby and combined text have local CTLine indices. Selection stays in chapter coordinates.
         func appendLine(_ row: Line, baseline: CGPoint, vertical: Bool, scale: CGSize,
                         source: TextIndexMap, inlineOffsets: Set<Int>) throws {
-            if let hb = row.hb {
-                var map = CGAffineTransform(a: scale.width, b: 0, c: 0, d: scale.height, tx: baseline.x, ty: baseline.y)
-                try EBookHBText.paint(hb, at: .zero) { path, ink in
-                    guard let transformed = path.copy(using: &map) else { throw ArtworkError.unsupported }
-                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(transformed)))
-                }
-                return
-            }
-            guard let line = row.line else { throw ArtworkError.unsupported }
-            let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
-            guard !paints.isEmpty else { return }
-            let transform = vertical
-                ? Affine2D(a: 0, b: scale.width, c: scale.height, d: 0, tx: baseline.x, ty: baseline.y)
-                : Affine2D(a: scale.width, b: 0, c: 0, d: -scale.height, tx: baseline.x, ty: baseline.y)
-            let blob = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf16)
-            guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
-            fontIDs.formUnion(blob.runs.map(\.font))
-            if let first = paints.first, paints.allSatisfy({ $0 == first }) {
-                builder.commands.append(.text(blob, first))
-            } else {
-                for (run, ink) in zip(blob.runs, paints) {
-                    builder.commands.append(.text(try TextBlob(drawingOnly: [run], fonts: blob.fonts), ink))
-                }
-            }
+            try Self.appendArtworkLine(row, baseline: baseline, vertical: vertical, scale: scale, source: source,
+                                       inlineOffsets: inlineOffsets, extractor: extractor, builder: &builder, fontIDs: &fontIDs)
         }
 
         lazy var layoutString = text.attributed.string as NSString
-        var hasInlineObjects = false
+        var hasInlineObjects = page.image != nil || page.followingIllustration != nil
+            || !page.spanningImages.isEmpty || !page.floatingImages.isEmpty
+        if let image = page.image { try appendArtworkImage(image, to: &builder) }
         var hasHBText = false
         for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
@@ -3551,7 +3581,7 @@ public final class EBookLayout {
                 try Task.checkCancellation()
                 let vertical = line.mode != .horizontal
                 guard !vertical || allowsVertical, !verticalProse || line.mode == columnMode,
-                      line.projection == nil, !line.isFloatingCaption else {
+                      line.projection == nil else {
                     throw ArtworkError.unsupported
                 }
                 var inlineOffsets = Set<Int>()
@@ -3560,7 +3590,7 @@ public final class EBookLayout {
                     let rubies = marks.isEmpty ? [] : rubyPlacements(on: line)
                     let groups = text.combinations(in: line.layoutRange)
                     let combined = groups.isEmpty ? [] : combinedPlacements(on: line)
-                    guard verticalProse || (marks.isEmpty && groups.isEmpty), vertical || groups.isEmpty,
+                    guard vertical || groups.isEmpty,
                           marks.count == rubies.count, groups.count == combined.count else { throw ArtworkError.unsupported }
                     inlineOffsets.formUnion(groups.map(\.layoutOffset))
                     // Core Text may include the following word joiner in the zero-width delegate run.
@@ -3627,6 +3657,12 @@ public final class EBookLayout {
             builder.commands.append(.restore)
         }
         if dedicated != nil { builder.commands.append(.restore) }
+        for image in page.spanningImages {
+            try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
+        }
+        if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
+        let body = EBookPageArtwork.Body(page: index, tableOnly: tableContent != nil,
+                                         offset: tableViewport?.offset, range: bodyStart..<builder.commands.count)
         if let rubyMatch {
             for rect in rubySearchRects(for: rubyMatch, onPage: index) {
                 let visible = tableViewport?.pageRect(rect) ?? rect
@@ -3635,7 +3671,7 @@ public final class EBookLayout {
         }
         guard hasHBText || !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
-        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)
+        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts, body: body)
         return (artwork, selectedRects, highlightRects)
     }
 
@@ -3660,13 +3696,45 @@ public final class EBookLayout {
         builder.commands.append(.restore)
     }
 
+    private static func appendArtworkLine(_ row: Line, baseline: CGPoint, vertical: Bool, scale: CGSize,
+                    source: TextIndexMap, inlineOffsets: Set<Int>,
+                                          extractor: any CoreTextGlyphExtractor, builder: inout EBookPageArtwork.Builder,
+                                          fontIDs: inout Set<FontID>) throws {
+        typealias ArtworkError = EBookPageArtwork.ArtworkError
+        if let hb = row.hb {
+            var map = CGAffineTransform(a: scale.width, b: 0, c: 0, d: scale.height, tx: baseline.x, ty: baseline.y)
+            try EBookHBText.paint(hb, at: .zero) { path, ink in
+                guard let transformed = path.copy(using: &map) else { throw ArtworkError.unsupported }
+                builder.commands.append(.fillPath(ink, try GraphicsCG.path(transformed)))
+            }
+            return
+        }
+        guard let line = row.line else { throw ArtworkError.unsupported }
+        let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
+        guard !paints.isEmpty else { return }
+        let transform = vertical
+            ? Affine2D(a: 0, b: scale.width, c: scale.height, d: 0, tx: baseline.x, ty: baseline.y)
+            : Affine2D(a: scale.width, b: 0, c: 0, d: -scale.height, tx: baseline.x, ty: baseline.y)
+        let blob = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf16)
+        guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
+        fontIDs.formUnion(blob.runs.map(\.font))
+        if let first = paints.first, paints.allSatisfy({ $0 == first }) {
+            builder.commands.append(.text(blob, first))
+        } else {
+            for (run, ink) in zip(blob.runs, paints) {
+                builder.commands.append(.text(try TextBlob(drawingOnly: [run], fonts: blob.fonts), ink))
+            }
+        }
+    }
+
     private static func artworkRunInks(_ line: CTLine, inlineOffsets: Set<Int>, vertical: Bool) throws -> [SRGBA] {
         try (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { return nil }
             let attributes = CTRunGetAttributes(run) as NSDictionary
             if attributes[kCTRunDelegateAttributeName] != nil {
-                // The glyph extractor skips delegates. Only skip runs whose ink has been captured as an inline object.
+                if attributes[EBookLayoutText.layoutOnly.rawValue] as? Bool == true { return nil }
+                // Delegates with visible inline ink must have a captured object.
                 let range = CTRunGetStringRange(run)
                 guard range.location >= 0, range.length > 0, range.length <= Int.max - range.location,
                       (range.location..<(range.location + range.length)).allSatisfy(inlineOffsets.contains)
@@ -3769,6 +3837,11 @@ public final class EBookLayout {
         let rect: CGRect
         let background: CGColor?
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
+
+        var borderPaints: [(path: CGPath, color: CGColor)] {
+            let corners = EBookBoxCorners(horizontal: [0, 0, 0, 0], vertical: [0, 0, 0, 0], size: rect.size)
+            return EBookBoxBorder.paints(for: borders, in: rect, corners: corners)
+        }
     }
 
     func flowBoxFragments(onPage index: Int) -> [FlowBoxFragment] {
@@ -3802,8 +3875,7 @@ public final class EBookLayout {
                 context.setFillColor(background)
                 context.fill(fragment.rect)
             }
-            let corners = EBookBoxCorners(horizontal: [0, 0, 0, 0], vertical: [0, 0, 0, 0], size: fragment.rect.size)
-            for (path, color) in EBookBoxBorder.paints(for: fragment.borders, in: fragment.rect, corners: corners) {
+            for (path, color) in fragment.borderPaints {
                 context.setFillColor(color)
                 context.addPath(path)
                 context.fillPath()
@@ -5880,6 +5952,8 @@ public final class EBookLayout {
  * 数学公式占位符及纵中横标记，同时隐藏浮动图注以构建主流排版副本 `flowText`。
  */
 private struct EBookLayoutText {
+    // Pure spacing or a separately painted float, caption or spanning image.
+    static let layoutOnly = NSAttributedString.Key("EBookLayoutOnlyMarker")
     /**
      * @brief 随正文流内联排布的插图附件元数据。
      */
@@ -6515,7 +6589,7 @@ private struct EBookLayoutText {
                 if start > 0, output.mutableString.character(at: start - 1) != 0x0a { output.append(boxLineFeed) }
                 let edge = output.length
                 let height = opening ? box.topSpace : box.bottomSpace
-                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal))
+                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal, layoutOnly: true))
                 if edit.sourceOffset == attributed.length || originalText.character(at: edit.sourceOffset) != 0x0a || opening {
                     output.append(boxLineFeed)
                 }
@@ -6548,7 +6622,7 @@ private struct EBookLayoutText {
                 floatingImages.append(item)
                 let index = min(edit.sourceOffset, attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
-                output.append(Self.marker(ascent: 0, advance: 0, mode: mode, attributes: style))
+                output.append(Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true, attributes: style))
             case .clearFloat(let side):
                 clearances.append(.clearance(start, side))
                 offset = edit.sourceRange.upperBound
@@ -6556,7 +6630,7 @@ private struct EBookLayoutText {
             case .spanningImage(var item):
                 item.offset = start
                 spanningImages.append(item)
-                output.append(Self.marker(ascent: 0, advance: 0, mode: mode))
+                output.append(Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true))
             case let .imageAlternative(value, inline, link, speech, usesDisplayedLabel):
                 let leading = inline && start > 0 && Self.needsSpace(nextTo: output.mutableString.character(at: start - 1))
                 let trailing = inline && edit.sourceOffset < originalText.length
@@ -6628,7 +6702,7 @@ private struct EBookLayoutText {
             if flowing == nil { flowing = NSMutableAttributedString(attributedString: output) }
             // Keep Core Text's indices aligned with the original layout while the caption is drawn in the float.
             let range = lower..<caption.end
-            let markerStyle = Self.marker(ascent: 0, advance: 0, mode: mode).attributes(at: 0, effectiveRange: nil)
+            let markerStyle = Self.marker(ascent: 0, advance: 0, mode: mode, layoutOnly: true).attributes(at: 0, effectiveRange: nil)
             let hidden = NSAttributedString(string: String(repeating: "\u{2060}", count: range.count), attributes: markerStyle)
             flowing?.replaceCharacters(in: NSRange(range), with: hidden)
         }
@@ -7256,12 +7330,14 @@ private struct EBookLayoutText {
      * @return 长度为 1 的占位符 `NSAttributedString`。
      */
     private static func marker(ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: EBookWritingMode,
+                               layoutOnly: Bool = false,
                                attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
         var style = attributes
         style[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
         style[.init(kCTVerticalFormsAttributeName as String)] = mode != .horizontal
         style.removeValue(forKey: EBookTypography.verticalDescenderLift)
         let metrics = AttachmentMetrics(ascent: ascent, descent: descent, advance: advance)
+        if layoutOnly { style[Self.layoutOnly] = true }
         style[.ebookAttachmentMetrics] = metrics
         style[.init(kCTRunDelegateAttributeName as String)] = metrics.makeDelegate()
         return NSAttributedString(string: "\u{fffc}", attributes: style)

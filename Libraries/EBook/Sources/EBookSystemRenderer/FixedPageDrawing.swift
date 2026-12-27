@@ -23,6 +23,18 @@ import SVGSystemRenderer
         }
     }
 
+    public func render(_ snapshot: EBookFixedViewportSnapshot) throws -> CGImage {
+        try render(viewport: snapshot.viewport) { canvas in
+            for item in snapshot.placements {
+                try Task.checkCancellation()
+                canvas.saveGState()
+                defer { canvas.restoreGState() }
+                canvas.translateBy(x: item.origin.x - item.page.crop.minX, y: item.origin.y - item.page.crop.minY)
+                try paint(item.page.surface, in: canvas)
+            }
+        }
+    }
+
     public func render(_ snapshot: EBookTextViewportSnapshot) throws -> CGImage {
         try render(viewport: snapshot.viewport) { canvas in
             for fragment in snapshot.fragments {
@@ -76,6 +88,14 @@ import SVGSystemRenderer
         for command in snapshot.artwork.commands {
             try Task.checkCancellation()
             switch command {
+            case .beginGroup(let bounds, let opacity, let blend):
+                canvas.saveGState()
+                canvas.setAlpha(opacity)
+                canvas.setBlendMode(blend)
+                canvas.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+            case .endGroup:
+                canvas.endTransparencyLayer()
+                canvas.restoreGState()
             case .save: canvas.saveGState()
             case .restore: canvas.restoreGState()
             case .clip(let path):

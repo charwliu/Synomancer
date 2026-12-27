@@ -53,12 +53,15 @@ import EBookLayout
         guard leading.isValid, following.isValid else { throw EBookError.invalidIndex }
         let leadingPage = leading.layout.pages[leading.index]
         guard !leading.tableOnly, !following.tableOnly,
-              let continuation = leadingPage.continuation, continuation.isChapterOpening,
+              let continuation = leadingPage.continuation,
               continuation.layout === following.layout, following.index == 0,
               leading.layout.writingMode == following.layout.writingMode,
               leadingPage.size == following.layout.pages[0].size,
               leading.layout.chapter.spineIndex < following.layout.chapter.spineIndex else { return nil }
-        var firstFrame = leadingPage.table?.frame ?? .null
+        var firstFrame = leadingPage.illustrationBounds
+        if let table = leadingPage.table { firstFrame = firstFrame.union(table.frame) }
+        for image in leadingPage.floatingImages { firstFrame = firstFrame.union(image.rect) }
+        for image in leadingPage.spanningImages { firstFrame = firstFrame.union(image.rect) }
         for column in leadingPage.columns { firstFrame = firstFrame.union(column.bounds) }
         for table in leadingPage.inlineTables { firstFrame = firstFrame.union(table.frame) }
         let secondFrame = continuation.frame

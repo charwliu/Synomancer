@@ -614,6 +614,50 @@ public struct EBookFixedPage {
             }
         }
 
+        // Reuse the native SVG placement, including the cluster slice and glyph orientation.
+        func appendArtwork(to builder: inout EBookPageArtwork.Builder) throws {
+            func append(_ paints: [Vector.Paint], to target: inout EBookPageArtwork.Builder) throws {
+                for paint in paints {
+                    switch paint.source {
+                    case .empty: continue
+                    case .color(let color):
+                        target.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), try GraphicsCG.path(paint.path)))
+                    default: throw EBookPageArtwork.ArtworkError.unsupported
+                    }
+                }
+            }
+            try append(strokesBelow + glyphFills, to: &builder)
+            if warp != nil {
+                for glyph in warpedGlyphs {
+                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(glyph.color), try GraphicsCG.path(glyph.path)))
+                }
+            } else if let hb {
+                var map = hb.axis.concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
+                try EBookHBText.paint(hb.row, at: .zero, cell: hb) { path, ink in
+                    guard let path = path.copy(using: &map) else { throw EBookPageArtwork.ArtworkError.unsupported }
+                    builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
+                }
+            } else {
+                // Bitmap glyphs cannot be detected after glyphOutlines has skipped them.
+                if let line {
+                    for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                        let attributes = CTRunGetAttributes(run) as NSDictionary
+                        guard let font = attributes[kCTFontAttributeName], CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(),
+                              !CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
+                        else { throw EBookPageArtwork.ArtworkError.unsupported }
+                    }
+                }
+                try glyphOutlines { path, attributes in
+                    let ink: CGColor
+                    if let value = attributes[kCTForegroundColorAttributeName], CFGetTypeID(value as CFTypeRef) == CGColor.typeID {
+                        ink = value as! CGColor
+                    } else { ink = CGColor(gray: 0, alpha: 1) }
+                    builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(ink), try GraphicsCG.path(path)))
+                }
+            }
+            try append(strokesAbove, to: &builder)
+        }
+
         /**
          * @brief 将定位文本（依次为下层描边、自定义填充、正文或变形字形、上层描边）绘制到图形上下文。
          *
@@ -1398,9 +1442,10 @@ public struct EBookFixedPage {
 
     /// Captures the static subset of the same ordered layers used by native drawing.
     func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: CGAffineTransform,
+                       text: ([Int], inout EBookPageArtwork.Builder) throws -> Void,
                        image: (EBookReference, CGRect, Bool, CGFloat?, inout EBookPageArtwork.Builder) throws -> Void) throws {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
-        func append(_ layers: [Layer], in range: Range<Int>, scale: CGFloat, skipping firstGroups: Int = 0,
+        func append(_ layers: [Layer], in range: Range<Int>, scale: CGFloat, prefix: [Int] = [], skipping firstGroups: Int = 0,
                     to builder: inout EBookPageArtwork.Builder) throws {
             var index = range.lowerBound
             while index < range.upperBound {
@@ -1409,12 +1454,15 @@ public struct EBookFixedPage {
                 let groupIndex = index == range.lowerBound ? firstGroups : 0
                 if layer.groupsStarting.indices.contains(groupIndex) {
                     let group = layer.groupsStarting[groupIndex]
-                    guard group.mask == nil, group.filter == nil, !group.isolated,
-                          group.blendMode == .normal, group.opacity == 1 else { throw ArtworkError.unsupported }
+                    guard group.mask == nil, group.filter == nil else { throw ArtworkError.unsupported }
+                    guard [.normal, .multiply, .screen, .overlay, .darken, .lighten].contains(group.blendMode)
+                    else { throw ArtworkError.unsupported }
                     let members = index..<(index + group.layers)
                     builder.commands.append(.save)
                     if let clip = group.clip { try builder.clip(clip) }
-                    try append(layers, in: members, scale: scale, skipping: groupIndex + 1, to: &builder)
+                    if group.isolated { builder.commands.append(.beginGroup(group.bounds, group.opacity, group.blendMode)) }
+                    try append(layers, in: members, scale: scale, prefix: prefix, skipping: groupIndex + 1, to: &builder)
+                    if group.isolated { builder.commands.append(.endGroup) }
                     builder.commands.append(.restore)
                     index = members.upperBound
                     continue
@@ -1425,6 +1473,10 @@ public struct EBookFixedPage {
                 if !layer.clip.isInfinite { try builder.clip(CGPath(rect: layer.clip, transform: nil)) }
                 if let clip = layer.paintClip { try builder.clip(clip) }
                 switch layer.content {
+                case .text, .inlineText:
+                    try text(prefix + [index - 1], &builder)
+                case .positionedText(let run), .graphicText(let run, _):
+                    try run.appendArtwork(to: &builder)
                 case let .fill(color, rect): try builder.fill(color, in: rect)
                 case .vector:
                     guard let scene = layer.svgArtwork else { throw ArtworkError.unsupported }
@@ -1443,14 +1495,15 @@ public struct EBookFixedPage {
                     let transform = embedded.transform
                     builder.commands.append(.transform(transform))
                     let density = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
-                    try append(embedded.layers, in: embedded.layers.indices, scale: scale * density, to: &builder)
+                    try append(embedded.layers, in: embedded.layers.indices, scale: scale * density, prefix: prefix + [index - 1], to: &builder)
                 default: throw ArtworkError.unsupported
                 }
                 builder.commands.append(.restore)
             }
         }
-        guard !usesBlending else { throw ArtworkError.unsupported }
+        if usesBlending { builder.commands.append(.beginGroup(CGRect(origin: .zero, size: size), 1, .normal)) }
         try append(layers, in: layers.indices, scale: pageTransform.a, to: &builder)
+        if usesBlending { builder.commands.append(.endGroup) }
         let paper = CGRect(origin: .zero, size: size).applying(pageTransform)
         builder.hits = try Self.staticHits(layers, parentClip: { paper.contains($0) },
                                             inverse: pageTransform.inverted())
@@ -1489,7 +1542,11 @@ public struct EBookFixedPage {
             switch layer.content {
             case .vector(let vector):
                 return pathHit(fill: vector.fill?.path, rule: vector.fillRule, stroke: vector.stroke?.path)
-            case .image(_, let rect): return { rect.contains($0) }
+            case .positionedText(let run), .graphicText(let run, _):
+                let (outline, transform) = run.cellOutline
+                let shape = FrozenHitPath(EBookSVGClips.map(outline, through: transform))
+                return { shape.path.contains($0) }
+            case .text(_, let rect, _), .inlineText(_, let rect), .image(_, let rect): return { rect.contains($0) }
             case .positionedImage(let image):
                 let inverse = image.transform.inverted(), rect = image.rect, clip = image.clip
                 return {
