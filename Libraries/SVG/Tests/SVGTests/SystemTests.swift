@@ -288,6 +288,41 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(c, 12, 22)[3], 0)
     }
 
+    func testImageFillBoxOriginSkipsUnusedResources() throws {
+        let scene = try document("""
+            <image href="missing.png" transform-box="fill-box" transform-origin="center" transform="scale(0)"/>
+            <image href="missing.png" width="0" height="8" transform-box="fill-box" transform="scale(2)"/>
+            <image href="missing.png" width="16" height="8" visibility="hidden"
+                   transform-box="content-box" transform-origin="center" transform="scale(2)"/>
+            """).scene(text: provider)
+        XCTAssertTrue(ids(scene).isEmpty)
+        XCTAssertEqual(scene.resources.imageBytes, 0)
+        XCTAssertNil(scene.hitTest(.init(x: 4, y: 4)))
+    }
+
+    func testImageFillBoxOriginSeparatesTargetFromInk() throws {
+        let doc = try document("""
+            <defs><image id="art" href="a.png" x="8" y="8" width="16" height="12"
+                         preserveAspectRatio="xMinYMax meet" transform-box="fill-box"
+                         transform-origin="center" transform="scale(2)" aria-label="Meet"/></defs>
+            <a href="#art"><use href="#art" x="4"/></a>
+            <image href="a.png" x="40" y="8" width="8" aria-label="Auto"
+                   style="transform-box: content-box" transform="scale(2)"/>
+            """, pixels: 128)
+        let table = ["art/a.png": SVGResource(bytes: try image(), revision: "1")]
+        let scene = try doc.scene(resources: table, text: provider)
+        XCTAssertEqual(scene.resources.imageBytes, 512)
+        XCTAssertEqual(scene.accessibility.map(\.bounds), [
+            Rect2D(origin: .init(x: 4, y: 2), size: .init(width: 32, height: 24)),
+            Rect2D(origin: .init(x: 40, y: 8), size: .init(width: 16, height: 8)),
+        ])
+        // The 2:1 image occupies only the bottom 16 rows of the first target.
+        XCTAssertNil(scene.hitTest(.init(x: 12, y: 6)))
+        XCTAssertEqual(scene.hitTest(.init(x: 12, y: 11))?.link, "#art")
+        XCTAssertNotNil(scene.hitTest(.init(x: 52, y: 14)))
+        XCTAssertNil(scene.hitTest(.init(x: 52, y: 17)))
+    }
+
     func testReusedImageLinkAccessibilityAndReplay() throws {
         let doc = try document("""
             <defs><image id="art" href="a.png" width="25%" height="50%"

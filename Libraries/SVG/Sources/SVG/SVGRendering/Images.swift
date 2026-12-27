@@ -175,20 +175,14 @@ extension SceneBuilder {
         return content
     }
 
-    /**
-     * @brief 解析并绘制 `<image>` 元素，生成图像命令、必要时的裁剪组、命中区域与无障碍标签。
-     *
-     * @param id `<image>` 元素在文档中的节点索引。
-     * @param shapes 当前元素的几何与长度解析器。
-     * @param world 当前元素到输出空间的累计仿射变换。
-     * @param instance 当前元素对应的场景实例标识。
-     * @param link 若元素位于 `<a>` 内则为其链接地址，否则为 `nil`。
-     * @param visible 是否输出图像绘制命令。隐藏图像仍可提供布局矩形。
-     * @return 图像的目标布局矩形；若宽或高为 0 而跳过绘制则返回 `nil`。
-     * @throws 当缺少 `href`、尺寸非法或图像解码/预算检查失败时抛出错误。
-     */
-    func image(_ id: Int, _ shapes: Shapes, world: Affine2D, instance: SVGInstance, link: String?,
-               visible: Bool) throws -> Rect2D? {
+    struct ImageLayout {
+        let target: Rect2D
+        let content: ImageContent?
+    }
+
+    /// Resolve the positioning rectangle before fitting or clipping the image.
+    /// Hidden images with explicit dimensions need no resource to contribute bounds.
+    func imageLayout(_ id: Int, _ shapes: Shapes, visible: Bool) throws -> ImageLayout? {
         let node = shapes.node
         guard let href = node.href else {
             if !visible { return nil }
@@ -207,7 +201,9 @@ extension SceneBuilder {
             try Rect2D(origin: Point2D(shapes.x("x"), shapes.y("y")),
                        size: Size2D(width: width, height: height).checked())
         }
-        if !visible, let w, let h { return try targetRect(width: w, height: h) }
+        if !visible, let w, let h {
+            return try ImageLayout(target: targetRect(width: w, height: h), content: nil)
+        }
         let image: ImageContent
         do { image = try imageResource(href, at: id, style: shapes.style) }
         catch SVGError.missingResource where !visible || !activeExternalDocuments.isEmpty { return nil }
@@ -218,8 +214,13 @@ extension SceneBuilder {
         let ratio = size.width / size.height
         let width = w ?? h.map { $0 * ratio } ?? size.width
         let height = h ?? (width / ratio)
-        let target = try targetRect(width: width, height: height)
-        if !visible || output.useGeometry != nil { return target }
+        return try ImageLayout(target: targetRect(width: width, height: height), content: image)
+    }
+
+    /// Hit testing follows the painted area. Accessibility follows the full target.
+    func drawImage(_ image: ImageContent, target: Rect2D, shapes: Shapes, world: Affine2D,
+                   instance: SVGInstance, link: String?) throws {
+        let node = shapes.node
         let (commands, inkBounds) = try imageCommands(image, target: target, node: node, world: world)
         output.commands += commands
         if shapes.style["pointer-events"]?.tokens != "none" {
@@ -232,7 +233,6 @@ extension SceneBuilder {
             output.labels.append(try .init(instance: instance, label: label, role: node.attributes["role"] ?? "img",
                                            bounds: world.enclosing(target)))
         }
-        return target
     }
 
     func filterImage(_ id: Int, target: Rect2D, visible: Rect2D, user: Size2D,

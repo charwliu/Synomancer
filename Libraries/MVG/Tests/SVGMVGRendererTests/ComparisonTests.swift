@@ -1261,6 +1261,39 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testImageFillBoxOriginMatchesExplicitPixels() async throws {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='red'/></svg>"
+        let windows = try [PixelRegion(x: 13, y: 8, width: 64, height: 50),
+                           PixelRegion(x: 43, y: 33, width: 76, height: 48)]
+        // The 32 × 16 target doubles about (56,32). Meet leaves its right half empty.
+        for (name, source, attributes, endX) in [
+            ("meet", "png;base64," + png, "transform-box='fill-box' preserveAspectRatio='xMinYMin meet'", 56),
+            ("slice", "png;base64," + png, "style='transform-box:content-box' preserveAspectRatio='xMidYMid slice'", 88),
+            ("vector", "svg+xml;base64," + Data(svg.utf8).base64EncodedString(),
+             "transform-box='fill-box' preserveAspectRatio='xMinYMin meet'", 56),
+        ] {
+            let drawing = try scene("""
+            <svg width="128" height="96">
+              <image x="40" y="24" width="32" height="16" href="data:image/\(source)"
+                     transform-origin="50% 50%" transform="scale(2)" image-rendering="pixelated" \(attributes)/>
+            </svg>
+            """)
+            var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+            for y in 16..<48 {
+                for x in 24..<endX {
+                    let i = 4 * (y * 128 + x)
+                    expected[i] = 255
+                    expected[i + 3] = 255
+                }
+            }
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "image-origin-\(name)", replayRegions: windows)
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+    }
+
     func testShapeFillBoxOriginMatchesExplicitPixels() async throws {
         let windows = try [PixelRegion(x: 13, y: 8, width: 64, height: 50),
                            PixelRegion(x: 43, y: 33, width: 76, height: 48)]

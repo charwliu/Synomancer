@@ -709,15 +709,27 @@ final class SceneBuilder {
         let outputID = ObjectIdentifier(output)
         var local = try node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
         let userBox = Rect2D(origin: .zero, size: user)
+        let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
         var sizedShape: Shapes.Outline?
         var originMeasure: PathMeasure?
         let transformBox = style["transform-box"]?.tokens.lowercased() ?? "view-box"
-        if definition == nil || clipViewport != nil {
+        let fillBox = transformBox == "fill-box" || transformBox == "content-box"
+        let needsPivot = local.a != 1 || local.b != 0 || local.c != 0 || local.d != 1
+        let resolveOrigin = definition == nil || clipViewport != nil
+        let measureImage = node.name == "image" && resolveOrigin && fillBox && needsPivot
+        // A singular image must not fetch a resource just to resolve its pivot.
+        if measureImage {
+            let placement = try Geometry64.compose(transform, local)
+            guard (try? Geometry64.inverse(placement)) != nil else { return }
+        }
+        let preparedImage = try measureImage ? imageLayout(id, shapes, visible: visible) : nil
+        if resolveOrigin {
             var origin = style["transform-origin"]?.tokens
             var reference = transformBox == "view-box" ? clipViewport ?? userBox : nil
-            if (transformBox == "fill-box" || transformBox == "content-box"),
-               Self.shapeElements.contains(node.name),
-               local.a != 1 || local.b != 0 || local.c != 0 || local.d != 1 {
+            if let preparedImage {
+                reference = preparedImage.target
+                origin = origin ?? "0 0"
+            } else if fillBox, needsPivot, Self.shapeElements.contains(node.name) {
                 // Resolve the pivot in local geometry before composing the instance or parent.
                 let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
                 guard !outline.path.isEmpty else { return }
@@ -789,7 +801,6 @@ final class SceneBuilder {
         }
         let world = try Geometry64.compose(transform, local)
         guard let inverse = try? Geometry64.inverse(world) else { return }
-        let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
         if sizedShape == nil, node.name == "rect" || node.name == "circle" || node.name == "ellipse" {
             let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
             guard !outline.path.isEmpty else { return }
@@ -844,8 +855,16 @@ final class SceneBuilder {
                 }
             }
         case "image":
-            bounds = try image(id, shapes, world: world, instance: instance, link: link, visible: visible)
-            if let bounds { try geometry?.include(world.enclosing(bounds)) }
+            let layout = try measureImage ? preparedImage : imageLayout(id, shapes, visible: visible)
+            if let layout {
+                bounds = layout.target
+                if let geometry {
+                    try geometry.include(world.enclosing(layout.target))
+                } else if visible, let content = layout.content {
+                    try drawImage(content, target: layout.target, shapes: shapes, world: world,
+                                  instance: instance, link: link)
+                }
+            }
         case "text":
             let inheritedLanguage = inheritedTextLanguage(for: id)
             // Inline filter groups need the already painted text prefix as well
