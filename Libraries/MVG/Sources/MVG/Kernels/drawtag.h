@@ -16,6 +16,7 @@ struct DrawMonoid {
 
 constant uint DRAWTAG_NOP = 0u;
 constant uint DRAWTAG_FILL_COLOR = 68u;
+constant uint DRAWTAG_STABLE_COLOR = DRAWTAG_FILL_COLOR | (1u << 10u);
 constant uint DRAWTAG_FILL_LIN_GRADIENT = 276u;
 constant uint DRAWTAG_FILL_RAD_GRADIENT = 668u;
 constant uint DRAWTAG_FILL_SWEEP_GRADIENT = 596u;

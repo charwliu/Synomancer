@@ -367,7 +367,8 @@ struct Encoding {
     private mutating func brush(_ paint: Paint, images: [SIMD2<UInt32>], draw: Scene.Draw) throws {
         switch paint {
         case .solid(let color):
-            draws.append(68)
+            // Bit 10 sits above the packed draw monoid counts.
+            draws.append(draw.path.stableCoverage && !wide ? 68 | (1 << 10) : 68)
             data.append(try colorWord(color))
         case .linear(let g, let a, let b):
             guard a.valid, b.valid, a != b else { throw VectorError.invalidPaint }

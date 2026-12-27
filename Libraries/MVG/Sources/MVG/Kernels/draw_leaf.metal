@@ -114,6 +114,7 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
         uint dd = config.drawdata_base + m.scene_offset;
         uint di = m.info_offset;
 
+        if (tag_word == DRAWTAG_STABLE_COLOR) tag_word = DRAWTAG_FILL_COLOR;
         if (tag_word == DRAWTAG_FILL_COLOR || tag_word == DRAWTAG_FILL_LIN_GRADIENT ||
             tag_word == DRAWTAG_FILL_RAD_GRADIENT || tag_word == DRAWTAG_FILL_SWEEP_GRADIENT ||
             tag_word == DRAWTAG_FILL_IMAGE || tag_word == DRAWTAG_BEGIN_CLIP ||

@@ -22,6 +22,7 @@ struct GraphicsState: Sendable {
     var blend = Blend.normal
     var clips = 0
     var nearestImage = false
+    var outlinedStroke = false
 }
 
 /// The positioned glyph array is shared with the text blob. Only paint-space
@@ -225,6 +226,7 @@ public final class MVGRecorder: MVGContext {
         } else {
             var fill = state
             fill.fill = state.stroke
+            fill.outlinedStroke = true
             commands.append(.shape(try pointOutline ?? geometry.stroked(style), paint, .nonZero, nil, fill))
         }
     }

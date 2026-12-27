@@ -268,7 +268,17 @@ final class PageReplay {
             placement = try matrix.compose(imageToUser).checked()
             paint = .image(try slot(image), opacity: opacity, extend: mode)
         }
-        let path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
+        var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
+        // Expanded joins (e.g. miter-clip) are fills by the time we replay.
+        if !wide, case .solid = paint, stroke != nil || state.outlinedStroke,
+           matrix.a != 0, matrix.b != 0, matrix.c != 0, matrix.d != 0 {
+            path.stableCoverage = path.commands.allSatisfy {
+                switch $0 {
+                case .move, .line, .close: true
+                case .quad, .cubic: false
+                }
+            }
+        }
         withBlend(state.blend) {
             if let stroke {
                 func cap(_ cap: LineCap) -> Stroke.Cap {

@@ -97,14 +97,14 @@ void write_path(Tile tile,
  * @param cmd_offset 当前命令偏移量。
  * @param cmd_limit 当前命令缓冲区限制。
  */
-void write_color(CmdColor color,
+void write_color(CmdColor color, uint drawtag,
                  const device Config& config,
                  device BumpAllocators& bump,
                  device uint* ptcl,
                  thread uint& cmd_offset,
                  thread uint& cmd_limit) {
     alloc_cmd(2u, config, bump, ptcl, cmd_offset, cmd_limit);
-    ptcl[cmd_offset] = CMD_COLOR;
+    ptcl[cmd_offset] = drawtag == DRAWTAG_STABLE_COLOR ? CMD_STABLE_COLOR : CMD_COLOR;
     ptcl[cmd_offset + 1u] = color.rgba_color;
     cmd_offset += 2u;
 }
@@ -505,11 +505,12 @@ kernel void coarse(uint3 local_id [[thread_position_in_threadgroup]],
                 uint tile_ix = (sh_tile_base[el_ix] + (sh_tile_stride[el_ix] * tile_y)) + tile_x;
                 Tile tile = tiles[tile_ix];
                 switch (drawtag) {
+                case DRAWTAG_STABLE_COLOR:
                 case DRAWTAG_FILL_COLOR:
                 {
                     write_path(tile, tile_ix, draw_flags, config, tiles, bump, ptcl, cmd_offset, cmd_limit);
                     uint rgba_color = scene[dd];
-                    write_color(CmdColor{rgba_color}, config, bump, ptcl, cmd_offset, cmd_limit);
+                    write_color(CmdColor{rgba_color}, drawtag, config, bump, ptcl, cmd_offset, cmd_limit);
                     break;
                 }
                 case DRAWTAG_BLURRED_ROUNDED_RECT:

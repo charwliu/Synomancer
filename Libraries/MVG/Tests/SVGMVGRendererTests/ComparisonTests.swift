@@ -1294,18 +1294,35 @@ final class ComparisonTests: XCTestCase {
                 </svg>
                 """)
             }
+            let windows = try [
+                PixelRegion(x: 32, y: 25, width: 64, height: 50),
+                PixelRegion(x: 32, y: 0, width: 64, height: 100),
+                PixelRegion(x: 0, y: 25, width: 128, height: 50),
+                PixelRegion(x: 17, y: 19, width: 92, height: 61),
+            ]
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
             let systemPixels = try system(actual, width, height)
-            let metalPixels = try await compare(actual, label: "affine-straight-contour-\(name)")
+            let metalPixels = try await compare(actual, label: "affine-straight-contour-\(name)", replayRegions: windows)
             XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
-            let expectedMetal = try await compare(expected, label: "affine-straight-contour-reference-\(name)")
+            let expectedMetal = try await compare(expected, label: "affine-straight-contour-reference-\(name)", replayRegions: windows)
             XCTAssertTrue(metalPixels == expectedMetal, name)
             let path = try drawing(clip: "circle() stroke-box", asPath: true)
             let pathSystem = try system(path, width, height)
-            let pathMetal = try await compare(path, label: "affine-straight-path-\(name)")
+            let pathMetal = try await compare(path, label: "affine-straight-path-\(name)", replayRegions: windows)
             XCTAssertTrue(pathSystem == systemPixels, name)
             XCTAssertTrue(pathMetal == expectedMetal, name)
+            if !closed {
+                // The strip |4(x-64) - 3(y-50)| <= 25 cuts these cells
+                // into triangles of area 1/6 and their complements.
+                for (x, y, sixths) in [(66, 44, 1.0), (66, 45, 5.0), (55, 46, 5.0), (55, 47, 1.0)] {
+                    let alpha = UInt8((255 * sixths / 6).rounded(.toNearestOrEven))
+                    let i = 4 * (y * width + x)
+                    for pixels in [metalPixels, expectedMetal, pathMetal] {
+                        XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], name)
+                    }
+                }
+            }
             let inside = closed ? (70, 42) : (68, 55)
             let outside = closed ? (55, 40) : (54, 36)
             for pixels in [systemPixels, metalPixels, pathSystem, pathMetal] {

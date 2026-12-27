@@ -222,13 +222,23 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             cmd_ix += 1u;
             break;
         }
+        case CMD_STABLE_COLOR:
         case CMD_COLOR:
         {
             // 使用纯色进行混合。
             CmdColor color = read_color(cmd_ix, ptcl);
             float4 fg = wide ? float4(colors[color.rgba_color]) : unpack_unorm4x8_to_float(color.rgba_color);
             for (auto i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float4 fg_i = fg * area[i];
+                // Use 8.8 coverage in byte units for affine straight strokes.
+                // Stabilize half-byte ties before blending, without quantizing
+                // the paint, backdrop or floating-point render targets.
+                float coverage = area[i];
+                if (tag == CMD_STABLE_COLOR) {
+                    float units = rint(coverage * (255.0f * 256.0f)) / 256.0f;
+                    // Resolve exact ties explicitly before UNORM conversion.
+                    if (fract(units) == 0.5f) coverage = rint(units) / 255.0f;
+                }
+                float4 fg_i = fg * coverage;
                 rgba[i] = (rgba[i] * (1.0f - fg_i.a)) + fg_i;
             }
             cmd_ix += 2u;

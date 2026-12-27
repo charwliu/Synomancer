@@ -95,6 +95,7 @@ constant uint CMD_FILL = 1u;
 constant uint CMD_STROKE = 2u;
 constant uint CMD_SOLID = 3u;
 constant uint CMD_COLOR = 5u;
+constant uint CMD_STABLE_COLOR = 14u;
 constant uint CMD_LIN_GRAD = 6u;
 constant uint CMD_RAD_GRAD = 7u;
 constant uint CMD_SWEEP_GRAD = 8u;
