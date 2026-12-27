@@ -1352,6 +1352,55 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testAxisImageSubregionCoverage() async throws {
+        // 2x2 texels: half-alpha red and opaque green over blue and white.
+        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        let placement = "x='8.25' y='6.5' width='32' height='24' preserveAspectRatio='none'"
+        let variants: [(String, (Int, Int) -> Int)] = [
+            ("matrix(1 0 0 1 0 0)", { x, y in y * 48 + x }),
+            ("matrix(-1 0 0 1 48 0)", { x, y in y * 48 + 47 - x }),
+            ("matrix(0 1 -1 0 48 0)", { x, y in x * 48 + 47 - y })
+        ]
+        for (transform, pixel) in variants {
+            var direct: (metal: [UInt8], quartz: [UInt8])?
+            for offset in [nil, 2.0, 2.25] {
+                let origin = offset ?? 2
+                let shape = offset != nil
+                    ? "<rect width='48' height='48' filter='url(#f)'/>"
+                    : "<image \(placement) href='\(bitmap)'/>"
+                let drawing = try scene("""
+                <svg width="48" height="48">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="\(origin)" y="\(origin)" width="44" height="44">
+                    <feImage \(placement) href="\(bitmap)"/>
+                  </filter>
+                  <g transform="\(transform)">\(shape)</g>
+                </svg>
+                """)
+                let metal = try await compare(drawing, label: "axis-image-\(transform)-\(origin)-\(offset != nil)")
+                let quartz = try system(drawing, 48, 48)
+                let probes: [(Int, Int, [UInt8])] = [
+                    // At (20.5,15.5) the weights before magnification are
+                    // 17/64 and 1/4. Interpolate premultiplied color and alpha.
+                    (20, 15, [96, 45, 40, 167]), (30, 21, [208, 246, 215, 254]),
+                    (8, 6, [48, 0, 0, 48]), (9, 6, [64, 0, 0, 64]),
+                    (8, 7, [96, 0, 0, 96]), (9, 7, [128, 0, 0, 128]),
+                    (40, 7, [0, 64, 0, 64]), (40, 30, [32, 32, 32, 32]),
+                    (9, 30, [0, 0, 128, 128]), (41, 30, [0, 0, 0, 0])
+                ]
+                for (x, y, color) in probes {
+                    let start = pixel(x, y) * 4
+                    for (name, pixels) in [("Metal", metal), ("Quartz", quartz)] {
+                        XCTAssertEqual(Array(pixels[start..<(start + 4)]), color, "\(name) \(transform) \(origin)-\(offset != nil) \(x),\(y)")
+                    }
+                }
+                if let direct {
+                    XCTAssertTrue(direct.metal == metal, "Metal \(transform)")
+                    XCTAssertTrue(direct.quartz == quartz, "Quartz \(transform)")
+                } else { direct = (metal, quartz) }
+            }
+        }
+    }
+
     func testRotatedImageSubregionCoverage() async throws {
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQMAAAAlPW0iAAAABlBMVEUAAP8Y0D9eCaXUAAAAF0lEQVR4nGNgYGCo/wdCCWz4EEQNAwMA73QJ8fmGqzIAAAAASUVORK5CYII="
         // A two-texel green ring inset one texel from a 16x16 blue square.

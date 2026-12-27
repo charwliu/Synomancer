@@ -163,8 +163,12 @@ extension Planner {
     func drawMagnifiedImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
         let device = ctx.ctm
         guard image.format == .premultipliedRGBA8,
-              (device.b != 0 || device.c != 0) && (device.a != 0 || device.d != 0),
               rect.width > 0, rect.height > 0 else { return false }
+        // A mirror or a quarter turn still maps the image to a device rectangle.
+        // Leave pixel-aligned rectangles on the native fast path.
+        let aligned = (device.b == 0 && device.c == 0) || (device.a == 0 && device.d == 0)
+        let bounds = rect.applying(device)
+        if aligned && bounds == bounds.integral { return false }
         let size = CGSize(width: image.width, height: image.height)
         let map = device.translatedBy(x: rect.minX, y: rect.minY)
             .scaledBy(x: rect.width / size.width, y: rect.height / size.height)
@@ -188,9 +192,14 @@ extension Planner {
             for row in 0..<h {
                 try Task.checkCancellation()
                 let line = output + row * buffer.bytesPerRow
+                let y = pixels.maxY - Double(row) - 1
+                let height = max(0, min(y + 1, bounds.maxY) - max(y, bounds.minY))
                 for col in 0..<w {
-                    let p = CGPoint(x: pixels.minX + Double(col) + 0.5, y: pixels.maxY - Double(row) - 0.5).applying(inverse)
-                    let area = imageCoverage(p, inverse, size)
+                    let x = pixels.minX + Double(col)
+                    let p = CGPoint(x: x + 0.5, y: y + 0.5).applying(inverse)
+                    let area = aligned
+                        ? height * max(0, min(x + 1, bounds.maxX) - max(x, bounds.minX))
+                        : imageCoverage(p, inverse, size)
                     guard area > 0 else { continue }
                     let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))
                     let i = Int(u), j = Int(v), right = min(i + 1, image.width - 1), bottom = min(j + 1, image.height - 1)
