@@ -16,6 +16,30 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testContextStrokeOrigin() throws {
+        let drawing = try scene("""
+        <defs>
+          <text id="label" x="40" y="64" fill="black" font-size="24" transform-box="border-box"
+                transform="scale(2 1)"><tspan stroke="context-stroke" stroke-width="8">A</tspan>B</text>
+          <use id="relay" href="#label" stroke="context-fill"/>
+        </defs>
+        <a href="#first"><use href="#relay" fill="red"/></a>
+        <a href="#second"><use href="#relay" x="120" fill="none"/></a>
+        """)
+        XCTAssertEqual(drawing.accessibility.count, 2)
+        let parts = layouts(drawing)
+        guard parts.count == 4 else { return XCTFail("Expected two runs per instance") }
+        // Only the first use has a pen. Its pivot is x=36, the other's is x=40.
+        for (index, left, link) in [(0, 44.0, "#first"), (1, 160.0, "#second")] {
+            let hit = try XCTUnwrap(drawing.hitTest(.init(x: left + 1, y: 60)))
+            XCTAssertEqual(hit.link, link)
+            XCTAssertNil(drawing.hitTest(.init(x: left - 1, y: 60)))
+            let range = parts[index * 2].geometry.mapping.coverage
+            let selection = try drawing.selection(range, in: hit.instance)
+            XCTAssertEqual(try XCTUnwrap(selection.first?.contours.first?.map(\.x).min()), left, accuracy: 0.001)
+        }
+    }
+
     func testStrokeServerOrigin() throws {
         for (stroke, left) in [("url(#empty)", 40.0), ("url(#negative)", 40),
                                ("url(#tile)", 40), ("url(#tile) red", 44),

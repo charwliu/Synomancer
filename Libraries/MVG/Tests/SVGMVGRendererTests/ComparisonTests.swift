@@ -1261,6 +1261,46 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testContextStrokeOrigin() async throws {
+        // The pen comes from the host, but its width belongs to the referenced rect.
+        for (name, hostPaint, channel, onHost, pen) in [
+            ("stroke", "stroke='red'", "context-stroke", false, true),
+            ("fill", "fill='red'", "context-fill", true, true),
+            ("gradient", "stroke='url(#g)'", "context-stroke", false, true),
+            ("pattern", "stroke='url(#p)'", "context-stroke", true, true),
+            ("none", "stroke='none'", "context-stroke", true, false),
+            ("empty", "fill='url(#empty)'", "context-fill", false, false),
+        ] {
+            let transform = "transform-box='stroke-box' transform='scale(2)'"
+            let drawing = try scene("""
+            <svg width="128" height="96">
+              <defs>
+                <linearGradient id="g"><stop stop-color="red"/></linearGradient>
+                <linearGradient id="empty"/>
+                <pattern id="p" width="1" height="1" patternContentUnits="objectBoundingBox">
+                  <rect width="1" height="1" fill="red" stroke="none"/>
+                </pattern>
+                <rect id="box" x="40" y="24" width="16" height="16" fill="red"
+                      stroke="\(channel)" stroke-width="8" \(onHost ? "" : transform)/>
+              </defs>
+              <use href="#box" \(hostPaint) \(onHost ? transform : "")/>
+            </svg>
+            """)
+            var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+            for y in (pen ? 20..<68 : 24..<56) {
+                for x in (pen ? 36..<84 : 40..<72) {
+                    let i = 4 * (y * 128 + x)
+                    expected[i] = 255
+                    expected[i + 3] = 255
+                }
+            }
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "context-origin-\(name)")
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+    }
+
     func testStrokeServerOrigin() async throws {
         // The scaled fill begins at (40,24) without a pen. An 8-unit pen
         // instead keeps the outer top-left corner fixed at (36,20).

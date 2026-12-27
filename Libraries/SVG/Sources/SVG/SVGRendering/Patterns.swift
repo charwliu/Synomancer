@@ -45,9 +45,11 @@ final class UsePaintBinding {
     let style: CSSComputedStyle
     let space: EffectSpace
     let world: Affine2D
+    let measuring: Bool
     var paint: PaintBinding?
 
-    init(source: Source, style: CSSComputedStyle, space: EffectSpace, world: Affine2D) {
+    init(source: Source, style: CSSComputedStyle, space: EffectSpace, world: Affine2D, measuring: Bool) {
+        self.measuring = measuring
         self.source = source
         self.style = style
         self.space = space
@@ -205,25 +207,33 @@ extension SceneBuilder {
         return nil
     }
 
-    private func contextualPaint(_ binding: UsePaintBinding, world: Affine2D) throws -> PaintBinding {
+    // Resolve availability in the source space. Geometry-only probes may use
+    // the recipient box while the host is being measured. Never cache that map.
+    func contextSource(_ binding: UsePaintBinding, probe: Rect2D? = nil) throws -> PaintBinding {
         let paint: PaintBinding
         if let cached = binding.paint {
             paint = cached
         } else {
+            let space = probe.map { EffectSpace(bounds: $0, viewport: binding.space.viewport) } ?? binding.space
             switch binding.source {
-            case .pattern(let ref): paint = try resolvePattern(ref, style: binding.style, in: binding.space)
+            case .pattern(let ref): paint = try resolvePattern(ref, style: binding.style, in: space)
             case .brush(let token):
-                paint = try .brush(binding.style.resolvePaint(token, in: binding.space, resolver: gradients))
+                paint = try .brush(binding.style.resolvePaint(token, in: space, resolver: gradients))
             case .resolved(let value): paint = value
             }
-            binding.paint = paint
+            if !binding.measuring { binding.paint = paint }
         }
+        if case .tile(let tile) = paint, ancestors.contains(tile.id) || ancestors.contains(tile.content) {
+            guard case .pattern(let ref) = binding.source else { return .brush(nil) }
+            return try .brush(binding.style.paintFallback(ref.fallback).map(Brush.color))
+        }
+        return paint
+    }
+
+    private func contextualPaint(_ binding: UsePaintBinding, world: Affine2D) throws -> PaintBinding {
+        let paint = try contextSource(binding)
         switch paint {
         case .tile(let tile):
-            if ancestors.contains(tile.id) || ancestors.contains(tile.content) {
-                guard case .pattern(let ref) = binding.source else { return .brush(nil) }
-                return try .brush(binding.style.paintFallback(ref.fallback).map(Brush.color))
-            }
             return try .tile(tile.relocated(Geometry64.compose(Geometry64.inverse(world), binding.world)))
         case .brush(.gradient(let gradient)):
             let map = try Geometry64.compose(Geometry64.inverse(world), binding.world)

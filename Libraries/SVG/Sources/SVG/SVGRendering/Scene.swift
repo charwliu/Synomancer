@@ -608,13 +608,23 @@ final class SceneBuilder {
                 }
             }
         }
-        let bounds = try needsBounds ? measureUse(target, host: host) : nil
-        let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)),
-                                viewport: host.referenceViewport)
-        for (key, source) in sources {
-            bindings[key] = UsePaintBinding(source: source, style: host.style, space: space, world: host.world)
+        func install(_ bounds: Rect2D?, measuring: Bool) {
+            let space = EffectSpace(bounds: bounds ?? .init(origin: .zero, size: .init(width: 0, height: 0)),
+                                    viewport: host.referenceViewport)
+            for (key, source) in sources {
+                bindings[key] = UsePaintBinding(source: source, style: host.style, space: space,
+                                                world: host.world, measuring: measuring)
+            }
+            stack[index].usePaints = bindings
         }
-        stack[index].usePaints = bindings
+        // A descendant's pivot can depend on a host paint before the host box
+        // exists. Forward the source now, without recursively measuring the use.
+        if needsBounds || output.useGeometry != nil {
+            install(nil, measuring: true)
+            if output.useGeometry != nil { return }
+        }
+        let bounds = try needsBounds ? measureUse(target, host: host) : nil
+        install(bounds, measuring: false)
     }
 
     private func measureUse(_ target: Int, host: Frame) throws -> Rect2D? {
@@ -1020,7 +1030,7 @@ final class SceneBuilder {
                            regionStart: start, bounds: bounds, clipAncestor: clipAncestor, clipBox: clipBox,
                            needsFillBounds: needsFillBounds, projectedStroke: clipBox == .stroke ? strokeBounds : nil,
                            children: children))
-        if let useTarget, geometry == nil, !output.clipping {
+        if let useTarget, !output.clipping {
             try bindUsePaints(useTarget, in: stack.count - 1)
         }
     }
@@ -1111,6 +1121,12 @@ final class SceneBuilder {
             } else if try style.resolvePaint(token, in: space, resolver: gradients) == nil {
                 return nil
             }
+        }
+        if let channel = UsePaintBinding.channel(token), let binding = usePaints[channel] {
+            if case .brush(nil) = try contextSource(binding, probe: binding.measuring ? bounds() : nil) {
+                return nil
+            }
+            return try style.svgStrokeStyle(user: user)
         }
         switch token.lowercased() {
         case "none": return nil
