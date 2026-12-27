@@ -1176,7 +1176,7 @@ public final class EBookLayout {
                 }
                 return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
                                          mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
-                                         inlineTables: paged || typography.writingMode != .horizontal,
+                                         fitColumn: paged || typography.writingMode != .horizontal,
                                          openingLeaf: range.lowerBound == 0 ? openingLeaf : nil,
                                          continuedCaption: continuedCaption)
             }
@@ -1944,10 +1944,10 @@ public final class EBookLayout {
             }
             return CGRect(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
         }
-        // Stack the visible table frame plus margins, excluding the inner scroll
-        // extent and unused page space. Keep ordinary horizontal fragments unchanged.
+        // Stack the visible table frame plus margins, excluding unused sheet space
+        // and any offscreen part of an independently scrolling table.
         let trimTable = mode == writingMode && configuration.appearance.flow == .scrolled
-            && page.table.map { mode != .horizontal || $0.needsScroll } == true
+            && (page.table != nil || (mode == .horizontal && !page.inlineTables.isEmpty))
         guard index == pages.count - 1 || trimTable, page.fixedDrawing == nil, page.image == nil else { return sheet }
         var content = page.table?.frame ?? .null
         for column in page.columns {
@@ -2333,11 +2333,14 @@ public final class EBookLayout {
             if table.needsScroll, configuration.appearance.flow == .scrolled { return nil }
             // A sliver of trailing cell padding must not win over text on the next
             // fragment. A leading edge or repeated header still represents this page.
-            if writingMode != .horizontal, configuration.appearance.flow == .scrolled {
+            if configuration.appearance.flow == .scrolled {
                 let visible = rect.intersection(table.frame)
                 guard !visible.isEmpty else { return nil }
-                let atStart = writingMode == .verticalRightToLeft
-                    ? visible.maxX >= table.frame.maxX : visible.minX <= table.frame.minX
+                let atStart = switch writingMode {
+                case .horizontal: visible.minY <= table.frame.minY
+                case .verticalRightToLeft: visible.maxX >= table.frame.maxX
+                case .verticalLeftToRight: visible.minX <= table.frame.minX
+                }
                 let local = visible.offsetBy(dx: -table.frame.minX, dy: -table.frame.minY)
                 if !atStart && !table.fragment.cells.contains(where: { $0.repeatHeading && $0.rect.intersects(local) }) {
                     return nil
@@ -4478,7 +4481,7 @@ public final class EBookLayout {
      * @param axes 各表格 DOM 路径对应的表格书写轴配置。
      * @param viewport 目标页面视口尺寸。
      * @param chapterRange 本次待分页的排版字符串范围。
-     * @param inlineTables 是否允许可完整容纳在单栏内的表格作为行内表格排入正文页。
+     * @param fitColumn 是否尽量收窄表格以适应栏宽。横排连续模式保留指定宽度，能放下的表格仍随正文排入。
      * @param continuedCaption 若承接上一页未排完的跨栏图注，传入其结束偏移。
      * @return 生成的页面数组。
      * @throws PublicationReadError 排版超限或任务取消时抛出。
@@ -4486,7 +4489,7 @@ public final class EBookLayout {
     private static func paginate(_ tables: [EBookTable], in chapter: EBookChapter, text: EBookLayoutText,
                                  css: EBookCSS, bounds: [CGRect], mode: EBookWritingMode,
                                  axes: [[Int]: EBookTableAxes], viewport: CGSize, range chapterRange: Range<Int>,
-                                 inlineTables: Bool, openingLeaf: CGRect?, continuedCaption: Int?) throws -> [Page] {
+                                 fitColumn: Bool, openingLeaf: CGRect?, continuedCaption: Int?) throws -> [Page] {
         var pages: [Page] = []
         let start = chapterRange.lowerBound
         var offset = start
@@ -4560,10 +4563,10 @@ public final class EBookLayout {
             let tableAxes = axes[table.element.path] ?? EBookTableAxes(mode: mode, rightToLeft: false)
             let capacity = tableAxes.transpose(slot.size)
             let layout = try EBookTableLayout(table: table, text: text.attributed, chapter: chapter, css: css,
-                                                  width: capacity.width, fitColumn: inlineTables, axes: tableAxes, hb: text.hb,
+                                                  width: capacity.width, fitColumn: fitColumn, axes: tableAxes, hb: text.hb,
                                                   layoutRange: text.inclusiveLayoutRange)
             let whole = layout.whole
-            if inlineTables, whole.width <= slot.width + 0.5, whole.height <= slot.height {
+            if whole.width <= slot.width + 0.5, whole.height <= slot.height {
                 appendInline(whole, range: range)
                 offset = range.upperBound
                 continue

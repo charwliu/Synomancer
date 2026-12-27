@@ -1437,9 +1437,8 @@ struct EBookReadingSurface: View {
         let continuation = session.visibleContinuation
         func selectionPoint(_ point: CGPoint, in layout: EBookLayout, index: Int) -> CGPoint? {
             guard let table = layout.pages[index].table else { return point }
-            let scrolling = session.continuousWritingMode == .horizontal
-                && layout.writingMode == .horizontal && table.needsScroll
-            guard continuation?.isChapterOpening == true || scrolling else { return nil }
+            let continuousTable = session.continuousWritingMode == .horizontal && layout.writingMode == .horizontal
+            guard continuation?.isChapterOpening == true || continuousTable else { return nil }
             let offset = tableOffset(for: pageAddress(in: layout, index: index), in: layout) ?? 0
             return table.viewport(at: offset).contentPoint(point)
         }

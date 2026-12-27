@@ -163,7 +163,7 @@ struct EBookPageView: View {
     }
 
     var usesContinuousTableSnapshot: Bool {
-        usesContinuousArtwork && viewportCrop != nil && layout.writingMode == .horizontal && table?.needsScroll == true
+        usesContinuousArtwork && viewportCrop != nil && layout.writingMode == .horizontal && table != nil
     }
 
     var body: some View {

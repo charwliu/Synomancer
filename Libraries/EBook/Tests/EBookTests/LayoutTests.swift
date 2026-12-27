@@ -1322,7 +1322,7 @@ extension LayoutTests {
                                configuration: .init(viewport: CGSize(width: 480, height: 285), appearance: appearance))
     }
 
-    private func verticalTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated, backend: LayoutAppearance.TextBackend = .coreText) throws -> EBookLayout {
+    private func ordinaryTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated, backend: LayoutAppearance.TextBackend = .coreText) throws -> EBookLayout {
         let rows = (1...26).map { index in
             let number = String(format: "%02d", index)
             let pair = index % 2 == 1 ? "<td rowspan='2'>批次\(number)</td>" : ""
@@ -1359,7 +1359,7 @@ extension LayoutTests {
     @MainActor
     func testVerticalProseTablePageSnapshots() async throws {
         for mode in ["vertical-rl", "vertical-lr"] {
-            let layout = try verticalTableLayout(mode)
+            let layout = try ordinaryTableLayout(mode)
             XCTAssertEqual(layout.writingMode, mode == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
             try await checkTablePages(layout)
         }
@@ -2030,25 +2030,62 @@ extension LayoutTests {
 
     @MainActor
     func testVerticalTableContinuousViewportSnapshots() async throws {
-        for direction in ["vertical-rl", "vertical-lr"] {
-            let layout = try verticalTableLayout(direction, flow: .scrolled)
+        try await checkOrdinaryTableViewports(["vertical-rl", "vertical-lr"])
+    }
+
+    @MainActor
+    func testHorizontalTableContinuousViewportSnapshots() async throws {
+        try await checkOrdinaryTableViewports(["horizontal-tb"])
+    }
+
+    @MainActor
+    private func checkOrdinaryTableViewports(_ directions: [String]) async throws {
+        for direction in directions {
+            let horizontal = direction == "horizontal-tb"
+            let layout = try ordinaryTableLayout(direction, flow: .scrolled)
             let rtl = direction == "vertical-rl"
             let mode = layout.writingMode
-            XCTAssertEqual(mode, rtl ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertEqual(mode, horizontal ? .horizontal : (rtl ? .verticalRightToLeft : .verticalLeftToRight))
             let indices = layout.pages.indices.filter { layout.pages[$0].table != nil }
             XCTAssertGreaterThan(indices.count, 2)
             let first = try XCTUnwrap(indices.first)
             let inline = try XCTUnwrap(layout.pages.firstIndex { !$0.inlineTables.isEmpty })
             let chapter = layout.chapter
+            if horizontal {
+                let grid = try XCTUnwrap(layout.pages[inline].inlineTables.first)
+                let crop = layout.continuousFrame(onPage: inline, mode: mode)
+                XCTAssertTrue(crop.contains(grid.frame))
+                let source = chapter.text.string as NSString
+                for word in ["港口物资记录", "以下是各码头的清单"] {
+                    let range = try XCTUnwrap(Range(source.range(of: word)))
+                    let rect = try XCTUnwrap(layout.selectionRects(for: range, onPage: inline).first)
+                    XCTAssertTrue(crop.contains(rect))
+                    if word == "港口物资记录" { XCTAssertLessThanOrEqual(rect.maxY, grid.frame.minY) }
+                    else { XCTAssertGreaterThanOrEqual(rect.minY, grid.frame.maxY) }
+                }
+                let rows = indices.flatMap { layout.pages[$0].table?.fragment.cells ?? [] }
+                    .compactMap { $0.source.id }.filter { $0.hasPrefix("dock-") }
+                XCTAssertEqual(rows, (1...26).map { String(format: "dock-%02d", $0) })
+                let end = source.range(of: "记录结束").location
+                XCTAssertEqual(layout.pageIndex(forLogicalOffset: end), try XCTUnwrap(indices.last) + 1)
+            }
+            func length(_ rect: CGRect) -> CGFloat { horizontal ? rect.height : rect.width }
+            func viewport(_ extent: CGFloat) -> CGSize {
+                let sheet = layout.pages[inline].size
+                return horizontal ? CGSize(width: sheet.width, height: extent) : CGSize(width: extent, height: sheet.height)
+            }
             var compact = false
             for index in indices {
                 let table = try XCTUnwrap(layout.pages[index].table)
                 let crop = layout.continuousFrame(onPage: index, mode: mode)
                 XCTAssertTrue(crop.contains(table.frame))
-                XCTAssertEqual(crop.width, table.frame.width + 64, accuracy: 0.01)
-                compact = compact || crop.width < layout.pages[index].size.width
+                XCTAssertFalse(table.needsScroll)
+                XCTAssertEqual(length(crop), length(table.frame) + 64, accuracy: 0.01)
+                compact = compact || length(crop) < length(CGRect(origin: .zero, size: layout.pages[index].size))
                 let edge = rtl ? table.frame.minX : table.frame.maxX - 0.25
-                let padding = CGRect(x: edge, y: table.frame.minY, width: 0.25, height: table.frame.height)
+                let padding = horizontal
+                    ? CGRect(x: table.frame.minX, y: table.frame.maxY - 0.25, width: table.frame.width, height: 0.25)
+                    : CGRect(x: edge, y: table.frame.minY, width: 0.25, height: table.frame.height)
                 XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding))
                 if index != first {
                     let header = try XCTUnwrap(table.fragment.cells.first { $0.repeatHeading })
@@ -2085,7 +2122,7 @@ extension LayoutTests {
                     }
                 }
                 let pages = try capture(a)
-                let size = CGSize(width: pages[0].crop.width + pages[1].crop.width - 80, height: left.size.height)
+                let size = viewport(length(pages[0].crop) + length(pages[1].crop) - 80)
                 let initial = try EBookTextViewportSnapshot(pages: pages, leadingOffset: 40, size: size)
                 let advancedSpeech = try EBookTextViewportSnapshot(pages: capture(b), leadingOffset: 40, size: size)
                 let silent = try EBookTextViewportSnapshot(pages: capture(nil), leadingOffset: 40, size: size)
@@ -2093,7 +2130,8 @@ extension LayoutTests {
                     XCTAssertEqual(view.fragments.map(\.placement.page.pageIndex), [a, b])
                     let fragment = try XCTUnwrap(view.fragments.first { $0.placement.page.pageIndex == index })
                     let page = fragment.placement.page
-                    XCTAssertEqual(fragment.frame.minX == 0, (index == b) == rtl)
+                    if horizontal { XCTAssertEqual(fragment.frame.minY == 0, index == a) }
+                    else { XCTAssertEqual(fragment.frame.minX == 0, (index == b) == rtl) }
                     XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(page.selectionCFI)), selection)
                     XCTAssertEqual(layout.pageIndex(forSelector: try XCTUnwrap(page.pageStartCFI)), index)
                     let mark = try XCTUnwrap(fragment.highlightRects.first?.first)
@@ -2112,14 +2150,16 @@ extension LayoutTests {
                     XCTAssertEqual(layout.pageIndex(forSelector: cfi), index)
                     let restored = try XCTUnwrap(chapter.logicalPoint(for: cfi, affinity: .after))
                     let inset = try XCTUnwrap(layout.continuousLeadingOffset(forLogicalOffset: restored, onPage: index, mode: mode))
-                    XCTAssertEqual(inset, rtl ? page.crop.maxX - glyph.maxX : glyph.minX - page.crop.minX, accuracy: 0.01)
+                    XCTAssertEqual(inset, horizontal ? glyph.minY - page.crop.minY :
+                        (rtl ? page.crop.maxX - glyph.maxX : glyph.minX - page.crop.minX), accuracy: 0.01)
                 }
                 let partial = try EBookTextViewportSnapshot(pages: pages, leadingOffset: 47.5, size: size, pixelsPerPoint: 2)
-                let advanced = try EBookTextViewportSnapshot(pages: pages, leadingOffset: pages[0].crop.width + 0.5,
-                    size: CGSize(width: pages[1].crop.width - 1, height: size.height), pixelsPerPoint: 2)
+                let advanced = try EBookTextViewportSnapshot(pages: pages, leadingOffset: length(pages[0].crop) + 0.5,
+                    size: viewport(length(pages[1].crop) - 1), pixelsPerPoint: 2)
                 XCTAssertEqual(advanced.fragments.map(\.placement.page.pageIndex), [b])
                 let visible = try XCTUnwrap(advanced.fragments.first).visiblePageRect
-                XCTAssertEqual(visible.minX, pages[1].crop.minX + 0.5, accuracy: 0.01)
+                if horizontal { XCTAssertEqual(visible.minY, pages[1].crop.minY + 0.5, accuracy: 0.01) }
+                else { XCTAssertEqual(visible.minX, pages[1].crop.minX + 0.5, accuracy: 0.01) }
                 try await checkScrollingPixels(initial, advancedSpeech, partial, advanced, silent,
                                                direction: "table \(direction) \(a)-\(b)")
             }
@@ -2563,7 +2603,7 @@ extension LayoutTests {
     @MainActor
     func testVerticalProseTableFallback() async throws {
         for mode in ["vertical-rl", "vertical-lr"] {
-            try await checkTableFragmentFallback(verticalTableLayout(mode))
+            try await checkTableFragmentFallback(ordinaryTableLayout(mode))
         }
     }
 
@@ -3346,7 +3386,7 @@ extension LayoutTests {
             let rect = try XCTUnwrap(mixed.selectionRects(for: word, onPage: 0).first)
             let hit = try XCTUnwrap(mixed.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0))
             XCTAssertTrue(word.contains(hit.logicalOffset))
-            let table = try verticalTableLayout(direction, backend: .harfBuzz)
+            let table = try ordinaryTableLayout(direction, backend: .harfBuzz)
             let cells = table.pages.compactMap(\.table).flatMap(\.fragment.cells)
             XCTAssertTrue(cells.contains { $0.repeatHeading })
             XCTAssertTrue(cells.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz && $0.mode == table.writingMode })
