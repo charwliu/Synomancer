@@ -454,6 +454,43 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(bounds.size.height, 6000.8, accuracy: 1e-9)
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantArcJoins() throws {
+        // After reflection and shear, the controls of the two quadratics
+        // are (-30,16), (-12,16), (0,0), (12,16), (30,16).
+        let drawing = try scene("""
+        <g clip-path="circle()">
+          <path d="M38 8 Q20 8 0 0 Q-4 8 -22 8" transform="matrix(-1 0 1 2 64 40)"
+                fill="none" stroke="blue" stroke-width="10" stroke-linejoin="arcs"
+                vector-effect="non-scaling-stroke"/>
+        </g>
+        <g clip-path="circle() stroke-box" transform="translate(2 3)">
+          <path d="M-90 48 C-54 48 -24 32 0 0 C24 32 54 48 90 48"
+                transform="translate(64 50) rotate(90) scale(.3333333333333333)"
+                fill="none" stroke="blue" stroke-width="30" stroke-linejoin="arcs"/>
+        </g>
+        """)
+        let boxes = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        XCTAssertEqual(boxes.count, 2)
+        let bounds = try XCTUnwrap(boxes.first)
+        // Endpoint speed is 40, normal acceleration is 28.8. The two
+        // outer circles meet on the symmetry axis, above the bevel.
+        let radius = 1600.0 / 28.8
+        let tip = -0.6 * radius + sqrt(pow(radius - 5, 2) - pow(0.8 * radius, 2))
+        XCTAssertEqual(bounds.origin.x, 64 - (21 - tip) / 2, accuracy: 1e-9)
+        XCTAssertEqual(bounds.origin.y, 40 + tip, accuracy: 1e-9)
+        XCTAssertEqual(bounds.size.width, 21 - tip, accuracy: 1e-9)
+        XCTAssertEqual(bounds.size.height, 21 - tip, accuracy: 1e-9)
+        // Degree elevation preserves the curve. A quarter turn swaps the axes.
+        let rotated = try XCTUnwrap(boxes.last)
+        XCTAssertEqual(rotated.origin.x, 64 - 21, accuracy: 1e-9)
+        XCTAssertEqual(rotated.origin.y, 50 - (21 - tip) / 2, accuracy: 1e-9)
+        XCTAssertEqual(rotated.size.width, 21 - tip, accuracy: 1e-9)
+        XCTAssertEqual(rotated.size.height, 21 - tip, accuracy: 1e-9)
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

@@ -1328,6 +1328,34 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantArcJoinsMatchesExplicitPixels() async throws {
+        let radius = 1600.0 / 28.8
+        let tip = -0.6 * radius + sqrt(pow(radius - 5, 2) - pow(0.8 * radius, 2))
+        func drawing(_ clip: String) throws -> SVGScene {
+            try scene("""
+            <svg width="128" height="100">
+              <defs>
+                <path id="shape" d="M38 8 Q20 8 0 0 Q-4 8 -22 8" fill="none" stroke="blue"
+                      stroke-width="10" stroke-linejoin="arcs" vector-effect="non-scaling-stroke"/>
+                <clipPath id="expected"><circle cx="64" cy="\(40 + (21 + tip) / 2)" r="\((21 - tip) / 2)"/></clipPath>
+              </defs>
+              <g clip-path="\(clip)"><use href="#shape" transform="matrix(-1 0 1 2 64 40)"/></g>
+            </svg>
+            """)
+        }
+        let actual = try drawing("circle()")
+        let expected = try drawing("url(#expected)")
+        let quartz = try system(actual, 128, 100)
+        let metal = try await compare(actual, label: "affine-arcs")
+        let explicitMetal = try await compare(expected, label: "affine-arcs-reference")
+        XCTAssertTrue(quartz == (try system(expected, 128, 100)))
+        XCTAssertTrue(metal == explicitMetal)
+        for pixels in [quartz, metal] {
+            XCTAssertEqual(pixels[4 * (35 * 128 + 64) + 3], 255)
+            XCTAssertEqual(pixels[4 * (55 * 128 + 40) + 3], 0)
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

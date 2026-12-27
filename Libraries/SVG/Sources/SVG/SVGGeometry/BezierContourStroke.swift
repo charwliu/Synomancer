@@ -17,6 +17,19 @@ struct BezierContourStroke {
             points.dropLast().reversed().lazy.compactMap { Self.unit(end - $0) }.first ?? .zero
         }
 
+        func endpoint(outgoing: Bool, radius: Double) -> StrokeEndpoint? {
+            if points.count == 2 {
+                return StrokeEndpoint(tangent: outgoing ? startTangent : endTangent)
+            }
+            let last = points.count - 1
+            return StrokeEndpoint(from: outgoing ? start : end,
+                                  through: points[outgoing ? 1 : last - 1],
+                                  then: points[outgoing ? 2 : last - 2],
+                                  last: outgoing ? end : start,
+                                  factor: last == 2 ? 0.5 : 2.0 / 3,
+                                  scale: radius, outgoing: outgoing)
+        }
+
         var derivative: [Vector] {
             let degree = Double(points.count - 1)
             return zip(points.dropFirst(), points).map { (next, previous) in (next - previous) * degree }
@@ -83,7 +96,6 @@ struct BezierContourStroke {
     private let penToLocal: Affine2D
 
     init?(_ path: [PathElement2D], style: StrokeStyle, toPen: Affine2D, penToLocal: Affine2D) throws {
-        if case .arcs? = style.outlineJoin { return nil }
         guard case .move(let origin)? = path.first else { return nil }
         var contours = [Contour]()
         var segments = [Segment]()
@@ -190,9 +202,22 @@ struct BezierContourStroke {
             let segments = contour.segments
             for (index, segment) in segments.enumerated() {
                 try includeCurve(segment, depth: 0)
-                let incoming = index > 0 ? segments[index - 1].endTangent : (contour.closed ? segments.last?.endTangent : nil)
+                let previous = index > 0 ? segments[index - 1] : (contour.closed ? segments.last : nil)
                 let centre = Self.project(segment.start, in: projection)
-                try terminals.include(incoming: incoming, outgoing: segment.startTangent) { offset in
+                if case .arcs? = style.outlineJoin, let previous,
+                   let incoming = previous.endpoint(outgoing: false, radius: radius),
+                   let outgoing = segment.endpoint(outgoing: true, radius: radius) {
+                    let patch = incoming.arcJoin(to: outgoing, limit: style.miterLimit)
+                    guard !patch.isEmpty else { continue }
+                    let transform = Affine2D(a: projection.a * radius, b: projection.b * radius,
+                                             c: projection.c * radius, d: projection.d * radius,
+                                             tx: centre.x, ty: centre.y)
+                    let box = try PathMeasure.bounds(of: patch, transformedBy: transform)
+                    try include(.init(box.origin.x, box.origin.y))
+                    try include(.init(box.origin.x + box.size.width, box.origin.y + box.size.height))
+                    continue
+                }
+                try terminals.include(incoming: previous?.endTangent, outgoing: segment.startTangent) { offset in
                     try include(centre + Self.project(offset * radius, in: projection))
                 }
             }

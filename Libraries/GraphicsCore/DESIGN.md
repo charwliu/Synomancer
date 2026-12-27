@@ -504,6 +504,11 @@ public enum CoreTextFonts {
 - identify 在原生对象所属任务内同步读取字体，结果和 freeze 使用同一注册表。CTLine、CTRun、CTFrame、CTFont 不随共享值传出，提取器不要求 Sendable。平台实现负责同步原生访问、提取轮廓与彩色位图，路径转换复用 GraphicsCoreCG。系统后端可通过同一平台实现访问已封存的实际面，无法原生还原时使用 FontResources 提供的轮廓或位图，禁止按名称重匹配。
 - 文字模型不持有段落样式、SVG 锚点、画刷、字形图集或 GPU 资源。无 Apple 依赖的客户端可以自行实现 FontProvider 和 FontResources，直接提交已定位文字。
 
+[描边连接几何](Sources/GraphicsCore/Geometry/StrokeJoin.swift) 通过 Rendering SPI 共享端点切向、
+带符号曲率和单位半径下的连接轮廓。圆弧连接、裁切尖角和补绘端帽输出相对连接点的
+`PathElement2D` 序列。GraphicsCoreCG 将轮廓加入原生描边路径，SVG 直接在裁剪参考系
+计算圆弧连接的路径边界。两处使用同一套外缘交点、限值裁切和圆弧三次曲线分段规则。
+
 ### GraphicsCoreCG · 平台边界
 
 ```swift
