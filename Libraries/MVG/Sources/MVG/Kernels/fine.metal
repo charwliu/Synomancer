@@ -670,34 +670,75 @@ inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Se
     return min(cut, upper) + min(1.0f - cut, lower);
 }
 
-// Two opposite edges spanning the row may exchange order inside
-// a pixel. Only one side of their intersection can be doubly wound.
-// Split there before saturation, just as for a horizontal return.
-inline float crossing_cut(CmdFill fill, float2 xy, const device Segment* segments) {
-    float2 up = 0, down = 0;
-    uint seen = 0;
+// Integral to the right of a row-spanning edge, clipped to one pixel.
+inline float right_area(float2 x) {
+    return edge_area(min(x.x, x.y), max(x.x, x.y));
+}
+
+// With equal winding steps the three bands have relative winding
+// base, base+1, base+2. Measure each nonzero band only once.
+inline float codirected_coverage(float2 a, float2 b, float signedArea) {
+    float base = rint(signedArea - (right_area(a) + right_area(b)));
+    float2 gap = a - b;
+    float outer, inner;
+    if (gap.x * gap.y < 0) {
+        float t = gap.x / (gap.x - gap.y);
+        // Use a symmetric intersection so segment slot order is irrelevant.
+        float x = 0.5f * (mix(a.x, a.y, t) + mix(b.x, b.y, t));
+        float2 lo = min(a, b), hi = max(a, b);
+        outer = mix(right_area(float2(x, lo.y)), right_area(float2(lo.x, x)), t);
+        inner = mix(right_area(float2(x, hi.y)), right_area(float2(hi.x, x)), t);
+    } else {
+        outer = right_area(min(a, b));
+        inner = right_area(max(a, b));
+    }
+    if (base == 0) return outer;
+    if (base == -2) return 1 - inner;
+    if (base == -1) return saturate(1 - (outer - inner));
+    return 1;
+}
+
+// A side cut shortens a row-spanning edge without changing its line
+// inside the pixel. path_tiling biases the right endpoint inward.
+inline bool spans_row(Segment seg, float y) {
+    float2 a = seg.point0, b = seg.point1;
+    if (a.y > b.y) { float2 tmp = a; a = b; b = tmp; }
+    return (a.y <= y || a.x == 0 || a.x >= float(TILE_WIDTH) - 1e-6f)
+        && (b.y >= y + 1 || b.x == 0 || b.x >= float(TILE_WIDTH) - 1e-6f);
+}
+
+// Require exactly two edges traversing the whole row. Preserve the
+// original integral for partial segments and more complex arrangements.
+inline float paired_coverage(CmdFill fill, float2 xy, const device Segment* segments,
+                             long total, float coverage) {
+    float2 first = 0, second = 0;
+    uint count = 0;
+    int direction = 0;
     for (uint i = 0; i < (fill.size_and_rule >> 1u); ++i) {
         Segment seg = segments[fill.seg_data + i];
         float2 p = seg.point0 - xy;
         float2 q = seg.point1 - xy;
         if (min(p.y, q.y) >= 1 || max(p.y, q.y) <= 0 ||
             min(p.x, q.x) >= 1 || max(p.x, q.x) <= 0) continue;
-        if (p.y == q.y) return 1;
+        if (p.y == q.y) return coverage;
         float2 xs = p.x + (float2(0, 1) - p.y) * ((q.x - p.x) / (q.y - p.y));
         if (min(xs.x, xs.y) >= 1 || max(xs.x, xs.y) <= 0) continue;
-        if (min(p.y, q.y) > 0 || max(p.y, q.y) < 1) return 1;
-        uint bit = p.y < q.y ? 1u : 2u;
-        if (seen & bit) return 1;
-        seen |= bit;
-        if (bit == 1u) down = xs;
-        else up = xs;
+        if (!spans_row(seg, xy.y)) return coverage;
+        if (++count > 2u) return coverage;
+        direction += p.y < q.y ? -1 : 1;
+        if (count == 1u) first = xs;
+        else second = xs;
     }
-    float2 gap = down - up;
-    if (seen != 3u || gap.x * gap.y >= 0) return 1;
+    if (count != 2u) return coverage;
+    if (direction != 0) {
+        float area = float(total) / float(1L << 30);
+        return codirected_coverage(first, second, direction > 0 ? area : -area);
+    }
+    float2 gap = first - second;
+    if (gap.x * gap.y >= 0) return coverage;
+    // The crossing may lie just outside the column.
     float t = gap.x / (gap.x - gap.y);
-    // The intersection may fall just outside this column while both
-    // edges enter the pixel on opposite sides of the cut.
-    return t;
+    return folded_coverage(fill, xy, t, segments, total, coverage, true);
 }
 
 /**
@@ -721,7 +762,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
     // 30 fractional bits leave room for a signed backdrop and 31-bit count.
     constexpr long unit = 1L << 30;
     long area[PIXELS_PER_THREAD];
-    uint crossing = 0, ascending = 0, descending = 0;
+    uint crossing = 0, spanning = 0, paired = 0;
     float4 cuts = float4(1.0f);
     uint n_segs = fill.size_and_rule >> 1u;
     bool even_odd = (fill.size_and_rule & 1u) != 0u;
@@ -754,8 +795,10 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                 float a = edge_area(xmin0_ - i_f, xmax0_ - i_f);
                 if (a > 0.0f && a < 1.0f) {
                     if (delta.x != 0.0f) crossing |= 1u << j;
-                    if (dy == 1) ascending |= 1u << j;
-                    if (dy == -1) descending |= 1u << j;
+                    if (abs(dy) == 1 || spans_row(segment, xy.y)) {
+                        paired |= spanning & (1u << j);
+                        spanning |= 1u << j;
+                    }
                 }
                 area[j] += int(rint((a * dy) * float(unit)));
             }
@@ -788,12 +831,13 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             if (value > unit) value = 2 * unit - value;
         }
         float coverage = saturate(abs(float(value)) / float(unit));
-        bool opposed = !even_odd && cuts[i] == 1 && (ascending & descending & crossing & (1u << i));
-        if (opposed) {
-            cuts[i] = crossing_cut(fill, xy + float2(float(i), 0), segments);
-        }
-        if (cuts[i] < 1.0f && (crossing & (1u << i))) {
-            coverage = folded_coverage(fill, xy + float2(float(i), 0), cuts[i], segments, value, coverage, opposed);
+        if (!even_odd && (crossing & (1u << i))) {
+            float2 pixel = xy + float2(float(i), 0);
+            if (cuts[i] < 1.0f) {
+                coverage = folded_coverage(fill, pixel, cuts[i], segments, value, coverage, false);
+            } else if (paired & (1u << i)) {
+                coverage = paired_coverage(fill, pixel, segments, value, coverage);
+            }
         }
         result[i] = coverage;
     }

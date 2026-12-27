@@ -6309,6 +6309,96 @@ extension ComparisonTests {
         }
     }
 
+    func testCodirectedIconAndClipEdges() async throws {
+        // resources/image.svg at 4× with a 50 px inset. Above the V tip
+        // both outside boundaries are lines, so midpoint integration is exact
+        // for these three pixels where no boundary crosses a pixel corner.
+        let icon = try scene("""
+        <svg width="500" height="500">
+          <rect width="500" height="500" fill="white"/>
+          <path d="M230.328 262.02L249.68 355.368L269.02 262.02"
+                stroke="black" stroke-width="2.014" fill="none"/>
+        </svg>
+        """)
+        let pixels = try await compare(icon, label: "icon-v-overlap")
+        for (x, y) in [(248, 353), (248, 354), (250, 354)] {
+            let slope = (x == 248 ? 4.838 : -4.835) / 23.337
+            let center = 249.68 + (Double(y) + 0.5 - 355.368) * slope
+            let halfWidth = 1.007 * hypot(1, slope)
+            let white = x == 248 ? center - halfWidth - 248 : 251 - center - halfWidth
+            let gray = Int((white * 255).rounded())
+            let i = 4 * (500 * y + x)
+            XCTAssertEqual(pixels[i..<(i + 4)].map(Int.init), [gray, gray, gray, 255])
+        }
+
+        // The two upward edges on the left of the star first enter
+        // the filled region at the smaller x. The right side is its mirror.
+        let clipped = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <clipPath id="star"><path d="M100 15l50 160 -130 -100 160 0 -130 100Z"/></clipPath>
+          <rect width="200" height="200" fill="green" clip-path="url(#star)"/>
+        </svg>
+        """)
+        let star = try await compare(clipped, label: "star-clip-intersection")
+        var area = 0.0
+        for i in 0..<512 {
+            let y = 282 + (Double(i) + 0.5) / 512
+            let boundary = min(250 - (y - 37.5) / 3.2, 50 + 1.3 * (y - 187.5))
+            area += max(0, min(1, 174 - boundary)) / 512
+        }
+        for x in [173, 326] {
+            let i = 4 * (500 * 282 + x)
+            XCTAssertEqual(star[i..<(i + 4)].map(Int.init),
+                           [0, Int((128 * area).rounded()), 0, Int((255 * area).rounded())])
+        }
+    }
+
+    func testPolygonMarkerCrossingCoverage() async throws {
+        // marker-on-polygon.svg, in a 500 × 500 viewport. The two strokes
+        // through the center have equations 3x+y=0 and x-y=0 relative to
+        // (250,250). Integrate the union of their horizontal intervals.
+        func area(_ column: Int, _ row: Int) -> Double {
+            let x = Double(column - 250)
+            let a = 1.25 * sqrt(10.0) / 3
+            let b = 1.25 * sqrt(2.0)
+            func width(_ lo: Double, _ hi: Double) -> Double {
+                max(0, min(x + 1, hi) - max(x, lo))
+            }
+            var sum = 0.0
+            for i in 0..<512 {
+                let y = Double(row - 250) + (Double(i) + 0.5) / 512
+                let left = -y / 3 - a, right = -y / 3 + a
+                sum += width(left, right) + width(y - b, y + b)
+                sum -= width(max(left, y - b), min(right, y + b))
+            }
+            return sum / 512
+        }
+        for reverse in [false, true] {
+            let points = reverse ? "160 160 120 40 80 160 40 40" : "40 40 80 160 120 40 160 160"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <marker id="m" refX="10" refY="10" markerWidth="20" markerHeight="20">
+                <path d="M10 0 16 20H4Z" fill="blue" opacity=".75"/>
+              </marker>
+              <polygon points="\(points)" stroke="green" fill="none"
+                       marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "polygon-crossing-\(reverse)")
+            for y in 245..<255 {
+                for x in 245..<255 {
+                    let fraction = area(x, y)
+                    let index = (y * 500 + x) * 4
+                    let expected = [0, Int((128 * fraction).rounded()), 0, Int((255 * fraction).rounded())]
+                    for c in 0..<4 {
+                        XCTAssertLessThanOrEqual(abs(Int(pixels[index + c]) - expected[c]), 1,
+                                                 "reverse=\(reverse) (\(x),\(y)) channel \(c)")
+                    }
+                }
+            }
+        }
+    }
+
     func testCubicCornerIntersectionsAndTerminalKnots() async throws {
         // Device coordinates. In these windows the offset is monotone in y.
         // Solve for x directly on the cubic, independent of Euler subdivision.
