@@ -1288,6 +1288,46 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantBezierCurvesMatchesExplicitPixels() async throws {
+        let width = 128, height = 100
+        let caps = [("butt", 5 / sqrt(2.0)), ("round", 5.0), ("square", 5 * sqrt(2.0))]
+        var cases = caps.map { cap, top in
+            (cap, "M-14.4 19.2 Q-19.2 -14.4 14.4 -19.2", "matrix(.6 .8 -.8 .6 64 50)",
+             64.0, 50 + (top - 17) / 2, (top + 17) / 2)
+        }
+        cases.append(("miter-clip", "M1 -17 C8.5 -9.5 -11 -2 -12 0 L23 14",
+                      "matrix(-1 0 1 2 64 55)", 61.3125, 53.5, 20.3125))
+        for (name, path, transform, centerX, centerY, radius) in cases {
+            let clippedJoin = name == "miter-clip"
+            func drawing(clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="\(width)" height="\(height)">
+                  <defs>
+                    <path id="shape" d="\(path)" fill="none" stroke="blue" stroke-width="10"
+                          stroke-linecap="\(clippedJoin ? "butt" : name)" stroke-linejoin="\(clippedJoin ? "miter-clip" : "miter")"
+                          stroke-miterlimit="1.125" vector-effect="\(clippedJoin ? "non-scaling-stroke" : "none")"/>
+                    <clipPath id="circle"><circle cx="\(centerX)" cy="\(centerY)" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#shape" transform="\(transform)"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(clip: "circle()")
+            let expected = try drawing(clip: "url(#circle)")
+            let systemPixels = try system(actual, width, height)
+            let metalPixels = try await compare(actual, label: "affine-bezier-\(name)")
+            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            let expectedMetal = try await compare(expected, label: "affine-bezier-reference-\(name)")
+            XCTAssertTrue(metalPixels == expectedMetal, name)
+            let inside = clippedJoin ? (69, 66) : (64, 38)
+            let outside = clippedJoin ? (51, 33) : (48, 43)
+            for pixels in [systemPixels, metalPixels] {
+                XCTAssertEqual(pixels[4 * (inside.1 * width + inside.0) + 3], 255, name)
+                XCTAssertEqual(pixels[4 * (outside.1 * width + outside.0) + 3], 0, name)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

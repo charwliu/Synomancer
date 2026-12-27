@@ -908,6 +908,7 @@ final class SceneBuilder {
     private enum StrokeProjection {
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
+        case bezierContour(BezierContourStroke)
         case roundedBox(bounds: Rect2D, cornerRadii: Size2D, halfWidth: Double, penToLocal: Affine2D)
         case rectangle(RectangleStroke)
     }
@@ -934,6 +935,8 @@ final class SceneBuilder {
             case .straightContour(let contour)?:
                 try gradients.charge(contour.vertexCount)
                 rect = try contour.bounds(in: transform)
+            case .bezierContour(let contour)?:
+                rect = try contour.bounds(in: transform) { try gradients.charge() }
             default:
                 rect = try transform.enclosing(bounds)
             }
@@ -971,6 +974,17 @@ final class SceneBuilder {
                 let toPen = try strokePen(world, nonScaling: nonScaling)
                 let contour = try StraightContourStroke(path, style: stroke, toPen: toPen, penToLocal: Geometry64.inverse(toPen))
                 return (bounds, contour.map(StrokeProjection.straightContour))
+            }
+            if projectsToAncestor, segments == nil, shape == "path", path.contains(where: {
+                switch $0 {
+                case .quad, .cubic: true
+                default: false
+                }
+            }) {
+                try gradients.charge(path.count)
+                let toPen = try strokePen(world, nonScaling: nonScaling)
+                let contour = try BezierContourStroke(path, style: stroke, toPen: toPen, penToLocal: Geometry64.inverse(toPen))
+                return (bounds, contour.map(StrokeProjection.bezierContour))
             }
             return (bounds, segments.map(StrokeProjection.segments))
         }

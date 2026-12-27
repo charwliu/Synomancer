@@ -3435,6 +3435,29 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [折线与多边形几何测试](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十六阶段 仿射后代贝塞尔路径的圆形裁剪
+
+带二次或三次贝塞尔曲线的后代路径在画笔坐标系构造连续描边，再在裁剪参考系求轴向
+边界。常规描边用路径局部画笔，非缩放描边用视口画笔。参考盒忽略虚线间隔。每段曲线
+使用端点切向和投影导数的根求两侧的轴向极值，原始子路径的开放端帽与闭合连接复用
+直线轮廓的算法。非零端点切向取自第一个与端点分离的控制点。
+[SVG 2 描边轮廓](https://www.w3.org/TR/SVG2/painting.html#StrokeShape) ·
+[SVG 2 包围盒计算](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+
+以导数控制多边形界定速度和曲率，通过速度与加速度的叉积排除切向加速度对曲率上界的
+影响，避免粗描边下反复细分共线曲线。偏移曲线的导数与中心线切向平行，当偏移曲线上
+可能存在奇点时，二分原曲线。每次细分纳入访问预算并检查取消。达到深度上限时，用
+子曲线控制点的投影范围和可能的法线偏移保守包围奇点邻域。含独立零长度描边点的路径及
+曲线 `arcs` 连接沿用原来的参考盒估计。
+
+旋转二次曲线在参考系的控制点为 `(-24,0)`、`(0,-24)`、`(24,0)`。线宽 10 时，
+三种端帽的理论半径分别为 `(17 + 5 / sqrt(2)) / 2`、11、`(17 + 5 * sqrt(2)) / 2`。
+镜像斜切的非缩放三次曲线与直线在 `(12,0)` 相接，切向为 `(3,4)` 和 `(-3,4)`，
+尖角裁切将右缘限制在 `12 + 5 * 1.125`，对应的理论半径为 20.3125。两个后端各自
+用显式裁剪圆核对整图 RGBA，圆内样点保持不透明，圆外样点完全透明。
+[贝塞尔描边几何测试](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

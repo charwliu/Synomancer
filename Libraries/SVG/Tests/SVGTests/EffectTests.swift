@@ -396,6 +396,64 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantBezierStrokes() throws {
+        let caps = ["butt", "round", "square"]
+        let open = caps.map { cap in """
+        <g clip-path="circle()">
+          <path d="M-14.4 19.2 Q-19.2 -14.4 14.4 -19.2" fill="none" stroke="blue" stroke-width="10"
+                stroke-linecap="\(cap)" transform="matrix(.6 .8 -.8 .6 64 50)"/>
+        </g>
+        """ }.joined()
+        let drawing = try scene(open + """
+        <defs><path id="curve" d="M1 -17 C8.5 -9.5 -11 -2 -12 0 L23 14" fill="none" stroke="blue"
+                    stroke-width="10" stroke-linejoin="miter-clip" stroke-miterlimit="1.125"
+                    vector-effect="non-scaling-stroke"/></defs>
+        <g clip-path="circle() stroke-box">
+          <g transform="translate(10 5)"><use href="#curve" transform="matrix(-1 0 1 2 54 50)"/></g>
+        </g>
+        """)
+        let circles = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // In the target axes the quadratic is (-24,0), (0,-24), (24,0).
+        // Its outer minimum Y is -12 - 5. The cap gives the upper support.
+        var expected = [5 / sqrt(2.0), 5.0, 5 * sqrt(2.0)].map { top in
+            (64.0, 50 + (top - 17) / 2, (top + 17) / 2)
+        }
+        // The cubic joins a line with tangents (3,4) and (-3,4). The
+        // clipped outer miter reaches X = 12 + 5 * 1.125 in the target axes.
+        expected.append((61.3125, 53.5, 20.3125))
+        XCTAssertEqual(circles.count, expected.count)
+        for (bounds, (x, y, radius)) in zip(circles, expected) {
+            XCTAssertEqual(bounds.origin.x, x - radius, accuracy: 1e-9)
+            XCTAssertEqual(bounds.origin.y, y - radius, accuracy: 1e-9)
+            XCTAssertEqual(bounds.size.width, 2 * radius, accuracy: 1e-9)
+            XCTAssertEqual(bounds.size.height, 2 * radius, accuracy: 1e-9)
+        }
+    }
+
+    func testCircleClipStrokeBoxBoundsCollinearBeziersWithinVisitBudget() throws {
+        let path = String(repeating: "M0 0 Q.25 0 1 0 ", count: 120)
+        let drawing = try scene("""
+        <g clip-path="circle()">
+          <path d="\(path)" fill="none" stroke="blue" stroke-width="10000"
+                transform="matrix(.6 .8 -.8 .6 60 50)"/>
+        </g>
+        """)
+        let clip = try XCTUnwrap(groups(drawing).first?.clip)
+        guard case .path(let circle, _, _)? = drawing.definitions[clip]?.first else {
+            return XCTFail("Missing circle")
+        }
+        // A monotone collinear quadratic has a straight butt-ended outline.
+        // The shorter projected box side is 0.8 + 10000 * 0.6.
+        let bounds = try PathMeasure(circle, tolerance: 0.05).bounds
+        XCTAssertEqual(bounds.origin.x, 60.3 - 3000.4, accuracy: 1e-9)
+        XCTAssertEqual(bounds.origin.y, 50.4 - 3000.4, accuracy: 1e-9)
+        XCTAssertEqual(bounds.size.width, 6000.8, accuracy: 1e-9)
+        XCTAssertEqual(bounds.size.height, 6000.8, accuracy: 1e-9)
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""
