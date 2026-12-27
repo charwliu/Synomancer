@@ -60,7 +60,13 @@ public struct HBFonts: FontResources {
         faces = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
     }
 
-    /// Family, full and PostScript names from the face's OpenType name table.
+    /// Match only an exact PostScript name so a family alias cannot select a different style.
+    @_spi(PDFText) public func pdfFace(postScriptName: String) -> FontID? {
+        let key = postScriptName.lowercased()
+        return ordered.first { $0.postScriptName == key }?.id
+    }
+
+    /// Family, full and PostScript names from the OpenType name table.
     public func names(for id: FontID) throws -> [String] { try lookup(id).names }
 
     /// Bind a publication's CSS family without modifying the underlying face or registering it.
@@ -332,6 +338,10 @@ final class OpenTypeFace: @unchecked Sendable {
         var length: UInt32 = 0
         guard let bytes = hb_blob_get_data(table, &length), length > 0 else { return nil }
         return OpenTypeBaselines(Data(bytes: bytes, count: Int(length)))
+    }
+
+    var postScriptName: String? {
+        Self.name(in: hb_font_get_face(font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue)
     }
 
     private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil) -> String? {

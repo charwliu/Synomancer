@@ -91,9 +91,8 @@ final class Interpreter {
             // for rotations, extreme zoom, and the unscaled semantic program.
             let upright = basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
             let darken = font.darkFace != nil && upright
-            // Each embedded font starts with face zero in its own HB scope.
-            // Reuse that unique scope as the instance within this page.
-            let instance = darken ? try require(font.darkFace).instance : font.fonts.scope
+            // System faces share a scope, embedded subsets each own a distinct scope.
+            let instance = darken ? try require(font.darkFace).instance : font.instance
             let face = FontID(scope: scope, instance: instance)
             let visible = state.visible && state.size != 0 && state.horizontal != 0
             let batch: OutlineBatch?

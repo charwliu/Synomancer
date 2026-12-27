@@ -8,7 +8,7 @@ import XCTest
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
-    catalog: String = ""
+    catalog: String = "", baseFont: String? = nil
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -31,6 +31,10 @@ private func fixture(
         ),
         "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /MacRomanEncoding /FirstChar 65 /LastChar 66 /Widths [400 450] /FontDescriptor << /FontFile2 7 0 R >> >>",
     ]
+    if let baseFont {
+        objects[5] = "<< /Type /Font /Subtype /Type1 /BaseFont /\(baseFont) >>"
+        objects[8] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>"
+    }
     if let second {
         objects[1] = objects[1].replacingOccurrences(of: "[3 0 R] /Count 1", with: "[3 0 R 10 0 R] /Count 2")
         objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /Contents 11 0 R >>")
@@ -434,6 +438,25 @@ final class ProgramTests: XCTestCase {
         let moved = try PDFReadingDocument(data:await editor.data)
         let revised = try await moved.outline()
         XCTAssertEqual(revised.map(\.link),[.page(2),.page(1),nil])
+    }
+
+    @MainActor func testStandardTypeOneFonts() async throws {
+        let data = fixture("BT /F 12 Tf 12 35 Td (A'B) Tj /G 12 Tf (A'B) Tj ET", baseFont:"Helvetica")
+        let reader = try PDFReadingDocument(data:data)
+        let page = try await reader.text(1)
+        XCTAssertEqual(page.text,"A’BA'B")
+        let points = page.clusters.map { $0.quads[0].topLeft.x }
+        XCTAssertEqual(points[4] - points[3],7.2,accuracy:0.001)
+        XCTAssertEqual(points[1] - points[0],8.004,accuracy:0.03)
+        for base in ["Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+                     "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+                     "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] {
+            let sample = fixture("BT /F 10 Tf 12 35 Td (AB) Tj ET",baseFont:base)
+            let doc = try PDFReadingDocument(data:sample)
+            let text = try await doc.text(1).text
+            XCTAssertEqual(text,"AB",base)
+        }
+        _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
     func testStrictRejection() {

@@ -20,9 +20,71 @@ final class PageFont {
     let metrics: FontMetrics
     var outlineBytes = 0
     let byteCount: Int
+    private var standardEncoding = false
+    var instance: SIMD2<UInt64> { byteCount == 0 ? face.instance : fonts.scope }
+
+    func decodedCharacter(_ code: Int) -> String? {
+        guard let byte = UInt8(exactly: code) else { return nil }
+        if standardEncoding {
+            switch code {
+            case 39: return "’"
+            case 96: return "‘"
+            case 32...126: return String(Unicode.Scalar(byte))
+            default: return Self.standardExtra[code]
+            }
+        }
+        return String(bytes: [byte], encoding: encoding)
+    }
+
+    private static let standardExtra = [
+        161:"¡",162:"¢",163:"£",164:"⁄",165:"¥",166:"ƒ",167:"§",168:"¤",169:"'",170:"“",171:"«",
+        172:"‹",173:"›",174:"ﬁ",175:"ﬂ",177:"–",178:"†",179:"‡",180:"·",182:"¶",183:"•",184:"‚",
+        185:"„",186:"”",187:"»",188:"…",189:"‰",191:"¿",193:"`",194:"´",195:"ˆ",196:"˜",197:"¯",
+        198:"˘",199:"˙",200:"¨",202:"˚",203:"¸",205:"˝",206:"˛",207:"ˇ",208:"—",225:"Æ",227:"ª",
+        232:"Ł",233:"Ø",234:"Œ",235:"º",241:"æ",245:"ı",248:"ł",249:"ø",250:"œ",251:"ß"
+    ]
 
     init(_ root: Dict) throws {
-        simple = name(root, "Subtype") == "TrueType"
+        let subtype = name(root, "Subtype")
+        simple = subtype == "TrueType" || subtype == "Type1"
+        if subtype == "Type1" {
+            let base = try require(name(root, "BaseFont"))
+            let descriptor = dict(root, "FontDescriptor")
+            guard ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+                "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+                "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"].contains(base),
+                descriptor.map({ !has($0, "FontFile") && !has($0, "FontFile2") && !has($0, "FontFile3") }) ?? true
+            else { throw PDFUnsupported("Type1 base font") }
+            switch name(root, "Encoding") {
+            case "MacRomanEncoding": encoding = .macOSRoman
+            case "WinAnsiEncoding": break
+            case "StandardEncoding": standardEncoding = true
+            case nil where !has(root, "Encoding"): standardEncoding = true
+            default: throw PDFUnsupported("Type1 encoding")
+            }
+            let system = HBSystemFonts.shared
+            let local = try system.fonts(for: "", families: [base])
+            let matched = try require(local.pdfFace(postScriptName: base), "base font")
+            fonts = local
+            face = matched
+            metrics = try local.face(matched).metrics
+            darkened = nil
+            darkFace = nil
+            byteCount = 0
+            if has(root, "Widths") {
+                let first = try integer(root, "FirstChar")
+                let values = try require(list(root, "Widths"))
+                guard first + CGPDFArrayGetCount(values) <= 256 else { throw PDFUnsupported("Type1 widths") }
+                for i in 0..<CGPDFArrayGetCount(values) { widths[first + i] = try number(values, i) }
+            } else {
+                for code in 32...255 {
+                    guard let scalar = decodedCharacter(code)?.unicodeScalars.first,
+                        let advance = try? local.nominalPDFAdvance(matched, scalar: scalar) else { continue }
+                    widths[code] = base.hasPrefix("Courier") ? 600 : (advance * 1000).rounded()
+                }
+            }
+            return
+        }
         let font: Dict
         if simple {
             font = root
@@ -120,7 +182,7 @@ final class PageFont {
         if simple {
             guard widths[code] != nil else { throw PDFUnsupported("missing width") }
             scalar = try require(
-                String(data: Data([UInt8(code)]), encoding: encoding)?.unicodeScalars.first, "encoding")
+                decodedCharacter(code)?.unicodeScalars.first, "encoding")
         }
         let index: Int
         if let cidMap {

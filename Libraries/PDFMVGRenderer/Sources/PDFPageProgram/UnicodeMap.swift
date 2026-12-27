@@ -79,7 +79,6 @@ extension PageFont {
 
     func text(_ code: Int) -> String? {
         if let value = unicode?[code] { return value }
-        guard simple, let byte = UInt8(exactly: code) else { return nil }
-        return String(bytes: [byte], encoding: encoding)
+        return simple ? decodedCharacter(code) : nil
     }
 }
