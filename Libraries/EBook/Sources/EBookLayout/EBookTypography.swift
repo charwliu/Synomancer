@@ -388,6 +388,8 @@ public struct EBookTypography {
     struct CombinedText {
         /// @brief 在章节文本中的 UTF-16 范围。
         let source: Range<Int>
+        /// @brief 合成行的局部索引基于该字符串，独立于正文中的占位符。
+        let string: String
         /// @brief 横排合成后的 `CTLine`。
         let line: CTLine
         /// @brief 所处竖排正文的基准字号（em）。
@@ -1240,6 +1242,8 @@ public struct EBookTypography {
                     kCTUnderlineColorAttributeName] {
             text.removeAttribute(.init(key as String), range: full)
         }
+        // A horizontal cell does not use the optical lift applied to sideways vertical runs.
+        text.removeAttribute(verticalDescenderLift, range: full)
         text.addAttribute(.init(kCTVerticalFormsAttributeName as String), value: false, range: full)
         let line = CTLineCreateWithAttributedString(text)
         let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
@@ -1249,7 +1253,7 @@ public struct EBookTypography {
         let right = max(advance, ink.maxX)
         let scale = CGSize(width: min(1, em / (right - left)), height: min(1, em / ink.height))
         let origin = CGPoint(x: -(left + right) * scale.width / 2, y: ink.midY * scale.height)
-        return .init(source: range, line: line, em: em, origin: origin, scale: scale)
+        return .init(source: range, string: text.string, line: line, em: em, origin: origin, scale: scale)
     }
 
     /**

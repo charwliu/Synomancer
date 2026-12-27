@@ -1072,12 +1072,6 @@ extension LayoutTests {
 
     @MainActor
     func testVerticalRubySnapshots() async throws {
-        let system = SystemPageRenderer()
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
-        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
-        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
-        let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
         for direction in ["vertical-rl", "vertical-lr"] {
             let markup = """
             <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja"><body style="writing-mode: \(direction)">
@@ -1114,72 +1108,145 @@ extension LayoutTests {
             XCTAssertEqual(frames[0].midX > frames[1].midX, direction == "vertical-rl")
             XCTAssertTrue(frames[1].insetBy(dx: -0.01, dy: -0.01).contains(partial))
             XCTAssertLessThan(partial.height, frames[1].height)
-            let speech = EBookLayout.Highlight(markID: nil, range: second.base, color: .blue)
-            let page = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [speech], rubyMatch: match)
-            for scale: CGFloat in [1, 2] {
-                let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
-                XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
-                XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: 0))
-                XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: second.base, onPage: 0)])
-                let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
-                guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
-                let width = normal.output.width, height = normal.output.height
-                let cpu = try rgba(normal.output)
-                let native = try rgba(width, height) { canvas in
-                    #if os(macOS)
-                    canvas.setShouldSmoothFonts(false)
-                    #endif
-                    canvas.translateBy(x: 0, y: CGFloat(height))
-                    canvas.scaleBy(x: scale, y: -scale)
-                    system.draw(page, in: canvas)
+            try await checkVerticalInlinePage(layout: layout, frames: frames, selection: selection,
+                                              spoken: second.base, label: "ruby \(direction)", match: match)
+        }
+    }
+
+    @MainActor
+    func testVerticalCombinedTextSnapshots() async throws {
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(direction); font-size: 30px">
+            <p>第<span id="pair" style="text-combine-upright: all">12</span>回。</p>
+            <p>西暦<span id="year" style="text-combine-upright: digits 4">1842</span>年。</p>
+            <p>組<span id="letters" style="-epub-text-combine: horizontal">AB</span>班。</p>
+            <p><ruby>組<rt>くみ</rt></ruby>は<span id="lower" style="text-combine-upright: all">gy</span>。</p>
+            </body></html>
+            """
+            let book = try LayoutBook([markup], standalone: true)
+            let chapter = try book.chapter(at: 0)
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 440, height: 340), appearance: .init(columns: .single)))
+            XCTAssertEqual(layout.writingMode, direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertEqual(layout.pages.count, 1)
+            XCTAssertEqual(layout.visibleText(onPage: 0), chapter.text.string)
+            let pair = try XCTUnwrap(chapter.element(withFragment: "pair")?.range)
+            let year = try XCTUnwrap(chapter.element(withFragment: "year")?.range)
+            let letters = try XCTUnwrap(chapter.element(withFragment: "letters")?.range)
+            var frames = [CGRect]()
+            let lower = try XCTUnwrap(chapter.element(withFragment: "lower")?.range)
+            for group in [pair, year, letters, lower] {
+                let cell = try XCTUnwrap(layout.selectionRects(for: group, onPage: 0).first)
+                XCTAssertEqual(cell.width, 30, accuracy: 0.1)
+                XCTAssertEqual(cell.height, cell.width, accuracy: 0.1)
+                if let previous = frames.last {
+                    XCTAssertEqual(previous.midX > cell.midX, direction == "vertical-rl")
                 }
-                let result = try await renderer.render(snapshot)
-                guard case .mvg = result.path else { return XCTFail("Unexpected Ruby fallback") }
-                let gpu = try rgba(result.output)
-                let label = "ruby \(direction) \(scale)×"
-                assertFixedPixels(native, cpu, label: "\(label) native")
-                assertFixedPixels(cpu, gpu, label: "\(label) system/Metal")
-                for frame in frames {
-                    let region = frame.applying(.init(scaleX: scale, y: scale)).integral
-                    guard CGRect(x: 0, y: 0, width: width, height: height).contains(region) else {
-                        return XCTFail("Ruby outside page")
+                frames.append(cell)
+                var lastEdge: CGFloat?
+                for offset in group {
+                    let part = try XCTUnwrap(layout.selectionRects(for: offset..<(offset + 1), onPage: 0).first)
+                    XCTAssertGreaterThan(part.width, 0)
+                    XCTAssertTrue(cell.insetBy(dx: -0.1, dy: -0.1).contains(part))
+                    if let lastEdge {
+                        XCTAssertEqual(part.minX, lastEdge, accuracy: 0.1)
+                        let caret = try XCTUnwrap(layout.selectionCaret(at: offset, edge: .start, onPage: 0))
+                        XCTAssertEqual(caret.bar.midX, lastEdge, accuracy: 0.1)
+                        XCTAssertGreaterThan(caret.bar.height, caret.bar.width)
+                        let hit = try XCTUnwrap(layout.hit(at: CGPoint(x: lastEdge, y: cell.midY), onPage: 0))
+                        XCTAssertEqual(hit.logicalOffset, offset)
                     }
-                    func detail(_ bytes: [UInt8]) -> [UInt8] {
-                        var pixels = [UInt8]()
-                        for y in Int(region.minY)..<Int(region.maxY) {
-                            let row = y * width
-                            pixels += bytes[(row + Int(region.minX)) * 4..<(row + Int(region.maxX)) * 4]
+                    lastEdge = part.maxX
+                }
+            }
+            let selection = (pair.lowerBound + 1)..<(year.upperBound - 1)
+            let spoken = (year.lowerBound + 1)..<(year.lowerBound + 2)
+            try await checkVerticalInlinePage(layout: layout, frames: frames, selection: selection,
+                                              spoken: spoken, label: "tcy \(direction)")
+        }
+    }
+
+    @MainActor
+    private func checkVerticalInlinePage(layout: EBookLayout, frames: [CGRect], selection: Range<Int>,
+                                         spoken: Range<Int>, label: String,
+                                         match: EBookChapter.RubySearchMatch? = nil) async throws {
+        let chapter = layout.chapter
+        let searchRects = match.map { layout.rubySearchRects(for: $0, onPage: 0) } ?? []
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
+        let speech = EBookLayout.Highlight(markID: nil, range: spoken, color: .blue)
+        let page = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [speech], rubyMatch: match)
+        for scale: CGFloat in [1, 2] {
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
+            XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
+            XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: 0))
+            XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: 0)])
+            let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
+            guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
+            let width = normal.output.width, height = normal.output.height
+            let cpu = try rgba(normal.output)
+            let native = try rgba(width, height) { canvas in
+                #if os(macOS)
+                canvas.setShouldSmoothFonts(false)
+                #endif
+                canvas.translateBy(x: 0, y: CGFloat(height))
+                canvas.scaleBy(x: scale, y: -scale)
+                system.draw(page, in: canvas)
+            }
+            let result = try await renderer.render(snapshot)
+            guard case .mvg = result.path else { return XCTFail("Unexpected vertical inline fallback") }
+            let gpu = try rgba(result.output)
+            let label = "\(label) \(scale)×"
+            assertFixedPixels(native, cpu, label: "\(label) native")
+            assertFixedPixels(cpu, gpu, label: "\(label) system/Metal")
+            for frame in frames {
+                let region = frame.applying(.init(scaleX: scale, y: scale)).integral
+                guard CGRect(x: 0, y: 0, width: width, height: height).contains(region) else {
+                    return XCTFail("Inline cell outside page")
+                }
+                func detail(_ bytes: [UInt8]) -> [UInt8] {
+                    var pixels = [UInt8]()
+                    for y in Int(region.minY)..<Int(region.maxY) {
+                        let row = y * width
+                        pixels += bytes[(row + Int(region.minX)) * 4..<(row + Int(region.maxX)) * 4]
+                    }
+                    return pixels
+                }
+                let ink = detail(cpu)
+                XCTAssertTrue(ink.contains { $0 < 120 })
+                assertFixedPixels(detail(native), ink, label: "\(label) native detail")
+                assertFixedPixels(ink, detail(gpu), label: "\(label) detail")
+            }
+            if scale == 1 {
+                let silent = EBookNativePage(layout: layout, index: 0, selection: selection, rubyMatch: match)
+                var variants = [(silent, snapshot.highlightRects[0])]
+                if match != nil {
+                    let noMatch = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [speech])
+                    variants.append((noMatch, searchRects))
+                }
+                for (quiet, expected) in variants {
+                    let plain = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
+                    let unmarked = try await renderer.render(plain)
+                    guard case .mvg = unmarked.path else { return XCTFail("Unexpected vertical inline fallback") }
+                    for (after, before) in [(cpu, try rgba(system.render(plain))), (gpu, try rgba(unmarked.output))] {
+                        let changed = stride(from: 0, to: after.count, by: 4).filter {
+                            after[$0..<($0 + 4)] != before[$0..<($0 + 4)]
                         }
-                        return pixels
+                        XCTAssertFalse(changed.isEmpty)
+                        XCTAssertTrue(changed.allSatisfy { offset in
+                            let point = CGPoint(x: Double(offset / 4 % width) + 0.5, y: Double(offset / 4 / width) + 0.5)
+                            return expected.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+                        })
                     }
-                    let ink = detail(cpu)
-                    XCTAssertTrue(ink.contains { $0 < 120 })
-                    assertFixedPixels(detail(native), ink, label: "\(label) native detail")
-                    assertFixedPixels(ink, detail(gpu), label: "\(label) detail")
                 }
-                if scale == 1 {
-                    for removeSpeech in [true, false] {
-                        let quiet = EBookNativePage(layout: layout, index: 0, selection: selection,
-                            highlights: removeSpeech ? [] : [speech], rubyMatch: removeSpeech ? match : nil)
-                        let plain = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
-                        let unmarked = try await renderer.render(plain)
-                        guard case .mvg = unmarked.path else { return XCTFail("Unexpected Ruby fallback") }
-                        let expected = removeSpeech ? snapshot.highlightRects[0] : [partial]
-                        for (after, before) in [(cpu, try rgba(system.render(plain))), (gpu, try rgba(unmarked.output))] {
-                            let changed = stride(from: 0, to: after.count, by: 4).filter {
-                                after[$0..<($0 + 4)] != before[$0..<($0 + 4)]
-                            }
-                            XCTAssertFalse(changed.isEmpty)
-                            XCTAssertTrue(changed.allSatisfy { offset in
-                                let point = CGPoint(x: Double(offset / 4 % width) + 0.5, y: Double(offset / 4 / width) + 0.5)
-                                return expected.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
-                            })
-                        }
-                    }
-                    let fallback = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: limited.render).render(snapshot)
-                    guard case .fallback(.budget) = fallback.path else { return XCTFail("Expected Ruby page fallback") }
-                    XCTAssertTrue(try rgba(fallback.output) == cpu)
-                }
+                let fallback = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: limited.render).render(snapshot)
+                guard case .fallback(.budget) = fallback.path else { return XCTFail("Expected vertical inline page fallback") }
+                XCTAssertTrue(try rgba(fallback.output) == cpu)
             }
         }
     }

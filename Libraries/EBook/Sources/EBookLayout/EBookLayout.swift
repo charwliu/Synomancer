@@ -3319,14 +3319,14 @@ public final class EBookLayout {
         }
         let extractor = artworkFonts.makeExtractor()
         var fontIDs = Set<FontID>()
-        // Ruby has its own CTLine and UTF-16 indices. Only the base text belongs to the chapter selection.
-        func appendLine(_ line: CTLine, baseline: CGPoint, vertical: Bool, scale: CGFloat,
+        // Ruby and combined text have local CTLine indices. Selection stays in chapter coordinates.
+        func appendLine(_ line: CTLine, baseline: CGPoint, vertical: Bool, scale: CGSize,
                         source: TextIndexMap, inlineOffsets: Set<Int>) throws {
             let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
             guard !paints.isEmpty else { return }
             let transform = vertical
-                ? Affine2D(a: 0, b: scale, c: scale, d: 0, tx: baseline.x, ty: baseline.y)
-                : Affine2D(a: scale, b: 0, c: 0, d: -scale, tx: baseline.x, ty: baseline.y)
+                ? Affine2D(a: 0, b: scale.width, c: scale.height, d: 0, tx: baseline.x, ty: baseline.y)
+                : Affine2D(a: scale.width, b: 0, c: 0, d: -scale.height, tx: baseline.x, ty: baseline.y)
             let blob = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf16)
             guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
             fontIDs.formUnion(blob.runs.map(\.font))
@@ -3346,7 +3346,8 @@ public final class EBookLayout {
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: column.bounds, transform: nil))
-            var inlineObjects: [(rubies: [RubyPlacement], formulas: [FormulaPlacement], images: [ImagePlacement])] = []
+            var inlineObjects: [(combined: [CombinedPlacement], rubies: [RubyPlacement],
+                                 formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
                 try Task.checkCancellation()
                 let vertical = line.mode != .horizontal
@@ -3358,8 +3359,11 @@ public final class EBookLayout {
                 if text.hasInlineDrawings {
                     let marks = text.rubies(in: line.layoutRange)
                     let rubies = marks.isEmpty ? [] : rubyPlacements(on: line)
-                    guard combinedPlacements(on: line).isEmpty, marks.isEmpty || verticalProse,
-                          marks.count == rubies.count else { throw ArtworkError.unsupported }
+                    let groups = text.combinations(in: line.layoutRange)
+                    let combined = groups.isEmpty ? [] : combinedPlacements(on: line)
+                    guard verticalProse || (marks.isEmpty && groups.isEmpty),
+                          marks.count == rubies.count, groups.count == combined.count else { throw ArtworkError.unsupported }
+                    inlineOffsets.formUnion(groups.map(\.layoutOffset))
                     // Core Text may include the following word joiner in the zero-width delegate run.
                     for mark in marks {
                         inlineOffsets.insert(mark.layoutOffset)
@@ -3375,17 +3379,25 @@ public final class EBookLayout {
                     inlineOffsets.formUnion(attachments.map(\.layoutOffset))
                     if !inlineOffsets.isEmpty {
                         let images = attachments.map { ImagePlacement(reference: $0.reference, rect: inlineImageRect($0, on: line)) }
-                        inlineObjects.append((rubies, formulas, images))
+                        inlineObjects.append((combined, rubies, formulas, images))
                     }
                 }
-                try appendLine(line.line, baseline: line.baseline, vertical: vertical, scale: 1,
-                               source: artworkTextIndex, inlineOffsets: inlineOffsets)
+                try appendLine(line.line, baseline: line.baseline, vertical: vertical,
+                               scale: CGSize(width: 1, height: 1), source: artworkTextIndex, inlineOffsets: inlineOffsets)
             }
-            // Match native column stacking: all text, then each line's ruby, formulas and pictures.
+            // Match native column stacking: all text, then each line's combined text, ruby, formulas and pictures.
             for row in inlineObjects {
+                for placement in row.combined {
+                    try Task.checkCancellation()
+                    let group = placement.item.group
+                    // Preserve the independently fitted width and height of the upright horizontal cell.
+                    try appendLine(group.line, baseline: placement.baseline, vertical: false, scale: group.scale,
+                                   source: TextIndexMap(group.string), inlineOffsets: [])
+                }
                 for note in row.rubies {
                     try Task.checkCancellation()
-                    try appendLine(note.group.line, baseline: note.baseline, vertical: true, scale: note.scale,
+                    try appendLine(note.group.line, baseline: note.baseline, vertical: true,
+                                   scale: CGSize(width: note.scale, height: note.scale),
                                    source: TextIndexMap(note.group.reading.string), inlineOffsets: [])
                 }
                 for placement in row.formulas {
