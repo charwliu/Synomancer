@@ -84,8 +84,10 @@ let colors = MVG.Gradient([.init(0, RGBA(0, 0.3, 1)), .init(1, RGBA(0, 0.9, 0.6)
 scene.fill(shape, with: .linear(colors, from: Point(20, 0), to: Point(140, 0)))
 scene.stroke(shape, with: .solid(.black), style: Stroke(width: 2, join: .round))
 let texture = try renderer.render(scene, width: 160, height: 120)
-let image = try VectorRenderer.snapshot(texture)
+let rgba = try VectorRenderer.snapshotBytes(texture)
 ```
+
+若需 CGImage 快照或从 CGPath 导入路径，请额外链接并导入 MVGCG，使用 VectorRenderer.snapshot 或 VectorPath.init。
 
 坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:request:fonts:)` 获取单行 HarfBuzz 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGMVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
 

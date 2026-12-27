@@ -2,7 +2,6 @@ import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import Foundation
-import CoreGraphics
 
 /// Layout supplies a baseline segment and the signed distance to the line
 /// center. Positive offsets point down for a left-to-right horizontal line.
@@ -45,20 +44,18 @@ extension MVGRecorder {
             case .double: path = stripe(-t) + stripe(t)
             case .dotted, .dashed, .wavy:
                 guard length / t <= 8192 else { throw MVGError.capacityExceeded }
-                let curve = CGMutablePath()
+                var curve = [PathElement2D]()
                 if line.style == .wavy {
                     let halves = max(1, Int((length / (3 * t)).rounded()))
                     let step = length / Double(halves)
-                    curve.move(to: .zero)
+                    curve.append(.move(.zero))
                     for i in 0..<halves {
                         let x = Double(i) * step
                         let y = (i.isMultiple(of: 2) ? 1.0 : -1.0) * t * 4 / 3
-                        curve.addCurve(to: CGPoint(x: x + step, y: 0),
-                                       control1: CGPoint(x: x + step / 3, y: y),
-                                       control2: CGPoint(x: x + 2 * step / 3, y: y))
+                        curve.append(.cubic(.init(x + step / 3, y), .init(x + 2 * step / 3, y), .init(x + step, 0)))
                     }
                     try clip(Rect2D(x: 0, y: -2 * t, width: length, height: 4 * t).mvgPath, rule: .nonZero)
-                    path = try curve.copy(strokingWithWidth: t, lineCap: .butt, lineJoin: .round, miterLimit: 2).elements64
+                    path = try RecordedPath(curve).stroked(.init(width: t, join: .round, miterLimit: 2)).path
                 } else {
                     let dot = line.style == .dotted
                     let step = dot ? 2 * t : 5 * t
@@ -67,12 +64,14 @@ extension MVGRecorder {
                         let x = Double(i) * step
                         if dot {
                             let d = min(t, length - x)
-                            curve.addEllipse(in: CGRect(x: x, y: -d / 2, width: d, height: d))
+                            let p = Point2D(x + d / 2, 0)
+                            curve += try RecordedPath([.move(p), .line(p)])
+                                .stroked(.init(width: d, startCap: .round, endCap: .round)).path
                         } else {
-                            curve.addRect(CGRect(x: x, y: -t / 2, width: min(3 * t, length - x), height: t))
+                            curve += Rect2D(x: x, y: -t / 2, width: min(3 * t, length - x), height: t).mvgPath
                         }
                     }
-                    path = try curve.elements64
+                    path = curve
                 }
             }
             try fill(path, paint: .solid(line.color), rule: .nonZero)

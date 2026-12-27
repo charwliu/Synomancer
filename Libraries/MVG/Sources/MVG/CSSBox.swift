@@ -1,7 +1,8 @@
+import struct GraphicsCore.Point2D
+import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Rect2D
 import Foundation
-import CoreGraphics
 
 /// Physical edges in CSS order, after writing-mode and cascade resolution.
 public struct CSSEdges<Value: Sendable>: Sendable {
@@ -105,37 +106,36 @@ struct CSSContour {
         return Self(inner, reduced)
     }
 
-    var vertices: [CGPoint] {
+    var vertices: [Point2D] {
         [.init(x: rect.minX, y: rect.minY), .init(x: rect.maxX, y: rect.minY),
          .init(x: rect.maxX, y: rect.maxY), .init(x: rect.minX, y: rect.maxY)]
     }
 
-    var centers: [CGPoint] {
+    var centers: [Point2D] {
         let points = vertices
         return radii.enumerated().map { i, radius in
             guard radius.width > 0 && radius.height > 0 else { return points[i] }
-            return CGPoint(x: points[i].x + (i == 0 || i == 3 ? radius.width : -radius.width),
+            return Point2D(x: points[i].x + (i == 0 || i == 3 ? radius.width : -radius.width),
                            y: points[i].y + (i < 2 ? radius.height : -radius.height))
         }
     }
 
-    var path: CGPath {
-        let result = CGMutablePath()
-        guard !rect.isEmpty else { return result }
+    var path: [PathElement2D] {
+        guard !rect.isEmpty else { return [] }
         let points = vertices, origins = centers
-        result.move(to: CGPoint(x: origins[0].x, y: rect.minY))
+        var result: [PathElement2D] = [.move(.init(origins[0].x, rect.minY))]
         for i in [1, 2, 3, 0] {
-            let size = radii[i]
-            if size.width == 0 || size.height == 0 {
-                result.addLine(to: points[i])
-            } else {
-                let matrix = CGAffineTransform(translationX: origins[i].x, y: origins[i].y)
-                    .scaledBy(x: size.width, y: size.height)
-                result.addRelativeArc(center: .zero, radius: 1, startAngle: Double(i - 2) * .pi / 2,
-                                      delta: .pi / 2, transform: matrix)
+            let corner = points[i], center = origins[i]
+            let x = Point2D(center.x, corner.y), y = Point2D(corner.x, center.y)
+            let a = i.isMultiple(of: 2) ? y : x
+            let b = i.isMultiple(of: 2) ? x : y
+            result.append(.line(a))
+            if a != b {
+                let k = 0.5522847498307936
+                result.append(.cubic(a + (corner - a) * k, b + (corner - b) * k, b))
             }
         }
-        result.closeSubpath()
+        result.append(.close)
         return result
     }
 }

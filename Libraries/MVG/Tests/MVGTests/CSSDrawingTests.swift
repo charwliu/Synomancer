@@ -1,3 +1,4 @@
+import MVGCG
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D

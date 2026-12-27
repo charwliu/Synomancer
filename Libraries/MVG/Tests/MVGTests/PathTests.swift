@@ -1,3 +1,4 @@
+import MVGCG
 import ImageIO
 import Metal
 import XCTest

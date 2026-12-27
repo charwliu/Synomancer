@@ -8,7 +8,6 @@ import enum GraphicsCore.FillRule
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
 import Foundation
-import CoreGraphics
 import Metal
 
 public enum MVGError: Error, Sendable {

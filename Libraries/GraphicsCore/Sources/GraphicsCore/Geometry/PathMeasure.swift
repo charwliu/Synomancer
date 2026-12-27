@@ -403,3 +403,43 @@ extension PathMeasure {
         return intervals
     }
 }
+
+extension PathMeasure {
+    // Unlike fill measurement, stroke expansion must preserve open ends and
+    // directionless segments. Reuse the adaptive curve subdivision only.
+    static func strokeContours(_ path: [PathElement2D],
+                               visit: ([Point2D], Bool) throws -> Void) throws {
+        var points = [Point2D]()
+        var count = 0
+        for item in path {
+            if case .move(let p) = item {
+                if points.count > 1 { try visit(points, false) }
+                points = [p]
+                continue
+            }
+            guard let p = points.last else { throw GraphicsValueError.outOfRange }
+            var builder = PathBuilder()
+            switch item {
+            case .move: break
+            case .line(let q): points.append(q)
+            case .quad(let a, let q):
+                try builder.flatten([p, a, q], tolerance: 0.025, depth: 0)
+                points.append(contentsOf: builder.edges.map(\.to))
+                if builder.edges.isEmpty { points.append(q) }
+            case .cubic(let a, let b, let q):
+                try builder.flatten([p, a, b, q], tolerance: 0.025, depth: 0)
+                points.append(contentsOf: builder.edges.map(\.to))
+                if builder.edges.isEmpty { points.append(q) }
+            case .close:
+                if let start = points.first, points.count > 1 {
+                    if start != p { points.append(start) }
+                    try visit(points, true)
+                    points = [start]
+                }
+            }
+            count += max(1, builder.edges.count)
+            guard count <= 500_000 else { throw ResourceError.limitExceeded }
+        }
+        if points.count > 1 { try visit(points, false) }
+    }
+}

@@ -1,5 +1,4 @@
 import GraphicsCore
-import GraphicsCoreCG
 import GraphicsCoreHB
 
 extension VectorPath {
@@ -15,7 +14,17 @@ extension VectorPath {
             for (index, glyph) in run.glyphs.enumerated() {
                 if let path = try blob.fonts.outline(glyph.id, in: run.font) {
                     let placed = try path.transformed(by: recorded.placement(at: index))
-                    result.append(VectorPath(try GraphicsCG.path(placed)))
+                    func point(_ p: Point2D) -> Point { .init(Float(p.x), Float(p.y)) }
+                    for element in placed {
+                        switch element {
+                        case .move(let p): result.move(to: point(p))
+                        case .line(let p): result.line(to: point(p))
+                        case .quad(let a, let p): result.quad(to: point(p), control: point(a))
+                        case .cubic(let a, let b, let p):
+                            result.cubic(to: point(p), control1: point(a), control2: point(b))
+                        case .close: result.close()
+                        }
+                    }
                 }
             }
         }

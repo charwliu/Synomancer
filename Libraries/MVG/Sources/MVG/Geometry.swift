@@ -5,8 +5,6 @@ import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import enum GraphicsCore.ResourceError
 import struct GraphicsCore.Point2D
-@_spi(Rendering) import GraphicsCoreCG
-import CoreGraphics
 import Foundation
 
 extension Array where Element == PathElement2D {
@@ -33,15 +31,6 @@ extension Rect2D {
     var mvgPath: [PathElement2D] {
         [.move(.init(minX, minY)), .line(.init(maxX, minY)),
          .line(.init(maxX, maxY)), .line(.init(minX, maxY)), .close]
-    }
-}
-
-extension CGPath {
-    var elements64: [PathElement2D] {
-        get throws {
-            do { return try GraphicsCG.path(self) }
-            catch { throw MVGError.invalidGeometry }
-        }
     }
 }
 
@@ -142,21 +131,6 @@ extension RecordedPath {
         guard !matrix.isIdentity else { return self }
         return try RecordedPath(path.transformed(by: matrix))
     }
-
-    var cgPath: CGPath {
-        let result = CGMutablePath()
-        func point(_ p: Point2D) -> CGPoint { CGPoint(x: p.x, y: p.y) }
-        for element in path {
-            switch element {
-            case .move(let p): result.move(to: point(p))
-            case .line(let p): result.addLine(to: point(p))
-            case .quad(let a, let b): result.addQuadCurve(to: point(b), control: point(a))
-            case .cubic(let a, let b, let c): result.addCurve(to: point(c), control1: point(a), control2: point(b))
-            case .close: result.closeSubpath()
-            }
-        }
-        return result
-    }
 }
 
 // Expand the complete double-precision path before tile localization. Starting
@@ -184,12 +158,10 @@ extension RecordedPath {
         // Every subpath restarts the pattern, even for very short segments.
         guard (length / period + Double(subpaths)) * Double(style.dash.count) <= 500_000
         else { throw MVGError.capacityExceeded }
-        let dashed = cgPath.copy(dashingWithPhase: style.phase, lengths: style.dash.map { CGFloat($0) })
-        return try Self.convert(dashed)
+        do { return try Self(style.dashedPath(path)) }
+        catch ResourceError.limitExceeded { throw MVGError.capacityExceeded }
     }
 
-    // Quartz chooses a diagonal orientation for a directionless square.
-    // Detect point contours before asking it to generate symmetric caps.
     private var hasPointContour: Bool {
         var start = Point2D.zero
         var segment = false, moved = false
@@ -215,114 +187,12 @@ extension RecordedPath {
     func squarePointOutline(_ style: StrokeStyle) throws -> RecordedPath? {
         guard style.startCap == .square, style.endCap == .square, style.dash.isEmpty,
               hasPointContour else { return nil }
-        do {
-            guard let outline = try GraphicsCG.strokeWithSquarePointCaps(
-                cgPath, style: style, join: style.outlineJoin) else { return nil }
-            return try Self.convert(outline)
-        } catch ResourceError.limitExceeded {
-            throw MVGError.capacityExceeded
-        }
+        return try stroked(style)
     }
 
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
         let centerline = try dashed(style)
-        if centerline.path.isEmpty { return centerline }
-        let symmetric = style.startCap == style.endCap && !(style.startCap == .square && centerline.hasPointContour)
-        let cap: CGLineCap = symmetric && style.startCap == .round ? .round :
-            symmetric && style.startCap == .square ? .square : .butt
-        let outline: CGPath
-        if let join = style.outlineJoin {
-            do {
-                outline = try GraphicsCG.outlinedStroke(centerline.cgPath, style: style, join: join, cap: cap, alreadyDashed: true)
-            } catch ResourceError.limitExceeded {
-                throw MVGError.capacityExceeded
-            }
-        } else {
-            outline = centerline.cgPath.copy(strokingWithWidth: style.width, lineCap: cap,
-                lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
-                miterLimit: style.miterLimit)
-        }
-        if symmetric { return try Self.convert(outline) }
-        // CGPath has only one cap setting. Add outward half-caps to the butt
-        // outline of each open dash, with the same winding as the stroked path.
-        let result = CGMutablePath()
-        result.addPath(outline)
-        try centerline.appendCaps(style, to: result)
-        return try Self.convert(result)
-    }
-
-    private func appendCaps(_ style: StrokeStyle, to result: CGMutablePath) throws {
-        let radius = style.width / 2
-        var start = Point2D.zero, previous = start
-        var first: Point2D?, last: Point2D?
-        var hasSegment = false
-        var count = 0
-        func cap(_ kind: LineCap, at p: Point2D, direction: Point2D) throws {
-            guard kind != .butt else { return }
-            count += 1
-            guard count <= 200_000 else { throw MVGError.capacityExceeded }
-            let dx = direction.x, dy = direction.y
-            let length = hypot(dx, dy)
-            guard length.isFinite, length > 0 else { throw MVGError.invalidGeometry }
-            let m = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length, d: dx / length,
-                                      tx: p.x, ty: p.y)
-            if kind == .round {
-                result.move(to: CGPoint(x: 0, y: radius), transform: m)
-                result.addArc(center: .zero, radius: radius, startAngle: .pi / 2, endAngle: -.pi / 2,
-                              clockwise: true, transform: m)
-            } else {
-                result.move(to: CGPoint(x: 0, y: radius), transform: m)
-                result.addLine(to: CGPoint(x: radius, y: radius), transform: m)
-                result.addLine(to: CGPoint(x: radius, y: -radius), transform: m)
-                result.addLine(to: CGPoint(x: 0, y: -radius), transform: m)
-            }
-            result.closeSubpath()
-        }
-        func finish(closed: Bool = false) throws {
-            defer { hasSegment = false }
-            guard hasSegment else { return }
-            if let first, let last {
-                guard !closed else { return }
-                try cap(style.startCap, at: start, direction: start - first)
-                try cap(style.endCap, at: previous, direction: previous - last)
-            } else {
-                try cap(style.startCap, at: start, direction: .init(-1, 0))
-                try cap(style.endCap, at: start, direction: .init(1, 0))
-            }
-        }
-        // Walking the control polygon also finds tangents with repeated controls.
-        func advance(_ p: Point2D) {
-            hasSegment = true
-            guard p != previous else { return }
-            if first == nil { first = p }
-            last = previous
-            previous = p
-        }
-        for (i, item) in path.enumerated() {
-            if i.isMultiple(of: 1024) { try Task.checkCancellation() }
-            switch item {
-            case .move(let p):
-                try finish()
-                start = p
-                previous = p
-                first = nil
-                last = nil
-            case .line(let p): advance(p)
-            case .quad(let p, let q): advance(p); advance(q)
-            case .cubic(let p, let q, let r): advance(p); advance(q); advance(r)
-            case .close:
-                try finish(closed: true)
-                first = nil
-                last = nil
-                previous = start
-            }
-        }
-        try finish()
-    }
-
-    private static func convert(_ cg: CGPath) throws -> RecordedPath {
-        let result = try cg.elements64
-        guard result.count <= 1_000_000 else { throw MVGError.capacityExceeded }
-        return try RecordedPath(result)
+        do { return try Self(style.strokeOutline(centerline.path)) }
+        catch ResourceError.limitExceeded { throw MVGError.capacityExceeded }
     }
 }

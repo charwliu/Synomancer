@@ -2,7 +2,7 @@ import struct GraphicsCore.Rect2D
 import Foundation
 import MVG
 import SVG
-import SVGHBRenderer
+import SVGHBText
 import struct GraphicsCore.Size2D
 
 /// One laid-out viewport. All page requests reuse the same immutable recording.

@@ -1,7 +1,6 @@
 import struct GraphicsCore.StrokeStyle
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
-import CoreGraphics
 
 extension RecordedRun {
     func placement(at i: Int) throws -> Affine2D {

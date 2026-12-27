@@ -1,3 +1,4 @@
+import MVGCG
 import enum GraphicsCore.FillRule
 import Metal
 import XCTest

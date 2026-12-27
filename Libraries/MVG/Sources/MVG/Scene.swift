@@ -1,6 +1,5 @@
 import enum GraphicsCore.ColorSpace
 import enum GraphicsCore.FillRule
-import CoreGraphics
 import Foundation
 
 public typealias Point = SIMD2<Float>
@@ -52,22 +51,6 @@ public struct VectorPath: Sendable {
     public mutating func close() { commands.append(.close) }
     public mutating func append(_ path: Self) { commands += path.commands }
 
-    /// Copy a Quartz path without rasterizing it.
-    public init(_ path: CGPath) {
-        self.init()
-        path.applyWithBlock { element in
-            let e = element.pointee
-            func point(_ i: Int) -> Point { Point(Float(e.points[i].x), Float(e.points[i].y)) }
-            switch e.type {
-            case .moveToPoint: move(to: point(0))
-            case .addLineToPoint: line(to: point(0))
-            case .addQuadCurveToPoint: quad(to: point(1), control: point(0))
-            case .addCurveToPoint: cubic(to: point(2), control1: point(0), control2: point(1))
-            case .closeSubpath: close()
-            @unknown default: break
-            }
-        }
-    }
     public static func rect(_ x: Float, _ y: Float, _ width: Float, _ height: Float, radius: Float = 0)
         -> Self
     {

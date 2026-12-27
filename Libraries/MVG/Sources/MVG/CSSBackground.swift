@@ -4,7 +4,6 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import Foundation
-import CoreGraphics
 
 /// Resolved CSS gradient. Angles are clockwise radians from twelve o'clock.
 /// Centers are fractions of the tile. Explicit radii are in local user units.
@@ -102,7 +101,7 @@ extension MVGRecorder {
         guard box.color.validMVGColor else { throw MVGError.invalidResource }
         let base = geometry[box.backgrounds.last?.clip ?? .border]
         if box.color.value.w > 0 && !base.rect.isEmpty {
-            try fill(base.path.elements64, paint: .solid(box.color), rule: .nonZero)
+            try fill(base.path, paint: .solid(box.color), rule: .nonZero)
         }
         var remaining = 4096
         for layer in box.backgrounds.reversed() {
@@ -125,7 +124,7 @@ extension MVGRecorder {
                                height: repeatY ? clip.rect.height : tile.height)
             if !strip.intersects(clip.rect) { continue }
             try save()
-            try self.clip(clip.path.elements64, rule: .nonZero)
+            try self.clip(clip.path, rule: .nonZero)
             switch layer.source {
             case .none: break
             case .image(let id):

@@ -1,6 +1,5 @@
 import struct GraphicsCore.FontID
 import struct GraphicsCore.Rect2D
-import CoreGraphics
 import Foundation
 
 struct GlyphKey: Hashable {

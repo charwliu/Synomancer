@@ -3,7 +3,6 @@ import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
 import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.Point2D
-import CoreGraphics
 
 extension RecordedPath {
     /// Restrict distant controls before conversion to Float. A contour entirely in
