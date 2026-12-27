@@ -276,6 +276,51 @@ final class ProgramTests: XCTestCase {
     }
     #endif
 
+    @MainActor func testAtomicEditAndReopen() async throws {
+        let input = fixture("0 0 1 rg 10 10 8 8 re f",annotation: "/PrivateInfo << /Key (unknown) >>")
+        let editor = try PDFEditingDocument(data: input)
+        let original = await editor.revision
+        let insert = PDFEdit(page: 1, action: .note(at: CGPoint(x: 20, y: 20), text: "筆記 ✓", color: .yellow))
+        do {
+            try await editor.apply([insert, PDFEdit(page: 1, action: .remove(index: 123))], expected: original)
+            XCTFail("partial write")
+        } catch {}
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, input)
+        try await editor.apply([insert], expected: original)
+        let first = await editor.data
+        XCTAssertTrue(first.starts(with: input))
+        XCTAssertNotNil(first.dropFirst(input.count).range(of: Data("(unknown)".utf8)))
+        let page = try program(first)
+        XCTAssertTrue(page.commands.count > 2)
+        let reopened = try PDFReadingDocument(data: first)
+        let stored = try await reopened.annotations(1)
+        XCTAssertEqual(stored.first?.contents, "筆記 ✓")
+        do {
+            try await editor.apply([insert], expected: original)
+            XCTFail("stale write")
+        } catch {}
+        try await editor.apply([PDFEdit(page: 1, action: .rotate(quarterTurns: -1)),
+            PDFEdit(page: 1, action: .remove(index: 0))], expected: editor.revision)
+        let second = await editor.data
+        let doc = try PDFReadingDocument(data: second)
+        let items = try await doc.annotations(1)
+        XCTAssertTrue(items.isEmpty)
+        let geometry = try await doc.geometry(1)
+        XCTAssertEqual(geometry.size, CGSize(width:60,height:80))
+        await editor.undo()
+        let undone = await editor.data
+        XCTAssertEqual(undone,first)
+        await editor.redo()
+        let redone = await editor.data
+        XCTAssertEqual(redone,second)
+        let tile = try await PDFMetalDocument(data:first).render(page:1,pixels:CGSize(width:80,height:60))
+        var pixel = [UInt8](repeating:0,count:4)
+        tile.texture.getBytes(&pixel,bytesPerRow:4,from:MTLRegionMake2D(20,18,1,1),mipmapLevel:0)
+        XCTAssertEqual(pixel[0],0)
+        XCTAssertEqual(pixel[2],255)
+    }
+
     func testStrictRejection() {
         for content in [
             "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",

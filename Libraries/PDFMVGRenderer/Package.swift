@@ -10,7 +10,9 @@ let package = Package(
     ],
     dependencies: [.package(path: "../GraphicsCore"), .package(path: "../MVG")],
     targets: [
+        .target(name: "PDFObjectStore"),
         .target(name: "PDFPageProgram", dependencies: [
+            "PDFObjectStore",
             "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),

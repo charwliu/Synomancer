@@ -41,6 +41,43 @@ import PDFPageProgram
                     fragments.last?.page == b.page
                 else { throw PDFUnsupported("reverse drag") }
             }
+            if let directory = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+                let editor = try PDFEditingDocument(data: data)
+                let page = try await doc.text(hit.start.page)
+                let fragment = try await doc.selection(from: hit.start, to: hit.end)[0]
+                let old = try await doc.annotations(page.number)
+                let actions: [PDFPageEdit] = [
+                    .markup(.highlight, quads: fragment.quads, color: .yellow),
+                    .note(at: CGPoint(x: 40, y: 40), text: "初稿", color: .yellow),
+                    .ink(paths: [[CGPoint(x: 15, y: 15), CGPoint(x: 70, y: 42)]], width: 2, color: .red),
+                    .square(CGRect(x: 25, y: 25, width: 100, height: 40), width: 1, color: .red),
+                ]
+                try await editor.apply(
+                    actions.map { PDFEdit(page: page.number, action: $0) }, expected: editor.revision)
+                let initial = try PDFReadingDocument(data: await editor.data)
+                let items = try await initial.annotations(page.number)
+                guard items.count == old.count + 4, items[old.count + 1].contents == "初稿" else {
+                    throw PDFUnsupported("initial annotations")
+                }
+                try await editor.apply(
+                    [
+                        PDFEdit(page: page.number, action: .comment(index: items[old.count + 1].id, text: "复核 ✓")),
+                        PDFEdit(page: page.number, action: .remove(index: items.last!.id)),
+                        PDFEdit(page: doc.count, action: .rotate(quarterTurns: 1)),
+                    ], expected: editor.revision)
+                let dest = URL(fileURLWithPath: directory).appendingPathComponent(
+                    URL(fileURLWithPath: path).lastPathComponent)
+                guard !FileManager.default.fileExists(atPath: dest.path) else {
+                    throw PDFUnsupported("use empty output directory")
+                }
+                try await editor.save(to: dest, expected: editor.revision)
+                let edited = try PDFReadingDocument(data: Data(contentsOf: dest))
+                let updated = try await edited.annotations(page.number)
+                guard updated.count == old.count + 3, updated[old.count + 1].contents == "复核 ✓",
+                    try await edited.text(page.number).text == page.text
+                else { throw PDFUnsupported("saved edit") }
+                print("verified two revisions", page.number)
+            }
             print(
                 "pages", doc.count, "textPages", pages, "clusters", clusters, "unmapped", missing, "hits", hits.count,
                 "crossPage", crossing != nil)

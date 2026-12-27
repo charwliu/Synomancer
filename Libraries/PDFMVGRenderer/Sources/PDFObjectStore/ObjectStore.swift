@@ -1,0 +1,406 @@
+import Foundation
+import zlib
+
+package typealias PDFDictionary = [String: PDFValue]
+
+extension PDFValue {
+    package var integer: Int? {
+        if case .integer(let n) = kind { return n }
+        return nil
+    }
+    package var reference: PDFObjectReference? {
+        if case .reference(let r) = kind { return r }
+        return nil
+    }
+    package var name: String? {
+        if case .name(let key) = kind { return key }
+        return nil
+    }
+    package var dictionary: PDFDictionary? {
+        if case .dictionary(let d) = kind { return d }
+        return nil
+    }
+    package var array: [PDFValue]? {
+        if case .array(let a) = kind { return a }
+        return nil
+    }
+}
+
+private func integer(_ token: String) throws -> Int {
+    guard let n = Int(token), n >= 0 else { throw PDFObjectError.invalid }
+    return n
+}
+
+/// All borrowed slices and object caches belong to one immutable source.
+/// A store is confined to the editing transaction that created it.
+package final class PDFObjectStore {
+    enum Location {
+        case free
+        case direct(Int, Int)
+        case packed(Int, Int)
+    }
+    private var locations = [Int: Location]()
+    private var groups = [Int: (Data, [(Int, Int)])]()
+    private var budget = 128 << 20
+    private var remainingEntries = 2_000_000
+    private var trailer = PDFDictionary()
+    package let source: Data
+    private let previous: Int
+    private var next = 0
+    private var changes = [PDFObjectReference: Data]()
+    private var changeBytes = 0
+    package private(set) var pages = [PDFObjectReference]()
+
+    package init(_ input: Data) throws {
+        source = input.startIndex == 0 ? input : Data(input)
+        guard source.starts(with: "%PDF-".utf8), source.count <= 1 << 30,
+            let start = source.range(
+                of: Data("startxref".utf8), options: .backwards,
+                in: max(0, source.count - 32768)..<source.count)?.upperBound
+        else {
+            throw PDFObjectError.invalid
+        }
+        var end = PDFScanner(bytes: source, cursor: start)
+        previous = try integer(end.token())
+        var offset: Int? = previous
+        var seen = Set<Int>()
+        while let current = offset {
+            try Task.checkCancellation()
+            guard current > 0, current < source.count, seen.count < 128, seen.insert(current).inserted else {
+                throw PDFObjectError.invalid
+            }
+            let fields = try directory(at: current)
+            guard fields["Encrypt"] == nil else { throw PDFObjectError.protectedDocument }
+            guard fields["XRefStm"] == nil else { throw PDFObjectError.unsupported }
+            trailer.merge(fields) { recent, _ in recent }
+            if let prev = fields["Prev"] {
+                guard let n = prev.integer, n < current else { throw PDFObjectError.invalid }
+                offset = n
+            } else {
+                offset = nil
+            }
+        }
+        guard let size = trailer["Size"]?.integer, (1...10_000_000).contains(size),
+            (locations.keys.max() ?? 0) < size, let root = trailer["Root"]
+        else { throw PDFObjectError.invalid }
+        next = size
+        let catalog = try dictionary(root)
+        guard catalog["Perms"] == nil else { throw PDFObjectError.protectedDocument }
+        // A signature field can be present without SigFlags. Never append
+        // to a document unless the entire form tree is understood.
+        var fieldBudget = 100_000
+        func verifyFields(_ value: PDFValue, depth: Int) throws {
+            guard depth < 64, let children = try resolve(value).array else { throw PDFObjectError.invalid }
+            for entry in children {
+                fieldBudget -= 1
+                guard fieldBudget >= 0 else { throw PDFObjectError.limit }
+                let field = try dictionary(entry)
+                if let type = field["FT"] {
+                    guard let tag = try resolve(type).name, tag != "Sig" else { throw PDFObjectError.protectedDocument }
+                }
+                if let kids = field["Kids"] { try verifyFields(kids, depth: depth + 1) }
+            }
+        }
+        if let form = catalog["AcroForm"] {
+            let fields = try dictionary(form)
+            if let roots = fields["Fields"] { try verifyFields(roots, depth: 0) }
+            guard fields["XFA"] == nil, fields["SigFlags"] == nil || fields["SigFlags"]?.integer == 0 else {
+                throw PDFObjectError.protectedDocument
+            }
+        }
+        guard let tree = catalog["Pages"] else { throw PDFObjectError.invalid }
+        var visited = Set<PDFObjectReference>()
+        func visit(_ item: PDFValue, depth: Int) throws {
+            guard depth < 64, let ref = item.reference, visited.count < 100_000,
+                visited.insert(ref).inserted
+            else { throw PDFObjectError.invalid }
+            let node = try dictionary(item)
+            switch node["Type"]?.name {
+            case "Page": pages.append(ref)
+            case "Pages":
+                guard let child = node["Kids"], let children = try resolve(child).array else {
+                    throw PDFObjectError.invalid
+                }
+                let before = pages.count
+                for kid in children { try visit(kid, depth: depth + 1) }
+                guard node["Count"]?.integer == pages.count - before else { throw PDFObjectError.invalid }
+            default: throw PDFObjectError.invalid
+            }
+        }
+        try visit(tree, depth: 0)
+        guard !pages.isEmpty else { throw PDFObjectError.invalid }
+    }
+
+    private func directory(at offset: Int) throws -> PDFDictionary {
+        var scanner = PDFScanner(bytes: source, cursor: offset)
+        let first = try scanner.token()
+        if first == "xref" {
+            while true {
+                let head = try scanner.token()
+                if head == "trailer" { break }
+                let start = try integer(head)
+                let count = try integer(scanner.token())
+                guard start < 10_000_000, count <= remainingEntries else { throw PDFObjectError.limit }
+                remainingEntries -= count
+                for n in start..<(start + count) {
+                    let position = try integer(scanner.token())
+                    let generation = try integer(scanner.token())
+                    let flag = try scanner.token()
+                    guard generation <= 65535, flag == "n" || flag == "f" else { throw PDFObjectError.invalid }
+                    if locations[n] == nil { locations[n] = flag == "n" ? .direct(position, generation) : .free }
+                }
+            }
+            guard let d = try scanner.value().dictionary else { throw PDFObjectError.invalid }
+            return d
+        }
+        _ = try integer(first)
+        guard try integer(scanner.token()) == 0, try scanner.token() == "obj",
+            let d = try scanner.value().dictionary, d["Type"]?.name == "XRef",
+            let size = d["Size"]?.integer, (1...10_000_000).contains(size),
+            let widths = d["W"]?.array, widths.count == 3
+        else { throw PDFObjectError.invalid }
+        let w = widths.compactMap(\.integer)
+        guard w.count == 3, w.allSatisfy({ (0...8).contains($0) }), w[1] > 0 else { throw PDFObjectError.invalid }
+        let ranges: [Int]
+        if let index = d["Index"] {
+            guard let a = index.array, a.count.isMultiple(of: 2) else { throw PDFObjectError.invalid }
+            ranges = a.compactMap(\.integer)
+            guard ranges.count == a.count else { throw PDFObjectError.invalid }
+        } else {
+            ranges = [0, size]
+        }
+        let data = try stream(d, scanner: &scanner)
+        var pos = 0
+        func field(_ width: Int) throws -> Int {
+            guard pos + width <= data.count else { throw PDFObjectError.invalid }
+            var value = 0
+            for _ in 0..<width {
+                guard value <= Int.max >> 8 else { throw PDFObjectError.invalid }
+                value = value << 8 | Int(data[pos])
+                pos += 1
+            }
+            return value
+        }
+        for i in stride(from: 0, to: ranges.count, by: 2) {
+            let start = ranges[i]
+            let count = ranges[i + 1]
+            guard start >= 0, (0...remainingEntries).contains(count), start <= size - count else {
+                throw PDFObjectError.limit
+            }
+            remainingEntries -= count
+            for n in start..<(start + count) {
+                let type = w[0] == 0 ? 1 : try field(w[0])
+                let a = try field(w[1])
+                let b = try field(w[2])
+                guard locations[n] == nil else { continue }
+                switch type {
+                case 0: locations[n] = .free
+                case 1: locations[n] = .direct(a, b)
+                case 2: locations[n] = .packed(a, b)
+                default: throw PDFObjectError.unsupported
+                }
+            }
+        }
+        guard pos == data.count else { throw PDFObjectError.invalid }
+        return d
+    }
+
+    private func stream(_ d: PDFDictionary, scanner: inout PDFScanner) throws -> Data {
+        guard let length = d["Length"]?.integer, (0...32 << 20).contains(length),
+            try scanner.token() == "stream", scanner.cursor < source.count
+        else { throw PDFObjectError.invalid }
+        let eol = source[scanner.cursor]
+        guard eol == 13 || eol == 10 else { throw PDFObjectError.invalid }
+        scanner.cursor += 1
+        if eol == 13, scanner.cursor < source.count, source[scanner.cursor] == 10 { scanner.cursor += 1 }
+        let start = scanner.cursor
+        scanner.cursor += length
+        guard scanner.cursor <= source.count, try scanner.token() == "endstream",
+            try scanner.token() == "endobj"
+        else { throw PDFObjectError.invalid }
+        let bytes = source[start..<(start + length)]
+        if d["Filter"] == nil {
+            guard length <= budget else { throw PDFObjectError.limit }
+            budget -= length
+            return Data(bytes)
+        }
+        guard d["Filter"]?.name == "FlateDecode", d["DecodeParms"] == nil else { throw PDFObjectError.unsupported }
+        let limit = min(budget, 32 << 20)
+        var capacity = min(limit, max(4096, length * 3))
+        while capacity > 0 {
+            var result = Data(count: capacity)
+            var actual = uLongf(capacity)
+            let status = result.withUnsafeMutableBytes { dest in
+                bytes.withUnsafeBytes { src in
+                    uncompress(
+                        dest.bindMemory(to: UInt8.self).baseAddress, &actual,
+                        src.bindMemory(to: UInt8.self).baseAddress, uLong(length))
+                }
+            }
+            if status == Z_OK {
+                result.count = Int(actual)
+                budget -= result.count
+                return result
+            }
+            guard status == Z_BUF_ERROR, capacity < limit else { throw PDFObjectError.invalid }
+            capacity = min(limit, capacity * 2)
+        }
+        throw PDFObjectError.limit
+    }
+
+    private func header(_ n: Int, _ generation: Int) throws -> PDFScanner {
+        guard case .direct(let offset, let stored) = locations[n], stored == generation, offset > 0,
+            offset < source.count
+        else {
+            throw PDFObjectError.invalid
+        }
+        var scanner = PDFScanner(bytes: source, cursor: offset)
+        guard try integer(scanner.token()) == n, try integer(scanner.token()) == generation,
+            try scanner.token() == "obj"
+        else { throw PDFObjectError.invalid }
+        return scanner
+    }
+
+    package func object(_ ref: PDFObjectReference) throws -> PDFValue {
+        try Task.checkCancellation()
+        switch locations[ref.number] {
+        case .direct:
+            var scanner = try header(ref.number, ref.generation)
+            return try scanner.value()
+        case .packed(let group, let index):
+            guard ref.generation == 0 else { throw PDFObjectError.invalid }
+            if groups[group] == nil {
+                var scanner = try header(group, 0)
+                guard let d = try scanner.value().dictionary, d["Type"]?.name == "ObjStm",
+                    let count = d["N"]?.integer, (1...65536).contains(count),
+                    let first = d["First"]?.integer
+                else { throw PDFObjectError.invalid }
+                let bytes = try stream(d, scanner: &scanner)
+                guard first >= 0, first < bytes.count else { throw PDFObjectError.invalid }
+                var reader = PDFScanner(bytes: bytes)
+                var pairs = [(Int, Int)]()
+                for _ in 0..<count {
+                    let key = try integer(reader.token())
+                    let offset = try integer(reader.token())
+                    guard reader.cursor <= first, offset < bytes.count - first,
+                        first + offset > (pairs.last?.1 ?? -1)
+                    else { throw PDFObjectError.invalid }
+                    pairs.append((key, first + offset))
+                }
+                groups[group] = (bytes, pairs)
+            }
+            guard let (data, pairs) = groups[group], pairs.indices.contains(index), pairs[index].0 == ref.number else {
+                throw PDFObjectError.invalid
+            }
+            var scanner = PDFScanner(bytes: data, cursor: pairs[index].1)
+            let value = try scanner.value()
+            guard index + 1 == pairs.count || scanner.cursor <= pairs[index + 1].1 else { throw PDFObjectError.invalid }
+            return value
+        default: throw PDFObjectError.invalid
+        }
+    }
+
+    package func resolve(_ value: PDFValue) throws -> PDFValue {
+        if let ref = value.reference { return try object(ref) }
+        return value
+    }
+
+    package func dictionary(_ value: PDFValue) throws -> PDFDictionary {
+        guard let result = try resolve(value).dictionary else { throw PDFObjectError.invalid }
+        return result
+    }
+
+    package func allocate() throws -> PDFObjectReference {
+        guard next < 10_000_000 else { throw PDFObjectError.limit }
+        defer { next += 1 }
+        return PDFObjectReference(number: next, generation: 0)
+    }
+
+    package func replace(_ ref: PDFObjectReference, with bytes: Data) throws {
+        guard changes[ref] == nil, bytes.count <= (64 << 20) - changeBytes else { throw PDFObjectError.limit }
+        changes[ref] = bytes
+        changeBytes += bytes.count
+    }
+
+    package func export() throws -> Data {
+        if changes.isEmpty { return source }
+        guard source.count + changeBytes <= (1 << 30) - (2 << 20) else { throw PDFObjectError.limit }
+        var result = source
+        result.append(10)
+        let refs = changes.keys.sorted { $0.number < $1.number }
+        let packed = trailer["Type"]?.name == "XRef"
+        var xref = "xref\n"
+        var index = ""
+        var binary = Data()
+        func locate(_ id: Int, _ generation: Int, _ position: Int) {
+            if packed {
+                index += "\(id) 1 "
+                binary.append(1)
+                withUnsafeBytes(of: UInt32(position).bigEndian) { binary.append(contentsOf: $0) }
+                withUnsafeBytes(of: UInt16(generation).bigEndian) { binary.append(contentsOf: $0) }
+            } else {
+                xref += "\(id) 1\n" + String(format: "%010lld %05lld n \n", Int64(position), Int64(generation))
+            }
+        }
+        for ref in refs {
+            try Task.checkCancellation()
+            locate(ref.number, ref.generation, result.count)
+            result.append(Data("\(ref.number) \(ref.generation) obj\n".utf8))
+            result.append(changes[ref]!)
+            result.append(Data("\nendobj\n".utf8))
+        }
+        let offset = result.count
+        // Keep the original cross-reference representation. Apple's reader
+        // does not follow a classic /Prev chain into compressed object streams.
+        if packed {
+            guard next < 10_000_000 else { throw PDFObjectError.limit }
+            locate(next, 0, offset)
+            result.append(
+                Data(
+                    "\(next) 0 obj\n<< /Type /XRef /Size \(next+1) /Prev \(previous) /W [1 4 2] /Index [\(index)] /Length \(binary.count)"
+                        .utf8))
+        } else {
+            result.append(Data("\(xref)trailer\n<< /Size \(next) /Prev \(previous)".utf8))
+        }
+        for key in ["Root", "Info", "ID"] {
+            if let value = trailer[key] {
+                result.append(Data(" /\(key) ".utf8))
+                result.append(value.raw)
+            }
+        }
+        result.append(Data(" >>\n".utf8))
+        if packed {
+            result.append(Data("stream\n".utf8))
+            result.append(binary)
+            result.append(Data("\nendstream\nendobj\n".utf8))
+        }
+        result.append(Data("startxref\n\(offset)\n%%EOF\n".utf8))
+        return result
+    }
+}
+
+extension PDFObjectStore {
+    /// Serialize a dictionary without reinterpreting unknown string encodings.
+    package static func encode(_ fields: PDFDictionary, replacing: [String: Data]) throws -> Data {
+        var bytes = Data("<<".utf8)
+        for key in Set(fields.keys).union(replacing.keys).sorted() {
+            bytes.append(Data(" /".utf8))
+            for c in key.utf8 {
+                if (33...126).contains(c), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(c) {
+                    bytes.append(c)
+                } else {
+                    bytes.append(Data(String(format: "#%02X", c).utf8))
+                }
+            }
+            bytes.append(32)
+            if let value = replacing[key] {
+                bytes.append(value)
+            } else if let value = fields[key] {
+                bytes.append(value.raw)
+            }
+            guard bytes.count <= 32 << 20 else { throw PDFObjectError.limit }
+        }
+        bytes.append(Data(" >>".utf8))
+        return bytes
+    }
+}

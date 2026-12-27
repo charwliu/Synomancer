@@ -1,0 +1,310 @@
+import CoreGraphics
+import Foundation
+import PDFObjectStore
+
+public struct PDFInkColor: Sendable {
+    let r, g, b: Double
+    public init(red: Double, green: Double, blue: Double) {
+        r = red
+        g = green
+        b = blue
+    }
+    public static let yellow = Self(red: 1, green: 0.82, blue: 0)
+    public static let red = Self(red: 0.9, green: 0.12, blue: 0.09)
+}
+
+public enum PDFMarkupStyle: String, Sendable {
+    case highlight = "Highlight"
+    case underline = "Underline"
+    case strikeOut = "StrikeOut"
+}
+
+/// Geometry is in the same page coordinates as PDFReadingPage, before
+/// any rotations in this transaction. Existing annotation indices are
+/// zero-based positions in the source Annots array, including hidden items.
+public enum PDFPageEdit: Sendable {
+    case markup(PDFMarkupStyle, quads: [PDFTextQuad], color: PDFInkColor)
+    case ink(paths: [[CGPoint]], width: CGFloat, color: PDFInkColor)
+    case square(CGRect, width: CGFloat, color: PDFInkColor)
+    case note(at: CGPoint, text: String, color: PDFInkColor)
+    case comment(index: Int, text: String)
+    case remove(index: Int)
+    case rotate(quarterTurns: Int)
+}
+
+public struct PDFEdit: Sendable {
+    let page: Int
+    let action: PDFPageEdit
+    public init(page: Int, action: PDFPageEdit) {
+        self.page = page
+        self.action = action
+    }
+}
+
+private func numberString(_ n: CGFloat) throws -> String {
+    guard n.isFinite, abs(n) < 1e7 else { throw PDFUnsupported("edit coordinates") }
+    return String(format: "%.6f", Double(n))
+}
+
+private func pointString(_ p: CGPoint) throws -> String {
+    try numberString(p.x) + " " + numberString(p.y)
+}
+
+private func stringToken(_ text: String) throws -> String {
+    guard text.utf8.count <= 65536 else { throw PDFUnsupported("annotation text length") }
+    return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
+}
+
+private struct AnnotationWriter {
+    let store: PDFObjectStore
+    let page: PDFObjectReference
+    let map: CGAffineTransform
+
+    func make(_ action: PDFPageEdit) throws -> Data {
+        var bounds = CGRect.null
+        func convert(_ p: CGPoint) throws -> CGPoint {
+            let q = p.applying(map)
+            guard q.x.isFinite, q.y.isFinite else { throw PDFUnsupported("edit coordinates") }
+            bounds = bounds.union(CGRect(origin: q, size: .zero))
+            return q
+        }
+        var alpha = 1.0
+        let color: PDFInkColor
+        let kind: String
+        var extra = ""
+        var body = ""
+        var margin: CGFloat = 1
+        switch action {
+        case .markup(let style, let quads, let tint):
+            guard (1...8192).contains(quads.count) else { throw PDFUnsupported("markup size") }
+            kind = style.rawValue
+            color = tint
+            var points = ""
+            for quad in quads {
+                let p = try quad.points.map(convert)
+                let v = try p.map(pointString)
+                points += "\(v[0]) \(v[1]) \(v[3]) \(v[2]) "
+                switch style {
+                case .highlight:
+                    alpha = 0.32
+                    body += "\(v[0]) m \(v[1]) l \(v[2]) l \(v[3]) l h\n"
+                case .underline: body += "0.8 w \(v[3]) m \(v[2]) l S\n"
+                case .strikeOut:
+                    func middle(_ a: CGPoint, _ b: CGPoint) throws -> String {
+                        try pointString(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
+                    }
+                    body += try "0.8 w \(middle(p[0],p[3])) m \(middle(p[1],p[2])) l S\n"
+                }
+            }
+            if style == .highlight { body += "f\n" }
+            extra = "/QuadPoints [\(points)]"
+        case .ink(let paths, let width, let tint):
+            guard (0.01...100).contains(width), (1...2048).contains(paths.count) else { throw PDFUnsupported("ink") }
+            color = tint
+            kind = "Ink"
+            margin = width
+            var budget = 65536
+            body = try "\(numberString(width)) w 1 J 1 j\n"
+            extra = try "/BS << /W \(numberString(width)) >> /InkList ["
+            for path in paths {
+                guard path.count >= 2, path.count <= budget else { throw PDFUnsupported("ink path") }
+                budget -= path.count
+                extra += "["
+                for (index, p) in path.enumerated() {
+                    let pair = try pointString(convert(p))
+                    body += pair + (index == 0 ? " m " : " l ")
+                    extra += pair + " "
+                }
+                extra += "]"
+                body += "S\n"
+            }
+            extra += "]"
+        case .square(let rect, let width, let tint):
+            guard !rect.isEmpty, (0.01...100).contains(width) else { throw PDFUnsupported("rectangle") }
+            kind = "Square"
+            color = tint
+            margin = width
+            bounds = rect.applying(map)
+            body = try
+                "\(numberString(width)) w \(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
+            extra = try "/BS << /W \(numberString(width)) >>"
+        case .note(let p, let text, let tint):
+            kind = "Text"
+            color = tint
+            let center = try convert(p)
+            bounds = CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
+            extra = try "/Name /Note /Contents \(stringToken(text))"
+            body = try "\(pointString(bounds.origin)) 16 16 re f 0 G 1 w "
+            for y in [-4.0, 0, 4] {
+                let a = CGPoint(x: center.x - 5, y: center.y + y)
+                body += try "\(pointString(a)) m \(pointString(CGPoint(x:center.x+5,y:a.y))) l S "
+            }
+        default: throw PDFUnsupported("not an annotation")
+        }
+        guard [color.r, color.g, color.b].allSatisfy({ (0...1).contains($0) }) else {
+            throw PDFUnsupported("edit color")
+        }
+        let rgb = try [color.r, color.g, color.b].map { try numberString(CGFloat($0)) }.joined(separator: " ")
+        bounds = bounds.insetBy(dx: -margin, dy: -margin)
+        let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
+        let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
+        let appearance = try store.allocate()
+        let stream = """
+            << /Type /XObject /Subtype /Form /BBox \(box)
+            /Resources << /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> >> >>
+            /Length \(paint.utf8.count) >>
+            stream
+            \(paint)endstream
+            """
+        try store.replace(appearance, with: Data(stream.utf8))
+        let annotation = try store.allocate()
+        let description = """
+            << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM (\(UUID().uuidString))
+            /Rect \(box) /F 4 /C [\(rgb)] \(extra) /AP << /N \(appearance.token) >> >>
+            """
+        try store.replace(annotation, with: Data(description.utf8))
+        return Data(annotation.token.utf8)
+    }
+}
+
+/// Each apply is an all-or-nothing revision. Saving preserves the original
+/// objects and appends a revision, so this must never be used for redaction.
+public actor PDFEditingDocument {
+    private var source: Data
+    private var history = [Int]()
+    private var redoStack = [Data]()
+    public private(set) var revision = UUID()
+
+    public init(data: Data) throws {
+        _ = try Self.open(data)
+        source = data.startIndex == 0 ? data : Data(data)
+    }
+
+    private static func open(_ data: Data) throws -> CGPDFDocument {
+        guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider),
+            !doc.isEncrypted, doc.isUnlocked, doc.numberOfPages > 0
+        else { throw PDFUnsupported("protected or invalid document") }
+        return doc
+    }
+    public var data: Data { source }
+    public var canUndo: Bool { !history.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
+
+    public func undo() {
+        guard let length = history.popLast() else { return }
+        redoStack.append(Data(source.dropFirst(length)))
+        source.removeLast(source.count - length)
+        revision = UUID()
+    }
+    public func redo() {
+        guard let tail = redoStack.popLast() else { return }
+        history.append(source.count)
+        source.append(tail)
+        revision = UUID()
+    }
+
+    public func apply(_ commands: [PDFEdit], expected: UUID) throws {
+        guard expected == revision else { throw PDFUnsupported("stale edit") }
+        guard (1...4096).contains(commands.count) else { throw PDFUnsupported("transaction size") }
+        let store = try PDFObjectStore(source)
+        let doc = try Self.open(source)
+        guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
+        var checks = [Int: (Int, Int)]()
+        for (number, edits) in Dictionary(grouping: commands, by: \.page) {
+            guard (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
+                throw PDFUnsupported("edit page")
+            }
+            let ref = store.pages[number - 1]
+            let fields = try require(store.object(ref).dictionary)
+            let old: [PDFValue]
+            if let annots = fields["Annots"] { old = try require(store.resolve(annots).array) } else { old = [] }
+            guard old.count <= 4096 else { throw PDFUnsupported("annotation count") }
+            let native = try list(require(page.dictionary), "Annots")
+            guard (native.map(CGPDFArrayGetCount) ?? 0) == old.count else {
+                throw PDFUnsupported("annotation mismatch")
+            }
+            let writer = try AnnotationWriter(store: store, page: ref, map: PageGeometry(page).userToPage.inverted())
+            var changed = Set<Int>()
+            var entries = [Data?]()
+            var annotationBudget = 32 << 20
+            for value in old {
+                let raw = value.raw
+                annotationBudget -= raw.count
+                guard annotationBudget >= 0 else { throw PDFUnsupported("annotation byte limit") }
+                entries.append(raw)
+            }
+            var rotation = Int(page.rotationAngle)
+            var patch = [String: Data]()
+            for edit in edits {
+                try Task.checkCancellation()
+                switch edit.action {
+                case .rotate(let turns):
+                    rotation = ((rotation % 360 + (turns % 4) * 90) % 360 + 360) % 360
+                    patch["Rotate"] = Data(String(rotation).utf8)
+                case .comment(let i, _), .remove(let i):
+                    guard old.indices.contains(i), changed.insert(i).inserted else {
+                        throw PDFUnsupported("annotation index")
+                    }
+                    let annotation = try store.dictionary(old[i])
+                    let flags = try annotation["F"].map { try require($0.integer) } ?? 0
+                    guard let subtype = annotation["Subtype"]?.name,
+                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square"].contains(subtype),
+                        flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
+                    else { throw PDFUnsupported("protected annotation") }
+                    if case .comment(_, let text) = edit.action {
+                        let updated = try PDFObjectStore.encode(
+                            annotation, replacing: ["Contents": Data(stringToken(text).utf8)])
+                        if let id = old[i].reference {
+                            try store.replace(id, with: updated)
+                        } else {
+                            entries[i] = updated
+                        }
+                    } else {
+                        entries[i] = nil
+                    }
+                default: entries.append(try writer.make(edit.action))
+                }
+            }
+            let kept = entries.compactMap { $0 }
+            guard kept.count <= 4096 else { throw PDFUnsupported("annotation count") }
+            if !changed.isEmpty || old.count != kept.count {
+                var list = Data("[".utf8)
+                for value in kept {
+                    list.append(value)
+                    list.append(32)
+                }
+                list.append(93)
+                patch["Annots"] = list
+            }
+            try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: patch))
+            checks[number] = (kept.count, rotation)
+        }
+        let candidate = try store.export()
+        let reopened = try Self.open(candidate)
+        let parsed = try PDFObjectStore(candidate)
+        guard reopened.numberOfPages == doc.numberOfPages, parsed.pages == store.pages else {
+            throw PDFUnsupported("reopen page tree")
+        }
+        for (number, check) in checks {
+            let page = try require(reopened.page(at: number))
+            let array = try list(require(page.dictionary), "Annots")
+            guard (array.map(CGPDFArrayGetCount) ?? 0) == check.0, (Int(page.rotationAngle) - check.1) % 360 == 0 else {
+                throw PDFUnsupported("reopen page edit")
+            }
+        }
+        try Task.checkCancellation()
+        while let oldest = history.first, history.count >= 64 || source.count - oldest > 64 << 20 {
+            history.removeFirst()
+        }
+        history.append(source.count)
+        source = candidate
+        revision = UUID()
+        redoStack.removeAll()
+    }
+
+    public func save(to url: URL, expected: UUID) throws {
+        guard expected == revision, url.isFileURL else { throw PDFUnsupported("save destination or revision") }
+        try Task.checkCancellation()
+        try source.write(to: url, options: .atomic)
+    }
+}
