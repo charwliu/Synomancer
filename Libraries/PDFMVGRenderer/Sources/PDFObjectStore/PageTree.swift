@@ -22,50 +22,80 @@ extension PDFObjectStore {
 
     /// Preserve object identities and destinations. Only move leaves between
     /// existing slots. Inherited values belong to the source, not the slot.
-    package func exchange(_ first: Int, _ second: Int) throws -> [PDFObjectReference] {
-        let a = pages[first], b = pages[second]
-        let left = try node(a), right = try node(b)
-        guard let p = left["Parent"]?.reference, let q = right["Parent"]?.reference else {
-            throw PDFObjectError.invalid
+    package func reorder(_ order: [PDFObjectReference]) throws {
+        guard order.count == pages.count, Set(order) == Set(pages) else { throw PDFObjectError.invalid }
+        var changes = [Ref: [Ref: Ref]]()
+        for (index, incoming) in order.enumerated() where incoming != pages[index] {
+            try Task.checkCancellation()
+            let outgoing = pages[index]
+            let page = try node(incoming)
+            guard let source = page["Parent"]?.reference,
+                  let destination = try node(outgoing)["Parent"]?.reference else { throw PDFObjectError.invalid }
+            if source != destination { try transfer(incoming, page, destination) }
+            changes[destination, default: [:]][outgoing] = incoming
         }
-        let from = try node(p), to = try node(q)
-        var one = try children(from), two = try children(to)
-        guard let i = one.firstIndex(of: a), let j = two.firstIndex(of: b) else { throw PDFObjectError.invalid }
-        if p == q {
-            one.swapAt(i, j)
-        } else {
-            func transfer(_ ref: Ref, _ page: PDFDictionary, _ destination: Ref) throws {
-                var patch = ["Parent": Data(destination.token.utf8)]
-                var parent = page["Parent"]?.reference
-                var seen = Set<Ref>()
-                let keys = ["Resources", "MediaBox", "CropBox", "Rotate"]
-                while let id = parent {
-                    guard seen.count < 64, seen.insert(id).inserted else { throw PDFObjectError.invalid }
-                    let ancestor = try node(id)
-                    for key in keys where page[key] == nil && patch[key] == nil {
-                        patch[key] = ancestor[key]?.raw
-                    }
-                    parent = ancestor["Parent"]?.reference
-                }
-                guard let media = page["MediaBox"]?.raw ?? patch["MediaBox"] else { throw PDFObjectError.invalid }
-                if page["CropBox"] == nil { patch["CropBox"] = patch["CropBox"] ?? media }
-                if page["Rotate"] == nil && patch["Rotate"] == nil { patch["Rotate"] = Data("0".utf8) }
-                if page["Resources"] == nil && patch["Resources"] == nil { patch["Resources"] = Data("<<>>".utf8) }
-                try replace(ref, with: Self.encode(page, replacing: patch))
-            }
-            try transfer(a, left, q)
-            try transfer(b, right, p)
-            one[i] = b
-            two[j] = a
-            try replace(q, with: Self.encode(to, replacing: ["Kids": kidsToken(two)]))
+        // Replace each Kids array once, including cycles and noncontiguous moves.
+        for (parent, replacements) in changes {
+            try Task.checkCancellation()
+            let fields = try node(parent)
+            var pending = replacements
+            let kids = try children(fields).map { pending.removeValue(forKey: $0) ?? $0 }
+            guard pending.isEmpty else { throw PDFObjectError.invalid }
+            try replace(parent, with: Self.encode(fields, replacing: ["Kids": kidsToken(kids)]))
         }
-        try replace(p, with: Self.encode(from, replacing: ["Kids": kidsToken(one)]))
-        var expected = pages
-        expected.swapAt(first, second)
-        return expected
     }
 
-    package func resizeTree(at index: Int, blank: Data?, delete: Bool) throws -> [PDFObjectReference] {
+    /// Some legacy snapshots contain both a real /Dest and a shadowing GoTo
+    /// action whose page operand is a placeholder name. A local explicit
+    /// destination must point to a page object. Use only a verified sibling
+    /// destination, never infer a target from the placeholder or the page order.
+    package func repairShadowedDestinations(in order: [PDFObjectReference]) throws {
+        let retained = Set(order)
+        var repaired = Set<Ref>()
+        var remaining = 1_000_000
+        for page in pages where retained.contains(page) {
+            try Task.checkCancellation()
+            guard let annotations = try node(page)["Annots"], let entries = try resolve(annotations).array else { continue }
+            guard entries.count <= remaining else { throw PDFObjectError.limit }
+            remaining -= entries.count
+            for entry in entries {
+                guard let ref = entry.reference, !repaired.contains(ref),
+                      var link = try resolve(entry).dictionary, link["Subtype"]?.name == "Link",
+                      let direct = link["Dest"], let target = try resolve(direct).array, target.count >= 2,
+                      let destination = target[0].reference, retained.contains(destination),
+                      let kind = target[1].name, let action = link["A"],
+                      let fields = try resolve(action).dictionary, fields["S"]?.name == "GoTo",
+                      let value = fields["D"], let broken = try resolve(value).array, broken.count >= 2,
+                      broken[0].name != nil, broken[1].name == kind else { continue }
+                link.removeValue(forKey: "Dest")
+                let fixed = try Self.encode(fields, replacing: ["D": direct.raw])
+                try replace(ref, with: Self.encode(link, replacing: ["A": fixed]))
+                repaired.insert(ref)
+            }
+        }
+    }
+
+    private func transfer(_ ref: Ref, _ page: PDFDictionary, _ destination: Ref) throws {
+        var patch = ["Parent": Data(destination.token.utf8)]
+        var parent = page["Parent"]?.reference
+        var seen = Set<Ref>()
+        let keys = ["Resources", "MediaBox", "CropBox", "Rotate"]
+        while let id = parent {
+            guard seen.count < 64, seen.insert(id).inserted else { throw PDFObjectError.invalid }
+            let ancestor = try node(id)
+            for key in keys where page[key] == nil && patch[key] == nil {
+                patch[key] = ancestor[key]?.raw
+            }
+            parent = ancestor["Parent"]?.reference
+        }
+        guard let media = page["MediaBox"]?.raw ?? patch["MediaBox"] else { throw PDFObjectError.invalid }
+        if page["CropBox"] == nil { patch["CropBox"] = patch["CropBox"] ?? media }
+        if page["Rotate"] == nil && patch["Rotate"] == nil { patch["Rotate"] = Data("0".utf8) }
+        if page["Resources"] == nil && patch["Resources"] == nil { patch["Resources"] = Data("<<>>".utf8) }
+        try replace(ref, with: Self.encode(page, replacing: patch))
+    }
+
+    package func resizeTree(at index: Int, blank: Data?, delete: Bool, rotation: Int = 0) throws -> [PDFObjectReference] {
         let page = try node(pages[index])
         guard let parent = page["Parent"]?.reference, let root = trailer["Root"] else { throw PDFObjectError.invalid }
         let catalog = try dictionary(root)
@@ -96,7 +126,7 @@ extension PDFObjectStore {
                 try replace(empty, with: Data("<< /Length 0 >>\nstream\n\nendstream".utf8))
                 try replace(id, with: Self.encode([:], replacing: [
                     "Type": Data("/Page".utf8), "Parent": Data(parent.token.utf8),
-                    "Resources": Data("<<>>".utf8), "Rotate": Data("0".utf8),
+                    "Resources": Data("<<>>".utf8), "Rotate": Data(String(rotation).utf8),
                     "MediaBox": blank, "CropBox": blank, "Contents": Data(empty.token.utf8)
                 ]))
             } else {

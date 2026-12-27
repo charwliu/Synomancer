@@ -492,6 +492,29 @@ public actor PDFEditingDocument {
 
     public func organize(_ operation: PDFPageOperation, page: Int, expected: UUID) throws {
         guard calculation == nil, revision == expected else { throw PDFUnsupported("stale edit") }
+        try publish(Self.organized(source, operation: operation, page: page, useMediaBox: false))
+    }
+
+    /// The book journal supplies a complete list of one-based physical page numbers.
+    public static func reordering(_ data: Data, pages: [Int]) throws -> Data {
+        let doc = try open(data)
+        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let store = try PDFObjectStore(data)
+        guard pages.count == doc.numberOfPages, store.pages.count == pages.count,
+              pages.allSatisfy({ (1...pages.count).contains($0) }) else { throw PDFUnsupported("page order") }
+        let order = pages.map { store.pages[$0 - 1] }
+        if order == store.pages { return data }
+        try store.reorder(order)
+        return try verifiedOrder(store, doc, order, operation: nil, page: 1)
+    }
+
+    /// Match the library's blank-page tool, including media-box origin and rotation.
+    public static func insertingBlank(_ data: Data, after page: Int) throws -> Data {
+        guard try PDFCatalogInspection(open(data)).allowsEditing else { throw PDFReadOnly() }
+        return try organized(data, operation: .insertBlank, page: page, useMediaBox: true)
+    }
+
+    private static func organized(_ source: Data, operation: PDFPageOperation, page: Int, useMediaBox: Bool) throws -> Data {
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count, (1...doc.numberOfPages).contains(page),
@@ -502,14 +525,26 @@ public actor PDFEditingDocument {
         case .moveEarlier, .moveLater:
             let target = index + (operation == .moveEarlier ? -1 : 1)
             guard store.pages.indices.contains(target) else { throw PDFUnsupported("move destination") }
-            order = try store.exchange(index, target)
+            var moved = store.pages
+            moved.swapAt(index, target)
+            try store.reorder(moved)
+            order = moved
         case .insertBlank:
-            let size = try PageGeometry(original).size
-            let box = try "[0 0 \(numberString(size.width)) \(numberString(size.height))]"
-            order = try store.resizeTree(at: index, blank: Data(box.utf8), delete: false)
+            let geometry = try PageGeometry(original, box: useMediaBox ? .mediaBox : .cropBox)
+            let rect = useMediaBox ? geometry.userBounds : CGRect(origin: .zero, size: geometry.size)
+            let box = try [rect.minX, rect.minY, rect.maxX, rect.maxY].map(numberString).joined(separator: " ")
+            order = try store.resizeTree(at: index, blank: Data("[\(box)]".utf8), delete: false,
+                                         rotation: useMediaBox ? geometry.rotation : 0)
         case .duplicate, .delete:
             order = try store.resizeTree(at: index, blank: nil, delete: operation == .delete)
         }
+        return try verifiedOrder(store, doc, order, operation: operation, page: page, useMediaBox: useMediaBox)
+    }
+
+    private static func verifiedOrder(_ store: PDFObjectStore, _ doc: CGPDFDocument, _ order: [PDFObjectReference],
+                                      operation: PDFPageOperation?, page: Int, useMediaBox: Bool = false) throws -> Data {
+        let index = page - 1
+        try store.repairShadowedDestinations(in: order)
         try store.reorderLabels(order, duplicateOf: operation == .duplicate ? index : nil)
         let candidate = try store.export()
         let reopened = try Self.open(candidate)
@@ -523,11 +558,14 @@ public actor PDFEditingDocument {
             try Task.checkCancellation()
             let old = try require(doc.page(at: prior[id] ?? page))
             let new = try require(reopened.page(at: offset + 1))
-            guard try PageGeometry(old).size == PageGeometry(new).size else {
+            let before = try PageGeometry(old, box: useMediaBox && prior[id] == nil ? .mediaBox : .cropBox)
+            let after = try PageGeometry(new)
+            guard before.size == after.size,
+                  (prior[id] == nil && !useMediaBox) || (before.userBounds == after.userBounds && before.rotation == after.rotation) else {
                 throw PDFUnsupported("reopen geometry")
             }
         }
-        try publish(candidate)
+        return candidate
     }
 
     func publish(_ candidate: Data) throws {

@@ -184,8 +184,10 @@ enum ReaderPDFEditing {
         }
 
         var usesIndependentReplay: Bool {
-            if case .rotate = self { return true }
-            return hasPreparedPageContent
+            switch self {
+            case .rotate, .move, .reorder, .blank: true
+            default: hasPreparedPageContent
+            }
         }
 
         var needsInsertedDocument: Bool {
@@ -632,6 +634,24 @@ enum ReaderPDFEditing {
         }
     }
 
+    static func movedPages(_ pages: [String], selected ids: Set<String>, direction: Direction) throws -> [String] {
+        guard !ids.isEmpty, ids.isSubset(of: Set(pages)) else { throw ReaderFailure.unsupportedPDFEdit }
+        var updated = pages
+        switch direction {
+        case .earlier:
+            for index in updated.indices.dropFirst() where
+                ids.contains(updated[index]) && !ids.contains(updated[index - 1]) {
+                updated.swapAt(index, index - 1)
+            }
+        case .later:
+            for index in updated.indices.dropLast().reversed() where
+                ids.contains(updated[index]) && !ids.contains(updated[index + 1]) {
+                updated.swapAt(index, index + 1)
+            }
+        }
+        return updated
+    }
+
     static func apply(_ change: Change, document: PDFDocument, pageIDs: [String]) throws -> [String] {
         guard !isProtected(document), document.allowsDocumentAssembly, pageIDs.count == document.pageCount,
               pageIDs.count <= ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
@@ -661,20 +681,8 @@ enum ReaderPDFEditing {
         case .outline(let edit):
             try applyOutline(edit, in: document, pageIDs: pageIDs)
         case .move(let ids, let direction):
-            switch direction {
-            case .earlier:
-                for index in updated.indices.dropFirst() where
-                    ids.contains(updated[index]) && !ids.contains(updated[index - 1]) {
-                    document.exchangePage(at: index, withPageAt: index - 1)
-                    updated.swapAt(index, index - 1)
-                }
-            case .later:
-                for index in updated.indices.dropLast().reversed() where
-                    ids.contains(updated[index]) && !ids.contains(updated[index + 1]) {
-                    document.exchangePage(at: index, withPageAt: index + 1)
-                    updated.swapAt(index, index + 1)
-                }
-            }
+            let order = try movedPages(pageIDs, selected: ids, direction: direction)
+            return try apply(.reorder(order), document: document, pageIDs: pageIDs)
         case .reorder(let order):
             let current = Set(pageIDs)
             guard current.count == pageIDs.count, order.count == pageIDs.count, Set(order) == current else {

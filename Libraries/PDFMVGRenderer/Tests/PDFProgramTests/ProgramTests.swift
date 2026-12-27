@@ -567,6 +567,30 @@ final class ProgramTests: XCTestCase {
         } catch {}
     }
 
+    func testJournalPageOrderAndBlankGeometry() throws {
+        let original = fixture("", second: "", branches: true)
+        for order in [[1, 1], [1], [2, 3], [0, 1]] {
+            XCTAssertThrowsError(try PDFEditingDocument.reordering(original, pages: order))
+        }
+        XCTAssertEqual(try PDFEditingDocument.reordering(original, pages: [1, 2]), original)
+        let moved = try PDFEditingDocument.reordering(original, pages: [2, 1])
+        XCTAssertTrue(moved.starts(with: original))
+        let inserted = try PDFEditingDocument.insertingBlank(moved, after: 2)
+        XCTAssertTrue(inserted.starts(with: moved))
+        let reader = try PDFReadingSnapshot(data: inserted)
+        XCTAssertEqual(reader.count, 3)
+        XCTAssertEqual(try reader.geometry(1).rotation, 0)
+        XCTAssertEqual(try reader.geometry(2).rotation, 90)
+        XCTAssertEqual(try reader.geometry(2).userBounds, CGRect(x: 8, y: 10, width: 80, height: 60))
+        XCTAssertEqual(try reader.geometry(3).rotation, 90)
+        XCTAssertEqual(try reader.geometry(3).userBounds, CGRect(x: 0, y: 0, width: 96, height: 80))
+        XCTAssertTrue(try reader.text(3).text.isEmpty)
+        XCTAssertThrowsError(try PDFEditingDocument.insertingBlank(moved, after: 0))
+        let protected = fixture("", second: "", catalog: "/Perms << >>")
+        XCTAssertThrowsError(try PDFEditingDocument.reordering(protected, pages: [2, 1]))
+        XCTAssertThrowsError(try PDFEditingDocument.insertingBlank(protected, after: 1))
+    }
+
     @MainActor func testPageOrganization() async throws {
         let data = fixture("0 g 10 10 6 6 re f", rotation:90, second:"")
         let editor = try PDFEditingDocument(data:data)
@@ -621,6 +645,17 @@ final class ProgramTests: XCTestCase {
         let links = try await kept.annotations(1)
         XCTAssertEqual(entries.first?.link,.page(1))
         XCTAssertEqual(links.first?.link,.page(1))
+    }
+
+    @MainActor func testLegacyPlaceholderDoesNotShadowFitDestination() async throws {
+        let link = "<< /Type /Annot /Subtype /Link /Rect [20 45 60 65] /Dest [10 0 R /Fit] /A << /S /GoTo /D [/#23232 /Fit] >> >>"
+        let bytes = fixture("", annotation: "/Annots [12 0 R]", second: "", extraObjects: [link])
+        let reordered = try PDFEditingDocument.reordering(bytes, pages: [2, 1])
+        let links = try await PDFReadingDocument(data: reordered).annotations(2)
+        XCTAssertEqual(links.first?.link, .page(1))
+        let tail = String(decoding: reordered.dropFirst(bytes.count), as: UTF8.self)
+        XCTAssertTrue(tail.contains("/D [10 0 R /Fit]"))
+        XCTAssertFalse(tail.contains("/Dest "))
     }
 
     @MainActor func testEditLinksAcrossPageMoves() async throws {

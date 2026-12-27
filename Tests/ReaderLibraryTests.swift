@@ -632,8 +632,11 @@ struct ReaderLibraryTests {
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             for file in pdfFixtureArguments {
-                try await checkIncrementalRotation(in: root, sample: URL(fileURLWithPath: file))
+                let sample = URL(fileURLWithPath: file)
+                try await checkIncrementalRotation(in: root, sample: sample)
+                try await checkIncrementalPageOrder(in: root, sample: sample)
             }
+            try await checkPDFThumbnailReorder(in: root.appending(path: "Thumbnail"))
             let first = try makeSourcePDF(in: root, "First.pdf", text: "First", more: ["Second"])
             let second = try makeSourcePDF(in: root, "Second.pdf", text: "Third", more: ["Fourth", "Fifth"])
             try await checkPDFEditRecovery(root: root.appending(path: "Recovery"), first: first, second: second)
@@ -13253,6 +13256,54 @@ struct ReaderLibraryTests {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
         print("Protected PDF printing preserved crop, rotation and printable ink at 150 DPI and honored printing permissions")
+    }
+
+    @MainActor
+    private static func checkIncrementalPageOrder(in root: URL, sample: URL) async throws {
+        let directory = root.appending(path: UUID().uuidString)
+        let library = ReaderLibrary(root: directory)
+        let book = try await library.importBook(from: sample)
+        let input = try await library.file(for: book)
+        let bytes = try Data(contentsOf: input)
+        let source = try PDFReadingSnapshot(data: bytes)
+        let labels = try await PDFReadingDocument(data: bytes).pageLabels()
+        let pages = ReaderPDFAnchor.originalPages(count: source.count)
+        let order = Array(pages.reversed())
+        let edit = try await library.queuePDFEdit(.reorder(order), input: input, inserted: nil,
+                                                  scope: book.generation, expectedParent: nil, pages: pages)
+        let reopened = ReaderLibrary(root: directory)
+        let result = try await reopened.commitPDFEdit(edit)
+        precondition(result.selected && result.revision.pages == order)
+        let first = try await reopened.file(for: result.revision)
+        let moved = try Data(contentsOf: first)
+        precondition(moved.starts(with: bytes))
+        let add = try await reopened.queuePDFEdit(.blank(after: order[0]), input: first, inserted: nil,
+                                                 scope: book.generation, expectedParent: result.revision.id, pages: order)
+        let saved = try await reopened.commitPDFEdit(add)
+        var expected = order
+        expected.insert(add.id.uuidString, at: 1)
+        precondition(saved.selected && saved.revision.pages == expected)
+        let file = try await reopened.file(for: saved.revision)
+        let updated = try Data(contentsOf: file)
+        let original = try Data(contentsOf: input)
+        precondition(updated.starts(with: moved) && original == bytes)
+        let reader = try PDFReadingSnapshot(data: updated)
+        let finalLabels = try await PDFReadingDocument(data: updated).pageLabels()
+        let blank = try reader.text(2)
+        precondition(reader.count == source.count + 1 && blank.text.isEmpty)
+        for index in pages.indices {
+            let destination = index == pages.count - 1 ? 1 : pages.count - index + 1
+            let before = try source.text(index + 1)
+            let after = try reader.text(destination)
+            precondition(before.text == after.text && before.size == after.size)
+            if !labels.isEmpty {
+                precondition(finalLabels.count == reader.count && labels[index] == finalLabels[destination - 1])
+            } else { precondition(finalLabels.isEmpty) }
+        }
+        if let output = ProcessInfo.processInfo.environment["PDF_ROTATION_OUTPUT"] {
+            try updated.write(to: URL(fileURLWithPath: output).appending(path: "Order-" + sample.lastPathComponent))
+        }
+        print("Verified reversed text, labels, geometry and inserted blank", source.count, sample.lastPathComponent)
     }
 
     @MainActor

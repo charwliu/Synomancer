@@ -2443,20 +2443,18 @@ actor ReaderLibrary {
         let manifest: [ReaderPDFEmbeddedAnnotation]
         if edit.command.usesIndependentReplay {
             guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
-            pages = edit.pages
             manifest = edit.embeddedAnnotations ?? []
-            if case .rotate(let selected, let degrees) = edit.command {
-                guard degrees == 90 || degrees == -90, !selected.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-                let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
-                guard numbers.count == selected.count else { throw ReaderFailure.unsupportedPDFEdit }
+            if edit.command.hasPreparedPageContent {
+                pages = edit.pages
+                try FileManager.default.copyItem(at: input, to: output)
+            } else {
                 let bytes = try Data(contentsOf: input)
-                let rotated: Data
-                do { rotated = try PDFEditingDocument.rotating(bytes, pages: numbers, quarterTurns: degrees / 90) }
+                let result: (pages: [String], data: Data)
+                do { result = try Self.organizePDF(edit, data: bytes) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw ReaderFailure.unsupportedPDFEdit }
-                try rotated.write(to: output, options: .atomic)
-            } else {
-                try FileManager.default.copyItem(at: input, to: output)
+                pages = result.pages
+                try result.data.write(to: output, options: .atomic)
             }
             try Self.checkEditableSnapshot(output, pages: pages, manifest: manifest)
         } else {
@@ -2472,6 +2470,36 @@ actor ReaderLibrary {
         let data = try JSONEncoder().encode(revision)
         try ReaderCloudMerge.decode(.init(kind: .pdfRevision, id: revision.id, version: revision.id, payload: data))
         return revision
+    }
+
+    private static func organizePDF(_ edit: ReaderPendingPDFEdit, data: Data) throws -> (pages: [String], data: Data) {
+        let pages = edit.pages
+        let order = ReaderPDFPageOrder(pages)
+        guard !pages.isEmpty, order.indices.count == pages.count,
+              pages.count <= ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
+        let updated: [String]
+        switch edit.command {
+        case .rotate(let selected, let degrees):
+            guard degrees == 90 || degrees == -90, !selected.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+            let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
+            guard numbers.count == selected.count else { throw ReaderFailure.unsupportedPDFEdit }
+            return (pages, try PDFEditingDocument.rotating(data, pages: numbers, quarterTurns: degrees / 90))
+        case .blank(let following):
+            guard let index = order.indices[following], pages.count < ReaderPDFRevision.maximumPages else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            var inserted = pages
+            inserted.insert(edit.id.uuidString, at: index + 1)
+            return (inserted, try PDFEditingDocument.insertingBlank(data, after: index + 1))
+        case .move(let selected, let direction):
+            updated = try ReaderPDFEditing.movedPages(pages, selected: selected, direction: direction)
+        case .reorder(let requested):
+            updated = requested
+        default: throw ReaderFailure.unsupportedPDFEdit
+        }
+        guard updated.count == pages.count, Set(updated) == Set(pages) else { throw ReaderFailure.unsupportedPDFEdit }
+        let numbers = updated.compactMap { order.indices[$0].map { $0 + 1 } }
+        return (updated, try PDFEditingDocument.reordering(data, pages: numbers))
     }
 
     private static func checkEditableSnapshot(_ url: URL, pages: [String],
