@@ -3279,13 +3279,14 @@ public final class EBookLayout {
             TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
-        let verticalProse = writingMode != .horizontal && tables.isEmpty
+        // Table cells already have positioned lines. A grid does not change the
+        // chapter's writing mode or require a separate page rendering path.
+        let verticalProse = writingMode != .horizontal
         let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
-              writingMode == .horizontal || allowsVertical,
               rubyMatch == nil || verticalProse,
               flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
