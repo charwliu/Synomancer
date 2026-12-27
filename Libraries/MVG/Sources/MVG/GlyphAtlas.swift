@@ -357,8 +357,8 @@ extension PageReplay {
         }
     }
 
-    // Preserve painter order and cache accounting. Only immutable paths and
-    // per-glyph bitmap contexts cross worker boundaries.
+    // Preserve painter order and cache accounting. Workers share immutable
+    // outlines and own their bitmap contexts.
     func flushOutlines() throws {
         guard !outlineBatch.items.isEmpty else { return }
         defer { outlineBatch.items.removeAll(keepingCapacity: true) }
@@ -368,7 +368,11 @@ extension PageReplay {
         var area = 0
         for item in items where !atlasCache.contains(item.key) && slots[item.key] == nil {
             slots[item.key] = jobs.count
-            jobs.append(item.job)
+            var job = item.job
+            if items.count >= 16, item.key.raster == .quarterPixelAtlas {
+                job.shape = outlineBatch.shape(for: item.key, path: job.path, pool: atlasCache.pool)
+            }
+            jobs.append(job)
             area += Int(item.job.box.width * item.job.box.height)
         }
         let ready = try OutlineBatch.render(jobs, area: area, pool: atlasCache.pool)
@@ -419,10 +423,89 @@ struct OutlineBatch {
     }
     var items = [Item]()
 
+    // Cache only the untransformed outline. StampKey still distinguishes
+    // every transform and phase. This table dies with the page replay.
+    private var shapes = [GlyphKey: Shape]()
+    private var domain: UUID?
+    private var shapeBytes = 0
+
+    mutating func shape(for key: StampKey, path: RecordedPath, pool: ResourcePool) -> Shape? {
+        if domain != key.domain {
+            shapes.removeAll(keepingCapacity: true)
+            domain = key.domain
+            shapeBytes = 0
+        }
+        if let entry = shapes[key.glyph] { return entry }
+        let cost = path.path.storageBytes + 256
+        guard shapes.count < 1024, cost <= min(4 << 20, pool.budget.cpuBytes / 16) - shapeBytes,
+              let lease = try? pool.retainCPU(cost) else { return nil }
+        shapeBytes += cost
+        let shape = Shape(lease: lease)
+        shapes[key.glyph] = shape
+        return shape
+    }
+
+    final class Shape: Sendable {
+        private let lease: CPULease
+        private let cached = OSAllocatedUnfairLock<CGPath?>(uncheckedState: nil)
+        init(lease: CPULease) { self.lease = lease }
+        func resolve(_ path: RecordedPath) -> CGPath {
+            cached.withLockUnchecked { value in
+                if let value { return value }
+                let original = path.cgPath
+                let result = original.copy() ?? original
+                value = result
+                return result
+            }
+        }
+    }
+
+    // Reuse the original RGBA rasterizer at the bottom-left of a worker-local
+    // surface. Only those rows are cleared and copied into each independent R8 stamp.
+    private struct Coverage {
+        static let side = 96
+        let context: CGContext
+        let base: UnsafeMutableRawPointer
+        init?() {
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(data: nil, width: Self.side, height: Self.side, bitsPerComponent: 8,
+                    bytesPerRow: Self.side * 4, space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = ctx.data else { return nil }
+            context = ctx
+            base = data
+            ctx.setFillColor(gray: 1, alpha: 1)
+        }
+
+        func draw(_ job: Job) throws -> Stamp {
+            let box = job.box
+            guard let w = Int(exactly: box.width), let h = Int(exactly: box.height),
+                  (1...Self.side).contains(w), (1...Self.side).contains(h) else { return try job.render() }
+            let bytes = base.advanced(by: 4 * Self.side * (Self.side - h))
+            memset(bytes, 0, 4 * Self.side * h)
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.translateBy(x: -box.minX, y: box.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.concatenate(try GraphicsCG.transform(job.local))
+            context.addPath(job.shape?.resolve(job.path) ?? job.path.cgPath)
+            context.fillPath()
+            let pixels = [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
+                for row in 0..<h {
+                    let src = UnsafeRawBufferPointer(start: bytes + row * 4 * Self.side, count: 4 * w)
+                    for col in 0..<w { dst[row * w + col] = src[col * 4 + 3] }
+                }
+                count = w * h
+            }
+            return Stamp(box: box, pixels: pixels, color: false)
+        }
+    }
+
     struct Job: Sendable {
         let path: RecordedPath
         let box: Rect2D
         let local: Affine2D
+        var shape: Shape? = nil
 
         func render() throws -> Stamp {
             try Stamp.rasterize(box: box, local: local, color: false) { context in
@@ -444,7 +527,13 @@ struct OutlineBatch {
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
             let start = jobs.count * worker / workers
             let end = jobs.count * (worker + 1) / workers
-            let part = Result { try jobs[start..<end].map { try $0.render() } }
+            let part = Result {
+                let scratch = jobs[start..<end].contains { $0.shape != nil } ? Coverage() : nil
+                return try jobs[start..<end].map { job in
+                    if let scratch, job.shape != nil { return try scratch.draw(job) }
+                    return try job.render()
+                }
+            }
             results.withLock { $0[worker] = part }
         }
         try Task.checkCancellation()
