@@ -4973,6 +4973,7 @@ extension LayoutTests {
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Size2D
+import enum GraphicsCore.RasterDecoder
 
 extension CGSize {
     var bookSize: Size2D { .init(width: width, height: height) }
@@ -4997,17 +4998,17 @@ extension LayoutTests {
     func testPortableRasterDecodingAndWhiteReplacement() throws {
         // Two pixels, opaque white and half-transparent red.
         let data = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4DwIMDA0AHmsFfJfpfoQAAAAASUVORK5CYII="))
-        let info = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: nil))
+        let info = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: nil))
         XCTAssertEqual(info.size, .init(width: 2, height: 1))
         XCTAssertNil(info.pixels)
-        XCTAssertNil(LayoutBook.decodeBookRaster(data, format: .jpeg, maxSize: 2))
-        XCTAssertNil(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 0))
-        XCTAssertNil(LayoutBook.decodeBookRaster(data.prefix(8), format: .png, maxSize: 1))
-        let source = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 2)?.pixels)
+        XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/jpeg", maxSize: 2))
+        XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 0))
+        XCTAssertNil(RasterDecoder.decode(data.prefix(8), mimeType: "image/png", maxSize: 1))
+        let source = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 2)?.pixels)
         let themed = EBookLayout.withTransparentWhiteBackground(source)
         XCTAssertEqual(Array(themed.bytes), [0, 0, 0, 0, 128, 0, 0, 128])
         XCTAssertEqual(Array(source.bytes), [255, 255, 255, 255, 128, 0, 0, 128])
-        let small = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 1)?.pixels)
+        let small = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 1)?.pixels)
         XCTAssertEqual(Array(small.bytes), [192, 128, 128, 192])
     }
 }

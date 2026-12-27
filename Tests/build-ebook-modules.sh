@@ -30,10 +30,14 @@ build_reader_hb_dependencies() {
         printf 'module %s { header "%s" export * }\n' "$module" "$root/$module/include/$module.h" \
             > "$out/$module/module.modulemap"
     done
-    local raster="$PWD/Libraries/EBook/Sources/CBookRaster"
-    mkdir -p "$out/CBookRaster"
-    printf 'module CBookRaster { header "%s" export * }\n' "$raster/include/BookRaster.h" > "$out/CBookRaster/module.modulemap"
-    xcrun clang "${flags[@]}" -I "$raster/include" -c "$raster/BookRaster.c" -o "$out/CBookRaster.o"
+    local raster="$root/CRasterCodec" objects
+    mkdir -p "$out/CRasterCodec"
+    printf 'module CRasterCodec { header "%s" export * }\n' "$raster/include/GCRaster.h" > "$out/CRasterCodec/module.modulemap"
+    objects=$(mktemp -d "$out/CRasterCodec/objects.XXXXXX")
+    (cd "$objects" && xcrun clang "${flags[@]}" -DWEBP_USE_THREAD -I "$raster/include" -I "$raster/webp" -I "$raster/lcms" -I "$raster/tiff" \
+        -c "$raster"/*.c "$raster"/webp/src/{dec,demux,dsp,utils}/*.c "$raster"/{lcms,tiff}/*.c &&
+        xcrun libtool -static -o ../../libCRasterCodec.a ./*.o && rm -- ./*.o)
+    rmdir "$objects"
     xcrun clang++ "${flags[@]}" -std=c++17 -I "$root/CHarfBuzz/include" \
         -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
     xcrun clang "${flags[@]}" -I "$root/CTextBoundary/include" \
@@ -45,7 +49,7 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     build_reader_hb_dependencies "$out" "$@"
-    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/CBookRaster.o" -lc++ -licucore)
+    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCRasterCodec.a" -lz -lc++ -licucore)
     local package
     for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText SVGHBRenderer; do
         case "$module" in

@@ -21,7 +21,9 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 公开几何参数使用 GraphicsCore 的 `Point2D`、`Size2D`、`Rect2D` 和 `Affine2D`。正文和 CSS 颜色使用 `RGBColor`，图像缓存使用 `RasterPixels`。需要系统图像或颜色时，导入 `EBookSystemRenderer`，使用 `systemImage` 和 `systemColor` 转换。SVG 预览和 PDF 导出也由该模块提供。
 
-独立构建通过 CBookRaster 解码 PNG、JPEG、GIF 和 BMP。该模块内置 [stb_image 2.30](Sources/CBookRaster/stb_image.h)，许可文本保留在文件末尾。解码器读取 JPEG 的 EXIF 方向，缩略图使用预乘 RGBA，暂不转换嵌入的 ICC 配置。Reader 宿主另用 `SystemRaster` 处理 WebP、TIFF 等格式。
+排版、Reader 和 SVG 内嵌位图统一使用 [GraphicsCore.RasterDecoder](../GraphicsCore/Sources/GraphicsCore/Image/RasterDecoder.swift)。EPUB 支持 PNG、JPEG、GIF、BMP、WebP 和 TIFF，不调用 ImageIO 或 ColorSync。独立解码器对 JPEG、WebP 和 TIFF 应用方向变换，将 PNG、JPEG、WebP 和 TIFF 的 RGB 或灰度 ICC 配置转换为 sRGB，再生成预乘 RGBA 缩略图。无效或不支持的配置按 sRGB 处理。多帧位图取首帧，TIFF 取第一页。SVG 仍拒绝动画 GIF 和 APNG。
+
+单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits 和 CCITT 等，不支持 JPEG 压缩的 TIFF。详见[内置源码和许可](../GraphicsCore/Sources/CRasterCodec/SOURCE.md)。
 
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 

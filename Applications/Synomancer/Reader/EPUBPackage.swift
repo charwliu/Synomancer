@@ -1,4 +1,3 @@
-import EBookSystemRenderer
 import EBookLayout
 import CryptoKit
 import EBookStyles
@@ -533,12 +532,5 @@ extension EPUBPackage {
                                         language: language, fixed: fixed,
                                         fixedPageSize: fixed ? fixedViewportFallback(for: item).map { .init(width: $0.width, height: $0.height) } : nil,
                                         publication: self, support: ReaderChapterStyles.self, cache: cache)
-    }
-}
-
-extension ReaderReflowPublication {
-    func decodeRaster(_ bytes: Data, format: EBookReference.InlineImage.Format?, maxSize: Int?) -> RasterInput? {
-        if let image = Self.decodeBookRaster(bytes, format: format, maxSize: maxSize) { return image }
-        return SystemRaster.decode(bytes, format: format, maxSize: maxSize)
     }
 }

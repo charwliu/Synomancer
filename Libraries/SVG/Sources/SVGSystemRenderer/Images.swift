@@ -1,11 +1,10 @@
 /**
  * @file SVGSystemRenderer/Images.swift
- * @brief 提供基于 CoreGraphics 与 ImageIO 的位图上下文创建、图像解码及光栅绘制工具。
+ * @brief 提供基于 CoreGraphics 与 GraphicsCore 的位图上下文创建、图像解码及光栅绘制工具。
  */
 
 import Foundation
 import CoreGraphics
-import ImageIO
 import GraphicsCore
 import SVG
 
@@ -37,7 +36,7 @@ extension SVGHarfBuzzProvider: SVGImageDecoder {
 #endif
 
 /**
- * @brief 使用 ImageIO 将 PNG、单帧 GIF 或 JPEG 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
+ * @brief 使用 GraphicsCore 将 PNG、单帧 GIF、JPEG、WebP 或 TIFF 原始字节解码为标准化的 sRGB 预乘 RGBA8 图像资源。
  *
  * @param bytes 原始图像编码数据。
  * @param type 可选的预期统一类型标识符（UTI）；非 `nil` 时须与文件头检测结果一致。
@@ -52,30 +51,58 @@ package func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels
     if bytes.starts(with: [137,80,78,71,13,10,26,10]) { uti = "public.png" }
     else if bytes.starts(with: [255,216,255]) { uti = "public.jpeg" }
     else if bytes.starts(with: "GIF87a".utf8) || bytes.starts(with: "GIF89a".utf8) { uti = "com.compuserve.gif" }
+    else if bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WEBP".utf8) { uti = "org.webmproject.webp" }
+    else if bytes.starts(with: "II".utf8) || bytes.starts(with: "MM".utf8) { uti = "public.tiff" }
     else { throw SVGError.unsupported("image format") }
-    guard type == nil || type == uti,
-          let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-          CGImageSourceGetType(source) as String? == uti, CGImageSourceGetCount(source) == 1,
-          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-          let w = info[kCGImagePropertyPixelWidth] as? Int,
-          let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
-    else { throw SVGError.invalidDocument }
+    guard type == nil || type == uti, let info = RasterDecoder.decode(bytes) else { throw SVGError.invalidDocument }
+    let w = Int(info.size.width), h = Int(info.size.height)
     guard max(w, h) <= 16384, w <= maxPixels / h else { throw SVGError.limitExceeded }
-
-    // Always decode the primary image at its full resolution, applying EXIF exactly once.
-    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: max(w, h), kCGImageSourceCreateThumbnailWithTransform: true]
-    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-          CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-          (image.width == w && image.height == h) || (image.width == h && image.height == w)
-    else { throw SVGError.invalidDocument }
-    let buffer = try bitmap(image.width, image.height)
-    buffer.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    if uti == "com.compuserve.gif", !singleGIFFrame(bytes) { throw SVGError.invalidDocument }
+    if uti == "public.png", hasAnimationControl(bytes) { throw SVGError.invalidDocument }
+    let image = RasterDecoder.decode(bytes, maxSize: max(w, h))?.pixels
     try Task.checkCancellation()
-    guard let data = buffer.data else { throw SVGError.invalidDocument }
-    return try ImageResource(id: id, width: image.width, height: image.height, rowBytes: buffer.bytesPerRow,
-        format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
-        bytes: Array(UnsafeRawBufferPointer(start: data, count: w * h * 4)))
+    guard let image, image.width == w, image.height == h else { throw SVGError.invalidDocument }
+    return try ImageResource(id: id, width: w, height: h, rowBytes: image.bytesPerRow,
+        format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: Array(image.bytes))
+}
+
+// Preserve the single-frame SVG policy without decoding an entire animation.
+private func singleGIFFrame(_ data: Data) -> Bool {
+    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+        func palette(_ flags: UInt8) -> Int { flags & 128 == 0 ? 0 : 6 << Int(flags & 7) }
+        guard bytes.count >= 13 else { return false }
+        var offset = 13 + palette(bytes[10]), found = false
+        while offset < bytes.count {
+            switch bytes[offset] {
+            case 0x3b: return found
+            case 0x21: offset += 2 // extension and label
+            case 0x2c:
+                guard !found, offset + 10 <= bytes.count else { return false }
+                found = true
+                offset += 11 + palette(bytes[offset + 9]) // descriptor, palette and LZW code size
+            default: return false
+            }
+            while offset < bytes.count {
+                let size = Int(bytes[offset])
+                offset += size + 1
+                if size == 0 { break }
+            }
+        }
+        return false
+    }
+}
+
+private func hasAnimationControl(_ data: Data) -> Bool {
+    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+        var offset = 8
+        while offset + 12 <= bytes.count {
+            let tag = bytes.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self).bigEndian
+            if tag == 0x6163544c { return true } // acTL
+            if tag == 0x49444154 { break } // IDAT
+            offset += 12 + Int(bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian)
+        }
+        return false
+    }
 }
 
 /**

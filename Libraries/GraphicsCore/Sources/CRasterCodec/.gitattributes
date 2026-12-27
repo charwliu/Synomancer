@@ -1,0 +1,4 @@
+# Keep upstream sources and licenses byte-for-byte.
+lcms/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+webp/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+tiff/** whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

@@ -90,6 +90,24 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(ctx.ctm, transform)
     }
 
+    func testIndependentEmbeddedRasterFormats() throws {
+        let webp = "UklGRiAAAABXRUJQVlA4TBMAAAAvAQAAEA9QwAIW8H+AESoQ0f8AAA=="
+        let tiff = "SUkqAAgAAAALAAABBAABAAAAAgAAAAEBBAABAAAAAQAAAAIBAwADAAAAngAAAAMBAwABAAAAAQAAAAYBAwABAAAAAgAAABEBBAABAAAApAAAABIBAwABAAAABgAAABUBAwABAAAAAwAAABYBBAABAAAAAQAAABcBBAABAAAABgAAABwBAwABAAAAAQAAAAAAAAA4AgAAqgAAAAAAAAAIAAgACACAgIAAAAA="
+        let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs="
+        let animated = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBACwAAAAAAQABAAACAkQBADs="
+        func decode(_ mime: String, _ data: String) throws -> GraphicsCore.ImageResource {
+            let scene = try document("<image href='data:image/\(mime);base64,\(data)' width='2' height='2'/>")
+                .scene(text: provider)
+            return try scene.resources.image(XCTUnwrap(ids(scene).first))
+        }
+        XCTAssertEqual(try decode("webp", webp).bytes, [64, 64, 64, 128, 0, 0, 0, 255])
+        let oriented = try decode("tiff", tiff)
+        XCTAssertEqual([oriented.width, oriented.height], [1, 2])
+        XCTAssertEqual(try decode("gif", gif).bytes, [0, 0, 0, 255])
+        XCTAssertThrowsError(try decode("gif", animated))
+        XCTAssertThrowsError(try decode("tiff", webp))
+    }
+
     func testEmbeddedPNGMeetSliceHitAndMixedFontScope() throws {
         let encoded = try image().base64EncodedString()
         let url = "data:image/png;base64," + encoded

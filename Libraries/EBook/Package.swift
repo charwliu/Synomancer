@@ -4,7 +4,6 @@ import PackageDescription
 let layoutDependencies: [Target.Dependency] = [
     "PublicationCore", "EBookStyles", .product(name: "SwiftMathCore", package: "SwiftMath"),
     "CSS", "GraphicsCore", "SVG",
-    "CBookRaster",
     .product(name: "GraphicsCoreHB", package: "GraphicsCore")
 ]
 
@@ -29,7 +28,6 @@ let package = Package(
                    .package(path: "../GraphicsCore"), .package(path: "../SVG"), .package(path: "../MVG")],
     targets: [
         .target(name: "BookCompression"),
-        .target(name: "CBookRaster"),
         .target(name: "PublicationCore", dependencies: ["GraphicsCore"]),
         .target(name: "EPUBCore", dependencies: ["GraphicsCore", "PublicationCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleCore", dependencies: ["GraphicsCore", "PublicationCore"]),

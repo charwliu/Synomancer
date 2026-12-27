@@ -1,4 +1,4 @@
-#include "BookRaster.h"
+#include "RasterPrivate.h"
 #include <stdlib.h>
 #include <string.h>
 #define STB_IMAGE_STATIC
@@ -47,14 +47,57 @@ static int jpeg_orientation(const uint8_t *p, size_t n) {
     return 1;
 }
 
-void book_release_raster(uint8_t *pixels) { free(pixels); }
+#include "src/webp/demux.h"
 
-BookRaster book_decode_raster(const uint8_t *p, size_t n, int maximum) {
-    BookRaster r = {0};
+static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum) {
+    GCRaster r = {0};
+    WebPData data = {p, n};
+    WebPDemuxer *dm = WebPDemux(&data);
+    if (!dm) return r;
+    uint32_t w = WebPDemuxGetI(dm, WEBP_FF_CANVAS_WIDTH);
+    uint32_t h = WebPDemuxGetI(dm, WEBP_FF_CANVAS_HEIGHT);
+    if (!valid_extent(w, h)) {
+        WebPDemuxDelete(dm);
+        return r;
+    }
+    r.mime = "image/webp";
+    r.orientation = 1;
+    WebPChunkIterator chunk;
+    if (WebPDemuxGetChunk(dm, "EXIF", 1, &chunk)) {
+        size_t skip = chunk.chunk.size >= 6 && !memcmp(chunk.chunk.bytes, "Exif\0\0", 6) ? 6 : 0;
+        r.orientation = orientation(chunk.chunk.bytes + skip, chunk.chunk.size - skip);
+        WebPDemuxReleaseChunkIterator(&chunk);
+    }
+    r.width = r.orientation >= 5 ? h : w;
+    r.height = r.orientation >= 5 ? w : h;
+    if (maximum) {
+        // The animation decoder also handles still images and partial first frames.
+        WebPAnimDecoder *decoder = WebPAnimDecoderNew(&data, NULL);
+        uint8_t *raw;
+        int timestamp;
+        if (decoder && WebPAnimDecoderGetNext(decoder, &raw, &timestamp)) {
+            if (WebPDemuxGetChunk(dm, "ICCP", 1, &chunk)) {
+                gc_apply_profile(raw, w * h, chunk.chunk.bytes, chunk.chunk.size);
+                WebPDemuxReleaseChunkIterator(&chunk);
+            }
+            gc_finish(&r, raw, maximum);
+        }
+        WebPAnimDecoderDelete(decoder);
+    }
+    WebPDemuxDelete(dm);
+    return r;
+}
+
+void gc_release_raster(uint8_t *pixels) { free(pixels); }
+
+GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum) {
+    GCRaster r = {0};
     if (!p || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
+    if (!memcmp(p, "II", 2) || !memcmp(p, "MM", 2)) return gc_tiff(p, n, maximum);
+    if (!memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4)) return decode_webp(p, n, maximum);
     int w, h, channels;
     if (!stbi_info_from_memory(p, (int)n, &w, &h, &channels) ||
-        w < 1 || h < 1 || w > 32768 || h > 32768 || w > 32000000 / h) return r;
+        !valid_extent(w, h)) return r;
     r.orientation = 1;
     if (p[0] == 255 && p[1] == 216) {
         r.mime = "image/jpeg";
@@ -69,6 +112,17 @@ BookRaster book_decode_raster(const uint8_t *p, size_t n, int maximum) {
     int x, y;
     uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
     if (!raw || x != w || y != h) { stbi_image_free(raw); return r; }
+    if (p[0] == 137) gc_png_profile(raw, w * h, p, n);
+    if (p[0] == 255) gc_jpeg_profile(raw, w * h, p, n);
+    gc_finish(&r, raw, maximum);
+    stbi_image_free(raw);
+    return r;
+}
+
+void gc_finish(GCRaster *result, const uint8_t *raw, int maximum) {
+    GCRaster r = *result;
+    int w = r.orientation >= 5 ? r.height : r.width;
+    int h = r.orientation >= 5 ? r.width : r.height;
     const int edge = w > h ? w : h;
     if (maximum > edge) maximum = edge;
     r.pixelWidth = (r.width * maximum + edge - 1) / edge;
@@ -98,6 +152,5 @@ BookRaster book_decode_raster(const uint8_t *p, size_t n, int maximum) {
             }
         }
     }
-    stbi_image_free(raw);
-    return r;
+    *result = r;
 }

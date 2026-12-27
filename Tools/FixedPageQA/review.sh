@@ -31,13 +31,14 @@ case "$mode" in
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;
 esac
 cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host.swift" > "$qa/Host.swift"
-cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
+cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
     ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb-bridge" build-for-testing
 run=("$qa"/device-hb-bridge/Build/Products/FixedPageQA_*.xctestrun)
 [[ ${#run[@]} == 1 && -f "${run[0]}" ]] || { echo 'Expected one FixedPageQA test plan' >&2; exit 1; }
 filters=()
+if [[ "$mode" == --profile ]]; then filters+=("-only-testing:FixedPageQATests/RasterDecoderTests"); fi
 for testName in "${testsToRun[@]}"; do
     filters+=("-only-testing:FixedPageQATests/LayoutTests/$testName")
 done

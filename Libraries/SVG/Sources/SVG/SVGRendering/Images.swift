@@ -38,6 +38,8 @@ func embeddedType(_ href: String) -> String? {
     switch href.prefix(32).prefix(while: { $0 != "," }).lowercased() {
     case "data:image/png;base64": return "public.png"
     case "data:image/jpeg;base64", "data:image/jpg;base64": return "public.jpeg"
+    case "data:image/webp;base64": return "org.webmproject.webp"
+    case "data:image/tiff;base64": return "public.tiff"
     case "data:image/gif;base64": return "com.compuserve.gif"
     case "data:image/svg+xml;base64": return "public.svg-image"
     case "data:;base64": return "auto"
