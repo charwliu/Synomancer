@@ -7,6 +7,10 @@ package enum PDFObjectError: Error { case invalid, unsupported, limit, protected
 package struct PDFObjectReference: Hashable, Sendable {
     let number: Int
     let generation: Int
+    package var value: PDFValue {
+        let bytes = Data(token.utf8)
+        return PDFValue(bytes: bytes, range: bytes.indices, kind: .reference(self))
+    }
     package var token: String { "\(number) \(generation) R" }
 }
 

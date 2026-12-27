@@ -95,12 +95,12 @@ public struct PDFNativeSnapshot: Sendable {
               string(item, "NM") == original.name, box == original.bounds,
               (string(item, "Contents") ?? "") == original.contents
         else { throw PDFUnsupported("native snapshot mismatch") }
-        if ["Popup", "IRT", "Parent", "StructParent"].contains(where: { has(item, $0) }) {
+        if ["Parent", "StructParent"].contains(where: { has(item, $0) }) {
             throw LinkedAnnotation()
         }
     }
 
-    func update(_ fields: PDFDictionary, in store: PDFObjectStore, crop: CGRect, appearance: Data?) throws -> Data {
+    func update(_ fields: PDFDictionary, ref: PDFObjectReference, in store: PDFObjectStore, crop: CGRect, appearance: Data?) throws -> Data {
         let id = try require(identifier)
         var patch = try ["NM": Data(stringToken(id).utf8)]
         if let appearance { patch["AP"] = appearance }
@@ -115,8 +115,6 @@ public struct PDFNativeSnapshot: Sendable {
                 pageToUser: CGAffineTransform(translationX: crop.minX, y: crop.minY),
                 size: crop.size, appearance: nil, metadata: patch)
         }
-        // Isolate this occurrence if the source object was shared by multiple pages.
-        let ref = try store.allocate()
         try store.replace(ref, with: body)
         return Data(ref.token.utf8)
     }
@@ -127,7 +125,8 @@ extension PDFEditingDocument {
     /// and pending cloud records stay attached to their original objects.
     public static func snapshotting(_ data: Data, removing: [String: Int],
                                     adding: [PDFSnapshotAnnotation], native edits: [PDFNativeSnapshot] = [],
-                                    reviews: [String: PDFCatalogAnnotation.Review]? = nil) throws -> Data {
+                                    reviews: [String: PDFCatalogAnnotation.Review]? = nil,
+                                    detachReplies: Bool = false) throws -> Data {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
@@ -165,8 +164,6 @@ extension PDFEditingDocument {
             // Review replies form a chain rooted at a mark. Replace the entire
             // chain only for marks owned by this snapshot, never other comments.
             let parents = reviews == nil ? [:] : PDFCatalogAnnotation.reviewReplies(in: page).parents
-            var relatedItems = Set<CGPDFDictionaryRef>()
-            var touched = Set<CGPDFDictionaryRef>()
             var discard = Set<Int>()
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
@@ -186,21 +183,11 @@ extension PDFEditingDocument {
                             throw PDFNativeSnapshot.LinkedAnnotation()
                         }
                         discard.insert(i)
-                        touched.insert(item)
                         continue
-                    }
-                }
-                for key in ["IRT", "Parent"] {
-                    if let related = dict(item, key) {
-                        relatedItems.insert(related)
-                        if let name = string(related, "NM", limit: 1024), removing[name] != nil {
-                            throw PDFUnsupported("linked annotation")
-                        }
                     }
                 }
                 if let edit = changes[i] {
                     try edit.validate(item)
-                    touched.insert(item)
                     if edit.identifier == nil { discard.insert(i) }
                     continue
                 }
@@ -209,7 +196,7 @@ extension PDFEditingDocument {
                     let flags = try has(item, "F") ? integer(item, "F") : 0
                     guard n == expected, removed.insert(id).inserted, flags & (64 | 128 | 512) == 0,
                           let kind = name(item, "Subtype"), PDFCatalogSource.snapshotSubtypes.contains(kind),
-                          !has(item, "Popup"), !has(item, "IRT"), !has(item, "StructParent") else {
+                          !has(item, "Parent"), !has(item, "StructParent") else {
                         throw PDFUnsupported("snapshot mismatch")
                     }
                     discard.insert(i)
@@ -218,11 +205,13 @@ extension PDFEditingDocument {
                 }
             }
             let incoming = groups[n] ?? []
-            guard touched.isDisjoint(with: relatedItems) else { throw PDFNativeSnapshot.LinkedAnnotation() }
             if discard.isEmpty && incoming.isEmpty && changes.isEmpty { continue }
             let id = store.pages[n - 1]
             let fields = try require(store.object(id).dictionary)
             let old = try fields["Annots"].map { try require(store.resolve($0).array) } ?? []
+            let relations = try AnnotationRelations(store: store, entries: old,
+                changing: Set(changes.keys).subtracting(discard), deleting: discard, detachReplies: detachReplies)
+            discard = relations.discarded
             let total = count - discard.count + incoming.count
             guard old.count == count, total <= 4096 else { throw PDFUnsupported("snapshot page") }
             let crop = try PageGeometry(require(doc.page(at: n))).userBounds
@@ -254,11 +243,12 @@ extension PDFEditingDocument {
                         do { appearance = try writer.updatedText(item, text: text) }
                         catch is PDFUnsupported { throw PDFNativeSnapshot.UnsupportedText() }
                     }
-                    try appendMark(edit.update(store.dictionary(entry), in: store, crop: crop, appearance: appearance),
-                                   name: require(edit.identifier))
+                    let body = try edit.update(require(relations.fields[i]), ref: require(relations.refs[i]),
+                                               in: store, crop: crop, appearance: appearance)
+                    try appendMark(body, name: require(edit.identifier))
                     replacements[n, default: [:]][kept] = edit
                 } else {
-                    array.append(entry.raw)
+                    array.append(relations.refs[i]?.value.raw ?? entry.raw)
                 }
                 kept += 1
                 array.append(32)

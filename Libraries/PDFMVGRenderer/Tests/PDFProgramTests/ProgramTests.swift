@@ -10,6 +10,7 @@ import XCTest
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
+    secondAnnotation: String = "",
     catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = []
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
@@ -47,7 +48,7 @@ func fixture(
     }
     if let second {
         objects[1] = objects[1].replacingOccurrences(of: "[3 0 R] /Count 1", with: "[3 0 R 10 0 R] /Count 2")
-        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /Contents 11 0 R >>")
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /Contents 11 0 R \(secondAnnotation) >>")
         objects.append(stream(second))
         if branches {
             objects[1] = "<< /Type /Pages /Count 2 /Kids [12 0 R 13 0 R] >>"
@@ -1202,6 +1203,77 @@ final class ProgramTests: XCTestCase {
             native: [.init(page: 1, original: parent, identifier: nil)])) { error in
                 XCTAssertTrue(error is PDFNativeSnapshot.LinkedAnnotation)
             }
+    }
+
+    @MainActor func testNestedDiscussionSurvivesEditsAndDeletion() async throws {
+        let data = fixture("", rotation: 90, annotation: "/Annots [<< /Subtype /Text /Rect [20 30 38 48] /Contents (Root) >>]")
+        let editor = try PDFEditingDocument(data: data)
+        try await editor.apply([.init(page: 1, action: .reply(index: 0, text: "答复", author: "A"))],
+                               expected: editor.revision)
+        let reopened = try await PDFEditingDocument(data: editor.data)
+        try await reopened.apply([
+            .init(page: 1, action: .reply(index: 1, text: "Nested", author: "B")),
+            .init(page: 1, action: .comment(index: 0, text: "Updated")),
+            .init(page: 1, action: .move(index: 1, by: CGSize(width: -2, height: 1)))
+        ], expected: reopened.revision)
+        let saved = await reopened.data
+        _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 60, height: 80))
+        let thread = try await PDFReadingDocument(data: saved).annotations(1)
+        XCTAssertEqual(thread.map(\.id), [0, 1, 3])
+        XCTAssertEqual(thread.map(\.contents), ["Updated", "答复", "Nested"])
+        XCTAssertEqual(thread.map(\.replyTo), [nil, 0, 1])
+        XCTAssertEqual(thread.map(\.author).compactMap { $0 }, ["A", "B"])
+        XCTAssertEqual(thread.compactMap(\.popupBounds).count, 2)
+        let merged = try PDFEditingDocument.merging([("A", fixture("")), ("B", saved)])
+        let imported = try await PDFReadingDocument(data: merged).annotations(2)
+        XCTAssertEqual(imported.map(\.replyTo), thread.map(\.replyTo))
+        XCTAssertEqual(imported.map(\.popupBounds), thread.map(\.popupBounds))
+        try await reopened.apply([.init(page: 1, action: .remove(index: 0))], expected: reopened.revision)
+        let orphans = try await PDFReadingDocument(data: reopened.data).annotations(1)
+        XCTAssertEqual(orphans.map(\.replyTo), [nil, 0])
+        XCTAssertEqual(orphans.compactMap(\.popupBounds).count, 2)
+        try await reopened.apply([.init(page: 1, action: .remove(index: 0))], expected: reopened.revision)
+        let remaining = try await PDFReadingDocument(data: reopened.data).annotations(1)
+        XCTAssertEqual(remaining.map(\.id), [0])
+        XCTAssertNil(remaining.first?.replyTo)
+        XCTAssertNotNil(remaining.first?.popupBounds)
+    }
+
+    @MainActor func testDiscussionIsolatedWhenTwoPagesShareAnnotations() async throws {
+        let list = "/Annots [12 0 R 13 0 R 14 0 R]"
+        let data = fixture("", annotation: list, second: "", secondAnnotation: list, extraObjects: [
+            "<< /Subtype /Text /Rect [10 12 25 27] /Contents (Root) /Popup 13 0 R >>",
+            "<< /Subtype /Popup /Parent 12 0 R /Rect [30 40 64 66] >>",
+            "<< /Subtype /Text /IRT 12 0 R /Contents (Reply) /Rect [30 32 44 46] >>"
+        ])
+        let editor = try PDFEditingDocument(data: data)
+        try await editor.apply([.init(page: 1, action: .comment(index: 0, text: "New"))], expected: editor.revision)
+        let reader = try await PDFReadingDocument(data: editor.data)
+        for page in 1...2 {
+            let items = try await reader.annotations(page)
+            XCTAssertEqual(items.map(\.contents), [page == 1 ? "New" : "Root", "Reply"])
+            XCTAssertNotNil(items.first?.popupBounds)
+            XCTAssertEqual(items.last?.replyTo, 0)
+        }
+    }
+
+    @MainActor func testRejectBrokenOrProtectedDiscussionAtomically() async throws {
+        for (root, child) in [("/Popup 11 0 R", "/Subtype /Popup /Parent 11 0 R"),
+                              ("/IRT 11 0 R", "/Subtype /Text /IRT 10 0 R"),
+                              ("", "/Subtype /Text /IRT 10 0 R /F 128"),
+                              ("", "/Subtype /Text /IRT 10 0 R /RT /Group")] {
+            let data = fixture("", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+                "<< /Subtype /Text /Rect [10 12 25 27] \(root) >>", "<< \(child) /Rect [30 32 44 46] >>"
+            ])
+            let editor = try PDFEditingDocument(data: data)
+            do {
+                try await editor.apply([.init(page: 1, action: .rotate(quarterTurns: 1)), .init(page: 1, action: .remove(index: 0))],
+                                       expected: editor.revision)
+                XCTFail("unsafe deletion")
+            } catch is PDFNativeSnapshot.LinkedAnnotation {}
+            let saved = await editor.data
+            XCTAssertEqual(saved, data)
+        }
     }
 
     func testMergeRemovesObsoleteReviewObjectsAndKeepsLiveState() throws {

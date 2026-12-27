@@ -8,7 +8,7 @@ extension PDFObjectStore {
     func movedAnnotation(_ fields: PDFDictionary, by delta: CGSize, pageToUser map: CGAffineTransform,
                          size: CGSize, appearance: Data?, metadata: [String: Data] = [:]) throws -> Data {
         guard delta.width.isFinite, delta.height.isFinite, delta != .zero,
-              fields["A"] == nil, fields["AA"] == nil, fields["IRT"] == nil,
+              fields["A"] == nil, fields["AA"] == nil,
               fields["Path"] == nil, fields["Measure"] == nil else {
             throw PDFUnsupported("annotation movement")
         }
@@ -72,5 +72,122 @@ extension PDFObjectStore {
             patch["InkList"] = data
         }
         return try Self.encode(fields, replacing: patch)
+    }
+}
+
+/// Copy the affected discussion on this page as a unit. Reusing a parent's
+/// object number would also edit any other page sharing that object.
+struct AnnotationRelations {
+    private(set) var fields = [Int: PDFDictionary]()
+    private(set) var refs = [Int: PDFObjectReference]()
+    private(set) var discarded: Set<Int>
+
+    init(store: PDFObjectStore, entries: [PDFValue], changing: Set<Int>, deleting: Set<Int>,
+         replying: Set<Int> = [], detachReplies: Bool) throws {
+        discarded = deleting
+        let seeds = changing.union(deleting).union(replying)
+        guard !seeds.isEmpty else { return }
+        let invalid = PDFNativeSnapshot.LinkedAnnotation()
+        guard entries.count <= 4096, seeds.allSatisfy(entries.indices.contains),
+              replying.isDisjoint(with: deleting) else { throw invalid }
+        var indices = [PDFObjectReference: Int]()
+        var ambiguous = Set<Int>()
+        for (i, entry) in entries.enumerated() {
+            if let ref = entry.reference, let previous = indices.updateValue(i, forKey: ref) {
+                ambiguous.insert(previous)
+                ambiguous.insert(i)
+            }
+        }
+        var links = [Int: [String: Int]]()
+        var adjacency = [Int: [Int]]()
+        var malformed = Set<Int>()
+        var items = [PDFDictionary]()
+        var budget = 32 << 20
+        for (i, entry) in entries.enumerated() {
+            try Task.checkCancellation()
+            let value = try store.resolve(entry)
+            budget -= value.raw.count
+            guard budget >= 0, let item = value.dictionary else { throw invalid }
+            items.append(item)
+            let popup = item["Subtype"]?.name == "Popup"
+            for key in popup ? ["Parent"] : ["Popup", "IRT"] {
+                guard let value = item[key] else { continue }
+                guard let ref = value.reference, let j = indices[ref], i != j else {
+                    malformed.insert(i)
+                    continue
+                }
+                links[i, default: [:]][key] = j
+                adjacency[i, default: []].append(j)
+                adjacency[j, default: []].append(i)
+            }
+        }
+        var component = Set<Int>()
+        var pending = Array(seeds)
+        while let i = pending.popLast() {
+            guard component.insert(i).inserted else { continue }
+            guard !malformed.contains(i), !ambiguous.contains(i) else { throw invalid }
+            pending += adjacency[i] ?? []
+        }
+        var dependents = [Int: [Int]]()
+        var checked = Set<Int>()
+        for i in component {
+            let item = items[i]
+            guard adjacency[i] != nil || replying.contains(i) else { continue }
+            let flags = try item["F"].map { try require(store.resolve($0).integer) } ?? 0
+            guard let kind = item["Subtype"]?.name,
+                  kind == "Popup" || PDFReadingAnnotation.editableKinds.contains(kind),
+                  flags >= 0, flags & (64 | 128 | 512) == 0,
+                  !["A", "AA", "StructParent"].contains(where: { item[$0] != nil }) else { throw invalid }
+            if kind == "Popup" {
+                guard let parent = links[i]?["Parent"], links[parent]?["Popup"] == i,
+                      item["IRT"] == nil, item["Popup"] == nil else { throw invalid }
+                dependents[parent, default: []].append(i)
+            } else {
+                guard item["Parent"] == nil else { throw invalid }
+                if let popup = links[i]?["Popup"] {
+                    guard links[popup]?["Parent"] == i else { throw invalid }
+                }
+                if let parent = links[i]?["IRT"] {
+                    guard items[parent]["Subtype"]?.name != "Popup" else { throw invalid }
+                    if item["StateModel"] != nil { dependents[parent, default: []].append(i) }
+                }
+            }
+            var chain = Set<Int>()
+            var cursor: Int? = i
+            while let index = cursor, !checked.contains(index) {
+                guard chain.insert(index).inserted else { throw invalid }
+                cursor = links[index]?["IRT"]
+            }
+            checked.formUnion(chain)
+        }
+        pending = Array(deleting)
+        while let parent = pending.popLast() {
+            for i in dependents[parent] ?? [] where discarded.insert(i).inserted { pending.append(i) }
+        }
+        guard discarded.isDisjoint(with: replying), discarded.subtracting(deleting).isDisjoint(with: changing) else {
+            throw invalid
+        }
+        for i in component.sorted() where !discarded.contains(i) {
+            if adjacency[i] != nil || replying.contains(i) || changing.contains(i) {
+                refs[i] = try store.allocate()
+            }
+        }
+        for (i, ref) in refs {
+            var item = items[i]
+            for (key, target) in links[i] ?? [:] {
+                if let replacement = refs[target] {
+                    item[key] = replacement.value
+                } else {
+                    guard key == "IRT", detachReplies, item["StateModel"] == nil,
+                          item["RT"] == nil || item["RT"]?.name == "R" else { throw invalid }
+                    item.removeValue(forKey: "IRT")
+                    item.removeValue(forKey: "RT")
+                }
+            }
+            fields[i] = item
+            if !changing.contains(i) {
+                try store.replace(ref, with: PDFObjectStore.encode(item, replacing: [:]))
+            }
+        }
     }
 }

@@ -24,6 +24,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var importingImage = false
+    @State private var replyDraft: String?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var imageTarget: (revision: UUID, page: Int, signature: Bool)?
     @State private var confirming = false
@@ -469,6 +470,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     }
 
     private func closeNote() {
+        replyDraft = nil
         model.active = nil
         model.note = nil
         model.linkBox = nil
@@ -503,6 +505,19 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     } else {
                         Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
                     }
+                } else if replyDraft != nil {
+                    Text(item.contents ?? "").lineLimit(3)
+                    TextEditor(text: Binding(get: { replyDraft ?? "" }, set: { replyDraft = $0 }))
+                        .frame(minHeight: 100)
+                    HStack {
+                        Button("Cancel") { replyDraft = nil }
+                        Spacer()
+                        Button("Add reply") {
+                            model.edit([.init(page: page, action: .reply(index: item.id, text: replyDraft ?? "", author: ""))])
+                            closeNote()
+                        }.disabled((replyDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                   || (replyDraft ?? "").utf8.count > 32768)
+                    }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
@@ -511,6 +526,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                             closeNote()
                         }
                         Spacer()
+                        Button("Reply") { replyDraft = "" }.disabled(model.draft != (item.contents ?? ""))
                         Button("Update") {
                             model.edit([.init(page: page, action: .comment(index: item.id, text: model.draft))])
                             closeNote()
@@ -635,7 +651,15 @@ private struct ViewerAnnotations: View {
                     model.draft = item.field?.value ?? item.contents ?? ""
                     model.active = (page, item)
                 } label: {
-                    Text(item.kind + "  " + (item.field?.name ?? item.contents ?? ""))
+                    VStack(alignment: .leading) {
+                        if let id = item.replyTo, let parent = items.first(where: { $0.id == id }) {
+                            Label(parent.contents ?? parent.kind, systemImage: "arrowshape.turn.up.left")
+                                .font(.caption).lineLimit(1)
+                        }
+                        Text((item.author?.isEmpty == false ? item.author : nil) ?? item.kind)
+                            .font(.caption)
+                        Text(item.field?.name ?? item.contents ?? item.kind)
+                    }
                 }
             }
             Button("Close") { dismiss() }

@@ -9335,14 +9335,16 @@ struct ReaderLibraryTests {
         let bytes = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R 11 0 R 12 0 R] >>",
             "<< /Subtype /Stamp /Name /Custom /NM (same) /Rect [30 30 54 42] /F 4 /Contents (Original) /AP << /N 9 0 R >> /Vendor (keep) >>",
             "<< /Subtype /Text /NM (same) /Rect [70 30 90 50] /Contents (Remove) /F 4 >>",
-            "<< /Subtype /Text /Rect [90 80 110 100] /Contents (Note) /F 4 >>",
+            "<< /Subtype /Text /Rect [90 80 110 100] /Contents (Note) /Popup 11 0 R /F 4 >>",
             "<< /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /Border [0 0 0] >>",
             "<< /Subtype /Text /Rect [112 80 132 100] /Contents (Locked) /F 132 >>",
             "<< /Type /XObject /Subtype /Form /BBox [0 0 24 12] /Resources << >> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)\nendstream",
-            "<< /Subtype /FreeText /Rect [25 120 200 220] /F 4 /Contents (Draft) /AP << /N 9 0 R >> /DA (/Helv 12 Tf 0 0 1 rg) /Q 1 /Rotate 90 /C [1 1 0] /BS << /W 1 >> >>"
+            "<< /Subtype /FreeText /Rect [25 120 200 220] /F 4 /Contents (Draft) /AP << /N 9 0 R >> /DA (/Helv 12 Tf 0 0 1 rg) /Q 1 /Rotate 90 /C [1 1 0] /BS << /W 1 >> >>",
+            "<< /Subtype /Popup /Parent 6 0 R /Rect [30 100 190 150] /Open false >>",
+            "<< /Subtype /Text /IRT 6 0 R /RT /R /Contents (Child) /Rect [140 80 160 100] /F 4 >>"
         ])
         var file = directory.appending(path: "Native snapshot source.pdf")
         try bytes.write(to: file)
@@ -9350,7 +9352,8 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let pages = ReaderPDFAnchor.originalPages(count: 1)
         let marks = try await library.pdfMarks(for: book.id)
-        precondition(marks.count == 4 && Set(marks.map(\.id)).count == 4)
+        precondition(marks.count == 5 && Set(marks.map(\.id)).count == 5)
+        let child = marks.first { $0.contents == "Child" }!
         let draft = marks.first { $0.contents == "Draft" }!
         var revised = draft
         revised.contents = "新版"
@@ -9378,8 +9381,10 @@ struct ReaderLibraryTests {
             precondition(items.filter { $0.link == .page(1) }.count == 1 && items.contains { $0.contents == "Locked" })
             precondition(!items.contains { $0.contents == "Remove" })
             if round < 2 {
-                precondition(items.count == 5 && Set(manifest.map(\.id)) == Set([stamp.id, note.id, draft.id]))
-                precondition(Set(manifest.compactMap(\.nativeOriginID)) == Set([stamp.nativeOriginID!, note.nativeOriginID!, draft.nativeOriginID!]))
+                precondition(items.count == 6 && Set(manifest.map(\.id)) == Set([stamp.id, note.id, draft.id, child.id]))
+                precondition(Set(manifest.compactMap(\.nativeOriginID)) == Set([stamp.nativeOriginID!, note.nativeOriginID!, draft.nativeOriginID!, child.nativeOriginID!]))
+                let root = items.first { $0.identifier == note.id }!
+                precondition(root.popupBounds != nil && items.first { $0.contents == "Child" }?.replyTo == root.id)
                 let geometry = try await reader.geometry(1)
                 precondition(items.first { $0.identifier == stamp.id }?.bounds == moved.bounds.applying(geometry.userToPage))
                 precondition(items.first { $0.identifier == note.id }?.contents == updated.contents)
@@ -9409,7 +9414,8 @@ struct ReaderLibraryTests {
                                                         for: book.id)
                 }
             } else {
-                precondition(items.count == 2 && manifest.isEmpty)
+                precondition(items.count == 3 && manifest.map(\.id) == [child.id])
+                precondition(items.first { $0.contents == "Child" }!.replyTo == nil)
             }
         }
         print("Verified native appearance reuse, external free text, duplicate names, movement, comments, deletion and protected entries")

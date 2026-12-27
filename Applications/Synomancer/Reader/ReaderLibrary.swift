@@ -2422,10 +2422,9 @@ actor ReaderLibrary {
             .values.reduce(into: [String: ReaderPDFAnnotations.Review]()) { $0.merge($1) { current, _ in current } }
         do {
             result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding,
-                                                         native: native, reviews: reviews)
+                                                         native: native, reviews: reviews, detachReplies: true)
         }
         catch is CancellationError { throw CancellationError() }
-        catch is PDFNativeSnapshot.LinkedAnnotation { return nil }
         catch is PDFNativeSnapshot.UnsupportedText { return nil }
         catch { throw ReaderFailure.unsupportedPDFEdit }
         return (manifest.sorted { $0.id < $1.id }, result)

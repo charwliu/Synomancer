@@ -46,6 +46,7 @@ public enum PDFPageEdit: Sendable {
     /// A nil target keeps the complete authored destination or action.
     case reshapeLink(index: Int, in: CGRect, to: PDFReadingLink?)
     case comment(index: Int, text: String)
+    case reply(index: Int, text: String, author: String)
     case move(index: Int, by: CGSize)
     case remove(index: Int)
     case rotate(quarterTurns: Int)
@@ -104,7 +105,8 @@ struct AnnotationWriter {
     let page: PDFObjectReference
     let map: CGAffineTransform
 
-    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil) throws -> Data {
+    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
+              reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil) throws -> Data {
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -301,6 +303,9 @@ struct AnnotationWriter {
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
         let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, resources: resources,
                                   states: styled?.states ?? snapshot?.drawing?.resources ?? "")
+        if let reply {
+            extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
+        }
         let annotation = try store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
@@ -459,6 +464,19 @@ public actor PDFEditingDocument {
                 guard annotationBudget >= 0 else { throw PDFUnsupported("annotation byte limit") }
                 entries.append(raw)
             }
+            var changing = Set<Int>(), deleting = Set<Int>(), replying = Set<Int>()
+            for edit in edits {
+                switch edit.action {
+                case .move(let i, _), .comment(let i, _): changing.insert(i)
+                case .remove(let i): deleting.insert(i)
+                case .reply(let i, _, _): replying.insert(i)
+                default: break
+                }
+            }
+            let relations = try AnnotationRelations(store: store, entries: old, changing: changing,
+                                                    deleting: deleting, replying: replying, detachReplies: true)
+            for (i, ref) in relations.refs { entries[i] = ref.value.raw }
+            for i in relations.discarded { entries[i] = nil }
             var rotation = Int(page.rotationAngle)
             var patch = [String: Data]()
             for edit in edits {
@@ -488,17 +506,47 @@ public actor PDFEditingDocument {
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                case .reply(let i, let text, let author):
+                    guard let parent = relations.refs[i], let item = relations.fields[i],
+                          item["StateModel"] == nil, item["Parent"] == nil,
+                          author.utf8.count <= 1024, text.utf8.count <= 32768,
+                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          geometry.size.width >= 20, geometry.size.height >= 20 else {
+                        throw PDFUnsupported("reply target")
+                    }
+                    var target: Dict?
+                    guard let native, CGPDFArrayGetDictionary(native, i, &target), let target else {
+                        throw PDFUnsupported("reply annotation")
+                    }
+                    let r = try numbers(list(target, "Rect"), 4)
+                    let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
+                        .standardized.applying(geometry.userToPage)
+                    let x = min(geometry.size.width - 10, max(10, box.maxX + 12))
+                    let y = min(geometry.size.height - 10, max(10, box.midY))
+                    let popup = try store.allocate()
+                    let note = try writer.make(.note(at: CGPoint(x: x, y: y), text: text, color: .yellow),
+                                               reply: (parent, author, popup))
+                    let w = min(220, geometry.size.width), h = min(112, geometry.size.height)
+                    let frame = CGRect(x: min(geometry.size.width - w, x + 10), y: min(geometry.size.height - h, y),
+                                       width: w, height: h).applying(writer.map)
+                    let rect = try "\(pointString(frame.origin)) \(pointString(CGPoint(x: frame.maxX, y: frame.maxY)))"
+                    let panel = "<< /Type /Annot /Subtype /Popup /P \(ref.token) /Rect [\(rect)] /Open false"
+                        + " /Parent \(String(decoding: note, as: UTF8.self)) >>"
+                    try store.replace(popup, with: Data(panel.utf8))
+                    entries.append(note)
+                    entries.append(popup.value.raw)
                 case .link(let box, let link):
                     entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page), landing: linkLanding))
                 case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
                     }
-                    let annotation = try store.dictionary(old[i])
+                    let annotation = try relations.fields[i] ?? store.dictionary(old[i])
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
                     guard let subtype = annotation["Subtype"]?.name,
                         (subtype == "Link" || PDFReadingAnnotation.editableKinds.contains(subtype)),
-                        flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
+                        flags & (64 | 128 | 512) == 0, annotation["StateModel"] == nil,
+                        annotation["StructParent"] == nil, annotation["Parent"] == nil
                     else { throw PDFUnsupported("protected annotation") }
                     func missingAppearance(text: String? = nil) throws -> Data? {
                         guard annotation["AP"] == nil || (text != nil && annotation["SynomancerGenerated"]?.integer == 1)
@@ -533,7 +581,7 @@ public actor PDFEditingDocument {
                         guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
                                                                 size: PageGeometry(page).size, appearance: missingAppearance())
-                        if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                        if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         var changes = try ["Contents": Data(stringToken(text).utf8)]
                         if subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
@@ -562,7 +610,7 @@ public actor PDFEditingDocument {
                             changes["AP"] = appearance
                         }
                         let updated = try PDFObjectStore.encode(annotation, replacing: changes)
-                        if let id = old[i].reference {
+                        if let id = relations.refs[i] {
                             try store.replace(id, with: updated)
                         } else {
                             entries[i] = updated

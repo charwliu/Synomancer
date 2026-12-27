@@ -92,6 +92,19 @@ import PDFPageProgram
                 let marks = try await restored.annotations(1)
                 guard let last = marks.last, let identifier = last.identifier, last.contents == "批注样书",
                       last.author == "Synomancer", annotated.starts(with: data) else { throw PDFUnsupported("saved note") }
+                let discussion = try PDFEditingDocument(data: annotated)
+                try await discussion.apply([.init(page: 1, action: .reply(index: last.id, text: "回复", author: "Reader"))],
+                                           expected: discussion.revision)
+                let file = snapshot.deletingLastPathComponent().appendingPathComponent("reply-" + snapshot.lastPathComponent)
+                try await discussion.data.write(to: file, options: .withoutOverwriting)
+                let savedDiscussion = try PDFEditingDocument(data: Data(contentsOf: file))
+                try await savedDiscussion.apply([.init(page: 1, action: .comment(index: last.id, text: "已审阅"))],
+                                         expected: savedDiscussion.revision)
+                let thread = try await PDFReadingDocument(data: savedDiscussion.data).annotations(1)
+                guard thread.count == marks.count + 1, thread.last?.replyTo == last.id,
+                      thread.last?.popupBounds != nil, thread.last?.contents == "回复",
+                      thread.first(where: { $0.id == last.id })?.contents == "已审阅"
+                else { throw PDFUnsupported("discussion round trip") }
                 let deleted = try PDFEditingDocument.snapshotting(annotated, removing: [identifier: 1], adding: [])
                 let clean = try PDFReadingDocument(data: deleted)
                 let originalMarks = try await doc.annotations(1)
