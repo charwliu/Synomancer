@@ -526,6 +526,35 @@ extension SceneBuilder {
             table[k] = try cropped(content.commands, to: area)
             mask = k
         }
+        // An affine placement would sample the intermediate a second time.
+        // Keep a single translated fill or an already bounded raster in its
+        // original representation until the final device transform is known.
+        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal,
+           clip == nil, mask == nil, output.commands.count == index + 2,
+           group.filters.count == 1, case .offset(let delta) = group.filters[0],
+           group.filterOptions.references.isEmpty, group.filterOptions.inputDefinitions.isEmpty,
+           group.filterOptions.pixelAlignedOffsets.isEmpty {
+            let source = group.filterOptions.sourceClip(in: group.region)
+            if delta == .zero, source == nil, group.filterOptions.outputIsCropped,
+               case .image = output.commands[index + 1] {
+                output.commands.remove(at: index)
+                return
+            }
+            if delta != .zero, let source, !group.filterOptions.outputIsCropped,
+               case .path(let path, let paint, _) = output.commands[index + 1],
+               paint.stroke == nil, case .color = paint.fill, let bounds, path == bounds.outline {
+                // Clip SourceGraphic before moving it, then clip the result.
+                // A single solid rectangle needs only one coverage evaluation.
+                let input = intersection(bounds, source)
+                let shifted = Rect2D(origin: input.origin + delta, size: input.size)
+                let area = intersection(shifted, group.region)
+                output.commands.removeSubrange(index...)
+                if area.size.width > 0, area.size.height > 0 {
+                    output.commands.append(.path(area.outline, paint: paint, nonScalingStroke: false))
+                }
+                return
+            }
+        }
         output.commands[index] = .beginGroup(.init(opacity: placeholder.opacity, clip: clip, mask: mask,
                                                    maskMode: mode, filterOptions: group.filterOptions,
                                                    linearLuminance: linear,

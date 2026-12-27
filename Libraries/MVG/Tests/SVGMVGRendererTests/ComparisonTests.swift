@@ -1352,6 +1352,127 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testAffineOffsetAndImagePrecision() async throws {
+        let red = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        var direct: [UInt8] = []
+        for variant in ["direct", "offset", "image"] {
+            let origin = variant == "offset" ? 4 : 8
+            let filter = variant == "direct" ? "" : "filter='url(#\(variant))'"
+            let drawing = try scene("""
+            <svg width="48" height="32">
+              <filter id="offset" filterUnits="userSpaceOnUse" x="0" y="0" width="40" height="32">
+                <feOffset dx="4" dy="4"/>
+              </filter>
+              <filter id="image" filterUnits="userSpaceOnUse" x="8" y="0" width="32" height="32">
+                <feImage width="16" href="\(red)"/>
+              </filter>
+              <rect transform="matrix(1 0 .5 1 0 0)" x="\(origin)" y="\(origin)"
+                    width="16" height="16" fill="red" \(filter)/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "affine-shift-\(variant)")
+            // Left edge x = 8 + y/2 covers 3/4 then 1/4 of successive rows.
+            for (x, y, alpha) in [(14, 12, 191), (14, 13, 64), (30, 12, 64), (30, 13, 191), (20, 16, 255)] {
+                let i = (y * 48 + x) * 4
+                XCTAssertEqual(Array(pixels[i..<(i + 4)]), [UInt8(alpha), 0, 0, UInt8(alpha)], "\(variant) at \(x),\(y)")
+            }
+            if variant == "direct" { direct = pixels } else { XCTAssertTrue(pixels == direct, variant) }
+        }
+
+        // Offset the 100-unit square, then intersect with the default
+        // [10,130] filter region before applying the skew.
+        var control: [UInt8] = []
+        for filtered in [false, true] {
+            let shape = filtered
+                ? "<rect x='20' y='20' width='100' height='100' filter='url(#f)'/>"
+                : "<rect x='40' y='60' width='90' height='70'/>"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <filter id="f"><feOffset dx="20" dy="40"/></filter>
+              <g fill="seagreen" transform="skewX(30) translate(-50)">\(shape)</g>
+            </svg>
+            """)
+            let rgba = try await compare(drawing, label: "skew-offset-\(filtered)")
+            for (row, alpha) in [(149, 0), (150, 255), (324, 255), (325, 0)] {
+                XCTAssertEqual(Int(rgba[(500 * row + 200) * 4 + 3]), alpha)
+            }
+            if filtered { XCTAssertTrue(control == rgba) } else { control = rgba }
+        }
+
+        // 50% of the viewport is 24. Center the square in the 32-high
+        // subregion and paint a 1/4-covered black edge over opaque red.
+        for filtered in [false, true] {
+            let shape = filtered
+                ? "<rect width='32' height='32' filter='url(#f)'/>"
+                : "<rect x='8' y='4' width='24' height='24' fill='red'/>"
+            let drawing = try scene("""
+            <svg width="48" height="32">
+              <filter id="f" filterUnits="userSpaceOnUse" x="8" y="0" width="32" height="32">
+                <feImage width="50%" href="\(red)"/>
+              </filter>
+              \(shape)
+              <rect x="12.25" y="1" width="24" height="30" fill="none" stroke="black"/>
+            </svg>
+            """)
+            let rgba = try await compare(drawing, label: "image-subregion-\(filtered)")
+            let i = (48 * 12 + 11) * 4
+            XCTAssertEqual(Array(rgba[i..<(i + 4)]), [191, 0, 0, 255])
+            if filtered { XCTAssertTrue(control == rgba) } else { control = rgba }
+        }
+
+        // A 16x16 green bitmap with blue top and bottom rows. The image
+        // occupies [70,320) x [125,375). Both black stroke edges cover 1/4
+        // of a pixel. Compute the magnification weight before quantization.
+        let stripes = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGNgYPhPGpK4YE8SGtUwqmHgNJCavAHrBSIQLIpaewAAAABJRU5ErkJggg=="
+        let striped = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <filter id="f"><feImage width="50%" href="\(stripes)"/></filter>
+          <rect x="40" y="40" width="120" height="120" filter="url(#f)"/>
+          <rect x="40" y="40" width="120" height="120" fill="none" stroke="black"/>
+        </svg>
+        """)
+        let pixels = try await compare(striped, label: "image-subregion-color")
+        let scale = 16.0 / 250
+        for y in 133...148 {
+            let t = min(1, (Double(y) + 0.5 - 125) * scale - 0.5)
+            let weight = t + (t * t * (3 - 2 * t) - t) * (1 - scale * scale)
+            let rgb = [24 * weight, 208 * weight, 255 - 192 * weight]
+            let expected = rgb.map { UInt8(($0 * 0.75).rounded()) } + [255]
+            for row in [y, 499 - y] {
+                for x in [98, 101] {
+                    let i = (500 * row + x) * 4
+                    XCTAssertEqual(Array(pixels[i..<(i + 4)]), expected, "at \(x),\(row)")
+                }
+            }
+        }
+
+        // The 80-wide subregion is centered vertically in the 120-high
+        // filter. Rotation must sample the bitmap just as a placed image.
+        var quartz: [UInt8] = []
+        for filtered in [false, true] {
+            let shape = filtered
+                ? "<rect x='40' y='40' width='120' height='120' filter='url(#f)'/>"
+                : "<image x='60' y='60' width='80' height='80' href='\(stripes)'/>"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <filter id="f" x="0" y="0" width="1" height="1">
+                <feImage x="60" width="80" href="\(stripes)"/>
+              </filter>
+              <g transform="rotate(45 100 100)">\(shape)</g>
+            </svg>
+            """)
+            let rgba = try await compare(drawing, label: "rotated-image-\(filtered)")
+            let systemPixels = try system(drawing, 500, 500)
+            if filtered {
+                XCTAssertTrue(rgba == control)
+                XCTAssertTrue(systemPixels == quartz)
+            } else {
+                control = rgba
+                quartz = systemPixels
+            }
+        }
+    }
+
     func testOffsetPaintPrecision() async throws {
         // Plain fills do not introduce opacity groups. At x=8 the blue edge
         // covers 9/16 of a pixel. Composite in premultiplied units, then round.
