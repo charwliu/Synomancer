@@ -491,6 +491,41 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(rotated.size.height, 21 - tip, accuracy: 1e-9)
     }
 
+    func testCircleClipStrokeBoxProjectsDescendantBezierPointCaps() throws {
+        // In the clip axes the quadratic runs from (-24,0) to (24,0)
+        // through control (0,-24). Its lower Y bound with the pen is -17.
+        let path = "M-14.4 19.2 Q-19.2 -14.4 14.4 -19.2"
+        let rotation = "matrix(.6 .8 -.8 .6 64 50)"
+        let cases = [
+            // A move alone adds no cap. A zero edge before the curve
+            // shares its butt cap and must not turn into a separate dot.
+            ("butt", "M90 90 M-14.4 19.2 L-14.4 19.2 Q-19.2 -14.4 14.4 -19.2",
+             rotation, "none", 5 / sqrt(2.0)),
+            ("butt", path + " M8 6 L8 6", rotation, "none", 10.0),
+            ("round", "M8 6 Q8 6 8 6 " + path, rotation, "none", 15.0),
+            ("square", path + " M4 3 L4 3 M8 6 C8 6 8 6 8 6", rotation, "none", 17.0),
+            ("square", "M24 0 Q-12 -12 -24 0 M5 5 L5 5", "matrix(-1 0 1 2 64 50)", "non-scaling-stroke", 15.0),
+        ]
+        for (cap, data, transform, effect, upper) in cases {
+            let drawing = try scene("""
+            <g clip-path="circle() stroke-box">
+              <path d="\(data)" transform="\(transform)" stroke="blue" fill="none"
+                    stroke-width="10" stroke-linecap="\(cap)" vector-effect="\(effect)"/>
+            </g>
+            """)
+            let key = try XCTUnwrap(groups(drawing).first?.clip)
+            guard case .path(let circle, _, _)? = drawing.definitions[key]?.first else {
+                return XCTFail("Missing circle")
+            }
+            let bounds = try PathMeasure(circle, tolerance: 0.05).bounds
+            let diameter = upper + 17
+            XCTAssertEqual(bounds.origin.x, 64 - diameter / 2, accuracy: 1e-9, data)
+            XCTAssertEqual(bounds.origin.y, 33, accuracy: 1e-9, data)
+            XCTAssertEqual(bounds.size.width, diameter, accuracy: 1e-9, data)
+            XCTAssertEqual(bounds.size.height, diameter, accuracy: 1e-9, data)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

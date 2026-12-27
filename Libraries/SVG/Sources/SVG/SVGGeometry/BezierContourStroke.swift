@@ -92,15 +92,17 @@ struct BezierContourStroke {
 
     private let origin: Point2D
     private let contours: [Contour]
+    private let pointContours: [Vector]
     private let style: StrokeStyle
     private let penToLocal: Affine2D
 
     init?(_ path: [PathElement2D], style: StrokeStyle, toPen: Affine2D, penToLocal: Affine2D) throws {
         guard case .move(let origin)? = path.first else { return nil }
         var contours = [Contour]()
+        var pointContours = [Vector]()
         var segments = [Segment]()
         var current = Vector.zero, first = Vector.zero
-        var onlyPoint = false
+        var hasZeroSegment = false
         func pen(_ p: Point2D) -> Vector {
             Self.project(.init(p.x - origin.x, p.y - origin.y), in: toPen)
         }
@@ -109,24 +111,26 @@ struct BezierContourStroke {
             if points.dropFirst().contains(where: { $0 != current }) {
                 segments.append(.init(points: points))
             } else {
-                onlyPoint = true
+                hasZeroSegment = true
             }
             current = end
         }
-        func finish(closed: Bool) -> Bool {
-            // A point-only subpath may have an independent round or square
-            // dot. Keep the established bounds path for that case.
-            guard !segments.isEmpty || !onlyPoint else { return false }
-            if !segments.isEmpty { contours.append(.init(segments: segments, closed: closed)) }
+        func finish(closed: Bool) {
+            if !segments.isEmpty {
+                contours.append(.init(segments: segments, closed: closed))
+            } else if hasZeroSegment {
+                // A move alone has no cap. Repeated vertices within a
+                // nonempty contour already share its tangents and joins.
+                pointContours.append(first)
+            }
             segments = []
-            onlyPoint = false
-            return true
+            hasZeroSegment = false
         }
         for (index, element) in path.enumerated() {
             if index.isMultiple(of: 512) { try Task.checkCancellation() }
             switch element {
             case .move(let point):
-                guard finish(closed: false) else { return nil }
+                finish(closed: false)
                 current = pen(point)
                 first = current
             case .line(let point):
@@ -137,10 +141,12 @@ struct BezierContourStroke {
                 append([pen(firstControl), pen(secondControl)], endingAt: pen(end))
             case .close:
                 if current != first { append([], endingAt: first) }
-                guard finish(closed: true) else { return nil }
+                finish(closed: true)
             }
         }
-        guard finish(closed: false), !contours.isEmpty else { return nil }
+        finish(closed: false)
+        guard !contours.isEmpty || !pointContours.isEmpty else { return nil }
+        self.pointContours = pointContours
         self.origin = origin
         self.contours = contours
         self.style = style
@@ -195,6 +201,16 @@ struct BezierContourStroke {
                     try include(centre - padding)
                     try include(centre + padding)
                 }
+            }
+        }
+
+        if !pointContours.isEmpty {
+            let padding = StrokeTerminals.pointPadding(style.startCap, radius: radius, projection: projection)
+            for point in pointContours {
+                try charge()
+                let centre = Self.project(point, in: projection)
+                try include(centre - padding)
+                try include(centre + padding)
             }
         }
 

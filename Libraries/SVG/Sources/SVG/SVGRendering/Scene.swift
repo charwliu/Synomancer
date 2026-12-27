@@ -1073,8 +1073,11 @@ final class SceneBuilder {
         let delta = toPen.map(segment)
         let length = hypot(delta.x, delta.y)
         guard length.isFinite else { throw SVGError.invalidGeometry }
-        if length == 0, cap == .butt { return .zero }
-        let tangent = length == 0 ? Point2D(1, 0) : Point2D(delta.x / length, delta.y / length)
+        if length == 0 {
+            let padding = StrokeTerminals.pointPadding(cap, radius: halfWidth, projection: toUser)
+            return .init(padding.x, padding.y)
+        }
+        let tangent = Point2D(delta.x / length, delta.y / length)
         let normal = toUser.map(.init(-tangent.y, tangent.x))
         let extensionAlongLine = cap == .square ? toUser.map(tangent) : .zero
         return .init(halfWidth * (abs(normal.x) + abs(extensionAlongLine.x)),

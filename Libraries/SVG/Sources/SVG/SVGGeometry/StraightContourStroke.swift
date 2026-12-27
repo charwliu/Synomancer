@@ -49,6 +49,17 @@ struct StrokeTerminals {
         }
     }
 
+    /// Project a zero-length subpath's pen-aligned cap, excluding translation.
+    static func pointPadding(_ cap: LineCap, radius: Double, projection: Affine2D) -> Vector {
+        switch cap {
+        case .butt: return .zero
+        case .round:
+            return Vector(hypot(projection.a, projection.c), hypot(projection.b, projection.d)) * radius
+        case .square:
+            return Vector(abs(projection.a) + abs(projection.c), abs(projection.b) + abs(projection.d)) * radius
+        }
+    }
+
     func include(incoming: Vector?, outgoing: Vector?, at include: (Vector) throws -> Void) rethrows {
         if let incoming, let outgoing {
             let turn = Self.cross(incoming, outgoing)

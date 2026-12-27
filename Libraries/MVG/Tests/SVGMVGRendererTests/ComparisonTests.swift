@@ -1356,6 +1356,44 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineDescendantBezierPointCapsMatchesExplicitPixels() async throws {
+        let curve = "M-14.4 19.2 Q-19.2 -14.4 14.4 -19.2"
+        let rotation = "matrix(.6 .8 -.8 .6 64 50)"
+        let cases = [
+            ("butt", curve + " M8 6 L8 6", rotation, "none", 13.5),
+            ("round", "M8 6 Q8 6 8 6 " + curve, rotation, "none", 16.0),
+            ("square", curve + " M8 6 C8 6 8 6 8 6", rotation, "none", 17.0),
+            ("square", "M24 0 Q-12 -12 -24 0 M5 5 L5 5", "matrix(-1 0 1 2 64 50)", "non-scaling-stroke", 16.0),
+        ]
+        for (cap, data, transform, effect, radius) in cases {
+            func drawing(_ clip: String) throws -> SVGScene {
+                try scene("""
+                <svg width="128" height="100">
+                  <defs>
+                    <path id="curve" d="\(data)" stroke="blue" fill="none" stroke-width="10"
+                          stroke-linecap="\(cap)" vector-effect="\(effect)"/>
+                    <clipPath id="expected"><circle cx="64" cy="\(33 + radius)" r="\(radius)"/></clipPath>
+                  </defs>
+                  <g clip-path="\(clip)"><use href="#curve" transform="\(transform)"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing("circle()")
+            let expected = try drawing("url(#expected)")
+            let label = "bezier-point-\(cap)-\(effect)"
+            let quartz = try system(actual, 128, 100)
+            let metal = try await compare(actual, label: label)
+            let explicitMetal = try await compare(expected, label: label + "-reference")
+            XCTAssertTrue(quartz == (try system(expected, 128, 100)), label)
+            XCTAssertTrue(metal == explicitMetal, label)
+            for pixels in [quartz, metal] {
+                XCTAssertEqual(pixels[4 * (38 * 128 + 64) + 3], 255, label)
+                XCTAssertEqual(pixels[4 * (47 * 128 + 43) + 3], 0, label)
+                XCTAssertEqual(pixels[4 * (60 * 128 + 64) + 3], cap == "butt" ? 0 : 255, label)
+            }
+        }
+    }
+
     func testGradientStrokeAndFilterMaskOrder() async throws {
         let s = try scene("""
           <svg width="128" height="96">

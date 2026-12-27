@@ -3475,6 +3475,24 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [独立几何](Tests/SVGTests/EffectTests.swift) ·
 [双后端像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十八阶段 仿射贝塞尔路径的独立零长度子路径
+
+对容器或同文档 `<use>` 下包含贝塞尔段的描边路径，逐个子路径区分独立描边点、
+有长度的轮廓和单独的移动命令。仅当子路径含绘制段且所有端点和控制点重合时，
+才将其作为一个独立点纳入参考盒。普通轮廓中的重复点沿用相邻段的切向和连接。
+每个独立点的投影计入访问预算，并保留其他轮廓的曲线极值计算。
+
+在裁剪参考系中，平端仅计入中心坐标。画笔到参考系的线性变换每行记作 `(u,v)`，
+半线宽记作 `r`。圆端沿该轴的扩展量为 `r × hypot(u,v)`，方端为 `r × (|u| + |v|)`。
+非缩放描边在视口画笔坐标中确定方端方向。独立线段和混合路径复用相同的点端帽投影。
+
+独立对照将旋转后的二次曲线外缘最小纵坐标固定为 33，独立点位于 `(64,60)`。
+线宽 10 时，平端、圆端和方端的纵向上界依次为 60、65、67，裁剪圆直径分别为
+27、32、34。镜像斜切下的非缩放方端上界为 65，直径为 32。显式裁剪圆用于逐字节
+对照整图 RGBA，并分别核对曲线内部、圆外曲线和独立点中心的 Alpha。
+[子路径几何对照](Tests/SVGTests/EffectTests.swift) ·
+[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
