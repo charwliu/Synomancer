@@ -1903,6 +1903,50 @@ enum ReaderPDFAnnotations {
                      author: mark.author, modified: mark.modifiedAt)
     }
 
+    /// Preserve the source appearance of an authored stamp when only its frame changes.
+    /// Other edited drawings need a new appearance at the original object reference.
+    static func redrawSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
+                               page: Int) throws -> PDFNativeSnapshot? {
+        guard old.kind == mark.kind, mark.hasValidGeometry else { return nil }
+        if mark.kind == .stamp, old.stamp == mark.stamp, old.nativeStampName == mark.nativeStampName,
+           old.nativeStampSignature == mark.nativeStampSignature {
+            return .init(page: page, original: record, identifier: mark.id,
+                         comment: old.contents == mark.contents ? nil : mark.contents,
+                         author: mark.author, modified: mark.modifiedAt, stampBounds: mark.bounds)
+        }
+        guard let snapshot = try rebuiltSnapshot(mark, page: page) else { return nil }
+        return .init(original: record, redrawing: snapshot)
+    }
+
+    static func rebuiltSnapshot(_ source: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
+        var mark = source
+        if let style = mark.nativeStyle {
+            switch mark.kind {
+            case .ink:
+                if mark.penStyle == nil { mark.penStyle = .init(width: style.lineWidth ?? 1, color: style.color) }
+            case .rectangle, .ellipse, .arrow:
+                if mark.shapeStyle == nil {
+                    mark.shapeStyle = ReaderPDFShapeDrawing.style(for: mark, stroke: style.color ?? components(.black))
+                }
+            case .textBox:
+                if mark.textStyle == nil {
+                    mark.textStyle = .init(fontName: style.fontName, size: mark.fontSize ?? style.fontSize ?? 12,
+                                           foreground: style.fontColor, background: style.color)
+                }
+            case .note:
+                if mark.noteStyle == nil { mark.noteStyle = .init(color: style.color) }
+            case .underline, .squiggly, .strikeOut, .highlight:
+                if mark.markupColor == nil && mark.color == nil { mark.markupColor = style.color }
+            case .stamp, .signature: break
+            }
+        }
+        mark.nativeOriginID = nil
+        mark.nativeStyle = nil
+        mark.nativeStampName = nil
+        mark.nativeStampSignature = nil
+        return try independentSnapshot(mark, page: page)
+    }
+
     /// Describe library marks without constructing PDFKit pages or annotations.
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
         guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil else { return nil }

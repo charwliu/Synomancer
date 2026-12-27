@@ -303,12 +303,17 @@ package final class PDFObjectStore {
 
     /// Copy encoded bytes verbatim, including binary data resembling PDF tokens.
     /// Object streams hold ordinary values only, never nested streams.
-    func encodedStream(_ ref: PDFObjectReference, value: PDFValue) throws -> Data? {
+    func encodedStream(_ ref: PDFObjectReference, value: PDFValue, trueType: Bool = false) throws -> Data? {
         guard case .direct = locations[ref.number], let fields = value.dictionary else { return nil }
         var cursor = PDFScanner(bytes: source, cursor: value.range.upperBound)
         let token = try cursor.token()
         if token == "endobj" { return nil }
-        guard token == "stream", fields["F"] == nil, let size = fields["Length"],
+        // Some window exports omit Length on raw FontFile2 streams.
+        // Length1 is the byte count only when no decoding is needed.
+        let rawFont = trueType && fields["Filter"] == nil && fields["DecodeParms"] == nil
+            && fields["Length2"] == nil && fields["Length3"] == nil
+        let recovered = fields["Length"] == nil && rawFont
+        guard token == "stream", fields["F"] == nil, let size = fields[recovered ? "Length1" : "Length"],
               let count = try resolve(size).integer, (0...64 << 20).contains(count),
               cursor.cursor < source.count else { throw PDFObjectError.invalid }
         let eol = source[cursor.cursor]
@@ -318,8 +323,40 @@ package final class PDFObjectStore {
         let start = cursor.cursor
         guard count <= source.count - start else { throw PDFObjectError.invalid }
         cursor.cursor += count
+        if recovered {
+            guard count > 0, cursor.cursor < source.count else { throw PDFObjectError.invalid }
+            // Each legacy window rewrite can append another line ending.
+            let limit = min(cursor.cursor + 16, source.count)
+            while cursor.cursor < limit, source[cursor.cursor] == 13 || source[cursor.cursor] == 10 {
+                cursor.cursor += 1
+            }
+            guard source[cursor.cursor...].starts(with: "endstream".utf8) else { throw PDFObjectError.invalid }
+        }
         guard try cursor.token() == "endstream", try cursor.token() == "endobj" else { throw PDFObjectError.invalid }
         return Data(source[start..<(start + count)])
+    }
+
+    /// Legacy stamp appearances can point to a raw TrueType program with
+    /// Length1 alone. Append a corrected stream without altering the source.
+    package func repairStampFonts(_ annotation: PDFDictionary) throws {
+        guard let ap = annotation["AP"], let normal = try dictionary(ap)["N"],
+              let resources = try resolve(normal).dictionary?["Resources"],
+              let fontList = try resolve(resources).dictionary?["Font"],
+              let fonts = try resolve(fontList).dictionary else { return }
+        guard fonts.count <= 4096 else { throw PDFObjectError.limit }
+        for font in fonts.values {
+            guard let descriptor = try resolve(font).dictionary?["FontDescriptor"],
+                  let ref = try resolve(descriptor).dictionary?["FontFile2"]?.reference,
+                  changes[ref] == nil else { continue }
+            let program = try object(ref)
+            guard let fields = program.dictionary, fields["Length"] == nil, fields["Length1"] != nil,
+                  let bytes = try encodedStream(ref, value: program, trueType: true) else { continue }
+            var body = try Self.encode(fields, replacing: ["Length": Data(String(bytes.count).utf8)])
+            body.append(Data("\nstream\n".utf8))
+            body.append(bytes)
+            body.append(Data("\nendstream".utf8))
+            try replace(ref, with: body)
+        }
     }
 
     package func resolve(_ value: PDFValue) throws -> PDFValue {

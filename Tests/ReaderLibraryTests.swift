@@ -9299,11 +9299,54 @@ struct ReaderLibraryTests {
         precondition(Set(movedMarks.map(\.id)).isSubset(of: embedded))
         let revisionFile = try await library.file(for: revision)
         let published = PDFDocument(url: revisionFile)!
+        let inputBytes = try Data(contentsOf: snapshot)
+        let outputBytes = try Data(contentsOf: revisionFile)
+        precondition(outputBytes.starts(with: inputBytes), "Queue must preserve the window snapshot")
+        let catalog = try expect(PDFCatalogSource(url: revisionFile))
         for index in 0..<published.pageCount {
             let annotations = published.page(at: index)!.annotations
             let expected = movedMarks.filter { $0.pageIndex == index }
+            var found = Set<String>()
+            try catalog.forEachAnnotation(on: index + 1) { record, dictionary in
+                guard let mark = expected.first(where: { $0.id == record.name }) else { return }
+                precondition(found.insert(mark.id).inserted)
+                precondition(abs(record.bounds.width - mark.bounds.width) < 0.001)
+                precondition(abs(record.bounds.minX - mark.bounds.minX) < 0.001)
+                var appearance: CGPDFDictionaryRef?
+                precondition(CGPDFDictionaryGetDictionary(dictionary, "AP", &appearance))
+                if mark.kind == .ink {
+                    var border: CGPDFDictionaryRef?
+                    var width: CGFloat = 0
+                    precondition(CGPDFDictionaryGetDictionary(dictionary, "BS", &border))
+                    precondition(CGPDFDictionaryGetNumber(border!, "W", &width) && width == 5)
+                }
+            }
+            precondition(found == Set(expected.map(\.id)))
             precondition(annotations.filter { $0.type == "Stamp" }.count == expected.filter { $0.kind == .stamp }.count)
             precondition(annotations.filter { $0.type == "Ink" }.count == expected.filter { $0.kind == .ink }.count)
+        }
+        if sample == nil {
+            let window = directory.appending(path: "Detached drawings.pdf")
+            try makePDF(window, pages: 1)
+            let pending = try await library.queuePDFEdit(.saveForm, input: window, inserted: nil,
+                scope: legacy.generation, expectedParent: revision.id, pages: pages)
+            let detached = try await library.commitPDFEdit(pending).revision
+            let saved = try await library.file(for: detached)
+            let reopened = try expect(PDFCatalogSource(url: saved))
+            var recovered = Set<String>()
+            var signed = false
+            try reopened.forEachAnnotation(on: 1) { record, dictionary in
+                guard let mark = movedMarks.first(where: { $0.id == record.name }) else { return }
+                precondition(recovered.insert(mark.id).inserted)
+                var ap: CGPDFDictionaryRef?
+                precondition(CGPDFDictionaryGetDictionary(dictionary, "AP", &ap))
+                precondition(CGPDFDictionaryGetStream(ap!, "N", nil))
+                if mark.isHandwrittenSignature {
+                    var value: CGPDFInteger = 0
+                    signed = CGPDFDictionaryGetInteger(dictionary, "ReaddleSignType", &value) && value == 1
+                }
+            }
+            precondition(signed && recovered == Set(movedMarks.map(\.id)))
         }
         print("Existing PDF libraries adopted original stamps, signatures and InkList, then saved resized vector annotations")
     }

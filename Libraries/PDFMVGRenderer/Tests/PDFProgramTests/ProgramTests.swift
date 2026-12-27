@@ -1298,6 +1298,40 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 120, height: 160))
     }
 
+    func testDetachedStampImportsOnlyVerifiedUnfilteredFontLengths() throws {
+        let box = CGRect(x: 20, y: 20, width: 30, height: 15)
+        let stamp = try PDFVectorStamp(name: "Custom", label: "Signed", color: .red)
+        let mark = PDFSnapshotAnnotation(page: 1, name: "stamp", bounds: box, contents: "Signed", author: "A",
+            modified: nil, opacity: 1, action: .vectorStamp(in: box, stamp: stamp))
+        func importing(_ fields: String, key: String = "FontFile2", retained: Bool = false) throws -> Data {
+            let source = fixture("", annotation: "/Annots [<< /Subtype /Stamp /Rect [20 20 50 35] /AP << /N 10 0 R >> >>]",
+                extraObjects: [
+                    "<< /Type /XObject /Subtype /Form /BBox [0 0 30 15] /Resources << /Font << /F << /FontDescriptor << /\(key) 11 0 R >> >> >> >> /Length 3 >>\nstream\nq Q\nendstream",
+                    "<< \(fields) >>\nstream\nfont\n\nendstream"
+                ])
+            if retained {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let catalog = try XCTUnwrap(PDFCatalogSource(url: url, data: source))
+                var record: PDFCatalogAnnotation?
+                try catalog.forEachAnnotation(on: 1) { item, _ in record = item }
+                let update = PDFNativeSnapshot(page: 1, original: try XCTUnwrap(record), identifier: "kept")
+                let result = try PDFEditingDocument.snapshotting(source, removing: [:], adding: [], native: [update])
+                XCTAssertTrue(result.starts(with: source))
+                return Data(result.dropFirst(source.count))
+            }
+            return try PDFEditingDocument.snapshotting(fixture(""), removing: [:], adding: [mark],
+                stampSource: (source, ["stamp": (1, 0)]))
+        }
+        let saved = try importing("/Length1 4")
+        XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains("/Length 4 /Length1 4"))
+        let retained = try importing("/Length1 4", retained: true)
+        XCTAssertTrue(String(decoding: retained, as: UTF8.self).contains("/Length 4 /Length1 4"))
+        XCTAssertThrowsError(try importing("/Length1 3", retained: true))
+        XCTAssertThrowsError(try importing("/Length1 3"))
+        XCTAssertThrowsError(try importing("/Length1 4 /Filter /FlateDecode"))
+        XCTAssertThrowsError(try importing("/Length1 4", key: "Other"))
+    }
+
     @MainActor func testNativeSnapshotRetainsArtworkAndRejectsStaleOrLinkedEntries() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -1316,6 +1350,26 @@ final class ProgramTests: XCTestCase {
             """)
         let original = try records(data)
         XCTAssertEqual(original.map(\.identity), ["index:0", "index:1", "index:2"])
+        let box = CGRect(x: 22, y: 24, width: 30, height: 12)
+        let resized = PDFNativeSnapshot(page: 1, original: original[0], identifier: "resize", stampBounds: box)
+        let expanded = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [], native: [resized])
+        XCTAssertEqual(try records(expanded).first?.bounds, box)
+        XCTAssertTrue(String(decoding: expanded.dropFirst(data.count), as: UTF8.self).contains("5 0 R"))
+        let ink = fixture("", annotation: """
+            /Annots [<< /Subtype /Ink /F 4 /Rect [10 14 45 42] /InkList [[12 16 38 32]] >>]
+            """)
+        let stroke = PDFSnapshotAnnotation(page: 1, name: "edited", bounds: box, contents: "red", author: "A",
+            modified: nil, opacity: 1, action: .ink(paths: [[CGPoint(x: 25, y: 26), CGPoint(x: 49, y: 32)]],
+                                                  width: 3, color: .red))
+        let previous = try XCTUnwrap(records(ink).first)
+        let change = PDFNativeSnapshot(original: previous, redrawing: stroke)
+        let redrawn = try PDFEditingDocument.snapshotting(ink, removing: [:], adding: [], native: [change])
+        let resultInk = try records(redrawn)
+        XCTAssertEqual(resultInk.map(\.bounds), [box])
+        XCTAssertEqual(resultInk.first?.flags, 4)
+        XCTAssertTrue(String(decoding: redrawn.dropFirst(ink.count), as: UTF8.self).contains("/W 3"))
+        let mismatch = PDFNativeSnapshot(original: original[0], redrawing: stroke)
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [:], adding: [], native: [mismatch]))
         let update = PDFNativeSnapshot(page: 1, original: original[0], identifier: "native",
             delta: CGSize(width: 3, height: 4), comment: "书签", author: "作者")
         let delete = PDFNativeSnapshot(page: 1, original: original[1], identifier: nil)

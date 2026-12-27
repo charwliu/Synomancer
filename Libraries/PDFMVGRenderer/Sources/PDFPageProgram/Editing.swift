@@ -106,7 +106,8 @@ struct AnnotationWriter {
     let map: CGAffineTransform
 
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
-              reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil) throws -> Data {
+              reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
+              replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil) throws -> Data {
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -307,12 +308,26 @@ struct AnnotationWriter {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
         if snapshot == nil { extra += " /SynomancerFileMark true" }
-        let annotation = try store.allocate()
+        let annotation = try replacing?.ref ?? store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
-            /Rect \(box) /F 4 /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >> >>
+            /Rect \(box) /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >>
             """
-        try store.replace(annotation, with: Data(description.utf8))
+        var encoded = Data(description.utf8)
+        if let replacing {
+            guard replacing.subtype == kind, snapshot != nil, reply == nil else {
+                throw PDFUnsupported("annotation redraw type")
+            }
+            for key in ["F", "Popup", "IRT", "RT", "CreationDate", "OC", "Subj"] {
+                guard let value = replacing.fields[key] else { continue }
+                encoded.append(Data(" /\(key) ".utf8))
+                encoded.append(value.raw)
+            }
+        } else {
+            encoded.append(Data(" /F 4".utf8))
+        }
+        encoded.append(Data(" >>".utf8))
+        try store.replace(annotation, with: encoded)
         return Data(annotation.token.utf8)
     }
 

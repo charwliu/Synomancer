@@ -73,9 +73,14 @@ public struct PDFNativeSnapshot: Sendable {
     let comment: String?
     let author: String?
     let modified: Date?
+    let redraw: PDFSnapshotAnnotation?
+    let stampBounds: CGRect?
 
     public init(page: Int, original: PDFCatalogAnnotation, identifier: String?, delta: CGSize = .zero,
-                comment: String? = nil, author: String? = nil, modified: Date? = nil) {
+                comment: String? = nil, author: String? = nil, modified: Date? = nil,
+                stampBounds: CGRect? = nil) {
+        self.stampBounds = stampBounds
+        self.redraw = nil
         self.page = page
         self.original = original
         self.identifier = identifier
@@ -85,7 +90,26 @@ public struct PDFNativeSnapshot: Sendable {
         self.modified = modified
     }
 
+    /// Keep the annotation reference so popups and replies still target it.
+    public init(original: PDFCatalogAnnotation, redrawing mark: PDFSnapshotAnnotation) {
+        self.page = mark.page
+        self.original = original
+        self.identifier = mark.name
+        self.delta = .zero
+        self.comment = mark.contents
+        self.author = mark.author
+        self.modified = mark.modified
+        self.redraw = mark
+        self.stampBounds = nil
+    }
+
     func validate(_ item: Dict) throws {
+        if let stampBounds {
+            guard original.subtype == "Stamp", delta == .zero, identifier != nil,
+                  !stampBounds.isEmpty, !stampBounds.isInfinite, dict(item, "AP") != nil else {
+                throw PDFUnsupported("stamp resize")
+            }
+        }
         let flags = try has(item, "F") ? integer(item, "F") : 0
         let rect = try numbers(list(item, "Rect"), 4)
         let box = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1]).standardized
@@ -102,7 +126,12 @@ public struct PDFNativeSnapshot: Sendable {
 
     func update(_ fields: PDFDictionary, ref: PDFObjectReference, in store: PDFObjectStore, crop: CGRect, appearance: Data?) throws -> Data {
         let id = try require(identifier)
+        if original.subtype == "Stamp" { try store.repairStampFonts(fields) }
         var patch = try ["NM": Data(stringToken(id).utf8)]
+        if let rect = stampBounds {
+            let box = try "[\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))]"
+            patch["Rect"] = Data(box.utf8)
+        }
         if let appearance { patch["AP"] = appearance }
         if let comment { patch["Contents"] = try Data(stringToken(comment).utf8) }
         if let author { patch["T"] = try Data(stringToken(author).utf8) }
@@ -126,7 +155,8 @@ extension PDFEditingDocument {
     public static func snapshotting(_ data: Data, removing: [String: Int],
                                     adding: [PDFSnapshotAnnotation], native edits: [PDFNativeSnapshot] = [],
                                     reviews: [String: PDFCatalogAnnotation.Review]? = nil,
-                                    detachReplies: Bool = false) throws -> Data {
+                                    detachReplies: Bool = false,
+                                    stampSource: (data: Data, entries: [String: (page: Int, index: Int)])? = nil) throws -> Data {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
@@ -137,6 +167,12 @@ extension PDFEditingDocument {
             guard !mark.name.isEmpty, mark.name.utf8.count <= 128, added.insert(mark.name).inserted,
                   mark.author.utf8.count <= 1024, (1...doc.numberOfPages).contains(mark.page) else { throw PDFUnsupported("snapshot identity") }
         }
+        var artwork = [String: [String: Data]]()
+        if let stampSource {
+            guard Set(stampSource.entries.keys).isSubset(of: added),
+                  try PDFCatalogInspection(open(stampSource.data)).allowsEditing else { throw PDFReadOnly() }
+            artwork = try store.stampArtwork(from: PDFObjectStore(stampSource.data), entries: stampSource.entries)
+        }
         var nativeByPage = [Int: [Int: PDFNativeSnapshot]]()
         for edit in edits {
             guard (1...doc.numberOfPages).contains(edit.page),
@@ -144,7 +180,8 @@ extension PDFEditingDocument {
                 throw PDFUnsupported("duplicate native annotation or invalid page")
             }
             if let id = edit.identifier {
-                guard !id.isEmpty, id.utf8.count <= 128, added.insert(id).inserted, removing[id] == nil else {
+                guard !id.isEmpty, id.utf8.count <= 128, added.insert(id).inserted, removing[id] == nil,
+                      (edit.redraw?.author.utf8.count ?? 0) <= 1024 else {
                     throw PDFUnsupported("native annotation identity")
                 }
             }
@@ -235,7 +272,7 @@ extension PDFEditingDocument {
                 guard entry.raw.count <= (32 << 20) - array.count else { throw PDFUnsupported("annotation budget") }
                 if let edit = changes[i] {
                     var appearance: Data?
-                    if edit.original.subtype == "FreeText", let text = edit.comment, text != edit.original.contents {
+                    if edit.redraw == nil, edit.original.subtype == "FreeText", let text = edit.comment, text != edit.original.contents {
                         var item: Dict?
                         guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
                               !has(item, "SynomancerText") || has(item, "SynomancerTextStyle")
@@ -243,8 +280,15 @@ extension PDFEditingDocument {
                         do { appearance = try writer.updatedText(item, text: text) }
                         catch is PDFUnsupported { throw PDFNativeSnapshot.UnsupportedText() }
                     }
-                    let body = try edit.update(require(relations.fields[i]), ref: require(relations.refs[i]),
-                                               in: store, crop: crop, appearance: appearance)
+                    let fields = try require(relations.fields[i])
+                    let ref = try require(relations.refs[i])
+                    let body: Data
+                    if let mark = edit.redraw {
+                        body = try writer.make(mark.action, snapshot: mark, crop: crop,
+                                               replacing: (ref, fields, edit.original.subtype))
+                    } else {
+                        body = try edit.update(fields, ref: ref, in: store, crop: crop, appearance: appearance)
+                    }
                     try appendMark(body, name: require(edit.identifier))
                     replacements[n, default: [:]][kept] = edit
                 } else {
@@ -255,7 +299,26 @@ extension PDFEditingDocument {
             }
             for mark in incoming {
                 try Task.checkCancellation()
-                try appendMark(writer.make(mark.action, snapshot: mark, crop: crop), name: mark.name)
+                if var fields = artwork[mark.name] {
+                    guard case .vectorStamp = mark.action, !mark.bounds.isEmpty, !mark.bounds.isInfinite else {
+                        throw PDFUnsupported("detached stamp")
+                    }
+                    let box = mark.bounds
+                    fields["Type"] = Data("/Annot".utf8)
+                    fields["Subtype"] = Data("/Stamp".utf8)
+                    fields["P"] = Data(id.token.utf8)
+                    fields["Rect"] = try Data("[\(pointString(box.origin)) \(pointString(CGPoint(x: box.maxX, y: box.maxY)))]".utf8)
+                    fields["F"] = Data("4".utf8)
+                    fields["NM"] = try Data(stringToken(mark.name).utf8)
+                    fields["Contents"] = try Data(stringToken(mark.contents).utf8)
+                    fields["T"] = try Data(stringToken(mark.author).utf8)
+                    if let date = mark.modified { fields["M"] = Data("(\(snapshotDate(date)))".utf8) }
+                    let ref = try store.allocate()
+                    try store.replace(ref, with: PDFObjectStore.encode([:], replacing: fields))
+                    try appendMark(ref.value.raw, name: mark.name)
+                } else {
+                    try appendMark(writer.make(mark.action, snapshot: mark, crop: crop), name: mark.name)
+                }
                 array.append(32)
             }
             guard total + replies.count <= 4096 else { throw PDFUnsupported("review budget") }
@@ -278,6 +341,7 @@ extension PDFEditingDocument {
             for (offset, edit) in replacements[n] ?? [:] {
                 var entry: Dict?
                 guard CGPDFArrayGetDictionary(list, offset, &entry), let entry,
+                      (edit.redraw == nil || dict(entry, "AP") != nil),
                       string(entry, "NM") == edit.identifier, name(entry, "Subtype") == edit.original.subtype,
                       (string(entry, "Contents") ?? "") == (edit.comment ?? edit.original.contents),
                       string(entry, "T", limit: 1024) == (edit.author ?? edit.original.author) else {

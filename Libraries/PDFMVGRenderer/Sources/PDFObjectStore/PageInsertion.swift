@@ -1,6 +1,33 @@
 import Foundation
 
 extension PDFObjectStore {
+    /// Import just the artwork of detached stamps. Never transplant page,
+    /// action or reply references into a different document.
+    package func stampArtwork(from source: PDFObjectStore, entries: [String: (page: Int, index: Int)]) throws
+        -> [String: [String: Data]] {
+        let copier = PageImporter(source: source, destination: self)
+        var result = [String: [String: Data]]()
+        for (page, group) in Dictionary(grouping: entries, by: { $0.value.page }) {
+            try Task.checkCancellation()
+            guard (1...source.pages.count).contains(page),
+                  let list = try source.object(source.pages[page - 1]).dictionary?["Annots"],
+                  let annotations = try source.resolve(list).array else { throw PDFObjectError.invalid }
+            for (id, location) in group {
+                guard annotations.indices.contains(location.index) else { throw PDFObjectError.invalid }
+                let fields = try source.dictionary(annotations[location.index])
+                guard fields["Subtype"]?.name == "Stamp", let ap = fields["AP"],
+                      try source.dictionary(ap)["N"] != nil else { throw PDFObjectError.invalid }
+                var artwork = ["AP": try copier.copy(ap)]
+                for key in ["Name", "AS", "ReaddleSignType", "ReaddleStampText"] {
+                    if let field = fields[key] { artwork[key] = try copier.copy(field) }
+                }
+                result[id] = artwork
+            }
+        }
+        try copier.finish()
+        return result
+    }
+
     /// A merged export is a new file. Do not carry previous revisions or
     /// unreachable objects (including deleted annotations) from the first book.
     package func mergedCopy() throws -> Data {
@@ -97,6 +124,7 @@ private final class PageImporter {
     var mapping = [Ref: Ref]()
     let pages: Set<Ref>
     var pending = [Ref]()
+    var trueTypeFonts = Set<Ref>()
     var renamed = [Ref: Data]()
     var names = [Data: PDFValue]()
     var legacy = PDFDictionary()
@@ -211,6 +239,7 @@ private final class PageImporter {
     }
 
     func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
+        if let font = fields["FontFile2"]?.reference { trueTypeFonts.insert(font) }
         var updates = patch
         let localLink = fields["Subtype"]?.name == "Link"
         if localLink, let dest = fields["Dest"] {
@@ -263,7 +292,7 @@ private final class PageImporter {
                 }
                 var patch = [String: Data]()
                 patch["T"] = renamed[ref]
-                let stream = try source.encodedStream(ref, value: value)
+                let stream = try source.encodedStream(ref, value: value, trueType: trueTypeFonts.contains(ref))
                 if let stream { patch["Length"] = Data(String(stream.count).utf8) }
                 data = try encode(fields, patch: patch)
                 if let stream {

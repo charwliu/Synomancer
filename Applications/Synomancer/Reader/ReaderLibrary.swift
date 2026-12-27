@@ -4,7 +4,6 @@ import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
-import PDFKit
 import PDFPageProgram
 import class PDFMVGRenderer.PDFMetalDocument
 import Synchronization
@@ -2497,43 +2496,19 @@ actor ReaderLibrary {
                     && book.nativePDFDrawingAnnotationsAdopted == true && book.nativePDFInkGeometryAdopted == true
                     && book.nativePDFShapeGeometryAdopted == true
                     && pages == ReaderPDFAnchor.originalPages(count: pages.count)
-                if let independent = try snapshotPDFMarks(at: inputTarget, order: order, scope: scope,
-                                                           fallback: fallback, database: database, originalInput: originalInput) {
-                    manifest = independent.manifest
-                    if let data = independent.bytes {
-                        try data.write(to: inputTarget, options: .atomic)
-                        try Self.syncPDFEditFile(inputTarget)
-                        let (digest, size) = try Self.hashBookFile(inputTarget)
-                        identity = .init(fingerprint: digest, bytes: size)
-                    } else {
-                        identity = .init(fingerprint: hash, bytes: length)
-                    }
+                let reference = !originalInput && expectedInput == nil && book.nativePDFDrawingAnnotationsAdopted == true
+                    ? try? file(for: book) : nil
+                guard let snapshot = try snapshotPDFMarks(at: inputTarget, order: order, scope: scope,
+                    fallback: fallback, database: database, originalInput: originalInput, reference: reference)
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                manifest = snapshot.manifest
+                if let data = snapshot.bytes {
+                    try data.write(to: inputTarget, options: .atomic)
+                    try Self.syncPDFEditFile(inputTarget)
+                    let (digest, size) = try Self.hashBookFile(inputTarget)
+                    identity = .init(fingerprint: digest, bytes: size)
                 } else {
-                    let document = try Self.editablePDF(at: inputTarget, pages: pages, command: command)
-                    let original = book.nativePDFDrawingAnnotationsAdopted == true
-                        ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
-                    var detached = false
-                    if originalInput || original != nil {
-                        detached = ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope,
-                                                             original: originalInput ? nil : original, drawingsOnly: !originalInput,
-                                                             recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true,
-                                                             includesShapeGeometry: book.nativePDFShapeGeometryAdopted == true)
-                    }
-                    manifest = try embedPDFAnnotations(in: document, order: order, scope: scope,
-                                                       fallback: fallback, database: database, original: original)
-                    if manifest.isEmpty && fallback.isEmpty && !detached {
-                        identity = .init(fingerprint: hash, bytes: length)
-                    } else {
-                        let annotated = directory.appending(path: "Annotated Input.pdf")
-                        try withExtendedLifetime(original) {
-                            try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, order: order, manifest: manifest)
-                        }
-                        try Self.syncPDFEditFile(annotated)
-                        try FileManager.default.removeItem(at: inputTarget)
-                        try FileManager.default.moveItem(at: annotated, to: inputTarget)
-                        let (digest, size) = try Self.hashBookFile(inputTarget)
-                        identity = .init(fingerprint: digest, bytes: size)
-                    }
+                    identity = .init(fingerprint: hash, bytes: length)
                 }
                 if command.hasPreparedPageContent {
                     switch command {
@@ -2578,7 +2553,7 @@ actor ReaderLibrary {
 
     private func snapshotPDFMarks(at url: URL, order: ReaderPDFPageOrder, scope: ReaderBookGeneration,
                                   fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
-                                  originalInput: Bool,
+                                  originalInput: Bool, reference: URL? = nil,
                                   verified: (source: PDFCatalogSource, data: Data, suppressed: Set<String>)? = nil)
         throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
         let records = try pdfAnnotationPresentation(for: scope, embedded: fallback, database: database)
@@ -2598,7 +2573,7 @@ actor ReaderLibrary {
             presentation = .init(marks: changes, waitingFor: records.waitingFor.union(retained.map(\.id)),
                                  committedWhileWaiting: records.committedWhileWaiting)
         }
-        if !originalInput && presentation.marks.isEmpty && fallback.isEmpty { return ([], nil) }
+        if reference == nil && !originalInput && presentation.marks.isEmpty && fallback.isEmpty { return ([], nil) }
         guard let source = verified?.source ?? PDFCatalogSource(url: url),
               try Self.verifiesManifest(fallback, pages: order.ids, source: source) else {
             throw ReaderFailure.unsupportedPDFEdit
@@ -2614,19 +2589,53 @@ actor ReaderLibrary {
         }
         var native = [PDFNativeSnapshot]()
         var handled = Set<String>()
-        let imported = presentation.marks.filter { $0.nativeOriginID != nil }
-        if (originalInput && inspection.hasLibraryAnnotations) || !imported.isEmpty {
+        let imported = presentation.marks.filter {
+            $0.nativeOriginID != nil && order.indices[$0.pageID ?? ReaderPDFAnchor.originalID(at: $0.pageIndex)] != nil
+        }
+        let referenceBytes = try reference.map { url in
+            let data = try Data(contentsOf: url)
+            guard Self.pdfIdentity(data).fingerprint == scope.bookID else { throw ReaderFailure.externalBookChanged }
+            return data
+        }
+        let base = referenceBytes.flatMap { PDFCatalogSource(url: url, data: $0) }
+        var artwork = [String: (page: Int, index: Int)]()
+        if ((originalInput || base != nil) && inspection.hasLibraryAnnotations) || !imported.isEmpty {
             let live = Dictionary(uniqueKeysWithValues: imported.map { ($0.id, $0) })
             let prior = Dictionary(uniqueKeysWithValues: fallback.filter { $0.nativeOriginID != nil }.map { ($0.name, $0) })
             let priorPages = Set(prior.values.map(\.pageID))
             for (index, pageID) in order.ids.enumerated() {
-                guard originalInput || priorPages.contains(pageID),
+                guard originalInput || base != nil || priorPages.contains(pageID),
                       let original = ReaderPDFAnchor.originalIndex(of: pageID) else { continue }
+                // Window exports can round Rect coordinates. Only adopt a drawing
+                // after matching it against the immutable book on the same page.
+                var originals = [String: PDFCatalogAnnotation]()
+                if let base, original < base.pageCount {
+                    try base.forEachAnnotation(on: original + 1) { record, dictionary in
+                        originals[record.identity] = record
+                        guard record.subtype == "Stamp", CGPDFDictionaryGetDictionary(dictionary, "AP", nil),
+                              let old = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: original, scope: scope),
+                              let current = live[old.id], current.stamp == old.stamp else { return }
+                        artwork[old.id] = (original + 1, record.index)
+                    }
+                }
                 var unsupported = false
                 try source.forEachAnnotation(on: index + 1) { record, dictionary in
                     guard !unsupported else { return }
                     let previous = record.name.flatMap { prior[$0] }
-                    guard originalInput || previous?.pageID == pageID else { return }
+                    if !originalInput && previous?.pageID != pageID {
+                        guard let origin = originals[record.identity] else { return }
+                        guard origin.subtype == record.subtype, origin.contents == record.contents,
+                              abs(origin.bounds.minX - record.bounds.minX) <= 0.002,
+                              abs(origin.bounds.maxX - record.bounds.maxX) <= 0.002,
+                              abs(origin.bounds.minY - record.bounds.minY) <= 0.002,
+                              abs(origin.bounds.maxY - record.bounds.maxY) <= 0.002 else {
+                            // A reused position in an unnamed array is not proof of identity.
+                            if record.name != nil && record.identity.hasPrefix("name:") {
+                                throw ReaderFailure.unsupportedPDFEdit
+                            }
+                            return
+                        }
+                    }
                     guard var old = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: original, scope: scope)
                     else { return }
                     if let previous {
@@ -2636,13 +2645,14 @@ actor ReaderLibrary {
                     guard !presentation.waitingFor.contains(old.id) else { return }
                     guard let mark = live[old.id] else {
                         // Only a known tombstone can remove an original. A missing cloud record may still arrive.
-                        if originalInput, try database.pdfAnnotationVersion(old.id) != nil {
+                        if previous == nil, originalInput || base != nil, try database.pdfAnnotationVersion(old.id) != nil {
                             native.append(.init(page: index + 1, original: record, identifier: nil))
                         }
                         return
                     }
                     guard mark.nativeOriginID == old.nativeOriginID, mark.pageID == pageID,
                           handled.insert(mark.id).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+                    artwork.removeValue(forKey: mark.id)
                     let version = try database.versionPDFAnnotation(mark.id)
                     if let previous {
                         removing.removeValue(forKey: previous.name)
@@ -2651,8 +2661,9 @@ actor ReaderLibrary {
                             return
                         }
                     }
-                    guard let change = ReaderPDFAnnotations.nativeSnapshot(from: old, to: mark,
-                                                                           record: record, page: index + 1) else {
+                    let retained = ReaderPDFAnnotations.nativeSnapshot(from: old, to: mark, record: record, page: index + 1)
+                    guard let change = try retained ?? ReaderPDFAnnotations.redrawSnapshot(
+                        from: old, to: mark, record: record, page: index + 1) else {
                         unsupported = true
                         return
                     }
@@ -2661,16 +2672,24 @@ actor ReaderLibrary {
                 }
                 if unsupported { return nil }
             }
-            guard handled.count == imported.count else { return nil }
+            guard handled.count == imported.count || base != nil else { return nil }
         }
         var adding = [PDFSnapshotAnnotation]()
         for mark in presentation.marks where !handled.contains(mark.id) {
             try Task.checkCancellation()
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
             guard let index = order.indices[pageID] else { continue }
-            guard let item = try ReaderPDFAnnotations.independentSnapshot(mark, page: index + 1) else { return nil }
+            let item: PDFSnapshotAnnotation?
+            if mark.nativeOriginID != nil {
+                guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else { return nil }
+                item = try ReaderPDFAnnotations.rebuiltSnapshot(mark, page: index + 1)
+            } else {
+                item = try ReaderPDFAnnotations.independentSnapshot(mark, page: index + 1)
+            }
+            guard let item else { return nil }
             adding.append(item)
-            manifest.append(.init(id: mark.id, pageID: pageID, version: try database.versionPDFAnnotation(mark.id)))
+            manifest.append(.init(id: mark.id, pageID: pageID, version: try database.versionPDFAnnotation(mark.id),
+                                  nativeOriginID: mark.nativeOriginID))
         }
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order) else { throw ReaderFailure.unsupportedPDFEdit }
         if removing.isEmpty && adding.isEmpty && native.isEmpty { return (manifest, nil) }
@@ -2679,41 +2698,14 @@ actor ReaderLibrary {
         let reviews = ReaderPDFAnnotations.reviewsForExport(presentation.marks, order: order, defaults: [:])
             .values.reduce(into: [String: ReaderPDFAnnotations.Review]()) { $0.merge($1) { current, _ in current } }
         do {
+            let stamps = artwork.isEmpty ? nil : referenceBytes.map { (data: $0, entries: artwork) }
             result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding,
-                                                         native: native, reviews: reviews, detachReplies: true)
+                native: native, reviews: reviews, detachReplies: true, stampSource: stamps)
         }
         catch is CancellationError { throw CancellationError() }
         catch is PDFNativeSnapshot.UnsupportedText { return nil }
         catch { throw ReaderFailure.unsupportedPDFEdit }
         return (manifest.sorted { $0.id < $1.id }, result)
-    }
-
-    private func embedPDFAnnotations(in document: PDFDocument, order: ReaderPDFPageOrder, scope: ReaderBookGeneration,
-                                     fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
-                                     original: PDFDocument? = nil, excluding: Set<String> = [],
-                                     didEmbed: (ReaderPDFMark) -> Void = { _ in })
-        throws -> [ReaderPDFEmbeddedAnnotation] {
-        let embedded = ReaderPDFAnnotations.detachSnapshot(fallback, from: document, order: order)
-        let presentation = try pdfAnnotationPresentation(for: scope, embedded: fallback.filter { embedded[$0.id] != nil },
-                                                         database: database)
-        let authored = original.map { ReaderPDFAnnotations.originalStamps(in: $0, scope: scope) } ?? [:]
-        var manifest = fallback.filter { presentation.waitingFor.contains($0.id) && !excluding.contains($0.id) }
-        for item in manifest {
-            if let index = order.indices[item.pageID], let annotation = embedded[item.id] {
-                document.page(at: index)?.addAnnotation(annotation)
-            }
-        }
-        for mark in presentation.marks where !excluding.contains(mark.id) {
-            let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
-            guard let index = order.indices[pageID], let page = document.page(at: index),
-                  let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, authoredStamp: authored[mark.id])
-            else { continue }
-            let version = try database.versionPDFAnnotation(mark.id)
-            page.addAnnotation(annotation)
-            didEmbed(mark)
-            manifest.append(.init(id: mark.id, pageID: pageID, version: version, nativeOriginID: mark.nativeOriginID))
-        }
-        return manifest.sorted { $0.id < $1.id }
     }
 
     func commitPDFEdit(_ edit: ReaderPendingPDFEdit) throws -> ReaderPDFEditResult {
@@ -2984,22 +2976,6 @@ actor ReaderLibrary {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.synchronize()
-    }
-
-    private static func editablePDF(at url: URL, pages: [String], command: ReaderPDFEditing.Command? = nil) throws -> PDFDocument {
-        guard !pages.isEmpty, pages.count <= ReaderPDFRevision.maximumPages,
-              pages.allSatisfy(ReaderPDFAnchor.valid), Set(pages).count == pages.count,
-              let document = PDFDocument(url: url), document.pageCount == pages.count
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        let protection = ReaderPDFEditing.protection(for: document)
-        if case .saveForm? = command {
-            guard ReaderPDFEditing.allowsFormSaving(protection), document.allowsFormFieldEntry else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-        } else if protection != nil {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        return document
     }
 
     private static func checkPDFEditFile(_ url: URL, identity: ReaderFileIdentity) throws {
