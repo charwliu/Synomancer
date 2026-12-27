@@ -1352,6 +1352,81 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testInlineTextBackdrop() async throws {
+        // An isolated span sees the first H, but not the blue rectangle outside it.
+        for (input, color) in [("BackgroundImage", "lime"), ("BackgroundAlpha", "black")] {
+            let drawing = try scene("""
+            <svg width="96" height="48">
+              <filter id="copy" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+                <feOffset in="\(input)" dx="48"/>
+              </filter>
+              <rect x="2" y="2" width="8" height="8" fill="blue"/>
+              <text font-size="24" fill="lime"><tspan style="isolation:isolate"><tspan x="8" y="36">H</tspan><tspan
+                x="56" y="36" filter="url(#copy)" fill="red">H</tspan></tspan></text>
+            </svg>
+            """)
+            let reference = try scene("""
+            <svg width="96" height="48">
+              <rect x="2" y="2" width="8" height="8" fill="blue"/>
+              <text font-size="24" fill="lime"><tspan x="8" y="36">H</tspan><tspan
+                x="56" y="36" fill="\(color)">H</tspan></text>
+            </svg>
+            """)
+            let quartz = try system(drawing, 96, 48)
+            let control = try system(reference, 96, 48)
+            let metal = try await compare(drawing, label: "inline-backdrop-\(input)")
+            let explicit = try await compare(reference, label: "inline-copy-\(input)")
+            for (actual, expected) in [(quartz, control), (metal, explicit)] {
+                XCTAssertEqual(zip(actual, expected).filter { $0 != $1 }.count, 0, input)
+                XCTAssertEqual(actual[(6 * 96 + 54) * 4 + 3], 0)
+            }
+        }
+
+        // A non-isolated span can still see the outer background. Its open
+        // opacity group must not enter the copied stream or attenuate it twice.
+        let source = try scene("""
+        <svg width="96" height="48" enable-background="new">
+          <filter id="copy" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+            <feOffset in="BackgroundImage" dx="48"/>
+          </filter>
+          <rect x="2" y="2" width="8" height="8" fill="blue"/>
+          <text font-size="24" fill="lime"><tspan opacity=".5"><tspan x="8" y="36">H</tspan><tspan
+            x="56" y="36" filter="url(#copy)" fill="red">H</tspan></tspan></text>
+        </svg>
+        """)
+        let copy = try scene("""
+        <svg width="96" height="48">
+          <rect x="2" y="2" width="8" height="8" fill="blue"/>
+          <g opacity=".5"><rect x="50" y="2" width="8" height="8" fill="blue"/>
+            <text font-size="24" fill="lime" x="8 56" y="36">HH</text>
+          </g>
+        </svg>
+        """)
+        let output = try await compare(source, label: "inline-backdrop-opacity")
+        // Match the number of offscreen passes for exact Metal comparison.
+        // A direct vector edge and a filtered edge quantize at different steps.
+        XCTAssertEqual(output[(6 * 96 + 54) * 4 + 3], 128)
+        let explicitFilter = try scene("""
+        <svg width="96" height="48">
+          <filter id="offset" filterUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+            <feOffset in="SourceGraphic" dx="48"/>
+          </filter>
+          <rect x="2" y="2" width="8" height="8" fill="blue"/>
+          <g opacity=".5">
+            <text font-size="24" fill="lime" x="8" y="36">H</text>
+            <g filter="url(#offset)">
+              <rect x="2" y="2" width="8" height="8" fill="blue"/>
+              <text font-size="24" fill="lime" x="8" y="36">H</text>
+            </g>
+          </g>
+        </svg>
+        """)
+        let filtered = try await compare(explicitFilter, label: "inline-explicit-offset")
+        XCTAssertTrue(output == filtered)
+        XCTAssertTrue(try system(source, 96, 48) == system(explicitFilter, 96, 48))
+        XCTAssertTrue(try system(source, 96, 48) == system(copy, 96, 48))
+    }
+
     func testInlineTextBlend() async throws {
         // Red screened over blue is magenta. In an isolated parent the child
         // screens over transparency instead and remains red.

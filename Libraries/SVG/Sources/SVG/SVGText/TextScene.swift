@@ -25,7 +25,8 @@ private struct TextInk {
     let warp: TextWarp?
 }
 
-private struct InlineTextGroup {
+struct InlineTextGroup {
+    let isolated: Bool
     let node: Int
     let index: Int
     let regionStart: Int
@@ -231,14 +232,16 @@ extension SceneBuilder {
                 guard let style = effectStyles[group.node] else { throw SVGError.invalidDocument }
                 try finishGroup(group.index, style: style, bounds: objectBounds[group.node], user: user, world: world,
                                 start: group.regionStart, commandStart: group.commandStart, referenceViewport: viewport,
-                                clipBounds: inlineStrokeBounds[group.node], element: group.node)
+                                clipBounds: inlineStrokeBounds[group.node], element: group.node,
+                                inlineAncestors: inlineGroups)
             }
             for owner in owners.dropFirst(shared) {
                 let commandStart = output.commands.count
                 guard let style = effectStyles[owner], let index = try reserveGroup(style) else {
                     throw SVGError.invalidDocument
                 }
-                inlineGroups.append(.init(node: owner, index: index, regionStart: output.regions.count,
+                inlineGroups.append(.init(isolated: style["isolation"]?.tokens.lowercased() == "isolate",
+                                          node: owner, index: index, regionStart: output.regions.count,
                                           commandStart: commandStart))
             }
         }

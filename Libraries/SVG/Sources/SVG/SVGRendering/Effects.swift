@@ -306,7 +306,8 @@ extension SceneBuilder {
     /// Its opacity, blend, clip and mask are applied once by finishGroup.
     private func filterGroup(_ index: Int, style: CSSComputedStyle, space: EffectSpace,
                              world: Affine2D, commandStart: Int, stages: [FilterStage],
-                             resolvedFilters: [Int: FilterDefinition], element: Int?) throws -> SVGGroup? {
+                             resolvedFilters: [Int: FilterDefinition], element: Int?,
+                             inlineAncestors: [InlineTextGroup]) throws -> SVGGroup? {
         var region = try Geometry64.inverse(world).enclosing(output.target)
         var remaining = 64
         var groups = [SVGGroup]()
@@ -349,7 +350,8 @@ extension SceneBuilder {
                 let plan = try primitives(definition, space, region: region, surfaceRegion: surface,
                                           world: world, remaining: &remaining) { name, inputRegion in
                     if name == "BackgroundImage" {
-                        return try self.filterBackdrop(before: commandStart, element: element, style: style, world: world)
+                        return try self.filterBackdrop(before: commandStart, element: element, style: style,
+                                                       world: world, inlineAncestors: inlineAncestors)
                     }
                     return try self.filterPaint(name == "FillPaint" ? "fill" : "stroke",
                                                 style: style, space: space, region: inputRegion, world: world)
@@ -422,7 +424,8 @@ extension SceneBuilder {
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int,
                      referenceViewport: Rect2D? = nil, clipBounds: Rect2D? = nil,
-                     maskDefinition: Bool = false, element: Int? = nil) throws {
+                     maskDefinition: Bool = false, element: Int? = nil,
+                     inlineAncestors: [InlineTextGroup] = []) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = groupFilter(style, maskDefinition: maskDefinition)
         var stages = try filterStages(filter, user: user, style: style)
@@ -458,7 +461,8 @@ extension SceneBuilder {
         }
         let group = try emptyMask ? nil : filterGroup(index, style: style, space: space, world: world,
                                                      commandStart: commandStart, stages: stages,
-                                                     resolvedFilters: resolvedFilters, element: element)
+                                                     resolvedFilters: resolvedFilters, element: element,
+                                                     inlineAncestors: inlineAncestors)
         if group == nil && !emptyMask {
             output.commands.append(.endGroup)
             return

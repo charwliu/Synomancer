@@ -362,11 +362,28 @@ final class SceneBuilder {
 
     /// Replay only completed siblings in the nearest background scope. Open
     /// ancestor effects are excluded, since their output includes this filter.
-    func filterBackdrop(before target: Int, element: Int?, style: CSSComputedStyle, world: Affine2D) throws -> [SVGCommand] {
+    func filterBackdrop(before target: Int, element: Int?, style: CSSComputedStyle, world: Affine2D,
+                        inlineAncestors: [InlineTextGroup]) throws -> [SVGCommand] {
         if let element, newBackgroundRegion(element, style: style) != nil { return [] }
+        // Inline spans share the text coordinate system and have no traversal
+        // frames. Copy completed siblings only, skipping open group placeholders.
+        func appendTextPrefix(from start: Int, to commands: inout [SVGCommand]) throws {
+            try gradients.charge(target - start)
+            var cursor = start
+            for group in inlineAncestors where group.index >= start {
+                commands.append(contentsOf: output.commands[cursor..<group.index])
+                cursor = group.index + 1
+            }
+            commands.append(contentsOf: output.commands[cursor..<target])
+        }
+        if let isolated = inlineAncestors.last(where: { $0.isolated }) {
+            var commands: [SVGCommand] = []
+            try appendTextPrefix(from: isolated.index + 1, to: &commands)
+            return commands
+        }
         let frames = Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed())
         guard let start = frames.lastIndex(where: {
-            newBackgroundRegion($0.id, style: $0.style) != nil || $0.style["isolation"]?.tokens == "isolate"
+            newBackgroundRegion($0.id, style: $0.style) != nil || $0.style["isolation"]?.tokens.lowercased() == "isolate"
         })
         else { return [] }
         let root = frames[start]
@@ -393,6 +410,10 @@ final class SceneBuilder {
                 try reserve(clip, in: frame.world)
                 commands.append(try viewportGroup(clip))
                 close.append(.endGroup)
+            }
+            if index == frames.count - 1, !inlineAncestors.isEmpty {
+                try appendTextPrefix(from: frame.contentsStart, to: &commands)
+                break
             }
             let end = index + 1 < frames.count ? frames[index + 1].commandStart : target
             try gradients.charge(end - frame.contentsStart)
