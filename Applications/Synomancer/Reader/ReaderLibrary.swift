@@ -5200,26 +5200,11 @@ actor ReaderLibrary {
 
     private func validateExcerptSource(_ draft: ReaderNoteExcerptDraft) throws {
         let captured = try citedBookEdition(for: draft.citation)
-        if captured.book.format != .pdf, !draft.quote.isEmpty {
-            _ = try file(forCitation: captured)
-        }
-        if captured.book.format == .pdf, !draft.quote.isEmpty {
-            let file: URL
-            let savedPages: [String]?
-            if case .pdf(let revision) = captured.content {
-                file = try self.file(for: revision)
-                savedPages = revision.pages
-            } else {
-                file = try self.file(for: captured.book)
-                savedPages = nil
-            }
-            guard let document = PDFDocument(url: file), !document.isLocked,
-                  !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
-            let pages = savedPages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
-            let fingerprint = captured.file.fingerprint
-            guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
-                    || ReaderAIPDFCitation.resolveOCR(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
-            else { throw ReaderAINoteCitationError.passageUnavailable }
+        guard !draft.quote.isEmpty else { return }
+        let file = try file(forCitation: captured)
+        if captured.book.format == .pdf {
+            let source = try ReaderCitedPDFSource(file: file, edition: captured)
+            _ = try source.resolve(draft.target)
         }
     }
 

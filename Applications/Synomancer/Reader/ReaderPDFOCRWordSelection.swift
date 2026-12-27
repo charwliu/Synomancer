@@ -255,3 +255,24 @@ struct ReaderPDFOCRSelection: Sendable {
         }
     }
 }
+
+extension ReaderPDFOCRSelection {
+    func citation(fingerprint: String, pageIDs: [String]) -> ReaderAICitationTarget? {
+        let text = extractedText
+        guard !text.isEmpty, let first = fragments.first, let last = fragments.last,
+              pageIDs.indices.contains(first.page),
+              (1...ReaderAICitationTarget.maximumPDFPages).contains(fragments.count) else { return nil }
+        var continuation: [ReaderAIPDFOCRPageRegions] = []
+        for fragment in fragments.dropFirst() {
+            guard pageIDs.indices.contains(fragment.page) else { return nil }
+            continuation.append(.init(pageID: pageIDs[fragment.page], regions: fragment.regions))
+        }
+        let label = first.page == last.page ? String(appLocalized: "OCR · Page \(first.page + 1)")
+            : String(appLocalized: "OCR · Pages \(first.page + 1)–\(last.page + 1)")
+        let target = ReaderAICitationTarget(label: label,
+            anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[first.page], regions: first.regions),
+            text: text, ocrContinuation: continuation.isEmpty ? nil : continuation
+        )
+        return target.isValid ? target : nil
+    }
+}

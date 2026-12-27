@@ -6,109 +6,16 @@ import SwiftText
 extension ReaderCitedPDF {
     @concurrent static func open(file: URL, fingerprint: String, pages: [String]?,
                                  target: ReaderAICitationTarget) async throws -> Self {
-        let data = try Data(contentsOf: file)
-        try Task.checkCancellation()
-        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
-            throw ReaderAINoteCitationError.invalidFile
-        }
-        let reader: PDFReadingDocument
-        do { reader = try PDFReadingDocument(data: data) }
-        catch is PDFOpenError { throw ReaderAINoteCitationError.protectedPDF }
-        catch { throw ReaderAINoteCitationError.invalidFile }
-        guard reader.count <= 100_000 else { throw ReaderAINoteCitationError.invalidFile }
-        let ids = pages ?? ReaderPDFAnchor.originalPages(count: reader.count)
-        guard ids.count == reader.count, Set(ids).count == reader.count else {
-            throw ReaderAINoteCitationError.invalidFile
-        }
-        let unavailable = ReaderAINoteCitationError.passageUnavailable
-        guard target.isValid else { throw unavailable }
-        let positionOnly = if case .pdfPosition = target.anchor { true } else { false }
-        if !positionOnly && (reader.isEncrypted || !reader.allowsCopying) {
-            throw ReaderAINoteCitationError.protectedPDF
-        }
+        let source = try ReaderCitedPDFSource(file: file, fingerprint: fingerprint, pages: pages)
+        let passage = try source.resolve(target)
+        let reader = source.reader
         var sizes = [CGSize]()
         for n in 1...reader.count {
             try Task.checkCancellation()
-            sizes.append(try await reader.geometry(n).size)
+            sizes.append(try reader.geometry(n).size)
         }
-        var first: Int?
-        var previous = 0
-        var focus: CGRect?
-        var highlights = [Int: [[CGPoint]]]()
-        func page(_ id: String) throws -> Int {
-            guard let index = ids.firstIndex(of: id), index + 1 > previous else { throw unavailable }
-            previous = index + 1
-            if first == nil { first = previous }
-            return previous
-        }
-        func mapped(_ rect: CGRect, _ geometry: PageGeometry) throws -> CGRect {
-            let result = rect.applying(geometry.userToPage)
-            let crop = CGRect(origin: .zero, size: geometry.size)
-            guard !result.isEmpty, crop.insetBy(dx: -0.0001, dy: -0.0001).contains(result) else { throw unavailable }
-            return crop.intersection(result)
-        }
-        switch target.anchor {
-        case .pdfPosition(let version, let id, let rect):
-            guard version == fingerprint else { throw unavailable }
-            let n = try page(id)
-            if let rect { focus = try await mapped(rect, reader.geometry(n)) }
-        case .pdfOCR(let version, _, _):
-            guard version == fingerprint, let entries = target.ocrPages else { throw unavailable }
-            for entry in entries {
-                let n = try page(entry.pageID)
-                let geometry = try await reader.geometry(n)
-                for rect in entry.regions {
-                    let r = try mapped(rect, geometry)
-                    if focus == nil { focus = r }
-                    highlights[n, default: []].append([
-                        CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
-                        CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)
-                    ])
-                }
-            }
-        case .pdf(let version, let entries):
-            guard version == fingerprint else { throw unavailable }
-            var pieces = [String]()
-            var budget = 100_000
-            for entry in entries {
-                let n = try page(entry.pageID)
-                let fragments: [PDFTextFragment]
-                do {
-                    let page = try await reader.text(n)
-                    if entries.count == 1, entry.ranges.count == 1, let range = entry.ranges.first {
-                        let resolved = try resolveRange(range, on: page, target: target)
-                        fragments = resolved.fragments
-                        pieces.append(resolved.text)
-                    } else {
-                        fragments = try page.passage(utf16: entry.ranges)
-                        pieces += fragments.map(\.text)
-                    }
-                }
-                catch is CancellationError { throw CancellationError() }
-                catch { throw unavailable }
-                let bounds = CGRect(origin: .zero, size: sizes[n - 1])
-                for fragment in fragments {
-                    budget -= fragment.quads.count
-                    guard budget >= 0 else { throw unavailable }
-                    for quad in fragment.quads {
-                        let points = quad.points
-                        let rect = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-                            .intersection(bounds)
-                        guard !rect.isEmpty else { continue }
-                        if focus == nil { focus = rect }
-                        highlights[n, default: []].append(points)
-                    }
-                }
-                guard highlights[n] != nil else { throw unavailable }
-            }
-            let segmented = try? PDFTextSegmenter(passages: pieces, hasOCR: false).text()
-            guard target.matches(pieces.joined(separator: "\n")) || segmented.map(target.matches) == true else {
-                throw unavailable
-            }
-        default: throw unavailable
-        }
-        guard let first else { throw unavailable }
-        return Self(data: data, sizes: sizes, page: first, focus: focus, highlights: highlights)
+        return Self(data: source.data, sizes: sizes, page: passage.page,
+                    focus: passage.focus, highlights: passage.highlights)
     }
 
     /// Older selection copying collapsed repeated characters sharing a
@@ -220,5 +127,142 @@ extension ReaderCitedPDF {
         }
         guard let (original, value) = match else { throw unavailable }
         return (try page.passage(utf16: [original]), value)
+    }
+}
+
+/// Verification and extraction always operate on the same immutable file snapshot.
+struct ReaderCitedPDFSource {
+    let data: Data
+    let reader: PDFReadingSnapshot
+    let fingerprint: String
+    let ids: [String]
+
+    struct Passage {
+        let page: Int
+        let focus: CGRect?
+        let highlights: [Int: [[CGPoint]]]
+        let text: String?
+    }
+
+    init(file: URL, edition: ReaderCitedBookEdition) throws {
+        let pages: [String]?
+        if case .pdf(let revision) = edition.content { pages = revision.pages }
+        else { pages = nil }
+        try self.init(file: file, fingerprint: edition.file.fingerprint, pages: pages, expectedBytes: edition.file.bytes)
+    }
+
+    init(file: URL, fingerprint: String, pages: [String]?, expectedBytes: Int64? = nil) throws {
+        let data = try Data(contentsOf: file)
+        try Task.checkCancellation()
+        guard expectedBytes == nil || expectedBytes == Int64(data.count),
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
+            throw ReaderAINoteCitationError.invalidFile
+        }
+        let reader: PDFReadingSnapshot
+        do { reader = try PDFReadingSnapshot(data: data) }
+        catch is PDFOpenError { throw ReaderAINoteCitationError.protectedPDF }
+        catch { throw ReaderAINoteCitationError.invalidFile }
+        guard reader.count <= 100_000 else { throw ReaderAINoteCitationError.invalidFile }
+        let ids = pages ?? ReaderPDFAnchor.originalPages(count: reader.count)
+        guard ids.count == reader.count, Set(ids).count == reader.count else {
+            throw ReaderAINoteCitationError.invalidFile
+        }
+        self.data = data
+        self.reader = reader
+        self.fingerprint = fingerprint
+        self.ids = ids
+    }
+
+    func resolve(_ target: ReaderAICitationTarget) throws -> Passage {
+        var text: String?
+        let unavailable = ReaderAINoteCitationError.passageUnavailable
+        guard target.isValid else { throw unavailable }
+        let positionOnly = if case .pdfPosition = target.anchor { true } else { false }
+        if !positionOnly && (reader.isEncrypted || !reader.allowsCopying) {
+            throw ReaderAINoteCitationError.protectedPDF
+        }
+        var first: Int?
+        var previous = 0
+        var focus: CGRect?
+        var highlights = [Int: [[CGPoint]]]()
+        func page(_ id: String) throws -> Int {
+            guard let index = ids.firstIndex(of: id), index + 1 > previous else { throw unavailable }
+            previous = index + 1
+            if first == nil { first = previous }
+            return previous
+        }
+        func mapped(_ rect: CGRect, _ geometry: PageGeometry) throws -> CGRect {
+            let result = rect.applying(geometry.userToPage)
+            let crop = CGRect(origin: .zero, size: geometry.size)
+            guard !result.isEmpty, crop.insetBy(dx: -0.0001, dy: -0.0001).contains(result) else { throw unavailable }
+            return crop.intersection(result)
+        }
+        switch target.anchor {
+        case .pdfPosition(let version, let id, let rect):
+            guard version == fingerprint else { throw unavailable }
+            let n = try page(id)
+            if let rect { focus = try mapped(rect, reader.geometry(n)) }
+        case .pdfOCR(let version, _, _):
+            guard version == fingerprint, let entries = target.ocrPages else { throw unavailable }
+            for entry in entries {
+                let n = try page(entry.pageID)
+                let geometry = try reader.geometry(n)
+                for rect in entry.regions {
+                    let r = try mapped(rect, geometry)
+                    if focus == nil { focus = r }
+                    highlights[n, default: []].append([
+                        CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                        CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)
+                    ])
+                }
+            }
+        case .pdf(let version, let entries):
+            guard version == fingerprint else { throw unavailable }
+            var pieces = [String]()
+            var budget = 100_000
+            for entry in entries {
+                let n = try page(entry.pageID)
+                let fragments: [PDFTextFragment]
+                do {
+                    let page = try reader.text(n)
+                    if entries.count == 1, entry.ranges.count == 1, let range = entry.ranges.first {
+                        let resolved = try ReaderCitedPDF.resolveRange(range, on: page, target: target)
+                        fragments = resolved.fragments
+                        pieces.append(resolved.text)
+                    } else {
+                        fragments = try page.passage(utf16: entry.ranges)
+                        pieces += fragments.map(\.text)
+                    }
+                }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw unavailable }
+                let bounds = CGRect(origin: .zero, size: try reader.geometry(n).size)
+                for fragment in fragments {
+                    budget -= fragment.quads.count
+                    guard budget >= 0 else { throw unavailable }
+                    for quad in fragment.quads {
+                        let points = quad.points
+                        let rect = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                            .intersection(bounds)
+                        guard !rect.isEmpty else { continue }
+                        if focus == nil { focus = rect }
+                        highlights[n, default: []].append(points)
+                    }
+                }
+                guard highlights[n] != nil else { throw unavailable }
+            }
+            let segmented = try? PDFTextSegmenter(passages: pieces, hasOCR: false).text()
+            let joined = pieces.joined(separator: "\n")
+            if target.matches(joined) { text = joined }
+            else if let segmented, target.matches(segmented) { text = segmented }
+            else if entries.count > 1, entries.allSatisfy({ $0.ranges.count == 1 }), let first = pieces.first {
+                let continuous = pieces.dropFirst().reduce(into: first) { ReaderTranslationText.append($1, to: &$0) }
+                guard target.matches(continuous) else { throw unavailable }
+                text = continuous
+            } else { throw unavailable }
+        default: throw unavailable
+        }
+        guard let first else { throw unavailable }
+        return Passage(page: first, focus: focus, highlights: highlights, text: text)
     }
 }

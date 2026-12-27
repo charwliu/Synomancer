@@ -593,6 +593,16 @@ struct ReaderLibraryTests {
             try await checkOfflineWriting(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-excerpt" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkPDFExcerptBoundaries(in: root)
+            try await checkScannedBookExcerpts(in: root)
+            try await checkBookExcerpts(in: root)
+            print("PDF excerpt checks passed")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--note-inbox" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -9950,6 +9960,7 @@ struct ReaderLibraryTests {
         try await checkOfflineWriting(in: root.appending(path: "Offline Writing"))
         try await checkWritingPermissions(in: root.appending(path: "Writing Permissions"))
         try await checkWritingRecovery(in: root.appending(path: "Writing Recovery"))
+        try await checkPDFExcerptBoundaries(in: root)
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
@@ -11316,6 +11327,44 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFExcerptBoundaries(in root: URL) async throws {
+        let file = try makeSourcePDF(in: root, "Split excerpt.pdf", text: "prefix Alpha",
+                                     more: ["Beta suffix", "Alpha Beta"])
+        let library = ReaderLibrary(root: root.appending(path: "Split excerpt library"))
+        let book = try await library.importBook(from: file)
+        let ids = ReaderPDFAnchor.originalPages(count: 3)
+        let quote = "Alpha Beta"
+        let target = ReaderAICitationTarget(label: "Page 3", anchor: .pdf(fingerprint: book.id,
+            pages: [.init(pageID: ids[2], ranges: [0..<10])]), text: quote)
+        let draft = ReaderNoteExcerptDraft(book: book, revision: nil, target: target, quote: quote)
+        let edition = try await library.citedBookEdition(for: draft.citation)
+        let hits = try await ReaderNoteSourceSearch.find(.init(quote: quote, target: target), in: edition,
+                                                         at: file, recognized: [:])
+        precondition(hits.count == 2)
+        guard case .pdf(_, let spans) = hits[0].target.anchor else { preconditionFailure() }
+        precondition(spans.map(\.pageID) == Array(ids.prefix(2)))
+        precondition(spans.map(\.ranges) == [[7..<12], [0..<4]])
+        for hit in hits {
+            let value = try await ReaderNoteSourceSearch.originalText(for: hit.target, in: edition,
+                                                                      at: file, recognized: [:])
+            precondition(value.map(target.matches) == true)
+        }
+
+        let chinese = try makeSourcePDF(in: root, "Chinese excerpt.pdf", text: "跨页", more: ["正文"])
+        let chineseBook = try await library.importBook(from: chinese)
+        let chineseTarget = ReaderAICitationTarget(label: "Page 1", anchor: .pdf(fingerprint: chineseBook.id,
+            pages: [.init(pageID: ids[0], ranges: [0..<4])]), text: "跨页正文")
+        let chineseDraft = ReaderNoteExcerptDraft(book: chineseBook, revision: nil, target: chineseTarget, quote: "跨页正文")
+        let chineseEdition = try await library.citedBookEdition(for: chineseDraft.citation)
+        let found = try await ReaderNoteSourceSearch.find(.init(quote: chineseDraft.quote, target: chineseTarget),
+                                                          in: chineseEdition, at: chinese, recognized: [:])
+        precondition(found.count == 1)
+        let splitDraft = ReaderNoteExcerptDraft(book: chineseBook, revision: nil, target: found[0].target,
+                                                quote: chineseDraft.quote)
+        let saved = try await library.saveExcerpt(splitDraft, comment: "", to: nil, title: "跨页", operation: UUID())
+        precondition(saved.excerpts?.first?.draft == splitDraft)
+    }
+
     private static func checkScannedBookExcerpts(in root: URL) async throws {
         let file = root.appending(path: "Scanned Excerpt.pdf")
         let phrases = ["Alpha scan begins.", "", "Beta scan ends."]
@@ -11365,6 +11414,19 @@ struct ReaderLibraryTests {
         precondition(target.ocrPages?.map(\.regions) == selection.fragments.map(\.regions))
 
         let draft = ReaderNoteExcerptDraft(book: book, revision: oldRevision.id, target: target, quote: passage.text)
+        let scannedEdition = try await library.citedBookEdition(for: draft.citation)
+        var recognizedPages = Dictionary(uniqueKeysWithValues: layouts.map { (pageIDs[$0.key], $0.value.lines) })
+        let scannedQuery = ReaderNoteSourceSearch.Query(quote: expected, target: target)
+        let verified = try await ReaderNoteSourceSearch.originalText(for: target, in: scannedEdition,
+                                                                     at: file, recognized: recognizedPages)
+        precondition(verified.map(target.matches) == true)
+        let complete = try await ReaderNoteSourceSearch.find(scannedQuery, in: scannedEdition,
+                                                             at: file, recognized: recognizedPages)
+        precondition(complete.map(\.target) == [target])
+        recognizedPages.removeValue(forKey: pageIDs[1])
+        let incomplete = try await ReaderNoteSourceSearch.find(scannedQuery, in: scannedEdition,
+                                                               at: file, recognized: recognizedPages)
+        precondition(incomplete.isEmpty)
         let operation = UUID()
         let note = try await library.saveExcerpt(draft, comment: "", to: nil, title: "Scanned Excerpt", operation: operation)
         let replay = try await library.saveExcerpt(draft, comment: "", to: nil, title: note.title, operation: operation)

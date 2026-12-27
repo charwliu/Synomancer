@@ -1,5 +1,4 @@
 import Foundation
-import PDFKit
 
 struct ReaderNoteExcerptDraft: Codable, Equatable, Sendable {
     let bookTitle: String
@@ -140,21 +139,15 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
     @concurrent
     static func originalText(for target: ReaderAICitationTarget, in edition: ReaderCitedBookEdition, at file: URL,
                              recognized: [String: [ReaderPDFRecognizedLine]]) async throws -> String? {
-        try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
         if edition.book.format == .pdf {
-            guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
-            guard !document.isEncrypted, !document.isLocked, document.allowsCopying
-            else { throw ReaderAINoteCitationError.protectedPDF }
-            let pageIDs: [String]
-            if case .pdf(let revision) = edition.content { pageIDs = revision.pages }
-            else { pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount) }
-            if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: edition.file.fingerprint,
-                                                          pageIDs: pageIDs) {
-                return ReaderPDFTranslation.text(for: selection)
-            }
-            return originalOCRText(for: target, document: document, fingerprint: edition.file.fingerprint,
-                                   pageIDs: pageIDs, recognized: recognized)
+            let source = try ReaderCitedPDFSource(file: file, edition: edition)
+            do {
+                let passage = try source.resolve(target)
+                if let text = passage.text { return text }
+                return try originalOCRText(for: target, source: source, recognized: recognized)
+            } catch ReaderAINoteCitationError.passageUnavailable { return nil }
         }
+        try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
         let format: ReaderFormat = edition.revisionID == nil ? edition.book.format : .epub
         let package = try EPUBPackage.openReflow(file: file, format: format)
         guard let location = target.reflowLocation else { return nil }
@@ -172,18 +165,26 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
         return nil
     }
 
-    private static func originalOCRText(for target: ReaderAICitationTarget, document: PDFDocument, fingerprint: String,
-                                        pageIDs: [String], recognized: [String: [ReaderPDFRecognizedLine]]) -> String? {
-        guard let matches = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
-              let first = matches.first, let last = matches.last, let firstRegion = first.regions.first,
-              let lastRegion = last.regions.last else { return nil }
-        let firstIndex = document.index(for: first.page)
-        let lastIndex = document.index(for: last.page)
-        let pages = Dictionary(uniqueKeysWithValues: (firstIndex...lastIndex).compactMap { index -> (Int, ReaderPDFOCRSelection.Page)? in
-            guard let page = document.page(at: index), let lines = recognized[pageIDs[index]] else { return nil }
-            return (index, ReaderPDFOCRSelection.Page(rotation: page.rotation, bounds: page.bounds(for: .cropBox),
-                                                       lines: lines, complete: true))
-        })
+    private static func ocrPage(_ index: Int, source: ReaderCitedPDFSource,
+                                recognized: [String: [ReaderPDFRecognizedLine]]) throws -> ReaderPDFOCRSelection.Page? {
+        let id = source.ids[index]
+        guard let lines = recognized[id], lines.allSatisfy({ $0.pageID == id }) else { return nil }
+        let geometry = try source.reader.geometry(index + 1)
+        return .init(rotation: geometry.rotation, bounds: geometry.userBounds, lines: lines, complete: true)
+    }
+
+    private static func originalOCRText(for target: ReaderAICitationTarget, source: ReaderCitedPDFSource,
+                                        recognized: [String: [ReaderPDFRecognizedLine]]) throws -> String? {
+        guard let matches = target.ocrPages, let first = matches.first, let last = matches.last,
+              let firstRegion = first.regions.first, let lastRegion = last.regions.last,
+              let firstIndex = source.ids.firstIndex(of: first.pageID),
+              let lastIndex = source.ids.firstIndex(of: last.pageID), firstIndex <= lastIndex else { return nil }
+        var pages = [Int: ReaderPDFOCRSelection.Page]()
+        for index in firstIndex...lastIndex {
+            try Task.checkCancellation()
+            guard let page = try ocrPage(index, source: source, recognized: recognized) else { return nil }
+            pages[index] = page
+        }
         func endpoint(_ region: CGRect, index: Int, upper: Bool) -> ReaderPDFOCRSelection.Endpoint? {
             let candidates = pages[index]?.lines.filter { $0.bounds.insetBy(dx: -0.01, dy: -0.01).contains(region) } ?? []
             guard candidates.count == 1, let line = candidates.first else { return nil }
@@ -196,101 +197,154 @@ struct ReaderNoteSourceSearch: Identifiable, Sendable {
         }
         guard let start = endpoint(firstRegion, index: firstIndex, upper: false),
               let end = endpoint(lastRegion, index: lastIndex, upper: true),
-              let selection = ReaderPDFOCRSelection(from: start, to: end, pages: pages), target.matches(selection.text)
+              let selection = ReaderPDFOCRSelection(from: start, to: end, pages: pages),
+              selection.citation(fingerprint: source.fingerprint, pageIDs: source.ids)?.ocrPages == matches
         else { return nil }
-        return selection.text
+        if target.matches(selection.text) { return selection.text }
+        let extracted = selection.extractedText
+        return target.matches(extracted) ? extracted : nil
     }
 
     @concurrent
     static func find(_ excerpt: Query, in edition: ReaderCitedBookEdition, at file: URL,
                      recognized: [String: [ReaderPDFRecognizedLine]]) async throws -> [Match] {
-        try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
         try Task.checkCancellation()
-        if edition.book.format == .pdf { return try pdfMatches(excerpt, in: edition, at: file, recognized: recognized) }
+        if edition.book.format == .pdf {
+            return try pdfMatches(excerpt, source: ReaderCitedPDFSource(file: file, edition: edition), recognized: recognized)
+        }
+        try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
         return try reflowMatches(excerpt, in: edition, at: file)
     }
 
-    private static func pdfMatches(_ excerpt: Query, in edition: ReaderCitedBookEdition,
-                                   at file: URL, recognized: [String: [ReaderPDFRecognizedLine]]) throws -> [Match] {
-        guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
-        guard !document.isLocked else { throw ReaderAINoteCitationError.protectedPDF }
-        let pageIDs: [String]
-        if case .pdf(let revision) = edition.content { pageIDs = revision.pages }
-        else { pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount) }
-        guard pageIDs.count == document.pageCount else { throw ReaderAINoteCitationError.invalidFile }
+    /// Keep only the tail that can participate in a match ending on the next page.
+    private struct Window {
+        struct Span {
+            let page: Int
+            let line: UUID?
+            var range: Range<Int>
+            var offset: Int = 0
+        }
+
+        var text = ""
+        var spans = [Span]()
+
+        mutating func append(_ value: String, page: Int, quote: String, line: UUID? = nil) {
+            guard !value.isEmpty else { return }
+            if let end = text.last, let start = value.first {
+                // A page boundary inside CJK prose need not introduce a space.
+                let continuous = (ReaderTranslationText.isCJK(end) || ReaderTranslationText.isCJK(start))
+                    && quote.contains(String([end, start]))
+                if !continuous { text += "\n" }
+            }
+            let start = text.utf16.count
+            text += value
+            spans.append(Span(page: page, line: line, range: start..<text.utf16.count))
+        }
+
+        mutating func trim(after page: Int, budget: Int) {
+            let earliest = page + 2 - ReaderAICitationTarget.maximumPDFPages
+            guard let first = spans.first(where: { $0.page >= earliest }) else { self = Window(); return }
+            let string = text as NSString
+            let cut = max(first.range.lowerBound, string.length - budget)
+            guard cut > 0 else { return }
+            let base = string.rangeOfComposedCharacterSequence(at: cut).location
+            text = string.substring(from: base)
+            spans = spans.compactMap { span in
+                guard span.range.upperBound > base else { return nil }
+                var result = span
+                result.offset += max(0, base - span.range.lowerBound)
+                result.range = max(0, span.range.lowerBound - base)..<(span.range.upperBound - base)
+                return result
+            }
+        }
+
+        func hits(page: Int, query: String, excerpt: Query) -> [ReaderSearchHit] {
+            guard let start = spans.first(where: { $0.page == page })?.range.lowerBound else { return [] }
+            return ReaderSearchText.hits(in: text, normalizedQuery: query, unit: page, passage: 0,
+                                         limit: maximumMatches + 1) {
+                NSMaxRange($0.range) > start && excerpt.target.matches($0.match)
+            }
+        }
+    }
+
+    private static func pdfMatches(_ excerpt: Query, source: ReaderCitedPDFSource,
+                                   recognized: [String: [ReaderPDFRecognizedLine]]) throws -> [Match] {
+        let pageIDs = source.ids
         if case .pdfPosition(let fingerprint, let pageID, let rect) = excerpt.target.anchor {
             guard let index = pageIDs.firstIndex(of: pageID) else { return [] }
             let target = ReaderAICitationTarget(label: String(appLocalized: "Page \(index + 1)"),
-                                               anchor: .pdfPosition(fingerprint: edition.file.fingerprint, pageID: pageID,
-                                                                    rect: fingerprint == edition.file.fingerprint ? rect : nil),
+                                               anchor: .pdfPosition(fingerprint: source.fingerprint, pageID: pageID,
+                                                                    rect: fingerprint == source.fingerprint ? rect : nil),
                                                text: "")
-            return ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: edition.file.fingerprint,
-                                                      pageIDs: pageIDs) == nil ? [] : [.init(target: target, context: "")]
+            do { _ = try source.resolve(target) }
+            catch ReaderAINoteCitationError.passageUnavailable { return [] }
+            return [.init(target: target, context: "")]
         }
-        guard !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
+        guard !source.reader.isEncrypted, source.reader.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
         let query = ReaderSearchText.normalize(excerpt.quote)
+        guard !query.isEmpty else { return [] }
+        let budget = excerpt.quote.utf16.count * 2 + 64
         var matches: [Match] = []
-        if case .pdf(_, let pages) = excerpt.target.anchor, pages.count > 1 {
-            for range in document.findString(excerpt.quote, withOptions: .literal) where range.pages.count > 1 {
-                try Task.checkCancellation()
-                if let target = ReaderAIPDFCitation.capture(range, in: document, fingerprint: edition.file.fingerprint,
-                                                          pageIDs: pageIDs)?.citation, target.matches(excerpt.quote) {
-                    matches.append(.init(target: target, context: excerpt.quote))
-                    if matches.count > maximumMatches { return matches }
-                }
-            }
-        }
+        var native = Window()
+        var scanned = Window()
+        var layouts = [Int: ReaderPDFOCRSelection.Page]()
         for index in pageIDs.indices {
             try Task.checkCancellation()
-            guard let page = document.page(at: index) else { continue }
-            let hits = exactHits(page.string ?? "", query: query, excerpt: excerpt, unit: index)
-            for hit in hits {
-                guard NSMaxRange(hit.range) <= page.numberOfCharacters, let range = page.selection(for: hit.range),
-                      let target = ReaderAIPDFCitation.capture(range, in: document, fingerprint: edition.file.fingerprint,
-                                                              pageIDs: pageIDs)?.citation, target.matches(excerpt.quote)
-                else { continue }
+            native.append(try source.reader.text(index + 1).text, page: index, quote: excerpt.quote)
+            let before = matches.count
+            for hit in native.hits(page: index, query: query, excerpt: excerpt) {
+                let range = hit.range.location..<NSMaxRange(hit.range)
+                var entries = [ReaderAIPDFPageRanges]()
+                var first = index
+                for span in native.spans where span.range.overlaps(range) {
+                    let part = span.range.clamped(to: range)
+                    let start = span.offset + part.lowerBound - span.range.lowerBound
+                    entries.append(.init(pageID: pageIDs[span.page], ranges: [start..<(start + part.count)]))
+                    first = min(first, span.page)
+                }
+                let label = first == index ? String(appLocalized: "Page \(index + 1)")
+                    : String(appLocalized: "Pages \(first + 1)–\(index + 1)")
+                let target = ReaderAICitationTarget(label: label,
+                    anchor: .pdf(fingerprint: source.fingerprint, pages: entries), text: excerpt.quote)
+                do { _ = try source.resolve(target) }
+                catch ReaderAINoteCitationError.passageUnavailable { continue }
                 matches.append(.init(target: target, context: hit.excerpt))
                 if matches.count > maximumMatches { return matches }
             }
-            let lines = recognized[pageIDs[index], default: []]
-            if hits.isEmpty, !lines.isEmpty {
-                matches += ocrMatches(lines, on: page, at: index, query: query, excerpt: excerpt,
-                                      document: document, fingerprint: edition.file.fingerprint, pageIDs: pageIDs)
-                if matches.count > maximumMatches { return matches }
+            native.trim(after: index, budget: budget)
+            guard let page = try ocrPage(index, source: source, recognized: recognized) else {
+                scanned = Window()
+                layouts.removeAll()
+                continue
             }
-        }
-        return matches
-    }
-
-    private static func ocrMatches(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage, at index: Int, query: String,
-                                   excerpt: Query, document: PDFDocument, fingerprint: String,
-                                   pageIDs: [String]) -> [Match] {
-        let geometry = ReaderPDFOCRSelection.Page(rotation: page.rotation, bounds: page.bounds(for: .cropBox),
-                                                  lines: lines, complete: true)
-        var matches: [Match] = []
-        for paragraph in ReaderPDFTranslation.recognitionParagraphs(lines, rotation: page.rotation) {
-            var offsets: [Range<Int>] = []
-            var offset = 0
-            for line in paragraph {
-                let end = offset + line.text.utf16.count
-                offsets.append(offset..<end)
-                offset = end + 1
+            layouts[index] = page
+            for paragraph in ReaderPDFTranslation.recognitionParagraphs(page.lines, rotation: page.rotation) {
+                for line in paragraph {
+                    scanned.append(line.text, page: index, quote: excerpt.quote, line: line.id)
+                }
             }
-            let text = paragraph.map(\.text).joined(separator: " ")
-            for hit in exactHits(text, query: query, excerpt: excerpt, unit: index) {
-                guard let first = offsets.firstIndex(where: { $0.contains(hit.range.location) }),
-                      let last = offsets.firstIndex(where: { $0.contains(NSMaxRange(hit.range) - 1) }) else { continue }
-                let start = ReaderPDFOCRSelection.Endpoint(page: index, line: paragraph[first].id,
-                                                           offset: hit.range.location - offsets[first].lowerBound)
-                let end = ReaderPDFOCRSelection.Endpoint(page: index, line: paragraph[last].id,
-                                                         offset: NSMaxRange(hit.range) - offsets[last].lowerBound)
-                guard let selection = ReaderPDFOCRSelection(from: start, to: end, pages: [index: geometry]),
-                      let target = ReaderAIPDFCitation.captureOCR(selection, in: document, fingerprint: fingerprint,
-                                                                 pageIDs: pageIDs)?.citation, target.matches(excerpt.quote)
-                else { continue }
+            let hasNative = matches.count > before
+            for hit in scanned.hits(page: index, query: query, excerpt: excerpt) {
+                let lower = hit.range.location
+                let upper = NSMaxRange(hit.range)
+                guard let first = scanned.spans.first(where: { $0.range.contains(lower) }),
+                      first.page != index || !hasNative,
+                      let last = scanned.spans.last(where: { $0.range.contains(upper - 1) }),
+                      let a = first.line, let b = last.line else { continue }
+                let start = ReaderPDFOCRSelection.Endpoint(page: first.page, line: a,
+                    offset: first.offset + lower - first.range.lowerBound)
+                let end = ReaderPDFOCRSelection.Endpoint(page: index, line: b,
+                    offset: last.offset + upper - last.range.lowerBound)
+                guard let selection = ReaderPDFOCRSelection(from: start, to: end, pages: layouts),
+                      let target = selection.citation(fingerprint: source.fingerprint, pageIDs: pageIDs),
+                      target.matches(excerpt.quote) else { continue }
+                do { _ = try source.resolve(target) }
+                catch ReaderAINoteCitationError.passageUnavailable { continue }
                 matches.append(.init(target: target, context: hit.excerpt))
                 if matches.count > maximumMatches { return matches }
             }
+            scanned.trim(after: index, budget: budget)
+            layouts.removeValue(forKey: index + 1 - ReaderAICitationTarget.maximumPDFPages)
         }
         return matches
     }

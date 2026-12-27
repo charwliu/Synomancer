@@ -19,20 +19,18 @@ package func openReadingSource(_ data: Data, password: String?) throws -> CGPDFD
     return source
 }
 
-/// One immutable source revision. Indices are one-based and positions are
-/// scoped to this instance. No display driver is created for text operations.
-public actor PDFReadingDocument {
+/// A synchronous, non-Sendable reader for a single isolation domain, including
+/// database transactions that cannot suspend. Page numbers are one-based.
+public final class PDFReadingSnapshot {
     let document: CGPDFDocument
-    var namedTargets: [Data: List]?
-    var pageNumbers: [Dict: Int]?
-    public nonisolated let count: Int
-    private let identity = UUID()
+    public let count: Int
+    fileprivate let identity = UUID()
     private let cache = PageFontCache()
     private var recent = [PDFReadingPage]()
 
-    public nonisolated let isEncrypted: Bool
-    public nonisolated let allowsPrinting: Bool
-    public nonisolated let allowsCopying: Bool
+    public let isEncrypted: Bool
+    public let allowsPrinting: Bool
+    public let allowsCopying: Bool
 
     public init(data: Data, password: String? = nil) throws {
         let source = try openReadingSource(data, password: password)
@@ -48,11 +46,6 @@ public actor PDFReadingDocument {
             throw PDFUnsupported("page index")
         }
         return page
-    }
-
-    /// Invalid optional numbering must not prevent reading the document.
-    public func pageLabels() -> [String] {
-        (try? PDFPageLabels.display(in: document)) ?? []
     }
 
     public func geometry(_ number: Int) throws -> PageGeometry { try PageGeometry(source(number)) }
@@ -73,6 +66,40 @@ public actor PDFReadingDocument {
         if recent.count == 4 { recent.removeFirst() }
         recent.append(index)
         return index
+    }
+}
+
+/// One immutable source revision. Indices are one-based and positions are
+/// scoped to this instance. No display driver is created for text operations.
+public actor PDFReadingDocument {
+    let document: CGPDFDocument
+    var namedTargets: [Data: List]?
+    var pageNumbers: [Dict: Int]?
+    public nonisolated let count: Int
+    private let snapshot: PDFReadingSnapshot
+    private var identity: UUID { snapshot.identity }
+
+    public nonisolated let isEncrypted: Bool
+    public nonisolated let allowsPrinting: Bool
+    public nonisolated let allowsCopying: Bool
+
+    public init(data: Data, password: String? = nil) throws {
+        let snapshot = try PDFReadingSnapshot(data: data, password: password)
+        isEncrypted = snapshot.isEncrypted
+        allowsPrinting = snapshot.allowsPrinting
+        allowsCopying = snapshot.allowsCopying
+        document = snapshot.document
+        count = snapshot.count
+        self.snapshot = snapshot
+    }
+
+    func source(_ number: Int) throws -> CGPDFPage { try snapshot.source(number) }
+    public func geometry(_ number: Int) throws -> PageGeometry { try snapshot.geometry(number) }
+    public func text(_ number: Int) throws -> PDFReadingPage { try snapshot.text(number) }
+
+    /// Invalid optional numbering must not prevent reading the document.
+    public func pageLabels() -> [String] {
+        (try? PDFPageLabels.display(in: document)) ?? []
     }
 
     public func selection(from a: PDFTextPosition, to b: PDFTextPosition) throws -> [PDFTextFragment] {

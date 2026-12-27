@@ -4,6 +4,8 @@ import GraphicsCore
 import GraphicsCoreCG
 
 public struct PageGeometry: Sendable {
+    public let userBounds: CGRect
+    public let rotation: Int
     public let size: CGSize
     public let userToPage: CGAffineTransform
 
@@ -13,6 +15,8 @@ public struct PageGeometry: Sendable {
         guard !bounds.isEmpty, angle % 90 == 0, max(bounds.width, bounds.height) < 1e6 else {
             throw PDFUnsupported("page bounds")
         }
+        userBounds = bounds
+        self.rotation = Int((angle + 360) % 360)
         size = angle % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
         let t = page.getDrawingTransform(
             box, rect: CGRect(origin: .zero, size: size), rotate: angle - page.rotationAngle % 360,
