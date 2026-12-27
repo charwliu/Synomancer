@@ -21,8 +21,8 @@ let package = Package(
             "PDFPageProgram", "MVG", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore")
         ]),
-        .executableTarget(name: "PDFReadingCheck", dependencies: ["PDFPageProgram"]),
+        .executableTarget(name: "PDFReadingCheck", dependencies: ["PDFPageProgram", .product(name: "PDFCatalogCore", package: "PDF")]),
         .executableTarget(name: "PDFBench", dependencies: ["PDFMVGRenderer"]),
-        .testTarget(name: "PDFProgramTests", dependencies: ["PDFMVGRenderer"])
+        .testTarget(name: "PDFProgramTests", dependencies: ["PDFMVGRenderer", .product(name: "PDFCatalogCore", package: "PDF")])
     ]
 )

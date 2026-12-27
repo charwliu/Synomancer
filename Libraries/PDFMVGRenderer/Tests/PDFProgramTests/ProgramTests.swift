@@ -1,6 +1,7 @@
 import CoreGraphics
 import ImageIO
 import Metal
+import PDFCatalogCore
 @testable import PDFMVGRenderer
 import XCTest
 
@@ -1088,6 +1089,58 @@ final class ProgramTests: XCTestCase {
         let updated = try await PDFReadingDocument(data: moved).annotations(1)
         XCTAssertEqual(updated.map(\.bounds), items.map { $0.bounds.offsetBy(dx: 2, dy: 3) })
         _ = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 120, height: 160))
+    }
+
+    @MainActor func testNativeSnapshotRetainsArtworkAndRejectsStaleOrLinkedEntries() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func records(_ bytes: Data) throws -> [PDFCatalogAnnotation] {
+            try bytes.write(to: file, options: .atomic)
+            var marks = [PDFCatalogAnnotation]()
+            try XCTUnwrap(PDFCatalogSource(url: file)).forEachAnnotation(on: 1) { record, _ in marks.append(record) }
+            return marks
+        }
+        let data = fixture("", rotation: 90, form: "0 0 1 rg 0 0 10 10 re f", annotation: """
+            /Annots [
+            << /Subtype /Stamp /NM (dup) /Name /Custom /Contents (blue) /T (A) /Rect [15 17 30 32] /AP << /N 5 0 R >> >>
+            << /Subtype /Text /NM (dup) /Rect [44 16 60 32] /Contents (delete) >>
+            << /Subtype /Text /Rect [45 36 61 52] /Contents (keep) >>
+            << /Subtype /Link /Rect [10 12 19 14] /Border [0 0 0] /Dest [3 0 R /Fit] >>]
+            """)
+        let original = try records(data)
+        XCTAssertEqual(original.map(\.identity), ["index:0", "index:1", "index:2"])
+        let update = PDFNativeSnapshot(page: 1, original: original[0], identifier: "native",
+            delta: CGSize(width: 3, height: 4), comment: "书签", author: "作者")
+        let delete = PDFNativeSnapshot(page: 1, original: original[1], identifier: nil)
+        let saved = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [], native: [update, delete])
+        XCTAssertTrue(saved.starts(with: data))
+        let reader = try PDFReadingDocument(data: saved)
+        let result = try await reader.annotations(1)
+        let geometry = try await reader.geometry(1)
+        XCTAssertEqual(result.map(\.contents), ["书签", "keep", nil])
+        XCTAssertEqual(result[0].identifier, "native")
+        XCTAssertEqual(result[0].author, "作者")
+        XCTAssertEqual(result[0].bounds, CGRect(x: 18, y: 21, width: 15, height: 15).applying(geometry.userToPage))
+        XCTAssertEqual(result[2].link, .page(1))
+        let page = try await PDFMetalDocument(data: saved).render(page: 1, pixels: geometry.size)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let center = result[0].bounds
+        page.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(Int(center.midX), Int(center.midY), 1, 1),
+                              mipmapLevel: 0)
+        XCTAssertEqual(pixel, [255, 0, 0, 255])
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(saved, removing: [:], adding: [], native: [update]))
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [:], adding: [], native: [delete, delete]))
+        let collision = PDFNativeSnapshot(page: 1, original: original[2], identifier: "dup")
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [:], adding: [], native: [collision]))
+        let linked = fixture("", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            "<< /Subtype /Text /Contents (parent) /Rect [14 16 28 30] >>",
+            "<< /Subtype /Text /Contents (reply) /Rect [30 32 44 46] /IRT 10 0 R >>"
+        ])
+        let parent = try XCTUnwrap(records(linked).first)
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(linked, removing: [:], adding: [],
+            native: [.init(page: 1, original: parent, identifier: nil)])) { error in
+                XCTAssertTrue(error is PDFNativeSnapshot.LinkedAnnotation)
+            }
     }
 
     @MainActor func testSnapshotReplacementPreservesPendingAndUnrelatedEntries() async throws {

@@ -1,6 +1,7 @@
 import CoreText
 import PDFKit
 import struct PDFPageProgram.PDFSnapshotAnnotation
+import struct PDFPageProgram.PDFNativeSnapshot
 import struct PDFPageProgram.PDFSnapshotDrawing
 import struct PDFPageProgram.PDFStampImage
 import struct PDFPageProgram.PDFVectorStamp
@@ -1814,6 +1815,34 @@ enum ReaderPDFAnnotations {
               bounds.width > insets[0] + insets[2], bounds.height > insets[1] + insets[3] else { return nil }
         return CGRect(x: bounds.minX + insets[0], y: bounds.minY + insets[1],
                       width: bounds.width - insets[0] - insets[2], height: bounds.height - insets[1] - insets[3])
+    }
+
+    /// Reuse the original appearance only when all visual properties match.
+    static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
+                               page: Int) -> PDFNativeSnapshot? {
+        guard old.kind == mark.kind, old.bounds.size == mark.bounds.size, mark.hasValidGeometry,
+              old.kind != .textBox || old.contents == mark.contents else { return nil }
+        let delta = CGSize(width: mark.bounds.minX - old.bounds.minX, height: mark.bounds.minY - old.bounds.minY)
+        var candidate = old
+        if delta != .zero {
+            if old.hasDrawingHandles {
+                guard let moved = transformingDrawing(old, to: mark.bounds) else { return nil }
+                candidate = moved
+            } else {
+                candidate.bounds = mark.bounds
+                candidate.quadrilateralPoints = old.quadrilateralPoints?.map {
+                    CGPoint(x: $0.x + delta.width, y: $0.y + delta.height)
+                }
+            }
+        }
+        candidate.contents = mark.contents
+        candidate.createdAt = mark.createdAt
+        candidate.modifiedAt = mark.modifiedAt
+        candidate.author = mark.author
+        guard candidate == mark else { return nil }
+        return .init(page: page, original: record, identifier: mark.id, delta: delta,
+                     comment: old.contents == mark.contents ? nil : mark.contents,
+                     author: mark.author, modified: mark.modifiedAt)
     }
 
     /// Describe library marks without constructing PDFKit pages or annotations.

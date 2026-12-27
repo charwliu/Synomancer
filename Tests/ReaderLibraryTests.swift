@@ -343,6 +343,7 @@ struct ReaderLibraryTests {
             let original = root.appending(path: "First.pdf")
             try makePDF(original, pages: 2)
             try await checkIndependentPDFSnapshots(in: root, original: original)
+            try await checkNativePDFSnapshots(in: root)
             try await checkPDFAnnotationSnapshots(in: root, original: original)
             return
         }
@@ -9293,6 +9294,81 @@ struct ReaderLibraryTests {
         precondition(legacy.page(at: 1)?.annotations.allSatisfy {
             $0.fieldName == "FixtureField" || $0.contents == "Locked original"
         } == true)
+    }
+
+    private static func checkNativePDFSnapshots(in directory: URL) async throws {
+        let appearance = "0 0 1 rg 0 0 24 12 re f"
+        let bytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>",
+            "<< /Subtype /Stamp /Name /Custom /NM (same) /Rect [30 30 54 42] /F 4 /Contents (Original) /AP << /N 9 0 R >> /Vendor (keep) >>",
+            "<< /Subtype /Text /NM (same) /Rect [70 30 90 50] /Contents (Remove) /F 4 >>",
+            "<< /Subtype /Text /Rect [90 80 110 100] /Contents (Note) /F 4 >>",
+            "<< /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /Border [0 0 0] >>",
+            "<< /Subtype /Text /Rect [112 80 132 100] /Contents (Locked) /F 132 >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 24 12] /Resources << >> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)\nendstream"
+        ])
+        var file = directory.appending(path: "Native snapshot source.pdf")
+        try bytes.write(to: file)
+        let library = ReaderLibrary(root: directory.appending(path: "Native snapshots"))
+        let book = try await library.importBook(from: file)
+        let pages = ReaderPDFAnchor.originalPages(count: 1)
+        let marks = try await library.pdfMarks(for: book.id)
+        precondition(marks.count == 3 && Set(marks.map(\.id)).count == 3)
+        let stamp = marks.first { $0.kind == .stamp }!
+        let deleted = marks.first { $0.contents == "Remove" }!
+        let note = marks.first { $0.contents == "Note" }!
+        let moved = ReaderPDFAnnotations.transformingDrawing(stamp, to: stamp.bounds.offsetBy(dx: 4, dy: 5))!
+        var updated = note
+        updated.contents = "批注已修改"
+        try await library.applyPDFMarkEdits([.init(before: stamp, after: moved), .init(before: deleted, after: nil),
+                                             .init(before: note, after: updated)], for: book.id)
+        var parent: ReaderPDFRevision?
+        for round in 0..<3 {
+            let source = try Data(contentsOf: file)
+            let edit = try await library.queuePDFEdit(.rotate(Set(pages), 90), input: file, inserted: nil,
+                scope: book.generation, expectedParent: parent?.id, pages: pages, fallback: parent?.embeddedAnnotations ?? [])
+            let revision = try await library.commitPDFEdit(edit).revision
+            parent = revision
+            file = try await library.file(for: revision)
+            let data = try Data(contentsOf: file)
+            precondition(data.starts(with: source), "Native edits must preserve the original PDF bytes")
+            let reader = try PDFReadingDocument(data: data)
+            let items = try await reader.annotations(1)
+            let manifest = revision.embeddedAnnotations ?? []
+            precondition(items.filter { $0.link == .page(1) }.count == 1 && items.contains { $0.contents == "Locked" })
+            precondition(!items.contains { $0.contents == "Remove" })
+            if round < 2 {
+                precondition(items.count == 4 && Set(manifest.map(\.id)) == Set([stamp.id, note.id]))
+                precondition(Set(manifest.compactMap(\.nativeOriginID)) == Set([stamp.nativeOriginID!, note.nativeOriginID!]))
+                let geometry = try await reader.geometry(1)
+                precondition(items.first { $0.identifier == stamp.id }?.bounds == moved.bounds.applying(geometry.userToPage))
+                precondition(items.first { $0.identifier == note.id }?.contents == updated.contents)
+                var preserved = false
+                try PDFCatalogSource(url: file)!.forEachAnnotation(on: 1) { record, dictionary in
+                    guard record.name == stamp.id else { return }
+                    var vendor: CGPDFStringRef?
+                    var ap: CGPDFDictionaryRef?
+                    preserved = CGPDFDictionaryGetString(dictionary, "Vendor", &vendor)
+                        && CGPDFStringCopyTextString(vendor!) as String? == "keep"
+                        && CGPDFDictionaryGetDictionary(dictionary, "AP", &ap) && CGPDFDictionaryGetStream(ap!, "N", nil)
+                }
+                precondition(preserved)
+                if round == 0 {
+                    var next = updated
+                    next.contents = "再次编辑"
+                    try await library.applyPDFMarkEdits([.init(before: updated, after: next)], for: book.id)
+                    updated = next
+                } else {
+                    try await library.applyPDFMarkEdits([.init(before: moved, after: nil), .init(before: updated, after: nil)],
+                                                        for: book.id)
+                }
+            } else {
+                precondition(items.count == 2 && manifest.isEmpty)
+            }
+        }
+        print("Verified native appearance reuse, duplicate names, movement, comments, deletion and protected entries")
     }
 
     private static func checkIndependentPDFSnapshots(in directory: URL, original: URL) async throws {

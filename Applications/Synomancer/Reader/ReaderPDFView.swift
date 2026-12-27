@@ -12384,7 +12384,12 @@ struct ReaderPDFView: View {
                 }
                 let editInput: URL
                 let identity: ReaderFileIdentity?
-                if useSource, !hasForms, !removedOriginalAnnotations, let source = document.documentURL {
+                // Imported marks can be reconciled against the immutable first revision.
+                // A later revision may have detached entries absent from its manifest.
+                let canAdoptSource = revision == nil && book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion
+                    && book.nativePDFDrawingAnnotationsAdopted == true && book.nativePDFInkGeometryAdopted == true
+                    && book.nativePDFShapeGeometryAdopted == true
+                if useSource, !hasForms, !removedOriginalAnnotations || canAdoptSource, let source = document.documentURL {
                     // The disk copy still contains marks detached from the live view.
                     fallback = revision?.embeddedAnnotations ?? []
                     editInput = source

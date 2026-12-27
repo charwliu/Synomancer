@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFCatalogCore
 import PDFPageProgram
 
 @main struct Check {
@@ -90,6 +91,25 @@ import PDFPageProgram
                 let shapes = try await reopened.annotations(1)
                 guard shapes.count == originalMarks.count + 1, shapes.last?.contents == "虚线椭圆",
                       try await reopened.text(1).text == doc.text(1).text else { throw PDFUnsupported("saved shape") }
+                guard let catalog = PDFCatalogSource(url: shapeFile) else { throw PDFUnsupported("native source") }
+                var adopted: PDFCatalogAnnotation?
+                try catalog.forEachAnnotation(on: 1) { annotation, _ in
+                    if annotation.name == shapes.last?.identifier { adopted = annotation }
+                }
+                guard let adopted else { throw PDFUnsupported("native mark") }
+                let change = PDFNativeSnapshot(page: 1, original: adopted, identifier: "adopted-shape",
+                    delta: CGSize(width: 6, height: 8), comment: "修改原批注", author: "编辑")
+                let patched = try PDFEditingDocument.snapshotting(styled, removing: [:], adding: [], native: [change])
+                let nativeURL = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "native-" + URL(fileURLWithPath: path).lastPathComponent)
+                try patched.write(to: nativeURL, options: .withoutOverwriting)
+                let adoptedReader = try PDFReadingDocument(data: Data(contentsOf: nativeURL))
+                let imported = try await adoptedReader.annotations(1)
+                guard patched.starts(with: styled), imported.count == shapes.count,
+                      imported.last?.identifier == "adopted-shape", imported.last?.contents == "修改原批注",
+                      imported.last?.author == "编辑", try await adoptedReader.text(1).text == doc.text(1).text,
+                      imported.dropLast().map(\.link) == originalMarks.map(\.link)
+                else { throw PDFUnsupported("native snapshot") }
                 guard let ink = CGContext(data: nil, width: 48, height: 24, bitsPerComponent: 8, bytesPerRow: 192,
                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
                 else { throw PDFUnsupported("stamp context") }

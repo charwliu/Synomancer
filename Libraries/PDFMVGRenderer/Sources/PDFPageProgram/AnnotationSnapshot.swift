@@ -61,21 +61,94 @@ func snapshotDate(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
+/// Bind an imported mark to its original Annots slot, including unnamed entries.
+/// A nil identifier removes the mark. Other keys and authored AP streams survive.
+public struct PDFNativeSnapshot: Sendable {
+    public struct LinkedAnnotation: Error {}
+    let page: Int
+    let original: PDFCatalogAnnotation
+    let identifier: String?
+    let delta: CGSize
+    let comment: String?
+    let author: String?
+    let modified: Date?
+
+    public init(page: Int, original: PDFCatalogAnnotation, identifier: String?, delta: CGSize = .zero,
+                comment: String? = nil, author: String? = nil, modified: Date? = nil) {
+        self.page = page
+        self.original = original
+        self.identifier = identifier
+        self.delta = delta
+        self.comment = comment
+        self.author = author
+        self.modified = modified
+    }
+
+    func validate(_ item: Dict) throws {
+        let flags = try has(item, "F") ? integer(item, "F") : 0
+        let rect = try numbers(list(item, "Rect"), 4)
+        let box = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1]).standardized
+        guard name(item, "Subtype") == original.subtype, PDFCatalogSource.snapshotSubtypes.contains(original.subtype),
+              original.flags == flags, flags & (64 | 128 | 512) == 0,
+              !has(item, "A"), !has(item, "AA"),
+              string(item, "NM") == original.name, box == original.bounds,
+              (string(item, "Contents") ?? "") == original.contents,
+              original.subtype != "FreeText" || comment == nil || comment == original.contents
+        else { throw PDFUnsupported("native snapshot mismatch") }
+        if ["Popup", "IRT", "Parent", "StructParent"].contains(where: { has(item, $0) }) {
+            throw LinkedAnnotation()
+        }
+    }
+
+    func update(_ fields: PDFDictionary, in store: PDFObjectStore, crop: CGRect) throws -> Data {
+        let id = try require(identifier)
+        var patch = try ["NM": Data(stringToken(id).utf8)]
+        if let comment { patch["Contents"] = try Data(stringToken(comment).utf8) }
+        if let author { patch["T"] = try Data(stringToken(author).utf8) }
+        if let modified { patch["M"] = Data("(\(snapshotDate(modified)))".utf8) }
+        let body: Data
+        if delta == .zero {
+            body = try PDFObjectStore.encode(fields, replacing: patch)
+        } else {
+            body = try store.movedAnnotation(fields, by: delta,
+                pageToUser: CGAffineTransform(translationX: crop.minX, y: crop.minY),
+                size: crop.size, appearance: nil, metadata: patch)
+        }
+        // Isolate this occurrence if the source object was shared by multiple pages.
+        let ref = try store.allocate()
+        try store.replace(ref, with: body)
+        return Data(ref.token.utf8)
+    }
+}
+
 extension PDFEditingDocument {
     /// Replace only the named entries owned by a previous snapshot. Other annotations
     /// and pending cloud records stay attached to their original objects.
     public static func snapshotting(_ data: Data, removing: [String: Int],
-                                    adding: [PDFSnapshotAnnotation]) throws -> Data {
+                                    adding: [PDFSnapshotAnnotation], native edits: [PDFNativeSnapshot] = []) throws -> Data {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         guard doc.numberOfPages == store.pages.count, adding.count <= 50_000,
-              removing.count <= 50_000 else { throw PDFUnsupported("snapshot size") }
+              edits.count <= 50_000, removing.count <= 50_000 else { throw PDFUnsupported("snapshot size") }
         var added = Set<String>()
         for mark in adding {
             guard !mark.name.isEmpty, mark.name.utf8.count <= 128, added.insert(mark.name).inserted,
                   mark.author.utf8.count <= 1024, (1...doc.numberOfPages).contains(mark.page) else { throw PDFUnsupported("snapshot identity") }
         }
+        var nativeByPage = [Int: [Int: PDFNativeSnapshot]]()
+        for edit in edits {
+            guard (1...doc.numberOfPages).contains(edit.page),
+                  nativeByPage[edit.page, default: [:]].updateValue(edit, forKey: edit.original.index) == nil else {
+                throw PDFUnsupported("duplicate native annotation or invalid page")
+            }
+            if let id = edit.identifier {
+                guard !id.isEmpty, id.utf8.count <= 128, added.insert(id).inserted, removing[id] == nil else {
+                    throw PDFUnsupported("native annotation identity")
+                }
+            }
+        }
+        var replacements = [Int: [Int: PDFNativeSnapshot]]()
         let groups = Dictionary(grouping: adding, by: \.page)
         var removed = Set<String>()
         var counts = [Int: Int]()
@@ -84,6 +157,10 @@ extension PDFEditingDocument {
             let page = try require(doc.page(at: n)?.dictionary)
             let native = list(page, "Annots")
             let count = native.map(CGPDFArrayGetCount) ?? 0
+            let changes = nativeByPage[n] ?? [:]
+            guard changes.keys.allSatisfy({ (0..<count).contains($0) }) else { throw PDFUnsupported("native index") }
+            var relatedItems = Set<CGPDFDictionaryRef>()
+            var touched = Set<CGPDFDictionaryRef>()
             var discard = Set<Int>()
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
@@ -92,8 +169,18 @@ extension PDFEditingDocument {
                     throw PDFUnsupported("snapshot dictionary")
                 }
                 for key in ["IRT", "Parent"] {
-                    if let related = dict(item, key), let name = string(related, "NM", limit: 1024),
-                       removing[name] != nil { throw PDFUnsupported("linked annotation") }
+                    if let related = dict(item, key) {
+                        if !changes.isEmpty { relatedItems.insert(related) }
+                        if let name = string(related, "NM", limit: 1024), removing[name] != nil {
+                            throw PDFUnsupported("linked annotation")
+                        }
+                    }
+                }
+                if let edit = changes[i] {
+                    try edit.validate(item)
+                    touched.insert(item)
+                    if edit.identifier == nil { discard.insert(i) }
+                    continue
                 }
                 guard let id = string(item, "NM", limit: 1024) else { continue }
                 if let expected = removing[id] {
@@ -109,20 +196,28 @@ extension PDFEditingDocument {
                 }
             }
             let incoming = groups[n] ?? []
-            if discard.isEmpty && incoming.isEmpty { continue }
+            guard touched.isDisjoint(with: relatedItems) else { throw PDFNativeSnapshot.LinkedAnnotation() }
+            if discard.isEmpty && incoming.isEmpty && changes.isEmpty { continue }
             let id = store.pages[n - 1]
             let fields = try require(store.object(id).dictionary)
             let old = try fields["Annots"].map { try require(store.resolve($0).array) } ?? []
             let total = count - discard.count + incoming.count
             guard old.count == count, total <= 4096 else { throw PDFUnsupported("snapshot page") }
+            let crop = try PageGeometry(require(doc.page(at: n))).userBounds
             var array = Data("[".utf8)
+            var kept = 0
             for (i, entry) in old.enumerated() where !discard.contains(i) {
                 guard entry.raw.count <= (32 << 20) - array.count else { throw PDFUnsupported("annotation budget") }
-                array.append(entry.raw)
+                if let edit = changes[i] {
+                    array.append(try edit.update(store.dictionary(entry), in: store, crop: crop))
+                    replacements[n, default: [:]][kept] = edit
+                } else {
+                    array.append(entry.raw)
+                }
+                kept += 1
                 array.append(32)
             }
             let writer = AnnotationWriter(store: store, page: id, map: .identity)
-            let crop = try PageGeometry(require(doc.page(at: n))).userBounds
             for mark in incoming {
                 try Task.checkCancellation()
                 array.append(try writer.make(mark.action, snapshot: mark, crop: crop))
@@ -142,6 +237,15 @@ extension PDFEditingDocument {
             try Task.checkCancellation()
             let list = try require(list(require(reopened.page(at: n)?.dictionary), "Annots"))
             guard CGPDFArrayGetCount(list) == total else { throw PDFUnsupported("snapshot count") }
+            for (offset, edit) in replacements[n] ?? [:] {
+                var entry: Dict?
+                guard CGPDFArrayGetDictionary(list, offset, &entry), let entry,
+                      string(entry, "NM") == edit.identifier, name(entry, "Subtype") == edit.original.subtype,
+                      (string(entry, "Contents") ?? "") == (edit.comment ?? edit.original.contents),
+                      string(entry, "T", limit: 1024) == (edit.author ?? edit.original.author) else {
+                    throw PDFUnsupported("native snapshot reopen")
+                }
+            }
             let incoming = groups[n] ?? []
             for (offset, mark) in incoming.enumerated() {
                 var item: Dict?
