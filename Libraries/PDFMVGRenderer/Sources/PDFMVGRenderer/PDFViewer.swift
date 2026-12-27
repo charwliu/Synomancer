@@ -110,7 +110,7 @@ import UniformTypeIdentifiers
         }
         .sheet(
             isPresented: Binding(
-                get: { model.note != nil || model.active != nil || model.textBox != nil },
+                get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
         .sheet(isPresented: $showCorrections) {
@@ -189,7 +189,7 @@ import UniformTypeIdentifiers
                     }, id: \.self) { item in
                         Image(systemName: item.rawValue).accessibilityLabel(Text(item.title)).tag(item)
                     }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 260)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 292)
                 Menu {
                     if revision.editor != nil {
                         Button("Highlight") { model.mark(.highlight) }
@@ -371,6 +371,7 @@ import UniformTypeIdentifiers
     private func closeNote() {
         model.active = nil
         model.note = nil
+        model.linkBox = nil
         model.textBox = nil
     }
     private var notePanel: some View {
@@ -378,8 +379,8 @@ import UniformTypeIdentifiers
         return VStack(alignment: .leading, spacing: 14) {
             if let (page, item) = model.active {
                 Text(item.kind).font(.headline)
-                if case .web(let url) = item.link {
-                    Link(url.absoluteString, destination: url)
+                if item.kind == "Link" {
+                    ViewerLink(model: model, page: page, box: item.bounds, existing: item, close: closeNote)
                 } else if model.current?.editor == nil {
                     Text(item.field?.password == true ? "••••" : item.field?.value ?? item.contents ?? "")
                         .textSelection(.disabled)
@@ -418,6 +419,8 @@ import UniformTypeIdentifiers
                 } else {
                     Text(item.contents ?? "")
                 }
+            } else if let (page, box) = model.linkBox {
+                ViewerLink(model: model, page: page, box: box, existing: nil, close: closeNote)
             } else if let (page, box) = model.textBox {
                 Text("Text box").font(.headline)
                 TextEditor(text: $model.draft).frame(minHeight: 100)

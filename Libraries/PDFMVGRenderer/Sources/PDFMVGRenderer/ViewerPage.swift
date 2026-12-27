@@ -8,6 +8,7 @@ enum ViewerTool: String, CaseIterable {
     case ink = "pencil"
     case square = "rectangle"
     case freeText = "textformat"
+    case link = "link"
     case note = "note.text"
     var title: LocalizedStringKey {
         switch self {
@@ -16,6 +17,7 @@ enum ViewerTool: String, CaseIterable {
         case .move: "Move annotation"
         case .ink: "Draw"
         case .square: "Rectangle"
+        case .link: "Add or edit link"
         case .note: "Add note"
         case .freeText: "Text box"
         }
@@ -78,6 +80,14 @@ struct ViewerPage: View {
                     }
                 }.fill(Color.blue.opacity(0.28)).allowsHitTesting(false)
             }
+            if tool == .link {
+                ForEach(annotations.filter { $0.kind == "Link" }) { item in
+                    let r = item.bounds
+                    Rectangle().stroke(.blue, lineWidth: 1)
+                        .frame(width: r.width * factor, height: r.height * factor)
+                        .position(x: r.midX * factor, y: r.midY * factor)
+                }.allowsHitTesting(false)
+            }
             if tool == .move {
                 if let first = path.first, let last = path.last, let (item, delta) = movement(first, last) {
                     let box = item.bounds.offsetBy(dx: delta.width, dy: delta.height)
@@ -88,7 +98,7 @@ struct ViewerPage: View {
                 }
             } else if !path.isEmpty {
                 Path { p in
-                    if tool == .square || tool == .freeText, let a = path.first, let b = path.last {
+                    if tool == .square || tool == .freeText || tool == .link, let a = path.first, let b = path.last {
                         p.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
                     } else {
                         p.addLines(path)
@@ -139,11 +149,17 @@ struct ViewerPage: View {
                     if path.count > 1 {
                         model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
                     }
-                case .square, .freeText:
+                case .square, .freeText, .link:
                     let a = local(v.startLocation)
                     let b = local(v.location)
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
-                    if tool == .freeText {
+                    if tool == .link {
+                        if box.width >= 4, box.height >= 4 {
+                            model.linkBox = (page, box)
+                        } else if let item = annotations.last(where: { $0.kind == "Link" && $0.bounds.contains(a) }) {
+                            model.active = (page, item)
+                        }
+                    } else if tool == .freeText {
                         guard box.width >= 16, box.height >= 20 else {
                             model.error = String(localized: "Drag to create a larger text box.")
                             return
@@ -158,7 +174,7 @@ struct ViewerPage: View {
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: [.move, .ink, .square, .note, .freeText].contains(tool) ? .gesture : .subviews
+            }, including: [.move, .ink, .square, .note, .freeText, .link].contains(tool) ? .gesture : .subviews
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))

@@ -70,8 +70,7 @@ extension PDFReadingDocument {
             switch name(action, "S") {
             case "URI":
                 guard let text = string(action, "URI"), let url = URL(string: text),
-                    ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                    url.host?.isEmpty == false, url.user == nil, url.password == nil
+                    PDFReadingLink.allowed(url)
                 else { return nil }
                 return .web(url)
             case "GoTo": target = destination(action, "D")

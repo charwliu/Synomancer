@@ -30,6 +30,8 @@ public enum PDFPageEdit: Sendable {
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
+    case link(in: CGRect, to: PDFReadingLink)
+    case retarget(index: Int, to: PDFReadingLink)
     case comment(index: Int, text: String)
     case move(index: Int, by: CGSize)
     case remove(index: Int)
@@ -271,17 +273,33 @@ public actor PDFEditingDocument {
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
-                case .comment(let i, _), .remove(let i), .move(let i, _):
+                case .link(let box, let link):
+                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page)))
+                case .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
                     }
                     let annotation = try store.dictionary(old[i])
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
                     guard let subtype = annotation["Subtype"]?.name,
-                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText"].contains(subtype),
+                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText", "Link"].contains(subtype),
                         flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
                     else { throw PDFUnsupported("protected annotation") }
-                    if case .move(_, let delta) = edit.action {
+                    if subtype == "Link" {
+                        guard flags & (1 | 2 | 32) == 0, annotation["AA"] == nil,
+                              annotation["IRT"] == nil, annotation["StructParent"] == nil else {
+                            throw PDFUnsupported("protected link")
+                        }
+                        switch edit.action {
+                        case .retarget(_, let link):
+                            let updated = try link.updating(annotation, store: store)
+                            if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                        case .remove: entries[i] = nil
+                        default: throw PDFUnsupported("link edit")
+                        }
+                    } else if case .retarget = edit.action {
+                        throw PDFUnsupported("not a link")
+                    } else if case .move(_, let delta) = edit.action {
                         guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
                                                                 size: PageGeometry(page).size)

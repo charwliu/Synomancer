@@ -428,6 +428,49 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(links.first?.link,.page(1))
     }
 
+    @MainActor func testEditLinksAcrossPageMoves() async throws {
+        let editor = try PDFEditingDocument(data: fixture("", rotation: 90, second: ""))
+        let rect = CGRect(x: 6, y: 9, width: 28, height: 12)
+        let web = try XCTUnwrap(URL(string: "https://example.org/book?q=(a)&v=%20#top"))
+        func edit(_ action: PDFPageEdit, page: Int = 1) async throws {
+            try await editor.apply([.init(page: page, action: action)], expected: editor.revision)
+        }
+        func links(_ page: Int) async throws -> [PDFReadingAnnotation] {
+            try await PDFReadingDocument(data: editor.data).annotations(page)
+        }
+        try await edit(.link(in: rect, to: .page(2)))
+        let first = try await links(1)
+        XCTAssertEqual(first.first?.link, .page(2))
+        XCTAssertEqual(first.first?.bounds, rect)
+        try await editor.organize(.moveLater, page: 1, expected: editor.revision)
+        let moved = try await links(2)
+        XCTAssertEqual(moved.first?.link, .page(1))
+        try await edit(.retarget(index: 0, to: .web(web)), page: 2)
+        let changed = try await links(2)
+        XCTAssertEqual(changed.first?.link, .web(web))
+        XCTAssertEqual(changed.first?.bounds, rect)
+        _ = try await PDFMetalDocument(data: editor.data).render(page: 2, pixels: CGSize(width: 60, height: 80))
+        let revision = await editor.revision
+        for target in [PDFReadingLink.page(0), .page(3), .web(URL(fileURLWithPath: "/tmp")),
+                       .web(URL(string: "https://user:secret@example.org")!)] {
+            do {
+                try await edit(.retarget(index: 0, to: target), page: 2)
+                XCTFail("Invalid destination accepted")
+            } catch is PDFUnsupported {}
+        }
+        let unchanged = await editor.revision
+        XCTAssertEqual(unchanged, revision)
+        try await edit(.retarget(index: 0, to: .page(1)), page: 2)
+        let internalLink = try await links(2)
+        XCTAssertEqual(internalLink.first?.link, .page(1))
+        try await edit(.remove(index: 0), page: 2)
+        let removed = try await links(2)
+        XCTAssertTrue(removed.isEmpty)
+        await editor.undo()
+        let restored = try await links(2)
+        XCTAssertEqual(restored.first?.link, .page(1))
+    }
+
     @MainActor func testOutlineAndNamedLinks() async throws {
         let data = fixture("",annotation:"/Annots [<< /Subtype /Link /Dest <410042> /Rect [12 12 44 44] >>]",
             second:"",catalog:"""
