@@ -329,6 +329,47 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testLibrarySnapshotUsesDiskBaselineAndPinnedWriter() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = fixture("")
+        try original.write(to: file)
+        let editor = try PDFEditingDocument(data: original)
+        try await editor.apply([.init(page: 1, action: .note(at: CGPoint(x: 24, y: 24), text: "Book", color: .red))],
+                               expected: editor.revision)
+        let display = await editor.data
+        let access = PDFViewerFileAccess(snapshot: {
+            .init(data: display, prefix: original.count, diskLength: original.count) { previous, edited, count in
+                guard count == 1, try Data(contentsOf: file) == previous else { throw PDFUnsupported("wrong baseline") }
+                try edited.write(to: file, options: .atomic)
+            }
+        })
+        let model = ViewerModel()
+        await model.open(file, initial: 1, access: access)
+        XCTAssertEqual(model.current?.copy.data, display)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertTrue(model.canWrite)
+        XCTAssertFalse(model.dirty)
+        await model.save()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(try Data(contentsOf: file), display)
+        model.edit([.init(page: 1, action: .comment(index: 0, text: "Updated"))])
+        for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+        await model.save()
+        XCTAssertNil(model.error)
+        let items = try await PDFReadingDocument(data: Data(contentsOf: file)).annotations(1)
+        XCTAssertEqual(items.map(\.contents), ["Updated"])
+        let restricted = ViewerModel()
+        await restricted.open(file, initial: 1, access: .init(snapshot: {
+            .init(data: display, prefix: original.count, diskLength: original.count, warning: "Copy only", write: nil)
+        }))
+        XCTAssertEqual(restricted.error, "Copy only")
+        restricted.edit([.init(page: 1, action: .remove(index: 0))])
+        for _ in 0..<500 where restricted.operation { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(restricted.dirty)
+        XCTAssertFalse(restricted.canWrite)
+    }
+
     @MainActor func testLibraryPageOriginsAcrossEditingAndReopening() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -357,7 +398,7 @@ final class ProgramTests: XCTestCase {
         try await verify([2, 1, nil])
         model.change { editor, _ in await editor.redo() }
         try await verify([2, 1, nil, nil])
-        await model.save(access)
+        await model.save()
         let opened = ViewerModel()
         await opened.open(url, initial: 1, access: access)
         XCTAssertEqual(opened.displayPage, 2)
@@ -396,7 +437,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertNil(model.error)
         XCTAssertTrue(model.canWrite && model.dirty)
         XCTAssertEqual(try Data(contentsOf: url), original)
-        await model.save(access)
+        await model.save()
         XCTAssertNil(model.error)
         XCTAssertFalse(model.dirty)
         let reopened = try PDFReadingDocument(data: Data(contentsOf: url))
@@ -1749,14 +1790,14 @@ final class ProgramTests: XCTestCase {
         await first.open(url, initial: 1, access: access)
         XCTAssertEqual(first.current?.id, dirtyID)
         XCTAssertTrue(first.dirty)
-        await first.save(access)
+        await first.save()
         XCTAssertFalse(first.canWrite || first.dirty)
         try await edit(first)
-        await first.save(access)
+        await first.save()
         let reopened = try await ViewerRevision.open(url, access: access)
         XCTAssertEqual(reopened.reader.count, 3)
         try await edit(stale)
-        await stale.save(access)
+        await stale.save()
         XCTAssertTrue(stale.dirty && stale.canWrite)
         XCTAssertNotNil(stale.error)
         XCTAssertEqual(try Data(contentsOf: url), reopened.copy.data)

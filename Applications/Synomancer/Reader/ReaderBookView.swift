@@ -174,11 +174,17 @@ struct ReaderBookView: View {
                 ReaderPDFAnchor.nearbyIndex(in: $0.ids, location: location)
             } ?? 0
             let store = library
-            let access = PDFViewerFileAccess(readEdition: {
-                try await store.independentPDFEdition(book: book, original: file)
-            }, write: { baseline, edited, pages in
-                _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
-                                                   replacing: baseline)
+            let access = PDFViewerFileAccess(snapshot: {
+                let snapshot = try await store.independentPDFSnapshot(book: book, original: file)
+                guard let state = snapshot.state else {
+                    return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
+                        warning: String(appLocalized: "Some library annotations could not be loaded. Save a copy to keep file edits."),
+                        write: nil)
+                }
+                return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength) { baseline, edited, pages in
+                    _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
+                                                       replacing: baseline, annotations: state)
+                }
             })
             PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in

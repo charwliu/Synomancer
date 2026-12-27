@@ -741,7 +741,7 @@ struct ReaderPDFView: View {
 
     @ViewBuilder private var independentEditorButton: some View {
         Toggle("Open PDFs in the Independent Viewer", isOn: $openIndependentCopy)
-            .help("Opens the selected revision next time. Bookmarks and progress follow the original pages. Library annotations remain separate.")
+            .help("Opens the selected revision next time. Bookmarks and progress follow the original pages. Library annotations are included when supported.")
         Button("Edit File Copy in Independent PDF Viewer") {
             if let url = document?.documentURL {
                 independentCopy = IndependentCopy(source: url, page: pageIndex + 1)

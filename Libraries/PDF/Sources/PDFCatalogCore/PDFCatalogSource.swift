@@ -14,6 +14,15 @@ public struct PDFCatalogSource {
         self.document = document
     }
 
+    /// Inspect exactly the bytes verified by the host, even if the source URL
+    /// is replaced while a library snapshot is being prepared.
+    public init?(url: URL, data: Data) {
+        guard url.isFileURL, let provider = CGDataProvider(data: data as CFData),
+              let document = CGPDFDocument(provider), !document.isUnlocked || document.numberOfPages > 0 else { return nil }
+        self.url = url
+        self.document = document
+    }
+
     public var isLocked: Bool { !document.isUnlocked }
     public var isEncrypted: Bool { document.isEncrypted }
     public var permitsUnencryptedCopying: Bool { !isLocked && !isEncrypted && document.allowsCopying }

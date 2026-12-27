@@ -9057,6 +9057,46 @@ struct ReaderLibraryTests {
         let disk = try Data(contentsOf: target)
         let reply = try await PDFReadingDocument(data: final).annotations(1).last
         precondition(final == replied && disk == final && immutable == rotated && reply?.replyTo == note?.id)
+        let mark = ReaderPDFMark(bookID: selected.id, pageIndex: 0, pageID: pages[0],
+                                 bounds: CGRect(x: 40, y: 60, width: 18, height: 18), kind: .note, contents: "书库批注")
+        let removed = ReaderPDFMark(bookID: selected.id, pageIndex: 0, pageID: pages[0],
+                                    bounds: CGRect(x: 70, y: 60, width: 18, height: 18), kind: .note, contents: "删除此条")
+        try await library.addPDFMarks([mark, removed])
+        let projected = try await library.independentPDFSnapshot(book: selected, original: target)
+        let state = try expect(projected.state)
+        let unchanged = try Data(contentsOf: target)
+        precondition(projected.data.starts(with: final) && projected.diskLength == final.count && unchanged == final)
+        let entries = try await PDFReadingDocument(data: projected.data).annotations(1)
+        let first = try expect(entries.first { $0.identifier == mark.id })
+        let second = try expect(entries.first { $0.identifier == removed.id })
+        let copy = try PDFEditingDocument(data: projected.data)
+        try await copy.apply([.init(page: 1, action: .comment(index: first.id, text: "文件备注")),
+                              .init(page: 1, action: .remove(index: second.id))], expected: copy.revision)
+        if count > 1 { try await copy.organize(.moveLater, page: 1, expected: copy.revision) }
+        let currentPage = min(2, count)
+        let savedCopy = await copy.data
+        _ = try await library.saveReadingPDF(savedCopy, book: selected, revisionID: revision.id, pageCount: count,
+                                             replacing: final, annotations: state)
+        let restored = try await library.independentPDFSnapshot(book: selected, original: target)
+        precondition(restored.data == savedCopy && restored.state != nil)
+        let kept = try await PDFReadingDocument(data: restored.data).annotations(currentPage)
+        precondition(kept.filter { $0.identifier == mark.id }.map(\.contents) == ["文件备注"])
+        precondition(!kept.contains { $0.identifier == removed.id })
+        var newMark = mark
+        newMark.contents = "书库更新"
+        try await library.applyPDFMarkEdits([.init(before: mark, after: newMark)], for: selected.id)
+        do {
+            _ = try await library.saveReadingPDF(final, book: selected, revisionID: revision.id,
+                                                 pageCount: count, replacing: savedCopy, annotations: state)
+            preconditionFailure("Overwrote a concurrent library annotation change")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        let refreshed = try await library.independentPDFSnapshot(book: selected, original: target)
+        let revised = try await PDFReadingDocument(data: refreshed.data).annotations(currentPage)
+        precondition(revised.filter { $0.identifier == mark.id }.map(\.contents) == ["书库更新"])
+        precondition(!revised.contains { $0.identifier == removed.id })
+        let protected = try Data(contentsOf: target)
+        precondition(protected == savedCopy)
+        print("Verified projected library marks, file edits, deletion and concurrent updates", source.lastPathComponent)
         print("Independent revision save, reopen, branch protection and immutable input verified", count, source.lastPathComponent)
     }
 
@@ -9435,6 +9475,15 @@ struct ReaderLibraryTests {
         updated.contents = "批注已修改"
         try await library.applyPDFMarkEdits([.init(before: stamp, after: moved), .init(before: deleted, after: nil),
                                              .init(before: note, after: updated), .init(before: draft, after: revised)], for: book.id)
+        let preview = try await library.independentPDFSnapshot(book: book, original: file)
+        let visible = try await PDFReadingDocument(data: preview.data).annotations(1)
+        let displayed = try expect(visible.first { $0.identifier == note.id })
+        let sourceBytes = try Data(contentsOf: file)
+        precondition(preview.state != nil && sourceBytes == bytes && preview.diskLength == bytes.count)
+        precondition(displayed.contents == updated.contents && displayed.popupBounds != nil)
+        precondition(visible.first { $0.identifier == child.id }?.replyTo == displayed.id)
+        precondition(visible.first { $0.identifier == draft.id }?.contents == revised.contents)
+        precondition(!visible.contains { $0.contents == "Remove" })
         var parent: ReaderPDFRevision?
         for round in 0..<3 {
             let source = try Data(contentsOf: file)
@@ -9445,6 +9494,10 @@ struct ReaderLibraryTests {
             file = try await library.file(for: revision)
             let data = try Data(contentsOf: file)
             precondition(data.starts(with: source), "Native edits must preserve the original PDF bytes")
+            var current = book
+            current.pdfRevisionID = revision.id
+            let view = try await library.independentPDFSnapshot(book: current, original: file)
+            precondition(view.data == data && view.state != nil, "Do not duplicate committed revision annotations")
             let reader = try PDFReadingDocument(data: data)
             let items = try await reader.annotations(1)
             let manifest = revision.embeddedAnnotations ?? []

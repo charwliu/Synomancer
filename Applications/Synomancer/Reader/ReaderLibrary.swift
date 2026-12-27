@@ -1667,6 +1667,9 @@ actor ReaderLibrary {
         let revisionID: String?
         let original: ReaderFileIdentity
         let output: ReaderFileIdentity
+        // Keep the imported version even when the file editor deletes a mark.
+        // A matching library version must not recreate it on the next open.
+        var annotations: [ReaderPDFEmbeddedAnnotation]?
     }
 
     private func pdfSaveDirectory(_ book: ReaderBook) throws -> URL {
@@ -1760,15 +1763,103 @@ actor ReaderLibrary {
         return (data, Int(edition.bytes))
     }
 
+    struct IndependentAnnotationState: Sendable {
+        fileprivate let manifest: [ReaderPDFEmbeddedAnnotation]
+        fileprivate let versions: [String: String]
+    }
+
+    private func annotationVersions(_ scope: ReaderBookGeneration, in database: ReaderDatabase) throws -> [String: String] {
+        var versions = [String: String]()
+        for mark in try pdfMarks(for: scope, database: database) {
+            versions[mark.id] = try database.pdfAnnotationVersion(mark.id) ?? ""
+        }
+        return versions
+    }
+
+    /// Project the library marks into an incremental copy. No file write occurs
+    /// until the user saves. The immutable edition is still the page-ID authority.
+    func independentPDFSnapshot(book: ReaderBook, original: URL) throws
+        -> (data: Data, prefix: Int?, diskLength: Int, state: IndependentAnnotationState?) {
+        let (bytes, prefix) = try independentPDFEdition(book: book, original: original)
+        let database = try store()
+        let scope = book.generation
+        let selected = try book.pdfRevisionID.flatMap { try pdfRevision($0, for: book.id) }
+        let saved = try pdfWriteback(book)
+        let prior = saved?.revisionID == book.pdfRevisionID ? saved?.annotations : nil
+        let fallback = prior ?? selected?.embeddedAnnotations ?? []
+        let versions = try annotationVersions(scope, in: database)
+        let clean = IndependentAnnotationState(manifest: [], versions: versions)
+        let unavailable: (Data, Int?, Int, IndependentAnnotationState?) = (bytes, prefix, bytes.count, nil)
+        guard let source = PDFCatalogSource(url: original, data: bytes) else { throw ReaderFailure.unsupportedPDFEdit }
+        let exact = prefix == bytes.count
+        let originalInput = exact && selected == nil
+        if versions.isEmpty && fallback.isEmpty {
+            if try !originalInput || source.isEncrypted || !source.inspection().hasLibraryAnnotations {
+                return (bytes, prefix, bytes.count, clean)
+            }
+        }
+        guard let prefix, source.pageCount > 0, source.pageCount <= ReaderPDFRevision.maximumPages,
+              !source.isEncrypted else { return unavailable }
+        do {
+            let ids: [String]
+            if exact {
+                ids = selected?.pages ?? ReaderPDFAnchor.originalPages(count: source.pageCount)
+            } else {
+                let indices = try PDFEditingDocument.sourcePageOrder(in: bytes, editionLength: prefix)
+                ids = try indices.map { number in
+                    guard let number else { return UUID().uuidString }
+                    if let selected {
+                        guard selected.pages.indices.contains(number - 1) else { throw ReaderFailure.unsupportedPDFEdit }
+                        return selected.pages[number - 1]
+                    }
+                    return ReaderPDFAnchor.originalID(at: number - 1)
+                }
+            }
+            let order = ReaderPDFPageOrder(ids)
+            guard ids.count == source.pageCount, order.indices.count == ids.count else { return unavailable }
+            let relevant = fallback.filter { order.indices[$0.pageID] != nil }
+            guard ReaderPDFEmbeddedAnnotation.valid(relevant, on: order) else { return unavailable }
+            var absent = [ReaderPDFEmbeddedAnnotation]()
+            if prior != nil {
+                // The file editor may have removed a library mark or an entire page.
+                var present = Set<String>()
+                for pageID in Set(relevant.map(\.pageID)) {
+                    guard let index = order.indices[pageID] else { return unavailable }
+                    try source.forEachAnnotation(on: index + 1) { entry, _ in
+                        if let name = entry.name { present.insert(name) }
+                    }
+                }
+                absent = relevant.filter { !present.contains($0.name) }
+            }
+            let missing = Set(absent.map(\.id))
+            let suppressed = absent.filter { versions[$0.id] == $0.version }
+            let snapshot = try database.transaction {
+                try snapshotPDFMarks(at: original, order: order, scope: scope,
+                    fallback: relevant.filter { !missing.contains($0.id) }, database: database,
+                    originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id))))
+            }
+            guard let snapshot else { return unavailable }
+            let state = IndependentAnnotationState(manifest: snapshot.manifest + suppressed,
+                                                  versions: try annotationVersions(scope, in: database))
+            return (snapshot.bytes ?? bytes, prefix, bytes.count, state)
+        } catch is CancellationError { throw CancellationError() }
+        catch { return unavailable }
+    }
+
     private static func pdfIdentity(_ bytes: Data) -> ReaderFileIdentity {
         ReaderFileIdentity(fingerprint: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
                            bytes: Int64(bytes.count))
     }
 
     func saveReadingPDF(_ data: Data, book: ReaderBook, revisionID: String?, pageCount: Int,
-                        destination: URL? = nil, replacing baseline: Data? = nil) throws -> URL? {
+                        destination: URL? = nil, replacing baseline: Data? = nil,
+                        annotations: IndependentAnnotationState? = nil) throws -> URL? {
         let current = try offlineBook(book.generation, partition: partitionRevision)
         guard current.pdfRevisionID == revisionID else { throw ReaderFailure.pdfRevisionChanged }
+        if let annotations {
+            guard baseline != nil, annotations.versions == (try annotationVersions(current.generation, in: store()))
+            else { throw ReaderFailure.pdfRevisionChanged }
+        }
         guard current.format == .pdf, pageCount > 0, data.count <= Self.maximumBookSize,
               let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
               pdf.isUnlocked, pdf.numberOfPages == pageCount else {
@@ -1821,7 +1912,7 @@ actor ReaderLibrary {
                 }
                 try Self.verifyBookFile(base, original)
                 let encoder = JSONEncoder()
-                try encoder.encode(PDFWriteback(revisionID: revisionID, original: original, output: output)).write(to: record, options: .atomic)
+                try encoder.encode(PDFWriteback(revisionID: revisionID, original: original, output: output, annotations: annotations?.manifest)).write(to: record, options: .atomic)
                 do {
                     try data.write(to: url, options: .atomic)
                 } catch {
@@ -2381,10 +2472,28 @@ actor ReaderLibrary {
 
     private func snapshotPDFMarks(at url: URL, order: ReaderPDFPageOrder, scope: ReaderBookGeneration,
                                   fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
-                                  originalInput: Bool) throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
-        let presentation = try pdfAnnotationPresentation(for: scope, embedded: fallback, database: database)
+                                  originalInput: Bool,
+                                  verified: (source: PDFCatalogSource, data: Data, suppressed: Set<String>)? = nil)
+        throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
+        let records = try pdfAnnotationPresentation(for: scope, embedded: fallback, database: database)
+        var presentation = records
+        var retained = [ReaderPDFEmbeddedAnnotation]()
+        if let verified {
+            let previous = Dictionary(uniqueKeysWithValues: fallback.map { ($0.id, $0) })
+            var changes = [ReaderPDFMark]()
+            for mark in records.marks {
+                let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
+                guard order.indices[pageID] != nil, !verified.suppressed.contains(mark.id) else { continue }
+                if let entry = previous[mark.id], entry.pageID == pageID,
+                   try database.pdfAnnotationVersion(mark.id) == entry.version {
+                    retained.append(entry)
+                } else { changes.append(mark) }
+            }
+            presentation = .init(marks: changes, waitingFor: records.waitingFor.union(retained.map(\.id)),
+                                 committedWhileWaiting: records.committedWhileWaiting)
+        }
         if !originalInput && presentation.marks.isEmpty && fallback.isEmpty { return ([], nil) }
-        guard let source = PDFCatalogSource(url: url),
+        guard let source = verified?.source ?? PDFCatalogSource(url: url),
               try Self.verifiesManifest(fallback, pages: order.ids, source: source) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
@@ -2459,7 +2568,7 @@ actor ReaderLibrary {
         }
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order) else { throw ReaderFailure.unsupportedPDFEdit }
         if removing.isEmpty && adding.isEmpty && native.isEmpty { return (manifest, nil) }
-        let input = try Data(contentsOf: url)
+        let input = try verified?.data ?? Data(contentsOf: url)
         let result: Data
         let reviews = ReaderPDFAnnotations.reviewsForExport(presentation.marks, order: order, defaults: [:])
             .values.reduce(into: [String: ReaderPDFAnnotations.Review]()) { $0.merge($1) { current, _ in current } }

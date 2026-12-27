@@ -8,21 +8,43 @@ import UniformTypeIdentifiers
 /// The host coordinates writes and verifies that the current file still
 /// matches the bytes which were opened (or most recently saved).
 public struct PDFViewerFileAccess: Sendable {
-    let read: @Sendable () async throws -> (Data, Int?)
-    let write: @Sendable (Data, Data, Int) async throws -> Void
+    public typealias Writer = @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void
 
-    public init(read: @escaping @Sendable () async throws -> Data,
-                write: @escaping @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void) {
-        self.read = { (try await read(), nil) }
-        self.write = write
+    /// Library annotations can already be present in the displayed bytes
+    /// before the user writes them to disk. Keep the disk baseline separate.
+    public struct Snapshot: Sendable {
+        let data: Data
+        let prefix: Int?
+        let diskLength: Int
+        let warning: String?
+        let write: Writer?
+
+        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil, write: Writer?) {
+            self.data = data
+            self.prefix = prefix
+            self.diskLength = diskLength
+            self.warning = warning
+            self.write = write
+        }
+    }
+
+    let read: @Sendable () async throws -> Snapshot
+
+    public init(snapshot: @escaping @Sendable () async throws -> Snapshot) {
+        self.read = snapshot
+    }
+
+    public init(read: @escaping @Sendable () async throws -> Data, write: @escaping Writer) {
+        self.init(readEdition: { (try await read(), nil) }, write: write)
     }
 
     /// Return the length of the verified immutable edition at the beginning
     /// of the file. A rewritten file without that prefix has no safe anchors.
-    public init(readEdition: @escaping @Sendable () async throws -> (Data, Int?),
-                write: @escaping @Sendable (Data, Data, Int) async throws -> Void) {
-        self.read = readEdition
-        self.write = write
+    public init(readEdition: @escaping @Sendable () async throws -> (Data, Int?), write: @escaping Writer) {
+        self.read = {
+            let (data, prefix) = try await readEdition()
+            return Snapshot(data: data, prefix: prefix, diskLength: data.count, write: write)
+        }
     }
 }
 
@@ -64,10 +86,12 @@ struct ViewerRevision: Sendable {
     var canEditPages: Bool { editor != nil && editor?.formInputs == nil }
 
     static func open(_ file: URL, access: PDFViewerFileAccess? = nil, password: String? = nil) async throws -> Self {
-        let data: Data
-        let length: Int?
-        if let access { (data, length) = try await access.read() }
-        else { data = try Data(contentsOf: file); length = nil }
+        try await open(file, snapshot: access?.read(), password: password)
+    }
+
+    static func open(_ file: URL, snapshot: PDFViewerFileAccess.Snapshot?, password: String?) async throws -> Self {
+        let data = try snapshot?.data ?? Data(contentsOf: file)
+        let length = snapshot?.prefix
         var origins: PDFPageOrigins?
         if let length, length > 0, length <= data.count {
             origins = try? PDFPageOrigins(data.prefix(length))
@@ -170,6 +194,7 @@ extension PDFMetalDocument {
     var searching = false
     var dirty = false
     private var baseline: Data?
+    private var writer: PDFViewerFileAccess.Writer?
     private(set) var canWrite = false
     var jump: Int?
     var displayPage = 1
@@ -197,6 +222,7 @@ extension PDFMetalDocument {
         current = nil
         unlock = nil
         baseline = nil
+        writer = nil
         canWrite = false
         dirty = false
         active = nil
@@ -207,12 +233,21 @@ extension PDFMetalDocument {
         hits = []
         error = nil
         do {
-            let loaded = try await ViewerRevision.open(url, access: access, password: password)
+            let snapshot = try await access?.read()
+            let loaded = try await ViewerRevision.open(url, snapshot: snapshot, password: password)
             try Task.checkCancellation()
             guard request == opening else { return }
             openedFile = url
             current = loaded
-            if access != nil, loaded.editor != nil { baseline = loaded.copy.data }
+            if let snapshot, let write = snapshot.write, loaded.editor != nil {
+                guard snapshot.diskLength > 0, snapshot.diskLength <= snapshot.data.count else {
+                    throw PDFUnsupported("invalid save baseline")
+                }
+                baseline = snapshot.data.prefix(snapshot.diskLength)
+                writer = write
+                canWrite = snapshot.diskLength != snapshot.data.count
+            }
+            error = snapshot?.warning
             displayPage = loaded.physicalPage(initial) ?? min(max(1, initial), loaded.reader.count)
             jump = displayPage
         } catch let reason as PDFOpenError {
@@ -222,12 +257,12 @@ extension PDFMetalDocument {
         }
     }
 
-    func save(_ access: PDFViewerFileAccess) async {
-        guard !operation, canWrite, let revision = current, let baseline else { return }
+    func save() async {
+        guard !operation, canWrite, let revision = current, let baseline, let writer else { return }
         operation = true
         defer { operation = false }
         do {
-            try await access.write(baseline, revision.copy.data, revision.reader.count)
+            try await writer(baseline, revision.copy.data, revision.reader.count)
             guard current?.id == revision.id else { return }
             self.baseline = revision.copy.data
             canWrite = false

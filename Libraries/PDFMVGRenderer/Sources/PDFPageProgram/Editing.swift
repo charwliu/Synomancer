@@ -683,6 +683,14 @@ public actor PDFEditingDocument {
         try publish(Self.organized(source, operation: operation, page: page, useMediaBox: false))
     }
 
+    /// The caller verifies the immutable prefix against its edition identity.
+    /// Inserted and duplicated pages have no source in that edition.
+    public static func sourcePageOrder(in data: Data, editionLength: Int) throws -> [Int?] {
+        guard editionLength > 0, editionLength <= data.count else { throw PDFUnsupported("edition length") }
+        let origins = try PDFPageOrigins(data.prefix(editionLength))
+        return try origins.order(in: data)
+    }
+
     /// The book journal supplies a complete list of one-based physical page numbers.
     public static func reordering(_ data: Data, pages: [Int]) throws -> Data {
         let doc = try open(data)

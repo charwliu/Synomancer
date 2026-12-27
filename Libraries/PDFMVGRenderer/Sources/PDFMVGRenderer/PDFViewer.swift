@@ -231,12 +231,12 @@ private struct ViewerScroll: Equatable {
             model.cancel()
         }
         .confirmationDialog("Replace the PDF file with this version?", isPresented: $confirmingWrite, titleVisibility: .visible) {
-            if let access {
-                Button("Save PDF") { Task { await model.save(access) } }
+            if access != nil {
+                Button("Save PDF") { Task { await model.save() } }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This writes the edited pages to the original file. Library annotations are separate. Earlier content remains recoverable.")
+            Text("This writes the edited pages to the original file. This includes displayed annotations. Earlier content remains recoverable.")
         }
         .confirmationDialog("Close without saving changes?", isPresented: $confirming) {
             Button("Discard edits", role: .destructive) { onClose(model.displayPage) }
