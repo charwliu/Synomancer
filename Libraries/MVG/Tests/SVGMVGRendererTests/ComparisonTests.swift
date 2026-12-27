@@ -1352,6 +1352,38 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testTranslucentEdgePrecision() async throws {
+        // Pixel centers on the gradient stops have pure blue and red.
+        // Coverages 9/16 and 10/16 at 75% opacity round once to 108 and 120.
+        for gradient in [false, true] {
+            var direct: [UInt8] = []
+            for shifted in [false, true] {
+                let dx = shifted ? 4 : 0
+                let effect = shifted ? "filter='url(#shift)'" : ""
+                let drawing = try scene("""
+                <svg width="48" height="32">
+                  <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="\(8-dx).5" x2="\(32-dx).5">
+                    <stop stop-color="blue"/><stop offset="1" stop-color="red"/>
+                  </linearGradient>
+                  <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+                    <feOffset dx="4"/>
+                  </filter>
+                  <g opacity=".75"><rect x="\(8-dx).4375" y="8" width="24.1875" height="16"
+                    fill="\(gradient ? "url(#ink)" : "blue")" \(effect)/></g>
+                </svg>
+                """)
+                let pixels = try await compare(drawing, label: "edge-precision-\(gradient)-\(shifted)")
+                func rgba(_ x: Int) -> [UInt8] {
+                    let i = (16 * 48 + x) * 4
+                    return Array(pixels[i..<(i + 4)])
+                }
+                XCTAssertEqual(rgba(8), [0, 0, 108, 108])
+                XCTAssertEqual(rgba(32), gradient ? [120, 0, 0, 120] : [0, 0, 120, 120])
+                if shifted { XCTAssertTrue(pixels == direct) } else { direct = pixels }
+            }
+        }
+    }
+
     func testGroupOpacityQuantization() async throws {
         // Full, 3/4 and 1/4 pixel coverage at half opacity, in premultiplied RGBA.
         var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)

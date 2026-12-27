@@ -287,12 +287,12 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                               : unpack_unorm4x8_to_float(blend_spill[local_blend_start + i]);
                 }
 
-                // Match the premultiplied UNORM8 surface used by an offscreen
-                // source before applying group opacity. Keep clip coverage and
-                // floating-point output at their original precision.
+                // Undo the tiny integer-edge nudge from path tiling only at
+                // full coverage. Rounding fractional coverage before opacity
+                // would quantize translucent edges and gradients twice.
                 float4 source = rgba[i];
                 if (!wide && end_clip.alpha < 1.0f && end_clip.blend == COMPOSE_SRC_OVER) {
-                    source = unpack_unorm4x8_to_float(pack_float_to_unorm4x8(source));
+                    source = select(source, float4(1.0f), source >= 1.0f - 2e-6f);
                 }
                 float4 fg = source * area[i] * end_clip.alpha;
                 // 处理特殊的亮度蒙版混合模式。

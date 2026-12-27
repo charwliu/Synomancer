@@ -153,13 +153,33 @@ struct RasterPlan: Sendable {
                                  target: Int, rect: PixelRect) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
-        for source in sources {
+        // An offset under group opacity must preserve fractional coverage
+        // until the group is composited, just like direct vector drawing.
+        var preciseOffsets = Set<Int>()
+        if !wide && sources.contains(where: { if case .effect = $0 { return true }; return false }) {
+            var depth = 0
+            var translucent: Int?
+            for draw in scene.draws {
+                switch draw.operation {
+                case .clip(let blend, let alpha):
+                    depth += 1
+                    if translucent == nil, blend == .normal, alpha < 1 { translucent = depth }
+                case .end:
+                    if translucent == depth { translucent = nil }
+                    depth -= 1
+                case .paint(.image(let slot, _, _)) where translucent != nil:
+                    preciseOffsets.insert(slot)
+                default: break
+                }
+            }
+        }
+        for (slot, source) in sources.enumerated() {
             try Task.checkCancellation()
             let id = surfaces.count
             ids.append(id)
             switch source {
             case .effect(let layer):
-                ids[ids.count - 1] = try appendEffect(layer, aa: aa)
+                ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preciseOffsets.contains(slot))
             case .pattern(let tile, let size):
                 surfaces.append(.init(width: size.width, height: size.height, floating: wide))
                 try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size)
@@ -270,11 +290,20 @@ struct RasterPlan: Sendable {
 }
 
 extension RasterPlan {
-    private mutating func appendEffect(_ layer: EffectRaster, aa: Antialiasing) throws -> Int {
+    private mutating func appendEffect(_ layer: EffectRaster, aa: Antialiasing, preserveCoverage: Bool) throws -> Int {
+        // Storage precision is independent of the color space. Keep the
+        // encoded sRGB values and use the float offset sampler.
+        let floatOffset = preserveCoverage && layer.clip == nil && layer.mask == nil &&
+            !layer.filters.isEmpty && layer.filters.allSatisfy {
+                switch $0 {
+                case .offset, .reference: return true
+                default: return false
+                }
+            }
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
         func raster(_ input: LayerRaster, _ plan: inout RasterPlan) throws -> Int {
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide))
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide || floatOffset))
             try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect)
             return id
         }
@@ -290,7 +319,7 @@ extension RasterPlan {
             let id = target ?? plan.surfaces.count
             if target == nil {
                 plan.surfaces.append(Surface(width: rect.width, height: rect.height,
-                                             floating: plan.wide || intermediate || scanAxis != nil,
+                                             floating: plan.wide || floatOffset || intermediate || scanAxis != nil,
                                              halfPrecision: intermediate && !plan.wide && scanAxis == nil))
             }
             plan.effects[plan.batches.count, default: []].append(
@@ -322,7 +351,7 @@ extension RasterPlan {
                 break
             case .offset(let x, let y, let pixelAligned):
                 let dx = x * layer.scale.x, dy = y * layer.scale.y
-                try step(&self, [wide ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
+                try step(&self, [wide || floatOffset ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
                                  Float(pixelAligned ? dy.rounded() : dy)])
             case .tile(let input, let output):
                 let source = (SIMD2(input.origin.x, input.origin.y) - layer.origin) * layer.scale
