@@ -85,13 +85,19 @@ struct ViewerRevision: Sendable {
     // A presentation copy of the completed MVG texture. The page never goes
     // through a system PDF drawing context, including on unsupported content.
     func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen) async throws -> CGImage {
-        let size = sizes[number - 1]
+        try await renderer.pageImage(page: number, width: width, size: sizes[number - 1], annotations: annotations)
+    }
+}
+
+extension PDFMetalDocument {
+    func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode) async throws -> CGImage {
+        guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
         let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
         let w = max(1, Int((size.width * scale).rounded(rounding)))
         let h = max(1, Int((size.height * scale).rounded(rounding)))
-        let tile = try await renderer.render(page: number, pixels: CGSize(width: w, height: h),
+        let tile = try await render(page: number, pixels: CGSize(width: w, height: h),
                                              annotations: annotations)
         try Task.checkCancellation()
         var pixels = Data(count: w * h * 4)

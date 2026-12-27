@@ -83,6 +83,14 @@ public actor PDFMetalDocument {
         return await driver.usage()
     }
 
+    /// A read-only page image for previews. Width is in physical pixels.
+    public func pageImage(page number: Int, width: CGFloat) async throws -> CGImage {
+        guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
+            throw PDFUnsupported("page index")
+        }
+        return try await pageImage(page: number, width: width, size: PageGeometry(page).size, annotations: .screen)
+    }
+
     public func render(
         page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
         pixels: CGSize, region: CGRect? = nil, includeAnnotations: Bool = true

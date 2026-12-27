@@ -358,6 +358,10 @@ import PDF
 
 直接打开时，宿主通过 PDFViewerFileAccess 提供读取和写入方法。“保存 PDF”需要用户确认。ReaderLibrary 在协调写入期间校验来源、修订、上次保存的摘要和当前磁盘内容，文件已改变时拒绝覆盖，保留编辑会话。首次保存会保留原件供书库定位与引用继续使用，独立阅读器重开时读取上次写出的版本。另存副本通过系统文件选择器完成。从原阅读器弹出的副本编辑器不提供覆盖原文件的操作。
 
+[引用原文预览](../../Applications/Synomancer/Reader/ReaderCitedPDFView.swift) 使用 MVG 显示只读快照。打开前校验文件指纹、书库版本、页标识和复制权限。文本引用按 UTF-16 范围映射到独立引擎的字形簇，保留连字、组合字符和隐藏 OCR 层的四角坐标。扫描区域和纯位置引用从 PDF 用户空间变换到裁剪、旋转后的页面。首个目标区域进入视口且该页图像准备好后才显示内容。纯位置引用不增加高亮。
+
+[旧引用校验](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 优先使用原页原范围。只有单页单范围且校验失败时，才在受限窗口内核对旧分隔符、脚注和连字规则。移动后的片段须通过文本摘要检查并在同页唯一。无法确认时报告原文不可用。校验不改写正文或既有引用。运行 `bash Tests/run-reader-library-tests.sh --pdf-confirmed-navigation` 验证预览定位，使用 `bash Tests/run-reader-library-tests.sh --pdf-citation-books output/pdf/*.pdf` 逐页生成旧引用并对比文字和选区位置。
+
 整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 CGPDF。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
 
 独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
@@ -366,7 +370,7 @@ import PDF
 
 原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
-[PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。原阅读器的引用、朗读和打印等功能仍使用 PDFKit。
+[PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。旧阅读器中的引用创建、朗读和打印等功能仍使用 PDFKit。
 
 [独立阅读器打印](../PDFMVGRenderer/Sources/PDFMVGRenderer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。缺少所需外观或无法安全合并时报告错误。
 

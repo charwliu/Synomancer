@@ -1,3 +1,4 @@
+import struct GraphicsCore.Size2D
 import CoreText
 import Foundation
 import Testing
@@ -140,7 +141,7 @@ private func samplePDF() throws -> Data {
 private enum TextOnly: ChapterStyleSupport {
     static let formulaLabel = "Formula"
     static let additionalProperties = Set<String>()
-    static func viewport(_ chapter: ParsedChapter, embeddedSVG: Bool) -> CGSize? { nil }
+    static func viewport(_ chapter: ParsedChapter, embeddedSVG: Bool) -> Size2D? { nil }
     static func objectImageProbe(_ publication: any ChapterResources) -> ((EBookReference) -> Bool)? { nil }
     static func supportsPathSize(_ value: String) -> Bool { false }
     static func supportsPath(_ value: String) -> Bool { false }

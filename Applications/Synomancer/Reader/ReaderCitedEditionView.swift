@@ -1,4 +1,4 @@
-import PDFKit
+import PDFMVGRenderer
 import SwiftUI
 
 struct ReaderCitedEditionPresentation: Identifiable {
@@ -109,16 +109,17 @@ struct ReaderCitedEditionView: View {
                 throw ReaderAINoteCitationError.editionUnavailable
             }
             if edition.book.format == .pdf {
-                guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
-                let positionOnly = if case .pdfPosition = presentation.reference.target.anchor { true } else { false }
-                guard !document.isLocked, positionOnly || (!document.isEncrypted && document.allowsCopying) else {
-                    throw ReaderAINoteCitationError.protectedPDF
-                }
-                let pages: [String]
+                let pages: [String]?
                 if case .pdf(let revision) = edition.content { pages = revision.pages }
-                else { pages = ReaderPDFAnchor.originalPages(count: document.pageCount) }
-                let view = try ReaderCitedPDFView(document: document, fingerprint: edition.file.fingerprint,
-                                                  pages: pages, target: presentation.reference.target)
+                else { pages = nil }
+                let citation = try await ReaderCitedPDF.open(file: file, fingerprint: edition.file.fingerprint,
+                                                            pages: pages, target: presentation.reference.target)
+                try Task.checkCancellation()
+                guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
+                let renderer = try PDFMetalDocument(data: citation.data)
+                let view = ReaderCitedPDFView(citation: citation, image: { page, width in
+                    try await renderer.pageImage(page: page, width: width)
+                })
                 content = .pdf(view, lease)
             } else {
                 let format: ReaderFormat = if case .epub = edition.content { .epub } else { edition.book.format }

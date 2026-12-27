@@ -22,7 +22,7 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 
 sources=(
-    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
+    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCitedPDFResolution ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
     ReaderEbookPageFooter ReaderEbookPosition ReaderMacWindowSlot EBookAnchor EPUBArchive EBookChapter EBookCSS EPUBImport
     EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookText ReaderReflowSession
     KF8ReflowPublication KindleFile

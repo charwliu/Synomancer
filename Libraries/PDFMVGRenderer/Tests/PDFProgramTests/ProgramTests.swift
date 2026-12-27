@@ -1177,3 +1177,25 @@ extension ProgramTests {
     }
 }
 #endif
+
+extension ProgramTests {
+    @MainActor func testCitationUTF16AndReadOnlyImage() async throws {
+        let data = fixture("BT /F 10 Tf 3 Tr 12 45 Td <0001000200010002> Tj ET", rotation: 90, ocr: true)
+        let reader = try PDFReadingDocument(data: data)
+        let page = try await reader.text(1)
+        let parts = try page.passage(utf16: [0..<1, 4..<6])
+        XCTAssertEqual(parts.map(\.text), ["中", "😀"])
+        XCTAssertEqual(parts.last?.utf8, 10..<14)
+        XCTAssertEqual(parts.last?.quads, page.clusters.last?.quads)
+        XCTAssertThrowsError(try page.passage(utf16: [1..<2]))
+        XCTAssertThrowsError(try page.passage(utf16: [3..<6, 0..<3]))
+        XCTAssertThrowsError(try page.passage(utf16: [0..<7]))
+        XCTAssertThrowsError(try page.passage(utf16: [0..<3, 1..<3]))
+        let renderer = try PDFMetalDocument(data: data)
+        let image = try await renderer.pageImage(page: 1, width: 120)
+        XCTAssertEqual(image.width, 120)
+        XCTAssertEqual(image.height, 160)
+        do { _ = try await renderer.pageImage(page: 1, width: .nan); XCTFail("invalid width") }
+        catch is PDFUnsupported {}
+    }
+}

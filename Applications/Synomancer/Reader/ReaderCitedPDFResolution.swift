@@ -1,0 +1,224 @@
+import CryptoKit
+import Foundation
+import PDFPageProgram
+import SwiftText
+
+extension ReaderCitedPDF {
+    @concurrent static func open(file: URL, fingerprint: String, pages: [String]?,
+                                 target: ReaderAICitationTarget) async throws -> Self {
+        let data = try Data(contentsOf: file)
+        try Task.checkCancellation()
+        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
+            throw ReaderAINoteCitationError.invalidFile
+        }
+        let reader: PDFReadingDocument
+        do { reader = try PDFReadingDocument(data: data) }
+        catch is PDFOpenError { throw ReaderAINoteCitationError.protectedPDF }
+        catch { throw ReaderAINoteCitationError.invalidFile }
+        guard reader.count <= 100_000 else { throw ReaderAINoteCitationError.invalidFile }
+        let ids = pages ?? ReaderPDFAnchor.originalPages(count: reader.count)
+        guard ids.count == reader.count, Set(ids).count == reader.count else {
+            throw ReaderAINoteCitationError.invalidFile
+        }
+        let unavailable = ReaderAINoteCitationError.passageUnavailable
+        guard target.isValid else { throw unavailable }
+        let positionOnly = if case .pdfPosition = target.anchor { true } else { false }
+        if !positionOnly && (reader.isEncrypted || !reader.allowsCopying) {
+            throw ReaderAINoteCitationError.protectedPDF
+        }
+        var sizes = [CGSize]()
+        for n in 1...reader.count {
+            try Task.checkCancellation()
+            sizes.append(try await reader.geometry(n).size)
+        }
+        var first: Int?
+        var previous = 0
+        var focus: CGRect?
+        var highlights = [Int: [[CGPoint]]]()
+        func page(_ id: String) throws -> Int {
+            guard let index = ids.firstIndex(of: id), index + 1 > previous else { throw unavailable }
+            previous = index + 1
+            if first == nil { first = previous }
+            return previous
+        }
+        func mapped(_ rect: CGRect, _ geometry: PageGeometry) throws -> CGRect {
+            let result = rect.applying(geometry.userToPage)
+            let crop = CGRect(origin: .zero, size: geometry.size)
+            guard !result.isEmpty, crop.insetBy(dx: -0.0001, dy: -0.0001).contains(result) else { throw unavailable }
+            return crop.intersection(result)
+        }
+        switch target.anchor {
+        case .pdfPosition(let version, let id, let rect):
+            guard version == fingerprint else { throw unavailable }
+            let n = try page(id)
+            if let rect { focus = try await mapped(rect, reader.geometry(n)) }
+        case .pdfOCR(let version, _, _):
+            guard version == fingerprint, let entries = target.ocrPages else { throw unavailable }
+            for entry in entries {
+                let n = try page(entry.pageID)
+                let geometry = try await reader.geometry(n)
+                for rect in entry.regions {
+                    let r = try mapped(rect, geometry)
+                    if focus == nil { focus = r }
+                    highlights[n, default: []].append([
+                        CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                        CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)
+                    ])
+                }
+            }
+        case .pdf(let version, let entries):
+            guard version == fingerprint else { throw unavailable }
+            var pieces = [String]()
+            var budget = 100_000
+            for entry in entries {
+                let n = try page(entry.pageID)
+                let fragments: [PDFTextFragment]
+                do {
+                    let page = try await reader.text(n)
+                    if entries.count == 1, entry.ranges.count == 1, let range = entry.ranges.first {
+                        let resolved = try resolveRange(range, on: page, target: target)
+                        fragments = resolved.fragments
+                        pieces.append(resolved.text)
+                    } else {
+                        fragments = try page.passage(utf16: entry.ranges)
+                        pieces += fragments.map(\.text)
+                    }
+                }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw unavailable }
+                let bounds = CGRect(origin: .zero, size: sizes[n - 1])
+                for fragment in fragments {
+                    budget -= fragment.quads.count
+                    guard budget >= 0 else { throw unavailable }
+                    for quad in fragment.quads {
+                        let points = quad.points
+                        let rect = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                            .intersection(bounds)
+                        guard !rect.isEmpty else { continue }
+                        if focus == nil { focus = rect }
+                        highlights[n, default: []].append(points)
+                    }
+                }
+                guard highlights[n] != nil else { throw unavailable }
+            }
+            let segmented = try? PDFTextSegmenter(passages: pieces, hasOCR: false).text()
+            guard target.matches(pieces.joined(separator: "\n")) || segmented.map(target.matches) == true else {
+                throw unavailable
+            }
+        default: throw unavailable
+        }
+        guard let first else { throw unavailable }
+        return Self(data: data, sizes: sizes, page: first, focus: focus, highlights: highlights)
+    }
+
+    /// Older selection copying collapsed repeated characters sharing a
+    /// single glyph. It also joined raised note numbers to following CJK text.
+    /// Apply those rules solely to the digest input, never to page text or quads.
+    private static func legacySelection(_ fragment: PDFTextFragment, on page: PDFReadingPage) -> String? {
+        let bytes = Array(fragment.text.utf8)
+        var value = ""
+        var cursor = 0
+        for cluster in page.clusters where cluster.utf8.overlaps(fragment.utf8) {
+            let lower = cluster.utf8.lowerBound - fragment.utf8.lowerBound
+            let upper = cluster.utf8.upperBound - fragment.utf8.lowerBound
+            guard lower >= cursor, upper <= bytes.count else { return nil }
+            let token = String(decoding: bytes[lower..<upper], as: UTF8.self)
+            let gap = String(decoding: bytes[cursor..<lower], as: UTF8.self)
+            if !(gap == " " && !value.isEmpty && value.utf8.count <= 4 && value.allSatisfy(\.isNumber)
+                 && token.first.map(ReaderTranslationText.isCJK) == true) {
+                value += gap
+            }
+            if cluster.quads.count == 1, token.utf8.count > 1 {
+                var previous: Character?
+                for character in token {
+                    if character != previous { value.append(character) }
+                    previous = character
+                }
+            } else {
+                value += token
+            }
+            cursor = upper
+        }
+        value += String(decoding: bytes[cursor...], as: UTF8.self)
+        return value == fragment.text ? nil : value
+    }
+
+    /// Existing single-range citations can use a different inferred word gap
+    /// or content order. Never relocate to another page or a repeated phrase.
+    static func resolveRange(_ range: Range<Int>, on page: PDFReadingPage, target: ReaderAICitationTarget)
+        throws -> (fragments: [PDFTextFragment], text: String) {
+        let unavailable = ReaderAINoteCitationError.passageUnavailable
+        if let direct = try? page.passage(utf16: [range]), let fragment = direct.first {
+            let value = fragment.text
+            if target.matches(value) { return (direct, value) }
+            if let legacy = legacySelection(fragment, on: page), target.matches(legacy) {
+                return (direct, legacy)
+            }
+            if let segmented = try? PDFTextSegmenter(passages: [value], hasOCR: false).text(),
+               target.matches(segmented) { return (direct, segmented) }
+        }
+        try Task.checkCancellation()
+        guard (4...512).contains(range.count), page.text.utf16.count <= 64_000 else { throw unavailable }
+        let source = page.text as NSString
+        // Only retry overlap handling where a single glyph actually spans
+        // several characters. Avoid rescanning all glyphs for each offset.
+        let bytes = Array(page.text.utf8)
+        var joined = IndexSet()
+        for cluster in page.clusters where cluster.quads.count == 1 && cluster.utf8.count > 1 {
+            let token = String(decoding: bytes[cluster.utf8], as: UTF8.self)
+            guard token.count > 1 else { continue }
+            let index = page.text.utf8.index(page.text.startIndex, offsetBy: cluster.utf8.lowerBound)
+            let start = index.utf16Offset(in: page.text)
+            joined.insert(integersIn: start..<(start + token.utf16.count))
+        }
+        var match: (Range<Int>, String)?
+        for legacy in [false, true] {
+            // Project the separator before a dotted leader and the line break
+            // after a stand-alone footnote number back to the older offsets.
+            var removed = IndexSet()
+            if legacy {
+                let pattern = #"(?<=[^\s.]) (?=\.(?: \.)+)|(?m)(?<=^\d)\n(?=\S)"#
+                let regex = try NSRegularExpression(pattern: pattern)
+                for gap in regex.matches(in: page.text, range: NSRange(location: 0, length: source.length)) {
+                    removed.insert(gap.range.location)
+                }
+                if removed.isEmpty { continue }
+            }
+            var offsets = (0..<source.length).filter { !removed.contains($0) }
+            let projected = legacy ? String(decoding: offsets.map { source.character(at: $0) }, as: UTF16.self) : page.text
+            let text = projected as NSString
+            offsets.append(source.length)
+            let lower = max(0, range.lowerBound - 256)
+            let upper = min(text.length - range.count, range.lowerBound + 256)
+            guard lower <= upper else { continue }
+            for start in lower...upper {
+                if start % 32 == 0 { try Task.checkCancellation() }
+                let span = NSRange(location: start, length: range.count)
+                guard let indices = Range(span, in: projected) else { continue }
+                let value = String(projected[indices])
+                let verified: String
+                if target.matches(value) {
+                    verified = value
+                } else if !legacy, joined.intersects(integersIn: start..<NSMaxRange(span)),
+                          let fragment = try? page.passage(utf16: [start..<NSMaxRange(span)]).first,
+                          let folded = legacySelection(fragment, on: page), target.matches(folded) {
+                    verified = folded
+                } else { continue }
+                let normalized = EBookAnchor.normalize(value)
+                guard !normalized.isEmpty else { throw unavailable }
+                let whole = EBookAnchor.normalize(projected)
+                guard let first = whole.range(of: normalized),
+                      first == whole.range(of: normalized, options: .backwards) else { throw unavailable }
+                var left = start, right = NSMaxRange(span)
+                while left < right, let unit = UnicodeScalar(text.character(at: left)), unit.properties.isWhitespace { left += 1 }
+                while right > left, let unit = UnicodeScalar(text.character(at: right - 1)), unit.properties.isWhitespace { right -= 1 }
+                guard left < right else { throw unavailable }
+                let original = offsets[left]..<(offsets[right - 1] + 1)
+                if let match, original != match.0 { throw unavailable }
+                match = (original, verified)
+            }
+        }
+        guard let (original, value) = match else { throw unavailable }
+        return (try page.passage(utf16: [original]), value)
+    }
+}

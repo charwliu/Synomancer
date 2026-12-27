@@ -239,6 +239,13 @@ struct ReaderLibraryTests {
             try await checkPDFSearchDocument(URL(fileURLWithPath: CommandLine.arguments[2]), query: CommandLine.arguments[3])
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-citation-books" {
+            precondition(CommandLine.arguments.count > 2)
+            for file in CommandLine.arguments.dropFirst(2) {
+                try await checkIndependentCitations(URL(fileURLWithPath: file))
+            }
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-confirmed-navigation" {
             _ = NSApplication.shared
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -4234,9 +4241,9 @@ struct ReaderLibraryTests {
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
         try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
+        try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         if navigationOnly { return }
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
-        try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         try await checkPDFReadingEnd(source: url)
         try await checkPDFFitPreservesReadingPoint()
         checkPDFSidebarPlacement()
@@ -5393,14 +5400,57 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkIndependentCitations(_ url: URL) async throws {
+        let data = try Data(contentsOf: url)
+        let pdf = PDFDocument(data: data)!
+        let reader = try PDFReadingDocument(data: data)
+        let fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let ids = ReaderPDFAnchor.originalPages(count: pdf.pageCount)
+        var relocated = 0, verified = 0
+        for index in 0..<pdf.pageCount {
+            let page = pdf.page(at: index)!
+            let string = page.string ?? ""
+            let lines = string.split(separator: "\n")
+            guard let line = lines.max(by: { $0.count < $1.count }) else { preconditionFailure("Empty citation fixture") }
+            let sample = String(line.prefix(16))
+            let span = (string as NSString).range(of: sample)
+            let selection = page.selection(for: span)!
+            guard let saved = ReaderAIPDFCitation.capture(selection, in: pdf, fingerprint: fingerprint, pageIDs: ids)?.citation,
+                  case .pdf(_, let entries) = saved.anchor, entries.count == 1, entries[0].ranges.count == 1 else {
+                preconditionFailure("Could not create original citation on page \(index + 1)")
+            }
+            let independent = try await reader.text(index + 1)
+            let range = entries[0].ranges[0]
+            do {
+                let resolved = try ReaderCitedPDF.resolveRange(range, on: independent, target: saved)
+                precondition(saved.matches(resolved.text))
+                let expected = try await reader.geometry(index + 1).userToPage
+                let bounds = selection.bounds(for: page).applying(expected).insetBy(dx: -2, dy: -2)
+                precondition(resolved.fragments.flatMap(\.quads).contains { quad in
+                    quad.points.contains(where: bounds.contains)
+                }, "Resolved to the wrong passage")
+                if let original = try? independent.passage(utf16: [range]).first?.text, !saved.matches(original) {
+                    relocated += 1
+                }
+                verified += 1
+            } catch {
+                print("Unresolved sample citation", index + 1, sample.debugDescription, range, error)
+            }
+        }
+        print("Verified independent PDF citations", verified, "of", pdf.pageCount, "adjusted offsets", relocated)
+        precondition(verified == pdf.pageCount)
+    }
+
+    @MainActor
     private static func checkCitedPDFViewport(source: URL, firstLine: CGRect, laterLine: CGRect,
                                               scanRegion: CGRect) async throws {
         guard let document = PDFDocument(url: source), let textPage = document.page(at: 0),
-              let scanPage = document.page(at: 1),
+              document.page(at: 1) != nil,
               let selection = textPage.selection(for: NSRange(location: 0, length: textPage.numberOfCharacters)) else {
             preconditionFailure("The PDF citation test requires both fixture pages")
         }
-        let fingerprint = String(repeating: "a", count: 64)
+        let bytes = try Data(contentsOf: source)
+        let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount)
         guard let captured = ReaderAIPDFCitation.capture(selection, in: document, fingerprint: fingerprint,
                                                         pageIDs: pageIDs)?.citation,
@@ -5413,35 +5463,74 @@ struct ReaderLibraryTests {
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        func nativePDF(in view: NSView) -> ReaderPDFNavigationView? {
-            if let pdf = view as? ReaderPDFNavigationView { return pdf }
-            return view.subviews.lazy.compactMap(nativePDF).first
-        }
-        func open(_ target: ReaderAICitationTarget) async throws -> ReaderPDFNavigationView {
-            let hosted = try ReaderCitedPDFView(document: document, fingerprint: fingerprint, pages: pageIDs, target: target)
+        func open(_ target: ReaderAICitationTarget, page: Int, region: CGRect, marked: Bool) async throws {
+            let citation = try await ReaderCitedPDF.open(file: source, fingerprint: fingerprint, pages: pageIDs, target: target)
+            precondition(citation.page == page && (citation.highlights[page] != nil) == marked)
+            let geometry = try await PDFReadingDocument(data: bytes).geometry(page)
+            let goal = region.applying(geometry.userToPage)
+            precondition(citation.focus?.intersects(goal) == true)
+            var visible: CGRect?
+            // The standalone host test links only the text module. Draw its fixture
+            // using the reference renderer. The MVG client exercises real page images.
+            let hosted = ReaderCitedPDFView(citation: citation, image: { index, width in
+                guard let provider = CGDataProvider(data: bytes as CFData),
+                      let sourcePage = CGPDFDocument(provider)?.page(at: index),
+                      let image = CGContext(data: nil, width: 720, height: 1100, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                    throw ReaderAINoteCitationError.invalidFile
+                }
+                image.setFillColor(gray: 1, alpha: 1)
+                image.fill(CGRect(x: 0, y: 0, width: 720, height: 1100))
+                image.drawPDFPage(sourcePage)
+                return image.makeImage()!
+            }, onVisible: { visible = $0 })
             let host = NSHostingView(rootView: hosted)
             window.contentView = host
             window.orderFrontRegardless()
-            for _ in 0..<100 {
-                if let pdf = nativePDF(in: host), !pdf.isRestoringReadingPage { return pdf }
-                try await Task.sleep(for: .milliseconds(20))
+            for _ in 0..<100 where visible == nil { try await Task.sleep(for: .milliseconds(20)) }
+            precondition(visible?.intersects(goal) == true, "Expected the cited region in the visible viewport")
+            try await Task.sleep(for: .milliseconds(60))
+            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            var yellow = 0
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       color.redComponent > color.blueComponent + 0.16 && color.greenComponent > color.blueComponent + 0.12 {
+                        yellow += 1
+                    }
+                }
             }
-            preconditionFailure("The cited PDF did not confirm its viewport")
+            precondition((yellow > 5) == marked, "Wrong citation highlight")
         }
-
-        let text = try await open(captured)
-        precondition(text.isReadingPageVisible(textPage, region: firstLine))
-        precondition(text.currentSelection == nil && text.highlightedSelections?.first?.string == selection.string)
-
+        try await open(captured, page: 1, region: firstLine, marked: true)
         let ocr = ReaderAICitationTarget(label: "Scanned page", anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[1],
                                                                               regions: [scanRegion]), text: "Scanned region")
-        let scan = try await open(ocr)
-        precondition(scan !== text && scan.isReadingPageVisible(scanPage, region: scanRegion) && scan.currentSelection == nil)
-
+        try await open(ocr, page: 2, region: scanRegion, marked: true)
         let position = ReaderAICitationTarget(label: "Page location", anchor: .pdfPosition(fingerprint: fingerprint,
                                                 pageID: pageIDs[0], rect: laterLine), text: "")
-        let pageOnly = try await open(position)
-        precondition(pageOnly !== scan && pageOnly.isReadingPageVisible(textPage, region: laterLine) && pageOnly.currentSelection == nil)
+        try await open(position, page: 1, region: laterLine, marked: false)
+        let continuation = ReaderAICitationTarget(label: "Cross-page scan",
+            anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[0], regions: [firstLine]),
+            text: "OCR", ocrContinuation: [.init(pageID: pageIDs[1], regions: [scanRegion])])
+        let cross = try await ReaderCitedPDF.open(file: source, fingerprint: fingerprint, pages: pageIDs, target: continuation)
+        precondition(cross.page == 1 && cross.highlights.count == 2 && cross.highlights[2]?.count == 1)
+        let repeated = ReaderAICitationTarget(label: "Repeated", anchor: .pdf(fingerprint: fingerprint,
+            pages: [.init(pageID: pageIDs[0], ranges: [2..<17])]), text: "the copper lamp")
+        do {
+            _ = try await ReaderCitedPDF.open(file: source, fingerprint: fingerprint, pages: pageIDs, target: repeated)
+            preconditionFailure("Relocated a repeated quote")
+        } catch ReaderAINoteCitationError.passageUnavailable {}
+        let bad = ReaderAICitationTarget(label: "Tampered", anchor: captured.anchor, text: "different")
+        do {
+            _ = try await ReaderCitedPDF.open(file: source, fingerprint: fingerprint, pages: pageIDs, target: bad)
+            preconditionFailure("Accepted an incorrect passage digest")
+        } catch ReaderAINoteCitationError.passageUnavailable {}
+        do {
+            _ = try await ReaderCitedPDF.open(file: source, fingerprint: String(repeating: "0", count: 64),
+                                              pages: pageIDs, target: captured)
+            preconditionFailure("Accepted an incorrect file fingerprint")
+        } catch ReaderAINoteCitationError.invalidFile {}
         print("Hosted read-only PDF citations confirmed the first text line, scanned region and position-only target")
     }
 
