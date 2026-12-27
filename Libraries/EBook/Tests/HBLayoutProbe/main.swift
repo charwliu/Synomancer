@@ -40,6 +40,7 @@ private struct Book: LayoutPublication {
             let html = """
             <html xmlns="http://www.w3.org/1999/xhtml"><body>
             <p>Latin 中文 <ruby>東京<rt>とうきょう</rt></ruby> 한글 العربية</p>
+            <p>لا سلام لَا السَّلَامُ عَلَيْكُمْ</p>
             <p><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mn>1</mn></math></p>
             </body></html>
             """

@@ -4469,6 +4469,35 @@ extension LayoutTests {
         XCTAssertEqual(bounds.maxX, selection.maxX, accuracy: 2)
     }
 
+    func testHBArabicLigatureAndMarkSelections() throws {
+        let size = CGSize(width: 500, height: 300)
+        for word in ["لا", "سلام", "لَا", "السَّلَامُ", "عَلَيْكُمْ", "السَّلَامُ عَلَيْكُمْ"] {
+            let book = try LayoutBook(["<p>Latin \(word) end</p>"])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: .harfBuzz)))
+            let data = try SystemPageRenderer().pdfData(for: layout)
+            let document = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(document.page(at: 0))
+            let text = try XCTUnwrap(page.string)
+            let range = (text as NSString).range(of: word, options: .literal)
+            XCTAssertNotEqual(range.location, NSNotFound, text)
+            guard range.location != NSNotFound else { continue }
+            let selected = try XCTUnwrap(page.selection(for: range))
+            let matches = document.findString(word, withOptions: [])
+            XCTAssertEqual(matches.count, 1, word)
+            let expected = layout.selectionRects(for: 6..<(6 + word.utf16.count), onPage: 0)
+                .reduce(CGRect.null) { $0.union($1) }
+            try checkPDFInk(page, size: size, in: expected)
+            for selection in [selected, try XCTUnwrap(matches.first)] {
+                XCTAssertEqual(selection.string, word)
+                let rect = selection.bounds(for: page)
+                XCTAssertEqual(rect.minX, expected.minX, accuracy: 2, word)
+                XCTAssertEqual(rect.maxX, expected.maxX, accuracy: 2, word)
+                XCTAssertEqual(size.height - rect.midY, expected.midY, accuracy: 4, word)
+            }
+        }
+    }
+
     func testHBSearchablePDF() throws {
         let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
         let size = CGSize(width: 500, height: 300)

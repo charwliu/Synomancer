@@ -101,21 +101,43 @@ public struct HBFonts: FontResources {
         faces[id]?.graphicsFont()
     }
 
-    /// Quartz may omit contextual Arabic glyphs from ToUnicode. Resolve the
-    /// source letter through cmap, keeping ligatures and marked clusters intact.
+    /// A zero-width directional boundary for PDF readers that attach an
+    /// initial nonspacing mark in visual order to the preceding Latin text.
     @_spi(PDFText)
-    public func arabicPDFGlyph(for range: GraphicsCore.TextRange, in id: FontID) -> (id: GlyphID, advanceInEm: Double)? {
+    public static var pdfRightToLeftMark: (font: CGFont, glyph: CGGlyph)? {
+        guard let fonts = try? HBSystemFonts.shared.fonts(for: "\u{200F}", families: ["Arial", "Tahoma"]) else { return nil }
+        for face in fonts.ordered {
+            var glyph: hb_codepoint_t = 0
+            if hb_font_get_nominal_glyph(face.font, 0x200F, &glyph) != 0,
+               hb_font_get_glyph_h_advance(face.font, glyph) == 0,
+               let id = CGGlyph(exactly: glyph), id != 0, let font = face.graphicsFont() {
+                return (font, id)
+            }
+        }
+        return nil
+    }
+
+    /// Resolve the logical source of a joined Arabic cluster before GSUB.
+    /// Quartz cannot infer the original letters from contextual forms alone.
+    @_spi(PDFText)
+    public func arabicPDFGlyphs(for range: GraphicsCore.TextRange, in id: FontID)
+        -> [(id: CGGlyph, advanceInEm: Double)]? {
         guard let face = faces[id], let span = try? range.source.convert(range, to: .utf8).bounds,
-              (2...4).contains(span.count) else { return nil }
+              span.count >= 2 else { return nil }
         let text = range.source.text
         let start = text.utf8.index(text.utf8.startIndex, offsetBy: span.lowerBound)
-        let scalar = text.unicodeScalars[start]
-        guard scalar.utf8.count == span.count, scalar.properties.isAlphabetic,
-              hb_unicode_script(hb_unicode_funcs_get_default(), scalar.value) == HB_SCRIPT_ARABIC else { return nil }
-        var glyph: hb_codepoint_t = 0
-        guard hb_font_get_nominal_glyph(face.font, scalar.value, &glyph) != 0, glyph != 0 else { return nil }
-        let advance = Double(hb_font_get_glyph_h_advance(face.font, glyph)) / face.scale
-        return advance > 0 ? (GlyphID(glyph), advance) : nil
+        let end = text.utf8.index(start, offsetBy: span.count)
+        let scalars = text.unicodeScalars[start..<end]
+        guard let first = scalars.first, first.properties.isAlphabetic,
+              hb_unicode_script(hb_unicode_funcs_get_default(), first.value) == HB_SCRIPT_ARABIC else { return nil }
+        var result: [(CGGlyph, Double)] = []
+        for scalar in scalars {
+            var glyph: hb_codepoint_t = 0
+            guard hb_font_get_nominal_glyph(face.font, scalar.value, &glyph) != 0, let id = CGGlyph(exactly: glyph), id != 0 else { return nil }
+            let advance = Double(hb_font_get_glyph_h_advance(face.font, glyph)) / face.scale
+            result.append((id, advance))
+        }
+        return result
     }
 
     public func face(_ id: FontID) throws -> FontFace {

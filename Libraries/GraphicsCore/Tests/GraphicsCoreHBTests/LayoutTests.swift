@@ -33,6 +33,33 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(justified.mapping.coverage, input)
     }
 
+    func testArabicPDFClusterSourceOrder() throws {
+        let file = URL(fileURLWithPath: "/System/Library/Fonts/GeezaPro.ttc")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Requires Geeza Pro") }
+        let fonts = try HBFonts(files: [file])
+        let source = TextIndexMap("🙂لا سَّ")
+        let input = try source.range(2..<source.text.utf16.count, in: .utf16)
+        for unit in [TextIndexUnit.utf8, .utf16, .unicodeScalar] {
+            let blob = try fonts.shape(source.convert(input, to: unit), request: request())
+            let mapping = try XCTUnwrap(blob.mapping)
+            let ligature = try XCTUnwrap(mapping.clusters.first { $0.source.bounds.lowerBound == mapping.coverage.bounds.lowerBound })
+            XCTAssertEqual(ligature.glyphRange.count, 1)
+            let id = blob.runs[ligature.runIndex].font
+            let letters = try XCTUnwrap(fonts.arabicPDFGlyphs(for: ligature.source, in: id))
+            XCTAssertEqual(letters.count, 2)
+            let marked = try XCTUnwrap(mapping.clusters.last { $0.source.bounds.upperBound == mapping.coverage.bounds.upperBound })
+            let marks = try XCTUnwrap(fonts.arabicPDFGlyphs(for: marked.source, in: id))
+            XCTAssertEqual(marks.count, 3)
+            XCTAssertTrue(marks.dropFirst().allSatisfy { $0.advanceInEm == 0 })
+            let lam = try XCTUnwrap(fonts.arabicPDFGlyphs(for: whole("ل"), in: id)?.first)
+            let alef = try XCTUnwrap(fonts.arabicPDFGlyphs(for: whole("ا"), in: id)?.first)
+            XCTAssertEqual(letters.map { $0.id }, [lam.id, alef.id])
+            let reversedMarks = try XCTUnwrap(fonts.arabicPDFGlyphs(for: whole("سَّ"), in: id))
+            XCTAssertEqual(marks.dropFirst().map { $0.id }, reversedMarks.dropFirst().reversed().map { $0.id })
+            XCTAssertNil(try fonts.arabicPDFGlyphs(for: whole("Latin"), in: id))
+        }
+    }
+
     func testPDFUsesSelectedFaceOfEmbeddedCollection() throws {
         let file = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
         guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Requires Helvetica") }

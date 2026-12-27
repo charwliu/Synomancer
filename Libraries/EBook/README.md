@@ -32,6 +32,8 @@ Tests/verify-hb-renderers.sh release
 
 绘制验证需要 Metal 设备和 Poppler 的 `pdftotext`，逐页比较系统绘制与 Metal 默认字形位置量化模式，检查 PDF 页数和页面尺寸，并验证中文、阿拉伯语整词和曲线路径文字的提取。HB 轮廓图集在两个轴上都按 1/4 设备像素取整，单轴误差最多为 1/8 像素。传入 `quantizeHB: false` 可保留精确位置。
 
+横排阿拉伯语的 PDF 可见轮廓仍由 HB 绘制。隐藏文字层将连字和组合附标还原为源字符，按字形簇的光标边界和排版宽度定位。混排边界若以零宽附标开始，且系统字体能提供零宽的 U+200F，导出时会添加该方向标记，防止阅读器把附标归到前面的拉丁文字。验证带附标的词序时使用 `pdftotext` 默认模式，`-raw` 会按 PDF 内容流顺序拆分双向文字。
+
 脚本默认运行多语言正文、Ruby、公式和固定版式 SVG 用例。设置 `EBOOK_REAL_PROFILE_DIR` 可追加该目录中 `English.epub` 和 `Chinese.epub` 的指定样章。设置 `EBOOK_WHERE_MONEY_IS_FIXTURE` 可追加解包样书的索引章节。未配置样书时只运行内置用例。
 
 ### 双后端产品

@@ -34,5 +34,10 @@ with tempfile.TemporaryDirectory() as folder:
         text = subprocess.check_output(["pdftotext", "-raw", pdf, "-"], text=True)
         if not text.strip() or any(word not in text for word in expected.get(pdf.name, [])):
             sys.exit(f"PDF text extraction failed for {pdf.name}")
+        if pdf.name == "sample.xhtml.pdf":
+            # Poppler's raw mode emits visual-order fragments around combining marks.
+            logical = subprocess.check_output(["pdftotext", pdf, "-"], text=True)
+            if "لا سلام لَا السَّلَامُ عَلَيْكُمْ" not in logical:
+                sys.exit("Arabic ligatures or combining marks lost in PDF text")
         print(f"Verified PDF text in {pdf.name}")
 PY
