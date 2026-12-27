@@ -30418,26 +30418,26 @@ struct ReaderLibraryTests {
         let circle = "xyr=percent:50,50,20"
         let triangle = "xyn=pixel:100,250,350,250,180,550"
         let named = "id=translated-art"
-        let region = EBookPageRegion(percent)!.normalized(in: pageSize)!
-        let clipped = EBookPageRegion(pixels)!.normalized(in: pageSize)!
+        let region = EBookPageRegion(percent)!.normalized(in: pageSize.bookSize)!.platformRect
+        let clipped = EBookPageRegion(pixels)!.normalized(in: pageSize.bookSize)!.platformRect
         let circularRegion = CGRect(x: 0.3, y: 0.25, width: 0.4, height: 0.5)
         let polygonalRegion = CGRect(x: 0.1, y: 0.3125, width: 0.25, height: 0.375)
         let namedRegion = CGRect(x: 0.08, y: 0.53125, width: 0.22, height: 0.0625)
-        precondition(EBookPageRegion(circle)?.normalized(in: pageSize) == circularRegion)
-        precondition(EBookPageRegion("xyr=pixel:500,400,200")?.normalized(in: pageSize) == circularRegion)
-        precondition(EBookPageRegion("xyr=1000,800,200")?.normalized(in: pageSize) ==
+        precondition(EBookPageRegion(circle)?.normalized(in: pageSize.bookSize)?.platformRect == circularRegion)
+        precondition(EBookPageRegion("xyr=pixel:500,400,200")?.normalized(in: pageSize.bookSize)?.platformRect == circularRegion)
+        precondition(EBookPageRegion("xyr=1000,800,200")?.normalized(in: pageSize.bookSize)?.platformRect ==
                      CGRect(x: 0.8, y: 0.75, width: 0.2, height: 0.25))
-        precondition(EBookPageRegion("xyr=1150,950,200")?.normalized(in: pageSize) == nil)
-        precondition(EBookPageRegion(triangle)?.normalized(in: pageSize) == polygonalRegion)
-        precondition(EBookPageRegion("xyn=percent:10,31.25,35,31.25,18,68.75")?.normalized(in: pageSize) == polygonalRegion)
-        precondition(EBookPageRegion("xyn=900,950,1100,1100,1150,650")?.normalized(in: pageSize) == nil)
-        let clippedPolygon = EBookPageRegion("xyn=900,400,1100,400,900,600")!.normalized(in: pageSize)!
+        precondition(EBookPageRegion("xyr=1150,950,200")?.normalized(in: pageSize.bookSize)?.platformRect == nil)
+        precondition(EBookPageRegion(triangle)?.normalized(in: pageSize.bookSize)?.platformRect == polygonalRegion)
+        precondition(EBookPageRegion("xyn=percent:10,31.25,35,31.25,18,68.75")?.normalized(in: pageSize.bookSize)?.platformRect == polygonalRegion)
+        precondition(EBookPageRegion("xyn=900,950,1100,1100,1150,650")?.normalized(in: pageSize.bookSize)?.platformRect == nil)
+        let clippedPolygon = EBookPageRegion("xyn=900,400,1100,400,900,600")!.normalized(in: pageSize.bookSize)!.platformRect
         precondition(abs(clippedPolygon.minX - 0.9) < 1e-6 && abs(clippedPolygon.maxX - 1) < 1e-6 &&
                      abs(clippedPolygon.minY - 0.5) < 1e-6 && abs(clippedPolygon.maxY - 0.75) < 1e-6)
         precondition(region == CGRect(x: 0.65, y: 0.2, width: 0.2, height: 0.25))
         precondition(clipped == CGRect(x: 0.83, y: 0.75, width: 0.17, height: 0.25))
-        precondition(EBookPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize) == clipped)
-        precondition(EBookPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize) == nil)
+        precondition(EBookPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize.bookSize)?.platformRect == clipped)
+        precondition(EBookPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize.bookSize)?.platformRect == nil)
         for malformed in ["xywh=1,2,3", "xywh=0,0,0,3", "xywh=-1,0,2,3", "xywh=percent:90,0,20,3",
                           "xywh=other:0,0,2,3", "xywh=0,0,99999999999999999999999999999999,1",
                           "xyr=0,0,0", "xyr=0,0,10,10", "xyn=0,0,10,10", "xyn=percent:0,0,101,0,10,10"] {
@@ -30525,7 +30525,7 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == count + 1)
             if let expected {
-                precondition(writes.last?.pagePoint == EBookPageRegion.center(of: expected))
+                precondition(writes.last?.pagePoint == EBookPageRegion.center(of: expected.bookRect))
             }
         }
         try await present({ session.tapLink(link, on: initialLayout, point: nil) }, region: region, verifyPartial: true)
@@ -30557,7 +30557,7 @@ struct ReaderLibraryTests {
         session.navigate("location", session.outline.first { $0.label == "Missing SVG region" }!.href!)
         for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.positionError != nil && session.presentation == circularPresentation && writes.count == circularWrites)
-        let rasterRegion = EBookPageRegion(raster)!.normalized(in: pageSize)!
+        let rasterRegion = EBookPageRegion(raster)!.normalized(in: pageSize.bookSize)!.platformRect
         try await present({ session.navigate("location", session.outline.first { $0.label == "Raster panel" }!.href!) },
                           region: rasterRegion)
         precondition(writes.last?.resource == "cover.png" && session.layout?.chapter.imagePage?.path == "cover.png")
@@ -30709,7 +30709,7 @@ struct ReaderLibraryTests {
         func arrive(_ title: String, at selector: String, after action: () -> Void, line: UInt = #line) async throws {
             let previous = session.presentation
             let count = writes.count
-            let region = EBookPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600))!
+            let region = EBookPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600).bookSize)!.platformRect
             action()
             for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
             precondition(session.presentation != previous && writes.count == count, line: line)
@@ -30718,7 +30718,7 @@ struct ReaderLibraryTests {
                          session.layout!.showsFixedRegion(region, onPage: session.pageIndex, in: visible), line: line)
             session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
-            precondition(writes.count == count + 1 && writes.last?.pagePoint == EBookPageRegion.center(of: region)
+            precondition(writes.count == count + 1 && writes.last?.pagePoint == EBookPageRegion.center(of: region.bookRect)
                          && session.progress?.chapterID == item(title).id, line: line)
         }
         try await arrive("Shared artwork", at: shared) { jump("Preview artwork") }
@@ -31234,7 +31234,7 @@ struct ReaderLibraryTests {
         precondition(focused == CGRect(x: 365.0 / 600, y: 210.0 / 400, width: 90.0 / 600, height: 70.0 / 400))
         let fittedViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
         precondition(session.layout!.showsFixedRegion(focused, onPage: session.pageIndex, in: fittedViewport))
-        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == EBookPageRegion.center(of: focused))
+        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == EBookPageRegion.center(of: focused.bookRect))
 
         let htmlFile = try makeEPUB(in: root, name: "Unnamed fixed XHTML image", chapterMarkup: """
             <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>

@@ -2800,9 +2800,9 @@ public final class EBookLayout {
         if let id = EBookPageRegion.svgElementID(fragment),
            let element = chapter.element(withFragment: id), element.namespace == EBookMarkup.svgNamespace,
            let drawing = pages.first?.fixedDrawing, let bounds = drawing.page.graphicAnchors[element.path] {
-            return EBookPageRegion.normalized(bounds, in: drawing.page.size)
+            return EBookPageRegion.normalized(bounds.pageRect, in: drawing.page.size.pageSize).flatMap { try? GraphicsCG.rect($0) }
         }
-        return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize)
+        return EBookPageRegion(fragment)?.normalized(in: fixedAuthorSize.pageSize).flatMap { try? GraphicsCG.rect($0) }
     }
 
     /// @brief 当启用 `focusedRegion` 聚焦缩放时，返回实际缩放比例相对于基础预设缩放的等效放大倍率。

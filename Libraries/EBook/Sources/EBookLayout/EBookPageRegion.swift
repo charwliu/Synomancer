@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CoreGraphics
+import GraphicsCore
 
 /**
  * @brief 表示页面上的几何区域选择器，支持矩形（`xywh`）、圆形（`xyr`）与多边形（`xyn`）。
@@ -17,11 +17,11 @@ public struct EBookPageRegion {
      */
     private enum Shape {
         /// @brief 矩形区域。
-        case rectangle(CGRect)
+        case rectangle(Rect2D)
         /// @brief 圆形区域，包含圆心与半径。
-        case circle(center: CGPoint, radius: CGFloat)
+        case circle(center: Point2D, radius: Double)
         /// @brief 多边形区域，按顺序记录顶点坐标。
-        case polygon([CGPoint])
+        case polygon([Point2D])
     }
 
     /// @brief 解析得到的原始几何形状。
@@ -62,14 +62,14 @@ public struct EBookPageRegion {
         switch selector {
         case "xywh":
             guard numbers[2] > 0, numbers[3] > 0 else { return nil }
-            let rect = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
-            guard !percentage || (rect.maxX <= 100 + 1e-9 && rect.maxY <= 100 + 1e-9) else { return nil }
+            let rect = Rect2D(origin: .init(x: numbers[0], y: numbers[1]), size: .init(width: numbers[2], height: numbers[3]))
+            guard !percentage || (rect.origin.x + rect.size.width <= 100 + 1e-9 && rect.origin.y + rect.size.height <= 100 + 1e-9) else { return nil }
             shape = .rectangle(rect)
         case "xyr":
             guard numbers[2] > 0 else { return nil }
-            shape = .circle(center: CGPoint(x: numbers[0], y: numbers[1]), radius: numbers[2])
+            shape = .circle(center: Point2D(x: numbers[0], y: numbers[1]), radius: numbers[2])
         default:
-            shape = .polygon(stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) })
+            shape = .polygon(stride(from: 0, to: numbers.count, by: 2).map { Point2D(x: numbers[$0], y: numbers[$0 + 1]) })
         }
     }
 
@@ -100,30 +100,66 @@ public struct EBookPageRegion {
      * @param size 目标页面的逻辑尺寸。
      * @return 归一化后的页面边界框；页面尺寸无效或区域完全落在页面之外时返回 `nil`。
      */
-    public func normalized(in size: CGSize) -> CGRect? {
+    public func normalized(in size: Size2D) -> Rect2D? {
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
-        let extent = percentage ? CGSize(width: 100, height: 100) : size
-        let page = CGRect(origin: .zero, size: extent)
-        let region: CGRect
+        let extent = percentage ? Size2D(width: 100, height: 100) : size
+        let region: Rect2D
         switch shape {
         case .rectangle(let rect):
             region = rect
         case .circle(let center, let radius):
             // The percentage radius uses the page width, while the center's y uses the page height.
             let radiusY = percentage ? radius * size.width / size.height : radius
-            let dx = max(0, (center.x - page.maxX) / radius)
-            let dy = max(0, (center.y - page.maxY) / radiusY)
+            let dx = max(0, (center.x - extent.width) / radius)
+            let dy = max(0, (center.y - extent.height) / radiusY)
             guard dx * dx + dy * dy < 1 else { return nil }
             let reachX = radius * sqrt(1 - dy * dy)
             let reachY = radiusY * sqrt(1 - dx * dx)
-            region = CGRect(x: center.x - reachX, y: center.y - reachY, width: 2 * reachX, height: 2 * reachY)
+            region = Rect2D(origin: .init(x: center.x - reachX, y: center.y - reachY),
+                            size: .init(width: 2 * reachX, height: 2 * reachY))
         case .polygon(let points):
-            let polygon = CGMutablePath()
-            polygon.addLines(between: points)
-            polygon.closeSubpath()
-            region = polygon.intersection(CGPath(rect: page, transform: nil)).boundingBoxOfPath
+            guard let bounds = Self.clippedPolygon(points, in: extent) else { return nil }
+            region = bounds
         }
         return Self.normalized(region, in: extent)
+    }
+
+    // Coordinates in a media fragment are nonnegative. Clip the polygon
+    // itself against the far edges before computing its bounding rectangle.
+    private static func clippedPolygon(_ points: [Point2D], in size: Size2D) -> Rect2D? {
+        var vertices = points
+        for vertical in [true, false] {
+            let limit = vertical ? size.width : size.height
+            func component(_ p: Point2D) -> Double { vertical ? p.x : p.y }
+            guard var previous = vertices.last else { return nil }
+            var result = [Point2D]()
+            for point in vertices {
+                let a = component(previous), b = component(point)
+                if (a <= limit) != (b <= limit) {
+                    let t = (limit - a) / (b - a)
+                    result.append(.init(x: vertical ? limit : previous.x + t * (point.x - previous.x),
+                                        y: vertical ? previous.y + t * (point.y - previous.y) : limit))
+                }
+                if b <= limit { result.append(point) }
+                previous = point
+            }
+            vertices = result
+        }
+        guard vertices.count >= 3, let start = vertices.first else { return nil }
+        var left = start.x, right = left, top = start.y, bottom = top
+        var previous = start, hasArea = false
+        for point in vertices.dropFirst() {
+            left = min(left, point.x)
+            right = max(right, point.x)
+            top = min(top, point.y)
+            bottom = max(bottom, point.y)
+            if (point.x - start.x) * (previous.y - start.y) != (point.y - start.y) * (previous.x - start.x) {
+                hasArea = true
+            }
+            previous = point
+        }
+        guard hasArea else { return nil }
+        return .init(origin: .init(x: left, y: top), size: .init(width: right - left, height: bottom - top))
     }
 
     /**
@@ -133,11 +169,15 @@ public struct EBookPageRegion {
      * @param size 参考页面尺寸。
      * @return 归一化后的非空矩形；输入尺寸非法或交集为空时返回 `nil`。
      */
-    public static func normalized(_ bounds: CGRect, in size: CGSize) -> CGRect? {
+    public static func normalized(_ bounds: Rect2D, in size: Size2D) -> Rect2D? {
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
-        let rect = bounds.intersection(CGRect(origin: .zero, size: size))
-        guard !rect.isEmpty, !rect.isInfinite else { return nil }
-        return CGRect(x: rect.minX / size.width, y: rect.minY / size.height, width: rect.width / size.width, height: rect.height / size.height)
+        let x = max(0, bounds.origin.x), y = max(0, bounds.origin.y)
+        let r = min(size.width, bounds.origin.x + bounds.size.width)
+        let b = min(size.height, bounds.origin.y + bounds.size.height)
+        guard x < r, y < b, bounds.origin.x.isFinite, bounds.origin.y.isFinite,
+              bounds.size.width.isFinite, bounds.size.height.isFinite else { return nil }
+        return .init(origin: .init(x: x / size.width, y: y / size.height),
+                     size: .init(width: (r - x) / size.width, height: (b - y) / size.height))
     }
 
     /**
@@ -146,7 +186,7 @@ public struct EBookPageRegion {
      * @param region 归一化页面区域矩形。
      * @return 对应的页面中心点。
      */
-    public static func center(of region: CGRect) -> LayoutPagePoint {
-        LayoutPagePoint(x: region.midX, y: region.midY)
+    public static func center(of region: Rect2D) -> LayoutPagePoint {
+        LayoutPagePoint(x: region.origin.x + region.size.width / 2, y: region.origin.y + region.size.height / 2)
     }
 }

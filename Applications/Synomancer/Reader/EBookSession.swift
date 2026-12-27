@@ -1,3 +1,6 @@
+import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Size2D
+import struct GraphicsCore.Point2D
 import EBookLayout
 import EBookStyles
 import Observation
@@ -5,6 +8,18 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 #endif
+
+extension CGSize {
+    var bookSize: Size2D { .init(width: width, height: height) }
+}
+
+extension CGRect {
+    var bookRect: Rect2D { .init(origin: .init(x: origin.x, y: origin.y), size: size.bookSize) }
+}
+
+extension Rect2D {
+    var platformRect: CGRect { .init(x: origin.x, y: origin.y, width: size.width, height: size.height) }
+}
 
 @MainActor
 @Observable
@@ -906,7 +921,7 @@ final class EBookSession: ReaderReflowSession {
         var viewportOffset: CGPoint? {
             if let offset = spread?.geometry.focusedPanOffset { return offset }
             guard panel != nil, let region = layout.configuration.focusedRegion else { return nil }
-            return layout.imagePanOffset(for: EBookPageRegion.center(of: region), onPage: index,
+            return layout.imagePanOffset(for: EBookPageRegion.center(of: region.bookRect), onPage: index,
                                          viewport: layout.configuration.viewport)
         }
     }
@@ -1037,7 +1052,7 @@ final class EBookSession: ReaderReflowSession {
         let single = preview.layout.configuration.focusedRegion
         guard pendingJumpOrigin == nil, presentation == preview.source, let panel = preview.panel,
               let focus = preview.spreadRegion?.regions[section] ?? single else { return nil }
-        let destination = Address(section: section, point: EBookPageRegion.center(of: focus),
+        let destination = Address(section: section, point: EBookPageRegion.center(of: focus.bookRect),
                                   region: single, panel: panel, spreadRegion: preview.spreadRegion)
         rememberJumpOrigin()
         companionTask?.cancel()
@@ -1909,7 +1924,7 @@ final class EBookSession: ReaderReflowSession {
         }
         guard let parsed = EBookPageRegion(fragment),
               let size = try EBookLayout.fixedDimensions(chapter, in: package, viewport: viewport) else { return nil }
-        return parsed.normalized(in: size)
+        return parsed.normalized(in: size.bookSize)?.platformRect
     }
 
     private func resolvePanelRegion(_ target: EBookReference, in chapter: EBookChapter, companion: EBookReference?)
@@ -1950,11 +1965,11 @@ final class EBookSession: ReaderReflowSession {
             let companion: EBookChapter?
             if let spread = area.spread {
                 guard let region = spread.regions[active.spineIndex] else { return nil }
-                point = EBookPageRegion.center(of: region)
+                point = EBookPageRegion.center(of: region.bookRect)
                 companion = section == active.spineIndex ? area.companion : first
             } else {
                 guard section == active.spineIndex else { return nil }
-                point = EBookPageRegion.center(of: area.region)
+                point = EBookPageRegion.center(of: area.region.bookRect)
                 companion = nil
             }
             return (Address(section: active.spineIndex, point: point, region: area.spread == nil ? area.region : nil,
@@ -1986,7 +2001,7 @@ final class EBookSession: ReaderReflowSession {
                     return
                 }
                 guard token == session.navigationID, restoration == session.restorationID else { return }
-                destination = Address(section: index, point: EBookPageRegion.center(of: area.region),
+                destination = Address(section: index, point: EBookPageRegion.center(of: area.region.bookRect),
                                       region: area.spread == nil ? area.region : nil, panel: panel, spreadRegion: area.spread)
                 fragment = nil
                 loadedCompanion = area.companion
@@ -2420,7 +2435,7 @@ final class EBookSession: ReaderReflowSession {
             let point: ReaderPagePoint
             if let selector = target.fragment, EBookPageRegion.isSelector(selector) {
                 guard let region = layout.fixedRegion(for: selector) else { continue }
-                point = EBookPageRegion.center(of: region)
+                point = EBookPageRegion.center(of: region.bookRect)
                 hasGraphic = true
             } else if let element, let graphic = layout.fixedGraphicPoint(for: element) {
                 point = graphic
@@ -2471,7 +2486,7 @@ final class EBookSession: ReaderReflowSession {
         chapter = page.chapter
         pageIndex = 0
         if let current = address, let spread = current.spreadRegion, let region = spread.regions[section] {
-            address = Address(section: section, point: EBookPageRegion.center(of: region), panel: current.panel,
+            address = Address(section: section, point: EBookPageRegion.center(of: region.bookRect), panel: current.panel,
                               spreadRegion: spread, focusesSpreadRegion: current.focusesSpreadRegion)
         } else {
             address = Address(section: section)
@@ -2599,7 +2614,7 @@ final class EBookSession: ReaderReflowSession {
             let spreadViewport = exposure.visible.offsetBy(dx: active.minX, dy: active.minY)
             visible = spreadViewport.insetBy(dx: -1, dy: -1).contains(target)
         } else if let region = layout.configuration.focusedRegion,
-                  restore.address.point == EBookPageRegion.center(of: region) {
+                  restore.address.point == EBookPageRegion.center(of: region.bookRect) {
             visible = layout.showsFixedRegion(region, onPage: pageIndex, in: exposure.visible)
         } else if fixed {
             visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) }
