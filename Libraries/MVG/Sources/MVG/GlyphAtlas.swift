@@ -4,7 +4,6 @@ import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreGraphics
 import Foundation
-import os
 
 /// Offset-independent glyph identity. Integral scrolling reuses the same
 /// coverage. Phase is exact or quantized according to the raster mode,
@@ -25,6 +24,11 @@ struct Stamp: Sendable {
     let box: Rect2D
     let pixels: [UInt8]
     let color: Bool
+    // A native bitmap always has at least one byte. A degenerate
+    // outline may have no edges and must still clear its entire slot.
+    var edges: [SIMD4<Float>] = []
+    var needsCompute: Bool { pixels.isEmpty }
+    var storageBytes: Int { pixels.storageBytes + edges.storageBytes }
 }
 
 // A command index belongs to one immutable list. The first selected command
@@ -49,11 +53,10 @@ private struct NativeKey: Hashable {
 /// Only accessed on the renderer's preparation executor. Prepared pages own
 /// immutable copies, so eviction never invalidates already submitted UVs.
 final class GlyphAtlasCache {
-    fileprivate let pool: ResourcePool
+    private let pool: ResourcePool
     private var leases = [CPULease]()
     init(pool: ResourcePool) { self.pool = pool }
     private var stamps = [StampKey: Stamp]()
-    fileprivate func contains(_ key: StampKey) -> Bool { stamps[key] != nil }
     #if !MVG_HB_ONLY
     private var nativeLeases = [CPULease]()
     private var native = [NativeKey: NativeGlyph]()
@@ -115,7 +118,7 @@ final class GlyphAtlasCache {
     }
 
     // A large page can exhaust the stamp table in a single replay. Frozen
-    // groups own their pixels, so rolling over stamps must not evict them.
+    // groups own their data, so rolling over stamps must not evict them.
     private func clearStamps() {
         stamps.removeAll()
         leases.removeAll()
@@ -128,16 +131,16 @@ final class GlyphAtlasCache {
         let stamp = try make()
         misses += 1
         let limit = min(24 << 20, pool.budget.cpuBytes / 8)
-        guard stamp.pixels.count <= limit else { return stamp }
-        if bytes + stamp.pixels.count > limit || stamps.count >= 32768 {
+        guard stamp.storageBytes <= limit else { return stamp }
+        if bytes + stamp.storageBytes > limit || stamps.count >= 32768 {
             clearStamps()
         }
         // A cache entry is optional. Do not evict a pinned plan to retain a stamp.
-        guard let lease = try? pool.retainCPU(stamp.pixels.storageBytes + MemoryLayout<StampKey>.stride)
+        guard let lease = try? pool.retainCPU(stamp.storageBytes + MemoryLayout<StampKey>.stride)
         else { return stamp }
         leases.append(lease)
         stamps[key] = stamp
-        bytes += stamp.pixels.count
+        bytes += stamp.storageBytes
         return stamp
     }
 }
@@ -159,7 +162,7 @@ struct AtlasPage: Sendable {
     let color: Bool
     var storageBytes: Int {
         stamps.reduce(stamps.storageBytes + indices.storageBytes + instances.storageBytes) {
-            $0 + $1.pixels.storageBytes
+            $0 + $1.storageBytes
         }
     }
     var bufferLength: Int { instances.count * MemoryLayout<GlyphInstance>.stride }
@@ -183,6 +186,7 @@ final class AtlasBuilder {
 
     fileprivate func add(_ stamp: Stamp, key: StampKey, at box: Rect2D, tint: SIMD4<Float>) throws -> Bool {
         guard stamp.color == color, instances.count < 65536 else { return false }
+        if let first = stamps.first, first.needsCompute != stamp.needsCompute { return false }
         let w = Int(box.width), h = Int(box.height)
         guard w <= Self.side, h <= Self.side else { throw MVGError.capacityExceeded }
         let index: Int
@@ -232,64 +236,6 @@ extension PageReplay {
         textures.append(.atlas(page))
     }
 
-    private enum AtlasSource {
-        case outline(RecordedPath)
-        case bitmap(GlyphBitmap)
-        #if !MVG_HB_ONLY
-        case native(NativeGlyph)
-        #endif
-
-        var bounds: Rect2D {
-            switch self {
-            case .outline(let path): path.bounds
-            case .bitmap(let glyph): glyph.boundsInEm
-            #if !MVG_HB_ONLY
-            case .native(let glyph): glyph.bounds
-            #endif
-            }
-        }
-
-        var isColor: Bool {
-            switch self {
-            case .outline: false
-            case .bitmap(let glyph): glyph.isColor
-            #if !MVG_HB_ONLY
-            case .native(let glyph): glyph.color
-            #endif
-            }
-        }
-
-        func draw(in context: CGContext) throws {
-            switch self {
-            case .outline(let outline):
-                context.setFillColor(gray: 1, alpha: 1)
-                context.addPath(outline.cgPath)
-                context.fillPath()
-            case .bitmap(let bitmap):
-                let rect = bitmap.boundsInEm
-                context.translateBy(x: 0, y: rect.minY + rect.maxY)
-                context.scaleBy(x: 1, y: -1)
-                context.draw(bitmap.image, in: try GraphicsCG.rect(rect))
-            #if !MVG_HB_ONLY
-            case .native(let glyph):
-                glyph.draw(in: context)
-            #endif
-            }
-        }
-    }
-
-    private func outlineSource(_ outline: RecordedPath?, key: GlyphKey, local: Affine2D,
-                               plan: PagePlan, run: RecordedRun) throws -> AtlasSource {
-        if let outline { return .outline(outline) }
-        let scale = max(hypot(local.a, local.b), hypot(local.c, local.d))
-        guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
-            throw MVGError.capacityExceeded
-        }
-        let value = try bitmap(key, size: em, plan: plan, fonts: run.lease)
-        guard value.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
-        return .bitmap(value)
-    }
-
     func atlasGlyphs(_ run: RecordedRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
                      plan: PagePlan, indices: [Int]?) throws {
         guard run.stroke == nil, case .solid(let ink) = brush, state.blend == .normal
@@ -318,36 +264,36 @@ extension PageReplay {
                                     raster: options.textRasterization, aa: options.textAntialiasing)
             let outline = plan.outlines[key]
             if outline?.path.isEmpty == true { continue }
-            let source: AtlasSource
+            let alpha = state.fill * ink.value.w
+            let tint = SIMD4(ink.value.x * alpha, ink.value.y * alpha, ink.value.z * alpha, alpha)
             #if !MVG_HB_ONLY
             if options.textRasterization == .nativeBitmap {
-                source = .native(try atlasCache.bounds(for: key, domain: domain, run: run))
-            } else {
-                source = try outlineSource(outline, key: key, local: local, plan: plan, run: run)
-            }
-            #else
-            source = try outlineSource(outline, key: key, local: local, plan: plan, run: run)
-            #endif
-            let inkBox = source.bounds.applying(local)
-            let box = inkBox.integral.insetBy(dx: -2, dy: -2)
-            let dest = box.offsetBy(dx: origin.x, dy: origin.y)
-            guard !dest.intersection(canvas).isEmpty else { continue }
-            let alpha = state.fill * ink.value.w
-            let coverage = SIMD4(ink.value.x * alpha, ink.value.y * alpha, ink.value.z * alpha, alpha)
-            if batchPageOutlines, let outline,
-               box.width <= 96, box.height <= 96 {
-                outlineBatch.items.append(.init(key: identity, destination: dest, tint: coverage,
-                                                job: .init(path: outline, box: box, local: local)))
-                if outlineBatch.items.count == OutlineBatch.limit { try flushOutlines() }
+                let glyph = try atlasCache.bounds(for: key, domain: domain, run: run)
+                let box = glyph.bounds.applying(local).integral.insetBy(dx: -2, dy: -2)
+                let dest = box.offsetBy(dx: origin.x, dy: origin.y)
+                guard !dest.intersection(canvas).isEmpty else { continue }
+                let stamp = try atlasCache.stamp(identity) {
+                    try Stamp.rasterize(box: box, local: local, color: glyph.color) { glyph.draw(in: $0) }
+                }
+                try place(stamp, identity, dest, stamp.color ? SIMD4(repeating: state.fill) : tint)
                 continue
             }
-            try flushOutlines()
-            let stamp = try atlasCache.stamp(identity) {
-                try Stamp.rasterize(box: box, local: local, color: source.isColor) { context in
-                    try source.draw(in: context)
-                }
+            #endif
+            guard let outline else {
+                // Embedded strikes are images already. Keep their draw in
+                // paint order, even if a previous group owns the image slot.
+                flushAtlas()
+                groupHasBitmap = true
+                try glyphs(run, brush: brush, state: state, matrix: matrix, plan: plan, indices: [i])
+                continue
             }
-            try place(stamp, identity, dest, stamp.color ? SIMD4(repeating: state.fill) : coverage)
+            let box = outline.bounds.applying(local).integral.insetBy(dx: -2, dy: -2)
+            let dest = box.offsetBy(dx: origin.x, dy: origin.y)
+            guard !dest.intersection(canvas).isEmpty else { continue }
+            let stamp = try atlasCache.stamp(identity) {
+                try Stamp.vector(outline, box: box, local: local)
+            }
+            try place(stamp, identity, dest, tint)
         }
     }
 
@@ -359,39 +305,9 @@ extension PageReplay {
             atlasBuilder = builder
         }
     }
-
-    // Preserve painter order and cache accounting. Workers share immutable
-    // outlines and own their bitmap contexts.
-    func flushOutlines() throws {
-        guard !outlineBatch.items.isEmpty else { return }
-        defer { outlineBatch.items.removeAll(keepingCapacity: true) }
-        let items = outlineBatch.items
-        var jobs = [OutlineBatch.Job]()
-        var slots = [StampKey: Int](minimumCapacity: items.count)
-        jobs.reserveCapacity(items.count)
-        var area = 0
-        for item in items where !atlasCache.contains(item.key) && slots[item.key] == nil {
-            slots[item.key] = jobs.count
-            var job = item.job
-            if items.count >= 16, item.key.raster == .quarterPixelAtlas {
-                job.shape = outlineBatch.shape(for: item.key, path: job.path, pool: atlasCache.pool)
-            }
-            jobs.append(job)
-            area += Int(item.job.box.width * item.job.box.height)
-        }
-        let ready = try OutlineBatch.render(jobs, area: area, pool: atlasCache.pool)
-        defer { withExtendedLifetime(ready?.lease) {} }
-        for item in items {
-            try Task.checkCancellation()
-            let stamp = try atlasCache.stamp(item.key) {
-                if let ready, let slot = slots[item.key] { return ready.stamps[slot] }
-                return try item.job.render()
-            }
-            try place(stamp, item.key, item.destination, item.tint)
-        }
-    }
 }
 
+#if !MVG_HB_ONLY
 private extension Stamp {
     static func rasterize(box: Rect2D, local: Affine2D, color: Bool,
                           draw: (CGContext) throws -> Void) throws -> Stamp {
@@ -416,153 +332,4 @@ private extension Stamp {
         return Stamp(box: box, pixels: pixels, color: color)
     }
 }
-
-struct OutlineBatch {
-    static let limit = 256
-    struct Item {
-        let key: StampKey
-        let destination: Rect2D
-        let tint: SIMD4<Float>
-        let job: Job
-    }
-    var items = [Item]()
-
-    // Cache only the untransformed outline. StampKey still distinguishes
-    // every transform and phase. This table dies with the page replay.
-    private var shapes = [GlyphKey: Shape]()
-    private var domain: UUID?
-    private var shapeBytes = 0
-
-    mutating func shape(for key: StampKey, path: RecordedPath, pool: ResourcePool) -> Shape? {
-        if domain != key.domain {
-            shapes.removeAll(keepingCapacity: true)
-            domain = key.domain
-            shapeBytes = 0
-        }
-        if let entry = shapes[key.glyph] { return entry }
-        let cost = path.path.storageBytes + 256
-        guard shapes.count < 1024, cost <= min(4 << 20, pool.budget.cpuBytes / 16) - shapeBytes,
-              let lease = try? pool.retainCPU(cost) else { return nil }
-        shapeBytes += cost
-        let shape = Shape(lease: lease)
-        shapes[key.glyph] = shape
-        return shape
-    }
-
-    final class Shape: Sendable {
-        private let lease: CPULease
-        private let cached = OSAllocatedUnfairLock<CGPath?>(uncheckedState: nil)
-        init(lease: CPULease) { self.lease = lease }
-        func resolve(_ path: RecordedPath) -> CGPath {
-            cached.withLockUnchecked { value in
-                if let value { return value }
-                let original = path.cgPath
-                let result = original.copy() ?? original
-                value = result
-                return result
-            }
-        }
-    }
-
-    // Reuse the original RGBA rasterizer at the bottom-left of a worker-local
-    // surface. Only those rows are cleared and copied into each independent R8 stamp.
-    private struct Coverage {
-        static let side = 96
-        let context: CGContext
-        let base: UnsafeMutableRawPointer
-        init?() {
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let ctx = CGContext(data: nil, width: Self.side, height: Self.side, bitsPerComponent: 8,
-                    bytesPerRow: Self.side * 4, space: space,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  let data = ctx.data else { return nil }
-            context = ctx
-            base = data
-            ctx.setFillColor(gray: 1, alpha: 1)
-        }
-
-        func draw(_ job: Job) throws -> Stamp {
-            let box = job.box
-            guard let w = Int(exactly: box.width), let h = Int(exactly: box.height),
-                  (1...Self.side).contains(w), (1...Self.side).contains(h) else { return try job.render() }
-            let bytes = base.advanced(by: 4 * Self.side * (Self.side - h))
-            memset(bytes, 0, 4 * Self.side * h)
-            context.saveGState()
-            defer { context.restoreGState() }
-            context.translateBy(x: -box.minX, y: box.maxY)
-            context.scaleBy(x: 1, y: -1)
-            context.concatenate(try GraphicsCG.transform(job.local))
-            context.addPath(job.shape?.resolve(job.path) ?? job.path.cgPath)
-            context.fillPath()
-            let pixels = [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
-                for row in 0..<h {
-                    let src = UnsafeRawBufferPointer(start: bytes + row * 4 * Self.side, count: 4 * w)
-                    for col in 0..<w { dst[row * w + col] = src[col * 4 + 3] }
-                }
-                count = w * h
-            }
-            return Stamp(box: box, pixels: pixels, color: false)
-        }
-    }
-
-    struct Job: Sendable {
-        let path: RecordedPath
-        let box: Rect2D
-        let local: Affine2D
-        var shape: Shape? = nil
-
-        func render() throws -> Stamp {
-            try Stamp.rasterize(box: box, local: local, color: false) { context in
-                context.setFillColor(gray: 1, alpha: 1)
-                context.addPath(path.cgPath)
-                context.fillPath()
-            }
-        }
-    }
-
-    static func render(_ jobs: [Job], area: Int, pool: ResourcePool) throws -> (stamps: [Stamp], lease: CPULease)? {
-        guard jobs.count >= 16 else { return nil }
-        let workers = min(6, ProcessInfo.processInfo.activeProcessorCount, jobs.count / 8)
-        // Account for pending R8 coverage and one RGBA scratch bitmap per worker.
-        let bytes = area + workers * 96 * 96 * 4 + jobs.count * MemoryLayout<Stamp>.stride
-        guard workers > 1, let lease = try? pool.retainCPU(bytes) else { return nil }
-        try Task.checkCancellation()
-        // Complex outlines vary widely in cost. Claim small ranges dynamically,
-        // keeping the scratch bitmap per worker and publishing in input order.
-        let chunks = max(workers, jobs.count / 6)
-        let results = OSAllocatedUnfairLock(initialState: (
-            next: workers, parts: [Result<[Stamp], Error>?](repeating: nil, count: chunks)))
-        let usesCoverage = jobs.contains { $0.shape != nil }
-        DispatchQueue.concurrentPerform(iterations: workers) { worker in
-            let scratch = usesCoverage ? Coverage() : nil
-            var chunk = worker
-            while chunk < chunks {
-                let start = jobs.count * chunk / chunks
-                let end = jobs.count * (chunk + 1) / chunks
-                let part = Result {
-                    try jobs[start..<end].map { job in
-                        if let scratch, job.shape != nil { return try scratch.draw(job) }
-                        return try job.render()
-                    }
-                }
-                let completed = chunk
-                chunk = results.withLock { state in
-                    state.parts[completed] = part
-                    defer { state.next += 1 }
-                    return state.next
-                }
-            }
-        }
-        try Task.checkCancellation()
-        let ordered = try results.withLock { state in
-            var stamps = [Stamp]()
-            stamps.reserveCapacity(jobs.count)
-            for i in 0..<chunks {
-                guard let part = state.parts[i] else { throw MVGError.invalidState }
-                stamps += try part.get()
-            }
-            return stamps
-        }
-        return (ordered, lease)
-    }
-}
+#endif

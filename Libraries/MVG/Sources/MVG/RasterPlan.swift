@@ -53,7 +53,7 @@ struct Surface: Sendable {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: floating ? (renderTarget || halfPrecision ? .rgba16Float : .rgba32Float) : .rgba8Unorm,
                                                         width: width, height: height, mipmapped: false)
         d.usage = upload == nil ? [.shaderRead, .shaderWrite] : .shaderRead
-        if coverageOnly { d.pixelFormat = .r8Unorm; d.usage = .shaderRead }
+        if coverageOnly { d.pixelFormat = .r8Unorm; d.usage = [.shaderRead, .shaderWrite] }
         if renderTarget { d.usage = [.shaderRead, .renderTarget] }
         d.storageMode = .shared
         return d
@@ -132,7 +132,6 @@ struct RasterPlan: Sendable {
             let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
-            replay.batchPageOutlines = directText && local.textRasterization.usesOutlineAtlas
             try replay.record(page)
             if directText, !wide, part == sample,
                let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {

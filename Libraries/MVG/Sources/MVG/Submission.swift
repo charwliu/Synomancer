@@ -97,6 +97,7 @@ final class Submission: @unchecked Sendable {
             markSubmitted()
             let failed = success ? work.reduce(UInt32(0)) { $0 | $1.overflowMask } : 0
             if success {
+                for item in work { item.publishGlyphs() }
                 trace?.completed(start: command.gpuStartTime, end: command.gpuEndTime, overflow: failed)
             }
             if !success { finish(.failed, error: .gpuFailure) }

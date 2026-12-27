@@ -19,6 +19,7 @@ struct AtlasBinding {
     let positions: [SIMD2<Int>]
     let owner: ResidentGlyphSheet?
     var instances: ResidentInstances?
+    var jobs = [Int]()
 
     static func upload(_ stamp: Stamp, at pos: SIMD2<Int>, to texture: any MTLTexture) {
         let w = Int(stamp.box.width), h = Int(stamp.box.height)
@@ -31,14 +32,16 @@ struct AtlasBinding {
     // AtlasBuilder validated this input order against the transient extent.
     static func transient(_ page: AtlasPage, texture: any MTLTexture) throws -> Self {
         var shelf = Shelf()
-        let positions = try page.stamps.map { stamp in
+        var jobs = [Int]()
+        let positions = try page.stamps.enumerated().map { i, stamp in
             guard let p = shelf.place(stamp, width: page.width, height: page.height)
             else { throw MVGError.capacityExceeded }
-            upload(stamp, at: p, to: texture)
+            if stamp.needsCompute { jobs.append(i) }
+            else { upload(stamp, at: p, to: texture) }
             return p
         }
         MVGFrameTrace.current?.atlas(hits: 0, misses: 0, bytes: page.stamps.reduce(0) { $0 + $1.pixels.count })
-        return .init(texture: texture, positions: positions, owner: nil)
+        return .init(texture: texture, positions: positions, owner: nil, jobs: jobs)
     }
 }
 
@@ -73,7 +76,12 @@ final class ResidentGlyphSheet {
     init?(device: any MTLDevice, pool: ResourcePool, page: AtlasPage) {
         let height = page.color && page.height <= 512 ? 512 : 1024
         let d = Surface(width: 1024, height: height, coverageOnly: !page.color).descriptor
-        d.usage = .shaderRead
+        if page.stamps.first?.needsCompute == true {
+            d.storageMode = .private
+            d.usage = [.shaderRead, .shaderWrite]
+        } else {
+            d.usage = .shaderRead
+        }
         let size = device.heapTextureSizeAndAlign(descriptor: d).size
         guard size <= pool.budget.gpuBytes / 8,
               let metadata = try? pool.retainCPU(4096 * 64), pool.pinAtlas(size) else { return nil }
@@ -91,6 +99,12 @@ final class ResidentGlyphSheet {
     deinit { pool.releasePinned(charge) }
 
     private let instanceLock = NSLock()
+    // A writable sheet has no other readers. Keep all its UVs private
+    // until the producing submission completes, even for external queues.
+    private var pending = false
+    var ready: Bool { instanceLock.withLock { !pending } }
+    func publish() { instanceLock.withLock { pending = false } }
+
     private var buffers = [UUID: ResidentInstances]()
     private var order = [UUID]()
     private var bufferedBytes = 0
@@ -111,7 +125,8 @@ final class ResidentGlyphSheet {
     }
 
     func bind(_ page: AtlasPage, writable: Bool) -> AtlasBinding? {
-        guard color == page.color else { return nil }
+        guard color == page.color, ready,
+              page.stamps.first?.needsCompute == (texture.storageMode == .private) else { return nil }
         if let cached = instanceLock.withLock({ buffers[page.id] }) {
             return .init(texture: texture, positions: [], owner: self, instances: cached)
         }
@@ -127,15 +142,18 @@ final class ResidentGlyphSheet {
             missing.append(i)
         }
         var bytes = 0
+        var jobs = [Int]()
         for i in missing {
             let stamp = page.stamps[i]
-            AtlasBinding.upload(stamp, at: positions[i], to: texture)
+            if stamp.needsCompute { jobs.append(i) }
+            else { AtlasBinding.upload(stamp, at: positions[i], to: texture) }
             slots[stamp.id] = positions[i]
             bytes += stamp.pixels.count
         }
+        if !jobs.isEmpty { instanceLock.withLock { pending = true } }
         shelf = next
         MVGFrameTrace.current?.atlas(hits: 0, misses: 0, bytes: bytes)
-        return .init(texture: texture, positions: positions, owner: self)
+        return .init(texture: texture, positions: positions, owner: self, jobs: jobs)
     }
 }
 
@@ -147,6 +165,11 @@ final class ResidentGlyphCache: @unchecked Sendable {
 
     func bind(_ page: AtlasPage, device: any MTLDevice, pool: ResourcePool) -> AtlasBinding? {
         lock.withLock {
+            // Failed or abandoned producers never publish. Once the last
+            // work reference drops, retire their sheets without reading them.
+            for i in sheets.indices.reversed() where isKnownUniquelyReferenced(&sheets[i]) && !sheets[i].ready {
+                sheets.remove(at: i)
+            }
             // Prefer an existing complete match before duplicating any stamps.
             for extend in [false, true] {
                 for i in sheets.indices.reversed() {

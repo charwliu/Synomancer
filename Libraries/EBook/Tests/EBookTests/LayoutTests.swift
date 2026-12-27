@@ -2003,9 +2003,15 @@ extension LayoutTests {
                             .encode, .wait, .commitCPU, .submitToGPU, .gpu, .gpuToCallback, .resume]
                         let details = stages.map { "\($0.rawValue)=\(timings[$0] ?? 0)" }.joined(separator: " ")
                         print("Matched \(id) step=\(step) ms=\(elapsed) shared=\(engine.statistics.sharedImages) " +
-                              "hits=\(counts.hits) misses=\(counts.misses) starts=\(trace.queueStarts) " + details)
+                              "hits=\(counts.hits) misses=\(counts.misses) computed=\(trace.computedGlyphs) starts=\(trace.queueStarts) " + details)
                         XCTAssertEqual(counts.submissions, 1)
-                        if step > 0 { XCTAssertEqual(trace.queueStarts, 0) }
+                        XCTAssertEqual(counts.atlasBytes, 0)
+                        if step > 0 {
+                            XCTAssertEqual(trace.queueStarts, 0)
+                            XCTAssertEqual(trace.computedGlyphs, 0)
+                        } else {
+                            XCTAssertGreaterThan(trace.computedGlyphs, 0)
+                        }
                         XCTAssertGreaterThan(trace.directGlyphBatches, 0)
                         if step == 0 {
                             XCTAssertGreaterThan(counts.misses, 0)

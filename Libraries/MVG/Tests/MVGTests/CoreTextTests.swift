@@ -381,7 +381,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testResidentAtlasIncrementalUploadAndTrim() async throws {
+    func testResidentAtlasIncrementalComputeAndTrim() async throws {
         let renderer = try MVGRenderer()
         let provider = CoreTextFontProvider()
         func draw(_ word: String) async throws -> (Int, [UInt8]) {
@@ -390,7 +390,8 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
             let output = try await MVGFrameTrace.$current.withValue(trace) {
                 try await renderer.renderOutput(list, options: request())
             }
-            return (trace.counters.atlasBytes, pixels(output.texture))
+            XCTAssertEqual(trace.counters.atlasBytes, 0)
+            return (trace.computedGlyphs, pixels(output.texture))
         }
         let first = try await draw("A")
         let partial = try await draw("AB")
@@ -404,6 +405,26 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let cold = try await draw("AB")
         XCTAssertEqual(cold.0, first.0 + partial.0)
         XCTAssertTrue(cold.1 == reused.1)
+    }
+
+    func testAbandonedAtlasDoesNotPublishCoverage() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let renderer = try MVGRenderer(device: device)
+        let list = try recordLine(text("Book"), provider: CoreTextFontProvider())
+        let compiled = try await renderer.compile(list)
+        let prepared = try await renderer.prepare(compiled, options: request())
+        let work = try XCTUnwrap(prepared.storage as? PreparedWork)
+        let target = try XCTUnwrap(device.makeTexture(descriptor: work.plan.output.descriptor))
+        let command = try XCTUnwrap(queue.makeCommandBuffer())
+        let ticket = try renderer.encode(prepared, into: target, commandBuffer: command)
+        try ticket.abandon()
+        let trace = MVGFrameTrace()
+        let output = try await MVGFrameTrace.$current.withValue(trace) {
+            try await renderer.renderOutput(list, options: request())
+        }
+        XCTAssertGreaterThan(trace.computedGlyphs, 0)
+        XCTAssertTrue(pixels(output.texture).contains { $0 > 0 })
     }
 
     func testAtlasTransientBudgetFallback() async throws {

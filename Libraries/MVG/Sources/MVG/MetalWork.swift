@@ -86,6 +86,11 @@ struct AllocationPlan {
         for atlas in plan.atlases {
             let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
             try add(aligned(bytes))
+            let length = atlas.page.computeLength
+            if length > 0 {
+                guard length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
+                try add(aligned(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size))
+            }
         }
         var scratch = [Arena]()
         var tables = [Surface]()
@@ -110,6 +115,9 @@ struct AllocationPlan {
 /// All allocations, uploads and pipeline checks precede the first encoder.
 /// No command buffer is retained by its own completion record.
 final class MetalWork: @unchecked Sendable {
+    private let coverage: [GlyphCompute]
+    func publishGlyphs() { for sheet in residentSheets { sheet.publish() } }
+
     private let residentSheets: [ResidentGlyphSheet]
     private let residentInstances: [ResidentInstances]
     let glyphBuffers: [any MTLBuffer]
@@ -170,6 +178,7 @@ final class MetalWork: @unchecked Sendable {
         }
         if target == nil && output.allocatedSize > allocation.outputBytes { throw MVGError.capacityExceeded }
         var sources = [Int: any MTLTexture]()
+        var raster = [GlyphCompute]()
         var owners = [ResidentGlyphSheet]()
         var retained = [ResidentInstances]()
         var glyphs = [any MTLBuffer]()
@@ -181,6 +190,11 @@ final class MetalWork: @unchecked Sendable {
             }
             if let owner = binding.owner { owners.append(owner) }
             sources[atlas.source] = binding.texture
+            if !binding.jobs.isEmpty {
+                let batch = try GlyphCompute(device: device, page: page, binding: binding)
+                try charge(batch.buffer.allocatedSize)
+                raster.append(batch)
+            }
             if let cached = binding.instances {
                 MVGFrameTrace.current?.instances(buffered: page.instances.count)
                 retained.append(cached)
@@ -205,6 +219,7 @@ final class MetalWork: @unchecked Sendable {
             glyphs.append(buffer)
         }
         residentInstances = retained
+        coverage = raster
         residentSheets = owners
         textures = try plan.surfaces.enumerated().map { index, surface in
             try sources[index] ?? make(surface)
@@ -264,6 +279,17 @@ final class MetalWork: @unchecked Sendable {
 
     func encode(_ plan: RasterPlan, allocation: AllocationPlan, command: any MTLCommandBuffer,
                 pipelines: inout Pipelines) throws {
+        if !coverage.isEmpty {
+            let state = try pipelines.coverageState()
+            guard let encoder = command.makeComputeCommandEncoder() else { throw MVGError.gpuFailure }
+            encoder.label = "MVG glyph coverage"
+            encoder.setComputePipelineState(state)
+            for batch in coverage {
+                batch.encode(encoder)
+                MVGFrameTrace.current?.rasterized(batch.count)
+            }
+            encoder.endEncoding()
+        }
         func begin(_ target: any MTLTexture, _ clear: RGBA) throws -> any MTLRenderCommandEncoder {
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target

@@ -12,6 +12,7 @@ import os
     }
 
     private struct State {
+        var rasterized = 0
         var direct = 0
         var queueStarts = 0
         var commitTime: Double?
@@ -75,6 +76,9 @@ import os
             }
         }
     }
+
+    public var computedGlyphs: Int { state.withLock { $0.rasterized } }
+    func rasterized(_ count: Int) { state.withLock { $0.rasterized += count } }
 
     func atlas(hits: Int, misses: Int, bytes: Int) {
         state.withLock {

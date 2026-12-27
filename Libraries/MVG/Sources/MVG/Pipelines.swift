@@ -29,6 +29,15 @@ struct Pipelines {
         return state
     }
 
+    mutating func coverageState() throws -> MTLComputePipelineState {
+        let name = "glyph_coverage"
+        if let state = states[name] { return state }
+        guard let function = glyphLibrary?.makeFunction(name: name) else { throw VectorError.missingKernel(name) }
+        let state = try function.device.makeComputePipelineState(function: function)
+        states[name] = state
+        return state
+    }
+
     mutating func atlasState(format: MTLPixelFormat) throws -> MTLRenderPipelineState {
         if let state = glyphPipelines[format] { return state }
         guard let library = glyphLibrary else { throw VectorError.missingKernel("glyph_atlas") }

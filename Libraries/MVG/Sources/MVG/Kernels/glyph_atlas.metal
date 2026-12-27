@@ -53,3 +53,59 @@ fragment float4 tile_fragment(float4 position [[position]], texture2d<float, acc
     float3 encoded = select(1.055f * pow(p3, float3(1.0f/2.4f)) - 0.055f, 12.92f * p3, p3 <= 0.0031308f);
     return float4(encoded * c.a, c.a);
 }
+
+// Clip a directed segment to one scanline. Return the left and
+// right intersections and the signed height of the trapezoid.
+inline float3 glyph_span(float4 e, float y) {
+    float low = max(y, min(e.y, e.w));
+    float high = min(y + 1.0f, max(e.y, e.w));
+    if (low >= high) return 0.0f;
+    float2 x = e.x + (float2(low, high) - e.y) * ((e.z - e.x) / (e.w - e.y));
+    return float3(min(x.x, x.y), max(x.x, x.y), e.w > e.y ? high - low : low - high);
+}
+
+// Exact integral of clamp(x, 0, 1) across a linear segment. Opposite
+// contours subtract, and a reflection reverses every sign together.
+inline float glyph_area(float3 span, float col) {
+    float a = span.x - col, b = span.y - col;
+    float l = saturate(a), r = saturate(b);
+    float trapezoid = (l + r) * 0.5f;
+    if ((l == a && r == b) || l == r) return span.z * trapezoid;
+    return span.z * ((r - l) * trapezoid + max(b - 1.0f, 0.0f)) / (b - a);
+}
+
+// Two uint4 records per slot, followed by float4 directed line segments.
+// One SIMD group clips a batch of edges together, then broadcasts only
+// the edges crossing this row to all its pixels.
+kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
+                           texture2d<float, access::write> atlas [[texture(0)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           uint2 lane [[thread_position_in_threadgroup]],
+                           uint width [[threads_per_simdgroup]]) {
+    uint4 rect = data[2 * group.x];
+    uint2 range = data[2 * group.x + 1].xy;
+    uint row = group.y * 4 + lane.y;
+    if (row >= rect.w) return;
+    uint end = range.x + range.y;
+    for (uint x = 0; x < rect.z; x += 32) {
+        uint col = x + lane.x;
+        float area = 0.0f;
+        if (width == 32) {
+            for (uint base = range.x; base < end; base += 32) {
+                uint i = base + lane.x;
+                float3 span = i < end ? glyph_span(as_type<float4>(data[i]), float(row)) : float3(0);
+                uint mask = simd_sum(span.z != 0.0f ? (1u << lane.x) : 0u);
+                while (mask) {
+                    area += glyph_area(simd_shuffle(span, ushort(ctz(mask))), float(col));
+                    mask &= mask - 1;
+                }
+            }
+        } else {
+            for (uint i = range.x; i < end; ++i) {
+                float3 span = glyph_span(as_type<float4>(data[i]), float(row));
+                if (span.z != 0.0f) area += glyph_area(span, float(col));
+            }
+        }
+        if (col < rect.z) atlas.write(float4(saturate(abs(area))), rect.xy + uint2(col, row));
+    }
+}

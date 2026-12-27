@@ -75,8 +75,7 @@ final class PageReplay {
     let wide: Bool
     let atlasCache: GlyphAtlasCache
     var atlasBuilder: AtlasBuilder?
-    var batchPageOutlines = false
-    var outlineBatch = OutlineBatch()
+    var groupHasBitmap = false
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
@@ -153,14 +152,14 @@ final class PageReplay {
         func finishInstances() throws {
             guard let key = pending else { return }
             if !replayed {
-                try flushOutlines()
                 flushAtlas()
-                // No non-text operation may enter this range.
                 let pages = textures[start...].compactMap { source -> AtlasPage? in
                     if case .atlas(let page) = source { return page }
                     return nil
                 }
-                atlasCache.store(pages, for: key)
+                // A group with embedded strikes also contains image draws.
+                if !groupHasBitmap { atlasCache.store(pages, for: key) }
+                groupHasBitmap = false
             }
             pending = nil
             replayed = false
