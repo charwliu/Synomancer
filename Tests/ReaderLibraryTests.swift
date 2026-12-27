@@ -196,6 +196,34 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBChapterJumps(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-catalog" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = ReaderLibrary(root: root.appending(path: "Catalog"))
+            let plain = try makeSourcePDF(in: root, "Original.pdf", text: "Page one", more: ["Page two"],
+                permissions: [kCGPDFContextTitle: "书名", kCGPDFContextAuthor: "Author"])
+            let book = try await library.importBook(from: plain)
+            precondition(book.title == "书名" && book.author == "Author" && book.coverPreview != nil)
+            precondition(book.nativePDFInkGeometryAdopted == true && book.nativePDFShapeGeometryAdopted == true)
+            let links = root.appending(path: "Links.pdf")
+            try makeLinkedPDF().write(to: links)
+            let linked = try await library.importBook(from: links)
+            precondition(linked.nativePDFDrawingAnnotationsAdopted == true)
+            let locked = try makeSourcePDF(in: root, "Locked.pdf", text: "Private",
+                permissions: [kCGPDFContextUserPassword: "test-user", kCGPDFContextOwnerPassword: "test-owner"])
+            let privateBook = try await library.importBook(from: locked)
+            precondition(privateBook.requiresPassword && privateBook.pdfEncrypted == true && privateBook.coverPreview == nil)
+            try await checkEncryptedPDFCoverPreviews(root: root.appending(path: "Protected"), unencrypted: plain)
+            try await checkOriginalPDFDrawings(in: root)
+            for path in CommandLine.arguments.dropFirst(2) {
+                let url = URL(fileURLWithPath: path)
+                let sample = try await library.importBook(from: url)
+                precondition(sample.coverPreview != nil && sample.nativePDFAnnotationVersion != nil)
+            }
+            print("PDF catalog, metadata, links, encryption and authored annotations passed")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-grid-library" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -8420,7 +8448,10 @@ struct ReaderLibraryTests {
                 _ = try await library.saveReadingPDF(edited, book: item, revisionID: "stale", pageCount: 1)
                 preconditionFailure("Accepted a stale revision")
             } catch ReaderFailure.pdfRevisionChanged {}
-            let inPlace = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1)
+            let baseline = try await library.independentPDFData(book: item, original: target)
+            precondition(baseline == original)
+            let inPlace = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1,
+                                                         replacing: baseline)
             precondition(inPlace == nil)
             let saved = try Data(contentsOf: target)
             precondition(saved == edited)
@@ -8439,7 +8470,16 @@ struct ReaderLibraryTests {
             }
             note.contents = "Second edit"
             let second = try expect(document.dataRepresentation())
-            _ = try await library.saveReadingPDF(second, book: item, revisionID: nil, pageCount: 1)
+            let fixedBase = try await library.file(for: item)
+            let reopenedData = try await library.independentPDFData(book: item, original: fixedBase)
+            precondition(reopenedData == edited)
+            do {
+                _ = try await library.saveReadingPDF(second, book: item, revisionID: nil, pageCount: 1,
+                                                     replacing: baseline)
+                preconditionFailure("Stale independent editor overwrote a newer save")
+            } catch ReaderFailure.pdfRevisionChanged {}
+            _ = try await library.saveReadingPDF(second, book: item, revisionID: nil, pageCount: 1,
+                                                 replacing: reopenedData)
             let updated = try Data(contentsOf: target)
             precondition(updated == second)
             try original.write(to: target, options: .atomic)

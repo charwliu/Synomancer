@@ -740,7 +740,7 @@ struct ReaderPDFView: View {
     }
 
     @ViewBuilder private var independentEditorButton: some View {
-        Toggle("Open Unrevised PDFs as Independent File Copies", isOn: $openIndependentCopy)
+        Toggle("Open Unrevised PDFs in the Independent Viewer", isOn: $openIndependentCopy)
             .help("Applies on the next open. Library annotations and reading progress remain separate.")
         Button("Edit File Copy in Independent PDF Viewer") {
             if let url = document?.documentURL {

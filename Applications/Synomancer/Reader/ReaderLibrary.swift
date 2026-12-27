@@ -761,7 +761,7 @@ actor ReaderLibrary {
             guard try Self.detectFormat(file, size: book.bytes) == book.format
             else { throw ReaderBackupError.invalidArchive }
             if book.format == .pdf {
-                guard let document = PDFDocument(url: file), document.isLocked || document.pageCount > 0
+                guard let document = PDFCatalogSource(url: file)
                 else { throw ReaderBackupError.invalidArchive }
                 if document.isEncrypted || document.isLocked { encryptedPDFs.insert(book.id) }
             }
@@ -1458,14 +1458,14 @@ actor ReaderLibrary {
     }
 
     private func prepareCatalogBook(at file: URL, filename: String, fingerprint: String, size: Int64,
-                                    partition: UUID, external: Bool, requireNew: Bool) async throws -> (ReaderBook, PDFDocument?) {
+                                    partition: UUID, external: Bool, requireNew: Bool) async throws -> (ReaderBook, PDFCatalogSource?) {
         try Task.checkCancellation()
         guard partitionRevision == partition else { throw ReaderFailure.cloudAccountChanged }
         let format = try Self.detectFormat(file, size: size)
-        let originalPDF: PDFDocument?
+        let originalPDF: PDFCatalogSource?
         let metadata: ReaderPublicationMetadata?
         if format == .pdf {
-            guard let document = PDFDocument(url: file), document.isLocked || document.pageCount > 0 else {
+            guard let document = PDFCatalogSource(url: file) else {
                 throw ReaderFailure.invalidFormat
             }
             originalPDF = document
@@ -1495,12 +1495,8 @@ actor ReaderLibrary {
                 book.requiresPassword = document.isLocked
                 book.pdfEncrypted = document.isEncrypted || document.isLocked
                 if !document.isLocked {
-                    let attributes = document.documentAttributes
-                    let cover = !document.isEncrypted && document.allowsCopying
-                        ? document.page(at: 0)?.pageRef.flatMap(Self.pdfCover) : nil
-                    book.applyPublicationMetadata(.init(title: attributes?[PDFDocumentAttribute.titleAttribute] as? String,
-                                                        author: attributes?[PDFDocumentAttribute.authorAttribute] as? String,
-                                                        coverPreview: cover))
+                    book.applyPublicationMetadata(.init(title: document.title, author: document.author,
+                                                        coverPreview: document.cover.flatMap(Self.pdfCover)))
                 }
             }
         }
@@ -1607,7 +1603,7 @@ actor ReaderLibrary {
               book.generation == scope, book.removedAt == nil, book.format == .pdf,
               book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
                 || book.nativePDFShapeGeometryAdopted != true,
-              let document = PDFDocument(url: source) else { return nil }
+              let document = PDFCatalogSource(url: source) else { return nil }
         return try database.transaction {
             try adoptOriginalPDFAnnotations(from: document, in: &book, database: database)
             guard book.nativePDFDrawingAnnotationsAdopted == true, book.nativePDFInkGeometryAdopted == true else { return nil }
@@ -1616,13 +1612,20 @@ actor ReaderLibrary {
         }
     }
 
-    private func adoptOriginalPDFAnnotations(from document: PDFDocument, in book: inout ReaderBook,
+    private func adoptOriginalPDFAnnotations(from source: PDFCatalogSource, in book: inout ReaderBook,
                                              database: ReaderDatabase) throws {
         let adoptGeometry = book.nativePDFShapeGeometryAdopted != true
         let adoptDrawings = book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
-        guard adoptDrawings || adoptGeometry,
-              document.allowsCommenting,
-              document.pageCount <= ReaderPDFRevision.maximumPages, !ReaderPDFEditing.isProtected(document) else { return }
+        guard adoptDrawings || adoptGeometry, !source.isEncrypted, !source.isLocked,
+              source.pageCount <= ReaderPDFRevision.maximumPages else { return }
+        if try source.containsOnlyLinks() {
+            recordCompletedAnnotationImport(in: &book)
+            return
+        }
+        guard let document = PDFDocument(url: source.url), document.pageCount == source.pageCount else {
+            throw ReaderFailure.invalidFormat
+        }
+        guard document.allowsCommenting, !ReaderPDFEditing.isProtected(document) else { return }
         let inkOnly = book.nativePDFDrawingAnnotationsAdopted == true
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
@@ -1651,6 +1654,10 @@ actor ReaderLibrary {
                 }
             }
         }
+        recordCompletedAnnotationImport(in: &book)
+    }
+
+    private func recordCompletedAnnotationImport(in book: inout ReaderBook) {
         book.nativePDFAnnotationVersion = ReaderPDFAnnotations.originalVersion
         book.nativePDFDrawingAnnotationsAdopted = true
         book.nativePDFInkGeometryAdopted = true
@@ -1700,12 +1707,44 @@ actor ReaderLibrary {
         return base
     }
 
+    // The library reads its immutable base for citations. The independent file
+    // editor must instead resume the last verified output written to disk.
+    func independentPDFData(book: ReaderBook, original: URL) throws -> Data {
+        let current = try offlineBook(book.generation, partition: partitionRevision)
+        guard current.format == .pdf, current.pdfRevisionID == nil else { throw ReaderFailure.pdfRevisionChanged }
+        let saved = try pdfWriteback(current)
+        let source = try saved.map { _ in try pdfSaveSource(current) }
+        defer { withExtendedLifetime(source) {} }
+        let url = source?.url ?? original
+        let expected = saved?.output ?? ReaderFileIdentity(current)
+        try ReaderBookFolder.validateFile(url)
+        // The URL can outlive an atomic replacement. Measure and hash the same
+        // open file instead of consulting the URL's cached resource values.
+        guard expected.isValid else { throw ReaderBookFolder.Failure.fileChanged }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var data = Data()
+        while let part = try input.read(upToCount: 1 << 20), !part.isEmpty {
+            try Task.checkCancellation()
+            guard data.count + part.count <= expected.bytes else { throw ReaderBookFolder.Failure.fileChanged }
+            data.append(part)
+        }
+        guard Self.pdfIdentity(data) == expected else { throw ReaderBookFolder.Failure.fileChanged }
+        return data
+    }
+
+    private static func pdfIdentity(_ bytes: Data) -> ReaderFileIdentity {
+        ReaderFileIdentity(fingerprint: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+                           bytes: Int64(bytes.count))
+    }
+
     func saveReadingPDF(_ data: Data, book: ReaderBook, revisionID: String?, pageCount: Int,
-                        destination: URL? = nil) throws -> URL? {
+                        destination: URL? = nil, replacing baseline: Data? = nil) throws -> URL? {
         let current = try offlineBook(book.generation, partition: partitionRevision)
         guard current.pdfRevisionID == revisionID else { throw ReaderFailure.pdfRevisionChanged }
         guard current.format == .pdf, pageCount > 0, data.count <= Self.maximumBookSize,
-              let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount == pageCount else {
+              let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
+              pdf.isUnlocked, pdf.numberOfPages == pageCount else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let directory = try pdfSaveDirectory(current)
@@ -1714,8 +1753,8 @@ actor ReaderLibrary {
         defer { withExtendedLifetime((source, target)) {} }
         let replacesOriginal = target.url.standardizedFileURL.resolvingSymlinksInPath()
             == source.url.standardizedFileURL.resolvingSymlinksInPath()
-        let output = ReaderFileIdentity(fingerprint: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
-                                        bytes: Int64(data.count))
+        let output = Self.pdfIdentity(data)
+        let expected = baseline.map(Self.pdfIdentity)
         let record = directory.appending(path: "saved.json")
         let base = directory.appending(path: "original.pdf")
         guard target.url.standardizedFileURL.resolvingSymlinksInPath() != base.standardizedFileURL.resolvingSymlinksInPath()
@@ -1731,6 +1770,7 @@ actor ReaderLibrary {
                 }
                 let previous = try pdfWriteback(current)
                 let original = ReaderFileIdentity(current)
+                if let expected, expected != (previous?.output ?? original) { throw ReaderFailure.pdfRevisionChanged }
                 try Self.verifyBookFile(url, previous?.output ?? original)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 if previous == nil && !FileManager.default.fileExists(atPath: base.path) {
@@ -2692,12 +2732,12 @@ actor ReaderLibrary {
     }
 
     private static func validateRevisionPDF(_ stage: URL, revision: ReaderPDFRevision) throws {
-        guard let document = PDFDocument(url: stage), !document.isEncrypted,
-              document.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
+        guard let source = PDFCatalogSource(url: stage), !source.isEncrypted, !source.isLocked,
+              source.pageCount == revision.pages.count else { throw ReaderFailure.invalidCloudData }
         let manifest = revision.embeddedAnnotations ?? []
         if !manifest.isEmpty {
             let order = ReaderPDFPageOrder(revision.pages)
-            guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
+            guard let document = PDFDocument(url: stage), ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
                   ReaderPDFAnnotations.detachSnapshot(manifest, from: document, order: order).count == manifest.count
             else { throw ReaderFailure.invalidCloudData }
         }
@@ -6981,9 +7021,7 @@ actor ReaderLibrary {
             if entry.format == .epub {
                 return EPUBImport.readCoverPreview(in: try EPUBPackage(file: url))
             }
-            guard let document = PDFDocument(url: url), !document.isEncrypted, !document.isLocked,
-                  document.allowsCopying else { return nil }
-            return document.page(at: 0)?.pageRef.flatMap(Self.pdfCover)
+            return PDFCatalogSource(url: url)?.cover.flatMap(Self.pdfCover)
         }
         try Task.checkCancellation()
         guard let preview, revision == partitionRevision,
@@ -7362,7 +7400,7 @@ actor ReaderLibrary {
     }
 
     private static func isEncryptedPDF(at url: URL) -> Bool {
-        guard FileManager.default.isReadableFile(atPath: url.path), let document = PDFDocument(url: url) else { return false }
+        guard FileManager.default.isReadableFile(atPath: url.path), let document = PDFCatalogSource(url: url) else { return false }
         return document.isEncrypted || document.isLocked
     }
 
@@ -8210,7 +8248,7 @@ extension ReaderLibrary {
         let total: Int
         if source.document.format == .pdf {
             publication = nil
-            guard let pdf = PDFDocument(url: source.url) else { throw ReaderFailure.missingBook }
+            guard let pdf = PDFCatalogSource(url: source.url) else { throw ReaderFailure.missingBook }
             total = pdf.pageCount
         } else {
             let package = try EPUBPackage.openReflow(file: source.url, format: source.document.format)

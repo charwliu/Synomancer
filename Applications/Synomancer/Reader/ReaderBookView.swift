@@ -119,7 +119,14 @@ struct ReaderBookView: View {
             let index = min(100_000, max(0, location?.pageIndex ?? 0))
             // The copy can change page order. Never publish its page numbers as
             // original-book positions or attach library marks to the wrong page.
-            PDFViewer(file: file, initialPage: index + 1) { _ in
+            let store = library
+            let access = PDFViewerFileAccess {
+                try await store.independentPDFData(book: book, original: file)
+            } write: { baseline, edited, pages in
+                _ = try await store.saveReadingPDF(edited, book: book, revisionID: nil, pageCount: pages,
+                                                   replacing: baseline)
+            }
+            PDFViewer(file: file, initialPage: index + 1, access: access) { _ in
                 independentCopy = false
             }
             .id(book.generation)

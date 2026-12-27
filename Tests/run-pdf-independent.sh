@@ -25,7 +25,9 @@ for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; 
 done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Tests/PDFViewerSmoke.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke}; do
+xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDF/PDFCatalogSource.swift \
+    Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -33,6 +35,7 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke}; do
         exit 1
     fi
 done
+"$bin/PDFCatalogCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"
