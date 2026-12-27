@@ -3265,11 +3265,13 @@ public final class EBookLayout {
             TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
+        let verticalTable = page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
-              writingMode == .horizontal, flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
+              writingMode == .horizontal || verticalTable,
+              flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
@@ -3315,7 +3317,9 @@ public final class EBookLayout {
             var inlineObjects: [(formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
                 try Task.checkCancellation()
-                guard line.mode == .horizontal, line.projection == nil, !line.isFloatingCaption else {
+                let vertical = line.mode != .horizontal
+                guard !vertical || verticalTable,
+                      line.projection == nil, !line.isFloatingCaption else {
                     throw ArtworkError.unsupported
                 }
                 var inlineOffsets = Set<Int>()
@@ -3331,9 +3335,12 @@ public final class EBookLayout {
                         inlineObjects.append((formulas, images))
                     }
                 }
-                let paints = try Self.artworkRunInks(line.line, inlineOffsets: inlineOffsets)
+                let paints = try Self.artworkRunInks(line.line, inlineOffsets: inlineOffsets, vertical: vertical)
                 guard !paints.isEmpty else { continue }
-                let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: line.baseline.x, ty: line.baseline.y)
+                // Match the quarter turn used by drawText for vertical Core Text lines.
+                let transform = vertical
+                    ? Affine2D(a: 0, b: 1, c: 1, d: 0, tx: line.baseline.x, ty: line.baseline.y)
+                    : Affine2D(a: 1, b: 0, c: 0, d: -1, tx: line.baseline.x, ty: line.baseline.y)
                 let blob = try extractor.extract(line.line, lineToUser: transform, source: artworkTextIndex, unit: .utf16)
                 guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
                 fontIDs.formUnion(blob.runs.map(\.font))
@@ -3390,7 +3397,7 @@ public final class EBookLayout {
         builder.commands.append(.restore)
     }
 
-    private static func artworkRunInks(_ line: CTLine, inlineOffsets: Set<Int>) throws -> [SRGBA] {
+    private static func artworkRunInks(_ line: CTLine, inlineOffsets: Set<Int>, vertical: Bool) throws -> [SRGBA] {
         try (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { return nil }
@@ -3410,7 +3417,8 @@ public final class EBookLayout {
             let stroke = attributes[kCTStrokeWidthAttributeName] as? NSNumber
             let font = attributes[kCTFontAttributeName]
             guard !ids.contains(0), (underline?.intValue ?? 0) == 0, (stroke?.doubleValue ?? 0) == 0,
-                  attributes[kCTVerticalFormsAttributeName] as? Bool != true,
+                  vertical || attributes[kCTVerticalFormsAttributeName] as? Bool != true,
+                  attributes[EBookTypography.verticalDescenderLift.rawValue] == nil,
                   let font, CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(),
                   !CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
             else { throw EBookPageArtwork.ArtworkError.unsupported }

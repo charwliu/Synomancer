@@ -47,7 +47,7 @@ import enum GraphicsCore.TextIndexError
         let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
         let artworkBounds: CGRect
         if page.tableOnly {
-            guard let table = layout.pages[page.index].table, !table.needsVerticalScroll else { return nil }
+            guard let table = layout.pages[page.index].table else { return nil }
             // The native scroll view moves the entire fragment inside its own clip.
             artworkBounds = CGRect(origin: table.frame.origin, size: CGSize(width: table.fragment.width,
                                                                            height: table.fragment.height))

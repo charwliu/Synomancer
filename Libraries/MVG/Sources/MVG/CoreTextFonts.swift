@@ -255,7 +255,9 @@ extension RecordedRun {
             throw MVGError.invalidResource
         }
         let scale = 1 / CTFontGetSize(font)
-        let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
+        // The run matrix already places vertical glyphs. Size the atlas stamp around
+        // the unrotated glyph origin used by CTFontDrawGlyphs, even for vertical fonts.
+        let bounds = CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, nil, 1)
         return NativeGlyph(font: font, glyph: glyph,
                            bounds: try GraphicsCG.rect(bounds.applying(CGAffineTransform(scaleX: scale, y: -scale))),
                            color: CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs))

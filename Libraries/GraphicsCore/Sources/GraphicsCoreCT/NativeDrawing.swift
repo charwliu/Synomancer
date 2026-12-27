@@ -11,15 +11,15 @@ extension CoreTextFonts {
         try (fonts as? FrozenFonts)?.nativeFont(id)
     }
 
-    /// Draw already positioned horizontal glyphs with their original, frozen Core Text fonts.
+    /// Draw already positioned glyphs with their original, frozen Core Text fonts.
     /// The caller supplies the ink and the user-space transform.
-    @_spi(EBook) public static func drawHorizontal(_ text: TextBlob, in context: CGContext) throws {
+    @_spi(EBook) public static func drawPositioned(_ text: TextBlob, in context: CGContext) throws {
         guard let fonts = text.fonts as? FrozenFonts else { throw FontError.invalidResource }
         let textMatrix = context.textMatrix
         defer { context.textMatrix = textMatrix }
         for run in text.runs {
             try Task.checkCancellation()
-            guard run.orientation == .horizontal else { throw FontError.invalidResource }
+            // runToUser already includes the line rotation and the Core Text run matrix.
             let font = try fonts.nativeFont(run.font)
             let transform = try GraphicsCG.transform(run.runToUser)
             let glyphs = try run.glyphs.map { glyph in

@@ -92,7 +92,7 @@ import SVGSystemRenderer
                 canvas.fillPath()
             case .text(let text, let color):
                 canvas.setFillColor(try GraphicsCG.color(color))
-                try CoreTextFonts.drawHorizontal(text, in: canvas)
+                try CoreTextFonts.drawPositioned(text, in: canvas)
             case .svg(let scene): try SVGSystemRenderer.draw(scene, in: canvas)
             case .image(let id, let rect):
                 let image: CGImage
