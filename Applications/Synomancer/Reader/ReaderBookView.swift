@@ -82,6 +82,9 @@ struct ReaderBookView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
+    #if canImport(PDFMVGRenderer)
+    @State private var independentCopy = false
+    #endif
     @State private var readingLease: ReaderReadingLease?
 
     private var positionKey: String { direct?.id ?? bookID }
@@ -109,17 +112,40 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
+    @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
+        #if canImport(PDFMVGRenderer)
+        if independentCopy {
+            let location = handoffStart ?? initialLocation ?? book.location
+            let index = min(100_000, max(0, location?.pageIndex ?? 0))
+            // The copy can change page order. Never publish its page numbers as
+            // original-book positions or attach library marks to the wrong page.
+            PDFViewer(file: file, initialPage: index + 1) { _ in
+                independentCopy = false
+            }
+            .id(book.generation)
+        } else {
+            libraryPDF(file: file, book: book)
+        }
+        #else
+        libraryPDF(file: file, book: book)
+        #endif
+    }
+
+    private func libraryPDF(file: URL, book: ReaderBook) -> some View {
+        ReaderPDFView(
+            file: file, book: book, jump: jump, library: library,
+            onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation, bookmarkPanel: bookmarkPanel,
+            readingLease: readingLease, resumeRequest: pendingResume?.request,
+            onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
+            onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) })
+        .id(book.generation)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if loadedRevision == cloud.libraryRevision, let book, let file {
                 if book.format == .pdf {
-                    ReaderPDFView(
-                        file: file, book: book, jump: jump, library: library,
-                        onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation, bookmarkPanel: bookmarkPanel,
-                        readingLease: readingLease, resumeRequest: pendingResume?.request,
-                        onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
-                        onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) })
-                    .id(book.generation)
+                    pdfReader(file: file, book: book)
                 } else {
                     let editionID = edition?.id
                     reflow(file: file, book: book, editionID: editionID)
@@ -391,7 +417,8 @@ struct ReaderBookView: View {
 
     private func load(keepingEdition: Bool = false) async {
         #if canImport(PDFMVGRenderer)
-        let prepareMetal = UserDefaults.standard.string(forKey: "reader.pdf.drawingBackend") == PDFDrawingBackend.mvg.rawValue
+        let preferCopy = UserDefaults.standard.bool(forKey: "reader.pdf.openIndependentCopy")
+        let prepareMetal = preferCopy || UserDefaults.standard.string(forKey: "reader.pdf.drawingBackend") == PDFDrawingBackend.mvg.rawValue
         if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
         #endif
         let expected = cloud.libraryRevision
@@ -463,6 +490,12 @@ struct ReaderBookView: View {
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
+            #if canImport(PDFMVGRenderer)
+            // Snapshot the setting once. Changes in another tab must not close
+            // a live editor, and a selected library revision takes priority.
+            independentCopy = preferCopy && prepared.book.format == .pdf && prepared.book.pdfRevisionID == nil
+                && translationSource == nil
+            #endif
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file

@@ -726,9 +726,11 @@ struct ReaderPDFView: View {
     @State private var menuResize: GridResizeRequest?
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
+    #endif
     #if canImport(PDFMVGRenderer)
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
 
+    @AppStorage("reader.pdf.openIndependentCopy") private var openIndependentCopy = false
     @State private var independentCopy: IndependentCopy?
 
     private struct IndependentCopy: Identifiable {
@@ -737,7 +739,9 @@ struct ReaderPDFView: View {
         let page: Int
     }
 
-    private var independentEditorButton: some View {
+    @ViewBuilder private var independentEditorButton: some View {
+        Toggle("Open Unrevised PDFs as Independent File Copies", isOn: $openIndependentCopy)
+            .help("Applies on the next open. Library annotations and reading progress remain separate.")
         Button("Edit File Copy in Independent PDF Viewer") {
             if let url = document?.documentURL {
                 independentCopy = IndependentCopy(source: url, page: pageIndex + 1)
@@ -757,6 +761,7 @@ struct ReaderPDFView: View {
         }
     }
     #endif
+    #if os(macOS)
     @AppStorage("reader.pdf.theme") private var readerTheme = "system"
     @State private var pdfSidebarInsets = PDFSidebarInsets()
     @AppStorage("reader.pdf.toolbarPosition") private var toolbarPosition: ReaderPDFToolbarPosition = .top

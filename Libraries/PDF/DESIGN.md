@@ -24,7 +24,7 @@
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　P0 已建立离屏基线，P1 已接入实验性直接绘制。目标是让 Reader 能在不链接 PDFKit 的情况下打开、绘制、搜索、选择、批注和保存 PDF，最终让同一套内容解释器也能脱离 CGPDF。现有 [PDFRendering](Sources/PDF/PDFRendering.swift) 通过 Quartz 的 `drawPDFPage` 生成页面像素，Metal 负责呈现。新路径在 GPU 上栅格化页面的矢量内容。普通图片仍需解码，扫描件保留原图分辨率。
+**状态**　P0 已建立离屏基线，P1 已接入实验性直接绘制。P2 和 P4 的独立阅读器已能编辑、导出和重开文件副本，宿主仍保留 PDFKit。目标是让 Reader 能在不链接 PDFKit 的情况下打开、绘制、搜索、选择、批注和保存 PDF，最终让同一套内容解释器也能脱离 CGPDF。现有 [PDFRendering](Sources/PDF/PDFRendering.swift) 通过 Quartz 的 `drawPDFPage` 生成页面像素，Metal 负责呈现。新路径在 GPU 上栅格化页面的矢量内容。普通图片仍需解码，扫描件保留原图分辨率。
 
 ### 产品边界与组装
 
@@ -347,6 +347,21 @@ import PDF
 ## 实施进展
 
 [PDF](Package.swift) 承接 Reader 的页组、视口、渲染调度、Metal 呈现、翻页缓冲、标签与结构化选区，以及 PDF 表单计算。保留原有平台编译条件。Reader 负责书库、窗口、导航、编辑会话和错误映射。表单计算只处理 PDF 字段表达式，与数学公式排版分开。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+
+### P2 与 P4 的独立文件副本
+
+[PDFViewer](../PDFMVGRenderer/Sources/PDFMVGRenderer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。绘制失败直接报告错误，不调用 Quartz 的页面绘制接口。
+
+宿主的页面显示菜单提供当前文件副本入口。启用独立打开选项后，下一次打开没有选定书库修订的原始 PDF 时，ReaderBookView 直接创建 PDFViewer。退出副本回到书库阅读器。副本以文件中的批注为准，书库另存的批注和进度不随页序改变。选定书库修订和翻译会话继续沿用原阅读器。宿主中的导入、引用、朗读、打印等功能仍使用 PDFKit。
+
+[PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
+
+- 支持高亮、下划线、删除线、便签、墨迹、矩形、可见文字框，以及有限的文本字段和复选框。文字外观使用 HB 字形轮廓，语义文字保留在批注内容或字段值中。修改文字框不会替换原页面正文。
+- [正文纠错](../PDFMVGRenderer/Sources/PDFPageProgram/Correction.swift) 处理页面顶层 Tj 和 TJ 指令，替换前检查字符数、字形可用性与字宽，重开后逐字核对文字和四角坐标。跳过由 ActualText 覆盖的文字、隐藏文字及共享 Form 内的文字。标准西文字体通过 HarfBuzz 和系统 PostScript 名称匹配，未提供字宽时使用本机字体度量。
+- 支持旋转、相邻移动、插入空白页、复制简单页面和受限删除。跨分支移动保留页对象标识并固定继承的资源、页面框和方向。遇到可能悬空的目录、表单或链接等引用时拒绝删除。
+- 增量保存保留旧字节。删除不提供安全擦除或脱敏。加密、签名、XFA、复杂表单、混合交叉引用和未支持的编码会限制编辑。页面内容和字体仍受解释器支持范围约束，尚未实现 P3 的独立内容解码。
+
+在仓库根目录运行 `bash Tests/run-pdf-independent.sh`。脚本读取 `output/pdf` 中的样书，在 `.build` 中创建副本并校验页序、目录、搜索、选择、批注和重开结果，运行 qpdf 结构检查及 macOS 窗口像素测试。链接和符号审计只覆盖独立阅读命令行程序与窗口测试客户端。样书测试不替代宿主集成、逐页绘制对照或完整 PDF 兼容性验证。
 
 ### P0 与 P1 的实现边界
 
