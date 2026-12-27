@@ -1663,6 +1663,8 @@ actor ReaderLibrary {
     // The catalog, citations and PDF revisions refer to immutable input bytes.
     // Keep those bytes separate from the user-facing PDF after the first Save.
     private struct PDFWriteback: Codable {
+        // Missing in older records, which were opened as original-file edits.
+        let revisionID: String?
         let original: ReaderFileIdentity
         let output: ReaderFileIdentity
     }
@@ -1707,12 +1709,29 @@ actor ReaderLibrary {
     // editor must instead resume the last verified output written to disk.
     func independentPDFData(book: ReaderBook, original: URL) throws -> Data {
         let current = try offlineBook(book.generation, partition: partitionRevision)
-        guard current.format == .pdf, current.pdfRevisionID == nil else { throw ReaderFailure.pdfRevisionChanged }
+        guard current.format == .pdf, current.pdfRevisionID == book.pdfRevisionID else {
+            throw ReaderFailure.pdfRevisionChanged
+        }
         let saved = try pdfWriteback(current)
-        let source = try saved.map { _ in try pdfSaveSource(current) }
+        let source: ReaderImportSource?
+        let url: URL
+        let expected: ReaderFileIdentity
+        if let saved, saved.revisionID == current.pdfRevisionID {
+            let resolved = try pdfSaveSource(current)
+            source = resolved
+            url = resolved.url
+            expected = saved.output
+        } else if let id = current.pdfRevisionID {
+            guard let revision = try pdfRevision(id, for: current.id) else { throw ReaderFailure.pdfRevisionChanged }
+            source = nil
+            url = try file(for: revision)
+            expected = revision.file
+        } else {
+            source = nil
+            url = try savedPDFBase(current) ?? original
+            expected = ReaderFileIdentity(current)
+        }
         defer { withExtendedLifetime(source) {} }
-        let url = source?.url ?? original
-        let expected = saved?.output ?? ReaderFileIdentity(current)
         try ReaderBookFolder.validateFile(url)
         // The URL can outlive an atomic replacement. Measure and hash the same
         // open file instead of consulting the URL's cached resource values.
@@ -1766,7 +1785,19 @@ actor ReaderLibrary {
                 }
                 let previous = try pdfWriteback(current)
                 let original = ReaderFileIdentity(current)
-                if let expected, expected != (previous?.output ?? original) { throw ReaderFailure.pdfRevisionChanged }
+                if let expected {
+                    // The first save of a revision starts from its immutable file.
+                    // Later saves must match both the branch and its last output.
+                    if let previous {
+                        guard previous.revisionID == revisionID, previous.output == expected else {
+                            throw ReaderFailure.pdfRevisionChanged
+                        }
+                    } else if let revisionID {
+                        guard try pdfRevision(revisionID, for: current.id)?.file == expected else {
+                            throw ReaderFailure.pdfRevisionChanged
+                        }
+                    } else if expected != original { throw ReaderFailure.pdfRevisionChanged }
+                }
                 try Self.verifyBookFile(url, previous?.output ?? original)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 if previous == nil && !FileManager.default.fileExists(atPath: base.path) {
@@ -1778,7 +1809,7 @@ actor ReaderLibrary {
                 }
                 try Self.verifyBookFile(base, original)
                 let encoder = JSONEncoder()
-                try encoder.encode(PDFWriteback(original: original, output: output)).write(to: record, options: .atomic)
+                try encoder.encode(PDFWriteback(revisionID: revisionID, original: original, output: output)).write(to: record, options: .atomic)
                 do {
                     try data.write(to: url, options: .atomic)
                 } catch {

@@ -668,6 +668,10 @@ struct ReaderLibraryTests {
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try await checkPDFSave(in: root)
+            let sources = CommandLine.arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
+            for source in [root.appending(path: "Original.pdf")] + sources {
+                try await checkIndependentRevisionSave(source, root: root.appending(path: UUID().uuidString))
+            }
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
@@ -8988,6 +8992,68 @@ struct ReaderLibraryTests {
             precondition(preserved == original)
         }
         print("PDF Save and Save As verified for direct, linked and managed files, including conflict protection")
+    }
+
+    private static func checkIndependentRevisionSave(_ source: URL, root: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let original = try await library.importBook(from: source)
+        let target = try await library.file(for: original)
+        let bytes = try Data(contentsOf: target)
+        let count = try PDFReadingDocument(data: bytes).count
+        let pages = ReaderPDFAnchor.originalPages(count: count)
+        let rotated = try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: 1)
+        let stage = root.appending(path: "Rotated.pdf")
+        try rotated.write(to: stage)
+        let revision = try await library.savePDFRevision(from: stage, bookID: original.id, expectedParent: nil, pages: pages)
+        var selected = original
+        selected.pdfRevisionID = revision.id
+        let baseline = try await library.independentPDFData(book: selected, original: target)
+        precondition(baseline == rotated)
+        let twin = try await library.savePDFRevision(from: stage, bookID: original.id, expectedParent: revision.id, pages: pages)
+        precondition(twin.file == revision.file && twin.id != revision.id)
+        do {
+            _ = try await library.saveReadingPDF(bytes, book: selected, revisionID: revision.id,
+                                                 pageCount: count, replacing: baseline)
+            preconditionFailure("A stale tab wrote through a byte-identical revision")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        try await library.choosePDFRevision(revision.id, for: original.id, expected: twin.id)
+        do {
+            _ = try await library.independentPDFData(book: original, original: target)
+            preconditionFailure("Opened an obsolete edition")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        let editor = try PDFEditingDocument(data: baseline)
+        try await editor.apply([.init(page: 1, action: .note(at: CGPoint(x: 24, y: 24), text: "修订批注", color: .yellow))],
+                               expected: editor.revision)
+        let edited = await editor.data
+        do {
+            _ = try await library.saveReadingPDF(edited, book: selected, revisionID: revision.id,
+                                                 pageCount: count, replacing: bytes)
+            preconditionFailure("Accepted the original as a revision baseline")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        _ = try await library.saveReadingPDF(edited, book: selected, revisionID: revision.id,
+                                             pageCount: count, replacing: baseline)
+        let reopened = try await library.independentPDFData(book: selected, original: target)
+        let note = try await PDFReadingDocument(data: reopened).annotations(1).last
+        precondition(reopened == edited && note?.contents == "修订批注")
+        try await editor.apply([.init(page: 1, action: .reply(index: note!.id, text: "回复", author: "Reader"))],
+                               expected: editor.revision)
+        let replied = await editor.data
+        _ = try await library.saveReadingPDF(replied, book: selected, revisionID: revision.id,
+                                             pageCount: count, replacing: reopened)
+        try await library.choosePDFRevision(nil, for: original.id, expected: revision.id)
+        let base = try await library.independentPDFData(book: original, original: target)
+        precondition(base == bytes)
+        do {
+            _ = try await library.saveReadingPDF(bytes, book: original, revisionID: nil, pageCount: count, replacing: base)
+            preconditionFailure("Overwrote a different branch")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        try await library.choosePDFRevision(revision.id, for: original.id, expected: nil)
+        let final = try await library.independentPDFData(book: selected, original: target)
+        let immutable = try Data(contentsOf: await library.file(for: revision))
+        let disk = try Data(contentsOf: target)
+        let reply = try await PDFReadingDocument(data: final).annotations(1).last
+        precondition(final == replied && disk == final && immutable == rotated && reply?.replyTo == note?.id)
+        print("Independent revision save, reopen, branch protection and immutable input verified", count, source.lastPathComponent)
     }
 
     @MainActor

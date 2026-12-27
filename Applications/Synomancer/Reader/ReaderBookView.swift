@@ -83,7 +83,8 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     #if canImport(PDFMVGRenderer)
-    @State private var independentCopy = false
+    @State private var independentBook: ReaderBook?
+    @State private var independentPages: [String]?
     #endif
     @State private var readingLease: ReaderReadingLease?
 
@@ -114,21 +115,26 @@ struct ReaderBookView: View {
 
     @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
         #if canImport(PDFMVGRenderer)
-        if independentCopy {
+        // Library notifications may change the selected revision while a
+        // document is dirty. Keep reads and writes bound to the opened edition.
+        if let book = independentBook {
             let location = handoffStart ?? initialLocation ?? book.location
-            let index = min(100_000, max(0, location?.pageIndex ?? 0))
+            let index = independentPages.map { pages in
+                ReaderPDFAnchor.index(in: pages, id: location?.pdfPageID, legacyIndex: location?.pageIndex)
+                    ?? ReaderPDFAnchor.nearbyIndex(in: pages, location: location)
+            } ?? min(100_000, max(0, location?.pageIndex ?? 0))
             // The copy can change page order. Never publish its page numbers as
             // original-book positions or attach library marks to the wrong page.
             let store = library
             let access = PDFViewerFileAccess {
                 try await store.independentPDFData(book: book, original: file)
             } write: { baseline, edited, pages in
-                _ = try await store.saveReadingPDF(edited, book: book, revisionID: nil, pageCount: pages,
+                _ = try await store.saveReadingPDF(edited, book: book, revisionID: book.pdfRevisionID, pageCount: pages,
                                                    replacing: baseline)
             }
             PDFViewer(file: file, initialPage: index + 1, access: access,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
-                independentCopy = false
+                independentBook = nil
             }
             #if os(macOS)
             .printCommand(\.readerPrint, active: isActive)
@@ -491,6 +497,21 @@ struct ReaderBookView: View {
                 }
                 guard isCurrentLoad() else { return }
             }
+            #if canImport(PDFMVGRenderer)
+            let independent = preferCopy && prepared.book.format == .pdf && translationSource == nil
+            var revisionPages: [String]?
+            if independent, let id = prepared.book.pdfRevisionID {
+                guard let revision = try await resolvedLibrary.pdfRevision(id, for: prepared.book.id) else {
+                    throw ReaderFailure.missingBook
+                }
+                guard isCurrentLoad() else { return }
+                if !resolvedLibrary.opensExternalFile {
+                    _ = try await cloud.file(for: revision, library: resolvedLibrary, account: expected)
+                    guard isCurrentLoad() else { return }
+                }
+                revisionPages = revision.pages
+            }
+            #endif
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
@@ -503,9 +524,9 @@ struct ReaderBookView: View {
             }
             #if canImport(PDFMVGRenderer)
             // Snapshot the setting once. Changes in another tab must not close
-            // a live editor, and a selected library revision takes priority.
-            independentCopy = preferCopy && prepared.book.format == .pdf && prepared.book.pdfRevisionID == nil
-                && translationSource == nil
+            // a live editor. The immutable page order belongs to this revision.
+            independentPages = revisionPages
+            independentBook = independent ? prepared.book : nil
             #endif
             readingLease = prepared.lease
             edition = prepared.edition
@@ -534,6 +555,10 @@ struct ReaderBookView: View {
     }
 
     private func closeReader() {
+        #if canImport(PDFMVGRenderer)
+        independentBook = nil
+        independentPages = nil
+        #endif
         loadID = UUID()
         book = nil
         file = nil
