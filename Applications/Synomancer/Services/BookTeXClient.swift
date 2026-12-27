@@ -1,6 +1,6 @@
 #if os(macOS)
 import Foundation
-import PDFKit
+import CoreGraphics
 
 final class BookTeXClient: @unchecked Sendable {
     static let key = "BookTeXCompiler.v1"
@@ -60,13 +60,14 @@ enum BookTeXPublication {
         if let error = result.error { throw TeXFailure(error) }
         guard result.id == job.id, result.digest == job.input.digest,
               let pdf = result.pdf, pdf.count <= BookTeX.maxPDF,
-              pdf.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: pdf),
-              !document.isEncrypted, document.pageCount > 0 else { throw TeXFailure("编译回执或 PDF 无效。") }
-        for index in 0..<document.pageCount {
+              pdf.starts(with: Data("%PDF-".utf8)), let provider = CGDataProvider(data: pdf as CFData),
+              let document = CGPDFDocument(provider), document.isUnlocked,
+              !document.isEncrypted, document.numberOfPages > 0 else { throw TeXFailure("编译回执或 PDF 无效。") }
+        for index in 0..<document.numberOfPages {
             try Task.checkCancellation()
-            guard let page = document.page(at: index), page.rotation == 0,
-                  [PDFDisplayBox.mediaBox, .cropBox].allSatisfy({ box in
-                      let size = page.bounds(for: box).size
+            guard let page = document.page(at: index + 1), page.rotationAngle == 0,
+                  [CGPDFBox.mediaBox, .cropBox].allSatisfy({ box in
+                      let size = page.getBoxRect(box).size
                       return abs(size.width - 595.28) < 1 && abs(size.height - 841.89) < 1
                   }) else { throw TeXFailure("第 \(index + 1) 页不是纵向 A4。") }
         }
