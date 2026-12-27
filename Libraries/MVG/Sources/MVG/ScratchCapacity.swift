@@ -1,0 +1,69 @@
+import Foundation
+
+/// Slot counts, not bytes. Neither estimates nor feedback own textures or display lists.
+struct ScratchCapacity: Sendable {
+    var tiles = 0
+    var blend = 0
+
+    /// The same viewport can be re-recorded with a new root UUID on every frame.
+    /// A collision can only change a reservation, never the contents of a frame.
+    struct Shape: Hashable, Sendable {
+        let columns, rows, draws, clips, depth, points: Int
+        let wide: Bool
+
+        init(_ batch: RasterBatch) {
+            columns = (batch.rect.width + 15) / 16
+            rows = (batch.rect.height + 15) / 16
+            let e = batch.encoding
+            draws = e.draws.count
+            clips = e.clips
+            depth = e.clipDepth
+            points = e.points.count
+            wide = e.wide
+        }
+
+        var estimate: ScratchCapacity {
+            guard depth > 0 else { return .init() }
+            // A nested viewport typically covers the active clip chain, paper
+            // and one text surface. END_CLIP does not allocate tiles.
+            let layers = min(draws - clips / 2, depth + 2)
+            // coarse.metal keeps the first four levels inline. For rectangular
+            // clips the boundary tiles are the likely spill sites. Nonrectangular
+            // clips and overlapping groups can exceed this initial estimate.
+            let boundary = min(columns * rows, 2 * (columns + rows))
+            return .init(tiles: columns * rows * layers,
+                         blend: boundary * 256 * max(0, depth - 4))
+        }
+    }
+}
+
+/// Bounded per renderer. Record only overflowing slots and leave the existing
+/// per-list exponential retry in charge of all other GPU failure flags.
+final class ScratchHistory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries = [ScratchCapacity.Shape: ScratchCapacity]()
+    private var order = [ScratchCapacity.Shape]()
+
+    func capacity(for shape: ScratchCapacity.Shape) -> ScratchCapacity {
+        var result = shape.estimate
+        if let previous = lock.withLock({ entries[shape] }) {
+            result.tiles = max(result.tiles, previous.tiles)
+            result.blend = max(result.blend, previous.blend)
+        }
+        return result
+    }
+
+    func record(_ shape: ScratchCapacity.Shape, tiles: Int, blend: Int) {
+        guard tiles > 0 || blend > 0 else { return }
+        lock.withLock {
+            if entries[shape] == nil {
+                if order.count == 128 { entries.removeValue(forKey: order.removeFirst()) }
+                order.append(shape)
+            }
+            var value = entries[shape] ?? .init()
+            value.tiles = max(value.tiles, tiles)
+            value.blend = max(value.blend, blend)
+            entries[shape] = value
+        }
+    }
+}

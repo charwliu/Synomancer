@@ -106,6 +106,53 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(renderer.backend.pool.usage.resident, 0)
     }
 
+    func testTileFeedbackSurvivesNewRecordingButNotTrim() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 32 << 20, inFlight: 1, maxRetries: 0))
+        // 17 full-size paths need 4352 slots. Only the page clip, so start at the
+        // original 4096-slot minimum and deliberately exercise GPU feedback.
+        let first = try makeList(256, count: 17)
+        await expect(.capacityExceeded) { _ = try await renderer.render(first, options: options(256)) }
+        let next = try makeList(256, count: 17)
+        XCTAssertNotEqual(first.id, next.id)
+        let output = try await renderer.renderOutput(next, options: options(256))
+        XCTAssertEqual(pixels(output.texture)[128 * 256 + 128], 0xffffffff)
+        await renderer.trim()
+        await expect(.capacityExceeded) {
+            _ = try await renderer.render(makeList(256, count: 17), options: options(256))
+        }
+    }
+
+    func testNestedClipEstimateHonorsTightBudget() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let bounds = Rect2D(x: 0, y: 0, width: 512, height: 512)
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        let small = Rect2D(x: 1, y: 1, width: 32, height: 32)
+        for _ in 0..<6 { try recorder.clip(small.mvgPath, rule: .nonZero) }
+        try recorder.fill(small.mvgPath, paint: .solid(.white), rule: .nonZero)
+        let list = try recorder.finish()
+        let probe = try MVGRenderer(device: device)
+        let scene = try await probe.prepare(probe.compile(list), options: options(512))
+        let plan = try XCTUnwrap(scene.storage as? PreparedWork).plan
+        let baseline = try AllocationPlan(plan, device: device, growth: 1, external: false)
+        let expanded = try probe.backend.allocation(for: plan, growth: 1, external: false)
+        XCTAssertGreaterThan(expanded.bytes, baseline.bytes)
+        let shape = ScratchCapacity.Shape(try XCTUnwrap(plan.batches.first))
+        XCTAssertEqual(shape.depth, 7) // Six explicit clips plus the page bounds.
+        let history = ScratchHistory()
+        let estimate = history.capacity(for: shape)
+        XCTAssertGreaterThan(estimate.tiles, 4096)
+        XCTAssertGreaterThan(estimate.blend, 4096)
+        history.record(shape, tiles: 0, blend: estimate.blend + 256)
+        XCTAssertEqual(history.capacity(for: shape).tiles, estimate.tiles)
+        XCTAssertEqual(history.capacity(for: shape).blend, estimate.blend + 256)
+
+        let limited = try MVGRenderer(device: device, budget: .init(gpuBytes: baseline.bytes, inFlight: 1, maxRetries: 0))
+        let output = try await limited.renderOutput(list, options: options(512))
+        XCTAssertEqual(pixels(output.texture)[16 * 512 + 16], 0xffffffff)
+        XCTAssertLessThanOrEqual(limited.backend.pool.usage.peak, baseline.bytes)
+    }
+
     func testOverflowAndRetry() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 128 << 20, inFlight: 1, maxRetries: 5))

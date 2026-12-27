@@ -75,6 +75,7 @@ struct Encoding {
         return sample
     }
 
+    private(set) var clipDepth = 0
     var clips = 0
     var info = 0
     private var rampIDs: [Gradient: UInt32] = [:]
@@ -155,6 +156,7 @@ struct Encoding {
             case .clip(let blend, let opacity):
                 guard (0...1).contains(opacity), depth < 255 else { throw VectorError.invalidClip }
                 depth += 1
+                clipDepth = max(clipDepth, depth)
                 clips += 1
                 // Two payload words and one info word for the clip's winding rule.
                 draws.append(73)

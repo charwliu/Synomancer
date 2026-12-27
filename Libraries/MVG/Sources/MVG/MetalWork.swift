@@ -23,7 +23,11 @@ struct AllocationPlan {
     let destination: MTLTextureDescriptor?
     let working: Surface
 
-    init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool, request: RenderRequest? = nil) throws {
+    let history: ScratchHistory?
+
+    init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
+         request: RenderRequest? = nil, history: ScratchHistory? = nil) throws {
+        self.history = history
         // Heap suballocations can be smaller than standalone shared allocations.
         func aligned(_ n: Int) throws -> Int {
             let mask = Int(getpagesize()) - 1
@@ -64,7 +68,8 @@ struct AllocationPlan {
         var scratch = [Arena]()
         var tables = [Surface]()
         for batch in plan.batches {
-            let arena = try batch.arena(growth: growth)
+            let estimate = history?.capacity(for: .init(batch)) ?? .init()
+            let arena = try batch.arena(growth: growth, capacityHint: estimate)
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
             let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
             try add(aligned(bytes))
@@ -85,7 +90,13 @@ struct AllocationPlan {
 final class MetalWork: @unchecked Sendable {
     let glyphBuffers: [any MTLBuffer]
     let scratch: [any MTLBuffer]
-    let offsets: [Int]
+    private struct Counters {
+        let offset: Int
+        let blendLimit: Int
+        let shape: ScratchCapacity.Shape
+    }
+    private let counters: [Counters]
+    private let history: ScratchHistory?
     let textures: [any MTLTexture]
     let palettes: [any MTLTexture]
     let output: any MTLTexture
@@ -167,7 +178,10 @@ final class MetalWork: @unchecked Sendable {
         }
         scratch = buffers
         palettes = tables
-        offsets = allocation.arenas.map { $0.offset(.bump) }
+        history = allocation.history
+        counters = zip(allocation.arenas, plan.batches).map { arena, batch in
+            Counters(offset: arena.offset(.bump), blendLimit: Int(arena.config[20]), shape: .init(batch))
+        }
         unused = hasMeasurements ? remaining : 0
         outputCharge = target == nil && output.allocatedSize > 0 ? output.allocatedSize : allocation.outputBytes
         temporary = allocation.bytes - unused - outputCharge
@@ -177,8 +191,18 @@ final class MetalWork: @unchecked Sendable {
 
     var overflowMask: UInt32 {
         var mask: UInt32 = 0
-        for (buffer, offset) in zip(scratch, offsets) {
-            mask |= buffer.contents().load(fromByteOffset: offset, as: UInt32.self)
+        for (buffer, counter) in zip(scratch, counters) {
+            // Read only after successful command completion. See Kernels/bump.h.
+            let bump = buffer.contents().advanced(by: counter.offset)
+            let flags = bump.load(as: UInt32.self)
+            guard flags != 0 else { continue }
+            mask |= flags
+            let tiles = Int(bump.load(fromByteOffset: 3 * 4, as: UInt32.self))
+            let blend = Int(bump.load(fromByteOffset: 6 * 4, as: UInt32.self))
+            // STAGE_COARSE also covers command overflow. Do not grow the
+            // blend stack unless its own counter exceeded the reservation.
+            history?.record(counter.shape, tiles: flags & 2 != 0 ? tiles : 0,
+                            blend: flags & 16 != 0 && blend > counter.blendLimit ? blend : 0)
         }
         if mask != 0 { hint.increase(after: growth) }
         return mask

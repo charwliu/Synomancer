@@ -36,7 +36,29 @@ final class MetalSubmission: @unchecked Sendable {
         }
     }
 
-    func trim() { lock.withLock { pipelines = nil } }
+    private var history = ScratchHistory()
+
+    func trim() {
+        lock.withLock {
+            pipelines = nil
+            // Late completions write to the retired history.
+            history = ScratchHistory()
+        }
+    }
+
+    func allocation(for plan: RasterPlan, growth: Int, external: Bool,
+                    request: RenderRequest? = nil) throws -> AllocationPlan {
+        let feedback = lock.withLock { history }
+        // A conservative estimate or another scene's high-water mark must
+        // never displace a frame that would fit under the original policy.
+        let usage = pool.usage
+        let available = pool.budget.gpuBytes - (external ? usage.resident : usage.pinned)
+        if let candidate = try? AllocationPlan(plan, device: device, growth: growth,
+                external: external, request: request, history: feedback), candidate.bytes <= available {
+            return candidate
+        }
+        return try AllocationPlan(plan, device: device, growth: growth, external: external, request: request)
+    }
 
     private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
                         command: any MTLCommandBuffer) throws -> Submission {
@@ -74,7 +96,7 @@ final class MetalSubmission: @unchecked Sendable {
         try Submission.existing(command)?.check(target, pool: pool)
         guard let prepared = scene.storage as? PreparedWork else { throw MVGError.invalidState }
         let growth = prepared.hint.value
-        let allocation = try AllocationPlan(prepared.plan, device: device, growth: growth, external: true)
+        let allocation = try self.allocation(for: prepared.plan, growth: growth, external: true)
         try pool.external(allocation.bytes)
         do {
             let staging = try pool.retainCPU(prepared.plan.uploadBytes)

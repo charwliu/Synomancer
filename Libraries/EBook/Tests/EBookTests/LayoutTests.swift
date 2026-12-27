@@ -1852,6 +1852,7 @@ extension LayoutTests {
             let values = trace.milliseconds
             let counters = trace.counters
             XCTAssertEqual(counters.submissions, 1 + trace.overflows.count)
+            XCTAssertTrue(trace.overflows.isEmpty, "Unexpected scratch retry in the reference viewport")
             XCTAssertGreaterThanOrEqual(values[.wait] ?? 0, values[.gpu] ?? 0)
             XCTAssertGreaterThan(values[.gpu] ?? 0, 0, "GPU timestamps unavailable")
             XCTAssertGreaterThan(counters.atlasBytes, 0)

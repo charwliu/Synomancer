@@ -140,7 +140,7 @@ extension MVGRenderer {
         let work = prepared.work
         let growth = work.hint.value
         do {
-            let allocation = try AllocationPlan(work.plan, device: backend.device, growth: growth,
+            let allocation = try backend.allocation(for: work.plan, growth: growth,
                 external: destination.texture != nil, request: prepared.request)
             if work.plan.uploadBytes > backend.pool.budget.cpuBytes - usage().cpuBytes { trim() }
             MVGFrameTrace.current?.mark(.allocation)

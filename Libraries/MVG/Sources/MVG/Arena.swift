@@ -29,7 +29,7 @@ struct Arena {
 
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
-        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
+        capacityHint: ScratchCapacity = .init(), antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
     ) throws {
         let w = (width + 15) / 16
         let h = (height + 15) / 16
@@ -58,9 +58,9 @@ struct Arena {
         let capacity = e.points.count * (dense ? 1 : 4)
         let lines = max(4096, capacity) * growth
         let bins = max(4096, paths * min(16, columns * rows)) * growth
-        let tiles = max(4096, w * h * 2, paths * 8) * growth
+        let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * growth)
         let segments = max(4096, capacity, w * h) * growth
-        let blend = max(4096, clips * 256) * growth
+        let blend = max(capacityHint.blend, max(4096, clips * 256) * growth)
         let commandSlots = max(4096, paths * 16, w * h * 8)
         let commands = w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * growth
         let sizes = [

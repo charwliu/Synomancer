@@ -181,7 +181,7 @@ public actor MVGRenderer {
             while true {
                 try Task.checkCancellation()
                 let growth = work.hint.value
-                let allocation = try AllocationPlan(work.plan, device: backend.device, growth: growth, external: false)
+                let allocation = try backend.allocation(for: work.plan, growth: growth, external: false)
                 try await backend.pool.acquire(allocation.bytes, priority: options.priority)
                 let (record, output) = try backend.submit(work, allocation: allocation, growth: growth)
                 do {
