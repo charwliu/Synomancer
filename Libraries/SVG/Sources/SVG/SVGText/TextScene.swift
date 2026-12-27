@@ -173,6 +173,9 @@ extension SceneBuilder {
         let effectStyles = try output.clipping || output.useGeometry != nil ? [:] :
             content.styles.filter { node, style in
                 guard node != id else { return false }
+                // A mask uses the whole inline element's fill box, including
+                // positioned fragments and descendants with their own styles.
+                if (style["mask"]?.tokens ?? "none") != "none" { return true }
                 if (style["clip-path"]?.tokens ?? "none") != "none" { return true }
                 if (style["filter"]?.tokens ?? "none") != "none" { return true }
                 guard style["opacity"] != nil else { return false }

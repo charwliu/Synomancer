@@ -1352,6 +1352,55 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testInlineTextMask() async throws {
+        // The midpoint of the combined text box lies in the gap between the Hs.
+        let reference = try scene("""
+        <svg width="80" height="80"><text font-size="20" fill="red"><tspan x="8" y="30">H</tspan><tspan
+          x="52" y="65">H</tspan></text></svg>
+        """)
+        let quartzReference = try system(reference, 80, 80)
+        let metalReference = try await compare(reference, label: "inline-mask-reference")
+        for (mode, content) in [("alpha", "HH"), ("luminance", "<tspan>H</tspan><tspan>H</tspan>")] {
+            let drawing = try scene("""
+            <svg width="80" height="80">
+              <mask id="half" mask-type="\(mode)" maskContentUnits="objectBoundingBox"
+                    maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="80">
+                <rect width=".5" height="1" fill="white"/>
+              </mask>
+              <text font-size="20" fill="red"><tspan x="8 52" y="30" mask="url(#half)">\(content)</tspan><tspan
+                x="52" y="65">H</tspan></text>
+            </svg>
+            """)
+            let quartz = try system(drawing, 80, 80)
+            let metal = try await compare(drawing, label: "inline-mask-\(mode)")
+            XCTAssertTrue(quartz == quartzReference, mode)
+            XCTAssertTrue(metal == metalReference, mode)
+            for pixels in [quartz, metal] {
+                func alpha(_ x: Int, _ y: Int) -> Int {
+                    var sum = 0
+                    for row in y..<(y + 20) {
+                        for col in x..<(x + 20) { sum += Int(pixels[4 * (row * 80 + col) + 3]) }
+                    }
+                    return sum
+                }
+                XCTAssertEqual(alpha(52, 10), 0, mode)
+                XCTAssertGreaterThan(alpha(8, 10), 0, mode)
+                XCTAssertGreaterThan(alpha(52, 45), 0, mode)
+            }
+        }
+
+        // A missing mask hides its descendants without clipping their hit regions.
+        let missing = try scene("""
+        <svg width="80" height="80"><text font-size="20" fill="red"><tspan x="8" y="30">H</tspan><tspan
+          mask="url(#missing)"><tspan x="52" y="30">H</tspan></tspan><tspan x="52" y="65">H</tspan></text></svg>
+        """)
+        XCTAssertNotNil(missing.hitTest(.init(x: 58, y: 24)))
+        let quartz = try system(missing, 80, 80)
+        let metal = try await compare(missing, label: "inline-mask-missing")
+        XCTAssertTrue(quartz == quartzReference)
+        XCTAssertTrue(metal == metalReference)
+    }
+
     func testInlineTextClipBox() async throws {
         // The left half-plane retains the first H and excludes the second.
         // A sibling outside the clipped span must remain visible.

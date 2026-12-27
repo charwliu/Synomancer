@@ -94,6 +94,26 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testInlineTextMask() throws {
+        for content in ["HH", "<tspan>H</tspan><tspan>H</tspan>"] {
+            let drawing = try scene("""
+            <mask id="half" maskContentUnits="objectBoundingBox">
+              <rect width=".5" height="1" fill="white"/>
+            </mask>
+            <text font-size="20"><tspan x="8 52" y="30" mask="url(#half)">\(content)</tspan><tspan
+              x="52" y="65">H</tspan></text>
+            """)
+            let masks = drawing.commands.compactMap { command -> SVGInstance? in
+                guard case .beginGroup(let group) = command else { return nil }
+                return group.mask
+            }
+            XCTAssertEqual(masks.count, 1, content)
+            // Masks affect paint, not the geometric hit area of the hidden H.
+            XCTAssertNotNil(drawing.hitTest(.init(x: 58, y: 24)))
+            XCTAssertNotNil(drawing.hitTest(.init(x: 58, y: 59)))
+        }
+    }
+
     func testInlineTextClipBox() throws {
         func circle(_ box: String, nested: Bool, fixed: Bool) throws -> Rect2D {
             let glyph = nested ? "<tspan>H</tspan>" : "H"
