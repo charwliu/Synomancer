@@ -5,6 +5,8 @@ import EBookLayout
 import EBookStyles
 import SwiftUI
 import Translation
+import OSLog
+@_spi(Reader) import EBookMVGRenderer
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
@@ -30,6 +32,134 @@ struct EBookPageBookmarks {
 }
 
 struct EBookReadingSurface: View {
+    @AppStorage("EBookMetalEnabled") private var metalEnabled = false
+    @State private var metalWindow = EBookMetalWindow()
+    @State private var published: (request: MetalRequest, image: CGImage)?
+    private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
+
+    // Hold the layout references for identity checks only on the main actor.
+    private struct Sheet: Equatable {
+        let layout: EBookLayout
+        let index: Int
+        let selection: Range<Int>?
+        let highlights: [EBookLayout.Highlight]
+        let ruby: EBookChapter.RubySearchMatch?
+        let offset: CGFloat
+        let origin: CGPoint
+
+        var page: EBookNativePage {
+            EBookNativePage(layout: layout, index: index, selection: selection,
+                            highlights: highlights, rubyMatch: ruby, tableOffset: offset)
+        }
+
+        static func == (lhs: Sheet, rhs: Sheet) -> Bool {
+            lhs.layout === rhs.layout && lhs.index == rhs.index && lhs.origin == rhs.origin
+                && lhs.selection == rhs.selection && lhs.highlights == rhs.highlights
+                && lhs.ruby == rhs.ruby && lhs.offset == rhs.offset
+        }
+    }
+
+    private struct MetalRequest: Equatable {
+        enum Mode { case paged, continuous, fixed }
+        let mode: Mode
+        let presentation: UUID
+        let scale: CGFloat
+        let bounds: CGRect
+        let sheets: [Sheet]
+
+        func capture() throws -> EBookMetalWindow.Frame {
+            guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
+            switch mode {
+            case .paged:
+                if sheets.count == 1, let page = try EBookTextPageSnapshot(first.page, pixelsPerPoint: scale) {
+                    return .page(page)
+                }
+                if sheets.count == 2, let pair = try EBookTextSpreadSnapshot(
+                    leading: first.page, following: sheets[1].page, pixelsPerPoint: scale) {
+                    return .spread(pair)
+                }
+            case .continuous:
+                let pages = try sheets.map { sheet -> EBookTextViewportSnapshot.Placement in
+                    guard let page = try EBookTextPageSnapshot(continuous: sheet.page, pixelsPerPoint: scale)
+                    else { throw EBookFallbackReason.unsupported }
+                    return .init(page: page, origin: sheet.origin)
+                }
+                return .viewport(try .init(placements: pages, viewport: bounds, pixelsPerPoint: scale))
+            case .fixed:
+                let pages = try sheets.map { sheet -> EBookFixedViewportSnapshot.Placement in
+                    guard let page = try EBookFixedPageSnapshot(sheet.page, pixelsPerPoint: scale)
+                    else { throw EBookFallbackReason.unsupported }
+                    return .init(page: page, origin: sheet.origin)
+                }
+                return .fixed(try .init(placements: pages, viewport: bounds, pixelsPerPoint: scale))
+            }
+            throw EBookFallbackReason.unsupported
+        }
+    }
+
+    private func metalRequest(size: CGSize) -> MetalRequest? {
+        guard metalEnabled, scenePhase == .active, let layout = session.layout,
+              layout.pages.indices.contains(session.pageIndex), session.readingCursor == nil,
+              !userScrolling, continuousScrollPhase == .idle, fixedScrollPhase == .idle,
+              magnification == nil, size.width > 0, size.height > 0 else { return nil }
+        let mode: MetalRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
+        let bounds = CGRect(origin: .zero, size: size)
+        func sheet(_ chapter: EBookLayout, _ index: Int, origin: CGPoint) -> Sheet {
+            let markup = pageMarkup(in: chapter)
+            let offset = tableOffset(for: pageAddress(in: chapter, index: index), in: chapter) ?? 0
+            return Sheet(layout: chapter, index: index, selection: markup.selection,
+                highlights: chapter.pageHighlights(markup.highlights, onPage: index),
+                ruby: chapter === layout ? session.rubySearchMatch : nil, offset: offset, origin: origin)
+        }
+        var sheets = [Sheet]()
+        if mode == .paged {
+            sheets.append(sheet(layout, session.pageIndex, origin: .zero))
+            if let continuation = session.visibleContinuation {
+                sheets.append(sheet(continuation.layout, 0, origin: .zero))
+            }
+        } else {
+            var layouts = [ObjectIdentifier(layout): layout]
+            for item in session.continuousLayouts { layouts[ObjectIdentifier(item)] = item }
+            if let spread = session.fixedSpread {
+                for item in spread.layouts.values { layouts[ObjectIdentifier(item)] = item }
+            }
+            for (key, rect) in pageFrames where !key.tableContent && key.presentation == session.presentation {
+                guard let item = layouts[key.layout], item.pages.indices.contains(key.page) else { return nil }
+                let frame = mode == .fixed ? rect : item.continuousFrame(onPage: key.page, mode: item.writingMode)
+                    .offsetBy(dx: rect.minX, dy: rect.minY)
+                if frame.intersects(bounds) { sheets.append(sheet(item, key.page, origin: rect.origin)) }
+            }
+            sheets.sort {
+                ($0.layout.chapter.spineIndex, $0.index) < ($1.layout.chapter.spineIndex, $1.index)
+            }
+        }
+        guard !sheets.isEmpty else { return nil }
+        return MetalRequest(mode: mode, presentation: session.presentation, scale: displayScale,
+                            bounds: bounds, sheets: sheets)
+    }
+
+    private func renderMetal(_ request: MetalRequest?) async {
+        guard !Task.isCancelled else { return }
+        published = nil
+        guard let request else {
+            if !metalEnabled || scenePhase != .active || session.layout == nil { metalWindow.releaseResources() }
+            else { metalWindow.invalidate() }
+            return
+        }
+        metalWindow.invalidate()
+        do {
+            let frame = try request.capture()
+            let image = try await metalWindow.display(frame)
+            try Task.checkCancellation()
+            published = (request, image)
+            Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
+        } catch is CancellationError {
+            return
+        } catch {
+            Self.renderLog.debug("System fallback generation \(metalWindow.generation) \(String(describing: error))")
+        }
+    }
+
     private static let selectionSpace = "EPUB selection viewport"
 
     let session: EBookSession
@@ -141,6 +271,7 @@ struct EBookReadingSurface: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let request = metalRequest(size: geometry.size)
             Group {
                 if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
                     if let spread = session.fixedSpread, let offset = spread.geometry.focusedPanOffset {
@@ -187,6 +318,21 @@ struct EBookReadingSurface: View {
                     Color.clear
                 }
             }
+            .environment(\.ebookMetalOutput, published.flatMap { output in
+                guard output.request == request else { return nil }
+                return EBookMetalOutput(image: output.image, scale: output.request.scale,
+                    origins: Dictionary(uniqueKeysWithValues: output.request.sheets.map {
+                        (pageAddress(in: $0.layout, index: $0.index), $0.origin)
+                    }))
+            })
+            .task(id: request) { await renderMetal(request) }
+            .onDisappear { published = nil; metalWindow.releaseResources() }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                published = nil
+                metalWindow.releaseResources()
+            }
+            #endif
             .clipped()
             .overlay {
                 let scene = transitionScene(viewport: geometry.size)
@@ -413,7 +559,7 @@ struct EBookReadingSurface: View {
 
     private func spreadCompanion(_ continuation: EBookLayout.Continuation?)
         -> EBookPageView.SpreadCompanion? {
-        guard let continuation, continuation.isChapterOpening else { return nil }
+        guard let continuation else { return nil }
         let next = continuation.layout
         let markup = pageMarkup(in: next)
         return .init(layout: next, crop: continuation.frame, selection: markup.selection,
@@ -622,6 +768,13 @@ struct EBookReadingSurface: View {
             }
         }
         return page
+            .overlay {
+                if metalEnabled && !artworkDrawnBySpread {
+                    EBookMetalSlice(address: address, crop: crop)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .background {
                 GeometryReader { geometry in
                     // Page frames use uncropped page coordinates for selection and reading positions.
@@ -2599,3 +2752,32 @@ private struct EBookSelectionHandle: View {
     }
 }
 #endif
+
+private struct EBookMetalOutput: Sendable {
+    let image: CGImage
+    let scale: CGFloat
+    let origins: [EBookPageFrames.Address: CGPoint]
+}
+
+private extension EnvironmentValues {
+    @Entry var ebookMetalOutput: EBookMetalOutput? = nil
+}
+
+/// All slices are taken from the same published frame. The native responder,
+/// selection handles and bookmark controls retain their original coordinates.
+private struct EBookMetalSlice: View {
+    let address: EBookPageFrames.Address
+    let crop: CGRect?
+    @Environment(\.ebookMetalOutput) private var output
+
+    var body: some View {
+        if let output, let origin = output.origins[address] {
+            GeometryReader { _ in
+                Image(decorative: output.image, scale: output.scale)
+                    .fixedSize()
+                    .offset(x: -origin.x - (crop?.minX ?? 0), y: -origin.y - (crop?.minY ?? 0))
+            }
+            .clipped()
+        }
+    }
+}
