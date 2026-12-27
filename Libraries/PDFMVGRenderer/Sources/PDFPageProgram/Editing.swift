@@ -37,6 +37,7 @@ public enum PDFPageEdit: Sendable {
     /// Rotation is counterclockwise in the visible page. Signatures keep their aspect ratio.
     case vectorStamp(in: CGRect, stamp: PDFVectorStamp)
     case imageStamp(in: CGRect, image: PDFStampImage, signature: Bool, rotation: Int)
+    case styledText(in: CGRect, text: String, style: PDFTextBoxStyle)
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
@@ -103,7 +104,7 @@ struct AnnotationWriter {
     let page: PDFObjectReference
     let map: CGAffineTransform
 
-    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil) throws -> Data {
+    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil) throws -> Data {
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -117,6 +118,7 @@ struct AnnotationWriter {
         var extra = ""
         var body = ""
         var resources = ""
+        var styled: StyledText?
         var margin: CGFloat = 1
         switch action {
         case .markup(let style, let quads, let tint):
@@ -235,6 +237,16 @@ struct AnnotationWriter {
             body = try image.paint(in: box, signature: signature, rotation: rotation, transform: transform)
             resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
             extra = signature ? "/Name /Signature" : "/Name /Custom"
+        case .styledText(let box, let text, let style):
+            let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
+            let appearance = try StyledText(text, frame: frame, style: style, map: map)
+            styled = appearance
+            bounds = appearance.bounds
+            margin = 0
+            color = style.ink.color
+            kind = "FreeText"
+            body = appearance.body
+            extra = try appearance.attributes + " /Contents \(stringToken(text))"
         case .freeText(let box, let text, let size, let tint):
             guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
             let textMap = snapshot == nil ? map : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
@@ -284,19 +296,20 @@ struct AnnotationWriter {
             if kind != "Text", kind != "FreeText", !snapshot.contents.isEmpty {
                 extra += try " /Contents \(stringToken(snapshot.contents))"
             }
-            bounds = snapshot.bounds
+            if styled == nil { bounds = snapshot.bounds }
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
         let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, resources: resources,
-                                  states: snapshot?.drawing?.resources ?? "")
+                                  states: styled?.states ?? snapshot?.drawing?.resources ?? "")
         let annotation = try store.allocate()
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
-            /Rect \(box) /F 4 /C [\(snapshot?.drawing?.stroked == false ? "" : rgb)] \(extra) /AP << /N \(appearance.token) >> >>
+            /Rect \(box) /F 4 /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >> >>
             """
         try store.replace(annotation, with: Data(description.utf8))
         return Data(annotation.token.utf8)
     }
+
     private func form(box: String, rgb: String, body: String, alpha: Double, resources: String, states: String) throws
         -> PDFObjectReference {
         let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
@@ -310,6 +323,14 @@ struct AnnotationWriter {
             """
         try store.replace(appearance, with: Data(stream.utf8))
         return appearance
+    }
+
+    func updatedText(_ entry: Dict, text: String) throws -> Data {
+        let styled = try StyledText(entry, text: text)
+        let rect = styled.bounds
+        let box = try "[\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))]"
+        let ref = try form(box: box, rgb: "0 0 0", body: styled.body, alpha: 1, resources: "", states: styled.states)
+        return Data("<< /N \(ref.token) >>".utf8)
     }
 
     func updatedStamp(_ entry: Dict, text: String) throws -> Data {
@@ -423,7 +444,8 @@ public actor PDFEditingDocument {
             guard (native.map(CGPDFArrayGetCount) ?? 0) == old.count else {
                 throw PDFUnsupported("annotation mismatch")
             }
-            let writer = try AnnotationWriter(store: store, page: ref, map: PageGeometry(page).userToPage.inverted())
+            let geometry = try PageGeometry(page)
+            let writer = AnnotationWriter(store: store, page: ref, map: geometry.userToPage.inverted())
             var changed = Set<Int>()
             var entries = [Data?]()
             var annotationBudget = 32 << 20
@@ -517,7 +539,12 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if subtype == "FreeText" {
+                        if subtype == "FreeText", annotation["SynomancerTextStyle"] != nil {
+                            var item: Dict?
+                            guard annotation["RC"] == nil, let native, CGPDFArrayGetDictionary(native, i, &item), let item
+                            else { throw PDFUnsupported("styled text metadata") }
+                            changes["AP"] = try writer.updatedText(item, text: text)
+                        } else if subtype == "FreeText" {
                             guard annotation["RC"] == nil, annotation["Rotate"] == nil else {
                                 throw PDFUnsupported("rich or rotated free text")
                             }
@@ -539,7 +566,7 @@ public actor PDFEditingDocument {
                     } else {
                         entries[i] = nil
                     }
-                default: entries.append(try writer.make(edit.action))
+                default: entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size)))
                 }
             }
             let kept = entries.compactMap { $0 }

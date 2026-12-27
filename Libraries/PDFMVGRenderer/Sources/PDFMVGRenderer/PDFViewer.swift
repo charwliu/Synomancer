@@ -541,19 +541,9 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     }
                 }.disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                            model.draft.utf8.count > 1024)
-            } else if let (page, box) = model.textBox {
-                Text("Text box").font(.headline)
-                TextEditor(text: $model.draft).frame(minHeight: 100)
-                Button("Add") {
-                    model.edit([
-                        .init(
-                            page: page,
-                            action: .freeText(
-                                in: box, text: model.draft, size: 12,
-                                color: PDFInkColor(red: 0, green: 0, blue: 0)))
-                    ])
-                    closeNote()
-                }.disabled(model.draft.isEmpty)
+            } else if let (page, box) = model.textBox, let revision = model.current,
+                      revision.sizes.indices.contains(page - 1) {
+                ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote)
             } else if let (page, point) = model.note {
                 Text("Note").font(.headline)
                 TextEditor(text: $model.draft).frame(minHeight: 100)
@@ -563,7 +553,70 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 }.disabled(model.draft.isEmpty)
             }
             Button("Close") { closeNote() }
-        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: 260)
+        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: model.textBox == nil ? 260 : 460)
+    }
+}
+
+private struct ViewerTextBox: View {
+    let model: ViewerModel
+    let page: Int
+    let box: CGRect
+    let size: CGSize
+    let close: () -> Void
+    @State private var fontSize = 12
+    @State private var angle = 0
+    @State private var highlight = false
+    @State private var colored = false
+    @State private var callout = false
+    @State private var dashed = false
+    @State private var closed = false
+
+    private var leader: [CGPoint] {
+        let left = box.minX >= size.width - box.maxX
+        let space = left ? box.minX : size.width - box.maxX
+        guard space >= 24, box.minX >= 2, box.minY >= 2, box.maxX <= size.width - 2, box.maxY <= size.height - 2 else {
+            return []
+        }
+        let x = left ? box.minX : box.maxX
+        let dx = min(60, space - 6) * (left ? -1 : 1)
+        let dy = min(30, abs(dx) / 2) * (box.midY < size.height / 2 ? 1 : -1)
+        return [CGPoint(x: x + dx, y: min(max(6, box.midY + dy), size.height - 6)),
+                CGPoint(x: x + dx / 2, y: box.midY), CGPoint(x: x, y: box.midY)]
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        Text("Text box").font(.headline)
+        TextEditor(text: $model.draft).frame(minHeight: 72)
+        Stepper("Size \(fontSize) pt", value: $fontSize, in: 4...144)
+        Picker("Rotation", selection: $angle) {
+            ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
+        }.pickerStyle(.segmented)
+        HStack {
+            Toggle("Red text", isOn: $colored)
+            Toggle("Yellow background", isOn: $highlight)
+        }
+        Toggle("Callout", isOn: $callout).disabled(leader.isEmpty)
+        if callout {
+            HStack {
+                Toggle("Dashed line", isOn: $dashed)
+                Toggle("Filled arrow", isOn: $closed)
+            }
+        }
+        Button("Add") {
+            do {
+                let ink = colored ? PDFInkColor.red : .init(red: 0, green: 0, blue: 0)
+                let style = try PDFTextBoxStyle(size: CGFloat(fontSize), rotation: angle, ink: .init(ink),
+                    paper: highlight ? .init(.yellow, alpha: 0.35) : nil,
+                    points: callout ? leader : [], ending: closed ? .closed : .open,
+                    dash: callout && dashed ? [4, 3] : [])
+                model.edit([.init(page: page, action: .styledText(in: box, text: model.draft, style: style))])
+                close()
+            } catch {
+                close()
+                model.error = String(describing: error)
+            }
+        }.disabled(model.draft.isEmpty || model.draft.utf8.count > 8192)
     }
 }
 

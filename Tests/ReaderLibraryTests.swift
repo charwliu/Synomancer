@@ -9379,6 +9379,25 @@ struct ReaderLibraryTests {
             item.author = "作者 A"
             marks.append(item)
         }
+        for index in 0..<4 {
+            let note = index == 0
+            let box = note ? CGRect(x: 4, y: 4, width: 16, height: 16)
+                           : CGRect(x: 92, y: 38 + index * 32, width: 118, height: 30)
+            var item = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0], bounds: box,
+                                     kind: note ? .note : .textBox, contents: "说明 \(index)")
+            if index != 3 {
+                item.textStyle = .init(fontName: "Helvetica", size: 11,
+                    foreground: .init(red: 0.1, green: 0.2, blue: 0.6, alpha: 0.9),
+                    background: .init(red: 1, green: 1, blue: 0, alpha: 0.4), rotation: index == 1 ? 90 : 0)
+            }
+            if index == 2 {
+                item.callout = .init(tip: CGPoint(x: 16, y: 75), knee: CGPoint(x: 45, y: box.midY),
+                    attachment: CGPoint(x: box.minX, y: box.midY), width: 2, ending: .closedArrow,
+                    borderColor: .init(red: 0.7, green: 0, blue: 0, alpha: 1), borderLine: .dashed)
+            }
+            item.author = "作者 A"
+            marks.append(item)
+        }
         try await library.addPDFMarks(marks)
         var source = original
         var parent: ReaderPDFRevision?

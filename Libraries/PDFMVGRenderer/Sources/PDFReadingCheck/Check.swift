@@ -130,6 +130,32 @@ import PDFPageProgram
                 guard changed.starts(with: savedVector), try await review.annotations(1).suffix(2).map(\.contents) == ["已审阅", "River 陈"],
                       try await review.text(1).text == doc.text(1).text else { throw PDFUnsupported("updated stamp") }
                 try changed.write(to: vectorURL, options: .atomic)
+                let label = CGRect(x: area.midX - 40, y: area.minY, width: 110, height: 40)
+                let leader = [CGPoint(x: label.minX - 58, y: label.maxY + 12),
+                              CGPoint(x: label.minX - 24, y: label.midY), CGPoint(x: label.minX, y: label.midY)]
+                let style = try PDFTextBoxStyle(size: 12, ink: .init(.red), paper: .init(.yellow, alpha: 0.4),
+                    points: leader, ending: .closed, width: 2, dash: [4, 3])
+                let callout = try PDFEditingDocument(data: data)
+                try await callout.apply([.init(page: 1, action: .styledText(in: label, text: "说明", style: style))],
+                                        expected: callout.revision)
+                let calloutURL = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "callout-" + URL(fileURLWithPath: path).lastPathComponent)
+                try await callout.save(to: calloutURL, expected: callout.revision)
+                let initialCallout = try Data(contentsOf: calloutURL)
+                let update = try PDFEditingDocument(data: initialCallout)
+                guard let oldNote = try await PDFReadingDocument(data: initialCallout).annotations(1).last,
+                      oldNote.contents == "说明" else { throw PDFUnsupported("saved callout") }
+                try await update.apply([.init(page: 1, action: .move(index: oldNote.id, by: CGSize(width: 5, height: 8)))],
+                                       expected: update.revision)
+                try await update.apply([.init(page: 1, action: .comment(index: oldNote.id, text: "修改说明\nPage 1"))],
+                                       expected: update.revision)
+                try await update.save(to: calloutURL, expected: update.revision)
+                let checked = try PDFReadingDocument(data: Data(contentsOf: calloutURL))
+                guard let changedNote = try await checked.annotations(1).last, changedNote.identifier == oldNote.identifier,
+                      changedNote.contents == "修改说明\nPage 1",
+                      abs(changedNote.bounds.minX - oldNote.bounds.minX - 5) < 0.00001,
+                      abs(changedNote.bounds.minY - oldNote.bounds.minY - 8) < 0.00001,
+                      try await checked.text(1).text == doc.text(1).text else { throw PDFUnsupported("updated callout") }
                 let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
                     "outline-" + URL(fileURLWithPath: path).lastPathComponent)
                 let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))

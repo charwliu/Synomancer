@@ -122,9 +122,10 @@ extension PDFEditingDocument {
                 array.append(32)
             }
             let writer = AnnotationWriter(store: store, page: id, map: .identity)
+            let crop = try PageGeometry(require(doc.page(at: n))).userBounds
             for mark in incoming {
                 try Task.checkCancellation()
-                array.append(try writer.make(mark.action, snapshot: mark))
+                array.append(try writer.make(mark.action, snapshot: mark, crop: crop))
                 array.append(32)
             }
             array.append(93)

@@ -4,6 +4,7 @@ import struct PDFPageProgram.PDFSnapshotAnnotation
 import struct PDFPageProgram.PDFSnapshotDrawing
 import struct PDFPageProgram.PDFStampImage
 import struct PDFPageProgram.PDFVectorStamp
+import struct PDFPageProgram.PDFTextBoxStyle
 import struct PDFPageProgram.PDFInkColor
 import enum PDFPageProgram.PDFPageEdit
 import enum PDFPageProgram.PDFMarkupStyle
@@ -1817,8 +1818,23 @@ enum ReaderPDFAnnotations {
 
     /// Describe library marks without constructing PDFKit pages or annotations.
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
-        guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil,
-              mark.textStyle == nil, mark.callout == nil else { return nil }
+        guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil else { return nil }
+        if mark.textStyle != nil || mark.callout != nil {
+            func ink(_ color: ReaderPDFAnnotationStyle.Color) -> PDFTextBoxStyle.Ink {
+                .init(.init(red: color.red, green: color.green, blue: color.blue), alpha: color.alpha)
+            }
+            let style = mark.textStyle ?? ReaderPDFTextStyle()
+            let leader = mark.callout?.attached(to: mark.bounds)
+            let ending = PDFTextBoxStyle.Ending(rawValue: leader?.ending.rawValue ?? "None") ?? .none
+            let box = try PDFTextBoxStyle(font: style.fontName ?? "", size: style.size, rotation: style.rotation,
+                ink: ink(style.foreground ?? .init(red: 0, green: 0, blue: 0, alpha: 1)),
+                paper: style.background.map(ink), points: leader?.points ?? [], ending: ending,
+                border: leader?.borderColor.map(ink), width: leader?.width ?? 0,
+                dash: leader?.borderLine?.dashes ?? [], autoFit: mark.isInlineNote)
+            return .init(page: page, name: mark.id, bounds: drawingBounds(for: mark), contents: mark.contents,
+                         author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: 1,
+                         action: .styledText(in: mark.bounds, text: mark.contents, style: box))
+        }
         if case .typed(let label) = mark.signatureAppearance {
             let ink = mark.signatureColor ?? mark.penStyle?.color ?? .init(red: 0.07, green: 0.07, blue: 0.07, alpha: 1)
             let signature = try PDFVectorStamp(name: "Signature", label: label, rotation: mark.signatureRotation ?? 0,
@@ -1915,8 +1931,12 @@ enum ReaderPDFAnnotations {
                 dots: shape.pattern == .dots || shape.pattern == .stipple,
                 patternOpacity: mark.vertexShape == nil ? shape.opacity * 0.3 : opacity)
         case .textBox:
-            guard !mark.contents.isEmpty, let size = mark.fontSize else { return nil }
-            action = .freeText(in: bounds, text: mark.contents, size: size, color: color)
+            if let size = mark.fontSize, !mark.contents.isEmpty {
+                action = .freeText(in: bounds, text: mark.contents, size: size, color: color)
+            } else {
+                action = try .styledText(in: bounds, text: mark.contents,
+                    style: PDFTextBoxStyle(size: mark.fontSize ?? 13, ink: .init(color, alpha: rgb.alpha)))
+            }
         case .stamp: return nil
         }
         if let drawing {

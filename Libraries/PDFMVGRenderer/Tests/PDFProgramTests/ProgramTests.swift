@@ -838,6 +838,94 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.first?.link, .page(1))
     }
 
+    @MainActor func testStyledTextAndCalloutAfterMoveAndRewrite() async throws {
+        XCTAssertThrowsError(try PDFTextBoxStyle(points: [.zero]))
+        XCTAssertThrowsError(try PDFTextBoxStyle(rotation: 15))
+        XCTAssertThrowsError(try PDFTextBoxStyle(dash: [0]))
+        func read(_ data: Data) throws -> (line: [Double], margins: [Double], rotation: Int, style: [Double]) {
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            defer { withExtendedLifetime(doc) {} }
+            let page = try XCTUnwrap(doc.page(at: 1)?.dictionary)
+            let items = try XCTUnwrap(list(page, "Annots"))
+            var entry: Dict?
+            XCTAssertTrue(CGPDFArrayGetDictionary(items, 0, &entry))
+            let item = try XCTUnwrap(entry)
+            XCTAssertEqual(PDFPageProgram.name(item, "IT"), "FreeTextCallout")
+            XCTAssertEqual(PDFPageProgram.name(item, "LE"), "ClosedArrow")
+            XCTAssertEqual(string(item, "SynomancerFont"), "Helvetica")
+            XCTAssertEqual(try numbers(list(XCTUnwrap(dict(item, "BS")), "D"), 2), [4, 3])
+            return try (numbers(list(item, "CL"), 6), numbers(list(item, "RD"), 4),
+                        integer(item, "Rotate"), numbers(list(item, "SynomancerTextStyle"), 14))
+        }
+        for (index, rotation) in [0, 90, 180, 270].enumerated() {
+            let data = fixture("", rotation: rotation)
+            let anchor = CGRect(x: 24, y: 10, width: 30, height: 32)
+            let leader = [CGPoint(x: 5, y: 39), CGPoint(x: 16, y: 26), CGPoint(x: 24, y: 26)]
+            let style = try PDFTextBoxStyle(font: "Helvetica", size: 9, rotation: index.isMultiple(of: 2) ? 90 : 180,
+                ink: .init(.red, alpha: 0.85), paper: .init(.yellow, alpha: 0.4),
+                points: leader, ending: .closed, border: .init(.init(red: 0, green: 0, blue: 1)), width: 2, dash: [4, 3])
+            let editor = try PDFEditingDocument(data: data)
+            let edit = PDFPageEdit.styledText(in: anchor, text: "初稿", style: style)
+            try await editor.apply([.init(page: 1, action: edit)], expected: editor.revision)
+            let saved = await editor.data
+            let first = try read(saved)
+            let reader = try PDFReadingDocument(data: saved)
+            let geometry = try await reader.geometry(1)
+            let map = geometry.userToPage.inverted()
+            let item = try await reader.annotations(1).first
+            XCTAssertEqual(item?.kind, "FreeText")
+            XCTAssertEqual(first.line, leader.map { $0.applying(map) }.flatMap { [Double($0.x), Double($0.y)] })
+            XCTAssertEqual(try numberString(first.style[4]), "0.850000")
+            XCTAssertEqual(try numberString(first.style[8]), "0.400000")
+            let reopened = try PDFEditingDocument(data: saved)
+            let delta = CGSize(width: 2, height: 3)
+            try await reopened.apply([.init(page: 1, action: .move(index: 0, by: delta))], expected: reopened.revision)
+            let moved = await reopened.data
+            try await reopened.apply([.init(page: 1, action: .comment(index: 0, text: "改稿\nAB"))], expected: reopened.revision)
+            let changed = await reopened.data
+            let after = try read(changed)
+            let translated = leader.map { CGPoint(x: $0.x + 2, y: $0.y + 3).applying(map) }
+            XCTAssertEqual(after.line, translated.flatMap { [Double($0.x), Double($0.y)] })
+            XCTAssertEqual(first.margins, after.margins)
+            XCTAssertEqual(first.rotation, after.rotation)
+            XCTAssertEqual(first.style, after.style)
+            let final = try await PDFReadingDocument(data: changed).annotations(1).first
+            XCTAssertEqual(final?.contents, "改稿\nAB")
+            XCTAssertEqual(final?.identifier, item?.identifier)
+            XCTAssertEqual(final?.bounds, item?.bounds.offsetBy(dx: 2, dy: 3))
+            let width = geometry.size.width * 3
+            let before = try await PDFMetalDocument(data: moved).pageImage(page: 1, width: width)
+            let updated = try await PDFMetalDocument(data: changed).pageImage(page: 1, width: width)
+            let a = try XCTUnwrap(before.dataProvider?.data) as Data
+            let b = try XCTUnwrap(updated.dataProvider?.data) as Data
+            XCTAssertNotEqual(a, b)
+            for y in 0..<updated.height {
+                let row = y * updated.bytesPerRow
+                XCTAssertEqual(a[row..<(row + 20 * 3 * 4)], b[row..<(row + 20 * 3 * 4)])
+            }
+            await reopened.undo()
+            let undo = await reopened.data
+            XCTAssertEqual(undo, moved)
+        }
+    }
+
+    @MainActor func testInlineNoteFitsInsideCrop() async throws {
+        let data = fixture("", rotation: 90)
+        for angle in [0, 90] {
+            let anchor = CGRect(x: 82, y: 10, width: 6, height: 10)
+            let style = try PDFTextBoxStyle(size: 11, rotation: angle, autoFit: true)
+            let note = PDFSnapshotAnnotation(page: 1, name: "inline", bounds: anchor, contents: "行内便签",
+                author: "test", modified: nil, opacity: 1, action: .styledText(in: anchor, text: "行内便签", style: style))
+            let result = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [note])
+            let items = try await PDFReadingDocument(data: result).annotations(1)
+            let item = try XCTUnwrap(items.first)
+            XCTAssertEqual(item.kind, "FreeText")
+            XCTAssertTrue(CGRect(x: 0, y: 0, width: 60, height: 80).contains(item.bounds))
+            XCTAssertGreaterThanOrEqual(min(item.bounds.width, item.bounds.height), 24)
+            _ = try await PDFMetalDocument(data: result).pageImage(page: 1, width: 120)
+        }
+    }
+
     @MainActor func testVectorStampRoundTripAndRelabel() async throws {
         XCTAssertThrowsError(try PDFVectorStamp(name: "Bad /Name", label: "A", color: .red))
         XCTAssertThrowsError(try PDFVectorStamp(name: "Signature", label: " ", color: .red))
