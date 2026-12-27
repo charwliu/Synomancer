@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 import Metal
 @_spi(EBook) import MVG
 @_spi(Reader) import EBook
@@ -74,7 +74,7 @@ struct ScrollFrame: Sendable {
 
     let geometry: Geometry
     let slices: [Slice]
-    let image: CGImage
+    let image: EBookMetalFrame
     var cost: Int {
         slices.reduce(image.bytesPerRow * image.height) { $0 + $1.tile.texture.allocatedSize }
             + geometry.leaves.reduce(0) { $0 + $1.key.imageBytes }

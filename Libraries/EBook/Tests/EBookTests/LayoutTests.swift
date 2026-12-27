@@ -4421,7 +4421,13 @@ extension LayoutTests {
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0)))
         let metal = try EBookMetalPageRenderer.makeDefault()
         let trace = MVGFrameTrace()
-        let image = try await MVGFrameTrace.$current.withValue(trace) { try await metal.render(snapshot) }
+        let frame = try await MVGFrameTrace.$current.withValue(trace) { try await metal.frame(snapshot) }
+        let texture = try XCTUnwrap(frame.texture)
+        XCTAssertEqual(texture.width, frame.width)
+        XCTAssertEqual(texture.height, frame.height)
+        XCTAssertEqual(texture.pixelFormat, .bgra8Unorm)
+        XCTAssertEqual(metal.statistics.readbacks, 0)
+        let image = try frame.systemImage()
         XCTAssertGreaterThan(trace.directGlyphBatches, 0)
         assertFixedPixels(try rgba(SystemPageRenderer().render(snapshot)), try rgba(image),
                           label: "HB fractional baselines")

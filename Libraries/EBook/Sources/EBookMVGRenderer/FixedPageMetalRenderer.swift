@@ -1,18 +1,68 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 import Metal
 import os
 @_spi(EBook) import MVG
 import SVGMVGRenderer
-import EBookRenderer
+@_spi(Reader) import EBookRenderer
 import EBookLayout
 @_spi(Reader) import EBook
 
-/// Opt-in renderer for supported page snapshots. Completed linear HB textures
-/// can back a CGImage directly. The default reading path creates no device.
-@_spi(Reader) public struct EBookMetalPageRenderer: Sendable {
+/// Retains immutable MVG output. A complete page can be sampled directly
+/// by a Metal consumer. Incremental scrolling may span multiple tiles.
+@_spi(Reader) public final class EBookMetalFrame: EBookRasterFrame {
+    public let width: Int
+    public let height: Int
+    public var bytesPerRow: Int { width * 4 }
+    public var texture: (any MTLTexture)? { tile?.texture }
+    private let tile: RenderedTile?
+    private let pixels: Data?
+    private let cached = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private let readback: @Sendable (Double) -> Void
+
+    fileprivate init(width: Int, height: Int, tile: RenderedTile? = nil,
+                     pixels: Data? = nil, readback: @escaping @Sendable (Double) -> Void = { _ in }) {
+        self.width = width
+        self.height = height
+        self.tile = tile
+        self.pixels = pixels
+        self.readback = readback
+    }
+
+    fileprivate static func shared(_ texture: any MTLTexture) -> Bool {
+        guard let buffer = texture.buffer else { return false }
+        return buffer.storageMode == .shared && texture.pixelFormat == .bgra8Unorm
+            && texture.bufferOffset == 0 && texture.bufferBytesPerRow == texture.width * 4
+            && buffer.length == texture.bufferBytesPerRow * texture.height
+    }
+
+    public func bgraBytes() throws -> NSData {
+        if let pixels { return pixels as NSData }
+        guard let tile, let texture, texture.width == width, texture.height == height,
+              texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
+        if Self.shared(texture), let buffer = texture.buffer {
+            return NSData(bytesNoCopy: buffer.contents(), length: buffer.length) { _, _ in
+                withExtendedLifetime(tile) {}
+            }
+        }
+        return try cached.withLockUnchecked { stored in
+            if let stored { return stored as NSData }
+            try Task.checkCancellation()
+            let start = CFAbsoluteTimeGetCurrent()
+            var bytes = Data(count: bytesPerRow * height)
+            bytes.withUnsafeMutableBytes { raw in
+                texture.getBytes(raw.baseAddress!, bytesPerRow: bytesPerRow,
+                                 from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            }
+            readback(CFAbsoluteTimeGetCurrent() - start)
+            try Task.checkCancellation()
+            stored = bytes
+            return bytes as NSData
+        }
+    }
+}
+
+@_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
     private let renderer: MVGRenderer
     private let quantizeHB: Bool
 
@@ -108,39 +158,39 @@ import EBookLayout
         }
     }
 
-    public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> CGImage {
+    public func frame(_ snapshot: EBookFixedPageSnapshot) async throws -> EBookMetalFrame {
         try await render(viewport: snapshot.surface.viewport, mode: .paths) { try record(snapshot.surface) }
     }
 
-    public func render(_ snapshot: EBookTextPageSnapshot) async throws -> CGImage {
+    public func frame(_ snapshot: EBookTextPageSnapshot) async throws -> EBookMetalFrame {
         try await pageOutput(snapshot).image
     }
 
-    public func render(_ snapshot: EBookTextSpreadSnapshot) async throws -> CGImage {
+    public func frame(_ snapshot: EBookTextSpreadSnapshot) async throws -> EBookMetalFrame {
         let modes = [GlyphMode.replay(snapshot.leading.surface), .replay(snapshot.following.surface)]
         return try await render(viewport: snapshot.viewport, mode: modes.first { $0 != .paths } ?? .paths) {
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
             let root = try viewportRecorder(crop: snapshot.crop)
-            let identity = try GraphicsCG.transform(CGAffineTransform.identity)
+            let identity = identityMatrix
             try root.draw(list: record(snapshot.leading.surface, atlas: snapshot.leading.surface.artwork.hbAtlas), transform: identity, opacity: 1)
             try root.draw(list: record(snapshot.following.surface, atlas: snapshot.following.surface.artwork.hbAtlas), transform: identity, opacity: 1)
             return try root.finish()
         }
     }
 
-    public func render(_ snapshot: EBookFixedViewportSnapshot) async throws -> CGImage {
+    public func frame(_ snapshot: EBookFixedViewportSnapshot) async throws -> EBookMetalFrame {
         try await render(viewport: snapshot.viewport, mode: .paths) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for item in snapshot.placements {
-                let placement = CGAffineTransform(translationX: item.origin.x - item.page.crop.minX,
-                                                  y: item.origin.y - item.page.crop.minY)
-                try root.draw(list: record(item.page.surface), transform: GraphicsCG.transform(placement), opacity: 1)
+                let placement = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: item.origin.x - item.page.crop.minX,
+                                                  ty: item.origin.y - item.page.crop.minY)
+                try root.draw(list: record(item.page.surface), transform: placement, opacity: 1)
             }
             return try root.finish()
         }
     }
 
-    public func render(_ snapshot: EBookTextViewportSnapshot) async throws -> CGImage {
+    public func frame(_ snapshot: EBookTextViewportSnapshot) async throws -> EBookMetalFrame {
         try await scrollOutput(snapshot, update: nil).image
     }
 
@@ -152,9 +202,9 @@ import EBookLayout
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for fragment in snapshot.fragments {
                 let origin = fragment.originInViewport
-                let translation = CGAffineTransform(translationX: origin.x, y: origin.y)
+                let translation = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)
                 try root.draw(list: record(fragment.placement.page.surface, atlas: fragment.placement.page.surface.artwork.hbAtlas),
-                              transform: GraphicsCG.transform(translation), opacity: 1)
+                              transform: translation, opacity: 1)
             }
             return try root.finish()
         }
@@ -162,17 +212,17 @@ import EBookLayout
 
     private func viewportRecorder(crop: CGRect) throws -> MVGRecorder {
         let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
-        let root = try MVGRecorder(bounds: GraphicsCG.rect(crop), resources: resources)
-        try root.clip(GraphicsCG.path(CGPath(rect: crop, transform: nil)), rule: .nonZero)
+        let root = try MVGRecorder(bounds: coreRect(crop), resources: resources)
+        try root.clip(rectanglePath(crop), rule: .nonZero)
         return root
     }
 
     private func record(_ snapshot: EBookArtworkSurface, atlas: EBookPageArtwork.HBAtlas? = nil) throws -> DisplayList {
         let resources = atlas?.resources ?? snapshot.artwork.resources
         let pageCommands = atlas?.commands ?? snapshot.artwork.commands
-        let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
+        let recorder = try MVGRecorder(bounds: coreRect(snapshot.artwork.bounds),
                                        resources: resources)
-        try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
+        try recorder.clip(rectanglePath(snapshot.crop), rule: .nonZero)
         let art = snapshot.artwork
         guard let body = art.body, !body.range.isEmpty else {
             try replay(pageCommands[...], into: recorder)
@@ -184,11 +234,11 @@ import EBookLayout
             let key = BodyCache.Key(scope: body.layoutScope, baselines: body.baselines, atlas: atlas != nil, page: body.page,
                                     tableOnly: body.tableOnly, offset: body.offset, column: column)
             let list = try cache.resolve(key, cost: { Self.listCost(commands) }) {
-                let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: resources)
+                let inner = try MVGRecorder(bounds: coreRect(art.bounds), resources: resources)
                 try replay(commands, into: inner)
                 return try inner.finish()
             }
-            try recorder.draw(list: list, transform: GraphicsCG.transform(.identity), opacity: 1)
+            try recorder.draw(list: list, transform: identityMatrix, opacity: 1)
         }
 
         // Image IDs are local to a capture and SVG scenes can change independently
@@ -242,14 +292,14 @@ import EBookLayout
                 case .lighten: .lighten
                 default: throw EBookFallbackReason.unsupported
                 }
-                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(bounds), opacity: Double(opacity), blend: blend))
+                try recorder.beginLayer(MVGLayer(bounds: coreRect(bounds), opacity: Double(opacity), blend: blend))
             case .endGroup: try recorder.endLayer()
             case .save: try recorder.save()
             case .restore: try recorder.restore()
             case .clip(let path): try recorder.clip(path, rule: .nonZero)
-            case .transform(let transform): try recorder.concat(GraphicsCG.transform(transform))
+            case .transform(let transform): try recorder.concat(Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: transform.tx, ty: transform.ty))
             case .fill(let color, let rect):
-                try recorder.draw(path: GraphicsCG.path(CGPath(rect: rect, transform: nil)),
+                try recorder.draw(path: rectanglePath(rect),
                                   paint: GraphicsCore.Paint(fill: .solid(color)))
             case .fillPath(let color, let path):
                 try recorder.draw(path: path, paint: GraphicsCore.Paint(fill: .solid(color)))
@@ -257,14 +307,14 @@ import EBookLayout
                 try recorder.draw(text: text, paint: GraphicsCore.Paint(fill: .solid(color)))
             case .svg(let scene):
                 try recorder.draw(list: SVGRecorder.record(scene),
-                                  transform: GraphicsCG.transform(CGAffineTransform.identity), opacity: 1)
-            case .image(let id, let rect): try recorder.draw(image: id, in: GraphicsCG.rect(rect))
+                                  transform: identityMatrix, opacity: 1)
+            case .image(let id, let rect): try recorder.draw(image: id, in: coreRect(rect))
             }
         }
     }
 
     fileprivate struct Output: Sendable {
-        let image: CGImage
+        let image: EBookMetalFrame
         let tile: RenderedTile?
         var scroll: ScrollFrame?
         var sharesImageStorage = false
@@ -279,30 +329,8 @@ import EBookLayout
     }
 
     private func render(viewport: EBookArtworkSurface.Viewport, mode: GlyphMode,
-                        record: () throws -> DisplayList) async throws -> CGImage {
+                        record: () throws -> DisplayList) async throws -> EBookMetalFrame {
         try await output(viewport: viewport, mode: mode, record: record).image
-    }
-
-    // Retain the texture, including its MVG budget charge, until the last
-    // image provider goes away. A completed page is never written again.
-    private func sharedImage(_ texture: any MTLTexture) -> CGImage? {
-        guard let buffer = texture.buffer, buffer.storageMode == .shared,
-              texture.pixelFormat == .bgra8Unorm, texture.bufferOffset == 0,
-              texture.bufferBytesPerRow == texture.width * 4,
-              buffer.length == texture.bufferBytesPerRow * texture.height,
-              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let owner = Unmanaged.passRetained(texture as AnyObject)
-        guard let provider = CGDataProvider(dataInfo: owner.toOpaque(), data: buffer.contents(),
-                                           size: buffer.length, releaseData: { info, _, _ in
-            if let info { Unmanaged<AnyObject>.fromOpaque(info).release() }
-        }) else {
-            owner.release()
-            return nil
-        }
-        let flags = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        return CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: texture.bufferBytesPerRow, space: space, bitmapInfo: .init(rawValue: flags),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     private func output(viewport: EBookArtworkSurface.Viewport, mode: GlyphMode,
@@ -312,9 +340,8 @@ import EBookLayout
             try Task.checkCancellation()
             let width = viewport.pixelWidth, height = viewport.pixelHeight
             let scale = viewport.pixelsPerPoint
-            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+            let matrix = Affine2D(a: scale, b: 0, c: 0, d: scale,
                                               tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
-            let matrix = try GraphicsCG.transform(transform)
             let strip = update?.exposed ?? CGRect(x: 0, y: 0, width: width, height: height)
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))
@@ -335,10 +362,14 @@ import EBookLayout
             let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
             try Task.checkCancellation()
-            if mode == .outlines, update == nil, let image = sharedImage(tile.texture) {
-                cache.state.withLock { $0.stats.sharedImages += 1 }
+            if update == nil {
+                let shared = EBookMetalFrame.shared(tile.texture)
+                if shared { cache.state.withLock { $0.stats.sharedImages += 1 } }
+                let image = EBookMetalFrame(width: width, height: height, tile: tile) { [cache] elapsed in
+                    cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
+                }
                 trace?.mark(.image)
-                return Output(image: image, tile: tile, sharesImageStorage: true)
+                return Output(image: image, tile: tile, sharesImageStorage: shared)
             }
             var pixels = Data(count: width * height * 4)
             trace?.mark(.pixels)
@@ -354,12 +385,7 @@ import EBookLayout
             let elapsed = CFAbsoluteTimeGetCurrent() - start
             trace?.mark(.readback)
             cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
-            let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            guard let provider = CGDataProvider(data: pixels as CFData), let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
-                  let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                      bytesPerRow: width * 4, space: sRGB, bitmapInfo: .init(rawValue: bitmapInfo),
-                                      provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-            else { throw EBookFallbackReason.gpu }
+            let image = EBookMetalFrame(width: width, height: height, pixels: pixels)
             try Task.checkCancellation()
             trace?.mark(.image)
             let scroll = update.map { ScrollFrame(geometry: $0.geometry, slices: slices, image: image) }
@@ -383,7 +409,7 @@ import EBookLayout
 @_spi(Reader) public typealias FixedPageMetalRenderer = EBookMetalPageRenderer
 
 /// One owner per reader window. Only immutable captures cross into the render task.
-@_spi(Reader) @MainActor public final class EBookMetalWindow {
+@_spi(Reader) @MainActor public final class EBookMetalWindow: EBookWindowFrames {
     public enum Frame: Sendable {
         case page(EBookTextPageSnapshot)
         case spread(EBookTextSpreadSnapshot)
@@ -393,9 +419,9 @@ import EBookLayout
         fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
             switch self {
             case .page(let page): try await renderer.pageOutput(page)
-            case .spread(let spread): .init(image: try await renderer.render(spread), tile: nil)
+            case .spread(let spread): .init(image: try await renderer.frame(spread), tile: nil)
             case .viewport(let viewport): try await renderer.scrollOutput(viewport, update: update)
-            case .fixed(let viewport): .init(image: try await renderer.render(viewport), tile: nil)
+            case .fixed(let viewport): .init(image: try await renderer.frame(viewport), tile: nil)
             }
         }
     }
@@ -555,7 +581,7 @@ import EBookLayout
     }
 
     /// Promote an exact neighbor request. All other speculative work is superseded.
-    public func display(_ frame: Frame) async throws -> CGImage {
+    public func displayFrame(_ frame: Frame) async throws -> EBookMetalFrame {
         try Task.checkCancellation()
         reusedPixels = 0
         var update: ScrollFrame.Update?
@@ -619,4 +645,20 @@ import EBookLayout
             throw error
         }
     }
+}
+
+private let identityMatrix = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
+
+private func coreRect(_ rect: CGRect) throws -> Rect2D {
+    guard !rect.isNull, !rect.isInfinite, rect.origin.x.isFinite, rect.origin.y.isFinite,
+          rect.size.width.isFinite, rect.size.height.isFinite, rect.size.width >= 0, rect.size.height >= 0
+    else { throw EBookFallbackReason.unsupported }
+    return Rect2D(origin: .init(x: rect.origin.x, y: rect.origin.y),
+                  size: .init(width: rect.width, height: rect.height))
+}
+
+private func rectanglePath(_ rect: CGRect) throws -> [PathElement2D] {
+    _ = try coreRect(rect)
+    return [.move(.init(x: rect.minX, y: rect.minY)), .line(.init(x: rect.maxX, y: rect.minY)),
+            .line(.init(x: rect.maxX, y: rect.maxY)), .line(.init(x: rect.minX, y: rect.maxY)), .close]
 }
