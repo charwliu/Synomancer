@@ -3,7 +3,7 @@ import EBookLayout
 import enum GraphicsCore.FontError
 import enum GraphicsCore.TextIndexError
 
-/// One horizontal text page, including its already positioned glyphs and active markup.
+/// One text page, including its already positioned glyphs and active markup.
 @_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
     package let surface: EBookArtworkSurface
     public var crop: CGRect { surface.crop }
@@ -31,11 +31,11 @@ import enum GraphicsCore.TextIndexError
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
-    /// Captures a paginated text page that has a table or inline artwork.
+    /// Captures paginated vertical prose and pages with tables or inline artwork.
     public init?(paginatedInline page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
         guard page.layout.configuration.appearance.flow == .paginated,
-              page.layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
+              page.layout.writingMode != .horizontal || page.layout.containsTableOrInlineArtwork(onPage: page.index) else { return nil }
         try self.init(page, pixelsPerPoint: pixelsPerPoint)
     }
 

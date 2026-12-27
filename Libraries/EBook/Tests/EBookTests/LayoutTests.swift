@@ -1006,6 +1006,108 @@ extension LayoutTests {
         }
     }
 
+    private func verticalProseLayout(_ direction: String) throws -> EBookLayout {
+        let paragraph = "清晨的渡口，薄雾沿着河岸慢慢散去。船夫解开缆绳，水面映出两岸的青山。"
+        let body = String(repeating: "<p>\(paragraph)</p>", count: 16)
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode: \(direction)">\(body)</body></html>
+        """
+        let book = try LayoutBook([markup], standalone: true)
+        return try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                               configuration: .init(viewport: CGSize(width: 420, height: 340),
+                                                    appearance: .init(columns: .single)))
+    }
+
+    @MainActor
+    func testVerticalProseSnapshots() async throws {
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: metal.render)
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let layout = try verticalProseLayout(direction)
+            let rtl = direction == "vertical-rl"
+            XCTAssertEqual(layout.writingMode, rtl ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertGreaterThan(layout.pages.count, 1)
+            for index in [0, 1] {
+                let range = try XCTUnwrap(layout.logicalRange(onPage: index))
+                let lines = layout.pages[index].columns.flatMap(\.lines)
+                let first = try XCTUnwrap(lines.first)
+                let second = try XCTUnwrap(lines.dropFirst().first)
+                XCTAssertTrue(rtl ? first.baseline.x > second.baseline.x : first.baseline.x < second.baseline.x)
+                let start = try XCTUnwrap(layout.hit(at: CGPoint(x: first.bounds.midX, y: first.bounds.midY), onPage: index))
+                let end = try XCTUnwrap(layout.hit(at: CGPoint(x: second.bounds.midX, y: second.bounds.midY), onPage: index))
+                XCTAssertLessThan(start.logicalOffset, end.logicalOffset)
+                guard start.logicalOffset < end.logicalOffset else { continue }
+                let selection = start.logicalOffset..<end.logicalOffset
+                let spoken = start.logicalOffset..<(start.logicalOffset + 2)
+                let mark = EBookLayout.Highlight(markID: nil, range: spoken, color: .blue)
+                let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: [mark])
+                let quiet = EBookNativePage(layout: layout, index: index, selection: selection)
+                for scale: CGFloat in [1, 2] {
+                    let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: scale))
+                    XCTAssertEqual(snapshot.selectionRects, layout.selectionRects(for: selection, onPage: index))
+                    XCTAssertGreaterThanOrEqual(snapshot.selectionRects.count, 2)
+                    XCTAssertEqual(snapshot.highlightRects, [layout.selectionRects(for: spoken, onPage: index)])
+                    XCTAssertEqual(layout.chapter.logicalRange(for: try XCTUnwrap(snapshot.selectionCFI)), selection)
+                    let cfi = try XCTUnwrap(snapshot.pageStartCFI)
+                    XCTAssertEqual(layout.chapter.logicalPoint(for: cfi, affinity: .after), range.lowerBound)
+                    let image = try system.render(snapshot)
+                    let pixels = try rgba(image)
+                    let native = try rgba(image.width, image.height) { canvas in
+                        #if os(macOS)
+                        canvas.setShouldSmoothFonts(false)
+                        #endif
+                        canvas.translateBy(x: 0, y: CGFloat(image.height))
+                        canvas.scaleBy(x: scale, y: -scale)
+                        system.draw(page, in: canvas)
+                    }
+                    let label = "\(direction) page \(index) \(scale)×"
+                    assertFixedPixels(native, pixels, label: "\(label) native")
+                    let output = try await renderer.render(snapshot)
+                    guard case .mvg = output.path else { return XCTFail("Unexpected vertical prose fallback") }
+                    let gpu = try rgba(output.output)
+                    assertFixedPixels(pixels, gpu, label: "\(label) system/Metal")
+                    if scale == 1 {
+                        let silent = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
+                        let baseline = try await renderer.render(silent)
+                        guard case .mvg = baseline.path else { return XCTFail("Unexpected silent page fallback") }
+                        for (painted, plain) in [(pixels, try rgba(system.render(silent))), (gpu, try rgba(baseline.output))] {
+                            let changes = stride(from: 0, to: painted.count, by: 4).filter {
+                                painted[$0..<($0 + 4)] != plain[$0..<($0 + 4)]
+                            }
+                            XCTAssertFalse(changes.isEmpty)
+                            XCTAssertTrue(changes.allSatisfy { offset in
+                                let pixel = offset / 4
+                                let center = CGPoint(x: Double(pixel % image.width) + 0.5, y: Double(pixel / image.width) + 0.5)
+                                return snapshot.highlightRects[0].contains { $0.insetBy(dx: -1, dy: -1).contains(center) }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testVerticalProseWholePageFallback() async throws {
+        let system = SystemPageRenderer()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let limited = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) }, mvg: limited.render)
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let layout = try verticalProseLayout(direction)
+            let page = EBookNativePage(layout: layout, index: 0)
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: page))
+            let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
+            guard case .system = normal.path else { return XCTFail("Expected system drawing by default") }
+            let result = try await renderer.render(snapshot)
+            guard case .fallback(.budget) = result.path else { return XCTFail("Expected whole-page budget fallback") }
+            XCTAssertTrue(try rgba(result.output) == rgba(normal.output))
+        }
+    }
+
     private func scrollingTableLayout(vertical: Bool) throws -> EBookLayout {
         let ports = ["上海", "宁波", "青岛", "大连", "天津", "厦门", "福州", "深圳", "广州",
                      "湛江", "烟台", "海口", "北海", "温州", "台州", "泉州", "汕头", "珠海"]

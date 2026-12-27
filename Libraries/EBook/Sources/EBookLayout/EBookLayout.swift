@@ -3265,12 +3265,14 @@ public final class EBookLayout {
             TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
-        let verticalTable = page.table?.needsVerticalScroll == true
+        let verticalProse = writingMode != .horizontal && configuration.appearance.flow == .paginated
+            && !pairedChapter && tables.isEmpty && !containsTableOrInlineArtwork(onPage: index)
+        let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
               !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
-              writingMode == .horizontal || verticalTable,
+              writingMode == .horizontal || allowsVertical,
               flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
@@ -3318,7 +3320,7 @@ public final class EBookLayout {
             for line in column.lines {
                 try Task.checkCancellation()
                 let vertical = line.mode != .horizontal
-                guard !vertical || verticalTable,
+                guard !vertical || allowsVertical, !verticalProse || line.mode == writingMode,
                       line.projection == nil, !line.isFloatingCaption else {
                     throw ArtworkError.unsupported
                 }
