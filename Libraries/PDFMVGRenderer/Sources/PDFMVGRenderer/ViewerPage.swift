@@ -1,0 +1,154 @@
+import PDFPageProgram
+import SwiftUI
+
+enum ViewerTool: String, CaseIterable {
+    case scroll = "hand.draw"
+    case select = "selection.pin.in.out"
+    case ink = "pencil"
+    case square = "rectangle"
+    case note = "note.text"
+    var title: LocalizedStringKey {
+        switch self {
+        case .scroll: "Scroll"
+        case .select: "Select text"
+        case .ink: "Draw"
+        case .square: "Rectangle"
+        case .note: "Add note"
+        }
+    }
+}
+
+struct ViewerFrames: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+struct ViewerPage: View {
+    let model: ViewerModel
+    let revision: ViewerRevision
+    let page: Int
+    let width: CGFloat
+    let tool: ViewerTool
+    let scope: UUID
+    @Environment(\.displayScale) var displayScale
+    @State private var image: CGImage?
+    @State private var error: String?
+    @State private var text: PDFReadingPage?
+    @State private var annotations = [PDFReadingAnnotation]()
+    @State private var path = [CGPoint]()
+
+    private var factor: CGFloat { width / revision.sizes[page - 1].width }
+    private struct Key: Hashable {
+        let id: UUID
+        let width: CGFloat
+    }
+    var body: some View {
+        ZStack {
+            Color.white
+            if let image {
+                Image(decorative: image, scale: 1).resizable()
+            } else if let error {
+                Text(verbatim: error).foregroundStyle(.red)
+            } else {
+                ProgressView()
+            }
+            if let selected = model.selection.first(where: { $0.page == page }) {
+                Path { shape in
+                    for quad in selected.quads {
+                        shape.addLines(quad.points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
+                        shape.closeSubpath()
+                    }
+                }.fill(Color.blue.opacity(0.28)).allowsHitTesting(false)
+            }
+            if !path.isEmpty {
+                Path { p in
+                    if tool == .square, let a = path.first, let b = path.last {
+                        p.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
+                    } else {
+                        p.addLines(path)
+                    }
+                }.stroke(.red, lineWidth: factor * 2).allowsHitTesting(false)
+            }
+            if tool == .scroll {
+                ForEach(annotations) { item in
+                    let r = item.bounds
+                    Button {
+                        if case .page(let target) = item.link {
+                            model.jump = target
+                        } else {
+                            model.draft = item.contents ?? ""
+                            model.active = (page, item)
+                        }
+                    } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(item.field?.name ?? item.contents ?? item.kind))
+                    .frame(width: max(1, r.width * factor), height: max(1, r.height * factor))
+                    .position(x: r.midX * factor, y: r.midY * factor)
+                }
+            }
+        }
+        .frame(width: width, height: revision.sizes[page - 1].height * factor)
+        .clipped()
+        .contentShape(Rectangle())
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: ViewerFrames.self, value: [page: proxy.frame(in: .named(scope))])
+            }
+        )
+        .gesture(
+            DragGesture(minimumDistance: 0).onChanged { v in
+                if path.count < 65536 { path.append(v.location) }
+            }.onEnded { v in
+                defer { path = [] }
+                let scale = factor
+                func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / scale, y: p.y / scale) }
+                switch tool {
+                case .ink:
+                    if path.count > 1 {
+                        model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
+                    }
+                case .square:
+                    let a = local(v.startLocation)
+                    let b = local(v.location)
+                    let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+                    if !box.isEmpty { model.edit([PDFEdit(page: page, action: .square(box, width: 2, color: .red))]) }
+                case .note:
+                    model.draft = ""
+                    model.note = (page, local(v.location))
+                default: break
+                }
+            }, including: [.ink, .square, .note].contains(tool) ? .gesture : .subviews
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Page \(page)"))
+        .accessibilityValue(Text(text?.text ?? ""))
+        .task(id: Key(id: revision.id, width: width * displayScale)) {
+            error = nil
+            if text?.size != revision.sizes[page - 1] { text = nil }
+            do {
+                let rendered = try await revision.image(page, width: width * displayScale)
+                try Task.checkCancellation()
+                image = rendered
+            } catch is CancellationError { return } catch {
+                self.error = String(describing: error)
+                image = nil
+            }
+            let items = try? await revision.reader.annotations(page)
+            let pageText = try? await revision.reader.text(page)
+            if !Task.isCancelled {
+                text = pageText
+                annotations = items ?? []
+            }
+        }
+        .onDisappear {
+            image = nil
+            text = nil
+            annotations = []
+            path = []
+        }
+    }
+}

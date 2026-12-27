@@ -1,0 +1,333 @@
+import PDFPageProgram
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// An independent MVG reading and annotation surface. The source file is
+/// immutable. Exports go through the platform document picker.
+@MainActor public struct PDFViewer: View {
+    let file: URL
+    let initialPage: Int
+    let onPage: (Int, Int) -> Void
+    let onClose: (Int) -> Void
+    @State private var model = ViewerModel()
+    @State private var query = ""
+    @State private var zoom = 1.0
+    @State private var tool = ViewerTool.scroll
+    @State private var frames = [Int: CGRect]()
+    @State private var scope = UUID()
+    @State private var exporting = false
+    @State private var confirming = false
+    @State private var showAnnotations = false
+
+    public init(
+        file: URL, initialPage: Int = 1, onPage: @escaping (Int, Int) -> Void = { _, _ in },
+        onClose: @escaping (Int) -> Void
+    ) {
+        self.file = file
+        self.initialPage = initialPage
+        self.onPage = onPage
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    if model.dirty { confirming = true } else { onClose(model.displayPage) }
+                } label: {
+                    Label("Close", systemImage: "xmark")
+                }.disabled(model.operation)
+                if let revision = model.current {
+                    controls(revision).disabled(model.operation)
+                }
+            }.padding(8)
+            Divider()
+            if let revision = model.current {
+                pages(revision)
+                    .id(revision.id)
+                    .disabled(model.operation)
+                    .fileExporter(
+                        isPresented: $exporting, document: revision.copy, contentType: .pdf,
+                        defaultFilename: file.deletingPathExtension().lastPathComponent + "-edited"
+                    ) { result in
+                        switch result {
+                        case .success: if model.current?.id == revision.id { model.dirty = false }
+                        case .failure(let e): model.error = e.localizedDescription
+                        }
+                    }
+            } else if model.error == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView("Cannot open PDF", systemImage: "doc")
+            }
+        }
+        .task(id: file) { await model.open(file, initial: initialPage) }
+        .onDisappear { model.cancel() }
+        .confirmationDialog("Close without exporting changes?", isPresented: $confirming) {
+            Button("Discard edits", role: .destructive) { onClose(model.displayPage) }
+            Button("Save a copy") { exporting = true }
+        }
+        .alert("PDF", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(model.error ?? "")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.note != nil || model.active != nil },
+                set: { if !$0 { closeNote() } })
+        ) { notePanel }
+        .sheet(isPresented: $showAnnotations) {
+            if let revision = model.current {
+                ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
+            }
+        }
+    }
+
+    private func controls(_ revision: ViewerRevision) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack {
+                Button {
+                    model.jump = model.displayPage - 1
+                } label: {
+                    Label("Previous page", systemImage: "chevron.left")
+                }
+                .disabled(model.displayPage <= 1)
+                Text("\(model.displayPage) / \(revision.reader.count)").monospacedDigit()
+                Button {
+                    model.jump = model.displayPage + 1
+                } label: {
+                    Label("Next page", systemImage: "chevron.right")
+                }
+                .disabled(model.displayPage == revision.reader.count)
+                Button {
+                    zoom = max(0.5, zoom - 0.25)
+                } label: {
+                    Label("Zoom out", systemImage: "minus.magnifyingglass")
+                }
+                Button {
+                    zoom = 1
+                } label: {
+                    Text("\(Int(zoom*100))%")
+                }
+                Button {
+                    zoom = min(4, zoom + 0.25)
+                } label: {
+                    Label("Zoom in", systemImage: "plus.magnifyingglass")
+                }
+                Picker("Tool", selection: $tool) {
+                    ForEach(ViewerTool.allCases, id: \.self) { item in
+                        Image(systemName: item.rawValue).accessibilityLabel(Text(item.title)).tag(item)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 218)
+                Menu {
+                    Button("Highlight") { model.mark(.highlight) }
+                    Button("Underline") { model.mark(.underline) }
+                    Button("Strike through") { model.mark(.strikeOut) }
+                    Button("Copy") {
+                        let value = model.selection.map(\.text).joined(separator: "\n")
+                        #if os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(value, forType: .string)
+                        #else
+                            UIPasteboard.general.string = value
+                        #endif
+                    }
+                } label: {
+                    Label("Selection", systemImage: "highlighter")
+                }.disabled(model.selection.isEmpty)
+                Button {
+                    showAnnotations = true
+                } label: {
+                    Label("Annotations", systemImage: "list.bullet")
+                }
+                Button {
+                    model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
+                } label: {
+                    Label("Rotate", systemImage: "rotate.right")
+                }
+                Button {
+                    model.change { await $0.editor.undo() }
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!revision.canUndo)
+                Button {
+                    model.change { await $0.editor.redo() }
+                } label: {
+                    Label("Redo", systemImage: "arrow.uturn.forward")
+                }
+                .disabled(!revision.canRedo)
+                Button {
+                    exporting = true
+                } label: {
+                    Label("Save a copy", systemImage: "square.and.arrow.up")
+                }
+                TextField("Find", text: $query).textFieldStyle(.roundedBorder).frame(width: 150)
+                    .onSubmit { model.search(query) }
+                if model.searching { ProgressView().controlSize(.small) }
+                if !model.hits.isEmpty {
+                    Text("\(model.hitIndex+1)/\(model.hits.count)")
+                    Button {
+                        model.show(model.hitIndex - 1)
+                    } label: {
+                        Label("Previous match", systemImage: "chevron.up")
+                    }
+                    Button {
+                        model.show(model.hitIndex + 1)
+                    } label: {
+                        Label("Next match", systemImage: "chevron.down")
+                    }
+                }
+            }.labelStyle(.iconOnly)
+        }
+    }
+
+    private func pages(_ revision: ViewerRevision) -> some View {
+        GeometryReader { proxy in
+            let width = max(80, proxy.size.width - 32) * zoom
+            ScrollViewReader { scroll in
+                ScrollView([.horizontal, .vertical]) {
+                    LazyVStack(spacing: 12) {
+                        ForEach(1...revision.reader.count, id: \.self) { page in
+                            ViewerPage(
+                                model: model, revision: revision, page: page, width: width, tool: tool, scope: scope
+                            )
+                            .id(page)
+                        }
+                    }.padding(12).frame(minWidth: proxy.size.width)
+                }
+                .coordinateSpace(name: scope)
+                .background(.gray.opacity(0.18))
+                .onPreferenceChange(ViewerFrames.self) { positions in
+                    frames = positions
+                    let viewport = CGRect(origin: .zero, size: proxy.size)
+                    func area(_ r: CGRect) -> CGFloat {
+                        let visible = viewport.intersection(r)
+                        return visible.isNull ? 0 : visible.width * visible.height
+                    }
+                    if let best = positions.max(by: { area($0.value) < area($1.value) }), area(best.value) > 0,
+                        model.displayPage != best.key, model.jump == nil
+                    {
+                        model.displayPage = best.key
+                        onPage(best.key, revision.reader.count)
+                    }
+                }
+                .onChange(of: zoom) {
+                    scroll.scrollTo(model.displayPage, anchor: .top)
+                }
+                .onChange(of: model.jump, initial: true) {
+                    if let page = model.jump {
+                        scroll.scrollTo(page, anchor: .top)
+                        model.jump = nil
+                    }
+                }
+                .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
+            }
+        }
+    }
+
+    private func selectionGesture(_ revision: ViewerRevision) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(scope)).onChanged { value in
+            let visible = frames
+            func point(_ p: CGPoint) -> (Int, CGPoint)? {
+                guard let (n, r) = visible.first(where: { $0.value.contains(p) }), r.width > 0 else { return nil }
+                let k = revision.sizes[n - 1].width / r.width
+                return (n, CGPoint(x: (p.x - r.minX) * k, y: (p.y - r.minY) * k))
+            }
+            guard let a = point(value.startLocation), let b = point(value.location) else { return }
+            model.dragTask?.cancel()
+            model.dragTask = Task {
+                do {
+                    let first = try await revision.reader.text(a.0)
+                    let last = try await revision.reader.text(b.0)
+                    try Task.checkCancellation()
+                    guard let start = first.position(at: a.1, tolerance: 15),
+                        let end = last.position(at: b.1, tolerance: 30)
+                    else {
+                        model.selection = []
+                        return
+                    }
+                    let items: [PDFTextFragment]
+                    if start == end, let word = try await revision.reader.word(at: start) {
+                        items = [word]
+                    } else {
+                        items = try await revision.reader.selection(from: start, to: end)
+                    }
+                    try Task.checkCancellation()
+                    model.selection = items
+                } catch is CancellationError {} catch { model.error = String(describing: error) }
+            }
+        }
+    }
+
+    private func closeNote() {
+        model.active = nil
+        model.note = nil
+    }
+    private var notePanel: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 14) {
+            if let (page, item) = model.active {
+                Text(item.kind).font(.headline)
+                if case .web(let url) = item.link {
+                    Link(url.absoluteString, destination: url)
+                } else if let field = item.field {
+                    Text(field.name)
+                    Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
+                } else if ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square"].contains(item.kind) {
+                    TextEditor(text: $model.draft).frame(minHeight: 100)
+                    HStack {
+                        Button("Delete", role: .destructive) {
+                            model.edit([.init(page: page, action: .remove(index: item.id))])
+                            closeNote()
+                        }
+                        Spacer()
+                        Button("Update") {
+                            model.edit([.init(page: page, action: .comment(index: item.id, text: model.draft))])
+                            closeNote()
+                        }
+                    }
+                } else {
+                    Text(item.contents ?? "")
+                }
+            } else if let (page, point) = model.note {
+                Text("Note").font(.headline)
+                TextEditor(text: $model.draft).frame(minHeight: 100)
+                Button("Add") {
+                    model.edit([.init(page: page, action: .note(at: point, text: model.draft, color: .yellow))])
+                    closeNote()
+                }.disabled(model.draft.isEmpty)
+            }
+            Button("Close") { closeNote() }
+        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: 260)
+    }
+}
+
+private struct ViewerAnnotations: View {
+    let model: ViewerModel
+    let revision: ViewerRevision
+    let page: Int
+    @State private var items = [PDFReadingAnnotation]()
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        VStack {
+            Text("Page \(page)").font(.headline)
+            List(items) { item in
+                Button {
+                    dismiss()
+                    model.draft = item.contents ?? ""
+                    model.active = (page, item)
+                } label: {
+                    Text(item.kind + "  " + (item.field?.name ?? item.contents ?? ""))
+                }
+            }
+            Button("Close") { dismiss() }
+        }.padding().frame(minWidth: 280, minHeight: 250)
+            .task {
+                do { items = try await revision.reader.annotations(page) } catch {
+                    model.error = String(describing: error)
+                }
+            }
+    }
+}

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Check the PDFKit-free reader and editor using disposable, local copies.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+shopt -s nullglob
+files=(output/pdf/*.pdf)
+if (( ${#files[@]} == 0 )); then
+    echo "Missing output/pdf/*.pdf" >&2
+    exit 1
+fi
+pkg=Libraries/PDFMVGRenderer
+swift test --package-path "$pkg" -c release --jobs 5
+swift build --package-path "$pkg" -c release --jobs 5
+mkdir -p .build/PDFReplayQA
+out=$(mktemp -d "$PWD/.build/PDFReplayQA/edits.XXXXXX")
+build=$PWD/$pkg/.build
+bin=$build/release
+# Compile the client independently of the Quartz/PDFKit comparison executable.
+flags=()
+for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
+    case "$(basename "$path")" in
+        CRasterCodec.modulemap|CHarfBuzz.modulemap|CTextBoundary.modulemap)
+            flags+=(-Xcc "-fmodule-map-file=$path") ;;
+    esac
+done
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Tests/PDFViewerSmoke.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke}; do
+    links=$(otool -L "$client")
+    symbols=$(nm -u "$client")
+    if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
+        echo "Unexpected PDFKit dependency in $client" >&2
+        exit 1
+    fi
+done
+PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
+for edited in "$out"/*.pdf; do
+    qpdf --check "$edited"
+done
+"$bin/PDFViewerSmoke" "${files[0]}"
+echo "Verified copies in $out"

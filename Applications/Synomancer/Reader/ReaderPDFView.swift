@@ -729,6 +729,27 @@ struct ReaderPDFView: View {
     #if canImport(PDFMVGRenderer)
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
 
+    @State private var independentCopy: IndependentCopy?
+
+    private struct IndependentCopy: Identifiable {
+        let id = UUID()
+        let source: URL
+        let page: Int
+    }
+
+    private var independentEditorButton: some View {
+        Button("Edit File Copy in Independent PDF Viewer") {
+            if let url = document?.documentURL {
+                independentCopy = IndependentCopy(source: url, page: pageIndex + 1)
+            }
+        }
+        .disabled(locked || document?.documentURL == nil || revisionIsBusy || writingMarks || pendingEdit != nil
+            || !canStartPDFExport || protection != nil)
+        #if os(macOS)
+        .disabled(savingFile || formModified)
+        #endif
+    }
+
     private var drawingPicker: some View {
         Picker("PDF Rendering", selection: $drawingBackend) {
             Text("Quartz").tag(PDFDrawingBackend.quartz)
@@ -1814,6 +1835,15 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
+        #if canImport(PDFMVGRenderer)
+        .sheet(item: $independentCopy) { request in
+            PDFViewer(file: request.source, initialPage: request.page) { _ in independentCopy = nil }
+                .interactiveDismissDisabled()
+                #if os(macOS)
+                .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)
+                #endif
+        }
+        #endif
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
@@ -5126,6 +5156,7 @@ struct ReaderPDFView: View {
                 Text("Layout Options").font(.headline)
                 #if canImport(PDFMVGRenderer)
                 drawingPicker.pickerStyle(.segmented)
+                independentEditorButton
                 #endif
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Page Layout").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
@@ -5636,6 +5667,7 @@ struct ReaderPDFView: View {
     private var displayOptionsActions: some View {
         #if canImport(PDFMVGRenderer)
         drawingPicker
+        independentEditorButton
         #endif
         pageLayoutActions
         #if os(iOS)
