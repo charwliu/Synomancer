@@ -1,6 +1,7 @@
 import CoreGraphics
+import EBookLayout
 
-/// One visible region of a horizontal text scroll stack. Page captures can be
+/// One visible region of a text scroll stack. Page captures can be
 /// reused across viewport moves. Coordinates are in scroll content points.
 @_spi(Reader) public struct EBookTextViewportSnapshot: Sendable {
     public struct Placement: Sendable {
@@ -51,7 +52,7 @@ import CoreGraphics
     public let crop: CGRect
     public var pixelsPerPoint: CGFloat { viewport.pixelsPerPoint }
 
-    /// Pass all pages that can enter this visible region, in top-to-bottom order.
+    /// Pass all pages that can enter this visible region, in reading order.
     /// The input page crops must not overlap along the scroll axis.
     public init(placements: [Placement], viewport: CGRect, pixelsPerPoint: CGFloat = 1) throws {
         try Task.checkCancellation()
@@ -60,13 +61,21 @@ import CoreGraphics
         guard viewport.minX.isFinite, viewport.maxX.isFinite, viewport.minY.isFinite, viewport.maxY.isFinite
         else { throw EBookError.invalidConfiguration }
         var fragments: [Fragment] = []
-        var previousBottom = -CGFloat.infinity
+        let mode = placements.first?.page.writingMode ?? .horizontal
+        var previousEnd = -CGFloat.infinity
         for placement in placements {
             try Task.checkCancellation()
             let frame = placement.frame
-            guard frame.minX.isFinite, frame.maxX.isFinite, frame.minY.isFinite, frame.maxY.isFinite,
-                  frame.minY >= previousBottom else { throw EBookError.invalidConfiguration }
-            previousBottom = frame.maxY
+            // Compare edges along the reading direction, keeping physical coordinates for drawing and hits.
+            let (start, end) = switch mode {
+            case .horizontal: (frame.minY, frame.maxY)
+            case .verticalLeftToRight: (frame.minX, frame.maxX)
+            case .verticalRightToLeft: (-frame.maxX, -frame.minX)
+            }
+            guard placement.page.writingMode == mode, start >= previousEnd,
+                  frame.minX.isFinite, frame.maxX.isFinite, frame.minY.isFinite, frame.maxY.isFinite
+            else { throw EBookError.invalidConfiguration }
+            previousEnd = end
             let visible = frame.intersection(viewport)
             guard !visible.isEmpty else { continue }
             let pageRect = visible.offsetBy(dx: -placement.origin.x, dy: -placement.origin.y)

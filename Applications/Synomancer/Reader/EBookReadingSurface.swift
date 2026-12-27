@@ -428,7 +428,7 @@ struct EBookReadingSurface: View {
         var page = EBookPageView(layout: layout, index: index, viewportCrop: crop)
         page.spreadCompanion = spreadCompanion
         page.artworkDrawnBySpread = artworkDrawnBySpread
-        page.usesContinuousArtwork = continuous && session.continuousWritingMode == .horizontal
+        page.usesContinuousArtwork = continuous && session.continuousWritingMode == layout.writingMode
         let markup = pageMarkup(in: layout)
         page.selection = markup.selection
         page.highlights = layout.pageHighlights(markup.highlights, onPage: index)

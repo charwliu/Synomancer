@@ -11,7 +11,7 @@ import Foundation
 /**
  * @brief 描述文档或容器的文本书写模式与行推进方向。
  */
-public enum EBookWritingMode: String {
+public enum EBookWritingMode: String, Sendable {
     /// @brief 水平横排，行从上到下推进（`horizontal-tb`）。
     case horizontal
     /// @brief 垂直直排，列从右向左推进（`vertical-rl`）。

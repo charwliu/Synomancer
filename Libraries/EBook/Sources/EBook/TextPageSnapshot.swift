@@ -8,6 +8,7 @@ import enum GraphicsCore.TextIndexError
     package let surface: EBookArtworkSurface
     public var crop: CGRect { surface.crop }
     public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
+    package let writingMode: EBookWritingMode
     public let spineIndex: Int
     public let pageIndex: Int
     public let pageStartCFI: String?
@@ -22,12 +23,11 @@ import enum GraphicsCore.TextIndexError
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint, pairedChapter: false)
     }
 
-    /// Captures the page at its natural height in the horizontal scroll stack.
+    /// Captures the page at its natural extent along the scroll axis.
     public init?(continuous page: EBookNativePage, pixelsPerPoint: CGFloat = 1) throws {
         guard page.isValid else { throw EBookError.invalidIndex }
-        guard page.layout.configuration.appearance.flow == .scrolled,
-              page.layout.writingMode == .horizontal else { return nil }
-        let crop = page.layout.continuousFrame(onPage: page.index, mode: .horizontal)
+        guard page.layout.configuration.appearance.flow == .scrolled else { return nil }
+        let crop = page.layout.continuousFrame(onPage: page.index, mode: page.layout.writingMode)
         try self.init(page, crop: crop, pixelsPerPoint: pixelsPerPoint)
     }
 
@@ -71,6 +71,7 @@ import enum GraphicsCore.TextIndexError
         }
         try Task.checkCancellation()
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
+        writingMode = layout.writingMode
         spineIndex = layout.chapter.spineIndex
         pageIndex = page.index
         pageStartCFI = layout.logicalRange(onPage: page.index).flatMap {

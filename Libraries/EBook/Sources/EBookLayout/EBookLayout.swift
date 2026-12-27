@@ -3265,7 +3265,7 @@ public final class EBookLayout {
             TablePage(fragment: table.fragment, whole: table.whole, frame: tableContent ?? table.frame)
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
-        let verticalProse = writingMode != .horizontal && configuration.appearance.flow == .paginated
+        let verticalProse = writingMode != .horizontal
             && !pairedChapter && tables.isEmpty && !containsTableOrInlineArtwork(onPage: index)
         let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
