@@ -14,13 +14,23 @@ frameworks. An individual zero count does not prove that the linked product is
 independent. The system renderer and its platform adapters are intentionally
 outside the object list.
 
-The current strict audit fails. The page snapshots, publication models, CSS,
-SwiftMathCore, GraphicsCoreHB, render coordinator and EBookMVGRenderer have zero
-matches. EBookLayout still draws into contexts, processes SVG paths, paints
-filters, decodes images and records PDF text with Quartz. MVG still uses Quartz
-for operations including stroking, dashing and image conversion.
+The strict audit still fails on EBookLayout. All other checked objects, including
+MVG, SVGMVGRenderer and SVGHBText, have zero matches. EBookLayout has 158
+unique undefined matches and its dynamic library links CoreGraphics. Its public
+geometry and drawing interfaces, raster decoding, SVG effects, gradients and
+path operations still need platform-independent implementations.
+
+MVG uploads pixels directly and expands strokes with GraphicsCore. The optional
+MVGCG product provides Quartz path import and image snapshots. SVGHBText shapes
+text without the system renderer. Clients that need the ImageIO decoder for
+embedded SVG images should link SVGHBRenderer. The PDF font and glyph recorder
+now lives in EBookSystemRenderer. The layout engine still calls the recorder
+while drawing to a platform context.
 
 ## iPad Pro 13-inch M5, Release
+
+The following measurements are for commit 4b1935c8, before the subsequent
+change to capture HB outlines and math directly in GraphicsCore.
 
 Three FixedPageQA profile runs used the same HarfBuzz page snapshot per backend
 at 2064 × 2752 pixels. First draw is the median of three measurements. Warm draw
@@ -30,11 +40,11 @@ consumer.
 
 | Sample page | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA channel difference, 0–255 | Pixels with any channel difference > 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.89 / 2.03 | 10.79 / 9.31 | 0.8443 | 0.4449% |
-| Chinese 1 | 11.06 / 1.94 | 20.11 / 14.61 | 0.2836 | 0.0419% |
+| English 2 | 7.95 / 1.99 | 10.61 / 9.10 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.93 / 1.86 | 20.03 / 14.64 | 0.2836 | 0.0419% |
 
 The scroll sequence includes cache hits and strip updates. Across 36 frames per
-book, median Metal / Core Graphics times were 8.89 / 8.75 ms for English and
-4.03 / 17.44 ms for Chinese. The English scroll sequence did not show a Metal
+book, median Metal / Core Graphics times were 9.08 / 8.84 ms for English and
+3.96 / 17.38 ms for Chinese. The English scroll sequence did not show a Metal
 speedup. The single-page image differences compare renderers without designating
 either renderer as ground truth.

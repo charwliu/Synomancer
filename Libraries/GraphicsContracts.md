@@ -20,14 +20,14 @@
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
-| GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB | 无 |
+| GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB、GraphicsCoreHBCG | 无 |
 | CSS | CSS | GraphicsCore |
-| SVG | SVG、SVGHBRenderer、SVGSystemRenderer | CSS、GraphicsCore |
+| SVG | SVG、SVGHBText、SVGHBRenderer、SVGSystemRenderer | CSS、GraphicsCore |
 | SwiftMath | SwiftMath、SwiftMathCore | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
 | EBook | EBook、EBookLayout、EBookLayoutDynamic、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
-| MVG | MVG、SVGMVGRenderer | GraphicsCore、SVG |
+| MVG | MVG、MVGCG、SVGMVGRenderer | GraphicsCore、SVG |
 | SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook |
 
 ## 边界与冻结范围
