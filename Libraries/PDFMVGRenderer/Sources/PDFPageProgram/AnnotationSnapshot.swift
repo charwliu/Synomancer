@@ -65,6 +65,7 @@ func snapshotDate(_ date: Date) -> String {
 /// A nil identifier removes the mark. Other keys and authored AP streams survive.
 public struct PDFNativeSnapshot: Sendable {
     public struct LinkedAnnotation: Error {}
+    public struct UnsupportedText: Error {}
     let page: Int
     let original: PDFCatalogAnnotation
     let identifier: String?
@@ -92,17 +93,17 @@ public struct PDFNativeSnapshot: Sendable {
               original.flags == flags, flags & (64 | 128 | 512) == 0,
               !has(item, "A"), !has(item, "AA"),
               string(item, "NM") == original.name, box == original.bounds,
-              (string(item, "Contents") ?? "") == original.contents,
-              original.subtype != "FreeText" || comment == nil || comment == original.contents
+              (string(item, "Contents") ?? "") == original.contents
         else { throw PDFUnsupported("native snapshot mismatch") }
         if ["Popup", "IRT", "Parent", "StructParent"].contains(where: { has(item, $0) }) {
             throw LinkedAnnotation()
         }
     }
 
-    func update(_ fields: PDFDictionary, in store: PDFObjectStore, crop: CGRect) throws -> Data {
+    func update(_ fields: PDFDictionary, in store: PDFObjectStore, crop: CGRect, appearance: Data?) throws -> Data {
         let id = try require(identifier)
         var patch = try ["NM": Data(stringToken(id).utf8)]
+        if let appearance { patch["AP"] = appearance }
         if let comment { patch["Contents"] = try Data(stringToken(comment).utf8) }
         if let author { patch["T"] = try Data(stringToken(author).utf8) }
         if let modified { patch["M"] = Data("(\(snapshotDate(modified)))".utf8) }
@@ -205,11 +206,21 @@ extension PDFEditingDocument {
             guard old.count == count, total <= 4096 else { throw PDFUnsupported("snapshot page") }
             let crop = try PageGeometry(require(doc.page(at: n))).userBounds
             var array = Data("[".utf8)
+            let writer = AnnotationWriter(store: store, page: id, map: .identity)
             var kept = 0
             for (i, entry) in old.enumerated() where !discard.contains(i) {
                 guard entry.raw.count <= (32 << 20) - array.count else { throw PDFUnsupported("annotation budget") }
                 if let edit = changes[i] {
-                    array.append(try edit.update(store.dictionary(entry), in: store, crop: crop))
+                    var appearance: Data?
+                    if edit.original.subtype == "FreeText", let text = edit.comment, text != edit.original.contents {
+                        var item: Dict?
+                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                              !has(item, "SynomancerText") || has(item, "SynomancerTextStyle")
+                        else { throw PDFNativeSnapshot.UnsupportedText() }
+                        do { appearance = try writer.updatedText(item, text: text) }
+                        catch is PDFUnsupported { throw PDFNativeSnapshot.UnsupportedText() }
+                    }
+                    array.append(try edit.update(store.dictionary(entry), in: store, crop: crop, appearance: appearance))
                     replacements[n, default: [:]][kept] = edit
                 } else {
                     array.append(entry.raw)
@@ -217,7 +228,6 @@ extension PDFEditingDocument {
                 kept += 1
                 array.append(32)
             }
-            let writer = AnnotationWriter(store: store, page: id, map: .identity)
             for mark in incoming {
                 try Task.checkCancellation()
                 array.append(try writer.make(mark.action, snapshot: mark, crop: crop))

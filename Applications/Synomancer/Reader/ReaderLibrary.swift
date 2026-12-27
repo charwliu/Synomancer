@@ -2421,6 +2421,7 @@ actor ReaderLibrary {
         do { result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding, native: native) }
         catch is CancellationError { throw CancellationError() }
         catch is PDFNativeSnapshot.LinkedAnnotation { return nil }
+        catch is PDFNativeSnapshot.UnsupportedText { return nil }
         catch { throw ReaderFailure.unsupportedPDFEdit }
         return (manifest.sorted { $0.id < $1.id }, result)
     }

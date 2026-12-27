@@ -9301,13 +9301,14 @@ struct ReaderLibraryTests {
         let bytes = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R] >>",
             "<< /Subtype /Stamp /Name /Custom /NM (same) /Rect [30 30 54 42] /F 4 /Contents (Original) /AP << /N 9 0 R >> /Vendor (keep) >>",
             "<< /Subtype /Text /NM (same) /Rect [70 30 90 50] /Contents (Remove) /F 4 >>",
             "<< /Subtype /Text /Rect [90 80 110 100] /Contents (Note) /F 4 >>",
             "<< /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /Border [0 0 0] >>",
             "<< /Subtype /Text /Rect [112 80 132 100] /Contents (Locked) /F 132 >>",
-            "<< /Type /XObject /Subtype /Form /BBox [0 0 24 12] /Resources << >> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)\nendstream"
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 24 12] /Resources << >> /Length \(appearance.utf8.count) >>\nstream\n\(appearance)\nendstream",
+            "<< /Subtype /FreeText /Rect [25 120 200 220] /F 4 /Contents (Draft) /AP << /N 9 0 R >> /DA (/Helv 12 Tf 0 0 1 rg) /Q 1 /Rotate 90 /C [1 1 0] /BS << /W 1 >> >>"
         ])
         var file = directory.appending(path: "Native snapshot source.pdf")
         try bytes.write(to: file)
@@ -9315,7 +9316,10 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let pages = ReaderPDFAnchor.originalPages(count: 1)
         let marks = try await library.pdfMarks(for: book.id)
-        precondition(marks.count == 3 && Set(marks.map(\.id)).count == 3)
+        precondition(marks.count == 4 && Set(marks.map(\.id)).count == 4)
+        let draft = marks.first { $0.contents == "Draft" }!
+        var revised = draft
+        revised.contents = "新版"
         let stamp = marks.first { $0.kind == .stamp }!
         let deleted = marks.first { $0.contents == "Remove" }!
         let note = marks.first { $0.contents == "Note" }!
@@ -9323,7 +9327,7 @@ struct ReaderLibraryTests {
         var updated = note
         updated.contents = "批注已修改"
         try await library.applyPDFMarkEdits([.init(before: stamp, after: moved), .init(before: deleted, after: nil),
-                                             .init(before: note, after: updated)], for: book.id)
+                                             .init(before: note, after: updated), .init(before: draft, after: revised)], for: book.id)
         var parent: ReaderPDFRevision?
         for round in 0..<3 {
             let source = try Data(contentsOf: file)
@@ -9340,11 +9344,12 @@ struct ReaderLibraryTests {
             precondition(items.filter { $0.link == .page(1) }.count == 1 && items.contains { $0.contents == "Locked" })
             precondition(!items.contains { $0.contents == "Remove" })
             if round < 2 {
-                precondition(items.count == 4 && Set(manifest.map(\.id)) == Set([stamp.id, note.id]))
-                precondition(Set(manifest.compactMap(\.nativeOriginID)) == Set([stamp.nativeOriginID!, note.nativeOriginID!]))
+                precondition(items.count == 5 && Set(manifest.map(\.id)) == Set([stamp.id, note.id, draft.id]))
+                precondition(Set(manifest.compactMap(\.nativeOriginID)) == Set([stamp.nativeOriginID!, note.nativeOriginID!, draft.nativeOriginID!]))
                 let geometry = try await reader.geometry(1)
                 precondition(items.first { $0.identifier == stamp.id }?.bounds == moved.bounds.applying(geometry.userToPage))
                 precondition(items.first { $0.identifier == note.id }?.contents == updated.contents)
+                precondition(items.first { $0.identifier == draft.id }?.contents == revised.contents)
                 var preserved = false
                 try PDFCatalogSource(url: file)!.forEachAnnotation(on: 1) { record, dictionary in
                     guard record.name == stamp.id else { return }
@@ -9358,17 +9363,22 @@ struct ReaderLibraryTests {
                 if round == 0 {
                     var next = updated
                     next.contents = "再次编辑"
-                    try await library.applyPDFMarkEdits([.init(before: updated, after: next)], for: book.id)
+                    var final = revised
+                    final.contents = "终稿"
+                    try await library.applyPDFMarkEdits([.init(before: updated, after: next),
+                                                         .init(before: revised, after: final)], for: book.id)
+                    revised = final
                     updated = next
                 } else {
-                    try await library.applyPDFMarkEdits([.init(before: moved, after: nil), .init(before: updated, after: nil)],
+                    try await library.applyPDFMarkEdits([.init(before: moved, after: nil), .init(before: updated, after: nil),
+                                                         .init(before: revised, after: nil)],
                                                         for: book.id)
                 }
             } else {
                 precondition(items.count == 2 && manifest.isEmpty)
             }
         }
-        print("Verified native appearance reuse, duplicate names, movement, comments, deletion and protected entries")
+        print("Verified native appearance reuse, external free text, duplicate names, movement, comments, deletion and protected entries")
     }
 
     private static func checkIndependentPDFSnapshots(in directory: URL, original: URL) async throws {

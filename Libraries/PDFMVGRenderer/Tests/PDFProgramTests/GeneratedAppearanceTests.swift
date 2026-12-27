@@ -70,6 +70,53 @@ extension ProgramTests {
         }
     }
 
+    @MainActor func testExternalCalloutRebuildsAuthoredAppearance() async throws {
+        for (index, angle) in [0, 90, 180, 270].enumerated() {
+            let leader = index.isMultiple(of: 2) ? "14 30 23 35 32 35" : "14 30 32 35"
+            let end = index.isMultiple(of: 2) ? "ClosedArrow" : "OpenArrow"
+            func document(_ extra: String, text: String) -> Data {
+                fixture("", rotation: 90, form: "0 0 1 rg 0 0 10 10 re f", annotation: """
+                    /Annots [<< /Subtype /FreeText /Contents (\(text)) /Rect [12 15 81 60]
+                    /DA (/Cour 9 Tf 1 0 0 rg) /Rotate \(angle) /Q \(index % 3) /C [1 1 0]
+                    /BS << /W 1 /S /D /D [3 1] >> /IT /FreeTextCallout /CL [\(leader)]
+                    /LE /\(end) /RD [20 2 2 2] \(extra) >>]
+                    """)
+            }
+            func pixels(_ bytes: Data) async throws -> Data {
+                let revision = try await ViewerRevision.load(PDFEditingDocument(data: bytes))
+                let image = try await revision.image(1, width: 240)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            let initial = document("/AP << /N 5 0 R >>", text: "Old")
+            let editor = try PDFEditingDocument(data: initial)
+            for text in ["New", "Next"] {
+                try await editor.apply([.init(page: 1, action: .comment(index: 0, text: text))], expected: editor.revision)
+                let saved = await editor.data
+                let actual = try await pixels(saved)
+                let expected = try await pixels(document("", text: text))
+                XCTAssertEqual(actual, expected)
+                let red = stride(from: 0, to: actual.count, by: 4).filter { actual[$0 + 2] > 200 && actual[$0 + 1] < 90 }
+                XCTAssertGreaterThan(red.count, 30)
+                let marks = try await PDFReadingDocument(data: saved).annotations(1)
+                XCTAssertEqual(marks.first?.contents, text)
+            }
+        }
+    }
+
+    @MainActor func testExternalRichTextIsNeverSilentlyFlattened() async throws {
+        let original = fixture("", form: "0 0 1 rg 0 0 10 10 re f", annotation: """
+            /Annots [<< /Subtype /FreeText /Contents (Old) /Rect [12 15 81 60]
+            /RC (rich) /AP << /N 5 0 R >> >>]
+            """)
+        let editor = try PDFEditingDocument(data: original)
+        do {
+            try await editor.apply([.init(page: 1, action: .comment(index: 0, text: "New"))], expected: editor.revision)
+            XCTFail("Unexpected rich text conversion")
+        } catch is PDFUnsupported {}
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, original)
+    }
+
     @MainActor func testImportedFreeTextUsesOutlinesAndPreservesStyle() async throws {
         let data = fixture("", annotation: """
             /Annots [<< /Subtype /FreeText /F 4 /Rect [12 20 80 59] /Contents <FEFF4E2D6587>

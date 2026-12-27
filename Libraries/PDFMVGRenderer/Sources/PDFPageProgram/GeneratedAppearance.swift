@@ -46,7 +46,8 @@ struct GeneratedAppearance {
     }
 
     /// Parse a limited default appearance. Never replay a DA string as content.
-    private static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double]) {
+    private static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String) {
+        var font = "Helvetica"
         var size = 12.0
         var color = [0.0]
         if has(item, "DA") {
@@ -62,7 +63,13 @@ struct GeneratedAppearance {
                     }
                     switch (op, args.count) {
                     case ("Tf", 2):
-                        _ = try args[0].key()
+                        let key = try args[0].key()
+                        switch key {
+                        case "Helv": font = "Helvetica"
+                        case "TiRo": font = "Times-Roman"
+                        case "Cour": font = "Courier"
+                        default: font = key
+                        }
                         size = try args[1].scalar()
                     case ("g", 1), ("rg", 3), ("k", 4):
                         color = try args.map { try $0.scalar() }
@@ -75,7 +82,7 @@ struct GeneratedAppearance {
                 }
             }
         }
-        return (size, color)
+        return (size, color, font)
     }
 
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil) throws {
@@ -207,25 +214,53 @@ struct GeneratedAppearance {
                 body += try paint(style.color) + appearance.paths
             } else { throw PDFUnsupported("widget type") }
         case "FreeText":
-            guard !has(item, "RC"), !has(item, "DS"), !has(item, "CL"), !has(item, "RD"),
-                  try scalar(item, "Rotate", 0) == 0, try scalar(item, "Q", 0) == 0 else {
-                throw PDFUnsupported("complex free text")
-            }
+            let angle = try has(item, "Rotate") ? integer(item, "Rotate") : 0
+            let alignment = try has(item, "Q") ? integer(item, "Q") : 0
+            guard !has(item, "RC"), !has(item, "DS"), [0, 90, 180, 270].contains(angle),
+                  (0...2).contains(alignment) else { throw PDFUnsupported("complex free text") }
             let style = try Self.textStyle(item)
             let text = try replacement ?? require(string(item, "Contents", limit: 32768))
+            let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : [0, 0, 0, 0]
+            guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2] + 2 * width,
+                  box.height > d[1] + d[3] + 2 * width else { throw PDFUnsupported("free text margins") }
+            let frame = CGRect(x: box.minX + d[0], y: box.minY + d[1],
+                               width: box.width - d[0] - d[2], height: box.height - d[1] - d[3])
+            body += try paint(style.color, stroke: true)
+            if has(item, "CL") {
+                let leader = try points(list(item, "CL"), minimum: 2)
+                let end = try has(item, "LE") ? require(name(item, "LE")) : "None"
+                guard leader.count <= 3, ["None", "OpenArrow", "ClosedArrow"].contains(end),
+                      leader.allSatisfy({ box.insetBy(dx: -0.01, dy: -0.01).contains($0) })
+                else { throw PDFUnsupported("callout leader") }
+                if width > 0 {
+                    body += try path(leader, closed: false) + "S\n"
+                    if end != "None" {
+                        let wings = arrowWings(from: leader[1], to: leader[0], width: width)
+                        guard wings.count == 2 else { throw PDFUnsupported("callout arrow") }
+                        body += try "q [] 0 d " + paint(style.color)
+                        body += try path([wings[0], leader[0], wings[1]], closed: end == "ClosedArrow")
+                        body += end == "ClosedArrow" ? "B Q\n" : "S Q\n"
+                    }
+                }
+            }
             if has(item, "C"), !tint.isEmpty {
-                body += try paint(tint) + "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re f\n"
+                body += try paint(tint) + "\(pointString(frame.origin)) \(numberString(frame.width)) \(numberString(frame.height)) re f\n"
             }
             if width > 0 {
-                let inset = box.insetBy(dx: width / 2, dy: width / 2)
-                guard !inset.isEmpty else { throw PDFUnsupported("text border") }
-                body += try paint(style.color, stroke: true)
+                let inset = frame.insetBy(dx: width / 2, dy: width / 2)
                 body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re S\n"
             }
-            let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
-            let appearance = try TextAppearance(text: text, box: CGRect(origin: .zero, size: box.size),
-                pageToUser: transform, requested: style.size == 0 ? 12 : style.size, shrink: style.size == 0)
-            body += try paint(style.color) + appearance.paths
+            let inner = frame.insetBy(dx: width, dy: width)
+            let sideways = !angle.isMultiple(of: 180)
+            let w = sideways ? inner.height : inner.width, h = sideways ? inner.width : inner.height
+            let transform = CGAffineTransform(translationX: inner.midX, y: inner.midY)
+                .rotated(by: CGFloat(angle) * .pi / 180).scaledBy(x: 1, y: -1)
+                .translatedBy(x: -w / 2, y: -h / 2)
+            let appearance = try TextAppearance(text: text, box: CGRect(x: 0, y: 0, width: w, height: h),
+                pageToUser: transform, requested: style.size == 0 ? 12 : style.size, shrink: true,
+                alignment: alignment, multiline: true, families: [style.font, "Helvetica", "PingFang SC", "SF Arabic"])
+            body += try "q \(pointString(inner.origin)) \(numberString(inner.width)) \(numberString(inner.height)) re W n\n"
+            body += try paint(style.color) + appearance.paths + "\nQ\n"
         case "Square", "Circle", "Link":
             let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : Array(repeating: width / 2, count: 4)
             guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2], box.height > d[1] + d[3] else {

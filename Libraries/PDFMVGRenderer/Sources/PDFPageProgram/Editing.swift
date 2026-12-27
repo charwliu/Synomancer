@@ -326,6 +326,10 @@ struct AnnotationWriter {
     }
 
     func updatedText(_ entry: Dict, text: String) throws -> Data {
+        if !has(entry, "SynomancerTextStyle") {
+            let ref = try GeneratedAppearance(entry, replacement: text).write(to: store)
+            return Data("<< /N \(ref.token) >>".utf8)
+        }
         let styled = try StyledText(entry, text: text)
         let rect = styled.bounds
         let box = try "[\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))]"
@@ -539,7 +543,7 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if subtype == "FreeText", annotation["SynomancerTextStyle"] != nil {
+                        if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
                             var item: Dict?
                             guard annotation["RC"] == nil, let native, CGPDFArrayGetDictionary(native, i, &item), let item
                             else { throw PDFUnsupported("styled text metadata") }

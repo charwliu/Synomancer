@@ -1820,8 +1820,7 @@ enum ReaderPDFAnnotations {
     /// Reuse the original appearance only when all visual properties match.
     static func nativeSnapshot(from old: ReaderPDFMark, to mark: ReaderPDFMark, record: PDFCatalogAnnotation,
                                page: Int) -> PDFNativeSnapshot? {
-        guard old.kind == mark.kind, old.bounds.size == mark.bounds.size, mark.hasValidGeometry,
-              old.kind != .textBox || old.contents == mark.contents else { return nil }
+        guard old.kind == mark.kind, old.bounds.size == mark.bounds.size, mark.hasValidGeometry else { return nil }
         let delta = CGSize(width: mark.bounds.minX - old.bounds.minX, height: mark.bounds.minY - old.bounds.minY)
         var candidate = old
         if delta != .zero {
