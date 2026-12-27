@@ -2758,7 +2758,18 @@ extension LayoutTests {
                     let plain = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
                     let unmarked = try await renderer.render(plain)
                     guard case .mvg = unmarked.path else { return XCTFail("Unexpected vertical inline fallback") }
-                    for (after, before) in [(cpu, try rgba(system.render(plain))), (gpu, try rgba(unmarked.output))] {
+                    let plainGPU = try rgba(unmarked.output)
+                    if layout.configuration.textBackend == .harfBuzz {
+                        // A new dispatch can assign the same outline edges to different slots.
+                        // Alternating the highlight must leave both frames byte-stable.
+                        for pass in 1...4 {
+                            let on = try await metal.render(snapshot)
+                            let off = try await metal.render(plain)
+                            XCTAssertTrue(try rgba(on) == gpu, "\(label) highlighted replay \(pass)")
+                            XCTAssertTrue(try rgba(off) == plainGPU, "\(label) plain replay \(pass)")
+                        }
+                    }
+                    for (after, before) in [(cpu, try rgba(system.render(plain))), (gpu, plainGPU)] {
                         let changed = stride(from: 0, to: after.count, by: 4).filter {
                             after[$0..<($0 + 4)] != before[$0..<($0 + 4)]
                         }

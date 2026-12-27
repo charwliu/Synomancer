@@ -603,14 +603,16 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
  * @param segments 全局线段缓冲区。
  */
 void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments) {
-    float area[PIXELS_PER_THREAD] = {};
+    // path_count assigns segment slots atomically. A float sum in slot order
+    // can round the same contour to different bytes on successive draws.
+    // Each segment contributes at most two units including its left edge.
+    // 30 fractional bits leave room for a signed backdrop and 31-bit count.
+    constexpr long unit = 1L << 30;
+    long area[PIXELS_PER_THREAD];
     uint n_segs = fill.size_and_rule >> 1u;
     bool even_odd = (fill.size_and_rule & 1u) != 0u;
-    float backdrop_f = static_cast<float>(fill.backdrop);
-
-    // 使用瓦片的 backdrop 初始化每个像素的面积累加器。
-    for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-        area[i] = backdrop_f;
+    for (uint i = 0u; i < PIXELS_PER_THREAD; ++i) {
+        area[i] = long(fill.backdrop) * unit;
     }
 
     for (uint i = 0u; i < n_segs; ++i) {
@@ -652,31 +654,28 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                     float r = min(hi, 1.0f);
                     a = ((l - lo) + (r - l) * (1.0f - 0.5f * (l + r))) / (hi - lo);
                 }
-                area[j] += (a * dy);
+                area[j] += int(rint((a * dy) * float(unit)));
             }
         }
         // 处理与瓦片左边缘相交的线段的特殊情况。
         // 与 Rust f32::signum / CPU std::copysign 保持一致：+0.0 的符号也必须贡献 +1。
         // Metal sign(0.0) 返回 0，会丢失垂直边的绕数，使 EvenOdd 复合路径出现错误覆盖。
         float y_edge = copysign(1.0f, delta.x) * clamp((xy.y - segment.y_edge) + 1.0, 0.0, 1.0);
-        for (uint j = 0u; j < PIXELS_PER_THREAD; j += 1u) {
-            area[j] += y_edge;
+        int edge = int(rint(y_edge * float(unit)));
+        for (uint j = 0u; j < PIXELS_PER_THREAD; ++j) {
+            area[j] += edge;
         }
     }
 
-    // 根据填充规则计算最终的 alpha 覆盖率。
-    if (even_odd) {
-        for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-            float a = area[i];
-            area[i] = abs(a - (2.0f * rint(0.5f * a)));
+    for (uint i = 0u; i < PIXELS_PER_THREAD; ++i) {
+        long value = area[i];
+        if (even_odd) {
+            // Reduce modulo two before conversion to preserve fractional coverage
+            // even when many contours wind around the same pixel.
+            value &= 2 * unit - 1;
+            if (value > unit) value = 2 * unit - value;
         }
-    } else {
-        for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-            area[i] = min(abs(area[i]), 1.0f);
-        }
-    }
-    for (uint i = 0u; i < PIXELS_PER_THREAD; i++) {
-        result[i] = area[i];
+        result[i] = saturate(abs(float(value)) / float(unit));
     }
 }
 
