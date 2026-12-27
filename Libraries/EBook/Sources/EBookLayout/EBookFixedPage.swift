@@ -670,7 +670,12 @@ public struct EBookFixedPage {
             for paint in strokesBelow + glyphFills {
                 paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
             }
-            if warp != nil {
+            if let warp {
+                if let hb, context.width == 0 {
+                    let map = hb.axis.concatenating(warp.textTransform(for: cellBounds))
+                    EBookHBText.recordText(hb.row.blob, run: hb.runIndex, glyphRange: hb.glyphRange,
+                                           at: .zero, transform: map, in: context)
+                }
                 for glyph in warpedGlyphs {
                     context.setFillColor(glyph.color)
                     context.addPath(glyph.path)
@@ -2959,6 +2964,8 @@ public struct EBookFixedPage {
         fileprivate let pageTransform: CGAffineTransform
         /// @brief 该簇在条带空间中覆盖的弧长步进闭区间。
         fileprivate let advanceBounds: ClosedRange<CGFloat>
+        /// Midpoint of the SVG text chunk, shared by its searchable PDF cells.
+        fileprivate let readingAdvance: CGFloat
 
         /**
          * @brief 返回附加给定页面级仿射变换后的新 `TextWarp` 实例。
@@ -2968,7 +2975,7 @@ public struct EBookFixedPage {
          */
         func transformed(by transform: CGAffineTransform) -> TextWarp {
             TextWarp(path: path, subpath: subpath, stripTransform: stripTransform,
-                     pageTransform: pageTransform.concatenating(transform), advanceBounds: advanceBounds)
+                     pageTransform: pageTransform.concatenating(transform), advanceBounds: advanceBounds, readingAdvance: readingAdvance)
         }
 
         /**
@@ -2981,6 +2988,33 @@ public struct EBookFixedPage {
             let sample = path.frame(at: point.x, in: subpath)
             return CGPoint(x: sample.point.x + sample.normal.x * point.y,
                            y: sample.point.y + sample.normal.y * point.y).applying(pageTransform)
+        }
+
+        /// PDFKit splits a word when its text direction changes between glyphs.
+        /// Use the chunk tangent to choose a common reading axis. Each text cell
+        /// retains its own warped center and projected advance, while the visible
+        /// glyph is still drawn from the fully warped outline.
+        func textTransform(for cell: CGRect) -> CGAffineTransform {
+            let center = CGPoint(x: cell.midX, y: cell.midY)
+            let strip = center.applying(stripTransform)
+            let n = path.frame(at: strip.x, in: subpath).normal
+            let axes = CGAffineTransform(a: n.y, b: -n.x, c: n.x, d: n.y, tx: 0, ty: 0)
+            let map = stripTransform.concatenating(axes).concatenating(pageTransform)
+            let point = project(strip)
+            let reference = path.frame(at: readingAdvance, in: subpath).normal
+            let tangent = CGSize(width: reference.y, height: -reference.x).applying(pageTransform)
+            // On tight turns a cell can be perpendicular to the chunk. Use
+            // its local axis there instead of collapsing the PDF text matrix.
+            var vertical = abs(tangent.height) > abs(tangent.width)
+            if abs(vertical ? map.b : map.a) < abs(vertical ? map.a : map.b) / 2 {
+                vertical.toggle()
+            }
+            let height = hypot(map.c, map.d)
+            let aligned = CGAffineTransform(a: vertical ? 0 : map.a, b: vertical ? map.b : 0,
+                                            c: vertical ? copysign(height, map.c) : 0,
+                                            d: vertical ? 0 : copysign(height, map.d),
+                                            tx: point.x, ty: point.y)
+            return aligned.translatedBy(x: -center.x, y: -center.y)
         }
 
         /**
@@ -8142,7 +8176,8 @@ public struct EBookFixedPage {
                                 .rotated(by: angle).scaledBy(x: text.scale, y: 1).translatedBy(x: -pivot, y: 0)
                             let extent = cluster.bounds.applying(strip)
                             let warp = TextWarp(path: placement.path, subpath: subpath, stripTransform: strip,
-                                                pageTransform: transform, advanceBounds: extent.minX...extent.maxX)
+                                                pageTransform: transform, advanceBounds: extent.minX...extent.maxX,
+                                                readingAdvance: enclosing.isNull ? advance : enclosing.midX + shift)
                             var positioned = PositionedText(line: text.line, baseline: .zero, transform: .identity, cluster: cluster)
                             var glyphs: [(CGPath, CGColor)] = []
                             try positioned.glyphOutlines(bitmapClips: bitmapClips) { outline, attributes in

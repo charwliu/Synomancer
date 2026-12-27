@@ -3770,14 +3770,7 @@ extension LayoutTests {
 }
 
 extension LayoutTests {
-    func testHBSearchablePDF() throws {
-        let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
-        let size = CGSize(width: 500, height: 300)
-        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
-            configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: .harfBuzz)))
-        let lines = layout.pages[0].columns.flatMap(\.lines)
-        XCTAssertFalse(lines.isEmpty)
-        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+    private func renderedPDF(_ layout: EBookLayout, size: CGSize) throws -> PDFDocument {
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: size)
         let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
@@ -3788,20 +3781,15 @@ extension LayoutTests {
         SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: pdf)
         pdf.endPDFPage()
         pdf.closePDF()
-        let document = try XCTUnwrap(PDFDocument(data: data as Data))
-        let page = try XCTUnwrap(document.page(at: 0))
-        XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "Quartz River 2026 中文 office")
-        let matches = document.findString("River", withOptions: [])
-        XCTAssertEqual(matches.count, 1)
-        let bounds = try XCTUnwrap(matches.first).bounds(for: page)
-        let selected = try XCTUnwrap(layout.selectionRects(for: 7..<12, onPage: 0).first)
-        XCTAssertEqual(bounds.midX, selected.midX, accuracy: 2)
-        XCTAssertEqual(size.height - bounds.midY, selected.midY, accuracy: 4)
-        // A searchable layer must not replace or obscure the visible HB artwork.
+        return try XCTUnwrap(PDFDocument(data: data as Data))
+    }
+
+    /// A searchable layer must not replace or obscure the visible HB artwork.
+    private func checkPDFInk(_ page: PDFPage, size: CGSize, in selected: CGRect) throws {
         let pixels = try rgba(Int(size.width), Int(size.height)) { context in
             page.draw(with: .mediaBox, to: context)
         }
-        let region = selected.integral.intersection(mediaBox)
+        let region = selected.integral.intersection(CGRect(origin: .zero, size: size))
         XCTAssertFalse(region.isEmpty)
         guard !region.isEmpty else { return }
         var ink = 0
@@ -3812,6 +3800,70 @@ extension LayoutTests {
             }
         }
         XCTAssertGreaterThan(ink, 20)
+    }
+
+    func testHBStretchedSVGSearchablePDF() throws {
+        let size = CGSize(width: 400, height: 260)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="400" height="260">
+          <defs><path id="arc" d="M15 140 Q195 -20 375 140"/></defs>
+          <g font-family="Helvetica" font-size="26">
+            <text text-anchor="middle"><textPath href="#arc" method="stretch" startOffset="50%">River 中文</textPath></text>
+            <text transform="translate(25 12) scale(1.1)" textLength="112" lengthAdjust="spacingAndGlyphs">
+              <textPath path="M10 152 Q150 230 300 152" method="stretch" startOffset="20%">Wave</textPath>
+            </text>
+            <text><textPath path="M270 20 Q395 40 335 242" method="stretch" startOffset="12%">Bend</textPath></text>
+          </g>
+        </svg>
+        """
+        let book = try LayoutBook([svg], fixed: size, standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(textBackend: .harfBuzz)))
+        let lines = layout.pages[0].columns.flatMap(\.lines)
+        XCTAssertFalse(lines.isEmpty)
+        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        let document = try renderedPDF(layout, size: size)
+        let page = try XCTUnwrap(document.page(at: 0))
+        let text = try XCTUnwrap(page.string)
+        XCTAssertEqual(text.split(whereSeparator: \.isWhitespace), ["River", "中文", "Wave", "Bend"])
+        // Bend crosses the point at which the path becomes predominantly vertical.
+        // PDFKit must keep the word searchable even across that transition.
+        for token in ["River 中文", "River", "中文", "Wave", "Bend", "R", "文", "W"] {
+            let matches = document.findString(token, withOptions: [])
+            XCTAssertEqual(matches.count, 1, token)
+            let hit = try XCTUnwrap(matches.first).bounds(for: page)
+            let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: token)))
+            let cell = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            XCTAssertFalse(cell.isEmpty)
+            // PDFKit uses the line height even for a one-letter selection.
+            XCTAssertTrue(hit.contains(CGPoint(x: cell.midX, y: size.height - cell.midY)), token)
+            if token.count > 1 {
+                XCTAssertEqual(hit.midX, cell.midX, accuracy: 4, token)
+                XCTAssertEqual(size.height - hit.midY, cell.midY, accuracy: 5, token)
+                try checkPDFInk(page, size: size, in: cell)
+            }
+        }
+    }
+
+    func testHBSearchablePDF() throws {
+        let book = try LayoutBook([#"<p>Quartz <b>River</b> 2026 中文 <span style="font-family:Times">office</span></p>"#])
+        let size = CGSize(width: 500, height: 300)
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: size, appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let lines = layout.pages[0].columns.flatMap(\.lines)
+        XCTAssertFalse(lines.isEmpty)
+        XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        let document = try renderedPDF(layout, size: size)
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "Quartz River 2026 中文 office")
+        let matches = document.findString("River", withOptions: [])
+        XCTAssertEqual(matches.count, 1)
+        let bounds = try XCTUnwrap(matches.first).bounds(for: page)
+        let selected = try XCTUnwrap(layout.selectionRects(for: 7..<12, onPage: 0).first)
+        XCTAssertEqual(bounds.midX, selected.midX, accuracy: 2)
+        XCTAssertEqual(size.height - bounds.midY, selected.midY, accuracy: 4)
+        try checkPDFInk(page, size: size, in: selected)
     }
 
     @MainActor

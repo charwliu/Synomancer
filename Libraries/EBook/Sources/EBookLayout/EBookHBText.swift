@@ -323,12 +323,15 @@ extension EBookHBText {
 
     /// Keep HB outlines as the visible artwork. Quartz records the already shaped
     /// glyphs as searchable text without applying another shaping or layout pass.
-    private static func recordText(_ glyphs: ArraySlice<PositionedGlyph>, font: CGFont, size: CGFloat,
-                                   at baseline: CGPoint, in context: CGContext) {
-        guard !glyphs.isEmpty else { return }
+    static func recordText(_ blob: TextBlob, run index: Int, glyphRange: Range<Int>,
+                           at baseline: CGPoint, transform: CGAffineTransform = .identity, in context: CGContext) {
+        // Do not materialize PDF fonts for bitmap tiles.
+        guard context.width == 0, !glyphRange.isEmpty else { return }
+        let run = blob.runs[index]
+        guard let font = (blob.fonts as? HBFonts)?.graphicsFont(run.font) else { return }
         var ids: [CGGlyph] = []
         var positions: [CGPoint] = []
-        for glyph in glyphs {
+        for glyph in run.glyphs[glyphRange] {
             guard let id = CGGlyph(exactly: glyph.id.value) else { return }
             ids.append(id)
             positions.append(CGPoint(x: glyph.position.x, y: -glyph.position.y))
@@ -336,11 +339,12 @@ extension EBookHBText {
         let matrix = context.textMatrix
         let position = context.textPosition
         context.saveGState()
+        context.concatenate(transform)
         context.translateBy(x: baseline.x, y: baseline.y)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
         context.setFont(font)
-        context.setFontSize(size)
+        context.setFontSize(run.fontSize)
         context.setTextDrawingMode(.invisible)
         context.showGlyphs(ids, at: positions)
         context.restoreGState()
@@ -361,12 +365,11 @@ extension EBookHBText {
             guard geometryOnly || channels.w > 0 else { return }
             let ink = try SRGBA(channels.x, channels.y, channels.z, channels.w)
             let path = CGMutablePath()
-            let glyphs = run.glyphs[cell?.glyphRange ?? run.glyphs.indices]
-            // A bitmap has no searchable text layer. Do not materialize PDF fonts for screen tiles.
-            if let context = bitmapContext, context.width == 0, let font = (fonts as? HBFonts)?.graphicsFont(run.font) {
-                recordText(glyphs, font: font, size: run.fontSize, at: baseline, in: context)
+            let range = cell?.glyphRange ?? run.glyphs.indices
+            if let context = bitmapContext {
+                recordText(blob, run: index, glyphRange: range, at: baseline, in: context)
             }
-            for glyph in glyphs {
+            for glyph in run.glyphs[range] {
                 let transform = CGAffineTransform(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
                 if let outline = try fonts.outline(glyph.id, in: run.font) {
