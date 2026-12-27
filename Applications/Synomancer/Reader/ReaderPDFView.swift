@@ -12374,19 +12374,19 @@ struct ReaderPDFView: View {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
                 let input = directory.appending(path: ReaderPendingPDFEdit.inputName)
-                let fallback = (revision?.embeddedAnnotations ?? []).filter {
+                var fallback = (revision?.embeddedAnnotations ?? []).filter {
                     pendingSnapshotAnnotations.contains($0.id)
                 }
                 // Reuse the verified source when no unsaved widget or annotation needs serialization.
                 let useSource: Bool = switch change {
-                case .outline, .link: true
+                case .outline, .link, .rotate, .reorder, .move, .retain, .delete, .blank, .insert: true
                 default: false
                 }
                 let editInput: URL
                 let identity: ReaderFileIdentity?
-                if useSource, !hasForms, !removedOriginalAnnotations,
-                   revision?.embeddedAnnotations?.isEmpty != false, fallback.isEmpty,
-                   let source = document.documentURL {
+                if useSource, !hasForms, !removedOriginalAnnotations, let source = document.documentURL {
+                    // The disk copy still contains marks detached from the live view.
+                    fallback = revision?.embeddedAnnotations ?? []
                     editInput = source
                     identity = revision?.file ?? ReaderFileIdentity(fingerprint: book.id, bytes: book.bytes)
                 } else if case .saveForm = command, !removedOriginalAnnotations, fallback.isEmpty,

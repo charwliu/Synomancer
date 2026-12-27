@@ -342,6 +342,7 @@ struct ReaderLibraryTests {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let original = root.appending(path: "First.pdf")
             try makePDF(original, pages: 2)
+            try await checkIndependentPDFSnapshots(in: root, original: original)
             try await checkPDFAnnotationSnapshots(in: root, original: original)
             return
         }
@@ -9294,6 +9295,69 @@ struct ReaderLibraryTests {
         } == true)
     }
 
+    private static func checkIndependentPDFSnapshots(in directory: URL, original: URL) async throws {
+        let library = ReaderLibrary(root: directory.appending(path: "Independent snapshots"))
+        let book = try await library.importBook(from: original)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let kinds: [ReaderPDFMark.Kind] = [.note, .highlight, .underline, .strikeOut, .squiggly,
+                                          .rectangle, .ellipse, .ink, .signature, .textBox]
+        let marks = kinds.enumerated().map { index, kind in
+            let page = index % 2
+            let box = CGRect(x: 20, y: 20 + (index / 2) * 32, width: kind == .note ? 18 : 115, height: 22)
+            var item = ReaderPDFMark(bookID: book.id, pageIndex: page, pageID: pages[page],
+                                     bounds: box, kind: kind, contents: "批注 \(index)")
+            item.author = "作者 A"
+            if kind == .ink || kind == .signature {
+                item.paths = [[CGPoint(x: box.minX + 4, y: box.minY + 4), CGPoint(x: box.midX, y: box.midY)]]
+            }
+            if kind == .textBox { item.fontSize = 10 }
+            return item
+        }
+        try await library.addPDFMarks(marks)
+        var source = original
+        var parent: ReaderPDFRevision?
+        var expected = marks
+        for round in 0..<3 {
+            let input = try Data(contentsOf: source)
+            let edit = try await library.queuePDFEdit(.rotate([pages[0]], 90), input: source, inserted: nil,
+                scope: book.generation, expectedParent: parent?.id, pages: pages, fallback: parent?.embeddedAnnotations ?? [])
+            let revision = try await library.commitPDFEdit(edit).revision
+            parent = revision
+            source = try await library.file(for: revision)
+            let data = try Data(contentsOf: source)
+            precondition(data.starts(with: input))
+            let reader = try PDFReadingDocument(data: data)
+            let manifest = revision.embeddedAnnotations ?? []
+            precondition(Set(manifest.map(\.id)) == Set(expected.map(\.id)))
+            let live = PDFDocument(url: source)!
+            for n in 0...1 {
+                let items = try await reader.annotations(n + 1)
+                let expectedPage = expected.filter { $0.pageIndex == n }
+                precondition(items.count == expectedPage.count)
+                precondition(Set(items.compactMap(\.contents)) == Set(expectedPage.map(\.contents)))
+                precondition(Set(items.compactMap(\.identifier)) == Set(expectedPage.map(\.id)))
+                precondition(items.allSatisfy { $0.author == "作者 A" })
+            }
+            let detached = ReaderPDFAnnotations.detachSnapshot(manifest, from: live, order: .init(pages))
+            precondition(detached.count == expected.count)
+            for mark in expected {
+                precondition(detached[mark.id]?.contents == mark.contents && detached[mark.id]?.userName == mark.author)
+            }
+            if round == 0 {
+                var updated = marks[0]
+                updated.contents = "修订"
+                try await library.applyPDFMarkEdits([.init(before: marks[0], after: updated),
+                                                     .init(before: marks[1], after: nil)], for: book.id)
+                expected[0] = updated
+                expected.remove(at: 1)
+            } else if round == 1 {
+                try await library.applyPDFMarkEdits(expected.map { .init(before: $0, after: nil) }, for: book.id)
+                expected = []
+            }
+        }
+        print("Verified incremental library snapshots for ten mark kinds, replacement and complete deletion")
+    }
+
     private static func checkPDFAnnotationSnapshots(in directory: URL, original: URL) async throws {
         let root = directory.appending(path: "Annotation Snapshot Author")
         let author = ReaderLibrary(root: root)
@@ -9452,6 +9516,22 @@ struct ReaderLibraryTests {
         let waiting = try await snapshotFirst.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
         precondition(waiting.waitingFor == [updated.id] && waiting.committedWhileWaiting.isEmpty)
         try verifyExport(waiting, from: initialSnapshot, expectedFirst: nil)
+        do {
+            _ = try await snapshotFirst.queuePDFEdit(.rotate([committed.pages[0]], 90), input: original, inserted: nil,
+                scope: book.generation, expectedParent: committed.id, pages: committed.pages, fallback: manifest)
+            preconditionFailure("An input missing its pending snapshot was accepted")
+        } catch ReaderFailure.unsupportedPDFEdit {}
+        let next = try await snapshotFirst.queuePDFEdit(.rotate([committed.pages[0]], 90), input: initialSnapshot,
+            inserted: nil, scope: book.generation, expectedParent: committed.id, pages: committed.pages, fallback: manifest)
+        let preserved = try await snapshotFirst.commitPDFEdit(next).revision
+        let preservedFile = try await snapshotFirst.file(for: preserved)
+        let preservedBytes = try Data(contentsOf: preservedFile)
+        let previousBytes = try Data(contentsOf: initialSnapshot)
+        precondition(preservedBytes.starts(with: previousBytes))
+        let independent = try PDFReadingDocument(data: preservedBytes)
+        let records = try await independent.annotations(2)
+        precondition(records.count == 1 && records.first?.identifier == updated.id && records.first?.contents == updated.contents)
+        precondition(Set(preserved.embeddedAnnotations ?? []) == Set(manifest))
 
         let archive = try await ReaderBackupArchive.create(from: restarted.freezeBackup())
         let contents = try ReaderBackupArchive.read(archive.url)

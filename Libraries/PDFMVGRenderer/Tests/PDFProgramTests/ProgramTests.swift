@@ -837,6 +837,50 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.first?.link, .page(1))
     }
 
+    @MainActor func testSnapshotReplacementPreservesPendingAndUnrelatedEntries() async throws {
+        let data = fixture("", rotation: 90, annotation: """
+            /Annots [<< /Subtype /Text /NM (pending) /Rect [12 12 28 28] /Contents (Waiting) >>
+                     << /Subtype /Link /NM (link) /Rect [40 12 62 20] /Dest [10 0 R /Fit] >>
+                     << /Subtype /Text /NM (remove) /Rect [30 20 46 36] /Contents (Old) >>]
+            """, second: "")
+        let bounds = CGRect(x: 20, y: 22, width: 42, height: 15)
+        let action = try PDFSnapshotAnnotation.markup(.highlight, points: [
+            CGPoint(x: 20, y: 37), CGPoint(x: 62, y: 37), CGPoint(x: 20, y: 22), CGPoint(x: 62, y: 22)
+        ], color: .yellow)
+        let mark = PDFSnapshotAnnotation(page: 1, name: "remove", bounds: bounds, contents: "新批注", author: "作者",
+            modified: Date(timeIntervalSince1970: 0), opacity: 0.32, action: action)
+        let result = try PDFEditingDocument.snapshotting(data, removing: ["remove": 1], adding: [mark])
+        XCTAssertTrue(result.starts(with: data))
+        let reader = try PDFReadingDocument(data: result)
+        let items = try await reader.annotations(1)
+        let geometry = try await reader.geometry(1)
+        XCTAssertEqual(items.map(\.identifier), ["pending", "link", "remove"])
+        XCTAssertEqual(items.map(\.contents), ["Waiting", nil, "新批注"])
+        XCTAssertEqual(items[1].link, .page(2))
+        XCTAssertEqual(items[2].author, "作者")
+        XCTAssertEqual(items[2].bounds, bounds.applying(geometry.userToPage))
+        XCTAssertTrue(String(decoding: result.dropFirst(data.count), as: UTF8.self).contains("D:19700101000000Z"))
+        _ = try await PDFMetalDocument(data: result).render(page: 1, pixels: CGSize(width: 120, height: 160))
+        let deleted = try PDFEditingDocument.snapshotting(result, removing: ["remove": 1], adding: [])
+        let kept = try await PDFReadingDocument(data: deleted).annotations(1)
+        XCTAssertEqual(kept.map(\.identifier), ["pending", "link"])
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [:], adding: [mark]))
+        XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: ["remove": 1], adding: [mark, mark]))
+        for id in ["link", "missing", "remove"] {
+            XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: [id: id == "remove" ? 2 : 1], adding: []))
+        }
+    }
+
+    func testSnapshotRefusesLockedAndReferencedAnnotations() throws {
+        for entries in ["<< /Subtype /Text /NM (a) /Rect [8 10 28 30] /F 128 >>",
+                        "10 0 R << /Subtype /Text /Rect [8 10 28 30] /IRT 10 0 R >>",
+                        "10 0 R 10 0 R"] {
+            let data = fixture("", annotation: "/Annots [\(entries)]",
+                               extraObjects: ["<< /Subtype /Text /NM (a) /Rect [8 10 28 30] >>"])
+            XCTAssertThrowsError(try PDFEditingDocument.snapshotting(data, removing: ["a": 1], adding: []))
+        }
+    }
+
     @MainActor func testEditCollapsedOutlineWithoutLosingDestinations() async throws {
         let data = fixture("", second: "", catalog: "/Outlines 12 0 R /Dests << /there [10 0 R /FitH 27] >>",
             extraObjects: [

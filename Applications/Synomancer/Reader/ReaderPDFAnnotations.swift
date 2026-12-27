@@ -1,5 +1,9 @@
 import CoreText
 import PDFKit
+import struct PDFPageProgram.PDFSnapshotAnnotation
+import struct PDFPageProgram.PDFInkColor
+import enum PDFPageProgram.PDFPageEdit
+import enum PDFPageProgram.PDFMarkupStyle
 
 #if os(macOS)
 private typealias AnnotationColor = NSColor
@@ -1755,6 +1759,52 @@ enum ReaderPDFAnnotations {
               bounds.width > insets[0] + insets[2], bounds.height > insets[1] + insets[3] else { return nil }
         return CGRect(x: bounds.minX + insets[0], y: bounds.minY + insets[1],
                       width: bounds.width - insets[0] - insets[2], height: bounds.height - insets[1] - insets[3])
+    }
+
+    /// Describe library marks without constructing PDFKit pages or annotations.
+    static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
+        guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil,
+              mark.signatureAppearance == nil, mark.penStyle?.variableWidth != true,
+              mark.textStyle == nil, mark.callout == nil, mark.vertexShape == nil else { return nil }
+        let style = mark.shapeStyle
+        if let style {
+            guard style.stroke != nil, style.fill == nil, style.pattern == .none,
+                  style.line == .solid, style.cloud == nil else { return nil }
+        }
+        let fallback: AnnotationColor = mark.isStickyNote && mark.color == nil ? .yellow : resolvedPreviewColor(for: mark)
+        let stroke = mark.signatureColor ?? mark.penStyle?.color ?? style?.stroke ?? mark.noteStyle?.color
+        guard let rgb = stroke ?? components(fallback) else { return nil }
+        let color = PDFInkColor(red: Double(rgb.red), green: Double(rgb.green), blue: Double(rgb.blue))
+        let opacity = rgb.alpha * (style?.opacity ?? mark.penStyle?.opacity ?? 1)
+        let action: PDFPageEdit
+        let bounds = mark.bounds
+        switch mark.kind {
+        case .note:
+            action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: mark.contents, color: color)
+        case .highlight, .underline, .strikeOut, .squiggly:
+            let kind: PDFMarkupStyle = switch mark.kind {
+            case .highlight: .highlight
+            case .underline: .underline
+            case .strikeOut: .strikeOut
+            default: .squiggly
+            }
+            action = try PDFSnapshotAnnotation.markup(kind, points: markupQuadrilaterals(for: mark), color: color)
+        case .ink, .signature:
+            guard let paths = mark.paths else { return nil }
+            action = .ink(paths: paths, width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2), color: color)
+        case .rectangle, .ellipse:
+            let width = style?.width ?? 2
+            guard bounds.width > width, bounds.height > width else { return nil }
+            let path = bounds.insetBy(dx: width / 2, dy: width / 2)
+            action = mark.kind == .rectangle ? .square(path, width: width, color: color)
+                                             : .ellipse(path, width: width, color: color)
+        case .textBox:
+            guard !mark.contents.isEmpty, let size = mark.fontSize else { return nil }
+            action = .freeText(in: bounds, text: mark.contents, size: size, color: color)
+        case .arrow, .stamp: return nil
+        }
+        return .init(page: page, name: mark.id, bounds: bounds, contents: mark.contents,
+                     author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: opacity, action: action)
     }
 
     static func annotation(for mark: ReaderPDFMark, on page: PDFPage? = nil,

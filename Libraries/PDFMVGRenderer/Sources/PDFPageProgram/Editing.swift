@@ -95,12 +95,12 @@ func ellipsePath(_ bounds: CGRect) throws -> String {
     return body
 }
 
-private struct AnnotationWriter {
+struct AnnotationWriter {
     let store: PDFObjectStore
     let page: PDFObjectReference
     let map: CGAffineTransform
 
-    func make(_ action: PDFPageEdit) throws -> Data {
+    func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil) throws -> Data {
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -208,22 +208,24 @@ private struct AnnotationWriter {
             body += closed ? "h S" : "S"
         case .freeText(let box, let text, let size, let tint):
             guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
-            let appearance = try TextAppearance(text: text, box: box, pageToUser: map, requested: size, shrink: false)
+            let textMap = snapshot == nil ? map : CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.minY + box.maxY)
+            let appearance = try TextAppearance(text: text, box: box, pageToUser: textMap, requested: size,
+                                                shrink: snapshot != nil, multiline: snapshot != nil)
             kind = "FreeText"
             color = tint
             margin = 0
             bounds = box.applying(map)
             body = appearance.paths
-            let style = try [map.a, map.b, map.c, map.d, size].map(numberString).joined(separator: " ")
+            let style = try [textMap.a, textMap.b, textMap.c, textMap.d, size].map(numberString).joined(separator: " ")
             extra = "/SynomancerText [\(style)] "
             extra += try "/Contents \(stringToken(text)) /DA (/Helv \(numberString(size)) Tf 0 g) /Border [0 0 0]"
         case .note(let p, let text, let tint):
             kind = "Text"
             color = tint
             let center = try convert(p)
-            bounds = CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
+            bounds = snapshot?.bounds ?? CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
             extra = try "/Name /Note /Contents \(stringToken(text))"
-            body = try "\(pointString(bounds.origin)) 16 16 re f 0 G 1 w "
+            body = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re f 0 G 1 w "
             for y in [-4.0, 0, 4] {
                 let a = CGPoint(x: center.x - 5, y: center.y + y)
                 body += try "\(pointString(a)) m \(pointString(CGPoint(x:center.x+5,y:a.y))) l S "
@@ -235,6 +237,22 @@ private struct AnnotationWriter {
         }
         let rgb = try [color.r, color.g, color.b].map { try numberString(CGFloat($0)) }.joined(separator: " ")
         bounds = bounds.insetBy(dx: -margin, dy: -margin)
+        var identifier = "(\(UUID().uuidString))"
+        if let snapshot {
+            guard (0...1).contains(snapshot.opacity), !snapshot.bounds.isEmpty, !snapshot.bounds.isInfinite else {
+                throw PDFUnsupported("snapshot style")
+            }
+            alpha = Double(snapshot.opacity)
+            identifier = try stringToken(snapshot.name)
+            extra += try " /T \(stringToken(snapshot.author)) /CA \(numberString(snapshot.opacity))"
+            if let modified = snapshot.modified {
+                extra += " /M (\(snapshotDate(modified)))"
+            }
+            if kind != "Text", kind != "FreeText", !snapshot.contents.isEmpty {
+                extra += try " /Contents \(stringToken(snapshot.contents))"
+            }
+            bounds = snapshot.bounds
+        }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
         let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
         let appearance = try store.allocate()
@@ -248,7 +266,7 @@ private struct AnnotationWriter {
         try store.replace(appearance, with: Data(stream.utf8))
         let annotation = try store.allocate()
         let description = """
-            << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM (\(UUID().uuidString))
+            << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
             /Rect \(box) /F 4 /C [\(rgb)] \(extra) /AP << /N \(appearance.token) >> >>
             """
         try store.replace(annotation, with: Data(description.utf8))

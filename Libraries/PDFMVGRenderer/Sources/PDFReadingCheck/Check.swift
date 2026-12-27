@@ -53,6 +53,28 @@ import PDFPageProgram
                 else { throw PDFUnsupported("reverse drag") }
             }
             if let directory = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+                let pageBounds = try await doc.geometry(1).userBounds
+                let center = CGPoint(x: pageBounds.midX, y: pageBounds.midY)
+                let note = PDFSnapshotAnnotation(page: 1, name: UUID().uuidString,
+                    bounds: CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18),
+                    contents: "批注样书", author: "Synomancer", modified: nil, opacity: 1,
+                    action: .note(at: center, text: "批注样书", color: .yellow))
+                let annotated = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [note])
+                let snapshot = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "snapshot-" + URL(fileURLWithPath: path).lastPathComponent)
+                try annotated.write(to: snapshot, options: .withoutOverwriting)
+                let restored = try PDFReadingDocument(data: Data(contentsOf: snapshot))
+                let marks = try await restored.annotations(1)
+                guard let last = marks.last, let identifier = last.identifier, last.contents == "批注样书",
+                      last.author == "Synomancer", annotated.starts(with: data) else { throw PDFUnsupported("saved note") }
+                let deleted = try PDFEditingDocument.snapshotting(annotated, removing: [identifier: 1], adding: [])
+                let clean = try PDFReadingDocument(data: deleted)
+                let originalMarks = try await doc.annotations(1)
+                let remaining = try await clean.annotations(1)
+                guard remaining.map(\.identifier) == originalMarks.map(\.identifier),
+                      remaining.map(\.link) == originalMarks.map(\.link),
+                      try await clean.text(1).text == doc.text(1).text else { throw PDFUnsupported("removed note") }
+                print("verified snapshot note and removal", doc.count)
                 let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
                     "outline-" + URL(fileURLWithPath: path).lastPathComponent)
                 let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))

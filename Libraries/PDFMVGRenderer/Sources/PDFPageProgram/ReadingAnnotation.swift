@@ -28,6 +28,9 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let kind: String
     public let bounds: CGRect
     public let contents: String?
+    /// Persistent /NM identity, distinct from the revision-local index.
+    public let identifier: String?
+    public let author: String?
     public let field: PDFReadingField?
     public let link: PDFReadingLink?
 }
@@ -137,7 +140,9 @@ extension PDFReadingDocument {
             result.append(
                 .init(
                     id: index, kind: kind, bounds: bounds,
-                    contents: field?.password == true ? nil : string(annotation, "Contents"), field: field,
+                    contents: field?.password == true ? nil : string(annotation, "Contents"),
+                    identifier: string(annotation, "NM", limit: 1024), author: string(annotation, "T", limit: 4096),
+                    field: field,
                     link: kind == "Link" ? target(annotation) : nil))
         }
         return result
