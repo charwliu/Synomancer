@@ -1352,6 +1352,51 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testMarkerBackdropPrecision() async throws {
+        // A 25% red marker over fractional blue coverage b leaves 0.75*b
+        // in blue and 0.25 + 0.75*b in alpha. Round only after source-over.
+        for variant in ["marker", "nested", "clip"] {
+            let nested = variant == "nested"
+            let foreground = variant == "clip"
+                ? "<g clip-path='url(#box)'><rect width='48' height='32' opacity='.25' fill='red'/></g>"
+                : "<path d='M4 16H16' marker-end='url(#tip)'/>"
+            let opacity = nested ? ".5" : "1"
+            var direct: [UInt8] = []
+            for shifted in [false, true] {
+                let dx = shifted ? 4 : 0
+                let effect = shifted ? "filter='url(#shift)'" : ""
+                let drawing = try scene("""
+                <svg width="48" height="32">
+                  <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+                    <feOffset dx="4"/>
+                  </filter>
+                  <marker id="tip" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="16" refX="12" refY="8">
+                    <g opacity="\(opacity)"><rect width="24" height="16" fill="red" opacity="\(nested ? ".5" : ".25")"/></g>
+                  </marker>
+                  <clipPath id="box" clipPathUnits="objectBoundingBox">
+                    <rect x="0.08333333333333333" y=".25" width=".5" height=".5"/>
+                  </clipPath>
+                  <path d="M\(8-dx).625 8 H\(26-dx).625 V24 H\(8-dx).4375 V12 H\(8-dx).625 Z"
+                        fill="blue" \(effect)/>
+                  \(foreground)
+                </svg>
+                """)
+                let pixels = try await compare(drawing, label: "marker-backdrop-\(variant)-\(shifted)")
+                func rgba(_ x: Int, _ y: Int = 16) -> [UInt8] {
+                    let i = (y * 48 + x) * 4
+                    return Array(pixels[i..<(i + 4)])
+                }
+                XCTAssertEqual(rgba(6), [64, 0, 0, 64])
+                // At y=10 the left pixel has coverage 3/8 instead of 9/16.
+                XCTAssertEqual(rgba(8, 10), [64, 0, 72, 135])
+                XCTAssertEqual(rgba(8), [64, 0, 108, 171])
+                XCTAssertEqual(rgba(16), [64, 0, 191, 255])
+                XCTAssertEqual(rgba(26), [64, 0, 120, 183])
+                if shifted { XCTAssertTrue(pixels == direct) } else { direct = pixels }
+            }
+        }
+    }
+
     func testNestedGroupCoverage() async throws {
         // Save the blue backdrop on both the in-tile and spilled blend stack.
         // An inset red sibling must not change either fractional blue edge.

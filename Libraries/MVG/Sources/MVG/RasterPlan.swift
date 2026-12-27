@@ -153,13 +153,17 @@ struct RasterPlan: Sendable {
                                  target: Int, rect: PixelRect) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
-        // An offset under group opacity must preserve fractional coverage
-        // until the group is composited, just like direct vector drawing.
+        // An offset can be inside a translucent group or supply the backdrop
+        // for a later group (including a marker). Both need unrounded coverage.
         var preciseOffsets = Set<Int>()
         if !wide && sources.contains(where: { if case .effect = $0 { return true }; return false }) {
+            let lastGroup = scene.draws.lastIndex {
+                if case .clip = $0.operation { return true }
+                return false
+            } ?? -1
             var depth = 0
             var translucent: Int?
-            for draw in scene.draws {
+            for (index, draw) in scene.draws.enumerated() {
                 switch draw.operation {
                 case .clip(let blend, let alpha):
                     depth += 1
@@ -167,7 +171,7 @@ struct RasterPlan: Sendable {
                 case .end:
                     if translucent == depth { translucent = nil }
                     depth -= 1
-                case .paint(.image(let slot, _, _)) where translucent != nil:
+                case .paint(.image(let slot, _, _)) where translucent != nil || index < lastGroup:
                     preciseOffsets.insert(slot)
                 default: break
                 }
