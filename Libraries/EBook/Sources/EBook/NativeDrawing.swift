@@ -30,6 +30,8 @@ import EBookStyles
     public let fillsPaper: Bool
     /// @brief 是否仅绘制该页的独立表格内容，跳过普通正文与纸张绘制路径。
     public let tableOnly: Bool
+    /// Full pages capture the scroll clip. Native scroll views move their unclipped backing themselves.
+    public let tableViewport: EBookLayout.TableViewport?
 
     /**
      * @brief 创建一个原生页面绘制描述实例。
@@ -41,10 +43,11 @@ import EBookStyles
      * @param rubyMatch 需要叠加绘制的注音搜索命中项，默认为 `nil`。
      * @param fillsPaper 是否填充纸张底色，默认为 `true`。
      * @param tableOnly 是否仅绘制表格内容，默认为 `false`。
+     * @param tableOffset 独立表格的滚动偏移（点）。绘制完整表格内容时忽略。
      */
     public init(layout: EBookLayout, index: Int, selection: Range<Int>? = nil,
                 highlights: [EBookLayout.Highlight] = [], rubyMatch: EBookChapter.RubySearchMatch? = nil,
-                fillsPaper: Bool = true, tableOnly: Bool = false) {
+                fillsPaper: Bool = true, tableOnly: Bool = false, tableOffset: CGFloat = 0) {
         self.layout = layout
         self.index = index
         self.selection = selection
@@ -52,6 +55,8 @@ import EBookStyles
         self.rubyMatch = rubyMatch
         self.fillsPaper = fillsPaper
         self.tableOnly = tableOnly
+        tableViewport = !tableOnly && layout.pages.indices.contains(index)
+            ? layout.pages[index].table?.viewport(at: tableOffset) : nil
     }
 
     /**

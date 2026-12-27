@@ -12,6 +12,8 @@ import enum GraphicsCore.TextIndexError
     public let spineIndex: Int
     public let pageIndex: Int
     public let pageStartCFI: String?
+    /// Page-space table clip and fragment origin, before applying the optional page crop.
+    public let tableViewport: EBookLayout.TableViewport?
     public let selectionRange: Range<Int>?
     public let selectionCFI: String?
     /// Selection and highlight rectangles are in viewport points. Highlights retain input order.
@@ -59,7 +61,8 @@ import enum GraphicsCore.TextIndexError
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
                                              highlights: page.highlights, rubyMatch: page.rubyMatch,
                                              fillsPaper: page.fillsPaper && !page.tableOnly,
-                                             pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil)
+                                             pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil,
+                                             tableViewport: page.tableViewport)
         } catch is EBookPageArtwork.ArtworkError {
             return nil
         } catch is TextIndexError {
@@ -71,6 +74,7 @@ import enum GraphicsCore.TextIndexError
         }
         try Task.checkCancellation()
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
+        tableViewport = page.tableViewport
         writingMode = layout.writingMode
         spineIndex = layout.chapter.spineIndex
         pageIndex = page.index

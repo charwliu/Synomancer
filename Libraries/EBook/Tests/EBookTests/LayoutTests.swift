@@ -1979,12 +1979,25 @@ extension LayoutTests {
         XCTAssertTrue(try rgba(recovered.output) == rgba(normal.output))
     }
 
-    private func scrollingTableLayout(vertical: Bool) throws -> EBookLayout {
+    private func scrollingTableLayout(vertical: Bool, prose: String? = nil) throws -> EBookLayout {
         let ports = ["上海", "宁波", "青岛", "大连", "天津", "厦门", "福州", "深圳", "广州",
                      "湛江", "烟台", "海口", "北海", "温州", "台州", "泉州", "汕头", "珠海"]
         let cells = ports.indices.map { vertical ? "<td>\(ports[$0])</td>" : "<td>Port\($0)</td>" }.joined()
-        let style = vertical ? " style='writing-mode: vertical-rl'" : ""
-        let book = try LayoutBook(["<table\(style)><tbody><tr>\(cells)</tr></tbody></table>"])
+        let book: LayoutBook
+        if let prose {
+            let axis = vertical ? prose : "horizontal-tb"
+            book = try LayoutBook(["""
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+            body { writing-mode: \(prose); font-size: 18px }
+            table { writing-mode: \(axis); border-collapse: collapse }
+            td { border: 1px solid #356; background-color: #e4ebe8 }
+            </style></head><body><p>港口清单。</p>
+            <table><tbody><tr>\(cells)</tr></tbody></table><p>清单结束。</p></body></html>
+            """], standalone: true)
+        } else {
+            let style = vertical ? " style='writing-mode: vertical-rl'" : ""
+            book = try LayoutBook(["<table\(style)><tbody><tr>\(cells)</tr></tbody></table>"])
+        }
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
                                configuration: .init(viewport: CGSize(width: 420, height: 320),
                                                     appearance: .init(columns: .single)))
@@ -2001,13 +2014,30 @@ extension LayoutTests {
     }
 
     @MainActor
-    private func checkTableScrollSnapshots(vertical: Bool) async throws {
-        let layout = try scrollingTableLayout(vertical: vertical)
+    func testIndependentVerticalTableSnapshots() async throws {
+        for mode in ["vertical-rl", "vertical-lr"] {
+            for vertical in [true, false] {
+                try await checkTableScrollSnapshots(vertical: vertical, prose: mode)
+            }
+        }
+    }
+
+    @MainActor
+    private func checkTableScrollSnapshots(vertical: Bool, prose: String? = nil) async throws {
+        let layout = try scrollingTableLayout(vertical: vertical, prose: prose)
         let index = try XCTUnwrap(layout.pages.firstIndex { $0.table?.needsScroll == true })
         let table = try XCTUnwrap(layout.pages[index].table)
         XCTAssertEqual(table.needsVerticalScroll, vertical)
         XCTAssertEqual(table.needsHorizontalScroll, !vertical)
-        let label = vertical ? "vertical table" : "wide table"
+        let label = (prose.map { $0 + " independent " } ?? "") + (vertical ? "vertical table" : "wide table")
+        if let prose {
+            XCTAssertEqual(layout.writingMode, prose == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertGreaterThan(index, 0)
+            XCTAssertLessThan(index + 1, layout.pages.count)
+            XCTAssertEqual(table.viewport(at: -10).contentOrigin, table.frame.origin)
+            XCTAssertEqual(table.viewport(at: table.maximumScrollOffset + 20).contentOrigin,
+                           table.viewport(at: table.maximumScrollOffset).contentOrigin)
+        }
         let cells = table.fragment.cells
         XCTAssertEqual(cells.count, 18)
         let first = try XCTUnwrap(cells.first)
@@ -2089,6 +2119,77 @@ extension LayoutTests {
                 guard case .mvg = output.path else { return XCTFail("Unexpected scrolling table fallback") }
                 assertFixedPixels(try rgba(system.render(visible)), try rgba(output.output),
                                   label: "\(label) offset=\(offset) \(scale)× system/Metal")
+            }
+            guard prose != nil else { continue }
+            let mark = EBookLayout.Highlight(markID: nil, range: cell.source.range, color: .blue)
+            let moved = EBookNativePage(layout: layout, index: index, selection: selection,
+                                        highlights: [mark], tableOffset: actual)
+            let window = try XCTUnwrap(moved.tableViewport)
+            let pagePoint = CGPoint(x: local.x + table.frame.minX, y: local.y + table.frame.minY)
+            let mapped = try XCTUnwrap(window.contentPoint(pagePoint))
+            XCTAssertEqual(layout.tableHit(at: mapped, onPage: index)?.logicalOffset, hit.logicalOffset)
+            XCTAssertNil(window.contentPoint(.zero))
+            XCTAssertEqual(layout.pageIndex(forSelector: point), index)
+            XCTAssertEqual(layout.readingAnchorVisibility(at: hit.logicalOffset, onPage: index,
+                                                         in: table.frame, tableOffset: actual), true)
+            let anchor = try XCTUnwrap(layout.firstVisibleTextOffset(onPage: index, in: table.frame, tableOffset: actual))
+            let cfi = try XCTUnwrap(layout.chapter.pointSelector(at: anchor, affinity: .after))
+            XCTAssertEqual(layout.pageIndex(forSelector: cfi), index)
+            XCTAssertEqual(layout.chapter.logicalPoint(for: cfi, affinity: .after), anchor)
+            for scale: CGFloat in [1, 2] {
+                let snapshot = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: moved, pixelsPerPoint: scale))
+                XCTAssertEqual(snapshot.tableViewport?.contentOrigin, window.contentOrigin)
+                XCTAssertEqual(snapshot.selectionCFI, backing.selectionCFI)
+                XCTAssertEqual(snapshot.pageStartCFI, backing.pageStartCFI)
+                XCTAssertTrue(snapshot.selectionRects.contains { $0.contains(pagePoint) })
+                XCTAssertTrue(snapshot.selectionRects.allSatisfy { table.frame.contains($0) })
+                let ink = snapshot.highlightRects.flatMap { $0 }
+                XCTAssertTrue(ink.contains { $0.contains(pagePoint) })
+                XCTAssertTrue(ink.allSatisfy { table.frame.contains($0) })
+                let normal = try await EBookTextPageRenderer(system: { try system.render($0) }).render(snapshot)
+                guard case .system = normal.path else { return XCTFail("Expected system by default") }
+                let expected = try rgba(normal.output)
+                let native = try rgba(normal.output.width, normal.output.height) { context in
+                    #if os(macOS)
+                    context.setShouldSmoothFonts(false)
+                    #endif
+                    context.translateBy(x: 0, y: CGFloat(normal.output.height))
+                    context.scaleBy(x: scale, y: -scale)
+                    system.draw(moved, in: context)
+                }
+                let name = "\(label) page offset=\(actual) \(scale)×"
+                assertFixedPixels(native, expected, label: name + " native")
+                let rendered = try await coordinator.render(snapshot)
+                guard case .mvg = rendered.path else { return XCTFail("Expected full Metal page") }
+                assertFixedPixels(expected, try rgba(rendered.output), label: name + " system/Metal")
+                if scale == 1 {
+                    let quiet = EBookNativePage(layout: layout, index: index, selection: selection, tableOffset: actual)
+                    let silent = try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: quiet))
+                    let plain = try await coordinator.render(silent)
+                    guard case .mvg = plain.path else { return XCTFail("Expected Metal without speech") }
+                    for (on, off) in [(expected, try rgba(system.render(silent))),
+                                      (try rgba(rendered.output), try rgba(plain.output))] {
+                        let changed = stride(from: 0, to: on.count, by: 4).filter {
+                            on[$0..<($0 + 4)] != off[$0..<($0 + 4)]
+                        }
+                        XCTAssertFalse(changed.isEmpty)
+                        XCTAssertTrue(changed.allSatisfy { byte in
+                            let pixel = byte / 4
+                            let point = CGPoint(x: CGFloat(pixel % normal.output.width) + 0.5,
+                                                y: CGFloat(pixel / normal.output.width) + 0.5)
+                            return ink.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+                        })
+                    }
+                }
+                if scale == 1 && offset == end {
+                    let failure = EBookTextPageRenderer(system: { try system.render($0) }, mvg: { _ in
+                        _ = try await metal.render(backing)
+                        throw EBookFallbackReason.missingResource
+                    })
+                    let recovered = try await failure.render(snapshot)
+                    guard case .fallback(.missingResource) = recovered.path else { return XCTFail("Expected page fallback") }
+                    XCTAssertTrue(try rgba(recovered.output) == expected)
+                }
             }
         }
     }

@@ -557,6 +557,21 @@ public final class EBookLayout {
         case measured(CGSize)
     }
 
+    /// Geometry shared by page painting, table hits and selection overlays.
+    public struct TableViewport: Sendable {
+        public let frame: CGRect
+        public let contentOrigin: CGPoint
+
+        public func pageRect(_ local: CGRect) -> CGRect {
+            local.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y).intersection(frame)
+        }
+
+        public func contentPoint(_ point: CGPoint) -> CGPoint? {
+            guard frame.contains(point) else { return nil }
+            return CGPoint(x: point.x - contentOrigin.x, y: point.y - contentOrigin.y)
+        }
+    }
+
     /**
      * @brief 描述单页中展示的表格分片及其可滚动视口几何。
      */
@@ -576,6 +591,12 @@ public final class EBookLayout {
         /// @brief 主滚动轴上的最大可滚动偏移量（逻辑点）。
         public var maximumScrollOffset: CGFloat {
             max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
+        }
+
+        /// Scroll coordinates are physical, independent of the surrounding column order.
+        public func viewport(at offset: CGFloat) -> TableViewport {
+            let delta = displacement(offset.isFinite ? min(max(0, offset), maximumScrollOffset) : 0)
+            return TableViewport(frame: frame, contentOrigin: CGPoint(x: frame.minX - delta.x, y: frame.minY - delta.y))
         }
 
         /**
@@ -3286,7 +3307,8 @@ public final class EBookLayout {
     }
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
-                             rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool, tableContent: CGRect?) throws
+                             rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
+                             tableContent: CGRect?, tableViewport: TableViewport?) throws
         -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
@@ -3309,13 +3331,13 @@ public final class EBookLayout {
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
-        for table in tables { try appendTableGrid(table, to: &builder) }
+        for table in tables { try appendTableGrid(table, viewport: tableViewport, to: &builder) }
         func markupRects(_ range: Range<Int>, underline: Bool = false) -> [CGRect] {
             guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return [] }
             if let table = dedicated {
-                return tableSelectionRects(for: range, onPage: index, underline: underline).map {
-                    $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
-                }.filter { !$0.isEmpty }
+                let viewport = tableViewport ?? table.viewport(at: 0)
+                return tableSelectionRects(for: range, onPage: index, underline: underline)
+                    .map(viewport.pageRect).filter { !$0.isEmpty }
             }
             return selectionRects(for: range, in: page.columns, underline: underline)
         }
@@ -3331,7 +3353,7 @@ public final class EBookLayout {
         if let table = dedicated {
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: table.frame, transform: nil))
-            let origin = table.frame.origin
+            let origin = tableViewport?.contentOrigin ?? table.frame.origin
             // Inline cells already appear in page.columns. Dedicated pages keep them in fragment coordinates.
             columns = table.fragment.cells.flatMap { cell in
                 let frame = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
@@ -3452,7 +3474,8 @@ public final class EBookLayout {
         if dedicated != nil { builder.commands.append(.restore) }
         if let rubyMatch {
             for rect in rubySearchRects(for: rubyMatch, onPage: index) {
-                try builder.fill(LayoutDecoration.selectionInk, in: rect)
+                let visible = tableViewport?.pageRect(rect) ?? rect
+                if !visible.isEmpty { try builder.fill(LayoutDecoration.selectionInk, in: visible) }
             }
         }
         guard !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
@@ -3461,12 +3484,13 @@ public final class EBookLayout {
         return (artwork, selectedRects, highlightRects)
     }
 
-    private func appendTableGrid(_ table: TablePage, to builder: inout EBookPageArtwork.Builder) throws {
+    private func appendTableGrid(_ table: TablePage, viewport: TableViewport?, to builder: inout EBookPageArtwork.Builder) throws {
         let frame = table.frame
-        let visible = CGRect(origin: .zero, size: frame.size).insetBy(dx: -1, dy: -1)
+        let origin = viewport?.contentOrigin ?? frame.origin
+        let visible = frame.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -1, dy: -1)
         builder.commands.append(.save)
         try builder.clip(CGPath(rect: frame, transform: nil))
-        builder.commands.append(.transform(.init(translationX: frame.minX, y: frame.minY)))
+        builder.commands.append(.transform(.init(translationX: origin.x, y: origin.y)))
         try tableGridPaints(table.fragment, visible: visible) { paint in
             try Task.checkCancellation()
             switch paint {

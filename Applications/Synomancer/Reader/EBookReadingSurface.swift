@@ -998,18 +998,14 @@ struct EBookReadingSurface: View {
                   layout.pages.indices.contains(address.page), let range = session.selectionRange(in: layout) else { continue }
             let page = layout.pages[address.page]
             let scale = frame.width / page.size.width
-            let origin: CGPoint
             let rects: [CGRect]
             if let table = page.table {
-                let scroll = table.displacement(tableOffset(for: address, in: layout) ?? 0)
-                origin = CGPoint(x: frame.minX + (table.frame.minX - scroll.x) * scale,
-                                 y: frame.minY + (table.frame.minY - scroll.y) * scale)
-                rects = layout.tableSelectionRects(for: range, onPage: address.page)
+                let window = table.viewport(at: tableOffset(for: address, in: layout) ?? 0)
+                rects = layout.tableSelectionRects(for: range, onPage: address.page).map(window.pageRect).filter { !$0.isEmpty }
             } else {
-                origin = frame.origin
                 rects = layout.selectionRects(for: range, onPage: address.page)
             }
-            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin.x, ty: origin.y)
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: frame.minX, ty: frame.minY)
             let visible = rects.reduce(CGRect.null) { bounds, rect in
                 let rect = rect.applying(transform).intersection(viewport)
                 return rect.isEmpty ? bounds : bounds.union(rect)
@@ -1099,14 +1095,14 @@ struct EBookReadingSurface: View {
         guard let frame = pageFrames[highlight.address] else { return nil }
         let page = highlight.layout.pages[highlight.address.page]
         let scale = frame.width / page.size.width
-        var origin = frame.origin
+        var rect = highlight.hit.rect
         if let table = page.table {
-            let scroll = table.displacement(tableOffset(for: highlight.address, in: highlight.layout) ?? 0)
-            origin.x += (table.frame.minX - scroll.x) * scale
-            origin.y += (table.frame.minY - scroll.y) * scale
+            let window = table.viewport(at: tableOffset(for: highlight.address, in: highlight.layout) ?? 0)
+            rect = window.pageRect(rect)
+            guard !rect.isEmpty else { return nil }
         }
-        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin.x, ty: origin.y)
-        let visible = highlight.hit.rect.applying(transform).intersection(CGRect(origin: .zero, size: surfaceSize))
+        let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: frame.minX, ty: frame.minY)
+        let visible = rect.applying(transform).intersection(CGRect(origin: .zero, size: surfaceSize))
         return visible.isEmpty ? nil : visible
     }
 

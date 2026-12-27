@@ -25,7 +25,7 @@ extension EBookLayout {
      * @param fillsPaper 是否先使用主题纸张底色填充页面区域，默认为 `true`。
      */
     fileprivate func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
-              rubyMatch: EBookChapter.RubySearchMatch? = nil, fillsPaper: Bool = true) {
+              rubyMatch: EBookChapter.RubySearchMatch? = nil, fillsPaper: Bool = true, tableViewport: TableViewport?) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
         context.saveGState()
@@ -38,7 +38,8 @@ extension EBookLayout {
         }
         if let table = page.table {
             context.clip(to: table.frame)
-            context.translateBy(x: table.frame.minX, y: table.frame.minY)
+            let origin = tableViewport?.contentOrigin ?? table.frame.origin
+            context.translateBy(x: origin.x, y: origin.y)
             drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
             return
         }
@@ -189,7 +190,8 @@ extension EBookLayout {
                                       highlights: page.highlights, rubyMatch: page.rubyMatch)
             } else {
                 page.layout.draw(page: page.index, in: context, selection: page.selection,
-                                 highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper)
+                                 highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
+                                 tableViewport: page.tableViewport)
             }
         }
     }
