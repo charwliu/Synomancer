@@ -60,7 +60,10 @@ struct Arena {
         let bins = max(4096, paths * min(16, columns * rows)) * growth
         let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * growth)
         let segments = max(4096, capacity, w * h) * growth
-        let blend = max(capacityHint.blend, max(4096, clips * 256) * growth)
+        // Spill slots hold float4 even for byte output. Keep the old shallow
+        // reservation in bytes when the four inline levels cannot overflow.
+        let blendSlots = max(capacityHint.blend, max(4096, clips * 256) * growth)
+        let blend = !e.wide && e.clipDepth <= 4 ? blendSlots / 4 : blendSlots
         let commandSlots = max(4096, paths * 16, w * h * 8)
         let commands = w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * growth
         let sizes = [
@@ -69,7 +72,7 @@ struct Arena {
             e.info * 4, clips * 8, clips * 32, (clips / 256) * 8, clips * 16, paths * 16, 32, 12,
             groups * 256 * 8, groups * 256 * 32, lines * 24, (e.info + bins) * 4, tiles * 8, segments * 8,
             segments * 24,
-            blend * (e.wide ? 16 : 4), commands * 4,
+            blend * MemoryLayout<SIMD4<Float>>.stride, commands * 4,
         ]
         precondition(sizes.count == Slot.allCases.count)
         var cursor = 256

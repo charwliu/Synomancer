@@ -96,7 +96,7 @@ struct MetalResolvedRenderBindings {
     device AtomicTile* atomic_tiles;
     device SegmentCount* seg_counts;
     device Segment* segments;
-    device uint* blend_spill;
+    device float4* blend_spill;
     device uint* ptcl;
 };
 
@@ -135,7 +135,7 @@ inline MetalResolvedRenderBindings resolve_bindings(device MetalRenderBindings& 
         .atomic_tiles = arena_ptr<AtomicTile>(base, offsets.tiles),
         .seg_counts = arena_ptr<SegmentCount>(base, offsets.seg_counts),
         .segments = arena_ptr<Segment>(base, offsets.segments),
-        .blend_spill = arena_ptr<uint>(base, offsets.blend_spill),
+        .blend_spill = arena_ptr<float4>(base, offsets.blend_spill),
         .ptcl = arena_ptr<uint>(base, offsets.ptcl),
     };
 }

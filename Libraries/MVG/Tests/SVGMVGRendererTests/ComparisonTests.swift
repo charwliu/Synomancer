@@ -1352,6 +1352,42 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testNestedGroupCoverage() async throws {
+        // Save the blue backdrop on both the in-tile and spilled blend stack.
+        // An inset red sibling must not change either fractional blue edge.
+        for depth in [0, 5] {
+            let start = String(repeating: "<g opacity='.9'>", count: depth)
+            let end = String(repeating: "</g>", count: depth)
+            var direct: [UInt8] = []
+            for shifted in [false, true] {
+                let dx = shifted ? 4 : 0
+                let effect = shifted ? "filter='url(#shift)'" : ""
+                let drawing = try scene("""
+                <svg width="48" height="32">
+                  <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="32">
+                    <feOffset dx="4"/>
+                  </filter>
+                  \(start)<g opacity=".75">
+                    <rect x="\(8-dx).4375" y="8" width="18.1875" height="16" fill="blue" \(effect)/>
+                    <g opacity=".5"><rect x="11" y="8" width="12" height="16" fill="red"/></g>
+                  </g>\(end)
+                </svg>
+                """)
+                let pixels = try await compare(drawing, label: "nested-coverage-\(depth)-\(shifted)")
+                func rgba(_ x: Int) -> [UInt8] {
+                    let i = (16 * 48 + x) * 4
+                    return Array(pixels[i..<(i + 4)])
+                }
+                // Multiply 9/16, 10/16 and the opaque overlap by .75 * .9^depth
+                // before converting to bytes. Red covers half the blue at x=16.
+                XCTAssertEqual(rgba(8), depth == 0 ? [0, 0, 108, 108] : [0, 0, 64, 64])
+                XCTAssertEqual(rgba(26), depth == 0 ? [0, 0, 120, 120] : [0, 0, 71, 71])
+                XCTAssertEqual(rgba(16), depth == 0 ? [96, 0, 96, 191] : [56, 0, 56, 113])
+                if shifted { XCTAssertTrue(pixels == direct) } else { direct = pixels }
+            }
+        }
+    }
+
     func testTranslucentColorPrecision() async throws {
         var direct: [UInt8] = []
         for shifted in [false, true] {

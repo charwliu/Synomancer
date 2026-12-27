@@ -159,7 +159,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                      const device uint* ptcl,
                      const device uint* info,
                      const device uint* scene,
-                     device uint* blend_spill,
+                     device float4* blend_spill,
                      texture2d<float, access::write> output,
                      texture2d<float, access::sample> gradients,
                      texture2d<float, access::sample> image_atlas,
@@ -249,7 +249,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             // 开始一个新的裁剪层。
             if (clip_depth < BLEND_STACK_SPLIT) {
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    blend_stack[clip_depth][i] = wide ? rgba[i] : unpack_unorm4x8_to_float(pack_float_to_unorm4x8(rgba[i]));
+                    // Later group opacity still acts on this backdrop. Saving it
+                    // must not quantize pixels outside the incoming shape.
+                    blend_stack[clip_depth][i] = rgba[i];
                     rgba[i] = {}; // 更简洁的清零方式
                 }
             } else {
@@ -259,8 +261,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 uint local_blend_start =
                     (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
                 for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                    if (wide) reinterpret_cast<device float4*>(blend_spill)[local_blend_start + i] = rgba[i];
-                    else blend_spill[local_blend_start + i] = pack_float_to_unorm4x8(rgba[i]);
+                    blend_spill[local_blend_start + i] = rgba[i];
                     rgba[i] = {}; // 更简洁的清零方式
                 }
             }
@@ -283,8 +284,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     uint local_tile_ix = (local_id.x * PIXELS_PER_THREAD) + (local_id.y * TILE_WIDTH);
                     uint local_blend_start =
                         (blend_offset + ((blend_in_scratch * TILE_WIDTH) * TILE_HEIGHT)) + local_tile_ix;
-                    bg = wide ? reinterpret_cast<device float4*>(blend_spill)[local_blend_start + i]
-                              : unpack_unorm4x8_to_float(blend_spill[local_blend_start + i]);
+                    bg = blend_spill[local_blend_start + i];
                 }
 
                 // The integer-edge nudge also scales non-primary colors. Recover
