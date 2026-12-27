@@ -396,6 +396,28 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testAffineObjectBoxClipUsesProjectedFillForHits() throws {
+        let drawing = try scene("""
+        <defs>
+          <clipPath id="top" clipPathUnits="objectBoundingBox"><rect width="1" height=".5"/></clipPath>
+          <clipPath id="left" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+          <polygon id="triangle" points="0,0 40,0 0,30" stroke="blue" stroke-width="8" stroke-linejoin="round"/>
+        </defs>
+        <g clip-path="circle() stroke-box"><g clip-path="url(#top)">
+          <use href="#triangle" transform="matrix(.6 .8 -.8 .6 64 20)"/>
+        </g></g>
+        <g transform="translate(80 0)" clip-path="url(#left)">
+          <path id="arch" d="M0 0 Q0 40 40 0 Z" transform="matrix(1 0 1 1 40 30)"/>
+        </g>
+        """)
+        // The transformed triangle spans y=20...52. The arch spans
+        // x=40...80 before translation. Both probes lie inside each shape.
+        XCTAssertNotNil(drawing.hitTest(.init(x: 64, y: 35)))
+        XCTAssertNil(drawing.hitTest(.init(x: 64, y: 37)))
+        XCTAssertEqual(drawing.hitTest(.init(x: 139, y: 36))?.instance.node, "arch")
+        XCTAssertNil(drawing.hitTest(.init(x: 141, y: 36)))
+    }
+
     func testCircleClipFillBoxProjectsAffineGeometry() throws {
         let drawing = try scene("""
         <defs><polygon id="triangle" points="0,0 40,0 0,30" stroke="blue"

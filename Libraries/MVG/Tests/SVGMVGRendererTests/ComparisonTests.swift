@@ -1243,6 +1243,45 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testAffineObjectBoxClipMatchesExplicitPixels() async throws {
+        let cases = [
+            ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20",
+             "width='1' height='.5'", "x='40' y='20' width='48' height='16'", (64, 33), (64, 39)),
+            ("arch", "path d='M0 0 Q0 40 40 0 Z'", "1 0 1 1 40 30",
+             "width='.5' height='1'", "x='40' y='30' width='20' height='20'", (56, 36), (64, 36)),
+        ]
+        let windows = try [
+            PixelRegion(x: 32, y: 25, width: 64, height: 50),
+            PixelRegion(x: 17, y: 19, width: 92, height: 61),
+        ]
+        for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
+            func drawing(_ normalized: Bool) throws -> SVGScene {
+                let units = normalized ? "objectBoundingBox" : "userSpaceOnUse"
+                return try scene("""
+                <svg width="128" height="100">
+                  <defs>
+                    <\(shape) id="shape" fill="blue" stroke="blue" stroke-width="8" stroke-linejoin="round"/>
+                    <clipPath id="crop" clipPathUnits="\(units)"><rect \(normalized ? unitRect : explicitRect)/></clipPath>
+                  </defs>
+                  <g clip-path="url(#crop)"><use href="#shape" transform="matrix(\(transform))"/></g>
+                </svg>
+                """)
+            }
+            let actual = try drawing(true), reference = try drawing(false)
+            let quartz = try system(actual, 128, 100)
+            let metal = try await compare(actual, label: "object-box-\(name)", replayRegions: windows)
+            let explicit = try await compare(reference, label: "object-box-explicit-\(name)", replayRegions: windows)
+            XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
+            XCTAssertTrue(metal == explicit, name)
+            for pixels in [quartz, metal] {
+                for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
+                    let i = 4 * (point.1 * 128 + point.0)
+                    XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], name)
+                }
+            }
+        }
+    }
+
     func testCircleClipOnAffineFillBoxMatchesExplicitPixels() async throws {
         try await checkAffineCircleClip(withStroke: true)
     }

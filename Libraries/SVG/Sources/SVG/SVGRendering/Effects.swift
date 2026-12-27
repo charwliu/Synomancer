@@ -129,7 +129,7 @@ extension SceneBuilder {
         return ref.url
     }
 
-    enum CircleClipBox: Equatable {
+    enum ClipBox: Equatable {
         case fill, stroke, viewport
 
         init?(clipPath token: String?) {
@@ -153,15 +153,26 @@ extension SceneBuilder {
 
     private enum ClipReference {
         case definition(Int)
-        case circle(CircleClipBox)
+        case circle(ClipBox)
     }
 
     private func clipReference(_ token: String?) throws -> ClipReference? {
-        if let box = CircleClipBox(clipPath: token) { return .circle(box) }
+        if let box = ClipBox(clipPath: token) { return .circle(box) }
         guard let token, token.lowercased() != "none", let fragment = try localFragment(token),
               let id = document.ids[String(fragment.dropFirst())], document.nodes[id].name == "clipPath",
               !ancestors.contains(id) else { return nil }
         return .definition(id)
+    }
+
+    // Select the geometry to accumulate before visiting children. Leave
+    // invalid-reference handling to finishGroup after mask/filter resolution.
+    func projectedClipBox(_ token: String?) -> ClipBox? {
+        switch try? clipReference(token) {
+        case .circle(let box): return box
+        case .definition(let id):
+            return document.nodes[id].attributes["clipPathUnits"] == "objectBoundingBox" ? .fill : nil
+        case nil: return nil
+        }
     }
 
     private enum MaskResolution {
@@ -381,7 +392,7 @@ extension SceneBuilder {
      */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int,
-                     referenceViewport: Rect2D? = nil, circleBounds: Rect2D? = nil,
+                     referenceViewport: Rect2D? = nil, clipBounds: Rect2D? = nil,
                      maskDefinition: Bool = false, element: Int? = nil) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = groupFilter(style, maskDefinition: maskDefinition)
@@ -434,7 +445,10 @@ extension SceneBuilder {
                 let node = document.nodes[id]
                 k = key(node.attributes["id"] ?? node.key)
                 let units = node.attributes["clipPathUnits"]
-                let (size, map) = try space.units(units)
+                // Only the clip uses the projected geometry. Filters and masks
+                // retain the group's original effect space.
+                let clipSpace = EffectSpace(bounds: clipBounds ?? space.bounds, viewport: space.viewport)
+                let (size, map) = try clipSpace.units(units)
                 let viewport = units == "objectBoundingBox" ? Rect2D(origin: .zero, size: size) : space.viewport
                 let content = try expand(id, key: k, user: size, mapping: map, placement: world, clipViewport: viewport)
                 table[k] = content.commands
@@ -443,7 +457,7 @@ extension SceneBuilder {
                 let rect: Rect2D
                 switch box {
                 case .viewport: rect = referenceViewport ?? .init(origin: .zero, size: user)
-                case .stroke, .fill: rect = circleBounds ?? space.bounds
+                case .stroke, .fill: rect = clipBounds ?? space.bounds
                 }
                 let radius = min(rect.size.width, rect.size.height) / 2
                 let diameter = radius * 2
