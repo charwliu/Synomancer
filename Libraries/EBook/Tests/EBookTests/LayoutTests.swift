@@ -561,9 +561,20 @@ extension LayoutTests {
 
     @MainActor
     func testCrossChapterVerticalTables() async throws {
-        for mode in ["vertical-rl", "vertical-lr"] {
+        try await checkOrdinaryTableSpreads(horizontal: false)
+    }
+
+    @MainActor
+    func testCrossChapterHorizontalTables() async throws {
+        try await checkOrdinaryTableSpreads(horizontal: true)
+    }
+
+    @MainActor
+    private func checkOrdinaryTableSpreads(horizontal: Bool) async throws {
+        for rtl in [false, true] {
             for count in [2, 26] {
-                let rtl = (mode == "vertical-rl") == (count == 26)
+                let mode = horizontal ? "horizontal-tb" : (rtl == (count == 26) ? "vertical-rl" : "vertical-lr")
+                let label = horizontal ? (rtl ? "horizontal-rtl" : "horizontal-ltr") : mode
                 let rows = (1...count).map { "<tr><td id='dock-\($0)'>码头\($0)</td><td>货物\($0)</td></tr>" }.joined()
                 let table = "<table><thead><tr><th>编号</th><th>物资</th></tr></thead><tbody>\(rows)</tbody></table>"
                 func section(_ content: String) -> String {
@@ -587,11 +598,14 @@ extension LayoutTests {
                 XCTAssertEqual(host.positionPageCenters(onPage: last, includesContinuation: false).count, 1)
                 XCTAssertEqual(direct.positionPageCenters(onPage: 0).map { $0 > 0.5 }, [!rtl])
                 XCTAssertEqual(host.bookmarkLeaves(onPage: last).count, 1)
+                XCTAssertEqual(host.writingMode == .horizontal, horizontal)
+                XCTAssertEqual(next.writingMode, host.writingMode)
                 if count == 26 {
                     for layout in [host, next, direct] {
                         var docks: [String] = []
                         for (index, page) in layout.pages.enumerated() {
                             guard let table = page.table else { continue }
+                            XCTAssertFalse(table.needsScroll)
                             let range = try XCTUnwrap(layout.logicalRange(onPage: index))
                             for cell in table.fragment.cells {
                                 if cell.repeatHeading {
@@ -615,6 +629,19 @@ extension LayoutTests {
                 } else {
                     XCTAssertEqual(host.pages[last].inlineTables.count, 1)
                     XCTAssertEqual(next.pages[0].inlineTables.count, 1)
+                    if horizontal {
+                        let grid = try XCTUnwrap(next.pages[0].inlineTables.first)
+                        XCTAssertTrue(opening.frame.contains(grid.frame))
+                        XCTAssertEqual(direct.pages[0].inlineTables.first?.frame, grid.frame)
+                        let source = next.chapter.text.string as NSString
+                        for word in ["清单", "结束"] {
+                            let range = try XCTUnwrap(Range(source.range(of: word)))
+                            let rect = try XCTUnwrap(next.selectionRects(for: range, onPage: 0).first)
+                            XCTAssertTrue(opening.frame.contains(rect))
+                            if word == "清单" { XCTAssertLessThanOrEqual(rect.maxY, grid.frame.minY) }
+                            else { XCTAssertGreaterThanOrEqual(rect.minY, grid.frame.maxY) }
+                        }
+                    }
                 }
                 let a = try XCTUnwrap(Range((host.chapter.text.string as NSString).range(of: "码头\(count)")))
                 let b = try XCTUnwrap(Range((next.chapter.text.string as NSString).range(of: "货物1")))
@@ -622,7 +649,7 @@ extension LayoutTests {
                 XCTAssertEqual(direct.pageIndex(forLogicalOffset: b.lowerBound), 0)
                 let leading = EBookNativePage(layout: host, index: last, selection: a.lowerBound..<host.chapter.text.length)
                 let following = EBookNativePage(layout: next, index: 0, selection: 0..<b.upperBound, fillsPaper: false)
-                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "table\(count) \(mode)",
+                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "table\(count) \(label)",
                                       leadingSpeech: a, followingSpeech: b)
                 try await checkSpreadFallback(leading: leading, following: following)
             }

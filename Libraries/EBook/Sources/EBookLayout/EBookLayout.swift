@@ -1148,12 +1148,12 @@ public final class EBookLayout {
                 let table = tables.first { $0.element.range.contains(anchor.offset) }
                 return layoutText.pageBreak(forSource: table?.element.range.lowerBound ?? anchor.offset)
             }
-            let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
             let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
             let hb = tables.isEmpty && layoutText.rectangularFlow && end > 0 ? layoutText.hb : nil
-            if hb == nil, let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty || writingMode == .horizontal,
+            // Let the table paginator fit opening prose, short tables and following text together.
+            if hb == nil, let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty,
                let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size, mode: writingMode,
-                                               before: min(firstTable ?? end, pageStart ?? end, authoredBreaks.first ?? end)) {
+                                               before: min(pageStart ?? end, authoredBreaks.first ?? end)) {
                 prefix.append(page)
             }
             let start = prefix.last?.layoutRange.upperBound ?? 0
@@ -4707,8 +4707,8 @@ public final class EBookLayout {
                                             bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
         func fits(_ part: Page, in slot: CGRect) -> Bool {
             if let table = part.table {
-                // A scrolling table occupies only its viewport, not the entire fragment.
-                return (mode != .horizontal || table.needsScroll) && slot.contains(table.frame)
+                // A dedicated leaf holds a row fragment or a scrolling viewport.
+                return slot.contains(table.frame)
             }
             return !part.columns.isEmpty && part.columns.allSatisfy { slot.contains($0.bounds) }
                 && part.inlineTables.allSatisfy { slot.contains($0.frame) }
