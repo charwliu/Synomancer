@@ -837,6 +837,56 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(restored.first?.link, .page(1))
     }
 
+    @MainActor func testEditCollapsedOutlineWithoutLosingDestinations() async throws {
+        let data = fixture("", second: "", catalog: "/Outlines 12 0 R /Dests << /there [10 0 R /FitH 27] >>",
+            extraObjects: [
+                "<< /Type /Outlines /First 13 0 R /Last 15 0 R /Count 2 >>",
+                "<< /Title (One) /First 14 0 R /Last 14 0 R /Next 15 0 R /Parent 12 0 R /Count -1 /Dest /there >>",
+                "<< /Title (Child) /Parent 13 0 R /A << /S /GoTo /D [3 0 R /FitR 8 10 52 60] >> /F 2 >>",
+                "<< /Title (Two) /Parent 12 0 R /Prev 13 0 R /Dest [10 0 R /Fit] >>"
+            ])
+        let nested = try PDFEditingDocument.editingOutline(data, edit: .move(path: [1], expected: "Two", direction: .indent))
+        let suffix = String(decoding: nested.dropFirst(data.count), as: UTF8.self)
+        XCTAssertTrue(suffix.contains("/Count -2"))
+        XCTAssertTrue(suffix.contains("/Count 1"))
+        XCTAssertTrue(suffix.contains("/Dest /there"))
+        XCTAssertTrue(suffix.contains("/FitR 8 10 52 60"))
+        XCTAssertTrue(suffix.contains("/F 2"))
+        let sorted = try PDFEditingDocument.editingOutline(nested, edit: .move(path: [0, 1], expected: "Two", direction: .up))
+        let changed = try PDFEditingDocument.editingOutline(sorted, edit: .rename(path: [0], expected: "One", title: "  目录 🐈 "))
+        let entries = try await PDFReadingDocument(data: changed).outline()
+        XCTAssertEqual(entries.map(\.level), [0, 1, 1])
+        XCTAssertEqual(entries.map(\.title), ["目录 🐈", "Two", "Child"])
+        XCTAssertEqual(entries.map(\.link), [.page(2), .page(2), .page(1)])
+        let deleted = try PDFEditingDocument.editingOutline(changed, edit: .delete(path: [0], expected: "目录 🐈"))
+        let empty = try await PDFReadingDocument(data: deleted).outline()
+        XCTAssertTrue(empty.isEmpty)
+        for edit in [PDFOutlineEdit.relocate(path: [0], expected: "One", parent: [0, 0], index: 0),
+                     .delete(path: [0], expected: "stale"), .rename(path: [0], expected: "One", title: "a\nb"),
+                     .add(title: "bad", page: .min, after: nil), .add(title: "bad", page: 1, after: []),
+                     .retarget(path: [0], expected: "One", page: 1, point: .zero)] {
+            XCTAssertThrowsError(try PDFEditingDocument.editingOutline(data, edit: edit))
+        }
+        let cycle = fixture("", catalog: "/Outlines << /First 10 0 R >>", extraObjects: ["<< /Title (A) /Next 10 0 R >>"])
+        XCTAssertThrowsError(try PDFEditingDocument.editingOutline(cycle, edit: .delete(path: [0], expected: "A")))
+    }
+
+    @MainActor func testPromoteInlineOutlineAndRetargetAction() async throws {
+        let data = fixture("", rotation: 90, second: "", catalog: """
+            /Outlines << /First << /Title (A) /Dest [10 0 R /Fit]
+                /Next << /Title (B) /A << /S /GoTo /D [10 0 R /FitH null] >> >> >> >>
+            """)
+        let moved = try PDFEditingDocument.editingOutline(data, edit: .move(path: [0], expected: "A", direction: .down))
+        let retargeted = try PDFEditingDocument.editingOutline(moved,
+            edit: .retarget(path: [0], expected: "B", page: 1, point: nil))
+        let entries = try await PDFReadingDocument(data: retargeted).outline()
+        XCTAssertEqual(entries.map(\.title), ["B", "A"])
+        XCTAssertEqual(entries.map(\.link), [.page(1), .page(2)])
+        let tail = String(decoding: retargeted.dropFirst(moved.count), as: UTF8.self)
+        XCTAssertTrue(tail.contains("/XYZ 8.000000 10.000000 null"))
+        XCTAssertFalse(tail.contains("/GoTo"))
+    }
+
     @MainActor func testOutlineAndNamedLinks() async throws {
         let data = fixture("",annotation:"/Annots [<< /Subtype /Link /Dest <410042> /Rect [12 12 44 44] >>]",
             second:"",catalog:"""

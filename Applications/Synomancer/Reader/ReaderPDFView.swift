@@ -12379,7 +12379,7 @@ struct ReaderPDFView: View {
                 }
                 // Reuse the verified source when no unsaved widget or annotation needs serialization.
                 let useSource: Bool = switch change {
-                case .outline(.relocate), .link: true
+                case .outline, .link: true
                 default: false
                 }
                 let editInput: URL

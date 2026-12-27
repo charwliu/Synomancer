@@ -7807,6 +7807,13 @@ struct ReaderLibraryTests {
               let added = outline.child(at: count), added.label == title, added.destination?.page === output.page(at: index),
               try await library.pendingPDFEdits(for: book.id).isEmpty,
               try Data(contentsOf: source) == Data(contentsOf: file) else { throw ReaderFailure.unsupportedPDFEdit }
+        let queuedBytes = try Data(contentsOf: input)
+        let savedBytes = try Data(contentsOf: revision)
+        let originalTree = try await PDFReadingDocument(data: queuedBytes).outline()
+        let updatedTree = try await PDFReadingDocument(data: savedBytes).outline()
+        guard savedBytes.starts(with: queuedBytes), updatedTree.dropLast().elementsEqual(originalTree),
+              updatedTree.last?.title == title, updatedTree.last?.link == .page(index + 1)
+        else { throw ReaderFailure.unsupportedPDFEdit }
         print("Reopened outline addition, cleared pending edit and verified unchanged original")
     }
 
@@ -7985,6 +7992,7 @@ struct ReaderLibraryTests {
         } catch ReaderFailure.externalBookChanged {}
         for (name, command, expected) in steps {
             do {
+                let sourceBytes = try Data(contentsOf: current)
                 let pending = try await library.queuePDFEdit(command, input: current, inserted: nil, scope: book.generation,
                                                              expectedParent: parent, pages: pages, fallback: [],
                                                              expectedInput: identity)
@@ -7992,6 +8000,12 @@ struct ReaderLibraryTests {
                 identity = result.revision.file
                 parent = result.revision.id
                 current = try await library.file(for: result.revision)
+                let savedBytes = try Data(contentsOf: current)
+                let independent = try await PDFReadingDocument(data: savedBytes).outline()
+                guard savedBytes.starts(with: sourceBytes), independent.count == expected.count,
+                      zip(independent, expected).allSatisfy({ actual, item in
+                          actual.level == item.path.count - 1 && actual.title == item.title && actual.link == .page(item.page + 1)
+                      }) else { throw ReaderFailure.storage("Independent outline verification failed.") }
                 guard result.selected, let reopened = PDFDocument(url: current), entries(in: reopened) == expected else {
                     throw ReaderFailure.storage("The reopened PDF has an unexpected outline.")
                 }

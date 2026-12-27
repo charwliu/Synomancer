@@ -63,64 +63,6 @@ enum ReaderPDFEditing {
         }
     }
 
-    struct OutlineTarget {
-        let item: PDFOutline
-        let pageIndex: Int
-        let parameters: String
-    }
-
-    struct OutlineEntry: Equatable {
-        let path: [Int]
-        let label: String?
-        let page: Int?
-    }
-
-    static func outlineEntries(in document: PDFDocument) -> [OutlineEntry] {
-        var entries: [OutlineEntry] = []
-        walkOutline(of: document) { item, path in
-            let page = item.destination?.page.flatMap { $0.document === document ? document.index(for: $0) : nil }
-            entries.append(.init(path: path, label: item.label, page: page))
-        }
-        return entries
-    }
-
-    static func outlineTargets(in document: PDFDocument, before edit: OutlineEdit) -> [ObjectIdentifier: OutlineTarget] {
-        let authored = ReaderPDFAuthoredDestinations(document)
-        let replaced: [Int]? = if case .retarget(let path, _, _, _) = edit { path } else { nil }
-        var result: [ObjectIdentifier: OutlineTarget] = [:]
-        walkOutline(of: document) { item, path in
-            guard path != replaced, let page = item.destination?.page,
-                  page.document === document, let view = authored.view(for: item, to: page) else { return }
-            let index = document.index(for: page)
-            guard (0..<document.pageCount).contains(index) else { return }
-            result[ObjectIdentifier(item)] = OutlineTarget(item: item, pageIndex: index, parameters: view.parameters)
-        }
-        return result
-    }
-
-    static func recordOutlineTargets(_ targets: [ObjectIdentifier: OutlineTarget], in document: PDFDocument,
-                                     into output: inout ReaderPDFInsertedPages) {
-        guard !targets.isEmpty else { return }
-        walkOutline(of: document) { item, path in
-            guard let target = targets[ObjectIdentifier(item)], target.item === item else { return }
-            output.recordOutline(at: IndexPath(indexes: path), target: target.pageIndex, view: target.parameters)
-        }
-    }
-
-    private static func walkOutline(of document: PDFDocument, visit: (PDFOutline, [Int]) -> Void) {
-        guard let root = document.outlineRoot else { return }
-        var stack: [(PDFOutline, [Int])] = [(root, [])]
-        var visited = Set<ObjectIdentifier>()
-        while let (item, path) = stack.popLast(), visited.count < 20_000 {
-            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
-            if !path.isEmpty { visit(item, path) }
-            guard path.count < 256 else { continue }
-            for index in (0..<min(item.numberOfChildren, 20_000 - visited.count)).reversed() {
-                if let child = item.child(at: index) { stack.append((child, path + [index])) }
-            }
-        }
-    }
-
     enum PageExport: Sendable {
         case extract(Set<String>)
         case split(before: String)
@@ -186,13 +128,6 @@ enum ReaderPDFEditing {
         var hasPreparedSnapshot: Bool {
             if case .saveForm = self { return true }
             return hasPreparedPageContent
-        }
-
-        var usesIndependentReplay: Bool {
-            switch self {
-            case .rotate, .move, .reorder, .blank, .delete, .retain, .insert, .link: true
-            default: hasPreparedSnapshot
-            }
         }
 
         var needsInsertedDocument: Bool {
@@ -669,8 +604,9 @@ enum ReaderPDFEditing {
             throw ReaderFailure.unsupportedPDFEdit
         case .link(let edit):
             try ReaderPDFPageContent.addLink(edit, to: document, pageIDs: pageIDs)
-        case .outline(let edit):
-            try applyOutline(edit, in: document, pageIDs: pageIDs)
+        case .outline:
+            // Outlines are edited on the original PDF objects by the revision journal.
+            throw ReaderFailure.unsupportedPDFEdit
         case .move(let ids, let direction):
             let order = try movedPages(pageIDs, selected: ids, direction: direction)
             return try apply(.reorder(order), document: document, pageIDs: pageIDs)
@@ -723,106 +659,6 @@ enum ReaderPDFEditing {
             guard let page = document.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
             return page
         }
-    }
-
-    private static func applyOutline(_ edit: OutlineEdit, in document: PDFDocument, pageIDs: [String]) throws {
-        guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
-
-        func destination(_ pageID: String, at point: CGPoint? = nil) throws -> PDFDestination {
-            guard let index = pageIDs.firstIndex(of: pageID), let page = document.page(at: index)
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            let box = page.bounds(for: .cropBox)
-            if let point {
-                guard point.x.isFinite, point.y.isFinite, box.insetBy(dx: -0.01, dy: -0.01).contains(point)
-                else { throw ReaderFailure.unsupportedPDFEdit }
-                return PDFDestination(page: page, at: point)
-            }
-            return PDFDestination(page: page, at: CGPoint(x: box.minX, y: box.maxY))
-        }
-
-        func title(_ label: String) throws -> String {
-            let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.utf8.count <= 1_024,
-                  !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            return trimmed
-        }
-
-        func node(_ path: [Int]) throws -> PDFOutline {
-            guard path.count <= 256,
-                  let root = document.outlineRoot else { throw ReaderFailure.unsupportedPDFEdit }
-            var item = root
-            for index in path {
-                guard (0..<item.numberOfChildren).contains(index), let child = item.child(at: index) else {
-                    throw ReaderFailure.unsupportedPDFEdit
-                }
-                item = child
-            }
-            return item
-        }
-        func target(_ path: [Int], matching label: String?) throws -> PDFOutline {
-            let item = try node(path)
-            guard !path.isEmpty, item.label == label else { throw ReaderFailure.unsupportedPDFEdit }
-            return item
-        }
-
-        switch edit {
-        case .add(let label, let pageID, let after):
-            let root = document.outlineRoot ?? PDFOutline()
-            let item = PDFOutline()
-            item.label = try title(label)
-            item.destination = try destination(pageID)
-            if let after {
-                let previous = try node(after)
-                guard !after.isEmpty, let parent = previous.parent else { throw ReaderFailure.unsupportedPDFEdit }
-                parent.insertChild(item, at: previous.index + 1)
-            } else {
-                root.insertChild(item, at: root.numberOfChildren)
-                if document.outlineRoot == nil { document.outlineRoot = root }
-            }
-        case .rename(let path, let expected, let label):
-            let item = try target(path, matching: expected)
-            item.label = try title(label)
-        case .delete(let path, let expected):
-            try target(path, matching: expected).removeFromParent()
-        case .retarget(let path, let expected, let pageID, let point):
-            let item = try target(path, matching: expected)
-            item.destination = try destination(pageID, at: point)
-        case .relocate(let move):
-            let item = try target(move.path, matching: move.expected)
-            guard let slot = move.resultPath?.last else { throw ReaderFailure.unsupportedPDFEdit }
-            let parent = try node(move.parent)
-            guard (0...parent.numberOfChildren).contains(move.index) else { throw ReaderFailure.unsupportedPDFEdit }
-            item.removeFromParent()
-            parent.insertChild(item, at: slot)
-        case .move(let path, let expected, let direction):
-            let item = try target(path, matching: expected)
-            guard let parent = item.parent else { throw ReaderFailure.unsupportedPDFEdit }
-            let index = item.index
-            let destination: (PDFOutline, Int)
-            switch direction {
-            case .up, .down:
-                let sibling = index + (direction == .up ? -1 : 1)
-                guard (0..<parent.numberOfChildren).contains(sibling) else { throw ReaderFailure.unsupportedPDFEdit }
-                destination = (parent, sibling)
-            case .indent:
-                guard index > 0, path.count < 256, let sibling = parent.child(at: index - 1)
-                else { throw ReaderFailure.unsupportedPDFEdit }
-                destination = (sibling, sibling.numberOfChildren)
-            case .outdent:
-                guard let grandparent = parent.parent else { throw ReaderFailure.unsupportedPDFEdit }
-                destination = (grandparent, parent.index + 1)
-            }
-            item.removeFromParent()
-            destination.0.insertChild(item, at: destination.1)
-        }
-
-        // PDFKit can serialize the original catalog after an outline-only edit.
-        // Invalidate its page-tree snapshot without moving any of the original pages.
-        let count = document.pageCount
-        document.insert(PDFPage(), at: count)
-        guard document.pageCount == count + 1 else { throw ReaderFailure.unsupportedPDFEdit }
-        document.removePage(at: count)
     }
 
     private static func pruneDestinations(in document: PDFDocument, removing removed: Set<Int>) throws {

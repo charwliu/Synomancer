@@ -360,21 +360,6 @@ struct ReaderPDFOriginalNotes {
 }
 
 enum ReaderPDFExportData {
-    // Keep the queued page and annotation objects byte-for-byte intact. PDFKit can
-    // lose authored destinations or annotation names when rewriting a whole book.
-    static func insertingOutline(in input: URL, title: String, pageIndex: Int, after: [Int]?,
-                                 expected: [ReaderPDFEditing.OutlineEntry]) throws -> Data {
-        let source = try Data(contentsOf: input, options: .mappedIfSafe)
-        var output = try IncrementalPDF(source: source)
-        guard let box = PDFDocument(data: source)?.page(at: pageIndex)?.bounds(for: .cropBox),
-              box.minX.isFinite, box.maxY.isFinite else { throw ReaderFailure.unsupportedPDFEdit }
-        try output.insertOutline(title: title, pageIndex: pageIndex, after: after, topLeft: CGPoint(x: box.minX, y: box.maxY))
-        let data = try output.finish()
-        guard let check = PDFDocument(data: data), ReaderPDFEditing.outlineEntries(in: check) == expected
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        return data
-    }
-
     static func resizePages(_ ids: Set<String>, in pageIDs: [String], to size: CGSize, file: URL) throws {
         let data = try Data(contentsOf: file)
         guard !ids.isEmpty, ids.isSubset(of: pageIDs), (1...14400).contains(size.width),
@@ -2986,93 +2971,6 @@ private struct IncrementalPDF {
                 fields["Annots"] = array
                 appended[pages[index].reference] = serialize(fields)
             }
-        }
-    }
-
-    mutating func insertOutline(title: String, pageIndex: Int, after: [Int]?, topLeft: CGPoint) throws {
-        let pages = try pages()
-        guard pages.indices.contains(pageIndex), let catalog = trailer["Root"], trailer["Encrypt"] == nil else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        var parent: PDFObjectReference
-        var fields: [String: PDFValue]
-        if let outlines = try dictionary(catalog)["Outlines"] {
-            guard case .reference(let root) = outlines.kind else { throw ReaderFailure.unsupportedPDFEdit }
-            parent = root
-            fields = try dictionary(outlines)
-        } else {
-            parent = append(Data())
-            try setCatalogValue(Data(parent.token.utf8), for: "Outlines")
-            fields = [:]
-        }
-        var ancestors: [(PDFObjectReference, [String: PDFValue])] = []
-        var previous = fields["Last"]
-        if let after {
-            guard !after.isEmpty, after.allSatisfy({ $0 >= 0 }) else { throw ReaderFailure.unsupportedPDFEdit }
-            var visited: Set<PDFObjectReference> = [parent]
-            for (depth, index) in after.enumerated() {
-                var sibling = fields["First"]
-                for position in 0...index {
-                    guard let value = sibling, case .reference(let ref) = value.kind,
-                          visited.insert(ref).inserted else { throw ReaderFailure.unsupportedPDFEdit }
-                    let node = try dictionary(value)
-                    if position < index {
-                        sibling = node["Next"]
-                    } else if depth == after.count - 1 {
-                        previous = value
-                    } else {
-                        ancestors.append((parent, fields))
-                        parent = ref
-                        fields = node
-                    }
-                }
-            }
-        }
-        var updated = fields.mapValues(raw)
-        if ancestors.isEmpty { updated["Type"] = Data("/Outlines".utf8) }
-        let point = String(format: "%.6f %.6f", locale: Locale(identifier: "en_US_POSIX"), Double(topLeft.x), Double(topLeft.y))
-        var item = ["Title": pdfTextString(title), "Parent": Data(parent.token.utf8),
-                    "Dest": Data("[\(pages[pageIndex].reference.token) /XYZ \(point) null]".utf8)]
-        let entry = append(Data())
-        let token = Data(entry.token.utf8)
-        if let previous {
-            guard fields["First"] != nil, case .reference(let ref) = previous.kind, ref != parent else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            let sibling = try dictionary(previous)
-            var preceding = sibling.mapValues(raw)
-            preceding["Next"] = token
-            appended[ref] = serialize(preceding)
-            item["Prev"] = raw(previous)
-            if let next = sibling["Next"] {
-                guard case .reference(let nextRef) = next.kind, nextRef != parent, nextRef != ref else {
-                    throw ReaderFailure.unsupportedPDFEdit
-                }
-                var following = try dictionary(next).mapValues(raw)
-                following["Prev"] = token
-                appended[nextRef] = serialize(following)
-                item["Next"] = raw(next)
-            }
-        } else {
-            guard fields["First"] == nil else { throw ReaderFailure.unsupportedPDFEdit }
-            updated["First"] = token
-        }
-        if item["Next"] == nil { updated["Last"] = token }
-        appended[entry] = serialize(item)
-        // /Count is negative on collapsed branches. A new descendant only
-        // increases the visible count up to the first collapsed ancestor.
-        while true {
-            var collapsed = false
-            if let count = fields["Count"], case .integer(let n) = count.kind, n > Int.min, n < Int.max {
-                collapsed = n < 0
-                updated["Count"] = Data(String(collapsed ? n - 1 : n + 1).utf8)
-            } else if fields["First"] == nil {
-                updated["Count"] = Data("1".utf8)
-            }
-            appended[parent] = serialize(updated)
-            guard !collapsed, let ancestor = ancestors.popLast() else { break }
-            (parent, fields) = ancestor
-            updated = fields.mapValues(raw)
         }
     }
 

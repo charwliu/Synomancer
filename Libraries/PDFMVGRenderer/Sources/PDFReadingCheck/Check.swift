@@ -53,6 +53,19 @@ import PDFPageProgram
                 else { throw PDFUnsupported("reverse drag") }
             }
             if let directory = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+                let outlineFile = URL(fileURLWithPath: directory).appendingPathComponent(
+                    "outline-" + URL(fileURLWithPath: path).lastPathComponent)
+                let addition = try PDFEditingDocument.editingOutline(data, edit: .add(title: "附录", page: doc.count, after: nil))
+                let index = outline.filter { $0.level == 0 }.count
+                let renamed = try PDFEditingDocument.editingOutline(addition,
+                    edit: .rename(path: [index], expected: "附录", title: "附录（修订）"))
+                try renamed.write(to: outlineFile, options: .withoutOverwriting)
+                let savedTree = try await PDFReadingDocument(data: Data(contentsOf: outlineFile)).outline()
+                guard addition.starts(with: data), renamed.starts(with: addition), savedTree.dropLast().elementsEqual(outline),
+                      savedTree.last?.title == "附录（修订）", savedTree.last?.link == .page(doc.count) else {
+                    throw PDFUnsupported("outline revision")
+                }
+                print("verified saved outline and unchanged original entries", outline.count)
                 try await verifyLinks(doc, data: data, source: path, output: directory)
                 let editor = try PDFEditingDocument(data: data)
                 try await verifyCorrection(editor, source: path, output: directory, count: doc.count)
