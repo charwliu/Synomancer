@@ -185,7 +185,7 @@ enum ReaderPDFEditing {
 
         var usesIndependentReplay: Bool {
             switch self {
-            case .rotate, .move, .reorder, .blank: true
+            case .rotate, .move, .reorder, .blank, .delete, .retain: true
             default: hasPreparedPageContent
             }
         }

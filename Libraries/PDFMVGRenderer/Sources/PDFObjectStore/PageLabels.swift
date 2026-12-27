@@ -6,7 +6,12 @@ extension PDFObjectStore {
     package func reorderLabels(_ order: [PDFObjectReference], duplicateOf: Int?) throws {
         guard let root = trailer["Root"], let id = root.reference else { throw PDFObjectError.invalid }
         let catalog = try dictionary(root)
-        guard let labels = catalog["PageLabels"] else { return }
+        guard let tree = try labelTree(catalog, order: order, duplicateOf: duplicateOf) else { return }
+        try replace(id, with: Self.encode(catalog, replacing: ["PageLabels": tree]))
+    }
+
+    func labelTree(_ catalog: PDFDictionary, order: [Ref], duplicateOf: Int?) throws -> Data? {
+        guard let labels = catalog["PageLabels"] else { return nil }
         var ranges = [Int: PDFDictionary]()
         var seen = Set<Ref>()
         var remaining = 100_000
@@ -84,6 +89,6 @@ extension PDFObjectStore {
             children.append(leaf.token)
         }
         let tree = "<< /Kids [\(children.joined(separator: " "))] >>"
-        try replace(id, with: Self.encode(catalog, replacing: ["PageLabels": Data(tree.utf8)]))
+        return Data(tree.utf8)
     }
 }

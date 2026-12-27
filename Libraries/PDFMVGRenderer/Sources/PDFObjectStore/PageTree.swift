@@ -155,8 +155,13 @@ extension PDFObjectStore {
     /// payloads. The original page object remains in the incremental history.
     /// A reference from a surviving link, outline or field must block deletion.
     package func validateRemoval(of page: PDFObjectReference, from original: PDFObjectStore) throws {
-        var forbidden: Set<Ref> = [page]
-        if let annots = try original.node(page)["Annots"] {
+        try validateRemoval(of: [page], from: original)
+    }
+
+    package func validateRemoval(of removed: Set<PDFObjectReference>, from original: PDFObjectStore) throws {
+        var forbidden = removed
+        for page in removed {
+            guard let annots = try original.node(page)["Annots"] else { continue }
             guard let items = try original.resolve(annots).array else { throw PDFObjectError.invalid }
             for item in items {
                 if let ref = item.reference { forbidden.insert(ref) }

@@ -635,6 +635,7 @@ struct ReaderLibraryTests {
                 let sample = URL(fileURLWithPath: file)
                 try await checkIncrementalRotation(in: root, sample: sample)
                 try await checkIncrementalPageOrder(in: root, sample: sample)
+                try await checkRemovedPages(in: root, sample: sample)
             }
             try await checkPDFThumbnailReorder(in: root.appending(path: "Thumbnail"))
             let first = try makeSourcePDF(in: root, "First.pdf", text: "First", more: ["Second"])
@@ -13256,6 +13257,60 @@ struct ReaderLibraryTests {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
         print("Protected PDF printing preserved crop, rotation and printable ink at 150 DPI and honored printing permissions")
+    }
+
+    @MainActor
+    private static func checkRemovedPages(in root: URL, sample: URL) async throws {
+        let directory = root.appending(path: UUID().uuidString)
+        let library = ReaderLibrary(root: directory)
+        let book = try await library.importBook(from: sample)
+        let input = try await library.file(for: book)
+        let original = try Data(contentsOf: input)
+        let source = try PDFReadingSnapshot(data: original)
+        guard source.count > 4 else { return }
+        let ids = ReaderPDFAnchor.originalPages(count: source.count)
+        let labels = try await PDFReadingDocument(data: original).pageLabels()
+        let removed = Set([ids[0], ids[ids.count / 2]])
+        let pending = try await library.queuePDFEdit(.delete(removed), input: input, inserted: nil,
+                                                     scope: book.generation, expectedParent: nil, pages: ids)
+        let reopened = ReaderLibrary(root: directory)
+        let result = try await reopened.commitPDFEdit(pending)
+        let survivors = ids.filter { !removed.contains($0) }
+        precondition(result.selected && result.revision.pages == survivors)
+        let deletedFile = try await reopened.file(for: result.revision)
+        let deleted = try Data(contentsOf: deletedFile)
+        let selected = [survivors[0], survivors[1], survivors[survivors.count - 1]]
+        let retain = try await reopened.queuePDFEdit(.retain(Set(selected)), input: deletedFile, inserted: nil,
+                                                      scope: book.generation, expectedParent: result.revision.id, pages: survivors)
+        let saved = try await reopened.commitPDFEdit(retain)
+        let savedFile = try await reopened.file(for: saved.revision)
+        let retained = try Data(contentsOf: savedFile)
+        let unchanged = try Data(contentsOf: input)
+        precondition(saved.selected && saved.revision.pages == selected && original == unchanged)
+        precondition(deleted.starts(with: original) && retained.starts(with: deleted))
+        for (name, bytes, pages) in [("Delete", deleted, survivors), ("Retain", retained, selected)] {
+            let pdf = try PDFReadingDocument(data: bytes)
+            let reader = try PDFReadingSnapshot(data: bytes)
+            let updated = await pdf.pageLabels()
+            precondition(reader.count == pages.count && (labels.isEmpty || updated.count == pages.count))
+            for (index, id) in pages.enumerated() {
+                let old = ids.firstIndex(of: id)!
+                let before = try source.text(old + 1)
+                let after = try reader.text(index + 1)
+                precondition(before.text == after.text && before.size == after.size)
+                if !labels.isEmpty { precondition(labels[old] == updated[index]) }
+            }
+            let outline = try await pdf.outline()
+            for entry in outline {
+                if case .page(let n) = entry.link { precondition((1...pages.count).contains(n)) }
+            }
+            if let output = ProcessInfo.processInfo.environment["PDF_ROTATION_OUTPUT"] {
+                try bytes.write(to: URL(fileURLWithPath: output).appending(path: name + "-" + sample.lastPathComponent))
+            }
+            print("Verified", name, pages.count, "pages", outline.count, "outline entries", sample.lastPathComponent)
+        }
+        try await reopened.choosePDFRevision(result.revision.id, for: book.id, expected: saved.revision.id)
+        try await reopened.choosePDFRevision(nil, for: book.id, expected: result.revision.id)
     }
 
     @MainActor

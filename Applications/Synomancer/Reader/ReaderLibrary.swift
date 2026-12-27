@@ -2443,7 +2443,6 @@ actor ReaderLibrary {
         let manifest: [ReaderPDFEmbeddedAnnotation]
         if edit.command.usesIndependentReplay {
             guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
-            manifest = edit.embeddedAnnotations ?? []
             if edit.command.hasPreparedPageContent {
                 pages = edit.pages
                 try FileManager.default.copyItem(at: input, to: output)
@@ -2456,6 +2455,8 @@ actor ReaderLibrary {
                 pages = result.pages
                 try result.data.write(to: output, options: .atomic)
             }
+            let surviving = Set(pages)
+            manifest = (edit.embeddedAnnotations ?? []).filter { surviving.contains($0.pageID) }
             try Self.checkEditableSnapshot(output, pages: pages, manifest: manifest)
         } else {
             (pages, manifest) = try replayPDFStructure(edit, input: input, output: output, directory: directory)
@@ -2484,6 +2485,13 @@ actor ReaderLibrary {
             let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
             guard numbers.count == selected.count else { throw ReaderFailure.unsupportedPDFEdit }
             return (pages, try PDFEditingDocument.rotating(data, pages: numbers, quarterTurns: degrees / 90))
+        case .delete(let selection), .retain(let selection):
+            guard !selection.isEmpty, selection.isSubset(of: Set(pages)) else { throw ReaderFailure.unsupportedPDFEdit }
+            let retain: Bool
+            if case .retain = edit.command { retain = true } else { retain = false }
+            let kept = pages.indices.filter { selection.contains(pages[$0]) == retain }
+            guard !kept.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+            return (kept.map { pages[$0] }, try PDFEditingDocument.retaining(data, pages: kept.map { $0 + 1 }))
         case .blank(let following):
             guard let index = order.indices[following], pages.count < ReaderPDFRevision.maximumPages else {
                 throw ReaderFailure.unsupportedPDFEdit

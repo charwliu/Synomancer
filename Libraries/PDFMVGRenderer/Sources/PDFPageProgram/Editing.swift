@@ -508,6 +508,21 @@ public actor PDFEditingDocument {
         return try verifiedOrder(store, doc, order, operation: nil, page: 1)
     }
 
+    /// Keep selected physical pages in source order. This is an incremental
+    /// revision and does not erase the removed content from file history.
+    public static func retaining(_ data: Data, pages: [Int]) throws -> Data {
+        let doc = try open(data)
+        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let store = try PDFObjectStore(data)
+        guard !pages.isEmpty, doc.numberOfPages == store.pages.count, Set(pages).count == pages.count,
+              pages.allSatisfy({ (1...doc.numberOfPages).contains($0) }) else { throw PDFUnsupported("page selection") }
+        let kept = Set(pages.map { store.pages[$0 - 1] })
+        if kept.count == store.pages.count { return data }
+        let order = try store.retainPages(kept)
+        let removed = Set(store.pages).subtracting(kept)
+        return try verifiedOrder(store, doc, order, operation: nil, page: 1, removed: removed)
+    }
+
     /// Match the library's blank-page tool, including media-box origin and rotation.
     public static func insertingBlank(_ data: Data, after page: Int) throws -> Data {
         guard try PDFCatalogInspection(open(data)).allowsEditing else { throw PDFReadOnly() }
@@ -542,13 +557,15 @@ public actor PDFEditingDocument {
     }
 
     private static func verifiedOrder(_ store: PDFObjectStore, _ doc: CGPDFDocument, _ order: [PDFObjectReference],
-                                      operation: PDFPageOperation?, page: Int, useMediaBox: Bool = false) throws -> Data {
+                                      operation: PDFPageOperation?, page: Int, useMediaBox: Bool = false,
+                                      removed: Set<PDFObjectReference> = []) throws -> Data {
         let index = page - 1
         try store.repairShadowedDestinations(in: order)
-        try store.reorderLabels(order, duplicateOf: operation == .duplicate ? index : nil)
+        if removed.isEmpty { try store.reorderLabels(order, duplicateOf: operation == .duplicate ? index : nil) }
         let candidate = try store.export()
         let reopened = try Self.open(candidate)
         let parsed = try PDFObjectStore(candidate)
+        if !removed.isEmpty { try parsed.validateRemoval(of: removed, from: store) }
         if operation == .delete { try parsed.validateRemoval(of: store.pages[index], from: store) }
         guard reopened.numberOfPages == order.count, parsed.pages == order else {
             throw PDFUnsupported("reopen page order")

@@ -567,6 +567,50 @@ final class ProgramTests: XCTestCase {
         } catch {}
     }
 
+    @MainActor func testRetainedPagesPruneLinksAndKeepOutlineChildren() async throws {
+        let catalog = """
+            /OpenAction [10 0 R /Fit] /Outlines 12 0 R
+            /Dests << /gone [10 0 R /Fit] >>
+            /Names << /Dests << /Kids [16 0 R 17 0 R] >> >>
+            /PageLabels << /Nums [0 << /S /r /St 4 >>] >>
+            """
+        let data = fixture("", annotation: "/Annots [18 0 R 19 0 R 20 0 R 21 0 R]", second: "", catalog: catalog,
+            extraObjects: [
+                "<< /First 13 0 R /Last 15 0 R /Count 3 >>",
+                "<< /Title (Heading) /Parent 12 0 R /First 14 0 R /Last 14 0 R /Count 1 /Next 15 0 R /Dest /gone >>",
+                "<< /Title (Kept) /Parent 13 0 R /Dest (stay) >>",
+                "<< /Title (Lost) /Parent 12 0 R /Prev 13 0 R /A << /S /GoTo /D (gone) >> >>",
+                "<< /Names [<676f6e65> [10 0 R /Fit]] /Limits [(gone) (gone)] >>",
+                "<< /Names [(stay) << /D [3 0 R /Fit] >>] /Limits [(stay) (stay)] >>",
+                "<< /Subtype /Link /Rect [12 20 24 30] /Dest [10 0 R /Fit] >>",
+                "<< /Subtype /Link /Rect [12 30 24 40] /Dest /gone >>",
+                "<< /Subtype /Link /Rect [12 40 24 50] /A << /S /GoTo /D (g\\157ne) >> >>",
+                "<< /Subtype /Link /Rect [12 50 24 60] /Dest (stay) >>"
+            ])
+        let saved = try PDFEditingDocument.retaining(data, pages: [1])
+        XCTAssertTrue(saved.starts(with: data))
+        let pdf = try PDFReadingDocument(data: saved)
+        let entries = try await pdf.outline()
+        XCTAssertEqual(entries.map(\.title), ["Heading", "Kept"])
+        XCTAssertEqual(entries.map(\.level), [0, 1])
+        XCTAssertEqual(entries.map(\.link), [nil, .page(1)])
+        let links = try await pdf.annotations(1)
+        XCTAssertEqual(links.map(\.link), [.page(1)])
+        let labels = await pdf.pageLabels()
+        XCTAssertEqual(labels, ["iv"])
+        let tail = String(decoding: saved.dropFirst(data.count), as: UTF8.self)
+        XCTAssertFalse(tail.contains("/OpenAction"))
+        XCTAssertFalse(tail.contains("/Next "))
+        for selection in [[], [0], [1, 1], [3]] {
+            XCTAssertThrowsError(try PDFEditingDocument.retaining(data, pages: selection))
+        }
+        let unknown = fixture("", second: "", catalog: "/Extra [10 0 R]")
+        XCTAssertThrowsError(try PDFEditingDocument.retaining(unknown, pages: [1]))
+        let nested = fixture("", second: "", branches: true)
+        let remaining = try PDFEditingDocument.retaining(nested, pages: [1])
+        XCTAssertEqual(try PDFReadingSnapshot(data: remaining).geometry(1).rotation, 90)
+    }
+
     func testJournalPageOrderAndBlankGeometry() throws {
         let original = fixture("", second: "", branches: true)
         for order in [[1, 1], [1], [2, 3], [0, 1]] {
