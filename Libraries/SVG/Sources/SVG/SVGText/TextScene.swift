@@ -117,7 +117,7 @@ extension SceneBuilder {
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
-                  needsStroke: Bool, project: (Rect2D, Rect2D?) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
+                  needsStroke: Bool, project: (Rect2D, Rect2D?, SVGTextLayout?, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
@@ -177,10 +177,11 @@ extension SceneBuilder {
                 return try style.opacity("opacity") < 1
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
-        func include(_ cells: Rect2D, for part: TextPart) throws {
+        func include(_ cells: Rect2D, for part: TextPart, layout: SVGTextLayout? = nil) throws {
             // Project each span before union and before visibility suppresses its ink.
-            let stroke = try needsStroke ? textStrokeBounds(cells, style: part.style, user: user) : nil
-            try project(cells, stroke)
+            let radius = try needsStroke ? textStrokeRadius(cells, style: part.style, user: user) : 0
+            let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: .init(radius, radius)) : nil
+            try project(cells, stroke, layout, radius)
             bounds = try bounds.map { try $0.union(cells) } ?? cells
             if let stroke {
                 strokeBounds = try strokeBounds.map { try $0.union(stroke) } ?? stroke
@@ -364,7 +365,7 @@ extension SceneBuilder {
             guard !layout.text.runs.isEmpty else { continue }
             let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
             if let cells {
-                try include(cells, for: part)
+                try include(cells, for: part, layout: layout)
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"

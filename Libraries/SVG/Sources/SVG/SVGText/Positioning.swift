@@ -403,3 +403,23 @@ extension SVGTextRequest {
         return layout
     }
 }
+
+extension SVGTextLayout {
+    // Project positioned cells directly, without rebuilding selection geometry
+    // or introducing the empty corners of a multi-glyph bounding rectangle.
+    func projectedCellBounds(in transform: Affine2D, charge: (Int) throws -> Void) throws -> Rect2D? {
+        guard let positioned = geometry as? PositionedGeometry else { return nil }
+        var low = Point2D(.infinity, .infinity), high = Point2D(-.infinity, -.infinity)
+        for cell in positioned.cells {
+            try charge(cell.contour.count)
+            for vertex in cell.contour {
+                let point = transform.map(vertex)
+                guard point.x.isFinite, point.y.isFinite else { throw SVGError.invalidGeometry }
+                low = Point2D(min(low.x, point.x), min(low.y, point.y))
+                high = Point2D(max(high.x, point.x), max(high.y, point.y))
+            }
+        }
+        guard low.x.isFinite else { return nil }
+        return Rect2D(origin: low, size: .init(width: high.x - low.x, height: high.y - low.y))
+    }
+}

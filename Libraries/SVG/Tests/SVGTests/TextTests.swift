@@ -17,14 +17,28 @@ final class TextTests: XCTestCase {
     }
 
     func testAffineTextClipBox() throws {
-        // Both origins project to x=40. The two small cells and their pens
+        try checkAffineTextClipBox(singleRun: false)
+    }
+
+    func testSingleRunTextClipBox() throws {
+        try checkAffineTextClipBox(singleRun: true)
+    }
+
+    private func checkAffineTextClipBox(singleRun: Bool) throws {
+        // Relative offsets preserve one run and the first glyph advance. Both cells
         // fit inside the visible rectangle, unlike the empty corners of their union.
         for (matrix, x, y) in [("1 0 -1 1", 40, 40), (".8 .6 -.6 .8", 24, 32)] {
-            let content = """
-            <rect id="ink" x="20" y="10" width="40" height="60" aria-label="Rectangle"/>
+            let text = singleRun ? """
+            <text transform="matrix(\(matrix) 40 20)" dx="0 \(x)" dy="0 \(y)" font-size="4"
+              visibility="hidden" stroke="blue" stroke-width="4">HH</text>
+            """ : """
             <text transform="matrix(\(matrix) 40 20)" font-size="4" visibility="hidden"><tspan
               x="0" y="0" stroke="blue" stroke-width="4">H</tspan><tspan
               x="\(x)" y="\(y)">H</tspan></text>
+            """
+            let content = """
+            <rect id="ink" x="20" y="10" width="40" height="60" aria-label="Rectangle"/>
+            \(text)
             """
             for box in ["fill-box", "stroke-box"] {
                 let drawing = try scene("<g clip-path='circle() \(box)'>\(content)</g>")

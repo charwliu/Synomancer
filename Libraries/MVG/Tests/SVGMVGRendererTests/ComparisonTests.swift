@@ -1274,6 +1274,14 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testAffineTextClipBox() async throws {
+        try await checkAffineTextClipBox(singleRun: false)
+    }
+
+    func testSingleRunTextClipBox() async throws {
+        try await checkAffineTextClipBox(singleRun: true)
+    }
+
+    private func checkAffineTextClipBox(singleRun: Bool) async throws {
         let reference = try scene("""
         <svg width="80" height="80">
           <clipPath id="c"><circle cx="40" cy="40" r="20"/></clipPath>
@@ -1283,18 +1291,24 @@ final class ComparisonTests: XCTestCase {
         let quartzReference = try system(reference, 80, 80)
         let metalReference = try await compare(reference, label: "affine-text-reference")
         for (name, matrix, x, y) in [("shear", "1 0 -1 1", 40, 40), ("rotation", ".8 .6 -.6 .8", 24, 32)] {
+            let text = singleRun ? """
+            <text transform="matrix(\(matrix) 40 20)" dx="0 \(x)" dy="0 \(y)" font-size="4"
+              visibility="hidden" stroke="blue" stroke-width="4">HH</text>
+            """ : """
+            <text transform="matrix(\(matrix) 40 20)" font-size="4" visibility="hidden"><tspan
+              x="0" y="0" stroke="blue" stroke-width="4">H</tspan><tspan
+              x="\(x)" y="\(y)">H</tspan></text>
+            """
             for box in ["fill-box", "stroke-box"] {
                 let drawing = try scene("""
                 <svg width="80" height="80">
                   <g clip-path="circle() \(box)">
                     <rect x="20" y="10" width="40" height="60" fill="red"/>
-                    <text transform="matrix(\(matrix) 40 20)" font-size="4" visibility="hidden"><tspan
-                      x="0" y="0" stroke="blue" stroke-width="4">H</tspan><tspan
-                      x="\(x)" y="\(y)">H</tspan></text>
+                    \(text)
                   </g>
                 </svg>
                 """)
-                let label = "affine-text-\(name)-\(box)"
+                let label = "affine-text-\(singleRun ? "single" : "spans")-\(name)-\(box)"
                 let quartz = try system(drawing, 80, 80)
                 let metal = try await compare(drawing, label: label)
                 XCTAssertTrue(quartz == quartzReference, "Quartz \(label)")

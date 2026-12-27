@@ -958,11 +958,15 @@ final class SceneBuilder {
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
             let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
-                                    needsStroke: needsStroke) { fill, stroke in
-                // Under rotation or shear, the corners of the local union may
-                // belong to no text span. Union in the destination space instead.
-                try geometry?.include(world.enclosing(stroke ?? fill))
-                if let clipAncestor { try includeClipBounds(fill, in: clipAncestor, strokeBounds: stroke) }
+                                    needsStroke: needsStroke) { fill, stroke, layout, radius in
+                guard geometry != nil || clipAncestor != nil else { return }
+                let cells = layout.map { ClipProjection.text($0, radius: 0) }
+                let pen = layout.map { ClipProjection.text($0, radius: radius) }
+                try geometry?.include(projectBounds(stroke ?? fill, pen, in: world))
+                if let clipAncestor {
+                    try includeClipBounds(fill, in: clipAncestor, fillProjection: cells,
+                                          strokeBounds: stroke, strokeProjection: pen)
+                }
             }
             stack[index].bounds = boxes.fill
             stack[index].projectedStroke = boxes.stroke
@@ -1064,6 +1068,7 @@ final class SceneBuilder {
     }
 
     private enum ClipProjection {
+        case text(SVGTextLayout, radius: Double)
         case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
@@ -1107,6 +1112,13 @@ final class SceneBuilder {
         let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
         let rect: Rect2D
         switch projection {
+        case .text(let layout, let radius)? where mixesAxes:
+            guard let cells = try layout.projectedCellBounds(in: transform, charge: { try gradients.charge($0) }) else {
+                return try transform.enclosing(bounds)
+            }
+            // Keep the same local square padding as the untransformed text box.
+            rect = try expandedStrokeBounds(cells, padding: .init(radius * (abs(transform.a) + abs(transform.c)),
+                                                                 radius * (abs(transform.b) + abs(transform.d))))
         case .geometry(let path)? where mixesAxes:
             try gradients.charge(path.count)
             rect = try PathMeasure.bounds(of: path, transformedBy: transform)
@@ -1131,10 +1143,8 @@ final class SceneBuilder {
         return rect
     }
 
-    func textStrokeBounds(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Rect2D {
-        guard let pen = try originStroke(style, user: user, bounds: cells) else { return cells }
-        let radius = pen.width / 2
-        return try expandedStrokeBounds(cells, padding: .init(radius, radius))
+    func textStrokeRadius(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Double {
+        try (originStroke(style, user: user, bounds: cells)?.width ?? 0) / 2
     }
 
     private func originStroke(_ style: CSSComputedStyle, user: Size2D,
@@ -1270,7 +1280,7 @@ final class SceneBuilder {
         return bounds
     }
 
-    private func expandedStrokeBounds(_ box: Rect2D, padding pad: Point2D) throws -> Rect2D {
+    func expandedStrokeBounds(_ box: Rect2D, padding pad: Point2D) throws -> Rect2D {
         let size = Size2D(width: box.size.width + 2 * pad.x, height: box.size.height + 2 * pad.y)
         guard size.width.isFinite, size.height.isFinite else { throw SVGError.invalidGeometry }
         return Rect2D(origin: box.origin - pad, size: size)
