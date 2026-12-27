@@ -1243,7 +1243,18 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircleClipOnAffineFillBoxMatchesExplicitPixels() async throws {
+        try await checkAffineCircleClip(withStroke: true)
+    }
+
     func testCircleClipOnUnstrokedGeometryMatchesExplicitPixels() async throws {
+        try await checkAffineCircleClip(withStroke: false)
+    }
+
+    private func checkAffineCircleClip(withStroke: Bool) async throws {
+        let stroke = withStroke ? #"stroke="blue" stroke-width="8" stroke-linejoin="round""# : ""
+        let clip = withStroke ? "circle() fill-box" : "circle()"
+        let label = withStroke ? "fill-box" : "unstroked"
         let cases = [
             ("triangle", "polygon points='0,0 40,0 0,30'", ".6 .8 -.8 .6 64 20", 64, 36, 16, (64, 36), (46, 36)),
             ("arch", "path d='M0 0 Q0 40 40 0 Z'", "1 0 1 1 40 30", 60, 40, 10, (54, 36), (72, 36)),
@@ -1253,14 +1264,14 @@ final class ComparisonTests: XCTestCase {
                 try scene("""
                 <svg width="128" height="100">
                   <defs>
-                    <\(shape) id="shape" fill="blue"/>
+                    <\(shape) id="shape" fill="blue" \(stroke)/>
                     <clipPath id="ref"><circle cx="\(cx)" cy="\(cy)" r="\(radius)"/></clipPath>
                   </defs>
                   <g clip-path="\(clip)"><use href="#shape" transform="matrix(\(transform))"/></g>
                 </svg>
                 """)
             }
-            let actual = try drawing("circle()"), reference = try drawing("url(#ref)")
+            let actual = try drawing(clip), reference = try drawing("url(#ref)")
             let quartz = try system(actual, 128, 100)
             let windows = try [
                 PixelRegion(x: 32, y: 25, width: 64, height: 50),
@@ -1268,11 +1279,11 @@ final class ComparisonTests: XCTestCase {
                 PixelRegion(x: 0, y: 25, width: 128, height: 50),
                 PixelRegion(x: 17, y: 19, width: 92, height: 61),
             ]
-            let metal = try await compare(actual, label: "unstroked-\(name)", replayRegions: windows)
-            let explicit = try await compare(reference, label: "unstroked-reference-\(name)", replayRegions: windows)
+            let metal = try await compare(actual, label: "\(label)-\(name)", replayRegions: windows)
+            let explicit = try await compare(reference, label: "\(label)-reference-\(name)", replayRegions: windows)
             XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
             XCTAssertTrue(metal == explicit, name)
-            if name == "triangle" {
+            if !withStroke && name == "triangle" {
                 // Relative to (64,20), the two edges are 3x+4y=0 and 4x-3y=0.
                 // Inside the clip, their corner triangles have legs 1/2 and
                 // 2/3. Check both sides of the tie and a non-tie trapezoid.

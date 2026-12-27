@@ -381,7 +381,7 @@ extension SceneBuilder {
      */
     func finishGroup(_ index: Int, style: CSSComputedStyle, bounds: Rect2D?,
                      user: Size2D, world: Affine2D, start: Int, commandStart: Int,
-                     referenceViewport: Rect2D? = nil, strokeBounds: Rect2D? = nil,
+                     referenceViewport: Rect2D? = nil, circleBounds: Rect2D? = nil,
                      maskDefinition: Bool = false, element: Int? = nil) throws {
         guard case .beginGroup(let placeholder) = output.commands[index] else { throw SVGError.invalidDocument }
         let filter = groupFilter(style, maskDefinition: maskDefinition)
@@ -443,8 +443,7 @@ extension SceneBuilder {
                 let rect: Rect2D
                 switch box {
                 case .viewport: rect = referenceViewport ?? .init(origin: .zero, size: user)
-                case .stroke: rect = strokeBounds ?? space.bounds
-                case .fill: rect = space.bounds
+                case .stroke, .fill: rect = circleBounds ?? space.bounds
                 }
                 let radius = min(rect.size.width, rect.size.height) / 2
                 let diameter = radius * 2

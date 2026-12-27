@@ -396,6 +396,35 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testCircleClipFillBoxProjectsAffineGeometry() throws {
+        let drawing = try scene("""
+        <defs><polygon id="triangle" points="0,0 40,0 0,30" stroke="blue"
+                       stroke-width="8" stroke-linejoin="round"/></defs>
+        <g clip-path="circle() stroke-box"><g clip-path="circle() fill-box">
+          <use href="#triangle" transform="matrix(.6 .8 -.8 .6 64 20)"/>
+        </g></g>
+        <g clip-path="content-box circle()">
+          <path d="M0 0 Q0 40 40 0 Z" transform="matrix(1 0 1 1 40 30)"/>
+        </g>
+        <g clip-path="circle() padding-box">
+          <circle r="12" transform="matrix(.6 0 .8 2 64 50)" stroke="blue" stroke-width="6"/>
+        </g>
+        """)
+        let boxes = try groups(drawing).compactMap { group -> Rect2D? in
+            guard let key = group.clip, case .path(let path, _, _)? = drawing.definitions[key]?.first else { return nil }
+            return try PathMeasure(path, tolerance: 0.05).bounds
+        }
+        // The triangle spans y=20...52. Only the outer circle includes
+        // the four-unit pen radius. The ellipse projects to 12*hypot(.6,.8).
+        XCTAssertEqual(boxes.count, 4)
+        for (box, expected) in zip(boxes, [(64.0, 36.0, 20.0), (64, 36, 16), (60, 40, 10), (64, 50, 12)]) {
+            XCTAssertEqual(box.origin.x, expected.0 - expected.2, accuracy: 1e-10)
+            XCTAssertEqual(box.origin.y, expected.1 - expected.2, accuracy: 1e-10)
+            XCTAssertEqual(box.size.width, 2 * expected.2, accuracy: 1e-10)
+            XCTAssertEqual(box.size.height, 2 * expected.2, accuracy: 1e-10)
+        }
+    }
+
     func testCircleClipStrokeBoxProjectsUnstrokedGeometry() throws {
         let drawing = try scene("""
         <defs><polygon id="triangle" points="0,0 40,0 0,30"/></defs>

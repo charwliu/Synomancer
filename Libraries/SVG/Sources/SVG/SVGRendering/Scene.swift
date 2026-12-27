@@ -275,7 +275,8 @@ final class SceneBuilder {
         surfaceBytes = document.limits.surfaceBytes
     }
 
-    private struct StrokeReference {
+    private struct CircleReference {
+        let needsStroke: Bool
         let index: Int
         let transform: Affine2D
     }
@@ -313,9 +314,9 @@ final class SceneBuilder {
         let regionStart: Int
         /// @brief 本节点及其子节点累加汇总的局部包围盒。
         var bounds: Rect2D?
-        var strokeAncestor: StrokeReference? = nil
-        var needsStrokeBounds = false
-        var strokeBounds: Rect2D? = nil
+        var circleAncestor: CircleReference? = nil
+        var circleBox: CircleClipBox? = nil
+        var circleBounds: Rect2D? = nil
         /// @brief 尚未遍历的剩余子节点索引切片。
         var children: ArraySlice<Int>
     }
@@ -428,7 +429,7 @@ final class SceneBuilder {
                     try finishGroup(index, style: frame.style, bounds: frame.bounds,
                                     user: frame.user, world: frame.world, start: frame.regionStart,
                                     commandStart: frame.commandStart, referenceViewport: frame.referenceViewport,
-                                    strokeBounds: frame.strokeBounds, maskDefinition: document.nodes[frame.id].name == "mask",
+                                    circleBounds: frame.circleBounds, maskDefinition: document.nodes[frame.id].name == "mask",
                                     element: frame.id)
                 }
                 if let rect = frame.viewportClip {
@@ -779,19 +780,23 @@ final class SceneBuilder {
         // filters or other effects that could paint without source pixels.
         let hiddenLeaf = !visible && (Self.shapeElements.contains(node.name) || node.name == "image")
         let group = try geometry == nil && !hiddenLeaf ? reserveGroup(style, maskDefinition: maskDefinition) : nil
-        // Link only active stroke references in this output. Definitions have
+        // Link only active circle references in this output. Definitions have
         // independent coordinates and may be visited while a reference is active.
-        let strokeAncestor = try stack.last.flatMap { frame -> StrokeReference? in
+        let circleAncestor = try stack.last.flatMap { frame -> CircleReference? in
             guard frame.outputID == outputID else { return nil }
-            if frame.needsStrokeBounds { return .init(index: stack.count - 1, transform: local) }
-            guard let ancestor = frame.strokeAncestor else { return nil }
-            return try .init(index: ancestor.index, transform: Geometry64.compose(ancestor.transform, local))
+            if frame.circleBox == .stroke || frame.circleBox == .fill {
+                let needsStroke = frame.circleBox == .stroke || frame.circleAncestor?.needsStroke == true
+                return .init(needsStroke: needsStroke, index: stack.count - 1, transform: local)
+            }
+            guard let ancestor = frame.circleAncestor else { return nil }
+            return try .init(needsStroke: ancestor.needsStroke, index: ancestor.index,
+                             transform: Geometry64.compose(ancestor.transform, local))
         }
-        let needsStrokeBounds = !output.clipping && group != nil &&
-            CircleClipBox(clipPath: style["clip-path"]?.tokens) == .stroke
+        let circleBox = !output.clipping && group != nil
+            ? CircleClipBox(clipPath: style["clip-path"]?.tokens) : nil
         let contentsStart = output.commands.count
         var bounds, strokeBounds: Rect2D?
-        var strokeProjection: StrokeProjection?
+        var fillProjection, strokeProjection: CircleProjection?
         var children: ArraySlice<Int> = []
         var scope = root, instances = chain
         switch node.name {
@@ -824,7 +829,7 @@ final class SceneBuilder {
                                           instance: instance, link: link, inheritedLanguage: inheritedLanguage)
             if let textBounds {
                 try geometry?.include(world.enclosing(textBounds))
-                if let strokeAncestor { try includeStrokeBounds(textBounds, in: strokeAncestor) }
+                if let circleAncestor { try includeCircleBounds(textBounds, in: circleAncestor) }
             }
             stack[index].bounds = textBounds
             // A hidden text root can still have visible inline descendants.
@@ -859,7 +864,7 @@ final class SceneBuilder {
             }
             bounds = measure.bounds
             var cornerRadii: Size2D?
-            if strokeAncestor != nil {
+            if circleAncestor != nil {
                 if node.name == "circle" || node.name == "ellipse" {
                     cornerRadii = .init(width: measure.bounds.size.width / 2, height: measure.bounds.size.height / 2)
                 } else {
@@ -867,20 +872,19 @@ final class SceneBuilder {
                 }
             }
             if let cornerRadii {
-                strokeProjection = .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
+                fillProjection = .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
                                                halfWidth: 0, penToLocal: .identity)
-            } else if strokeAncestor != nil, node.name != "rect" {
-                // Retain the geometry for ancestors whose axes mix. A visible
-                // stroke replaces this projection with its outline below.
-                strokeProjection = .geometry(path)
+            } else if circleAncestor != nil, node.name != "rect" {
+                // Different ancestors can request fill and stroke boxes for the same path.
+                fillProjection = .geometry(path)
             }
             guard visible else { break }
             let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
                                  world: world, node: node, id: id, shared: shared)
-            if needsStrokeBounds || strokeAncestor != nil, let stroke = paint?.style {
+            if circleBox == .stroke || circleAncestor?.needsStroke == true, let stroke = paint?.style {
                 (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure, cornerRadii: cornerRadii,
                     stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke",
-                    needsLocalBox: needsStrokeBounds)
+                    needsLocalBox: circleBox == .stroke)
             }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
                 output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
@@ -892,8 +896,9 @@ final class SceneBuilder {
                 output.labels.append(.init(instance: instance, label: label, role: node.attributes["role"] ?? "img", bounds: bounds))
             }
         }
-        if let bounds, let strokeAncestor {
-            try includeStrokeBounds(strokeBounds ?? bounds, in: strokeAncestor, projection: strokeProjection)
+        if let bounds, let circleAncestor {
+            try includeCircleBounds(bounds, in: circleAncestor, fillProjection: fillProjection,
+                                    strokeBounds: strokeBounds, strokeProjection: strokeProjection)
         }
         stack.append(Frame(paths: !hasSheets && children.count >= 8 ? SiblingPaths() : nil,
                            usePaints: usePaints,
@@ -902,14 +907,14 @@ final class SceneBuilder {
                            chain: instances, link: node.name == "a" ? node.href : link,
                            local: local, outputID: outputID, commandStart: commandStart,
                            contentsStart: contentsStart, groupIndex: group, viewportClip: geometry == nil ? viewportClip : nil,
-                           regionStart: start, bounds: bounds, strokeAncestor: strokeAncestor, needsStrokeBounds: needsStrokeBounds,
-                           strokeBounds: strokeBounds, children: children))
+                           regionStart: start, bounds: bounds, circleAncestor: circleAncestor, circleBox: circleBox,
+                           circleBounds: circleBox == .stroke ? strokeBounds : nil, children: children))
         if let useTarget, geometry == nil, !output.clipping {
             try bindUsePaints(useTarget, in: stack.count - 1)
         }
     }
 
-    private enum StrokeProjection {
+    private enum CircleProjection {
         case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
@@ -918,15 +923,18 @@ final class SceneBuilder {
         case rectangle(RectangleStroke)
     }
 
-    private func includeStrokeBounds(_ bounds: Rect2D, in ancestor: StrokeReference,
-                                     projection: StrokeProjection? = nil) throws {
+    private func includeCircleBounds(_ fillBounds: Rect2D, in ancestor: CircleReference,
+                                     fillProjection: CircleProjection? = nil, strokeBounds: Rect2D? = nil,
+                                     strokeProjection: CircleProjection? = nil) throws {
         var target = ancestor
         while true {
             try gradients.charge()
             let transform = target.transform
             let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
             let rect: Rect2D
-            switch projection {
+            let useStroke = stack[target.index].circleBox == .stroke && strokeBounds != nil
+            let bounds = useStroke ? (strokeBounds ?? fillBounds) : fillBounds
+            switch useStroke ? strokeProjection : fillProjection {
             case .geometry(let path)? where mixesAxes:
                 try gradients.charge(path.count)
                 rect = try PathMeasure.bounds(of: path, transformedBy: transform)
@@ -948,15 +956,16 @@ final class SceneBuilder {
             default:
                 rect = try transform.enclosing(bounds)
             }
-            stack[target.index].strokeBounds = try stack[target.index].strokeBounds.map { try $0.union(rect) } ?? rect
-            guard let parent = stack[target.index].strokeAncestor else { return }
-            target = try .init(index: parent.index, transform: Geometry64.compose(parent.transform, transform))
+            stack[target.index].circleBounds = try stack[target.index].circleBounds.map { try $0.union(rect) } ?? rect
+            guard let parent = stack[target.index].circleAncestor else { return }
+            target = try .init(needsStroke: parent.needsStroke, index: parent.index,
+                               transform: Geometry64.compose(parent.transform, transform))
         }
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
                                   stroke: StrokeStyle, world: Affine2D, nonScaling: Bool,
-                                  needsLocalBox: Bool) throws -> (Rect2D, StrokeProjection?) {
+                                  needsLocalBox: Bool) throws -> (Rect2D, CircleProjection?) {
         switch shape {
         case "rect", "circle", "ellipse":
             // The local axis extrema lie on the offset sides or curve tangents.
@@ -998,7 +1007,7 @@ final class SceneBuilder {
                     }
                 }
             }
-            return (bounds, segments.map(StrokeProjection.segments))
+            return (bounds, segments.map(CircleProjection.segments))
         }
     }
 
