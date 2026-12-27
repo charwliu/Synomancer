@@ -36,6 +36,8 @@ import EBookStyles
     public let tableOnly: Bool
     /// Full pages capture the scroll clip. Native scroll views move their unclipped backing themselves.
     public let tableViewport: EBookLayout.TableViewport?
+    // Display contexts need not expose bitmap dimensions (e.g. window backing stores).
+    package var isScreen = false
 
     /**
      * @brief 创建一个原生页面绘制描述实例。

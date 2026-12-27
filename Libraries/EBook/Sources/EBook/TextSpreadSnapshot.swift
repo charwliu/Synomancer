@@ -77,8 +77,10 @@ import EBookLayout
                                          selection: following.selection, highlights: following.highlights,
                                          rubyMatch: following.rubyMatch, fillsPaper: false,
                                          tableOffset: following.tableViewport?.offset ?? 0)
-        guard let first = try EBookTextPageSnapshot(leading, crop: nil, pixelsPerPoint: pixelsPerPoint, pairedChapter: true),
-              let next = try EBookTextPageSnapshot(companion, crop: secondFrame, pixelsPerPoint: pixelsPerPoint)
+        guard let first = try EBookTextPageSnapshot(leading, crop: nil, pixelsPerPoint: pixelsPerPoint,
+                                                   pairedChapter: true, spreadOrigin: viewport.crop.origin),
+              let next = try EBookTextPageSnapshot(companion, crop: secondFrame, pixelsPerPoint: pixelsPerPoint,
+                                                  pairedChapter: false, spreadOrigin: viewport.crop.origin)
         else { return nil }
         func leaf(_ page: EBookTextPageSnapshot, index: Int, frame: CGRect) -> Leaf {
             func localRects(_ rects: [CGRect]) -> [CGRect] {

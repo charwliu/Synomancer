@@ -130,7 +130,9 @@ import CoreGraphics
         context.saveGState()
         context.translateBy(x: sheet.origin.x, y: sheet.origin.y)
         if let clip = sheet.clip { context.clip(to: clip) }
-        system.draw(sheet.page, in: context)
+        var page = sheet.page
+        page.isScreen = true
+        system.draw(page, in: context)
         context.restoreGState()
         context.textMatrix = matrix
     }

@@ -49,7 +49,8 @@ import enum GraphicsCore.TextIndexError
         try self.init(page, pixelsPerPoint: pixelsPerPoint)
     }
 
-    init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
+    init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool,
+          spreadOrigin: CGPoint? = nil) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
         let layout = page.layout
@@ -64,13 +65,17 @@ import enum GraphicsCore.TextIndexError
             artworkBounds = bounds
         }
         let viewport = try EBookArtworkSurface.Viewport(bounds: artworkBounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
+        // Both leaves of a spread are rasterized in the same outer viewport.
+        let origin = spreadOrigin ?? viewport.crop.origin
+        let pixels = CGAffineTransform(scaleX: pixelsPerPoint, y: pixelsPerPoint)
+            .translatedBy(x: -origin.x, y: -origin.y)
         let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
                                              highlights: page.highlights, rubyMatch: page.rubyMatch,
                                              fillsPaper: page.fillsPaper && !page.tableOnly,
                                              pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil,
-                                             tableViewport: page.tableViewport)
+                                             tableViewport: page.tableViewport, screenTransform: pixels)
         } catch is EBookPageArtwork.ArtworkError {
             return nil
         } catch is TextIndexError {

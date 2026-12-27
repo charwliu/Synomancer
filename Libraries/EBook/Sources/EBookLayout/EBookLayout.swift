@@ -494,6 +494,23 @@ public final class EBookLayout {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
                  layoutRange: layoutRange, mode: mode, line: line, hb: hb, hbCell: hbCell, isFloatingCaption: isFloatingCaption, projection: projection)
         }
+
+        // Snap the shared baseline only, never the advances or individual glyph
+        // offsets. Derive every displacement from the original layout coordinates.
+        func alignedForScreen(_ pixels: CGAffineTransform?) -> Line {
+            guard hb != nil, hbCell == nil, let pixels, pixels.b == 0, pixels.c == 0 else { return self }
+            let horizontal = mode == .horizontal
+            let scale = horizontal ? pixels.d : pixels.a
+            let point = baseline.applying(pixels)
+            let value = horizontal ? point.y : point.x
+            guard scale.isFinite, scale != 0, value.isFinite else { return self }
+            // Resolve half-pixel ties in the same reading-space direction
+            // on a flipped Quartz canvas and a top-down Metal surface.
+            let target = scale < 0 ? ceil(value - 0.5) : floor(value + 0.5)
+            let delta = (target - value) / scale
+            guard delta != 0, delta.isFinite else { return self }
+            return horizontal ? translated(x: 0, y: delta) : translated(x: delta, y: 0)
+        }
     }
 
     /**
@@ -3525,7 +3542,7 @@ public final class EBookLayout {
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
                              rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
-                             tableContent: CGRect?, tableViewport: TableViewport?) throws
+                             tableContent: CGRect?, tableViewport: TableViewport?, screenTransform: CGAffineTransform) throws
         -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
@@ -3632,8 +3649,9 @@ public final class EBookLayout {
             let inkStart = builder.commands.count
             var inlineObjects: [(combined: [CombinedPlacement], rubies: [RubyPlacement],
                                  formulas: [FormulaPlacement], images: [ImagePlacement])] = []
-            for line in column.lines {
+            for row in column.lines {
                 try Task.checkCancellation()
+                let line = row.alignedForScreen(screenTransform)
                 let vertical = line.mode != .horizontal
                 guard !vertical || allowsVertical, !verticalProse || line.mode == columnMode,
                       line.projection == nil else {
@@ -3860,11 +3878,11 @@ public final class EBookLayout {
      * @param fragment 待绘制的表格分片。
      * @param context 目标 Core Graphics 上下文。
      */
-    package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
+    package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: CGContext, screen: Bool = false) {
         let visible = context.boundingBoxOfClipPath
         for cell in fragment.cells where cell.rect.intersects(visible) {
             for line in cell.lines {
-                drawColumn(Column(bounds: cell.rect, lines: [line], frame: nil), pageHeight: fragment.height, in: context)
+                drawColumn(Column(bounds: cell.rect, lines: [line], frame: nil), pageHeight: fragment.height, in: context, screen: screen)
             }
         }
     }
@@ -3958,13 +3976,15 @@ public final class EBookLayout {
      * @param pageHeight 所属页面或表格分片的高度（用于 Core Text Y 轴翻转）。
      * @param context 目标 Core Graphics 上下文。
      */
-    package func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
-        drawText(column, pageHeight: pageHeight, in: context)
+    package func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext, screen: Bool = false) {
+        let pixels = screen ? context.ctm : nil
+        drawText(column, pageHeight: pageHeight, in: context, screenTransform: pixels)
         guard text.hasInlineDrawings else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: column.bounds)
-        for line in column.lines {
+        for row in column.lines {
+            let line = row.alignedForScreen(pixels)
             for placement in combinedPlacements(on: line) { drawCombinedText(placement, in: context) }
             for note in rubyPlacements(on: line) { drawRuby(note, mode: line.mode, in: context) }
             for placement in formulaPlacements(on: line) {
@@ -4295,14 +4315,14 @@ public final class EBookLayout {
      * @param pageHeight 所属页面或表格分片的高度。
      * @param context 目标 Core Graphics 上下文。
      */
-    private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
+    private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext, screenTransform: CGAffineTransform?) {
         if column.lines.first?.hb != nil {
             context.saveGState()
             defer { context.restoreGState() }
             context.clip(to: column.bounds)
             for line in column.lines {
                 guard let hb = line.hb else { continue }
-                EBookHBText.draw(hb, at: line.baseline, in: context)
+                EBookHBText.draw(hb, at: line.alignedForScreen(screenTransform).baseline, in: context)
             }
             return
         }

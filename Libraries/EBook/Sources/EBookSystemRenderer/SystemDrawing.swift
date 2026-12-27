@@ -31,7 +31,7 @@ extension EBookLayout {
      * @param fillsPaper 是否先使用主题纸张底色填充页面区域，默认为 `true`。
      */
     fileprivate func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
-              rubyMatch: EBookChapter.RubySearchMatch? = nil, fillsPaper: Bool = true, tableViewport: TableViewport?) {
+              rubyMatch: EBookChapter.RubySearchMatch? = nil, fillsPaper: Bool = true, tableViewport: TableViewport?, screen: Bool) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
         context.saveGState()
@@ -46,7 +46,7 @@ extension EBookLayout {
             context.clip(to: table.frame)
             let origin = tableViewport?.contentOrigin ?? table.frame.origin
             context.translateBy(x: origin.x, y: origin.y)
-            drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
+            drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch, screen: screen)
             return
         }
         if drawFixedContent(onPage: index, in: context) {
@@ -65,7 +65,7 @@ extension EBookLayout {
         for image in page.floatingImages { drawIllustration(image.reference, in: image.rect, context: context) }
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
         drawPageImage(onPage: index, following: false, in: context)
-        for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context) }
+        for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context, screen: screen) }
         for image in page.spanningImages { drawIllustration(image.reference, in: image.rect, context: context) }
         drawPageImage(onPage: index, following: true, in: context)
         drawRubyMatch(rubyMatch, page: index, in: context)
@@ -103,13 +103,13 @@ extension EBookLayout {
      * @param rubyMatch 需要标出的注音搜索命中项，默认为 `nil`。
      */
     fileprivate func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
-                   rubyMatch: EBookChapter.RubySearchMatch? = nil) {
+                   rubyMatch: EBookChapter.RubySearchMatch? = nil, screen: Bool) {
         guard pages.indices.contains(index), let table = pages[index].table else { return }
         context.saveGState()
         defer { context.restoreGState() }
         drawTableGrid(table.fragment, in: context)
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights, table: true)
-        drawTableText(table.fragment, in: context)
+        drawTableText(table.fragment, in: context, screen: screen)
         drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
@@ -191,13 +191,14 @@ extension EBookLayout {
         EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
             try SVGSystemRenderer.draw(scene, in: target)
         }) {
+            let screen = page.isScreen || context.width > 0
             if page.tableOnly {
                 page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
-                                      highlights: page.highlights, rubyMatch: page.rubyMatch)
+                                      highlights: page.highlights, rubyMatch: page.rubyMatch, screen: screen)
             } else {
                 page.layout.draw(page: page.index, in: context, selection: page.selection,
                                  highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
-                                 tableViewport: page.tableViewport)
+                                 tableViewport: page.tableViewport, screen: screen)
             }
         }
     }
