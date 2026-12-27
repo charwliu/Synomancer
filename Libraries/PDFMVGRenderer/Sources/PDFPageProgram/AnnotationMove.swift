@@ -9,8 +9,13 @@ extension PDFObjectStore {
                          size: CGSize) throws -> Data {
         guard delta.width.isFinite, delta.height.isFinite, delta != .zero,
               fields["A"] == nil, fields["AA"] == nil, fields["IRT"] == nil,
-              fields["Vertices"] == nil, fields["L"] == nil else {
+              fields["Path"] == nil, fields["Measure"] == nil else {
             throw PDFUnsupported("annotation movement")
+        }
+        let kind = fields["Subtype"]?.name
+        guard (kind == "Line") == (fields["L"] != nil),
+              (kind == "PolyLine" || kind == "Polygon") == (fields["Vertices"] != nil) else {
+            throw PDFUnsupported("annotation geometry")
         }
         let offset = CGPoint(x: map.a * delta.width + map.c * delta.height,
                              y: map.b * delta.width + map.d * delta.height)
@@ -32,6 +37,10 @@ extension PDFObjectStore {
                         .contains(target) else { throw PDFUnsupported("annotation outside page") }
             case "QuadPoints":
                 guard points.count.isMultiple(of: 8) else { throw PDFUnsupported("annotation quads") }
+            case "L":
+                guard points.count == 4 else { throw PDFUnsupported("line endpoints") }
+            case "Vertices":
+                guard points.count >= (kind == "Polygon" ? 6 : 4) else { throw PDFUnsupported("vertices") }
             case "CL":
                 guard [4, 6].contains(points.count) else { throw PDFUnsupported("callout") }
             default: break
@@ -43,7 +52,7 @@ extension PDFObjectStore {
         }
 
         var patch = ["Rect": try translate(require(fields["Rect"]), key: "Rect")]
-        for key in ["QuadPoints", "CL"] {
+        for key in ["QuadPoints", "CL", "Vertices", "L"] {
             if let value = fields[key] { patch[key] = try translate(value, key: key) }
         }
         if let ink = fields["InkList"] {

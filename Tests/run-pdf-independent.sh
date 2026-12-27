@@ -45,6 +45,7 @@ PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 for file in "${files[@]}"; do
     test -s "$out/print-${file##*/}"
+    "$bin/PDFViewerSmoke" --shapes "$out/${file##*/}"
 done
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"

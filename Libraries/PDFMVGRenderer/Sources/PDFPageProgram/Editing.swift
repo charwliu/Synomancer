@@ -26,6 +26,9 @@ public enum PDFPageEdit: Sendable {
     case markup(PDFMarkupStyle, quads: [PDFTextQuad], color: PDFInkColor)
     case ink(paths: [[CGPoint]], width: CGFloat, color: PDFInkColor)
     case square(CGRect, width: CGFloat, color: PDFInkColor)
+    case ellipse(CGRect, width: CGFloat, color: PDFInkColor)
+    case line(from: CGPoint, to: CGPoint, arrow: Bool, width: CGFloat, color: PDFInkColor)
+    case polyline(points: [CGPoint], closed: Bool, width: CGFloat, color: PDFInkColor)
     case note(at: CGPoint, text: String, color: PDFInkColor)
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
@@ -59,6 +62,16 @@ func pointString(_ p: CGPoint) throws -> String {
 func stringToken(_ text: String) throws -> String {
     guard text.utf8.count <= 65536 else { throw PDFUnsupported("annotation text length") }
     return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
+}
+
+package func arrowWings(from start: CGPoint, to end: CGPoint, width: CGFloat) -> [CGPoint] {
+    let dx = end.x - start.x, dy = end.y - start.y
+    let length = hypot(dx, dy)
+    guard length > 0, length.isFinite else { return [] }
+    let scale = min(length * 0.5, width * 5) / length
+    return [-0.45, 0.45].map { side in
+        CGPoint(x: end.x - scale * (dx + side * dy), y: end.y - scale * (dy - side * dx))
+    }
 }
 
 private struct AnnotationWriter {
@@ -125,15 +138,59 @@ private struct AnnotationWriter {
                 body += "S\n"
             }
             extra += "]"
-        case .square(let rect, let width, let tint):
-            guard !rect.isEmpty, (0.01...100).contains(width) else { throw PDFUnsupported("rectangle") }
-            kind = "Square"
+        case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
+            guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) else { throw PDFUnsupported("shape") }
             color = tint
             margin = width
             bounds = rect.applying(map)
-            body = try
-                "\(numberString(width)) w \(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
-            extra = try "/BS << /W \(numberString(width)) >>"
+            body = try "\(numberString(width)) w "
+            extra = try "/BS << /W \(numberString(width)) >> /RD [\(String(repeating: numberString(width) + " ", count: 4))]"
+            if case .ellipse = action {
+                kind = "Circle"
+                // Four cubic arcs with horizontal and vertical tangents.
+                let x = bounds.midX, y = bounds.midY
+                let a = bounds.width / 2, b = bounds.height / 2
+                let u = a * 0.5522847498307936, v = b * 0.5522847498307936
+                func p(_ dx: CGFloat, _ dy: CGFloat) throws -> String {
+                    try pointString(CGPoint(x: x + dx, y: y + dy))
+                }
+                body += try "\(p(a, 0)) m \(p(a, v)) \(p(u, b)) \(p(0, b)) c "
+                body += try "\(p(-u, b)) \(p(-a, v)) \(p(-a, 0)) c "
+                body += try "\(p(-a, -v)) \(p(-u, -b)) \(p(0, -b)) c "
+                body += try "\(p(u, -b)) \(p(a, -v)) \(p(a, 0)) c h S"
+            } else {
+                kind = "Square"
+                body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
+            }
+        case .line(let start, let end, let arrow, let width, let tint):
+            guard start != end, (0.01...100).contains(width) else { throw PDFUnsupported("line") }
+            kind = "Line"
+            color = tint
+            margin = width
+            let a = try pointString(convert(start)), b = try pointString(convert(end))
+            let stroke = try numberString(width)
+            extra = "/L [\(a) \(b)] /BS << /W \(stroke) >> /LE [/None /\(arrow ? "OpenArrow" : "None")]"
+            body = "\(stroke) w 1 J 1 j \(a) m \(b) l S"
+            if arrow {
+                let wings = try arrowWings(from: start, to: end, width: width).map { try pointString(convert($0)) }
+                guard wings.count == 2 else { throw PDFUnsupported("arrow") }
+                body += " \(wings[0]) m \(b) l \(wings[1]) l S"
+            }
+        case .polyline(let vertices, let closed, let width, let tint):
+            let minimum = closed ? 3 : 2
+            guard (minimum...8192).contains(vertices.count), (0.01...100).contains(width) else {
+                throw PDFUnsupported("vertices")
+            }
+            kind = closed ? "Polygon" : "PolyLine"
+            color = tint
+            margin = width
+            let points = try vertices.map { try pointString(convert($0)) }
+            guard Set(points).count >= minimum else { throw PDFUnsupported("degenerate shape") }
+            let stroke = try numberString(width)
+            extra = "/Vertices [\(points.joined(separator: " "))] /BS << /W \(stroke) >>"
+            body = "\(stroke) w 1 J 1 j \(points[0]) m "
+            for point in points.dropFirst() { body += point + " l " }
+            body += closed ? "h S" : "S"
         case .freeText(let box, let text, let size, let tint):
             guard !text.isEmpty else { throw PDFUnsupported("empty free text") }
             let appearance = try TextAppearance(text: text, box: box, pageToUser: map, requested: size, shrink: false)
@@ -282,7 +339,7 @@ public actor PDFEditingDocument {
                     let annotation = try store.dictionary(old[i])
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
                     guard let subtype = annotation["Subtype"]?.name,
-                        ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText", "Link"].contains(subtype),
+                        (subtype == "Link" || PDFReadingAnnotation.editableKinds.contains(subtype)),
                         flags & (64 | 128 | 512) == 0, annotation["Popup"] == nil
                     else { throw PDFUnsupported("protected annotation") }
                     if subtype == "Link" {

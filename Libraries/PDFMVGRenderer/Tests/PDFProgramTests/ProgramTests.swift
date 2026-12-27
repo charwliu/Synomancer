@@ -783,6 +783,97 @@ final class ProgramTests: XCTestCase {
         withExtendedLifetime(doc) {}
     }
 
+    @MainActor func testShapeGeometryAfterMoveSaveAndPrint() async throws {
+        for rotation in [0, 90, 180, 270] {
+            let editor = try PDFEditingDocument(data: fixture("", rotation: rotation))
+            let start = CGPoint(x: 12, y: 25), end = CGPoint(x: 44, y: 25)
+            let triangle = [CGPoint(x: 10, y: 34), CGPoint(x: 25, y: 48), CGPoint(x: 40, y: 34)]
+            let actions: [PDFPageEdit] = [
+                .ellipse(CGRect(x: 10, y: 5, width: 32, height: 12), width: 2, color: .red),
+                .line(from: start, to: end, arrow: true, width: 2, color: .red),
+                .polyline(points: triangle, closed: true, width: 2, color: .red),
+                .polyline(points: triangle.map { CGPoint(x: $0.x, y: $0.y + 3) }, closed: false, width: 1, color: .red),
+                .line(from: CGPoint(x: 50, y: 8), to: CGPoint(x: 50, y: 46), arrow: false, width: 1, color: .red)
+            ]
+            try await editor.apply(actions.map { .init(page: 1, action: $0) }, expected: editor.revision)
+            let before = await editor.data
+            let original = try await PDFReadingDocument(data: before).annotations(1)
+            XCTAssertEqual(original.map(\.kind), ["Circle", "Line", "Polygon", "PolyLine", "Line"])
+            let moves = original.map { PDFEdit(page: 1, action: .move(index: $0.id, by: CGSize(width: 3, height: 4))) }
+            try await editor.apply(moves, expected: editor.revision)
+            await editor.undo()
+            let undone = await editor.data
+            XCTAssertEqual(undone, before)
+            await editor.redo()
+            try await editor.apply([.init(page: 1, action: .comment(index: 2, text: "区域"))], expected: editor.revision)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await editor.save(to: url, expected: editor.revision)
+            let data = try Data(contentsOf: url)
+            let items = try await PDFReadingDocument(data: data).annotations(1)
+            XCTAssertEqual(items.map(\.bounds), original.map { $0.bounds.offsetBy(dx: 3, dy: 4) })
+            XCTAssertEqual(items[2].contents, "区域")
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1))
+            let annotations = try XCTUnwrap(list(try XCTUnwrap(page.dictionary), "Annots"))
+            let geometry = try PageGeometry(page)
+            for (i, expected) in [(1, [start, end]), (2, triangle), (3, triangle.map { CGPoint(x: $0.x, y: $0.y + 3) })] {
+                var fields: Dict?
+                XCTAssertTrue(CGPDFArrayGetDictionary(annotations, i, &fields))
+                let dictionary = try XCTUnwrap(fields)
+                let values = try numbers(list(dictionary, i == 1 ? "L" : "Vertices"), expected.count * 2)
+                for (j, point) in expected.enumerated() {
+                    let actual = CGPoint(x: values[2*j], y: values[2*j+1]).applying(geometry.userToPage)
+                    XCTAssertEqual(actual, CGPoint(x: point.x + 3, y: point.y + 4))
+                }
+                if i == 1 {
+                    var ending: UnsafePointer<CChar>?
+                    XCTAssertTrue(CGPDFArrayGetName(try XCTUnwrap(list(dictionary, "LE")), 1, &ending))
+                    XCTAssertEqual(String(cString: try XCTUnwrap(ending)), "OpenArrow")
+                }
+            }
+            let viewer = try await ViewerRevision.load(PDFEditingDocument(data: data))
+            let image = try await viewer.image(1, width: geometry.size.width * 2)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            func red(_ x: Int, _ y: Int) -> Bool {
+                let i = y * 2 * image.bytesPerRow + x * 8
+                return bytes[i+2] > 160 && bytes[i+1] < 100
+            }
+            XCTAssertTrue(red(29, 9)) // ellipse top
+            XCTAssertFalse(red(29, 15))
+            XCTAssertTrue(red(30, 29)) // shaft
+            XCTAssertTrue(red(38, 33)) // arrow wing
+            XCTAssertTrue(red(28, 38)) // closed edge
+            XCTAssertFalse(red(28, 41)) // open polyline
+            XCTAssertTrue(red(53, 18))
+            let printed = try await viewer.image(1, width: geometry.size.width * 2, annotations: .print)
+            XCTAssertEqual(try XCTUnwrap(printed.dataProvider?.data) as Data, bytes)
+            try await editor.apply(items.map { .init(page: 1, action: .remove(index: $0.id)) }, expected: editor.revision)
+            let removed = try await PDFReadingDocument(data: editor.data).annotations(1)
+            XCTAssertTrue(removed.isEmpty)
+        }
+    }
+
+    @MainActor func testInvalidShapeDoesNotPartiallyCommit() async throws {
+        let initial = fixture("")
+        let editor = try PDFEditingDocument(data: initial)
+        let point = CGPoint(x: 10, y: 10)
+        let invalid: [PDFPageEdit] = [
+            .ellipse(.zero, width: 1, color: .red),
+            .line(from: point, to: point, arrow: true, width: 1, color: .red),
+            .polyline(points: [point, point, point], closed: true, width: 1, color: .red)
+        ]
+        for action in invalid {
+            do {
+                try await editor.apply([.init(page: 1, action: .note(at: point, text: "test", color: .red)),
+                                        .init(page: 1, action: action)], expected: editor.revision)
+                XCTFail("Invalid shape accepted")
+            } catch is PDFUnsupported {}
+            let result = await editor.data
+            XCTAssertEqual(result, initial)
+        }
+    }
+
     @MainActor func testMoveInkOnCroppedRotatedPages() async throws {
         for rotation in [0, 90, 180, 270] {
             let editor = try PDFEditingDocument(data: fixture("", rotation: rotation))

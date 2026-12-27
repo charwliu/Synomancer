@@ -226,13 +226,17 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 } label: {
                     Label("Zoom in", systemImage: "plus.magnifyingglass")
                 }
-                Picker("Tool", selection: $tool) {
-                    ForEach(ViewerTool.allCases.filter {
-                        $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.editor != nil)
-                    }, id: \.self) { item in
-                        Image(systemName: item.rawValue).accessibilityLabel(Text(item.title)).tag(item)
+                Menu {
+                    Picker("Tool", selection: $tool) {
+                        ForEach(ViewerTool.allCases.filter {
+                            $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.editor != nil)
+                        }, id: \.self) { item in
+                            Label(item.title, systemImage: item.rawValue).tag(item)
+                        }
                     }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 292)
+                } label: {
+                    Label(tool.title, systemImage: tool.rawValue)
+                }
                 Menu {
                     if revision.editor != nil {
                         Button("Highlight") { model.mark(.highlight) }
@@ -461,9 +465,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     } else {
                         Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
                     }
-                } else if ["Text", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "FreeText"].contains(
-                    item.kind)
-                {
+                } else if item.supportsEditing {
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
                         Button("Delete", role: .destructive) {

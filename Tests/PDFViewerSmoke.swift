@@ -7,6 +7,12 @@ import SwiftUI
     @MainActor static func main() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        if CommandLine.arguments[1] == "--shapes" {
+            for path in CommandLine.arguments.dropFirst(2) {
+                try await verifyShapes(URL(fileURLWithPath: path))
+            }
+            return
+        }
         let file = URL(fileURLWithPath: CommandLine.arguments[1])
         let sample = try PDFReadingDocument(data: Data(contentsOf: file))
         let page = try await sample.text(1)
@@ -39,6 +45,38 @@ import SwiftUI
             }
         }
         throw PDFUnsupported("no page pixels displayed")
+    }
+
+    // PDFReadingCheck writes these four shapes before its final document link.
+    static func verifyShapes(_ file: URL) async throws {
+        let data = try Data(contentsOf: file)
+        let reader = try PDFReadingDocument(data: data)
+        for n in 1...reader.count {
+            let items = try await reader.annotations(n)
+            guard items.suffix(5).map(\.kind) == ["Circle", "Line", "PolyLine", "Polygon", "Link"] else { continue }
+            let size = try await reader.geometry(n).size
+            let image = try await PDFMetalDocument(data: data).pageImage(page: n, width: 2 * size.width)
+            guard let buffer = image.dataProvider?.data else { throw PDFUnsupported("missing shape pixels") }
+            let pixels = buffer as Data
+            func red(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                let cx = Int(x * CGFloat(image.width) / size.width)
+                let cy = Int(y * CGFloat(image.height) / size.height)
+                guard cx >= 2, cy >= 2, cx + 2 < image.width, cy + 2 < image.height else { return false }
+                for row in (cy - 2)...(cy + 2) {
+                    for col in (cx - 2)...(cx + 2) {
+                        let i = row * image.bytesPerRow + col * 4
+                        if pixels[i+2] > 160 && pixels[i+1] < 110 && pixels[i] < 110 { return true }
+                    }
+                }
+                return false
+            }
+            guard red(80, 82), red(34, 61), red(10, 67), red(150, 39) else {
+                throw PDFUnsupported("missing saved shape appearance")
+            }
+            print("MVG rendered reopened shapes", file.lastPathComponent, n)
+            return
+        }
+        throw PDFUnsupported("missing saved shapes")
     }
 
     @MainActor static func verifyCitation(_ file: URL, window: NSWindow) async throws {

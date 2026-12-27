@@ -72,6 +72,12 @@ import PDFPageProgram
                     .note(at: CGPoint(x: 40, y: 40), text: "初稿", color: .yellow),
                     .ink(paths: [[CGPoint(x: 15, y: 15), CGPoint(x: 70, y: 42)]], width: 2, color: .red),
                     .freeText(in: CGRect(x: 25, y: 85, width: 145, height: 40), text: "注释 PDF", size: 12, color: .red),
+                    .ellipse(CGRect(x: 55, y: 66, width: 50, height: 16), width: 1, color: .red),
+                    .line(from: CGPoint(x: 30, y: 58), to: CGPoint(x: 108, y: 74), arrow: true, width: 2, color: .red),
+                    .polyline(points: [CGPoint(x: 14, y: 50), CGPoint(x: 10, y: 67), CGPoint(x: 36, y: 80)],
+                              closed: false, width: 1, color: .red),
+                    .polyline(points: [CGPoint(x: 128, y: 20), CGPoint(x: 150, y: 39), CGPoint(x: 132, y: 60)],
+                              closed: true, width: 1, color: .red),
                     .link(in: CGRect(x: 20, y: 130, width: 60, height: 18), to: .page(doc.count)),
                     .square(CGRect(x: 25, y: 25, width: 100, height: 40), width: 1, color: .red),
                 ]
@@ -79,7 +85,7 @@ import PDFPageProgram
                     actions.map { PDFEdit(page: page.number, action: $0) }, expected: editor.revision)
                 let initial = try PDFReadingDocument(data: await editor.data)
                 let items = try await initial.annotations(page.number)
-                guard items.count == old.count + 6, items[old.count + 1].contents == "初稿" else {
+                guard items.count == old.count + actions.count, items[old.count + 1].contents == "初稿" else {
                     throw PDFUnsupported("initial annotations")
                 }
                 try await editor.apply(
@@ -87,6 +93,8 @@ import PDFPageProgram
                         PDFEdit(page: page.number, action: .comment(index: items[old.count + 1].id, text: "复核 ✓")),
                         PDFEdit(page: page.number, action: .move(index: items[old.count + 2].id,
                                                                by: CGSize(width: 7, height: 9))),
+                        PDFEdit(page: page.number, action: .move(index: items[old.count + 5].id,
+                                                               by: CGSize(width: 4, height: 3))),
                         PDFEdit(page: page.number, action: .remove(index: items.last!.id)),
                         PDFEdit(page: doc.count, action: .rotate(quarterTurns: 1)),
                     ], expected: editor.revision)
@@ -99,7 +107,9 @@ import PDFPageProgram
                 let edited = try PDFReadingDocument(data: Data(contentsOf: dest))
                 let updated = try await edited.annotations(page.number)
                 guard await edited.pageLabels() == labels, try await edited.outline() == outline,
-                    updated.count == old.count + 5, updated.last?.link == .page(doc.count),
+                    updated.count == old.count + actions.count - 1, updated.last?.link == .page(doc.count),
+                    updated.dropFirst(old.count + 4).prefix(4).map(\.kind) == ["Circle", "Line", "PolyLine", "Polygon"],
+                    updated[old.count + 5].bounds == items[old.count + 5].bounds.offsetBy(dx: 4, dy: 3),
                     updated[old.count + 3].contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
                     updated[old.count + 2].bounds == items[old.count + 2].bounds.offsetBy(dx: 7, dy: 9),
                     try await edited.text(page.number).text == page.text

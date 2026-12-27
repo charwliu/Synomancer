@@ -17,6 +17,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import class PDFPageProgram.PDFEditingDocument
 import class PDFPageProgram.PDFReadingDocument
 import SQLite3
 import SwiftUI
@@ -8651,6 +8652,23 @@ struct ReaderLibraryTests {
                                                  replacing: reopenedData)
             let updated = try Data(contentsOf: target)
             precondition(updated == second)
+            let shapes = try PDFEditingDocument(data: updated)
+            try await shapes.apply([
+                .init(page: 1, action: .ellipse(CGRect(x: 50, y: 40, width: 60, height: 40), width: 2, color: .red)),
+                .init(page: 1, action: .line(from: CGPoint(x: 50, y: 100), to: CGPoint(x: 140, y: 180),
+                                             arrow: true, width: 2, color: .red)),
+                .init(page: 1, action: .polyline(points: [CGPoint(x: 80, y: 160), CGPoint(x: 50, y: 200),
+                                                          CGPoint(x: 120, y: 210)], closed: true, width: 1, color: .red))
+            ], expected: shapes.revision)
+            let shaped = await shapes.data
+            _ = try await library.saveReadingPDF(shaped, book: item, revisionID: nil, pageCount: 1, replacing: updated)
+            let latest = try await library.independentPDFData(book: item, original: fixedBase)
+            let annotations = try await PDFReadingDocument(data: latest).annotations(1)
+            precondition(latest == shaped && annotations.suffix(3).map(\.kind) == ["Circle", "Line", "Polygon"])
+            precondition(annotations.contains { $0.contents == "Second edit" })
+            let crossReader = try expect(PDFDocument(data: latest))
+            let types = try expect(crossReader.page(at: 0)).annotations.compactMap(\.type)
+            precondition(types.suffix(3).elementsEqual(["Circle", "Line", "Polygon"]))
             try original.write(to: target, options: .atomic)
             do {
                 _ = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1)

@@ -7,6 +7,11 @@ enum ViewerTool: String, CaseIterable {
     case move = "arrow.up.and.down.and.arrow.left.and.right"
     case ink = "pencil"
     case square = "rectangle"
+    case ellipse = "oval"
+    case line = "line.diagonal"
+    case arrow = "arrow.up.right"
+    case polyline = "point.topleft.down.to.point.bottomright.curvepath"
+    case polygon = "pentagon"
     case freeText = "textformat"
     case link = "link"
     case note = "note.text"
@@ -17,6 +22,11 @@ enum ViewerTool: String, CaseIterable {
         case .move: "Move annotation"
         case .ink: "Draw"
         case .square: "Rectangle"
+        case .ellipse: "Ellipse"
+        case .line: "Line"
+        case .arrow: "Arrow"
+        case .polyline: "Polyline"
+        case .polygon: "Polygon"
         case .link: "Add or edit link"
         case .note: "Add note"
         case .freeText: "Text box"
@@ -44,12 +54,35 @@ struct ViewerPage: View {
     @State private var text: PDFReadingPage?
     @State private var annotations = [PDFReadingAnnotation]()
     @State private var path = [CGPoint]()
+    @State private var vertices = [CGPoint]()
+
+    private var vertexTool: Bool { tool == .polyline || tool == .polygon }
+
+    private func finishShape() {
+        let closed = tool == .polygon
+        guard vertexTool, vertices.count >= (closed ? 3 : 2) else { return }
+        model.edit([.init(page: page, action: .polyline(points: vertices, closed: closed, width: 2, color: .red))])
+        vertices = []
+    }
+
+    private var shapeControls: some View {
+        HStack {
+            Button { vertices = [] } label: { Label("Cancel", systemImage: "xmark") }
+            Button { if !vertices.isEmpty { vertices.removeLast() } } label: {
+                Label("Remove last point", systemImage: "arrow.uturn.backward")
+            }
+            Button(action: finishShape) { Label("Finish shape", systemImage: "checkmark") }
+                .disabled(vertices.count < (tool == .polygon ? 3 : 2))
+        }
+        .labelStyle(.iconOnly).buttonStyle(.bordered)
+        .padding(6).background(.regularMaterial, in: Capsule())
+    }
 
     private func movement(_ start: CGPoint, _ end: CGPoint) -> (PDFReadingAnnotation, CGSize)? {
         let size = revision.sizes[page - 1]
         let hit = CGPoint(x: start.x / factor, y: start.y / factor)
         guard let item = annotations.last(where: {
-            ["Ink", "Square", "Text", "FreeText", "Highlight", "Underline", "StrikeOut"].contains($0.kind)
+            $0.supportsEditing
                 && $0.bounds.contains(hit)
         }), item.bounds.width <= size.width, item.bounds.height <= size.height else { return nil }
         let dx = min(size.width - item.bounds.maxX, max(-item.bounds.minX, (end.x - start.x) / factor))
@@ -96,14 +129,34 @@ struct ViewerPage: View {
                         .position(x: box.midX * factor, y: box.midY * factor)
                         .allowsHitTesting(false)
                 }
-            } else if !path.isEmpty {
+            } else if vertexTool {
+                let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
                 Path { p in
-                    if tool == .square || tool == .freeText || tool == .link, let a = path.first, let b = path.last {
-                        p.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
-                    } else {
-                        p.addLines(path)
-                    }
+                    p.addLines(points)
+                    if let last = path.last, !points.isEmpty { p.addLine(to: last) }
+                    if tool == .polygon && points.count >= 3 { p.closeSubpath() }
                 }.stroke(.red, lineWidth: factor * 2).allowsHitTesting(false)
+                Path { p in
+                    for point in points {
+                        p.addEllipse(in: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
+                    }
+                }.fill(.red).allowsHitTesting(false)
+            } else if let a = path.first, let b = path.last {
+                Path { p in
+                    let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+                    switch tool {
+                    case .square, .freeText, .link: p.addRect(box)
+                    case .ellipse: p.addEllipse(in: box)
+                    case .line, .arrow:
+                        p.addLines([a, b])
+                        if tool == .arrow {
+                            let wings = arrowWings(from: a, to: b, width: 2 * factor)
+                            if wings.count == 2 { p.addLines([wings[0], b, wings[1]]) }
+                        }
+                    default: p.addLines(path)
+                    }
+                }.stroke(.red, style: StrokeStyle(lineWidth: factor * 2, lineCap: .round, lineJoin: .round))
+                    .allowsHitTesting(false)
             }
             if tool == .scroll {
                 ForEach(annotations) { item in
@@ -135,6 +188,8 @@ struct ViewerPage: View {
         )
         .gesture(
             DragGesture(minimumDistance: 0).onChanged { v in
+                if path.isEmpty { path.append(v.startLocation) }
+                if tool != .ink && path.count > 1 { path.removeLast() }
                 if path.count < 65536 { path.append(v.location) }
             }.onEnded { v in
                 defer { path = [] }
@@ -149,7 +204,17 @@ struct ViewerPage: View {
                     if path.count > 1 {
                         model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
                     }
-                case .square, .freeText, .link:
+                case .polyline, .polygon:
+                    let point = local(v.location)
+                    guard vertices.count < 8192, !vertices.contains(point),
+                          CGRect(origin: .zero, size: revision.sizes[page - 1]).contains(point) else { return }
+                    vertices.append(point)
+                case .line, .arrow:
+                    let a = local(v.startLocation), b = local(v.location)
+                    guard hypot(b.x - a.x, b.y - a.y) >= 2 else { return }
+                    model.edit([.init(page: page, action: .line(from: a, to: b, arrow: tool == .arrow,
+                                                                width: 2, color: .red))])
+                case .square, .ellipse, .freeText, .link:
                     let a = local(v.startLocation)
                     let b = local(v.location)
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
@@ -167,15 +232,25 @@ struct ViewerPage: View {
                         model.draft = ""
                         model.textBox = (page, box)
                     } else if !box.isEmpty {
-                        model.edit([PDFEdit(page: page, action: .square(box, width: 2, color: .red))])
+                        let action: PDFPageEdit = tool == .ellipse
+                            ? .ellipse(box, width: 2, color: .red) : .square(box, width: 2, color: .red)
+                        model.edit([.init(page: page, action: action)])
                     }
                 case .note:
                     model.draft = ""
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: [.move, .ink, .square, .note, .freeText, .link].contains(tool) ? .gesture : .subviews
+            }, including: tool == .scroll || tool == .select ? .subviews : .gesture
         )
+        .overlay {
+            if vertexTool, let last = vertices.last {
+                shapeControls.position(x: min(max(75, last.x * factor), max(75, width - 75)),
+                                       y: last.y * factor + (last.y * factor > 64 ? -42 : 42))
+            }
+        }
+        .onChange(of: tool) { path = []; vertices = [] }
+        .onChange(of: revision.id) { path = []; vertices = [] }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))
         .accessibilityValue(Text(text?.text ?? ""))
@@ -201,6 +276,7 @@ struct ViewerPage: View {
             image = nil
             text = nil
             annotations = []
+            vertices = []
             path = []
         }
     }
