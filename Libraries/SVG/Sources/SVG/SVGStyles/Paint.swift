@@ -145,41 +145,46 @@ extension CSSComputedStyle {
                                   pattern: patterns["fill"], context: context, world: world)
         var stroke = try paintBrush("stroke", in: space, resolver: resolver,
                                     pattern: patterns["stroke"], context: context, world: world)
-        var style: StrokeStyle?
-        if stroke != nil {
+        let style = try stroke == nil ? nil : svgStrokeStyle(user: user, dashFontContext: dashFontContext)
+        if style == nil { stroke = nil }
+        guard fill != nil || stroke != nil else { return nil }
+        let rule: FillRule = paintToken("fill-rule")?.lowercased() == "evenodd" ? .evenOdd : .nonZero
+        return try Paint(fill: fill, rule: rule, stroke: stroke, style: style)
+    }
+
+    // The stroke box includes the full undashed outline. Resolve its pen without
+    // binding paints or resolving font-dependent dash lengths a second time.
+    func svgStrokeStyle(user: Size2D, dashFontContext: ((String, Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> StrokeStyle? {
+        let width = try svgLength(self["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
+        guard width > 0 else { return nil }
+        let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
+        let joins: [String: LineJoin] = ["round": .round, "bevel": .bevel]
+        let cap = paintToken("stroke-linecap").flatMap { caps[$0.lowercased()] } ?? .butt
+        let joinToken = paintToken("stroke-linejoin")?.lowercased()
+        let join = joinToken.flatMap { joins[$0] } ?? .miter
+        let miter = paintToken("stroke-miterlimit").flatMap(Double.init) ?? 4
+        let outlineJoin: StrokeOutlineJoin? = switch joinToken {
+        case "arcs": .arcs
+        case "miter-clip": .miterClip(limit: miter)
+        default: nil
+        }
+        var dash: [Double] = []
+        var phase = 0.0
+        if let dashFontContext {
             func dashLength(_ token: String?, property: String) throws -> Double {
                 try svgLength(token, basis: user.diagonal, viewport: user) { units, basis in
                     try dashFontContext(property, units, basis)
                 }
             }
-            let width = try svgLength(self["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
-            if width <= 0 { stroke = nil }
-            else {
-                let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
-                let joins: [String: LineJoin] = ["round": .round, "bevel": .bevel]
-                let cap = paintToken("stroke-linecap").flatMap { caps[$0.lowercased()] } ?? .butt
-                let joinToken = paintToken("stroke-linejoin")?.lowercased()
-                let join = joinToken.flatMap { joins[$0] } ?? .miter
-                let miter = paintToken("stroke-miterlimit").flatMap(Double.init) ?? 4
-                let outlineJoin: StrokeOutlineJoin? = switch joinToken {
-                case "arcs": .arcs
-                case "miter-clip": .miterClip(limit: miter)
-                default: nil
-                }
-                var dash: [Double] = []
-                if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
-                    guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
-                    dash = try tokens.map { try dashLength(String($0), property: "stroke-dasharray") }
-                    if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
-                }
-                style = try StrokeStyle(width: width, outlineJoin: outlineJoin, join: join, startCap: cap, endCap: cap,
-                    miterLimit: max(1, miter), dash: dash,
-                    phase: dashLength(self["stroke-dashoffset"]?.tokens, property: "stroke-dashoffset"))
+            if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
+                guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
+                dash = try tokens.map { try dashLength(String($0), property: "stroke-dasharray") }
+                if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
             }
+            phase = try dashLength(self["stroke-dashoffset"]?.tokens, property: "stroke-dashoffset")
         }
-        guard fill != nil || stroke != nil else { return nil }
-        let rule: FillRule = paintToken("fill-rule")?.lowercased() == "evenodd" ? .evenOdd : .nonZero
-        return try Paint(fill: fill, rule: rule, stroke: stroke, style: style)
+        return try StrokeStyle(width: width, outlineJoin: outlineJoin, join: join, startCap: cap, endCap: cap,
+                               miterLimit: max(1, miter), dash: dash, phase: phase)
     }
 
     private func paintToken(_ key: String) -> String? {

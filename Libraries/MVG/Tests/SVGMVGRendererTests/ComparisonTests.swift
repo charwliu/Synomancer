@@ -1261,6 +1261,36 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testStrokeBoxOriginMatchesExplicitPixels() async throws {
+        let windows = try [PixelRegion(x: 13, y: 8, width: 64, height: 50),
+                           PixelRegion(x: 43, y: 33, width: 76, height: 48)]
+        // Scaling about the top left of the stroke keeps that corner fixed.
+        // A non-scaling 4px pen extends just one local unit at scale 2.
+        for (name, attributes, xRange, yRange) in [
+            ("square", "transform-box='stroke-box'", 38..<86, 30..<38),
+            ("fixed", "style='transform-box:border-box' vector-effect='non-scaling-stroke'", 39..<83, 31..<35),
+            ("butt", "transform-box='stroke-box' stroke-linecap='butt'", 40..<80, 30..<38),
+        ] {
+            let drawing = try scene("""
+            <svg width="128" height="96" stroke-linecap="square">
+              <path d="M40 32H60" stroke="red" stroke-width="4" transform="scale(2)" \(attributes)/>
+            </svg>
+            """)
+            var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+            for y in yRange {
+                for x in xRange {
+                    let i = 4 * (y * 128 + x)
+                    expected[i] = 255
+                    expected[i + 3] = 255
+                }
+            }
+            let quartz = try system(drawing, 128, 96)
+            let metal = try await compare(drawing, label: "stroke-origin-\(name)", replayRegions: windows)
+            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(metal == expected, "Metal \(name)")
+        }
+    }
+
     func testImageFillBoxOriginMatchesExplicitPixels() async throws {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='red'/></svg>"
@@ -1269,6 +1299,7 @@ final class ComparisonTests: XCTestCase {
         // The 32 × 16 target doubles about (56,32). Meet leaves its right half empty.
         for (name, source, attributes, endX) in [
             ("meet", "png;base64," + png, "transform-box='fill-box' preserveAspectRatio='xMinYMin meet'", 56),
+            ("border", "png;base64," + png, "transform-box='border-box' stroke='blue' stroke-width='8' preserveAspectRatio='xMinYMin meet'", 56),
             ("slice", "png;base64," + png, "style='transform-box:content-box' preserveAspectRatio='xMidYMid slice'", 88),
             ("vector", "svg+xml;base64," + Data(svg.utf8).base64EncodedString(),
              "transform-box='fill-box' preserveAspectRatio='xMinYMin meet'", 56),

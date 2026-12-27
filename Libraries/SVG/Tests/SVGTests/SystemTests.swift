@@ -288,6 +288,22 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(pixel(c, 12, 22)[3], 0)
     }
 
+    func testStrokeBoxOriginUsesInstancePen() throws {
+        let scene = try document("""
+            <defs><rect id="box" x="20" y="10" width="16" height="8" aria-label="Box"
+                transform-box="stroke-box" transform-origin="25% 100%" transform="scale(2)"/></defs>
+            <a href="#box"><use href="#box" stroke="red" stroke-width="4" x="4"/></a>
+            <use href="#box" stroke="none" stroke-width="8" x="48"/>
+            """).scene(text: provider)
+        // Stroke bounds [18,38] × [8,20] give pivot (23,20), unpainted stroke gives (24,18).
+        XCTAssertEqual(scene.accessibility.map(\.bounds), [
+            Rect2D(origin: .init(x: 21, y: 0), size: .init(width: 32, height: 16)),
+            Rect2D(origin: .init(x: 64, y: 2), size: .init(width: 32, height: 16)),
+        ])
+        XCTAssertEqual(scene.hitTest(.init(x: 22, y: 1))?.link, "#box")
+        XCTAssertNil(scene.hitTest(.init(x: 22, y: 17)))
+    }
+
     func testImageFillBoxOriginSkipsUnusedResources() throws {
         let scene = try document("""
             <image href="missing.png" transform-box="fill-box" transform-origin="center" transform="scale(0)"/>

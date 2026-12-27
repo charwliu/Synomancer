@@ -714,9 +714,10 @@ final class SceneBuilder {
         var originMeasure: PathMeasure?
         let transformBox = style["transform-box"]?.tokens.lowercased() ?? "view-box"
         let fillBox = transformBox == "fill-box" || transformBox == "content-box"
+        let strokeBox = transformBox == "stroke-box" || transformBox == "border-box"
         let needsPivot = local.a != 1 || local.b != 0 || local.c != 0 || local.d != 1
         let resolveOrigin = definition == nil || clipViewport != nil
-        let measureImage = node.name == "image" && resolveOrigin && fillBox && needsPivot
+        let measureImage = node.name == "image" && resolveOrigin && (fillBox || strokeBox) && needsPivot
         // A singular image must not fetch a resource just to resolve its pivot.
         if measureImage {
             let placement = try Geometry64.compose(transform, local)
@@ -729,14 +730,24 @@ final class SceneBuilder {
             if let preparedImage {
                 reference = preparedImage.target
                 origin = origin ?? "0 0"
-            } else if fillBox, needsPivot, Self.shapeElements.contains(node.name) {
+            } else if fillBox || strokeBox, needsPivot, Self.shapeElements.contains(node.name) {
                 // Resolve the pivot in local geometry before composing the instance or parent.
                 let outline = try shapeOutline(shapes, id: id, usingSceneAncestry: true)
                 guard !outline.path.isEmpty else { return }
                 guard outline.path.count <= segments else { throw SVGError.limitExceeded }
                 sizedShape = outline
                 origin = origin ?? "0 0"
-                if let bounds = outline.roundedBox?.bounds ?? measures[id]?.bounds {
+                if strokeBox, let pen = try originStroke(style, user: user) {
+                    // Moving the pivot changes translation only. The linear part already
+                    // determines the local extent of a non-scaling pen.
+                    let placement = try Geometry64.compose(transform, local)
+                    guard (try? Geometry64.inverse(placement)) != nil else { return }
+                    let measure = try measures[id] ?? PathMeasure(outline.path, tolerance: 0.1)
+                    originMeasure = measure
+                    reference = try clipStrokeBounds(outline.path, shape: node.name, measure: measure,
+                        cornerRadii: outline.roundedBox?.radii, stroke: pen, world: placement,
+                        nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke", needsLocalBox: true).0
+                } else if let bounds = outline.roundedBox?.bounds ?? measures[id]?.bounds {
                     reference = bounds
                 } else if geometry != nil {
                     reference = try PathMeasure.bounds(of: outline.path, transformedBy: .identity)
@@ -1031,6 +1042,17 @@ final class SceneBuilder {
             rect = try transform.enclosing(bounds)
         }
         return rect
+    }
+
+    private func originStroke(_ style: CSSComputedStyle, user: Size2D) throws -> StrokeStyle? {
+        switch style["stroke"]?.tokens.lowercased() {
+        case nil, "none": return nil
+        case "context-fill" where output.context?.paint?.fill == nil && output.context?.pattern("fill") == nil:
+            return nil
+        case "context-stroke" where output.context?.paint?.stroke == nil && output.context?.pattern("stroke") == nil:
+            return nil
+        default: return try style.svgStrokeStyle(user: user)
+        }
     }
 
     private func clipStrokeBounds(_ path: [PathElement2D], shape: String, measure: PathMeasure, cornerRadii: Size2D?,
