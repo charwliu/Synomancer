@@ -1,0 +1,151 @@
+import CoreGraphics
+import Foundation
+
+/// One immutable source revision. Indices are one-based and positions are
+/// scoped to this instance. No display driver is created for text operations.
+public actor PDFReadingDocument {
+    let document: CGPDFDocument
+    var pageNumbers: [Dict: Int]?
+    public nonisolated let count: Int
+    private let identity = UUID()
+    private let cache = PageFontCache()
+    private var recent = [PDFReadingPage]()
+
+    public init(data: Data) throws {
+        guard let provider = CGDataProvider(data: data as CFData), let source = CGPDFDocument(provider),
+            source.isUnlocked, source.numberOfPages > 0
+        else { throw PDFUnsupported("locked or invalid document") }
+        document = source
+        count = source.numberOfPages
+    }
+
+    func source(_ number: Int) throws -> CGPDFPage {
+        guard (1...count).contains(number), let page = document.page(at: number) else {
+            throw PDFUnsupported("page index")
+        }
+        return page
+    }
+
+    public func geometry(_ number: Int) throws -> PageGeometry { try PageGeometry(source(number)) }
+
+    public func text(_ number: Int) throws -> PDFReadingPage {
+        try Task.checkCancellation()
+        guard document.allowsCopying else { throw PDFUnsupported("copy denied") }
+        if let page = recent.first(where: { $0.number == number }) { return page }
+        let page = try source(number)
+        let geometry = try PageGeometry(page)
+        let index = try autoreleasepool {
+            let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true)
+            return try PDFReadingPage(
+                number: number, size: geometry.size, identity: identity,
+                records: engine.records, spans: engine.spans)
+        }
+        try Task.checkCancellation()
+        if recent.count == 4 { recent.removeFirst() }
+        recent.append(index)
+        return index
+    }
+
+    public func selection(from a: PDFTextPosition, to b: PDFTextPosition) throws -> [PDFTextFragment] {
+        guard a.identity == identity, b.identity == identity else { throw PDFUnsupported("foreign text position") }
+        guard abs(a.page - b.page) <= 4096 else { throw PDFUnsupported("selection page limit") }
+        let (first, last) = (a.page, a.offset) <= (b.page, b.offset) ? (a, b) : (b, a)
+        var result = [PDFTextFragment]()
+        var budget = 250_000
+        var bytesLeft = 16 << 20
+        for number in first.page...last.page {
+            let page = try text(number)
+            let start = number == first.page ? first.offset : 0
+            let end = number == last.page ? last.offset + 1 : page.text.utf8.count
+            if let item = page.fragment(start..<end) {
+                bytesLeft -= item.text.utf8.count
+                guard bytesLeft >= 0 else { throw PDFUnsupported("selection text limit") }
+                budget -= item.quads.count
+                guard budget >= 0 else { throw PDFUnsupported("selection limit") }
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    public func word(at position: PDFTextPosition) throws -> PDFTextFragment? {
+        guard position.identity == identity else { throw PDFUnsupported("foreign text position") }
+        let page = try text(position.page)
+        let bytes = page.text.utf8
+        let index = bytes.index(bytes.startIndex, offsetBy: position.offset)
+        var range = position.offset..<(position.offset + 1)
+        page.text.enumerateSubstrings(
+            in: page.text.startIndex..<page.text.endIndex, options: [.byWords, .substringNotRequired]
+        ) {
+            _, word, _, stop in
+            if word.contains(index) {
+                range =
+                    bytes.distance(
+                        from: bytes.startIndex, to: word.lowerBound)..<bytes.distance(
+                        from: bytes.startIndex, to: word.upperBound)
+                stop = true
+            }
+        }
+        return page.fragment(range)
+    }
+
+    /// Streaming search keeps only a pattern-sized window of source positions.
+    /// Treat line/page breaks as soft wraps; literal spaces are optional by policy.
+    public func find(
+        _ query: String, caseSensitive: Bool = false, ignoreSpaces: Bool = false,
+        limit: Int = 500
+    ) throws -> [PDFTextMatch] {
+        func fold(_ c: Character) -> String {
+            if c.isNewline || (ignoreSpaces && c.isWhitespace) { return "" }
+            let s = String(c).precomposedStringWithCompatibilityMapping
+            return caseSensitive ? s : s.folding(options: .caseInsensitive, locale: nil)
+        }
+        guard query.utf8.count <= 4096, (1...10000).contains(limit) else { throw PDFUnsupported("search limit") }
+        let needle = query.flatMap { Array(fold($0)) }
+        if needle.isEmpty { return [] }
+        var jump = Array(repeating: 0, count: needle.count)
+        var j = 0
+        for i in 1..<needle.count {
+            while j > 0 && needle[i] != needle[j] { j = jump[j - 1] }
+            if needle[i] == needle[j] { j += 1 }
+            jump[i] = j
+        }
+        var matches = [PDFTextMatch]()
+        var window = Array(repeating: PDFTextPosition(identity: identity, page: 1, offset: 0), count: needle.count)
+        var cursor = 0
+        j = 0
+        for number in 1...count {
+            let page = try text(number)
+            if page.clusters.isEmpty {
+                j = 0
+                continue
+            }
+            var index = 0
+            for i in page.text.indices {
+                let offset = page.text.utf8.distance(from: page.text.startIndex, to: i)
+                while index < page.clusters.count && page.clusters[index].utf8.upperBound <= offset { index += 1 }
+                guard index < page.clusters.count else { break }
+                let position = PDFTextPosition(
+                    identity: identity, page: number, offset: page.clusters[index].utf8.lowerBound)
+                for character in fold(page.text[i]) {
+                    window[cursor] = position
+                    cursor = (cursor + 1) % needle.count
+                    while j > 0 && needle[j] != character { j = jump[j - 1] }
+                    if needle[j] == character { j += 1 }
+                    if j == needle.count {
+                        let hit = PDFTextMatch(start: window[cursor], end: position)
+                        if matches.last != hit { matches.append(hit) }
+                        if matches.count == limit { return matches }
+                        j = jump[j - 1]
+                    }
+                }
+            }
+            try Task.checkCancellation()
+        }
+        return matches
+    }
+}
+
+public struct PDFTextMatch: Equatable, Sendable {
+    public let start, end: PDFTextPosition
+}

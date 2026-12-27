@@ -35,7 +35,7 @@ func has(_ d: Dict, _ key: String) -> Bool {
 }
 func name(_ d: Dict, _ key: String) -> String? {
     var ptr: UnsafePointer<CChar>?
-    CGPDFDictionaryGetName(d, key, &ptr)
+    guard CGPDFDictionaryGetName(d, key, &ptr) else { return nil }
     return ptr.map { String(cString: $0) }
 }
 func integer(_ d: Dict, _ key: String) throws -> Int {

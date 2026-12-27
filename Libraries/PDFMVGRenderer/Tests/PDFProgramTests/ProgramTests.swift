@@ -7,14 +7,14 @@ import XCTest
 
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = "", rgb: Bool = false, cid: Bool = false
+    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
     }
     let hex = Array("0123456789ABCDEF".utf8)
     let encoded = String(decoding: font.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self) + ">"
-    let objects = [
+    var objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R /G 9 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
@@ -30,14 +30,19 @@ private func fixture(
         ),
         "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /MacRomanEncoding /FirstChar 65 /LastChar 66 /Widths [400 450] /FontDescriptor << /FontFile2 7 0 R >> >>",
     ]
+    if let second {
+        objects[1] = objects[1].replacingOccurrences(of: "[3 0 R] /Count 1", with: "[3 0 R 10 0 R] /Count 2")
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /Contents 11 0 R >>")
+        objects.append(stream(second))
+    }
     var pdf = "%PDF-1.7\n"
-    var xref = "xref\n0 10\n0000000000 65535 f \n"
+    var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
     for (i, obj) in objects.enumerated() {
         xref += String(format: "%010d 00000 n \n", pdf.utf8.count)
         pdf += "\(i+1) 0 obj\n\(obj)\nendobj\n"
     }
     let offset = pdf.utf8.count
-    pdf += xref + "trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+    pdf += xref + "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
     return Data(pdf.utf8)
 }
 
@@ -215,6 +220,61 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("/OC <<>> BDC EMC")))
         XCTAssertThrowsError(try program(fixture("", annotation: "/Annots [<< /Subtype /Widget >>]")))
     }
+
+    func testUnicodeRangesAndMalformedMappings() throws {
+        let map = try UnicodeMap(Data("""
+            1 beginbfchar <01> <00660069> endbfchar
+            2 beginbfrange <02> <03> <4E00> <04> <05> [<D83DDE00> <00650301>] endbfrange
+            """.utf8), width: 1)
+        XCTAssertEqual(map.values, [1: "fi", 2: "一", 3: "丁", 4: "😀", 5: "é"])
+        for input in ["1 beginbfchar <01> <00> endbfchar", "1 beginbfrange <01> <02> [<0041>] endbfrange",
+                      "1 beginbfchar <0100> <0041> endbfchar", "1 beginbfchar <01> <0041>"] {
+            XCTAssertThrowsError(try UnicodeMap(Data(input.utf8),width:1))
+        }
+    }
+
+    @MainActor func testIndependentReadingAndActions() async throws {
+        let data = fixture("", annotation: """
+            /Annots [
+            << /Subtype /Link /Rect [8 10 48 40] /Dest [10 0 R /Fit] >>
+            << /Subtype /Link /Rect [8 10 48 40] /A << /S /Launch /F (app) >> >>
+            << /Subtype /Widget /Rect [8 10 48 40] /T (child) /Parent << /T (name) /FT /Tx /V (hello) >> >>
+            << /Subtype /Widget /Rect [8 10 48 40] /T (pwd) /FT /Tx /Ff 8192 /V (secret) >>
+            << /Subtype /Text /Rect [8 10 48 40] /F 2 >> ]
+            """, second: "")
+        let doc = try PDFReadingDocument(data: data)
+        let annotations = try await doc.annotations(1)
+        XCTAssertEqual(annotations.count, 4)
+        XCTAssertEqual(annotations[0].link, .page(2))
+        XCTAssertEqual(annotations[0].bounds, CGRect(x:0, y:30, width:40, height:30))
+        XCTAssertNil(annotations[1].link)
+        XCTAssertEqual(annotations[2].field?.name,"name.child")
+        XCTAssertEqual(annotations[2].field?.value,"hello")
+        XCTAssertNil(annotations[3].field?.value)
+    }
+
+    #if os(macOS)
+    @MainActor func testCrossPageLigatureAndInvisibleSelection() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let data = fixture("BT /F 10 Tf 12 30 Td /Span << /ActualText <FEFF00660069> >> BDC (AB) Tj EMC ET",
+            rotation: 90, font: font, second:"BT /F 10 Tf 12 30 Td 3 Tr (AB) Tj ET")
+        let doc = try PDFReadingDocument(data:data)
+        let page = try await doc.text(1)
+        XCTAssertEqual(page.text, "fi")
+        XCTAssertEqual(page.clusters.count, 1)
+        XCTAssertEqual(page.clusters[0].quads.count, 2)
+        let hits = try await doc.find("iA")
+        let hit = try XCTUnwrap(hits.first)
+        let selection = try await doc.selection(from:hit.end,to:hit.start)
+        XCTAssertEqual(selection.map(\.text),["fi","A"])
+        XCTAssertFalse(selection[1].quads[0].visible)
+        let other = try PDFReadingDocument(data: data)
+        do {
+            _ = try await other.selection(from:hit.start,to:hit.end)
+            XCTFail("foreign position")
+        } catch is PDFUnsupported {}
+    }
+    #endif
 
     func testStrictRejection() {
         for content in [

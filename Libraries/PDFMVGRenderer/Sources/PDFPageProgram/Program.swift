@@ -60,32 +60,8 @@ public struct PageProgram: Sendable {
 
     package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil) throws {
         self.geometry = geometry
+        let engine = try Self.interpret(page, geometry, cache, pixels)
         let d = try require(page.dictionary)
-        guard !has(d, "Group") else { throw PDFUnsupported("page group") }
-        var parent: Dict? = d
-        for _ in 0..<64 {
-            guard let current = parent, !has(current, "Resources") else { break }
-            parent = dict(current, "Parent")
-        }
-        let engine = Interpreter(
-            cache: cache, page: page,
-            scale: pixels.map {
-                CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
-            })
-        engine.state.ctm = geometry.userToPage
-        var content = Data()
-        if let array = list(d, "Contents") {
-            guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
-            for i in 0..<CGPDFArrayGetCount(array) {
-                var s: Stream?
-                guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
-                content.append(try decoded(require(s)))
-                guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
-            }
-        } else if has(d, "Contents") {
-            content = try decoded(require(stream(d, "Contents")))
-        }
-        try engine.run(content, parent.flatMap { dict($0, "Resources") }, depth: 0)
         if has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry)
         }
@@ -110,5 +86,37 @@ public struct PageProgram: Sendable {
         glyphs = engine.glyphs
         resources = try ResourceTable(
             scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: 64 << 20)
+    }
+
+    static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
+                          _ pixels: CGSize?, reading: Bool = false) throws -> Interpreter {
+        let d = try require(page.dictionary)
+        guard !has(d, "Group") else { throw PDFUnsupported("page group") }
+        var parent: Dict? = d
+        for _ in 0..<64 {
+            guard let current = parent, !has(current, "Resources") else { break }
+            parent = dict(current, "Parent")
+        }
+        let engine = Interpreter(
+            cache: cache, page: page,
+            scale: pixels.map {
+                CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
+            })
+        engine.reading = reading
+        engine.state.ctm = geometry.userToPage
+        var content = Data()
+        if let array = list(d, "Contents") {
+            guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }
+            for i in 0..<CGPDFArrayGetCount(array) {
+                var s: Stream?
+                guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
+                content.append(try decoded(require(s)))
+                guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
+            }
+        } else if has(d, "Contents") {
+            content = try decoded(require(stream(d, "Contents")))
+        }
+        try engine.run(content, parent.flatMap { dict($0, "Resources") }, depth: 0)
+        return engine
     }
 }

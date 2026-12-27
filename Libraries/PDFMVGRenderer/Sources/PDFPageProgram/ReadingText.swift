@@ -1,0 +1,204 @@
+import CoreGraphics
+import Foundation
+
+/// Corners are in reading order in the top-left page coordinate system.
+public struct PDFTextQuad: Sendable, Equatable {
+    public let topLeft, topRight, bottomRight, bottomLeft: CGPoint
+    public let visible: Bool
+
+    public var points: [CGPoint] { [topLeft, topRight, bottomRight, bottomLeft] }
+
+    func distance(to p: CGPoint) -> CGFloat {
+        var positive = false
+        var negative = false
+        var best = CGFloat.infinity
+        let v = points
+        for i in 0..<4 {
+            let a = v[i]
+            let b = v[(i + 1) % 4]
+            let x = b.x - a.x
+            let y = b.y - a.y
+            let u = p.x - a.x
+            let w = p.y - a.y
+            let cross = x * w - y * u
+            positive = positive || cross > 0
+            negative = negative || cross < 0
+            let scale = min(1, max(0, (x * u + y * w) / max(1e-20, x * x + y * y)))
+            best = min(best, hypot(u - scale * x, w - scale * y))
+        }
+        return positive != negative ? 0 : best
+    }
+}
+
+struct ReadingGlyph {
+    let text: String?
+    let quad: PDFTextQuad
+    let start, end: CGPoint
+    let matrix: CGAffineTransform
+
+    init(
+        text: String?, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool
+    ) throws {
+        self.text = text
+        matrix = t
+        start = CGPoint.zero.applying(t)
+        end = CGPoint(x: width, y: 0).applying(t)
+        let top = ascent > 0 ? -ascent : -0.8
+        let bottom = descent > 0 ? descent : 0.2
+        let right = width == 0 ? 0.25 : width
+        quad = PDFTextQuad(
+            topLeft: CGPoint(x: 0, y: top).applying(t),
+            topRight: CGPoint(x: right, y: top).applying(t),
+            bottomRight: CGPoint(x: right, y: bottom).applying(t),
+            bottomLeft: CGPoint(x: 0, y: bottom).applying(t), visible: visible)
+        guard quad.points.allSatisfy({ abs($0.x) <= 1e9 && abs($0.y) <= 1e9 }) else {
+            throw PDFUnsupported("text coordinates")
+        }
+    }
+
+    func separator(after previous: Self) -> String {
+        let t = previous.matrix
+        let em = hypot(t.a, t.b)
+        guard em > 0 else { return "" }
+        let x = start.x - previous.end.x
+        let y = start.y - previous.end.y
+        let along = (x * t.a + y * t.b) / em
+        let across = abs(x * t.b - y * t.a) / em
+        if across > 0.55 * hypot(t.c, t.d) || along < -1.5 * em { return "\n" }
+        return along > 0.18 * em ? " " : ""
+    }
+}
+
+extension PageSpan {
+    func replacement() throws -> String? {
+        guard let data = actualText else { return nil }
+        if data.starts(with: [0xfe, 0xff]) {
+            return try require(String(data: data.dropFirst(2), encoding: .utf16BigEndian), "ActualText UTF16")
+        }
+        if data.starts(with: [0xef, 0xbb, 0xbf]) {
+            return try require(String(data: data.dropFirst(3), encoding: .utf8), "ActualText UTF8")
+        }
+        let accents = Array("˘ˇˆ˙˝˛˚˜".unicodeScalars)
+        let symbols = Array("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž".unicodeScalars)
+        var text = ""
+        for byte in data {
+            switch byte {
+            case 24...31: text.unicodeScalars.append(accents[Int(byte) - 24])
+            case 128...158: text.unicodeScalars.append(symbols[Int(byte) - 128])
+            case 160: text.append("€")
+            case 127, 159, 173: throw PDFUnsupported("undefined PDFDocEncoding")
+            default: text.unicodeScalars.append(Unicode.Scalar(byte))
+            }
+        }
+        return text
+    }
+}
+
+public struct PDFTextCluster: Sendable {
+    public let utf8: Range<Int>
+    public let glyphs: Range<Int>
+    public let quads: [PDFTextQuad]
+}
+
+public struct PDFReadingPage: Sendable {
+    public let number: Int
+    public let size: CGSize
+    public let text: String
+    public let clusters: [PDFTextCluster]
+    public let unmapped: Int
+    let identity: UUID
+
+    init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan]) throws {
+        self.number = number
+        self.size = size
+        self.identity = identity
+        var replacements = [Int: PageSpan]()
+        for span in spans where span.actualText != nil && !span.glyphRange.isEmpty {
+            // BDC scopes are recorded outermost first.
+            if replacements[span.glyphRange.lowerBound] == nil { replacements[span.glyphRange.lowerBound] = span }
+        }
+        var result = ""
+        var entries = [PDFTextCluster]()
+        var i = 0
+        var missing = 0
+        var previous: ReadingGlyph?
+        while i < records.count {
+            if i % 256 == 0 { try Task.checkCancellation() }
+            let record = records[i]
+            let span = replacements[i]
+            let range = span?.glyphRange ?? i..<(i + 1)
+            let value = try span?.replacement() ?? record.text
+            i = range.upperBound
+            if value == nil { missing += 1 }
+            let string = value ?? "\u{fffd}"
+            guard !string.isEmpty else { continue }
+            if let previous, result.last?.isWhitespace == false, string.first?.isWhitespace == false {
+                result += record.separator(after: previous)
+            }
+            previous = records[i - 1]
+            let lower = result.utf8.count
+            result += string
+            guard result.utf8.count <= 4 << 20 else { throw PDFUnsupported("page text limit") }
+            entries.append(.init(utf8: lower..<result.utf8.count, glyphs: range, quads: records[range].map(\.quad)))
+        }
+        text = result
+        // A base and combining mark can come from separate text shows.
+        // Keep both in the same hit target, even across font changes.
+        var merged = [PDFTextCluster]()
+        for entry in entries {
+            let boundary = result.utf8.index(result.startIndex, offsetBy: entry.utf8.lowerBound)
+            if String.Index(boundary, within: result) == nil, let old = merged.popLast() {
+                guard old.quads.count + entry.quads.count <= 1024 else {
+                    throw PDFUnsupported("combining cluster limit")
+                }
+                merged.append(
+                    .init(
+                        utf8: old.utf8.lowerBound..<entry.utf8.upperBound,
+                        glyphs: old.glyphs.lowerBound..<entry.glyphs.upperBound, quads: old.quads + entry.quads))
+            } else {
+                merged.append(entry)
+            }
+        }
+        clusters = merged
+        unmapped = missing
+    }
+
+    public func position(at point: CGPoint, tolerance: CGFloat = 8) -> PDFTextPosition? {
+        var best = tolerance
+        var match: PDFTextPosition?
+        for cluster in clusters {
+            for quad in cluster.quads {
+                let d = quad.distance(to: point)
+                if d <= best {
+                    best = d
+                    match = PDFTextPosition(identity: identity, page: number, offset: cluster.utf8.lowerBound)
+                }
+            }
+        }
+        return match
+    }
+
+    func fragment(_ range: Range<Int>) -> PDFTextFragment? {
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= text.utf8.count else { return nil }
+        let bytes = text.utf8
+        let selected = clusters.filter { $0.utf8.overlaps(range) }
+        guard let first = selected.first, let last = selected.last else { return nil }
+        let r = first.utf8.lowerBound..<last.utf8.upperBound
+        return PDFTextFragment(
+            page: number, utf8: r,
+            text: String(decoding: bytes.dropFirst(r.lowerBound).prefix(r.count), as: UTF8.self),
+            quads: selected.flatMap(\.quads))
+    }
+}
+
+public struct PDFTextPosition: Sendable, Equatable {
+    let identity: UUID
+    public let page, offset: Int
+}
+
+public struct PDFTextFragment: Sendable {
+    public let page: Int
+    public let utf8: Range<Int>
+    public let text: String
+    public let quads: [PDFTextQuad]
+}

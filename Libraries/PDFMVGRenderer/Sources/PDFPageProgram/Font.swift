@@ -14,6 +14,7 @@ final class PageFont {
     var defaultWidth = 1000.0
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
+    var unicode: [Int: String]?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
     let metrics: FontMetrics

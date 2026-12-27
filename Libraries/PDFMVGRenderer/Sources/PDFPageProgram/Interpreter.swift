@@ -37,6 +37,9 @@ func matrix(_ v: [Double]) throws -> CGAffineTransform {
 final class Interpreter {
     var state = State()
     var commands = [PageCommand]()
+    var reading = false
+    var records = [ReadingGlyph]()
+    var glyphCount: Int { reading ? records.count : glyphs.count }
     var glyphs = [PageGlyph]()
     var spans = [PageSpan]()
     var images = [ImageResource]()
@@ -111,20 +114,27 @@ final class Interpreter {
                     guard bytes.count % step == 0 else { throw PDFUnsupported("CID length") }
                     for i in stride(from: 0, to: bytes.count, by: step) {
                         let code = font.simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
-                        let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
-                        segments += outline?.count ?? 0
-                        guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                        if glyphs.count % 256 == 0 { try Task.checkCancellation() }
+                        if glyphCount % 256 == 0 { try Task.checkCancellation() }
                         let t = CGAffineTransform(
                             a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
                         )
                         .concatenating(text).concatenating(state.ctm)
-                        guard glyphs.count < 50000 else { throw PDFUnsupported("glyph budget") }
-                        glyphs.append(PageGlyph(code: code, id: id, transform: t, visible: state.visible))
+                        guard glyphCount < 50000 else { throw PDFUnsupported("glyph budget") }
 
                         let advance =
                             (font.widths[code] ?? font.defaultWidth) * state.size / 1000 + state.spacing
                             + (step == 1 && code == 32 ? state.word : 0)
+                        if reading {
+                            let width = (font.widths[code] ?? font.defaultWidth) / 1000
+                            records.append(try ReadingGlyph(text: font.text(code), transform: t, width: width,
+                                ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible))
+                            text = text.translatedBy(x: advance * state.horizontal, y: 0)
+                            continue
+                        }
+                        let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
+                        segments += outline?.count ?? 0
+                        guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
+                        glyphs.append(PageGlyph(code: code, id: id, transform: t, visible: state.visible))
                         if visible && outline?.isEmpty != true {
                             if let outline { outlines.paths[face, default: [:]][id] = outline }
                             // Quantize only the raster origin in absolute page pixels.
@@ -270,6 +280,7 @@ final class Interpreter {
                     if fonts[d] == nil {
                         guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
                         let loaded = try cache.load(d, page: page)
+                        if reading { try loaded.loadUnicode(d) }
                         fontBytes += loaded.byteCount
                         guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
                         fonts[d] = loaded
@@ -337,11 +348,11 @@ final class Interpreter {
                     }
                     marked.append(spans.count)
                     spans.append(
-                        PageSpan(tag: tag, mcid: mcid, actualText: actual, glyphRange: glyphs.count..<glyphs.count))
+                        PageSpan(tag: tag, mcid: mcid, actualText: actual, glyphRange: glyphCount..<glyphCount))
                 case "EMC":
                     try arity(0)
                     let index = try require(marked.popLast(), "EMC")
-                    spans[index].glyphRange = spans[index].glyphRange.lowerBound..<glyphs.count
+                    spans[index].glyphRange = spans[index].glyphRange.lowerBound..<glyphCount
                 case "Do":
                     try arity(1)
                     let table = try require(dict(require(resources), "XObject"))

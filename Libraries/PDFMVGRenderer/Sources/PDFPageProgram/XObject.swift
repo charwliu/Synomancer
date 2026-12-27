@@ -24,6 +24,7 @@ extension Interpreter {
             try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1)
             commands.append(.restore)
         case "Image":
+            if reading { return }
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
             guard w > 0, h > 0, w <= ((64 << 20) - imageBytes) / 4 / h, try integer(d, "BitsPerComponent") == 8,
@@ -142,8 +143,15 @@ extension Interpreter {
             {
                 continue
             }
+            // Buttons often store one normal appearance per export state.
+            // Never guess the selected state or execute a widget action.
+            let ap = dict(item, "AP")
+            var selected = ap.flatMap { stream($0, "N") }
+            if selected == nil, let ap, let states = dict(ap, "N"), let key = name(item, "AS") {
+                selected = stream(states, key)
+            }
             guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "CA"), !has(item, "BM"),
-                let ap = dict(item, "AP"), let normal = stream(ap, "N"), let d = CGPDFStreamGetDictionary(normal),
+                let normal = selected, let d = CGPDFStreamGetDictionary(normal),
                 name(d, "Subtype") == "Form"
             else { throw PDFUnsupported("annotation appearance") }
             let values = try numbers(list(item, "Rect"), 4)
