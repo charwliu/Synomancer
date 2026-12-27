@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: EBOOK_REAL_PROFILE_DIR=... bash Tools/FixedPageQA/review.sh <iPad UDID>
+# Usage: EBOOK_REAL_PROFILE_DIR=... bash Tools/FixedPageQA/review.sh <iPad UDID> [--matched|--profile]
 set -euo pipefail
 device=${1:?Specify the iPad UDID}
 books=$(cd "${EBOOK_REAL_PROFILE_DIR:?Supply the directory containing English.epub and Chinese.epub}" && pwd)
@@ -11,19 +11,37 @@ tests=Libraries/EBook/Tests/EBookTests
 mkdir -p "$project/xcshareddata/xcschemes" "$qa/Fixtures"
 cp "$src/project.pbxproj.in" "$project/project.pbxproj"
 cp "$src/FixedPageQA.xcscheme" "$project/xcshareddata/xcschemes/"
-cp "$tests"/Fixtures/*.epub "$books/English.epub" "$books/Chinese.epub" "$qa/Fixtures/"
-testName=testCaptureBookReview
-if [[ ${2:-} == --matched ]]; then
-    cp "$books/Bench.otf" "$qa/Fixtures/"
-    testName=testCaptureMatchedProse
-fi
+cp "$tests"/Fixtures/*.epub "$qa/Fixtures/"
+copy_fixture() {
+    if [[ ! "$books/$1" -ef "$qa/Fixtures/$1" ]]; then
+        cp "$books/$1" "$qa/Fixtures/"
+    fi
+}
+copy_fixture English.epub
+copy_fixture Chinese.epub
+mode=${2:-}
+case "$mode" in
+    "") testsToRun=(testCaptureBookReview) ;;
+    --matched) copy_fixture Bench.otf; testsToRun=(testCaptureMatchedProse) ;;
+    --profile)
+        copy_fixture Bench.otf
+        testsToRun=(testRealBookSinglePageProfile testRealBookWindowProfile testMatchedProseProfile)
+        ;;
+    *) echo "Unknown mode: $mode" >&2; exit 2 ;;
+esac
 cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host.swift" > "$qa/Host.swift"
 cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
-    ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device" build-for-testing
-run=("$qa"/device/Build/Products/FixedPageQA_*.xctestrun)
+    ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb" build-for-testing
+run=("$qa"/device-hb/Build/Products/FixedPageQA_*.xctestrun)
 [[ ${#run[@]} == 1 && -f "${run[0]}" ]] || { echo 'Expected one FixedPageQA test plan' >&2; exit 1; }
+filters=()
+for testName in "${testsToRun[@]}"; do
+    filters+=("-only-testing:FixedPageQATests/LayoutTests/$testName")
+done
 xcodebuild test-without-building -xctestrun "${run[0]}" -destination "platform=iOS,id=$device" \
-    -parallel-testing-enabled NO -only-testing:FixedPageQATests/LayoutTests/"$testName"
-xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa
+    -parallel-testing-enabled NO "${filters[@]}"
+if [[ "$mode" != --profile ]]; then
+    xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa
+fi

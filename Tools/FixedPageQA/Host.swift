@@ -65,7 +65,7 @@ private struct Viewer: View {
                     if matched {
                         Picker("相位", selection: $page) {
                             Text("精确").tag(0)
-                            Text("4 × 1").tag(1)
+                            Text("4 × 4").tag(1)
                         }.frame(width: 150)
                     } else {
                         Picker("布局", selection: $scroll) {

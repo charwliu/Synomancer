@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import os
 
 public enum VectorError: Error, Equatable {
     case unavailable, allocation, invalidSize, invalidGeometry, invalidPaint, invalidClip
@@ -85,7 +86,7 @@ struct Pipelines {
         guard let folder = Bundle.module.url(forResource: "Kernels", withExtension: nil) else {
             throw VectorError.missingKernel("Kernels")
         }
-        func expand(_ file: String, seen: inout Set<String>) throws -> String {
+        @Sendable func expand(_ file: String, seen: inout Set<String>) throws -> String {
             guard seen.insert(file).inserted else { return "" }
             let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
             var output = ""
@@ -98,23 +99,51 @@ struct Pipelines {
             }
             return output
         }
-        let files = glyphOnly ? ["glyph_atlas.metal"] : try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        for file in files.sorted() where file.hasSuffix(".metal") {
-            if file == "glyph_atlas.metal", glyphLibrary != nil { continue }
+        @Sendable func compile(_ file: String) throws -> MTLLibrary {
             var seen = Set<String>()
-            let library = try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
-            if file == "glyph_atlas.metal" { glyphLibrary = library; continue }
-            for name in library.functionNames {
-                if name.hasPrefix("fine_msaa") {
-                    multisampleLibrary = library
-                    continue
-                }
-                guard let function = library.makeFunction(name: name) else {
-                    throw VectorError.missingKernel(name)
-                }
-                states[name] = try device.makeComputePipelineState(function: function)
-            }
+            return try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
         }
-        hasVectorKernels = !glyphOnly
+        if glyphLibrary == nil { glyphLibrary = try compile("glyph_atlas.metal") }
+        guard !glyphOnly else { return }
+
+        // Bound concurrent compiler work on the first page containing paths.
+        // Workers build independent translation units and never mutate this cache.
+        struct Unit: Sendable {
+            var multisample: MTLLibrary?
+            var kernels: [String: MTLComputePipelineState] = [:]
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasSuffix(".metal") && $0 != "glyph_atlas.metal" }.sorted()
+        guard !files.isEmpty else { throw VectorError.missingKernel("Kernels") }
+        let count = min(4, files.count)
+        let results = OSAllocatedUnfairLock(initialState: [Int: Result<Unit, Error>]())
+        DispatchQueue.concurrentPerform(iterations: count) { worker in
+            let result = Result<Unit, Error> {
+                var unit = Unit()
+                for index in stride(from: worker, to: files.count, by: count) {
+                    let library = try compile(files[index])
+                    for name in library.functionNames {
+                        if name.hasPrefix("fine_msaa") {
+                            unit.multisample = library
+                            continue
+                        }
+                        guard let function = library.makeFunction(name: name) else {
+                            throw VectorError.missingKernel(name)
+                        }
+                        unit.kernels[name] = try device.makeComputePipelineState(function: function)
+                    }
+                }
+                return unit
+            }
+            results.withLock { $0[worker] = result }
+        }
+        let units = try results.withLock { items in
+            try items.sorted { $0.key < $1.key }.map { try $0.value.get() }
+        }
+        for unit in units {
+            if let library = unit.multisample { multisampleLibrary = library }
+            states.merge(unit.kernels) { _, state in state }
+        }
+        hasVectorKernels = true
     }
 }

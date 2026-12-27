@@ -17,7 +17,8 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "EBookRendering", type: .dynamic, targets: ["EBookSystemRenderer", "EBookMVGRenderer"]),
-        .library(name: "EBookLayout", type: .dynamic, targets: ["EBookLayout"]),
+        .library(name: "EBookLayout", targets: ["EBookLayout"]),
+        .library(name: "EBookLayoutDynamic", type: .dynamic, targets: ["EBookLayout"]),
         .library(name: "EBook", targets: ["EBook"]),
         .library(name: "EBookSystemRenderer", targets: ["EBookSystemRenderer"]),
         .library(name: "EBookRenderer", targets: ["EBookRenderer"]),

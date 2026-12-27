@@ -26,7 +26,7 @@
 | SwiftMath | SwiftMath、SwiftMathCore | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
-| EBook | EBook、EBookLayout、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
+| EBook | EBook、EBookLayout、EBookLayoutDynamic、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
 | MVG | MVG、SVGMVGRenderer | GraphicsCore、SVG |
 | SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook |
 

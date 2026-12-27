@@ -2,7 +2,7 @@
 
 Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻的 [SwiftMath](../SwiftMath/Package.swift)、[CSS](../CSS/Package.swift)、[GraphicsCore](../GraphicsCore/Package.swift)、[SVG](../SVG/Package.swift) 和 [MVG](../MVG/Package.swift) 包。EBookStyles 和 EBookLayout 共用公式模型、CSS 数值和颜色解析器。章节样式复用 CSS 的声明、选择器、媒体、层叠排序、背景与边框简写、渐变色标分配、字体和文字装饰解析，无第三方包依赖。[共享核心设计](DESIGN.md) 规定目标接口与独立验收要求。
 
-当前提供七个 SwiftPM 产品。
+当前提供八个 SwiftPM 产品。
 
 - `EBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
 - `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
@@ -14,7 +14,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 ## HarfBuzz 排版与绘制
 
-- `EBookLayout` 提供独立的排版动态库。原有带 HB 后缀的 EBook 目标已合并到同名无后缀目标，使用时请更新 SwiftPM 依赖和 import。
+- `EBookLayout` 供应用直接依赖，独立链接验证通过同一目标的动态库产品 `EBookLayoutDynamic` 进行。原有带 HB 后缀的 EBook 目标已合并到同名无后缀目标，使用时请更新 SwiftPM 依赖和 import。
 - `EBookRendering` 将两种绘制器打包为动态库，供独立链接检查使用。应用可按需依赖上面的绘制器产品。
 
 正文和固定页统一使用 GraphicsCoreHB。调用 `try SystemPageRenderer().pdfData(for: layout)` 可导出章节 PDF。Metal 与 Core Graphics 共用分页、字形和命中几何。
@@ -22,7 +22,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 
 ```sh
-swift build --product EBookLayout
+swift build --product EBookLayoutDynamic
 Tests/verify-hb-layout.sh release
 Tests/verify-hb-renderers.sh release
 ```
