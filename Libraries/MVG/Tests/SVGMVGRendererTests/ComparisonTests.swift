@@ -1355,6 +1355,22 @@ final class ComparisonTests: XCTestCase {
     func testSingleAxisImageMagnification() async throws {
         // Keep one axis at one pixel per texel, with either integral or
         // quarter-pixel placement. The other axis stretches 16 times.
+        for horizontal in [true, false] {
+            for shift in [0.0, 0.25] {
+                try await checkImageFrame(stretchX: horizontal, stretchY: !horizontal,
+                                          dx: horizontal ? 0 : shift, dy: horizontal ? shift : 0)
+            }
+        }
+    }
+
+    func testFractionalUnitImage() async throws {
+        for (dx, dy) in [(0.25, 0.0), (0.0, 0.25), (0.25, 0.75)] {
+            try await checkImageFrame(stretchX: false, stretchY: false, dx: dx, dy: dy)
+        }
+    }
+
+    private func checkImageFrame(stretchX: Bool, stretchY: Bool, dx: Double, dy: Double) async throws {
+        let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(stretchX ? 32 : 2)' height='\(stretchY ? 32 : 2)'"
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
         func sample(_ i: Int, stretched: Bool, shift: Double) -> (weight: Double, coverage: Double) {
             if stretched {
@@ -1368,43 +1384,40 @@ final class ComparisonTests: XCTestCase {
             default: return (0, 0)
             }
         }
-        for horizontal in [true, false] {
-            for shift in [0.0, 0.25] {
-                let frame = horizontal
-                    ? "x='8' y='\(8 + shift)' width='32' height='2'"
-                    : "x='\(8 + shift)' y='8' width='2' height='32'"
-                var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
-                for y in 8..<40 {
-                    for x in 8..<40 {
-                        let (u, width) = sample(x, stretched: horizontal, shift: shift)
-                        let (v, height) = sample(y, stretched: !horizontal, shift: shift)
-                        let red = 128 * (1 - u) * (1 - v) + 255 * u * v
-                        let alpha = 255 - 127 * (1 - u) * (1 - v)
-                        for (channel, value) in [red, 255 * u, 255 * v, alpha].enumerated() {
-                            expected[(y * 48 + x) * 4 + channel] = UInt8((value * width * height).rounded())
-                        }
-                    }
+        var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+        for y in 8..<40 {
+            for x in 8..<40 {
+                let (u, width) = sample(x, stretched: stretchX, shift: dx)
+                let (v, height) = sample(y, stretched: stretchY, shift: dy)
+                let red = 128 * (1 - u) * (1 - v) + 255 * u * v
+                let alpha = 255 - 127 * (1 - u) * (1 - v)
+                for (channel, value) in [red, 255 * u, 255 * v, alpha].enumerated() {
+                    expected[(y * 48 + x) * 4 + channel] = UInt8((value * width * height).rounded())
                 }
-                let placement = "\(frame) preserveAspectRatio='none' href='\(bitmap)'"
-                for filtered in [false, true] {
-                    let label = "single-axis-\(horizontal)-\(shift)-\(filtered)"
-                    let element = filtered ? "<rect width='48' height='48' filter='url(#f)'/>" : "<image \(placement)/>"
-                    let drawing = try scene("""
-                    <svg width="48" height="48">
-                      <filter id="f" filterUnits="userSpaceOnUse" x="2.25" y="2.25" width="44" height="44">
-                        <feImage \(placement)/>
-                      </filter>
-                      \(element)
-                    </svg>
-                    """)
-                    let metal = try await compare(drawing, label: label)
-                    let quartz = try system(drawing, 48, 48)
-                    for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
-                        let differences = bytes.indices.filter { bytes[$0] != expected[$0] }
-                        if let k = differences.first {
-                            XCTFail("\(name) \(label): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(expected[k])")
-                        }
-                    }
+            }
+        }
+        let placement = "\(frame) preserveAspectRatio='none' href='\(bitmap)'"
+        for filtered in [false, true] {
+            let label = "\(frame)-\(filtered)"
+            let element = filtered ? "<rect width='48' height='48' filter='url(#f)'/>" : "<image \(placement)/>"
+            let drawing = try scene("""
+            <svg width="48" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="2.25" y="2.25" width="44" height="44">
+                <feImage \(placement)/>
+              </filter>
+              \(element)
+            </svg>
+            """)
+            // The default central tile misses the 2×2 image near (8, 8).
+            let metal = try await compare(drawing, label: label, replayRegions: [
+                PixelRegion(x: 12, y: 12, width: 24, height: 24),
+                PixelRegion(x: 7, y: 7, width: 6, height: 6)
+            ])
+            let quartz = try system(drawing, 48, 48)
+            for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
+                let differences = bytes.indices.filter { bytes[$0] != expected[$0] }
+                if let k = differences.first {
+                    XCTFail("\(name) \(label): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(expected[k])")
                 }
             }
         }
