@@ -73,6 +73,8 @@ struct Compiler {
         var pending = self
         let plan = try pending.build(list, local: &local, visiting: &visiting)
         try Task.checkCancellation()
+        let built = pending.compilationCount - compilationCount
+        MVGFrameTrace.current?.reuse(compiled: built, plans: local.count - built)
         self = pending
         return CompiledScene(listID: list.id, bounds: list.bounds, storage: plan)
     }

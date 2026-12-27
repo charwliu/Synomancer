@@ -32,6 +32,9 @@ package struct EBookPageArtwork: Sendable {
         package let tableOnly: Bool
         package let offset: CGFloat?
         package let range: Range<Int>
+        // Page-space runs inside each column clip, before any external inline
+        // objects. Order includes empty columns so overlay changes never rekey them.
+        package let columnInk: [Range<Int>]
     }
     package let body: Body?
     package let commands: [Command]

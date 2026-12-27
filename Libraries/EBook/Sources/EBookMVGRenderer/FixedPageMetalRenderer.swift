@@ -30,6 +30,7 @@ import EBookLayout
             let page: Int
             let tableOnly: Bool
             let offset: CGFloat?
+            let column: Int?
         }
         struct State {
             var entries: [(key: Key, list: DisplayList, bytes: Int)] = []
@@ -39,7 +40,7 @@ import EBookLayout
         let state = OSAllocatedUnfairLock(initialState: State())
         let limit: Int
 
-        func resolve(_ key: Key, bytes: Int, build: () throws -> DisplayList) throws -> DisplayList {
+        func resolve(_ key: Key, cost: () -> Int, build: () throws -> DisplayList) throws -> DisplayList {
             let (hit, generation) = state.withLock { state -> (DisplayList?, UInt64) in
                 if let i = state.entries.firstIndex(where: { $0.key == key }) {
                     let entry = state.entries.remove(at: i)
@@ -51,6 +52,7 @@ import EBookLayout
                 return (nil, state.generation)
             }
             if let hit { return hit }
+            let bytes = cost()
             let list = try build()
             try Task.checkCancellation()
             if bytes <= limit {
@@ -145,34 +147,58 @@ import EBookLayout
                                        resources: snapshot.artwork.resources)
         try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
         let art = snapshot.artwork
-        // Embedded bitmaps and nested SVGs can be replaced without changing the font scope.
-        // Do not retain their external resources under a text-only key.
-        if let body = art.body, !body.range.isEmpty, art.resources.images.isEmpty,
-           !art.commands.contains(where: { if case .svg = $0 { true } else { false } }) {
-            try replay(art.commands[..<body.range.lowerBound], into: recorder)
-            let commands = art.commands[body.range]
+        guard let body = art.body, !body.range.isEmpty else {
+            try replay(art.commands[...], into: recorder)
+            return try recorder.finish()
+        }
+
+        func drawStatic(_ range: Range<Int>, column: Int?) throws {
+            let commands = art.commands[range]
             let key = BodyCache.Key(scope: art.resources.scope, page: body.page,
-                                    tableOnly: body.tableOnly, offset: body.offset)
-            var bytes = 512 + commands.count * MemoryLayout<EBookPageArtwork.Command>.stride
-            for command in commands {
-                switch command {
-                case .text(let blob, _):
-                    for run in blob.runs { bytes += 256 + run.glyphs.count * MemoryLayout<PositionedGlyph>.stride }
-                case .clip(let path), .fillPath(_, let path): bytes += path.count * MemoryLayout<PathElement2D>.stride
-                default: break
-                }
-            }
-            let list = try cache.resolve(key, bytes: bytes) {
+                                    tableOnly: body.tableOnly, offset: body.offset, column: column)
+            let list = try cache.resolve(key, cost: { Self.listCost(commands) }) {
                 let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: art.resources)
                 try replay(commands, into: inner)
                 return try inner.finish()
             }
             try recorder.draw(list: list, transform: GraphicsCG.transform(.identity), opacity: 1)
-            try replay(art.commands[body.range.upperBound...], into: recorder)
+        }
+
+        // Image IDs are local to a capture and SVG scenes can change independently
+        // of layout. Leave them and the live clip/overlay state in the parent.
+        let mixed = art.commands[body.range].contains {
+            switch $0 {
+            case .image, .svg: true
+            default: false
+            }
+        }
+        if mixed {
+            var cursor = art.commands.startIndex
+            for (column, ink) in body.columnInk.enumerated() where !ink.isEmpty {
+                try replay(art.commands[cursor..<ink.lowerBound], into: recorder)
+                try drawStatic(ink, column: column)
+                cursor = ink.upperBound
+            }
+            try replay(art.commands[cursor...], into: recorder)
         } else {
-            try replay(art.commands[...], into: recorder)
+            try replay(art.commands[..<body.range.lowerBound], into: recorder)
+            try drawStatic(body.range, column: nil)
+            try replay(art.commands[body.range.upperBound...], into: recorder)
         }
         return try recorder.finish()
+    }
+
+    private static func listCost(_ commands: ArraySlice<EBookPageArtwork.Command>) -> Int {
+        var bytes = 512 + commands.count * MemoryLayout<EBookPageArtwork.Command>.stride
+        for command in commands {
+            switch command {
+            case .text(let blob, _):
+                for run in blob.runs { bytes += 256 + run.glyphs.count * MemoryLayout<PositionedGlyph>.stride }
+            case .clip(let path), .fillPath(_, let path): bytes += path.count * MemoryLayout<PathElement2D>.stride
+            default: break
+            }
+        }
+        return bytes
     }
 
     private func replay(_ commands: ArraySlice<EBookPageArtwork.Command>, into recorder: MVGRecorder) throws {

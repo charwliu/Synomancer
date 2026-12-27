@@ -17,6 +17,7 @@ import os
         var milliseconds = [Stage: Double]()
         var positioned = 0, buffered = 0, boundsQueries = 0
         var hits = 0, misses = 0, atlasBytes = 0, submissions = 0
+        var compiled = 0, reusedPlans = 0, prepared = 0, reusedGroups = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     public init() {}
@@ -69,6 +70,19 @@ import os
 
     public var instanceCounters: (positioned: Int, buffered: Int, boundsQueries: Int) {
         state.withLock { ($0.positioned, $0.buffered, $0.boundsQueries) }
+    }
+
+    func reuse(compiled: Int = 0, plans: Int = 0, prepared: Int = 0, groups: Int = 0) {
+        state.withLock {
+            $0.compiled += compiled
+            $0.reusedPlans += plans
+            $0.prepared += prepared
+            $0.reusedGroups += groups
+        }
+    }
+
+    public var reuseCounters: (compiled: Int, plans: Int, prepared: Int, groups: Int) {
+        state.withLock { ($0.compiled, $0.reusedPlans, $0.prepared, $0.reusedGroups) }
     }
 
     public var overflows: [UInt32] { state.withLock { $0.overflowMasks } }

@@ -1247,9 +1247,25 @@ extension LayoutTests {
         let quietGPU = try await coordinator.render(noSpeech)
         guard case .mvg = quietGPU.path else { return XCTFail("Unexpected inline page fallback") }
         let systemBaseline = try rgba(system.render(noSpeech)), metalBaseline = try rgba(quietGPU.output)
+        let captured = metal.statistics
+        XCTAssertGreaterThan(captured.bytes, 0)
         for snapshot in [full, cropped] {
-            let output = try await coordinator.render(snapshot)
+            let trace = MVGFrameTrace()
+            let output = try await MVGFrameTrace.$current.withValue(trace) {
+                try await coordinator.render(snapshot)
+            }
             guard case .mvg = output.path else { return XCTFail("Unexpected inline object fallback") }
+            XCTAssertGreaterThan(metal.statistics.hits, captured.hits)
+            XCTAssertEqual(metal.statistics.misses, captured.misses)
+            XCTAssertEqual(metal.statistics.bytes, captured.bytes)
+            XCTAssertGreaterThan(trace.reuseCounters.plans, 0)
+            if snapshot.crop == full.crop {
+                XCTAssertGreaterThan(trace.reuseCounters.groups, 0)
+                XCTAssertGreaterThan(trace.instanceCounters.buffered, 0)
+            } else {
+                // Changing the scale reuses the ink list, never its old device coordinates.
+                XCTAssertGreaterThan(trace.reuseCounters.prepared, 0)
+            }
             let metalBytes = try rgba(output.output)
             assertFixedPixels(try rgba(system.render(snapshot)), metalBytes,
                               label: "\(direction ?? "horizontal") inline artwork \(snapshot.pixelsPerPoint)× system/Metal")
@@ -1282,6 +1298,13 @@ extension LayoutTests {
                 })
             }
         }
+        await metal.trim()
+        XCTAssertEqual(metal.statistics.bytes, 0)
+        let cold = MVGFrameTrace()
+        let rebuilt = try await MVGFrameTrace.$current.withValue(cold) { try await metal.render(noSpeech) }
+        XCTAssertEqual(cold.reuseCounters.plans, 0)
+        XCTAssertEqual(cold.reuseCounters.groups, 0)
+        XCTAssertTrue(try rgba(rebuilt) == metalBaseline)
     }
 
     @MainActor
@@ -1917,9 +1940,11 @@ extension LayoutTests {
             XCTAssertGreaterThan(times[.gpu] ?? 0, 0)
             let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(times[$0] ?? 0)" }
             let repeats = trace.instanceCounters
+            let reuse = trace.reuseCounters
             print("Book42 \(name) \(kind) index=\(index) total=\(elapsed) system=\(cpu) " + fields.joined(separator: " ")
                   + " bytes=\(counters.atlasBytes) attempts=\(counters.submissions)"
-                  + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)")
+                  + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)"
+                  + " compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
             let a = try rgba(image), b = try rgba(result)
             assertFixedPixels(a, b, label: "\(name) \(kind) \(index)")
             #if FIXED_PAGE_QA
@@ -1941,6 +1966,7 @@ extension LayoutTests {
             try await check(.viewport(view), "scroll", i) { try system.render(view) }
         }
         let usage = await engine.usage()
+        print("BookLists \(name) \(engine.statistics)")
         print("BookPeak \(name) cpu=\(usage.peakCPUBytes) gpu=\(usage.peakGPUBytes)")
         await window.releaseResources().value
         let drained = await engine.usage()

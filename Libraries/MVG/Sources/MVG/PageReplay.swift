@@ -191,6 +191,9 @@ final class PageReplay {
                             if let pages = atlasCache.pages(for: key) {
                                 for page in pages { appendAtlas(page) }
                                 replayed = true
+                                MVGFrameTrace.current?.reuse(groups: 1)
+                            } else {
+                                MVGFrameTrace.current?.reuse(prepared: 1)
                             }
                         }
                         if replayed { return }

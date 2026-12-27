@@ -3564,6 +3564,7 @@ public final class EBookLayout {
             || !page.spanningImages.isEmpty || !page.floatingImages.isEmpty
         if let image = page.image { try appendArtworkImage(image, to: &builder) }
         var hasHBText = false
+        var columnInk = [Range<Int>]()
         for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
@@ -3575,6 +3576,7 @@ public final class EBookLayout {
             if verticalProse, columnMode != writingMode && columnMode != .horizontal {
                 throw ArtworkError.unsupported
             }
+            let inkStart = builder.commands.count
             var inlineObjects: [(combined: [CombinedPlacement], rubies: [RubyPlacement],
                                  formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
@@ -3621,6 +3623,7 @@ public final class EBookLayout {
                                    scale: CGSize(width: 1, height: 1), source: artworkTextIndex, inlineOffsets: inlineOffsets)
                 }
             }
+            columnInk.append(inkStart..<builder.commands.count)
             // Match native column stacking: all text, then each line's combined text, ruby, formulas and pictures.
             for row in inlineObjects {
                 for placement in row.combined {
@@ -3662,7 +3665,8 @@ public final class EBookLayout {
         }
         if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
         let body = EBookPageArtwork.Body(page: index, tableOnly: tableContent != nil,
-                                         offset: tableViewport?.offset, range: bodyStart..<builder.commands.count)
+                                         offset: tableViewport?.offset, range: bodyStart..<builder.commands.count,
+                                         columnInk: columnInk)
         if let rubyMatch {
             for rect in rubySearchRects(for: rubyMatch, onPage: index) {
                 let visible = tableViewport?.pageRect(rect) ?? rect
