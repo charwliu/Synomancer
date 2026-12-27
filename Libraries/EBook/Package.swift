@@ -5,6 +5,7 @@ let layoutDependencies: [Target.Dependency] = [
     "PublicationCore", "EBookStyles", .product(name: "SwiftMathCore", package: "SwiftMath"),
     "CSS", "GraphicsCore", "SVG",
     .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+    .product(name: "GraphicsCoreHBCG", package: "GraphicsCore"),
     .product(name: "GraphicsCoreHB", package: "GraphicsCore")
 ]
 

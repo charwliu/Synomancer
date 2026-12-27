@@ -1,5 +1,6 @@
 import GraphicsCore
 @_spi(SVGLayout) @_spi(PDFText) import GraphicsCoreHB
+@_spi(PDFText) import GraphicsCoreHBCG
 import XCTest
 
 final class LayoutTests: XCTestCase {

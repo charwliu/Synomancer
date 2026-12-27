@@ -1,5 +1,6 @@
 @testable import PDF
 @_spi(PDFText) import GraphicsCoreHB
+@_spi(PDFText) import GraphicsCoreHBCG
 @_spi(Reader) import EBookSystemRenderer
 @testable import EBookLayout
 import struct KindleCore.KindleCompression

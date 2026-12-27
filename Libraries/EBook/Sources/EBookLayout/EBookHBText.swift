@@ -3,6 +3,7 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 @_spi(SVGLayout) @_spi(PDFText) import GraphicsCoreHB
+@_spi(PDFText) import GraphicsCoreHBCG
 import PublicationCore
 
 extension NSAttributedString.Key {

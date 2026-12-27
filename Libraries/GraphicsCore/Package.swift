@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "GraphicsCore", targets: ["GraphicsCore"]),
         .library(name: "GraphicsCoreCG", targets: ["GraphicsCoreCG"]),
         .library(name: "GraphicsCoreCT", targets: ["GraphicsCoreCT"]),
+        .library(name: "GraphicsCoreHBCG", targets: ["GraphicsCoreHBCG"]),
         .library(name: "GraphicsCoreHB", targets: ["GraphicsCoreHB"])
     ],
     targets: [
@@ -15,7 +16,8 @@ let package = Package(
                 sources: ["upstream/harfbuzz.cc"]),
         .target(name: "CTextBoundary", linkerSettings: [.linkedLibrary("icucore")]),
         .target(name: "GraphicsCoreHB", dependencies: ["GraphicsCore", "CHarfBuzz", "CTextBoundary"]),
-        .testTarget(name: "GraphicsCoreHBTests", dependencies: ["GraphicsCore", "GraphicsCoreHB"]),
+        .target(name: "GraphicsCoreHBCG", dependencies: ["GraphicsCore", "GraphicsCoreHB"]),
+        .testTarget(name: "GraphicsCoreHBTests", dependencies: ["GraphicsCore", "GraphicsCoreHB", "GraphicsCoreHBCG"]),
         .target(name: "GraphicsCore"),
         .target(name: "GraphicsCoreCG", dependencies: ["GraphicsCore"]),
         .target(name: "GraphicsCoreCT", dependencies: ["GraphicsCore", "GraphicsCoreCG"]),

@@ -1,8 +1,12 @@
 import CHarfBuzz
-import CoreGraphics
 import Foundation
 @_spi(FontTables) import GraphicsCore
-import ImageIO
+
+/// One immutable SFNT, including the selected face of a collection.
+@_spi(PDFText) public final class HBFontFile: Sendable {
+    public let data: Data
+    fileprivate init(_ data: Data) { self.data = data }
+}
 
 /// A collection of application-supplied OpenType fonts. It does not register system fonts.
 public struct HBFonts: FontResources {
@@ -97,20 +101,20 @@ public struct HBFonts: FontResources {
 
     /// Quartz needs the same glyph numbering as the face that shaped this run.
     @_spi(PDFText)
-    public func graphicsFont(_ id: FontID) -> CGFont? {
-        faces[id]?.graphicsFont()
+    public func fontFile(_ id: FontID) -> HBFontFile? {
+        faces[id]?.fontFile()
     }
 
     /// A zero-width directional boundary for PDF readers that attach an
     /// initial nonspacing mark in visual order to the preceding Latin text.
     @_spi(PDFText)
-    public static var pdfRightToLeftMark: (font: CGFont, glyph: CGGlyph)? {
+    public static var pdfRightToLeftSource: (font: HBFontFile, glyph: UInt16)? {
         guard let fonts = try? HBSystemFonts.shared.fonts(for: "\u{200F}", families: ["Arial", "Tahoma"]) else { return nil }
         for face in fonts.ordered {
             var glyph: hb_codepoint_t = 0
             if hb_font_get_nominal_glyph(face.font, 0x200F, &glyph) != 0,
                hb_font_get_glyph_h_advance(face.font, glyph) == 0,
-               let id = CGGlyph(exactly: glyph), id != 0, let font = face.graphicsFont() {
+               let id = UInt16(exactly: glyph), id != 0, let font = face.fontFile() {
                 return (font, id)
             }
         }
@@ -121,7 +125,7 @@ public struct HBFonts: FontResources {
     /// Quartz cannot infer the original letters from contextual forms alone.
     @_spi(PDFText)
     public func arabicPDFGlyphs(for range: GraphicsCore.TextRange, in id: FontID)
-        -> [(id: CGGlyph, advanceInEm: Double)]? {
+        -> [(id: UInt16, advanceInEm: Double)]? {
         guard let face = faces[id], let span = try? range.source.convert(range, to: .utf8).bounds,
               span.count >= 2 else { return nil }
         let text = range.source.text
@@ -130,10 +134,10 @@ public struct HBFonts: FontResources {
         let scalars = text.unicodeScalars[start..<end]
         guard let first = scalars.first, first.properties.isAlphabetic,
               hb_unicode_script(hb_unicode_funcs_get_default(), first.value) == HB_SCRIPT_ARABIC else { return nil }
-        var result: [(CGGlyph, Double)] = []
+        var result: [(UInt16, Double)] = []
         for scalar in scalars {
             var glyph: hb_codepoint_t = 0
-            guard hb_font_get_nominal_glyph(face.font, scalar.value, &glyph) != 0, let id = CGGlyph(exactly: glyph), id != 0 else { return nil }
+            guard hb_font_get_nominal_glyph(face.font, scalar.value, &glyph) != 0, let id = UInt16(exactly: glyph), id != 0 else { return nil }
             let advance = Double(hb_font_get_glyph_h_advance(face.font, glyph)) / face.scale
             result.append((id, advance))
         }
@@ -203,22 +207,9 @@ public struct HBFonts: FontResources {
         var length: UInt32 = 0
         var box = hb_glyph_extents_t()
         guard let bytes = hb_blob_get_data(blob, &length), length > 0,
-              hb_font_get_glyph_extents(font, glyph.value, &box) != 0,
-              let source = CGImageSourceCreateWithData(Data(bytes: bytes, count: Int(length)) as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?,
-              let w = properties[kCGImagePropertyPixelWidth] as? Int,
-              let h = properties[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0, w <= 16384, h <= 16384, w <= (16 << 20) / h,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw FontError.unsupported }
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        try pixels.withUnsafeMutableBytes { buffer in
-            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h,
-                bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { throw FontError.invalidResource }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        }
+              length <= 80 << 20,
+              hb_font_get_glyph_extents(font, glyph.value, &box) != 0 else { throw FontError.unsupported }
+        let (w, h, pixels) = try GlyphPNG.decode(Data(bytes: bytes, count: Int(length)))
         return try GlyphImage(format: .premultipliedSRGBA8, width: w, height: h, bytes: pixels,
             emBounds: Rect2D(origin: Point2D(x: Double(box.x_bearing) / face.scale, y: -Double(box.y_bearing) / face.scale),
                              size: Size2D(width: Double(box.width) / face.scale, height: -Double(box.height) / face.scale)))
@@ -244,12 +235,12 @@ final class OpenTypeFace: @unchecked Sendable {
 
     // Variations and synthetic bold change the outlines, not the glyph IDs.
     private let baseFace: OpenTypeFace?
-    private let graphicsLock = NSLock()
-    private lazy var cachedGraphicsFont = makeGraphicsFont()
+    private let fileLock = NSLock()
+    private lazy var cachedFontFile = makeFontFile()
 
-    func graphicsFont() -> CGFont? {
-        if let baseFace { return baseFace.graphicsFont() }
-        return graphicsLock.withLock { cachedGraphicsFont }
+    func fontFile() -> HBFontFile? {
+        if let baseFace { return baseFace.fontFile() }
+        return fileLock.withLock { cachedFontFile }
     }
 
     let font: OpaquePointer
@@ -852,15 +843,15 @@ private extension Array where Element == TextCaret {
 }
 
 private extension OpenTypeFace {
-    private func makeGraphicsFont() -> CGFont? {
+    private func makeFontFile() -> HBFontFile? {
         let face = hb_font_get_face(font)
         let cmap = searchCMap()
         if cmap == nil, let blob = hb_face_reference_blob(face) {
             defer { hb_blob_destroy(blob) }
-            if hb_face_count(blob) == 1 { return Self.graphicsFont(from: blob) }
+            if hb_face_count(blob) == 1 { return Self.fontFile(from: blob) }
         }
         // Rebuild just the selected member of a collection. Opening the whole
-        // file with CGFont would silently use the first face for embedded TTCs.
+        // collection directly would silently use the first face for embedded TTCs.
         guard let builder = hb_face_builder_create() else { return nil }
         defer { hb_face_destroy(builder) }
         var count = hb_face_get_table_tags(face, 0, nil, nil)
@@ -882,15 +873,13 @@ private extension OpenTypeFace {
         }
         guard let blob = hb_face_reference_blob(builder) else { return nil }
         defer { hb_blob_destroy(blob) }
-        return Self.graphicsFont(from: blob)
+        return Self.fontFile(from: blob)
     }
 
-    private static func graphicsFont(from blob: OpaquePointer) -> CGFont? {
+    private static func fontFile(from blob: OpaquePointer) -> HBFontFile? {
         var length: UInt32 = 0
-        guard let bytes = hb_blob_get_data(blob, &length),
-              let provider = CGDataProvider(data: Data(bytes: bytes, count: Int(length)) as CFData)
-        else { return nil }
-        return CGFont(provider)
+        guard let bytes = hb_blob_get_data(blob, &length), length > 0 else { return nil }
+        return HBFontFile(Data(bytes: bytes, count: Int(length)))
     }
 
     /// Quartz reverses the cmap when emitting PDF text. Some CJK fonts map

@@ -1,6 +1,7 @@
 import Foundation
 import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
+@_spi(PDFText) import GraphicsCoreHBCG
 import XCTest
 
 final class SystemFontsTests: XCTestCase {
