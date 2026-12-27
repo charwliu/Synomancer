@@ -360,6 +360,8 @@ import PDF
 
 整书翻译的目录、正文和原文定位使用 PDFReadingDocument 和 CGPDF。ReadingLines 依据字形和 ActualText 聚合行片段，按裁切区过滤，在栏间留白处拆分，逆变换回未旋转的 PDF 用户坐标。宿主再按栏分组、匹配题注。没有可用正文时才使用 OCR 缓存或 Vision。原阅读器的选区翻译和翻译结果显示仍有 PDFKit 依赖。运行 `bash Tests/run-reader-library-tests.sh --pdf-translation-books output/pdf/*.pdf` 可检查有文字的整书样本。
 
+独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
+
 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
 [PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。宿主的引用、朗读、打印等功能仍使用 PDFKit。

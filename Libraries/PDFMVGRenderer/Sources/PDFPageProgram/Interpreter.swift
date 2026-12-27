@@ -134,6 +134,12 @@ final class Interpreter {
                             text = text.translatedBy(x: advance * state.horizontal, y: 0)
                             continue
                         }
+                        if font.source == nil {
+                            guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
+                            glyphs.append(PageGlyph(code: code, id: GlyphID(UInt32(code)), transform: t, visible: false))
+                            text = text.translatedBy(x: advance * state.horizontal, y: 0)
+                            continue
+                        }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }

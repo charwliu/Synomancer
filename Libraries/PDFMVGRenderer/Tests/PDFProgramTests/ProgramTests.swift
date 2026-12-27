@@ -8,7 +8,7 @@ import XCTest
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
-    catalog: String = "", baseFont: String? = nil
+    catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -31,6 +31,14 @@ private func fixture(
         ),
         "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /MacRomanEncoding /FirstChar 65 /LastChar 66 /Widths [400 450] /FontDescriptor << /FontFile2 7 0 R >> >>",
     ]
+    if ocr {
+        objects[5] = """
+            << /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /ToUnicode 7 0 R
+            /DescendantFonts [<< /Subtype /CIDFontType2 /DW 1000 /CIDToGIDMap /Identity
+            /FontDescriptor << /Ascent 800 /Descent -200 >> >>] >>
+            """
+        objects[6] = stream("2 beginbfchar <0001> <4E2D> <0002> <D83DDE00> endbfchar")
+    }
     if let baseFont {
         objects[5] = "<< /Type /Font /Subtype /Type1 /BaseFont /\(baseFont) >>"
         objects[8] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>"
@@ -46,6 +54,12 @@ private func fixture(
             objects.append("<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [3 0 R] /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate 90 /Resources <<>> >>")
             objects.append("<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [10 0 R] /MediaBox [0 0 96 80] /Resources <<>> >>")
         }
+    }
+    if let continuation {
+        objects[1] = objects[1].replacingOccurrences(of: "/F 6 0 R", with: "/F 6 0 R /SynomancerOCR6 6 0 R")
+        objects[2] = objects[2].replacingOccurrences(of: "/Contents 4 0 R",
+                                                     with: "/Contents [4 0 R \(objects.count + 1) 0 R]")
+        objects.append(stream(continuation))
     }
     var pdf = "%PDF-1.7\n"
     var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
@@ -243,6 +257,39 @@ final class ProgramTests: XCTestCase {
                       "1 beginbfchar <0100> <0041> endbfchar", "1 beginbfchar <01> <0041>"] {
             XCTAssertThrowsError(try UnicodeMap(Data(input.utf8),width:1))
         }
+    }
+
+    @MainActor func testLegacyOCRBoundaryAndSplitTokens() async throws {
+        let overlay = "Q\nq\nBT\n3 Tr\n/SynomancerOCR6 10 Tf 12 45 Td <0001> Tj ET Q"
+        for prefix in ["", "\n"] {
+            let data = fixture("q q Q", ocr: true, continuation: prefix + overlay)
+            let page = try await PDFReadingDocument(data: data).text(1)
+            XCTAssertEqual(page.text, "中")
+            XCTAssertEqual(try program(data).glyphs.map(\.visible), [false])
+        }
+        let split = fixture("BT /F 10 Tf 3 Tr 12 45 Td <00", ocr: true, continuation: "01> Tj ET")
+        let page = try await PDFReadingDocument(data: split).text(1)
+        XCTAssertEqual(page.text, "中")
+    }
+
+    @MainActor func testUnembeddedInvisibleCIDLayer() async throws {
+        let content = "BT /F 10 Tf 3 Tr 12 45 Td <00010002> Tj ET"
+        let data = fixture(content, ocr: true)
+        let reader = try PDFReadingDocument(data: data)
+        let matches = try await reader.find("中😀")
+        let match = try XCTUnwrap(matches.first)
+        let fragments = try await reader.selection(from: match.start, to: match.end)
+        XCTAssertEqual(fragments.first?.text, "中😀")
+        let quads = try XCTUnwrap(fragments.first?.quads)
+        XCTAssertEqual(quads.count, 2)
+        XCTAssertTrue(quads.allSatisfy { !$0.visible })
+        XCTAssertEqual(quads.last?.topLeft.x, 14)
+        let parsed = try program(data)
+        XCTAssertEqual(parsed.glyphs.map(\.visible), [false, false])
+        XCTAssertTrue(parsed.commands.isEmpty)
+        _ = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
+        let visible = content.replacingOccurrences(of: "3 Tr", with: "0 Tr")
+        XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
     }
 
     func testNativeWordsUsePDFSpaceAndKeepInvisibleOCR() throws {

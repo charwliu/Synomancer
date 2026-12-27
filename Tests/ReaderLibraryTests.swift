@@ -17,6 +17,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import class PDFPageProgram.PDFReadingDocument
 import SQLite3
 import SwiftUI
 import Synchronization
@@ -1597,6 +1598,11 @@ struct ReaderLibraryTests {
         let reused = try JSONDecoder().decode(ReaderPDFRecognizedLine.self, from: JSONEncoder().encode(scanLine))
         precondition(reused == scanLine)
         let searchable = try ReaderPDFTextLayer.write(into: scanBytes, lines: [0: chinese])
+        let independent = try PDFReadingDocument(data: searchable)
+        let results = try await independent.find("阅读书库", ignoreSpaces: true)
+        precondition(!results.isEmpty)
+        let fragments = try await independent.selection(from: results[0].start, to: results[0].end)
+        precondition(fragments.count == 1 && !fragments[0].quads.isEmpty && fragments[0].quads.allSatisfy { !$0.visible })
         let searchablePDF = PDFDocument(data: searchable)!
         let searchablePage = searchablePDF.page(at: 0)!
         let chineseSource = searchablePage.string! as NSString
@@ -38863,6 +38869,9 @@ struct ReaderLibraryTests {
         precondition(scanned[0].glyphs?.first?.range == 0..<1 && scanned[0].glyphs?.last?.range == 11..<12)
 
         let output = try ReaderPDFTextLayer.write(into: original, lines: [0: scoped])
+        let independent = try PDFReadingDocument(data: output)
+        let matches = try await independent.find("RAVEN")
+        precondition(matches.filter { $0.start.page == 1 }.count == 1)
         let searchable = PDFDocument(data: output)!
         let text = searchable.page(at: 0)!.string ?? ""
         precondition(text.contains("RAVEN") && text.components(separatedBy: "HARBOR CONTROL NOTICE").count == 2)

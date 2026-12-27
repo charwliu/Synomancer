@@ -5,8 +5,7 @@ import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
 
 final class PageFont {
-    let fonts: HBFonts
-    let face: FontID
+    let source: (fonts: HBFonts, face: FontID)?
     let darkened: HBFonts?
     let darkFace: FontID?
     let simple: Bool
@@ -21,7 +20,10 @@ final class PageFont {
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
-    var instance: SIMD2<UInt64> { byteCount == 0 ? face.instance : fonts.scope }
+    var instance: SIMD2<UInt64> {
+        guard let source else { return .zero }
+        return byteCount == 0 ? source.face.instance : source.fonts.scope
+    }
 
     func decodedCharacter(_ code: Int) -> String? {
         guard let byte = UInt8(exactly: code) else { return nil }
@@ -65,8 +67,7 @@ final class PageFont {
             let system = HBSystemFonts.shared
             let local = try system.fonts(for: "", families: [base])
             let matched = try require(local.pdfFace(postScriptName: base), "base font")
-            fonts = local
-            face = matched
+            source = (local, matched)
             metrics = try local.face(matched).metrics
             darkened = nil
             darkFace = nil
@@ -131,6 +132,27 @@ final class PageFont {
             }
         }
         let descriptor = try require(dict(font, "FontDescriptor"), "font descriptor")
+        func descriptorMetrics() throws -> FontMetrics {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            CGPDFDictionaryGetNumber(descriptor, "Ascent", &ascent)
+            CGPDFDictionaryGetNumber(descriptor, "Descent", &descent)
+            return try FontMetrics(
+                unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
+                capHeight: nil, xHeight: nil)
+        }
+        // OCR exports use Identity-H, a ToUnicode map and descriptor metrics.
+        // Their invisible text needs no outline, and must not select a substitute.
+        if !simple, name(font, "Subtype") == "CIDFontType2", stream(root, "ToUnicode") != nil,
+           !has(descriptor, "FontFile"), !has(descriptor, "FontFile2"), !has(descriptor, "FontFile3"),
+           !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" {
+            source = nil
+            darkened = nil
+            darkFace = nil
+            byteCount = 0
+            metrics = try descriptorMetrics()
+            return
+        }
         let bytes: Data
         if name(font, "Subtype") == "CIDFontType0", let s = stream(descriptor, "FontFile3"),
             let d = CGPDFStreamGetDictionary(s), name(d, "Subtype") == "CIDFontType0C"
@@ -150,23 +172,18 @@ final class PageFont {
             }
         }
         byteCount = bytes.count + (cidMap?.count ?? 0)
-        fonts = try HBFonts(files: [], embedded: [bytes])
+        let fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.
         darkened = name(font, "Subtype") == "CIDFontType0" ? try fonts.darkenedPDFOutlines(strength: 0.013) : nil
         darkFace = darkened?.fonts.first
-        face = try require(fonts.fonts.first, "embedded face")
+        let face = try require(fonts.fonts.first, "embedded face")
+        source = (fonts, face)
         if let native = try? fonts.face(face) {
             metrics = native.metrics
         } else {
             // A bare CID CFF stream has no hhea. PDF descriptor metrics are in thousandths.
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            CGPDFDictionaryGetNumber(descriptor, "Ascent", &ascent)
-            CGPDFDictionaryGetNumber(descriptor, "Descent", &descent)
-            metrics = try FontMetrics(
-                unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
-                capHeight: nil, xHeight: nil)
+            metrics = try descriptorMetrics()
         }
     }
 
@@ -194,6 +211,7 @@ final class PageFont {
         } else {
             index = code
         }
+        let (fonts, face) = try require(self.source, "missing glyph outlines")
         let glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))
         if let batch {
             batch.slots[key] = batch.entries.count
@@ -238,8 +256,9 @@ final class OutlineBatch {
 
     func resolve(into paths: inout [GlyphID: [PathElement2D]], segments: inout Int) throws {
         guard !entries.isEmpty else { return }
-        let source = darken ? try require(font.darkened) : font.fonts
-        let face = darken ? try require(font.darkFace) : font.face
+        let (fonts, original) = try require(font.source, "missing glyph outlines")
+        let source = darken ? try require(font.darkened) : fonts
+        let face = darken ? try require(font.darkFace) : original
         let jobs = entries
         typealias Chunk = Result<[[PathElement2D]], Error>
         for start in stride(from: 0, to: jobs.count, by: 256) {

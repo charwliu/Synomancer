@@ -111,7 +111,14 @@ public struct PageProgram: Sendable {
             for i in 0..<CGPDFArrayGetCount(array) {
                 var s: Stream?
                 guard CGPDFArrayGetStream(array, i, &s) else { throw PDFUnsupported("Contents") }
-                content.append(try decoded(require(s)))
+                let part = try decoded(require(s))
+                // Older Synomancer OCR overlays began with an undelimited
+                // restore. Only repair this known prefix. Other streams may
+                // intentionally split one token across the array boundary.
+                if !content.isEmpty, part.starts(with: "Q\nq\nBT\n3 Tr\n/SynomancerOCR".utf8) {
+                    content.append(10)
+                }
+                content.append(part)
                 guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
             }
         } else if has(d, "Contents") {

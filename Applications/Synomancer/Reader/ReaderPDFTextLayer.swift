@@ -2220,7 +2220,9 @@ private struct IncrementalPDF {
         if let existing = page.entries["Contents"] {
             let save = append(stream("q\n"))
             sequence.append(Data("\(save.token) ".utf8))
-            overlayText = "Q\n" + overlayText
+            // Contents arrays concatenate bytes. Terminate any trailing
+            // operator or comment before restoring the graphics state.
+            overlayText = "\nQ\n" + overlayText
             if case .array(let streams) = try resolved(existing).kind {
                 for stream in streams {
                     sequence.append(raw(stream))
