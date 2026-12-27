@@ -1261,6 +1261,31 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testTspanTransformReference() async throws {
+        func lettering(_ parent: String, _ span: String, _ stroke: String) throws -> SVGScene {
+            try scene("""
+            <svg width="128" height="96">
+              <text x="40" y="56" font-size="16" \(parent)><tspan \(span) stroke="\(stroke)" stroke-width="8">A</tspan>B</text>
+            </svg>
+            """)
+        }
+        let parent = "transform-box='stroke-box' transform='scale(2 1)'"
+        let span = "transform-box='fill-box' transform-origin='center' transform='skewX(30)'"
+        for (name, source, expected, pivot) in [
+            ("none", "none", "none", 40), ("absent", "url(#missing) none", "none", 40),
+            ("color", "url(#missing) red", "red", 36),
+        ] {
+            let actual = try lettering(parent, span, source)
+            let control = try lettering("transform='matrix(2 0 0 1 -\(pivot) 0)'", "", expected)
+            let quartz = try system(actual, 128, 96)
+            XCTAssertTrue(quartz.contains { $0 != 0 })
+            XCTAssertTrue(try quartz == system(control, 128, 96), "Quartz \(name)")
+            let a = try await compare(actual, label: "tspan-origin-\(name)")
+            let b = try await compare(control, label: "tspan-explicit-\(name)")
+            XCTAssertTrue(a == b, "Metal \(name)")
+        }
+    }
+
     func testContainerAndTextOrigins() async throws {
         let windows = try [PixelRegion(x: 17, y: 13, width: 72, height: 56)]
         // Fill union [32,64) × [24,40) doubles about (48,32). The gap remains transparent.

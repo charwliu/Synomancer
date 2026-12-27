@@ -16,6 +16,32 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testTspanTransformReference() throws {
+        // A span is not a transformable element. Its pen can still expand the
+        // parent's stroke box. Without a pen the pivot is x=40, with one x=36.
+        for (stroke, pivot) in [("none", 40.0), ("url(#missing)", 40), ("url(#other) none", 40),
+                                ("url(#missing) red", 36), ("url(#Paint)", 36), ("url(#paint)", 40)] {
+            let drawing = try scene("""
+            <defs><rect id="other" width="1" height="1"/>
+              <linearGradient id="Paint"><stop stop-color="red"/></linearGradient></defs>
+            <a href="#link"><text x="40" y="64" font-size="24" transform-box="stroke-box"
+             transform="scale(2 1)"><tspan stroke="\(stroke)" stroke-width="8" transform="skewX(30)"
+             transform-origin="center" transform-box="fill-box"><tspan style="transform:scale(0);transform-box:border-box">A</tspan></tspan>B</text></a>
+            """)
+            let parts = layouts(drawing)
+            let source = try XCTUnwrap(parts.first?.geometry.mapping.coverage.source)
+            let instance = try XCTUnwrap(drawing.accessibility.first?.instance)
+            let selection = try drawing.selection(source.range(0..<2, in: .unicodeScalar), in: instance)
+            let left = try XCTUnwrap(selection.first?.contours.first?.map(\.x).min())
+            XCTAssertEqual(left, 80 - pivot, accuracy: 0.001, stroke)
+            let next = try XCTUnwrap(selection.last?.contours.first?.map(\.x).min())
+            let advance = try XCTUnwrap(parts.last?.geometry.mapping.carets.first?.position.x)
+            XCTAssertEqual(next, 2 * advance - pivot, accuracy: 0.001, stroke)
+            XCTAssertEqual(drawing.hitTest(.init(x: 80 - pivot + 1, y: 60))?.link, "#link", stroke)
+            XCTAssertNil(drawing.hitTest(.init(x: 80 - pivot - 1, y: 60)), stroke)
+        }
+    }
+
     func testInvalidTextValuesRecoverAndZeroSizeAllowsExplicitChildSize() throws {
         let drawing = try scene("""
         <text x="10" y="50" font-size="0"><tspan font-size="24">A</tspan></text>

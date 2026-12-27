@@ -235,6 +235,13 @@ final class GradientResolver {
         return result
     }
 
+    // Geometry probes only need to distinguish a local paint server from a
+    // missing or wrong-kind target. Leave binding and its budgets to painting.
+    func hasPaintServer(_ fragment: Substring) -> Bool {
+        guard let id = document.ids[String(fragment)] else { return false }
+        return isGradient(id) || document.nodes[id].name == "pattern"
+    }
+
     private func isGradient(_ id: Int) -> Bool {
         let name = document.nodes[id].name
         return name == "linearGradient" || name == "radialGradient"

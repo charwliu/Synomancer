@@ -1096,8 +1096,15 @@ final class SceneBuilder {
     }
 
     private func originStroke(_ style: CSSComputedStyle, user: Size2D) throws -> StrokeStyle? {
-        switch style["stroke"]?.tokens.lowercased() {
-        case nil, "none": return nil
+        guard let token = style["stroke"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        // Preserve case-sensitive fragment IDs. An absent paint with no fallback
+        // must not expand the transform box of the enclosing text or group.
+        if let address = CSSSyntax.address(token[...], quoted: false), address.url.hasPrefix("#"),
+           !gradients.hasPaintServer(address.url.dropFirst()), try style.paintFallback(address.rest) == nil {
+            return nil
+        }
+        switch token.lowercased() {
+        case "none": return nil
         case "context-fill" where output.context?.paint?.fill == nil && output.context?.pattern("fill") == nil:
             return nil
         case "context-stroke" where output.context?.paint?.stroke == nil && output.context?.pattern("stroke") == nil:

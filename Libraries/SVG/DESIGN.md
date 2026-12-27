@@ -3719,6 +3719,19 @@ Metal 整图，防止局部重放与整图同时向上舍入而误判通过。
 嵌套实例对照使用同一矩形的两个副本，分别继承宽 4 和无描边，内层横向放大两倍
 后的起点为 6 和 36。外层以 y=11 为中心纵向放大两倍，两个起点的 y 均为 5。
 
+#### MVG 第二百零四阶段 内联文字与父级参考盒
+
+按 [CSS Transforms 1 的适用范围](https://www.w3.org/TR/css-transforms-1/#transformable-element)，
+文字内容元素的后代不独立应用变换。`tspan` 的 `transform`、`transform-origin`
+与 `transform-box` 不建立局部坐标系。内联位置和字符旋转仍由文字排版处理。
+这也符合 resvg 的 `text/tspan/transform.svg`。第 203 阶段提到的内联变换原点
+无需另行实现。
+
+父级 `text` 按字符单元求参考盒。测量描边框时，先区分本地片段引用是否指向
+渐变或图案，保留 ID 大小写。目标缺失或类型错误时，无备用色或备用值为 `none`
+的描边不扩展边界，有备用色时保留画笔宽度。该检查也供图元和容器共用，不在
+几何遍历中绑定绘制服务。有效目标内部的模板和图案内容仍由绘制阶段解析。
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
