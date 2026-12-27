@@ -174,7 +174,7 @@ final class ResourcePool: @unchecked Sendable {
 /// The last reference releases the charge, including after an LRU eviction.
 final class CPULease: Sendable {
     private let pool: ResourcePool
-    private let bytes: Int
+    let bytes: Int
     private let images: [ObjectIdentifier: CGImage]
     fileprivate init(pool: ResourcePool, bytes: Int, images: [ObjectIdentifier: CGImage]) {
         self.images = images

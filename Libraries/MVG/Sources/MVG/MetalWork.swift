@@ -89,6 +89,7 @@ struct AllocationPlan {
 /// No command buffer is retained by its own completion record.
 final class MetalWork: @unchecked Sendable {
     private let residentSheets: [ResidentGlyphSheet]
+    private let residentInstances: [ResidentInstances]
     let glyphBuffers: [any MTLBuffer]
     let scratch: [any MTLBuffer]
     private struct Counters {
@@ -142,6 +143,7 @@ final class MetalWork: @unchecked Sendable {
         if target == nil && output.allocatedSize > allocation.outputBytes { throw MVGError.capacityExceeded }
         var sources = [Int: any MTLTexture]()
         var owners = [ResidentGlyphSheet]()
+        var retained = [ResidentInstances]()
         var glyphs = [any MTLBuffer]()
         for atlas in plan.atlases {
             let page = atlas.page
@@ -151,6 +153,12 @@ final class MetalWork: @unchecked Sendable {
             }
             if let owner = binding.owner { owners.append(owner) }
             sources[atlas.source] = binding.texture
+            if let cached = binding.instances {
+                MVGFrameTrace.current?.instances(buffered: page.instances.count)
+                retained.append(cached)
+                glyphs.append(cached.buffer)
+                continue
+            }
             guard let buffer = device.makeBuffer(length: page.bufferLength, options: .storageModeShared)
             else { throw MVGError.capacityExceeded }
             let dst = buffer.contents().bindMemory(to: GlyphInstance.self, capacity: page.instances.count)
@@ -161,9 +169,14 @@ final class MetalWork: @unchecked Sendable {
                 instance.source.y = Float(pos.y)
                 dst[i] = instance
             }
-            try charge(buffer.allocatedSize)
+            if let entry = binding.owner?.retain(buffer, for: page) {
+                retained.append(entry)
+            } else {
+                try charge(buffer.allocatedSize)
+            }
             glyphs.append(buffer)
         }
+        residentInstances = retained
         residentSheets = owners
         textures = try plan.surfaces.enumerated().map { index, surface in
             try sources[index] ?? make(surface)

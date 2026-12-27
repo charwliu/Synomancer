@@ -145,6 +145,23 @@ final class PageReplay {
             selection = nil
         }
         var previousGroup: Int?
+        var pending: InstanceKey?
+        var start = 0
+        var replayed = false
+        func finishInstances() {
+            guard let key = pending else { return }
+            if !replayed {
+                flushAtlas()
+                // No non-text operation may enter this range.
+                let pages = textures[start...].compactMap { source -> AtlasPage? in
+                    if case .atlas(let page) = source { return page }
+                    return nil
+                }
+                atlasCache.store(pages, for: key)
+            }
+            pending = nil
+            replayed = false
+        }
         for offset in 0..<(selection?.commands.count ?? commands.count) {
             let index = selection?.commands[offset] ?? offset
             let command = commands[index]
@@ -162,15 +179,27 @@ final class PageReplay {
                 if case .text(let run, let brush, let state) = command,
                    options.textRasterization == .glyphAtlas || run.supportsNativeGlyphs {
                     let group = plan.spatial.textGroups[index]
-                    if group != previousGroup { flushAtlas() }
-                    previousGroup = group
                     try MVGFrameTrace.measure(.glyphs) {
+                        if pending == nil || group != previousGroup {
+                            finishInstances()
+                            previousGroup = group
+                            let key = InstanceKey(list: plan.id, first: index, transform: transform,
+                                canvas: canvas, indexed: indexed, raster: options.textRasterization,
+                                aa: options.textAntialiasing)
+                            pending = key
+                            start = textures.count
+                            if let pages = atlasCache.pages(for: key) {
+                                for page in pages { appendAtlas(page) }
+                                replayed = true
+                            }
+                        }
+                        if replayed { return }
                         try atlasGlyphs(run, brush: brush, state: state,
                                         matrix: transform.compose(state.transform).checked(), plan: plan, indices: indices)
                     }
                     continue
                 }
-                flushAtlas()
+                finishInstances()
             }
             if options.antialiasing != .area,
                case .text(let run, let brush, let state) = command {
@@ -229,7 +258,7 @@ final class PageReplay {
                              plan: plan, indices: indices)
             }
         }
-        flushAtlas()
+        finishInstances()
         if let layer = textLayer { try compositeText(layer) }
     }
 

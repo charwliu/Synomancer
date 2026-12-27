@@ -18,6 +18,7 @@ struct AtlasBinding {
     let texture: any MTLTexture
     let positions: [SIMD2<Int>]
     let owner: ResidentGlyphSheet?
+    var instances: ResidentInstances?
 
     static func upload(_ stamp: Stamp, at pos: SIMD2<Int>, to texture: any MTLTexture) {
         let w = Int(stamp.box.width), h = Int(stamp.box.height)
@@ -41,12 +42,29 @@ struct AtlasBinding {
     }
 }
 
+/// An immutable vertex buffer belongs to a single sheet's UV layout. A
+/// submission retains the charge independently of eviction from the sheet.
+final class ResidentInstances {
+    let buffer: any MTLBuffer
+    private let pool: ResourcePool
+    let bytes: Int
+
+    init?(buffer: any MTLBuffer, pool: ResourcePool) {
+        bytes = buffer.allocatedSize
+        guard pool.pinAtlas(bytes) else { return nil }
+        self.pool = pool
+        self.buffer = buffer
+    }
+
+    deinit { pool.releasePinned(bytes) }
+}
+
 /// Metadata mutation is serialized by ResidentGlyphCache. MetalWork retains
 /// the sheet through command completion, even across trim and eviction.
 final class ResidentGlyphSheet {
     private let texture: any MTLTexture
     private let pool: ResourcePool
-    private let charge: Int
+    let charge: Int
     private let color: Bool
     private var slots = [UUID: SIMD2<Int>]()
     private var shelf = Shelf()
@@ -72,8 +90,31 @@ final class ResidentGlyphSheet {
 
     deinit { pool.releasePinned(charge) }
 
+    private let instanceLock = NSLock()
+    private var buffers = [UUID: ResidentInstances]()
+    private var order = [UUID]()
+    private var bufferedBytes = 0
+
+    func retain(_ buffer: any MTLBuffer, for page: AtlasPage) -> ResidentInstances? {
+        instanceLock.withLock {
+            let limit = min(pool.budget.gpuBytes / 32, 1 << 20)
+            guard buffers[page.id] == nil, buffer.allocatedSize > 0, buffer.allocatedSize <= limit else { return nil }
+            while order.count >= 32 || bufferedBytes + buffer.allocatedSize > limit {
+                if let old = buffers.removeValue(forKey: order.removeFirst()) { bufferedBytes -= old.bytes }
+            }
+            guard let entry = ResidentInstances(buffer: buffer, pool: pool) else { return nil }
+            buffers[page.id] = entry
+            order.append(page.id)
+            bufferedBytes += entry.bytes
+            return entry
+        }
+    }
+
     func bind(_ page: AtlasPage, writable: Bool) -> AtlasBinding? {
         guard color == page.color else { return nil }
+        if let cached = instanceLock.withLock({ buffers[page.id] }) {
+            return .init(texture: texture, positions: [], owner: self, instances: cached)
+        }
         var next = shelf
         var positions = [SIMD2<Int>]()
         positions.reserveCapacity(page.stamps.count)
@@ -117,7 +158,15 @@ final class ResidentGlyphCache: @unchecked Sendable {
                 }
             }
             guard page.stamps.count <= 4096 else { return nil }
-            if sheets.count == 2 { sheets.removeFirst() }
+            // Size by actual texture bytes: a full portrait page spans several
+            // R8 sheets. Keep a separate ceiling for metadata and search work.
+            let limit = min(24 << 20, pool.budget.gpuBytes / 4)
+            let needed = page.color ? (page.height <= 512 ? 2 : 4) << 20 : 1 << 20
+            guard needed <= limit else { return nil }
+            var used = sheets.reduce(0) { $0 + $1.charge }
+            while !sheets.isEmpty && (sheets.count >= 24 || used + needed > limit) {
+                used -= sheets.removeFirst().charge
+            }
             guard let sheet = ResidentGlyphSheet(device: device, pool: pool, page: page),
                   let result = sheet.bind(page, writable: true) else { return nil }
             sheets.append(sheet)

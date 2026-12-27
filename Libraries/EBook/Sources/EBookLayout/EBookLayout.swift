@@ -3750,8 +3750,7 @@ public final class EBookLayout {
             guard !ids.contains(0), (underline?.intValue ?? 0) == 0, (stroke?.doubleValue ?? 0) == 0,
                   vertical || attributes[kCTVerticalFormsAttributeName] as? Bool != true,
                   attributes[EBookTypography.verticalDescenderLift.rawValue] == nil,
-                  let font, CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID(),
-                  !CTFontGetSymbolicTraits(font as! CTFont).contains(.traitColorGlyphs)
+                  let font, CFGetTypeID(font as CFTypeRef) == CTFontGetTypeID()
             else { throw EBookPageArtwork.ArtworkError.unsupported }
             if let color = attributes[kCTForegroundColorAttributeName],
                CFGetTypeID(color as CFTypeRef) == CGColor.typeID {

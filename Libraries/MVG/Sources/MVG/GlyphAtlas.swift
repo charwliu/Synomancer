@@ -7,7 +7,7 @@ import Foundation
 
 /// Offset-independent glyph identity. Integral scrolling reuses the same
 /// coverage, while fractional motion, scale, rotation and hinting never alias.
-private struct StampKey: Hashable {
+struct StampKey: Hashable {
     let domain: UUID
     let glyph: GlyphKey
     let linear: SIMD4<Double>
@@ -25,6 +25,23 @@ struct Stamp: Sendable {
     let color: Bool
 }
 
+// A command index belongs to one immutable list. The first selected command
+// and exact replay transform identify a contiguous, clip-local text group.
+struct InstanceKey: Hashable {
+    let list: UUID
+    let first: Int
+    let transform: Affine2D
+    let canvas: Rect2D
+    let indexed: Bool
+    let raster: TextRasterization
+    let aa: TextAntialiasing
+}
+
+private struct NativeKey: Hashable {
+    let domain: UUID
+    let glyph: GlyphKey
+}
+
 /// Only accessed on the renderer's preparation executor. Prepared pages own
 /// immutable copies, so eviction never invalidates already submitted UVs.
 final class GlyphAtlasCache {
@@ -32,23 +49,78 @@ final class GlyphAtlasCache {
     private var leases = [CPULease]()
     init(pool: ResourcePool) { self.pool = pool }
     private var stamps = [StampKey: Stamp]()
+    private var nativeLeases = [CPULease]()
+    private var native = [NativeKey: NativeGlyph]()
+    private var groups = [InstanceKey: ([AtlasPage], CPULease)]()
+    private var groupOrder = [InstanceKey]()
+    private var groupBytes = 0
+    private(set) var reused = 0
+    private(set) var queries = 0
     private var bytes = 0
+
+    func bounds(for key: GlyphKey, domain: UUID, run: RecordedRun) throws -> NativeGlyph {
+        let id = NativeKey(domain: domain, glyph: key)
+        if let cached = native[id] { return cached }
+        queries += 1
+        let glyph = try run.nativeGlyph(key)
+        if native.count < 4096, let lease = try? pool.retainCPU(MemoryLayout<(NativeKey, NativeGlyph)>.stride) {
+            nativeLeases.append(lease)
+            native[id] = glyph
+        }
+        return glyph
+    }
+
+    func pages(for key: InstanceKey) -> [AtlasPage]? {
+        guard let (pages, _) = groups[key] else { return nil }
+        for page in pages { reused += page.instances.count }
+        return pages
+    }
+
+    func store(_ pages: [AtlasPage], for key: InstanceKey) {
+        let size = pages.reduce(pages.storageBytes + MemoryLayout<InstanceKey>.stride) { $0 + $1.storageBytes }
+        let limit = min(32 << 20, pool.budget.cpuBytes / 8)
+        guard !pages.isEmpty, size <= limit, groups[key] == nil else { return }
+        while groupOrder.count >= 64 || groupBytes + size > limit {
+            let old = groupOrder.removeFirst()
+            if let entry = groups.removeValue(forKey: old) { groupBytes -= entry.1.bytes }
+        }
+        guard let lease = try? pool.retainCPU(size) else { return }
+        groupOrder.append(key)
+        groupBytes += size
+        groups[key] = (pages, lease)
+    }
+
     private(set) var hits = 0
     private(set) var misses = 0
     private(set) var generation = 0
 
     func clear() {
+        nativeLeases.removeAll()
+        native.removeAll()
+        groups.removeAll()
+        groupOrder.removeAll()
+        groupBytes = 0
+        clearStamps()
+    }
+
+    // A large page can exhaust the stamp table in a single replay. Frozen
+    // groups own their pixels, so rolling over stamps must not evict them.
+    private func clearStamps() {
         stamps.removeAll()
         leases.removeAll()
         bytes = 0
         generation += 1
     }
 
-    fileprivate func stamp(_ key: StampKey, make: () throws -> Stamp) rethrows -> Stamp {
+    func stamp(_ key: StampKey, make: () throws -> Stamp) rethrows -> Stamp {
         if let cached = stamps[key] { hits += 1; return cached }
         let stamp = try make()
         misses += 1
-        if bytes + stamp.pixels.count > 8 << 20 || stamps.count >= 4096 { clear() }
+        let limit = min(24 << 20, pool.budget.cpuBytes / 8)
+        guard stamp.pixels.count <= limit else { return stamp }
+        if bytes + stamp.pixels.count > limit || stamps.count >= 32768 {
+            clearStamps()
+        }
         // A cache entry is optional. Do not evict a pinned plan to retain a stamp.
         guard let lease = try? pool.retainCPU(stamp.pixels.storageBytes + MemoryLayout<StampKey>.stride)
         else { return stamp }
@@ -74,6 +146,11 @@ struct AtlasPage: Sendable {
     let instances: [GlyphInstance]
     let bounds: Rect2D
     let color: Bool
+    var storageBytes: Int {
+        stamps.reduce(stamps.storageBytes + indices.storageBytes + instances.storageBytes) {
+            $0 + $1.pixels.storageBytes
+        }
+    }
     var bufferLength: Int { instances.count * MemoryLayout<GlyphInstance>.stride }
 }
 
@@ -131,6 +208,10 @@ extension PageReplay {
         guard let builder = atlasBuilder else { return }
         atlasBuilder = nil
         let page = MVGFrameTrace.measure(.packing) { builder.freeze(canvas: canvas) }
+        appendAtlas(page)
+    }
+
+    func appendAtlas(_ page: AtlasPage) {
         let rect = page.bounds
         scene.fill(.rect(0, 0, Float(rect.width), Float(rect.height)), with: .image(textures.count),
                    transform: .translation(Float(rect.minX), Float(rect.minY)))
@@ -156,7 +237,7 @@ extension PageReplay {
                                     raster: options.textRasterization, aa: options.textAntialiasing)
             let outline = plan.outlines[key]
             if outline?.path.isEmpty == true { continue }
-            let native = options.textRasterization == .nativeBitmap ? try run.nativeGlyph(key) : nil
+            let native = options.textRasterization == .nativeBitmap ? try atlasCache.bounds(for: key, domain: domain, run: run) : nil
             let bitmap: GlyphBitmap?
             let inkBox: Rect2D
             if let native {

@@ -42,7 +42,7 @@ public actor MVGRenderer {
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private var compiler: Compiler
     private let atlas: GlyphAtlasCache
-    var atlasStats: (hits: Int, misses: Int) { (atlas.hits, atlas.misses) }
+    var atlasStats: (hits: Int, misses: Int) { (atlas.hits + atlas.reused, atlas.misses) }
     func evictAtlas() { atlas.clear(); backend.glyphCache.clear() }
     // Remember overflow feedback when a host prepares the same tile again.
     // No textures or scenes are retained by the hints.
@@ -124,7 +124,7 @@ public actor MVGRenderer {
             throw MVGError.capacityExceeded
         }
         let trace = MVGFrameTrace.current
-        let before = (atlas.hits, atlas.misses)
+        let before = (atlas.hits, atlas.misses, atlas.reused, atlas.queries)
         let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide,
                                   cpuLimit: backend.pool.budget.cpuBytes)
         let bytes = plan.storageBytes
@@ -138,6 +138,7 @@ public actor MVGRenderer {
             trim()
             lease = try backend.pool.retainCPU(bytes, images: images, staging: plan.uploadBytes)
         }
+        trace?.instances(positioned: atlas.reused - before.2, queries: atlas.queries - before.3)
         trace?.atlas(hits: atlas.hits - before.0, misses: atlas.misses - before.1,
                      bytes: 0)
         try MVGFrameTrace.measure(.warm) { try backend.warm(plan) }

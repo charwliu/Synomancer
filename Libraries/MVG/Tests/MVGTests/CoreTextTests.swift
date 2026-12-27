@@ -198,9 +198,17 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let expected = Array(UnsafeRawBufferPointer(start: context.data, count: 1536 * 80))
         let renderer = try MVGRenderer()
         let list = try recorder.finish()
-        for mode in [TextRasterization.automatic, .glyphAtlas] {
+        for mode in [TextRasterization.automatic, .glyphAtlas, .nativeBitmap] {
             let output = try await renderer.renderOutput(list, options: request(mode))
             let data = pixels(output.texture)
+            if mode == .nativeBitmap {
+                let trace = MVGFrameTrace()
+                let warm = try await MVGFrameTrace.$current.withValue(trace) {
+                    try await renderer.renderOutput(list, options: request(mode))
+                }
+                XCTAssertGreaterThan(trace.instanceCounters.buffered, 0)
+                XCTAssertTrue(data == pixels(warm.texture))
+            }
             var difference = 0, ink = 0
             for i in stride(from: 3, to: data.count, by: 4) {
                 ink += Int(expected[i])
@@ -240,6 +248,59 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
                 if string == "😀" { XCTAssertGreaterThan(color, 0) }
             }
         }
+    }
+
+    func testOversizedStampBypassesCacheWithoutEvictingSmallGlyphs() throws {
+        let pool = try ResourcePool(.init(cpuBytes: 8192, gpuBytes: 1 << 20, inFlight: 1))
+        let cache = GlyphAtlasCache(pool: pool)
+        let domain = UUID()
+        func stamp(_ side: Int) -> Stamp {
+            let key = StampKey(domain: domain, glyph: .init(font: .init(scope: .zero, instance: .zero), glyph: 1),
+                               linear: .init(Double(side), 0, 0, Double(side)), phase: .init(0, 0),
+                               raster: .nativeBitmap, aa: .automatic)
+            return cache.stamp(key) {
+                Stamp(box: .init(x: 0, y: 0, width: Double(side), height: Double(side)),
+                      pixels: Array(repeating: 255, count: side * side), color: false)
+            }
+        }
+        let small = stamp(16)
+        let before = pool.snapshot.cpuBytes
+        XCTAssertGreaterThan(before, 0)
+        XCTAssertNotEqual(stamp(40).id, stamp(40).id)
+        XCTAssertEqual(pool.snapshot.cpuBytes, before)
+        XCTAssertEqual(stamp(16).id, small.id)
+    }
+
+    func testNativeInstanceCacheRespectsPhaseAndLifetime() async throws {
+        let renderer = try MVGRenderer()
+        let list = try recordLine(text("office e\u{301} 中😀"), provider: CoreTextFontProvider())
+        func draw(_ x: Double) async throws -> ([UInt8], MVGFrameTrace) {
+            let trace = MVGFrameTrace()
+            let options = RenderOptions(canvas: canvas, pageToPixels: .init(translationX: x, y: 0.5),
+                                        region: canvas, textRasterization: .nativeBitmap)
+            let output = try await MVGFrameTrace.$current.withValue(trace) {
+                try await renderer.renderOutput(list, options: options)
+            }
+            return (pixels(output.texture), trace)
+        }
+        let first = try await draw(0.25)
+        let second = try await draw(0.25)
+        XCTAssertGreaterThan(first.1.instanceCounters.boundsQueries, 0)
+        XCTAssertEqual(second.1.instanceCounters.boundsQueries, 0)
+        XCTAssertGreaterThan(second.1.instanceCounters.positioned, 0)
+        XCTAssertGreaterThan(second.1.instanceCounters.buffered, 0)
+        XCTAssertTrue(first.0 == second.0)
+        XCTAssertTrue(stride(from: 0, to: first.0.count, by: 4).contains { first.0[$0] != first.0[$0 + 1] })
+        let shifted = try await draw(0.75)
+        XCTAssertEqual(shifted.1.instanceCounters.boundsQueries, 0)
+        XCTAssertEqual(shifted.1.instanceCounters.positioned, 0)
+        XCTAssertEqual(shifted.1.instanceCounters.buffered, 0)
+        XCTAssertFalse(first.0 == shifted.0)
+        await renderer.trim()
+        XCTAssertEqual(renderer.backend.pool.usage.resident, 0)
+        let rebuilt = try await draw(0.75)
+        XCTAssertGreaterThan(rebuilt.1.instanceCounters.boundsQueries, 0)
+        XCTAssertTrue(shifted.0 == rebuilt.0)
     }
 
     func testAtlasTilePhaseAndReuse() async throws {

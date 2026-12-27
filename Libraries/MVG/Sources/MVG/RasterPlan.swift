@@ -547,11 +547,7 @@ extension RasterPlan {
         for batch in batches {
             bytes += batch.encoding.storageBytes + batch.inputs.storageBytes
         }
-        for atlas in atlases {
-            let page = atlas.page
-            bytes += page.stamps.storageBytes + page.indices.storageBytes + page.instances.storageBytes
-            for stamp in page.stamps { bytes += stamp.pixels.storageBytes }
-        }
+        for atlas in atlases { bytes += atlas.page.storageBytes }
         for passes in effects.values {
             bytes += passes.storageBytes
             for pass in passes { bytes += pass.values.storageBytes }

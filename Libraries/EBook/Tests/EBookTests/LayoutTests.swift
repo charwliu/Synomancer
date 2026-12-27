@@ -1808,6 +1808,126 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testCachedBookGlyphsAndPhase() async throws {
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let system = SystemPageRenderer()
+        for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+            let layout: EBookLayout
+            if mode == "horizontal-tb" {
+                let book = try LayoutBook(["<p>office e\u{301} 中文 😀 café A\u{30A}x</p>"])
+                layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                    configuration: .init(viewport: CGSize(width: 420, height: 340),
+                                         appearance: .init(columns: .single, textBackend: .coreText)))
+            } else {
+                layout = try verticalProseLayout(mode)
+            }
+            let page = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 1.5))
+            let expected = try rgba(system.render(page))
+            let initial = try await rgba(engine.render(page))
+            assertFixedPixels(expected, initial, label: mode)
+            let trace = MVGFrameTrace()
+            let warm = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(page) }
+            XCTAssertTrue(try rgba(warm) == initial)
+            XCTAssertGreaterThan(trace.instanceCounters.buffered, 0, mode)
+            XCTAssertEqual(trace.instanceCounters.boundsQueries, 0, mode)
+            if mode == "horizontal-tb" {
+                XCTAssertTrue(stride(from: 0, to: initial.count, by: 4).contains {
+                    abs(Int(initial[$0]) - Int(initial[$0 + 2])) > 80
+                })
+            }
+        }
+    }
+
+    // Local, opt-in books. Never check the source archives into Fixtures.
+    @MainActor
+    func testRealBookWindowProfile() async throws {
+        let samples = [
+            ("English", "text/part0002.html"),
+            ("Chinese", "OEBPS/Text/part0011.xhtml")
+        ]
+        let directory = ProcessInfo.processInfo.environment["EBOOK_REAL_PROFILE_DIR"]
+        func source(_ name: String) -> URL? {
+            if let directory { return URL(fileURLWithPath: directory).appendingPathComponent(name + ".epub") }
+            return Bundle.module.url(forResource: name, withExtension: "epub", subdirectory: "Fixtures")
+        }
+        guard source("English") != nil else { throw XCTSkip("Supply the local EBOOK_REAL_PROFILE_DIR archives") }
+        for (name, path) in samples {
+            let url = try XCTUnwrap(source(name))
+            let book = FileLayoutBook(source: .archive(try Archive(file: url)), paths: [path])
+            try await profileBook(book, name: name)
+        }
+    }
+
+    @MainActor
+    private func profileBook(_ book: FileLayoutBook, name: String) async throws {
+        let chapter = try book.chapter(at: 0)
+        let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let size = CGSize(width: 1032, height: 1376)
+        #if os(iOS)
+        let screen = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first)
+        print("BookScreen native=\(screen.nativeBounds) points=\(screen.bounds) scale=\(screen.scale)")
+        XCTAssertEqual(min(screen.nativeBounds.width, screen.nativeBounds.height), size.width * 2)
+        XCTAssertEqual(max(screen.nativeBounds.width, screen.nativeBounds.height), size.height * 2)
+        XCTAssertEqual(screen.scale, 2)
+        #endif
+        func pages(scrolling: Bool) throws -> [EBookTextPageSnapshot] {
+            var appearance = LayoutAppearance(columns: .single, textBackend: .coreText)
+            if scrolling { appearance.flow = .scrolled }
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: size, appearance: appearance), imageDimensions: dimensions)
+            print("RealBook \(name) scroll=\(scrolling) pages=\(layout.pages.count) images=\(dimensions.count)")
+            XCTAssertGreaterThanOrEqual(layout.pages.count, 3)
+            return try (0..<3).map { index in
+                let input = EBookNativePage(layout: layout, index: index)
+                let result = try XCTUnwrap(scrolling ? EBookTextPageSnapshot(continuous: input, pixelsPerPoint: 2)
+                                                       : EBookTextPageSnapshot(input, pixelsPerPoint: 2))
+                print("RealBook \(name) index=\(index) range=\(String(describing: layout.logicalRange(onPage: index)))")
+                return result
+            }
+        }
+        let sheets = try pages(scrolling: false)
+        let scroll = try pages(scrolling: true)
+        let system = SystemPageRenderer()
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: engine)
+        func check(_ frame: EBookMetalWindow.Frame, _ kind: String, _ index: Int, reference: () throws -> CGImage) async throws {
+            let t = CACurrentMediaTime()
+            let image = try reference()
+            let cpu = (CACurrentMediaTime() - t) * 1000
+            let trace = MVGFrameTrace()
+            let start = CACurrentMediaTime()
+            let result = try await MVGFrameTrace.$current.withValue(trace) { try await window.display(frame) }
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            XCTAssertEqual(result.width, 2064)
+            XCTAssertEqual(result.height, 2752)
+            let times = trace.milliseconds
+            let counters = trace.counters
+            XCTAssertEqual(counters.submissions, trace.overflows.count + 1)
+            XCTAssertGreaterThan(times[.gpu] ?? 0, 0)
+            let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(times[$0] ?? 0)" }
+            let repeats = trace.instanceCounters
+            print("Book42 \(name) \(kind) index=\(index) total=\(elapsed) system=\(cpu) " + fields.joined(separator: " ")
+                  + " bytes=\(counters.atlasBytes) attempts=\(counters.submissions)"
+                  + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)")
+            let a = try rgba(image), b = try rgba(result)
+            assertFixedPixels(a, b, label: "\(name) \(kind) \(index)")
+        }
+        for (n, i) in [0,1,2,0,1,0,2,1,2,0,2,0,1].enumerated() {
+            try await check(.page(sheets[i]), n == 0 ? "first" : "turn", i) { try system.render(sheets[i]) }
+        }
+        for i in [0,1,2,3,2,1,0,3,1,2,1,0] {
+            let view = try EBookTextViewportSnapshot(pages: scroll, leadingOffset: CGFloat(i) * 370.25,
+                size: size, pixelsPerPoint: 2)
+            try await check(.viewport(view), "scroll", i) { try system.render(view) }
+        }
+        let usage = await engine.usage()
+        print("BookPeak \(name) cpu=\(usage.peakCPUBytes) gpu=\(usage.peakGPUBytes)")
+        await window.releaseResources().value
+        let drained = await engine.usage()
+        XCTAssertEqual(drained.cpuBytes + drained.gpuBytes + drained.inFlight, 0)
+    }
+
+    @MainActor
     func testRenderWindowLifetime() async throws {
         try await exerciseWindow(profile: false)
     }
@@ -1858,10 +1978,12 @@ extension LayoutTests {
             XCTAssertGreaterThan(values[.gpu] ?? 0, 0, "GPU timestamps unavailable")
             if kind == "first" { XCTAssertGreaterThan(counters.atlasBytes, 0) }
             if counters.atlasBytes == 0 { reused.insert(kind) }
-            XCTAssertGreaterThan(counters.hits + counters.misses, 0)
+            let instances = trace.instanceCounters
+            XCTAssertGreaterThan(counters.hits + counters.misses + instances.positioned, 0)
             let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(values[$0] ?? 0)" }
             print("EBook40 \(kind) system=\(systemMS) total=\(result.1) " + fields.joined(separator: " ")
                   + " hits=\(counters.hits) misses=\(counters.misses) bytes=\(counters.atlasBytes)"
+                  + " positioned=\(instances.positioned) buffered=\(instances.buffered) queries=\(instances.boundsQueries)"
                   + " attempts=\(counters.submissions) discarded=\(trace.discardedGPUTimeMS) masks=\(trace.overflows)")
             return result
         }

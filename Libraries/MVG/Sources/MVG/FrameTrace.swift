@@ -15,6 +15,7 @@ import os
         var retryGPU = 0.0
         var last = DispatchTime.now().uptimeNanoseconds
         var milliseconds = [Stage: Double]()
+        var positioned = 0, buffered = 0, boundsQueries = 0
         var hits = 0, misses = 0, atlasBytes = 0, submissions = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -56,6 +57,18 @@ import os
             $0.misses += misses
             $0.atlasBytes += bytes
         }
+    }
+
+    func instances(positioned: Int = 0, buffered: Int = 0, queries: Int = 0) {
+        state.withLock {
+            $0.positioned += positioned
+            $0.buffered += buffered
+            $0.boundsQueries += queries
+        }
+    }
+
+    public var instanceCounters: (positioned: Int, buffered: Int, boundsQueries: Int) {
+        state.withLock { ($0.positioned, $0.buffered, $0.boundsQueries) }
     }
 
     public var overflows: [UInt32] { state.withLock { $0.overflowMasks } }

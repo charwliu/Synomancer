@@ -16,7 +16,16 @@ private final class FontFace: @unchecked Sendable {
     private var conversions = 0
     var pathCount: Int { lock.withLock { conversions } }
 
-    init(_ font: CTFont) { self.font = font }
+    let metrics: FontMetrics
+
+    init(_ font: CTFont) {
+        self.font = font
+        let size = CTFontGetSize(font)
+        metrics = .init(unitsPerEm: Int(CTFontGetUnitsPerEm(font)),
+            ascent: abs(CTFontGetAscent(font)) / size, descent: abs(CTFontGetDescent(font)) / size,
+            leading: CTFontGetLeading(font) / size, capHeight: CTFontGetCapHeight(font) / size,
+            xHeight: CTFontGetXHeight(font) / size)
+    }
 
     private func checked(_ value: UInt32) throws -> CGGlyph {
         guard let glyph = CGGlyph(exactly: value), glyph != 0, glyph < CTFontGetGlyphCount(font)
@@ -87,13 +96,9 @@ private struct FrozenFonts: FontResources {
     }
 
     func face(_ id: FontID) throws -> GraphicsCore.FontFace {
-        let ct = try instance(id).font
-        let size = CTFontGetSize(ct)
-        let metrics = try GraphicsCore.FontMetrics(unitsPerEm: Int(CTFontGetUnitsPerEm(ct)),
-            ascent: abs(CTFontGetAscent(ct)) / size, descent: abs(CTFontGetDescent(ct)) / size,
-            leading: CTFontGetLeading(ct) / size, capHeight: CTFontGetCapHeight(ct) / size,
-            xHeight: CTFontGetXHeight(ct) / size)
-        return .init(id: id, metrics: metrics)
+        let m = try instance(id).metrics
+        return try .init(id: id, metrics: .init(unitsPerEm: m.unitsPerEm, ascent: m.ascent,
+            descent: m.descent, leading: m.leading, capHeight: m.capHeight, xHeight: m.xHeight))
     }
 
     func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
@@ -196,11 +201,7 @@ public final class CoreTextFontProvider: CoreTextFontBridge, @unchecked Sendable
     }
 
     public func metrics(for font: FontID) throws -> FontMetrics {
-        let ct = try face(font).font
-        let size = CTFontGetSize(ct)
-        return .init(unitsPerEm: Int(CTFontGetUnitsPerEm(ct)), ascent: abs(CTFontGetAscent(ct)) / size,
-                     descent: abs(CTFontGetDescent(ct)) / size, leading: CTFontGetLeading(ct) / size,
-                     capHeight: CTFontGetCapHeight(ct) / size, xHeight: CTFontGetXHeight(ct) / size)
+        try face(font).metrics
     }
 
     func font(_ id: FontID) throws -> CTFont { try face(id).font }
@@ -227,8 +228,9 @@ struct NativeGlyph {
     let bounds: Rect2D
     let color: Bool
 
+    let scale: CGFloat
+
     func draw(in context: CGContext) {
-        let scale = 1 / CTFontGetSize(font)
         context.scaleBy(x: scale, y: -scale)
         context.setShouldSmoothFonts(false)
         context.setFillColor(gray: 1, alpha: 1)
@@ -240,9 +242,13 @@ struct NativeGlyph {
 extension RecordedRun {
     var supportsNativeGlyphs: Bool { lease is FrozenFonts || CoreTextFonts.hasNativeFaces(lease) }
 
-    // Only the built-in bridge guarantees immutable font and bitmap
-    // identities across recordings. An external scope can span revisions.
-    var atlasDomain: UUID? { (lease as? FrozenFonts)?.domain }
+    // Both Core Text registries issue unique, immutable FontID instances.
+    // Other providers may reuse a scope across revisions, so keep them list-local.
+    private static let coreTextDomain = UUID()
+    var atlasDomain: UUID? {
+        if let frozen = lease as? FrozenFonts { return frozen.domain }
+        return CoreTextFonts.hasNativeFaces(lease) ? Self.coreTextDomain : nil
+    }
 
     func nativeGlyph(_ key: GlyphKey) throws -> NativeGlyph {
         guard var glyph = CGGlyph(exactly: key.glyph) else { throw MVGError.invalidResource }
@@ -260,6 +266,6 @@ extension RecordedRun {
         let bounds = CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, nil, 1)
         return NativeGlyph(font: font, glyph: glyph,
                            bounds: try GraphicsCG.rect(bounds.applying(CGAffineTransform(scaleX: scale, y: -scale))),
-                           color: CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs))
+                           color: CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs), scale: scale)
     }
 }
