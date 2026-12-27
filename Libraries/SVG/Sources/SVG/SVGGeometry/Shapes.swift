@@ -97,11 +97,11 @@ struct Shapes {
 
     struct Outline {
         let path: [PathElement2D]
-        var cornerRadii: Size2D? = nil
+        var roundedBox: (bounds: Rect2D, radii: Size2D)? = nil
     }
 
     /**
-     * @brief 生成当前元素的矢量路径和已钳制的矩形圆角半径。
+     * @brief 生成矢量路径，保留圆、椭圆和圆角矩形的解析包围盒与半径。
      * @param fontContext 图形属性使用字体相对单位时的求值环境。
      *
      * @return 预解析或按元素类型生成的路径，以及圆角矩形所用的半径。
@@ -135,7 +135,8 @@ struct Shapes {
             let x = try length("x", user.width) ?? 0, y = try length("y", user.height) ?? 0
             let corners = Size2D(width: min(rx, w / 2), height: min(ry, h / 2))
             let path = try Self.rounded(x, y, w, h, rx, ry)
-            return .init(path: path, cornerRadii: corners.width > 0 && corners.height > 0 ? corners : nil)
+            let bounds = Rect2D(origin: .init(x, y), size: .init(width: w, height: h))
+            return .init(path: path, roundedBox: corners.width > 0 && corners.height > 0 ? (bounds, corners) : nil)
         case "circle", "ellipse":
             let rx, ry: Double
             if node.name == "circle" {
@@ -145,15 +146,17 @@ struct Shapes {
                 (rx, ry) = try radii()
                 guard rx > 0, ry > 0 else { return .init(path: []) }
             }
-            let outline = try Self.rounded((length("cx", user.width) ?? 0) - rx,
-                                           (length("cy", user.height) ?? 0) - ry,
-                                           rx * 2, ry * 2, rx, ry)
+            let x = try (length("cx", user.width) ?? 0) - rx
+            let y = try (length("cy", user.height) ?? 0) - ry
+            let outline = try Self.rounded(x, y, rx * 2, ry * 2, rx, ry)
             // A fully rounded box has exactly four quarter curves. SVG starts
             // equivalent circle and ellipse paths at the rightmost vertex.
             guard outline.count == 6, case .cubic(_, _, let right) = outline[1] else {
                 throw SVGError.invalidGeometry
             }
-            return .init(path: [.move(right), outline[2], outline[3], outline[4], outline[1], .close])
+            let bounds = Rect2D(origin: .init(x, y), size: .init(width: rx * 2, height: ry * 2))
+            return .init(path: [.move(right), outline[2], outline[3], outline[4], outline[1], .close],
+                         roundedBox: (bounds, Size2D(width: rx, height: ry)))
         case "line":
             return try .init(path: [.move(Point2D(length("x1", user.width) ?? 0, length("y1", user.height) ?? 0)),
                                     .line(Point2D(length("x2", user.width) ?? 0, length("y2", user.height) ?? 0))])

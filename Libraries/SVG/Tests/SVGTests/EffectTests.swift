@@ -885,6 +885,33 @@ final class EffectTests: XCTestCase {
         XCTAssertEqual(maps.map(\.ty), [-35, 0])
     }
 
+    func testUseConicPatternUsesExactHostBounds() throws {
+        // Both ellipse projections have radius hypot(20, 48) = 52. The
+        // rounded rectangle adds the support of its inner 2 × 2 rectangle.
+        for (shape, matrix, rx, ry) in [
+            ("circle r='4'", "5 12 -12 5", 52.0, 52.0),
+            ("ellipse rx='4' ry='2'", "-5 12 24 10", 52, 52),
+            ("rect x='-5' y='-3' width='10' height='6' rx='4' ry='2'", "5 12 24 10", 81, 74),
+        ] {
+            let drawing = try scene("""
+            <pattern id="p" width=".25" height="1" patternContentUnits="objectBoundingBox">
+              <rect width=".125" height="1"/>
+            </pattern>
+            <defs><g id="motif">
+              <\(shape) transform="matrix(\(matrix) 100 90)" fill="none"/>
+              <rect x="90" y="80" width="20" height="20" fill="context-fill"/>
+            </g></defs>
+            <use href="#motif" fill="url(#p)"/>
+            """)
+            let maps = drawing.commands.compactMap { command -> Affine2D? in
+                guard case .pattern(_, _, _, _, let map) = command else { return nil }
+                return map
+            }
+            let map = try XCTUnwrap(maps.first)
+            XCTAssertEqual([map.a, map.d, map.tx, map.ty], [2 * rx, 2 * ry, 100 - rx, 90 - ry], shape)
+        }
+    }
+
     func testUsePatternPaintSharesHostBoundsAndPhase() throws {
         let drawing = try scene("""
         <pattern id="fill" width=".25" height=".5" patternContentUnits="objectBoundingBox">

@@ -860,7 +860,14 @@ final class SceneBuilder {
             segments -= path.count
             guard !path.isEmpty else { break }
             if let geometry {
-                try geometry.include(path, cachedBounds: measures[id]?.bounds, in: world)
+                // Cubic quarter arcs can overshoot the true conic after an axis mix.
+                // The host paint must use the geometric box, not the drawn approximation.
+                if let box = sizedShape?.roundedBox {
+                    try geometry.include(projectedRoundedBoxBounds(box.bounds, cornerRadii: box.radii,
+                                                                   halfWidth: 0, penToLocal: .identity, toReference: world))
+                } else {
+                    try geometry.include(path, cachedBounds: measures[id]?.bounds, in: world)
+                }
                 break
             }
             let measure: PathMeasure
@@ -870,14 +877,7 @@ final class SceneBuilder {
                 if node.geometry != nil { measures[id] = measure }
             }
             bounds = measure.bounds
-            var cornerRadii: Size2D?
-            if clipAncestor != nil {
-                if node.name == "circle" || node.name == "ellipse" {
-                    cornerRadii = .init(width: measure.bounds.size.width / 2, height: measure.bounds.size.height / 2)
-                } else {
-                    cornerRadii = sizedShape?.cornerRadii
-                }
-            }
+            let cornerRadii = clipAncestor == nil ? nil : sizedShape?.roundedBox?.radii
             if let cornerRadii {
                 fillProjection = .roundedBox(bounds: measure.bounds, cornerRadii: cornerRadii,
                                                halfWidth: 0, penToLocal: .identity)

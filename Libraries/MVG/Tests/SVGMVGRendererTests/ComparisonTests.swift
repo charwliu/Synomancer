@@ -1261,6 +1261,47 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testUseConicPatternMatchesExplicitPixels() async throws {
+        let windows = try [PixelRegion(x: 13, y: 20, width: 64, height: 50),
+                           PixelRegion(x: 43, y: 33, width: 76, height: 85)]
+        // The conics have projected radius 52. The inner rectangle adds
+        // 5 × 4 + 24 × 2 = 68 horizontally and 12 × 4 + 10 × 2 = 68 vertically.
+        for (name, shape, matrix, radius) in [
+            ("circle", "circle r='4'", "5 12 -12 5", 52),
+            ("ellipse", "ellipse rx='4' ry='2'", "-5 12 24 10", 52),
+            ("rounded", "rect x='-8' y='-4' width='16' height='8' rx='4' ry='2'", "5 12 24 10", 120),
+        ] {
+            let drawing = try scene("""
+            <svg width="128" height="128">
+              <defs>
+                <pattern id="p" width=".25" height="1" patternContentUnits="objectBoundingBox">
+                  <rect width=".125" height="1" fill="blue"/>
+                </pattern>
+                <g id="motif">
+                  <\(shape) transform="matrix(\(matrix) 64 64)" fill="none"/>
+                  <rect x="16" y="16" width="96" height="96" fill="context-fill"/>
+                </g>
+              </defs>
+              <use href="#motif" fill="url(#p)"/>
+            </svg>
+            """)
+            let quartz = try system(drawing, 128, 128)
+            let metal = try await compare(drawing, label: "use-\(name)-pattern", replayRegions: windows)
+            let period = radius / 2
+            let origin = 64 - radius
+            var expected = [UInt8](repeating: 0, count: 128 * 128 * 4)
+            for y in 16..<112 {
+                for x in 16..<112 where (x - origin) % period < period / 2 {
+                    let i = 4 * (y * 128 + x)
+                    expected[i + 2] = 255
+                    expected[i + 3] = 255
+                }
+            }
+            XCTAssertTrue(quartz == expected, "Quartz stripe coverage: \(name)")
+            XCTAssertTrue(metal == expected, "Metal stripe coverage: \(name)")
+        }
+    }
+
     func testAffineObjectBoxFilterMatchesExplicitPixels() async throws {
         let (cases, windows) = try affineBoxControls()
         for (name, shape, transform, unitRect, explicitRect, inside, outside) in cases {
