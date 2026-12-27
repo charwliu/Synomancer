@@ -3549,7 +3549,10 @@ public final class EBookLayout {
         #else
         var builder = EBookPageArtwork.Builder()
         #endif
-        if configuration.textBackend == .harfBuzz, !verticalProse, !pairedChapter,
+        // Continuation pages lack the figure itself. Keep its caption on the same
+        // outline path across page breaks to preserve fractional glyph positions.
+        let continuesCaption = page.continuedCaption != nil || (index > 0 && pages[index - 1].continuedCaption != nil)
+        if configuration.textBackend == .harfBuzz, !verticalProse, !pairedChapter, !continuesCaption,
            configuration.appearance.flow == .paginated, !containsTableOrInlineArtwork(onPage: index) {
             builder.positionedRuns = [:]
         }
