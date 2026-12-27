@@ -19,6 +19,18 @@ extension GraphicsCG {
     @_spi(Rendering) public static func strokeWithSquarePointCaps(
         _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin?
     ) throws -> CGPath? {
+        guard let parts = try squarePointStrokeParts(path, style: style, join: join) else { return nil }
+        let result = CGMutablePath()
+        result.addPath(parts.body)
+        result.addPath(parts.caps)
+        return result
+    }
+
+    /// Keep the two sets of contours available for renderers that can prove
+    /// they cover disjoint pixels. Otherwise fill them as a single winding path.
+    @_spi(Rendering) public static func squarePointStrokeParts(
+        _ path: CGPath, style: StrokeStyle, join: StrokeOutlineJoin?
+    ) throws -> (body: CGPath, caps: CGPath)? {
         let elements = try GraphicsCG.path(path)
         let caps = CGMutablePath()
         let radius = style.width / 2
@@ -72,10 +84,8 @@ extension GraphicsCG {
         guard unmodified > 0 else { return nil }
         remaining.append(contentsOf: elements[unmodified...])
         let centerline = try GraphicsCG.path(remaining)
-        let result = CGMutablePath()
-        if !centerline.isEmpty { result.addPath(try outlinedStroke(centerline, style: style, join: join, cap: .square)) }
-        result.addPath(caps)
-        return result
+        let body = centerline.isEmpty ? centerline : try outlinedStroke(centerline, style: style, join: join, cap: .square)
+        return (body, caps)
     }
 
     /// Expand an SVG join into an outline. Dash cuts precede the join pass

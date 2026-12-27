@@ -58,6 +58,7 @@ extension Planner {
         for (optional, stroke) in [(paint.fill, false), (paint.stroke, true)] {
             guard let brush = optional else { continue }
             let style = stroke ? paint.style : nil
+            var pointCaps: CGPath?
             let outline = try style.flatMap { style -> CGPath? in
                 let join = style.outlineJoin
                 let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
@@ -66,8 +67,15 @@ extension Planner {
                 guard let centerline = path.copy(using: &pen) else { throw SVGError.invalidGeometry }
                 let ink: CGPath
                 do {
-                    if cap == .square, let square = try GraphicsCG.strokeWithSquarePointCaps(centerline, style: style, join: join) {
-                        ink = square
+                    if cap == .square, let parts = try GraphicsCG.squarePointStrokeParts(centerline, style: style, join: join) {
+                        if parts.body.isEmpty {
+                            ink = parts.caps
+                        } else {
+                            var inverse = pen.inverted()
+                            guard let caps = parts.caps.copy(using: &inverse) else { throw SVGError.invalidGeometry }
+                            pointCaps = caps
+                            ink = parts.body
+                        }
                     } else if let join {
                         ink = try GraphicsCG.outlinedStroke(centerline, style: style, join: join, cap: cap)
                     } else {
@@ -82,6 +90,7 @@ extension Planner {
             }
             if outline?.isEmpty == true { continue }
             var bounds = (outline ?? path).boundingBoxOfPath
+            if let pointCaps { bounds = bounds.union(pointCaps.boundingBoxOfPath) }
             if let style, outline == nil {
                 let margin = style.width * style.miterLimit
                 bounds = bounds.insetBy(dx: -margin, dy: -margin)
@@ -109,9 +118,25 @@ extension Planner {
                 }
             default: throw SVGError.unsupported("brush")
             }
-            ops.append { ctx in
+            ops.append { [pointCaps] ctx in
                 ctx.saveGState()
                 ctx.addPath(outline ?? path)
+                if let pointCaps, !pointCaps.isEmpty, let outline {
+                    // Quartz can truncate edge coverage on a compound fill. Only
+                    // separate solid ink when even a shared edge pixel is excluded.
+                    switch brush {
+                    case .solid, .color:
+                        var ctm = ctx.ctm
+                        let guardBox = pointCaps.boundingBoxOfPath.applying(ctm).insetBy(dx: -1, dy: -1)
+                        if !guardBox.isInfinite, !guardBox.isNull,
+                           let body = outline.copy(using: &ctm),
+                           !body.intersects(CGPath(rect: guardBox, transform: nil), using: .winding) {
+                            ink(ctx)
+                        }
+                    default: break
+                    }
+                    ctx.addPath(pointCaps)
+                }
                 if let style, outline == nil {
                     if let fixed { ctx.concatenate(fixed.inverted()) }
                     ctx.setLineWidth(style.width)

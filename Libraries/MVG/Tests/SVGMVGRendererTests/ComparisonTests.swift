@@ -1407,10 +1407,47 @@ final class ComparisonTests: XCTestCase {
                 """)
                 let clipped = try await compare(clippedPolygon, label: label + "-clipped-polygon",
                                                 replayRegions: regions)
+                let quartzBare = try system(drawing("none"), 128, 100)
+                let quartzPolygon = try system(polygon, 128, 100)
+                let quartzClipped = try system(clippedPolygon, 128, 100)
                 for y in 53...67 {
                     let row = 4 * (y * 128 + 55)..<4 * (y * 128 + 73)
+                    XCTAssertEqual(quartzBare[row], quartzPolygon[row], "Quartz unclipped row \(y)")
+                    XCTAssertEqual(quartz[row], quartzClipped[row], "Quartz clipped row \(y)")
                     XCTAssertEqual(bare[row], reference[row], "unclipped row \(y)")
                     XCTAssertEqual(metal[row], clipped[row], "clipped row \(y)")
+                }
+                // A unit-high slice along (65,53) -> (71,61) forms
+                // a right triangle with base 3/4 at each of these corners.
+                let coverage = UInt8((255.0 * 3 / 8).rounded())
+                for (x, y) in [(65, 53), (68, 57)] {
+                    let start = 4 * (128 * y + x)
+                    for pixels in [quartz, quartzBare, quartzPolygon, quartzClipped, metal, bare] {
+                        XCTAssertEqual(Array(pixels[start..<start+4]), [0, 0, coverage, coverage])
+                    }
+                }
+                // Coincident ink belongs to a single stroke even at partial opacity.
+                let overlap = try scene("""
+                <svg width="128" height="100">
+                  <path d="M40 60 H88 M64 60 L64 60" fill="none" stroke="blue"
+                        stroke-width="10" stroke-opacity=".5" stroke-linecap="square"/>
+                </svg>
+                """)
+                let center = 4 * (128 * 60 + 64)
+                for pixels in [try system(overlap, 128, 100), try await compare(overlap, label: label + "-overlap")] {
+                    XCTAssertEqual(Array(pixels[center..<center+4]), [0, 0, 128, 128])
+                }
+                // A quarter-pixel gap still puts both contours in column 63.
+                // One fill covers 3/8 + 3/8, then applies stroke opacity once.
+                let adjacent = try scene("""
+                <svg width="128" height="100">
+                  <path d="M40 60 H58.375 M68.625 60 L68.625 60" fill="none" stroke="blue"
+                        stroke-width="10" stroke-opacity=".5" stroke-linecap="square"/>
+                </svg>
+                """)
+                let shared = 4 * (128 * 60 + 63)
+                for pixels in [try system(adjacent, 128, 100), try await compare(adjacent, label: label + "-adjacent")] {
+                    XCTAssertEqual(Array(pixels[shared..<shared+4]), [0, 0, 96, 96])
                 }
                 // The upper edge rises 4/3 per column. Its first two partial
                 // pixels in column 66 cover 1/6 and 5/6 of a blue pixel.
