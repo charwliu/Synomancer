@@ -1838,6 +1838,17 @@ extension LayoutTests {
         }
     }
 
+    #if FIXED_PAGE_QA
+    @MainActor
+    func testCaptureBookReview() async throws {
+        let capture = try ReviewCapture()
+        reviewCapture = capture
+        defer { reviewCapture = nil }
+        try await testRealBookWindowProfile()
+        try capture.publish()
+    }
+    #endif
+
     // Local, opt-in books. Never check the source archives into Fixtures.
     @MainActor
     func testRealBookWindowProfile() async throws {
@@ -1911,6 +1922,15 @@ extension LayoutTests {
                   + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)")
             let a = try rgba(image), b = try rgba(result)
             assertFixedPixels(a, b, label: "\(name) \(kind) \(index)")
+            #if FIXED_PAGE_QA
+            // Export only the dedicated review run, after both render timers have stopped.
+            if kind != "first", let capture = reviewCapture {
+                try autoreleasepool {
+                    try capture.save("\(name)-\(kind)-\(index)", image, result, a, b,
+                                     cpu: cpu, elapsed: elapsed, trace: trace)
+                }
+            }
+            #endif
         }
         for (n, i) in [0,1,2,0,1,0,2,1,2,0,2,0,1].enumerated() {
             try await check(.page(sheets[i]), n == 0 ? "first" : "turn", i) { try system.render(sheets[i]) }
@@ -3275,6 +3295,9 @@ extension LayoutTests {
 }
 
 final class LayoutTests: XCTestCase {
+    #if FIXED_PAGE_QA
+    @MainActor private var reviewCapture: ReviewCapture?
+    #endif
     func testSharedStyleShorthands() throws {
         let font = TestStyles.expand("font", value: "italic bold 20px/1.4 'A B', serif", pending: false)
         XCTAssertEqual(font["font-size"], "20px")
