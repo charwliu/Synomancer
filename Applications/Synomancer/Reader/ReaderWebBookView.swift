@@ -691,7 +691,8 @@ struct ReaderReflowBookView: View {
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .environment(\.addEbookSelectionToNote, excerptSelectionAction)
         .task {
-            let settings = await session.appearanceStore.load(for: book.generation)
+            let settings = await session.appearanceStore.load(for: book.generation,
+                                                              epub: book.format == .epub || edition != nil)
             guard !Task.isCancelled else { return }
             appearance = settings
             let restored = initialPosition == nil || initialPosition == book.location ? onPositionRestored : nil

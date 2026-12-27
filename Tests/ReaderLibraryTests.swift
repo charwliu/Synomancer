@@ -150,6 +150,13 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBCSSGradientColorSpaces(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-backends" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try await checkEPUBBackends(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-render" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -13731,6 +13738,42 @@ struct ReaderLibraryTests {
         try await awaitEvent("the closed revision receives a late result") { closing.finishedReads == 1 }
         precondition(closing.pendingRead(in: section) == nil && source.cancelled[closingRead] == true)
         print("Native chapter loading shared one read, preserved the surviving waiter, and ignored old success, failure and cancellation after replacement")
+    }
+
+    @MainActor
+    private static func checkEPUBBackends(in root: URL) async throws {
+        let file = try makeSpineSelectionEPUB(in: root)
+        let library = ReaderLibrary(root: root.appending(path: "Books"))
+        let book = try await library.importBook(from: file)
+        let session = EBookSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        let store = session.appearanceStore
+        var settings = await store.load(for: book.generation, epub: true)
+        precondition(settings.textBackend == .harfBuzz && settings.epubDrawingBackend == .metal)
+        store.save(.init(theme: .paper, columns: .single), for: book.generation)
+        settings = await store.load(for: book.generation, epub: true)
+        precondition(settings.theme == .paper && settings.columns == .single)
+        precondition(settings.textBackend == .harfBuzz && settings.epubDrawingBackend == .metal)
+        session.setViewport(CGSize(width: 480, height: 600))
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.ready && session.layout?.textBackend == .harfBuzz)
+        for backend in [ReaderWebAppearance.TextBackend.harfBuzz, .coreText, .harfBuzz] {
+            settings.textBackend = backend
+            session.applyAppearance(settings)
+            guard let layout = session.layout else { preconditionFailure("Missing layout") }
+            precondition(layout.textBackend == backend)
+            let presentation = session.presentation
+            for drawing in [ReaderWebAppearance.DrawingBackend.coreGraphics, .metal] {
+                settings.epubDrawingBackend = drawing
+                session.applyAppearance(settings)
+                precondition(session.epubDrawingBackend == drawing)
+                precondition(session.layout === layout && session.presentation == presentation)
+                let reopened = await ReaderWebAppearanceStore(library: library).load(for: book.generation, epub: true)
+                precondition(reopened == settings)
+            }
+        }
+        print("EPUB defaults, legacy settings, independent backend selection and persistence passed")
     }
 
     @MainActor

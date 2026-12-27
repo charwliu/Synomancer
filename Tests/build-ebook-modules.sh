@@ -42,9 +42,10 @@ build_ebook_modules() {
     build_reader_hb_dependencies "$out" "$@"
     ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" -lc++ -licucore)
     local package
-    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT GraphicsCoreHB CSS SwiftMath SVG SVGSystemRenderer; do
+    for module in GraphicsCore GraphicsCoreCG GraphicsCoreCT GraphicsCoreHB CSS SwiftMathCore SwiftMath SVG SVGSystemRenderer; do
         case "$module" in
             GraphicsCore*) package=GraphicsCore ;;
+            SwiftMath*) package=SwiftMath ;;
             SVG*) package=SVG ;;
             *) package="$module" ;;
         esac

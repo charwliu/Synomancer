@@ -23,7 +23,7 @@ struct ReaderWebAppearanceView: View {
         #if os(iOS)
         .scrollContentBackground(UIDevice.current.userInterfaceIdiom == .pad ? .hidden : .automatic)
         #endif
-        .frame(minWidth: 320, minHeight: fixed ? 100 : 430)
+        .frame(minWidth: 320, minHeight: fixed ? 230 : 475)
     }
 
     @ViewBuilder
@@ -45,6 +45,12 @@ struct ReaderWebAppearanceView: View {
         Picker("Text Layout", selection: $appearance.textBackend) {
             Text(verbatim: "Core Text").tag(ReaderWebAppearance.TextBackend.coreText)
             Text(verbatim: "HarfBuzz").tag(ReaderWebAppearance.TextBackend.harfBuzz)
+        }
+        if appearance.epubDrawingBackend != nil {
+            Picker("Page Renderer", selection: $appearance.epubDrawingBackend) {
+                Text(verbatim: "Metal").tag(Optional(ReaderWebAppearance.DrawingBackend.metal))
+                Text(verbatim: "Core Graphics").tag(Optional(ReaderWebAppearance.DrawingBackend.coreGraphics))
+            }
         }
         if fixed {
             if showsFixedSpreads {

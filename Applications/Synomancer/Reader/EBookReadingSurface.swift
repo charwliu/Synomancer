@@ -32,7 +32,10 @@ struct EBookPageBookmarks {
 }
 
 struct EBookReadingSurface: View {
-    @AppStorage("EBookMetalEnabled") private var metalEnabled = false
+    @AppStorage("EBookMetalEnabled") private var legacyMetalEnabled = false
+    private var metalEnabled: Bool {
+        session.epubDrawingBackend.map { $0 == .metal } ?? legacyMetalEnabled
+    }
     @State private var metalWindow = EBookMetalWindow()
     @State private var published: (request: MetalRequest, image: CGImage)?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
@@ -167,6 +170,9 @@ struct EBookReadingSurface: View {
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }
+            // The system surface underneath the overlay uses the same layout.
+            // A failed Metal request must never change the book's typesetter.
             metalWindow.invalidate()
             Self.renderLog.debug("System fallback generation \(metalWindow.generation) \(String(describing: error))")
         }

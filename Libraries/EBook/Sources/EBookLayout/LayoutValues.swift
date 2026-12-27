@@ -20,6 +20,13 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
         case harfBuzz
     }
 
+    public enum DrawingBackend: String, Codable, Sendable {
+        case metal, coreGraphics
+    }
+
+    /// Stored with the book preferences and removed before building layout cache keys.
+    public var epubDrawingBackend: DrawingBackend?
+
     // Missing in existing per-book settings. Canonicalize the default for cache equality.
     private var textLayoutBackend: TextBackend?
     public var textBackend: TextBackend {

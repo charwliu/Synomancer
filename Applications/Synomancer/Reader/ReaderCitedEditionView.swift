@@ -170,7 +170,8 @@ private struct ReaderCitedReflowView: View {
                 let derived: ReaderDerivedEPUB?
                 if case .epub(let edition) = source.content { derived = edition }
                 else { derived = nil }
-                let appearance = await session.appearanceStore.load(for: source.book.generation)
+                let appearance = await session.appearanceStore.load(for: source.book.generation,
+                                                                     epub: source.book.format == .epub || derived != nil)
                 guard !Task.isCancelled else { return }
                 await session.open(file: file, book: source.book, edition: derived, initialPosition: location,
                                    appearance: appearance, location: { _, _, _ in }, restored: nil, external: { _ in })

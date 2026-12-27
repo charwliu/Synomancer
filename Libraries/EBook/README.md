@@ -7,7 +7,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 - `EBook` 提供出版物、资源、导航和定位值类型，以及 `PublicationSource` 协议。内部的 EPUBCore 按需读取 OCF 资源，KindleCore 读取 PalmDB 记录、选择 MOBI6 或 KF8 版本并解码正文和索引。KindleKF8 与 KindleMOBI 重建章节，三种格式共用 EBookStyles 的 CSS、原文定位、章节解析和缓存。
 - `EBookSystemRenderer` 提供同步 Core Graphics 绘制，负责正文、固定页、表格和标注的合成。
 - `EBookRenderer` 接受注入的绘制操作，协调显示单元、取消和后端回退，无需链接 Metal。
-- `EBookMVGRenderer` 提供固定页文字与图形、缩放面板、带 Ruby、装饰块、浮图、跨栏图文或表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的实验性 Metal 绘制入口，与系统后端消费同一份快照。阅读器默认使用系统绘制。
+- `EBookMVGRenderer` 提供固定页文字与图形、缩放面板、带 Ruby、装饰块、浮图、跨栏图文或表格的横排正文、含行内图片、公式、注音、纵中横、横排块和表格的竖排单页、横排、竖排及横竖混排正文的跨章双页和连续滚动视口（横排和竖排的跨章双页及连续滚动均支持普通表格与独立滚动表格）的 Metal 绘制入口，与系统后端消费同一份快照。EPUB 阅读器默认优先使用 Metal。
 - `BookCompression` 提供共享的 zlib 和原始 DEFLATE 解压。整段解压要求输入完全消耗，前缀解压返回实际消耗的字节数，供 PDF 内联图像等使用。
 
 应用通过 `@_spi(Reader)` 接入格式解析和章节加载。该过渡接口不属于冻结的公开 API。文件授权、书库错误提示和封面缩略图策略由宿主处理。Reader 负责打开分发、视图呈现和交互。内部模块 [EBookLayout](Sources/EBookLayout/EBookLayout.swift) 提供排版、原文与页面几何映射，以及系统绘制所需的排版片段。当前包尚未提供完整的文档打开入口。
@@ -38,7 +38,7 @@ Tests/verify-hb-renderers.sh release
 
 ### 双后端产品
 
-使用原有 `EBook` 产品时，通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。默认值和旧版阅读设置均使用 `.coreText`。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
+使用原有 `EBook` 产品时，通过 `LayoutAppearance(textBackend: .harfBuzz)` 或 `configuration.textBackend = .harfBuzz` 选择 GraphicsCoreHB。库的默认值为 `.coreText`，EPUB 阅读器加载偏好时单独应用下述默认值。切换后用新配置重建布局，按章节逻辑位置或 CFI 恢复阅读位置。排版后端与系统、MVG 绘制后端可独立选择。
 
 选择 HB 后，流式正文、固定页文本框、表格、横竖混排块、浮动图注、跨栏插图、Ruby 和纵中横共用 HB 排版和命中几何。浮动区域由 HB 路径排版避让。HBSystemFonts 直接扫描可读的系统及用户字体目录，缓存 OpenType 字体和 TTC/OTC 集合成员，按语言与完整字素选择缺字回退字体。EPUB 内嵌字体只在当前排版中使用。HB 路径自行解析字体与段落样式，不调用 Core Text 匹配字体或排版。沙盒不可读的字体无法参与匹配。复杂页面可能使用系统绘制器，绘制器沿用已排好的字形。可通过 `layout.textBackend` 或 `line.textBackend` 查询实际后端。
 
@@ -50,9 +50,11 @@ Synomancer 重新打开 PDF 后，按页、按行匹配选区与弯曲字形轮�
 
 对于允许复制且未加密的 PDF，阅读器在逐页索引之外补查涉及曲线文字页的跨页短语。连续的中日韩文字在页界直接拼接，其他文字按空白分隔。空白页会中断匹配。跨页结果列在命中起始页。
 
-## 阅读窗口内部对照
+## EPUB 阅读窗口
 
-Mac 和 iPad 使用同一个启动参数 `-EBookMetalEnabled YES`。省略该参数时走系统绘制，排版后端不变。
+在阅读外观的“文字排版引擎”中选择 HarfBuzz 或 Core Text，在“页面绘制引擎”中选择 Metal 或 Core Graphics。两项偏好按书保存。新 EPUB 和缺少绘制偏好的旧记录使用 HarfBuzz + Metal，保留原字号、主题等设置。旧版把 Core Text 作为缺省值省略，因此无法区分过去手动选过 Core Text 的记录。新版明确选择的 Core Text 会随绘制偏好一起保留。
+
+仅切换绘制引擎时沿用当前分页、选区和阅读位置。Metal 设备不可用、预算不足或页面不受支持时，系统用同一份布局绘制。HarfBuzz 页面不会因此重新用 Core Text 排版。旧的 `EBookMetalEnabled` 开关只影响未采用 EPUB 绘制偏好的阅读入口。
 调试日志按 `EBookRenderer` 类别记录发布代次和回退原因。观察选区或高亮时应确认实际绘制路径。
 窗口先显示原生内容，完成整页、整组或整区合成后才采用读回图像。拖动、缩放和阅读光标显示期间可保留原生内容。
 目前不建议用该入口评估直接纹理呈现的帧率。
@@ -92,6 +94,7 @@ xcodebuild -scheme EBook-Package -destination 'platform=iOS Simulator,name=iPad 
 ```sh
 python3 Tests/verify-shared-contracts.py
 bash Tests/run-reader-library-tests.sh --ebook-containers
+bash Tests/run-reader-library-tests.sh --epub-backends
 bash Tests/run-reader-library-tests.sh --epub-render
 bash Tests/run-reader-library-tests.sh --epub-chapters
 bash Tests/run-reader-library-tests.sh --epub-links

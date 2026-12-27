@@ -170,6 +170,7 @@ final class EBookSession: ReaderReflowSession {
     #endif
     private var openingSection: Int?
     private var appearance = ReaderWebAppearance()
+    private(set) var epubDrawingBackend: ReaderWebAppearance.DrawingBackend?
     private var fixedMagnification: CGFloat = 1
     private var zoomFocus: CGPoint?
     private var companionChapter: EBookChapter?
@@ -369,7 +370,8 @@ final class EBookSession: ReaderReflowSession {
         self.book = book
         let id = sessionID
         revision = edition?.file.fingerprint ?? book.id
-        self.appearance = appearance
+        self.appearance = appearance.layoutSettings
+        epubDrawingBackend = appearance.epubDrawingBackend
         updateLocation = location
         didRestorePosition = restored
         openExternal = external
@@ -2920,7 +2922,13 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func applyAppearance(_ settings: ReaderWebAppearance) {
-        guard let book, appearance != settings else { return }
+        guard let book else { return }
+        let layoutSettings = settings.layoutSettings
+        guard appearance != layoutSettings || epubDrawingBackend != settings.epubDrawingBackend else { return }
+        epubDrawingBackend = settings.epubDrawingBackend
+        if !readOnly { appearanceStore.save(settings, for: book.generation) }
+        // A renderer switch keeps the live layout, selection, caches and pending navigation.
+        guard appearance != layoutSettings else { return }
         let wasReadingPanels = isReadingPanels
         if fixed, settings.columns != appearance.columns || settings.fixedZoom != appearance.fixedZoom {
             retainVisibleFixedPanFocus()
@@ -2932,9 +2940,8 @@ final class EBookSession: ReaderReflowSession {
             address?.spreadRegion = nil
         }
         zoomFocus = nil
-        appearance = settings
+        appearance = layoutSettings
         cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
-        if !readOnly { appearanceStore.save(settings, for: book.generation) }
         if !restorePendingJumpOrigin() { rebuild() }
         if wasReadingPanels, !isReadingPanels { recordGuideExit() }
     }

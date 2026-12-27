@@ -4,6 +4,24 @@ import Observation
 
 typealias ReaderWebAppearance = LayoutAppearance
 
+extension ReaderWebAppearance {
+    /// Legacy records omit both the old default (Core Text) and the drawing
+    /// preference. Once saved, a drawing choice distinguishes explicit Core Text.
+    func resolvedForEPUB() -> Self {
+        guard epubDrawingBackend == nil else { return self }
+        var result = self
+        result.textBackend = .harfBuzz
+        result.epubDrawingBackend = .metal
+        return result
+    }
+
+    var layoutSettings: Self {
+        var copy = self
+        copy.epubDrawingBackend = nil
+        return copy
+    }
+}
+
 @MainActor
 @Observable
 final class ReaderWebAppearanceStore {
@@ -27,7 +45,12 @@ final class ReaderWebAppearanceStore {
         self.library = library
     }
 
-    func load(for book: ReaderBookGeneration) async -> ReaderWebAppearance {
+    func load(for book: ReaderBookGeneration, epub: Bool = false) async -> ReaderWebAppearance {
+        let settings = await storedAppearance(for: book)
+        return epub ? settings.resolvedForEPUB() : settings.layoutSettings
+    }
+
+    private func storedAppearance(for book: ReaderBookGeneration) async -> ReaderWebAppearance {
         do {
             let key = Key(directory: try await library.webAppearanceDirectory(), book: book)
             try Task.checkCancellation()

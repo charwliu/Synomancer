@@ -4451,6 +4451,35 @@ extension LayoutTests {
                           label: "HB fractional baselines")
     }
 
+    @MainActor
+    func testHBMetalFailureKeepsLayoutAndSystemPixels() async throws {
+        let book = try LayoutBook(["<p>HarfBuzz 中文 العربية</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: CGSize(width: 480, height: 320),
+                                 appearance: .init(columns: .single, textBackend: .harfBuzz)))
+        let page = EBookNativePage(layout: layout, index: 0)
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
+        let system = SystemPageRenderer()
+        let expected = try rgba(system.render(snapshot))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let budget = try MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)
+        let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device, budget: budget))
+        let window = EBookMetalWindow(renderer: metal)
+        do {
+            _ = try await window.display(.page(snapshot))
+            XCTFail("Expected Metal budget exhaustion")
+        } catch {
+            guard case .fallback(.budget) = window.path else { return XCTFail("Unexpected error: \(error)") }
+        }
+        let renderer = EBookTextPageRenderer(system: { try system.render($0) },
+                                             mvg: { _ in throw EBookFallbackReason.unsupported })
+        let recovered = try await renderer.render(snapshot)
+        guard case .fallback(.unsupported) = recovered.path else { return XCTFail("Expected system drawing") }
+        XCTAssertTrue(try rgba(recovered.output) == expected)
+        XCTAssertEqual(layout.textBackend, .harfBuzz)
+        XCTAssertTrue(layout.pages[0].columns.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
+    }
+
     func testHBArabicPDFSearch() throws {
         let word = "العربية"
         let book = try LayoutBook(["<p>Latin \(word)</p>"])
