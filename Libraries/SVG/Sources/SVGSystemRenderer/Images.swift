@@ -178,14 +178,10 @@ extension Planner {
         // At 1:1 only an integral, axis-aligned frame can bypass both
         // linear interpolation and fractional edge coverage.
         if fx == 1 && fy == 1 && aligned && bounds == bounds.integral { return false }
-        // A shear can widen an inverse footprint even when the texel
-        // loses neither area nor edge length in device space.
+        // Match Metal's texel-center rule at every reduction ratio.
+        // Quartz otherwise switches to area averaging beyond 2:1.
         let areaScale = abs(map.a * map.d - map.b * map.c)
-        let preservesTexel = areaScale >= 1 && hypot(map.a, map.b) >= 1 && hypot(map.c, map.d) >= 1
-        // Each axis uses two neighboring texels. Leave stronger
-        // minification to Quartz unless the apparent spread is shear.
-        guard (fx <= 4 && fy <= 4) || preservesTexel,
-              areaScale > 0, areaScale.isFinite, fx.isFinite, fy.isFinite,
+        guard areaScale > 0, areaScale.isFinite, fx.isFinite, fy.isFinite,
               inverse.tx.isFinite, inverse.ty.isFinite else { return false }
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
         guard let w = Int(exactly: pixels.width), let h = Int(exactly: pixels.height),

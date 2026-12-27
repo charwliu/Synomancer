@@ -1416,6 +1416,24 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testThreeToOneImageReduction() async throws {
+        // A single destination center on a reduced axis maps exactly to
+        // the middle texel of the three. The central texel is transparent.
+        for (w, h, samples) in [
+            (1, 3, [0,192,0,192, 0,0,0,0, 160,160,160,160]),
+            (3, 1, [255,255,0,255, 0,0,0,0, 96,0,96,96]),
+            (1, 1, [0,0,0,0])
+        ] {
+            var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+            for i in samples.indices {
+                let pixel = (8 + i / 4 / w) * 48 + 8 + i / 4 % w
+                expected[pixel * 4 + i % 4] = UInt8(samples[i])
+            }
+            let frame = "x='8' y='8' width='\(w)' height='\(h)'"
+            try await checkImagePlacement(frame, bitmap: "data:image/png;base64,\(Self.samplingPNG)", expected: expected)
+        }
+    }
+
     func testReducedImage() async throws {
         for (width, height) in [(1, 2), (2, 1), (1, 1)] {
             for shift in [0.0, 0.125] {
@@ -1461,6 +1479,10 @@ final class ComparisonTests: XCTestCase {
                 }
             }
         }
+        try await checkImagePlacement(frame, bitmap: bitmap, expected: expected)
+    }
+
+    private func checkImagePlacement(_ frame: String, bitmap: String, expected: [UInt8]) async throws {
         let placement = "\(frame) preserveAspectRatio='none' href='\(bitmap)'"
         for filtered in [false, true] {
             let label = "\(frame)-\(filtered)"
