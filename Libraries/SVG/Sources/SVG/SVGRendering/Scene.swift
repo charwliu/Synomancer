@@ -217,6 +217,7 @@ final class SceneBuilder {
         /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
         var useGeometry: UseGeometry?
+        var measuringPaintBox = false
         // Nested origin probes and the paint pass visit the same instance tree.
         // Keep empty results too, so nested empty groups cannot double the work.
         var originBoxes: [SVGInstance: Rect2D?] = [:]
@@ -617,20 +618,37 @@ final class SceneBuilder {
             }
             stack[index].usePaints = bindings
         }
-        // A descendant's pivot can depend on a host paint before the host box
-        // exists. Forward the source now, without recursively measuring the use.
-        if needsBounds || output.useGeometry != nil {
-            install(nil, measuring: true)
-            if output.useGeometry != nil { return }
+        // Origin probes need the host fill box too. While obtaining that box,
+        // forward nested sources without recursively expanding use measurements.
+        guard needsBounds, !output.measuringPaintBox else {
+            install(nil, measuring: output.measuringPaintBox)
+            return
         }
-        let bounds = try needsBounds ? measureUse(target, host: host) : nil
+        install(nil, measuring: true)
+        var bounds = try measureUse(target, host: host)
+        if let box = bounds, box.size.width > 0, box.size.height > 0,
+           sources.keys.contains(where: { bindings[$0]?.probedEmptyBox == true }) {
+            // A line may have borrowed an empty recipient box for its pivot.
+            // Recompute the host geometry once with the union available.
+            install(box, measuring: false)
+            bounds = try measureUse(target, host: host)
+        }
         install(bounds, measuring: false)
     }
 
     private func measureUse(_ target: Int, host: Frame) throws -> Rect2D? {
-        let geometry = try UseGeometry(toScene: Geometry64.compose(output.toScene, host.world))
+        let previous = output.useGeometry
+        let geometry = try UseGeometry(toScene: Geometry64.compose(previous?.toScene ?? output.toScene, host.world))
+        // Provisional pivots are valid only within this fill-box traversal.
+        let origins = output.originBoxes
+        output.originBoxes = [:]
+        output.measuringPaintBox = true
         output.useGeometry = geometry
-        defer { output.useGeometry = nil }
+        defer {
+            output.useGeometry = previous
+            output.measuringPaintBox = false
+            output.originBoxes = origins
+        }
         // Keep the host on the same ancestry stack so style inheritance,
         // viewport overrides and reference cycles follow normal traversal.
         let depth = stack.count

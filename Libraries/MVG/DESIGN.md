@@ -3346,3 +3346,24 @@ HarfBuzz 的系统与 Metal 后端各跑 1,679 例，13,432 条结果与第 205 
 每组 825 例严格检查通过，171 张重绘参考图摘要不变。上述对象框图案用例仍与
 固定 PNG 不同，独立等价图对照通过。每后端固定图差异仍为 Core Text 92 例、
 HarfBuzz 94 例，Core Text 环境仍缺 NotoColorEmoji.ttf。
+
+### 第二百零七阶段 · 水平线上下文画刷的描边参考盒
+
+复核固定图差异时，`painting/context/with-pattern-objectBoundingBox-in-use.svg`
+的等价像素对照仍通过。另构造[宿主填充框有面积、接收线段高度为零](../SVG/DESIGN.md#mvg-第二百零七阶段-退化线段与宿主画刷)
+的嵌套实例，外层填色经内层描边转发。对象框渐变和图案各检查外层与内层
+`stroke-box` 两倍缩放。原先两个后端彼此一致，但在四组场景中都未通过手算整图。
+
+`testContextStrokeLineOrigin` 在 128×96 透明画布上逐字节核对不透明红色矩形
+[40,72) × [28,44)，同时比较 Metal 局部重放与整图裁切。SVG 场景测试另对
+路径自身缩放后的图案矩阵做数值断言，避免纯色平铺掩盖图案原点或比例偏差。
+
+以 `5b441c91` 加本阶段代码和测试独立验证，排除并行的 Metal 提交统计改动。
+macOS 与 iPad 模拟器各通过 221 项 SVG 测试，四组手算 RGBA 和局部重放差值均为零。
+iPad 模拟器通过 29 项专项。macOS 默认 MVG 共 334 项，零失败，跳过 6 项，
+其中 3 项 tiger 另行通过，resvg 单独运行，Paris 与 Noto Serif CJK 可变字体未提供。
+
+两端各跑 Core Text 和 HarfBuzz，系统与 Metal 每后端各 1,679 例。13,432 条记录与
+第 206 阶段逐项一致，每组 825 个严格用例通过，171 张重绘图摘要不变。每后端
+Core Text 保留 92 个差异、HarfBuzz 保留 94 个差异，其中滤镜均占 53 个。
+Core Text 环境缺少 NotoColorEmoji.ttf。未调整参考图和阈值。

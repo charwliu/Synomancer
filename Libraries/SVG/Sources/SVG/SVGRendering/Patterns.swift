@@ -46,6 +46,7 @@ final class UsePaintBinding {
     let space: EffectSpace
     let world: Affine2D
     let measuring: Bool
+    var probedEmptyBox = false
     var paint: PaintBinding?
 
     init(source: Source, style: CSSComputedStyle, space: EffectSpace, world: Affine2D, measuring: Bool) {
@@ -214,6 +215,9 @@ extension SceneBuilder {
         if let cached = binding.paint {
             paint = cached
         } else {
+            if let probe, probe.size.width == 0 || probe.size.height == 0 {
+                binding.probedEmptyBox = true
+            }
             let space = probe.map { EffectSpace(bounds: $0, viewport: binding.space.viewport) } ?? binding.space
             switch binding.source {
             case .pattern(let ref): paint = try resolvePattern(ref, style: binding.style, in: space)

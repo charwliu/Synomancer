@@ -939,6 +939,34 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testContextStrokeLineOrigin() throws {
+        let drawing = try scene("""
+        <pattern id="p" width="1" height="1" patternContentUnits="objectBoundingBox">
+          <rect width="1" height="1" fill="red" stroke="none"/>
+        </pattern>
+        <defs>
+          <path id="line" d="M40 32 H56" fill="none" stroke="context-fill" stroke-width="8"
+                transform-box="stroke-box" transform="scale(2)"/>
+          <g id="pair">
+            <use href="#line" fill="context-fill"/>
+            <rect x="44" y="40" width="8" height="8" fill="none"/>
+          </g>
+        </defs>
+        <use href="#pair" fill="url(#p)"/>
+        <use href="#line" x="80" fill="url(#p)"/>
+        """)
+        let maps = drawing.commands.compactMap { command -> Affine2D? in
+            guard case .pattern(_, _, _, _, let placement) = command else { return nil }
+            return placement
+        }
+        // Only the pair has a nonempty host. Scaling about (40,28) moves the
+        // centerline to y=36. The host union [40,72] × [36,48] maps back to
+        // [40,56] × [32,38] in the line's local coordinates.
+        XCTAssertEqual(maps.count, 1)
+        let map = try XCTUnwrap(maps.first)
+        XCTAssertEqual([map.a, map.d, map.tx, map.ty], [16, 6, 40, 32])
+    }
+
     func testUsePatternPaintSharesHostBoundsAndPhase() throws {
         let drawing = try scene("""
         <pattern id="fill" width=".25" height=".5" patternContentUnits="objectBoundingBox">

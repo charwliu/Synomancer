@@ -1261,6 +1261,46 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testContextStrokeLineOrigin() async throws {
+        // The second, unpainted rectangle gives the host height, even though
+        // the recipient line alone has an empty object bounding box.
+        for paint in ["g", "p"] {
+            for onHost in [true, false] {
+                let pivot = "transform-box='stroke-box' transform='scale(2)'"
+                let drawing = try scene("""
+                <svg width="128" height="96">
+                  <defs>
+                    <linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
+                    <pattern id="p" width="1" height="1" patternContentUnits="objectBoundingBox">
+                      <rect width="1" height="1" fill="red" stroke="none"/>
+                    </pattern>
+                    <g id="target">
+                      <line x1="40" y1="32" x2="56" y2="32" stroke="context-stroke" stroke-width="8"/>
+                      <rect x="44" y="40" width="8" height="8" fill="none" stroke="none"/>
+                    </g>
+                    <use id="relay" href="#target" stroke="context-fill" \(onHost ? "" : pivot)/>
+                  </defs>
+                  <use href="#relay" fill="url(#\(paint))" \(onHost ? pivot : "")/>
+                </svg>
+                """)
+                // Butt caps, pivot (40,28), scaled centerline y=36 and width 16.
+                var expected = [UInt8](repeating: 0, count: 128 * 96 * 4)
+                for y in 28..<44 {
+                    for x in 40..<72 {
+                        let i = 4 * (128 * y + x)
+                        expected[i] = 255
+                        expected[i + 3] = 255
+                    }
+                }
+                let label = "line-\(paint)-host-\(onHost)"
+                let quartz = try system(drawing, 128, 96)
+                let metal = try await compare(drawing, label: label)
+                XCTAssertTrue(quartz == expected, "Quartz \(label)")
+                XCTAssertTrue(metal == expected, "Metal \(label)")
+            }
+        }
+    }
+
     func testContextStrokeOrigin() async throws {
         // The pen comes from the host, but its width belongs to the referenced rect.
         for (name, hostPaint, channel, onHost, pen) in [
