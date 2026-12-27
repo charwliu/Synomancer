@@ -52,6 +52,41 @@ import EBookLayout
     public let crop: CGRect
     public var pixelsPerPoint: CGFloat { viewport.pixelsPerPoint }
 
+    /// Stack consecutive captured pages in reading order. The offset is measured from
+    /// the first crop's leading edge, even when a whole page contains only a horizontal inset.
+    public init(pages: [EBookTextPageSnapshot], leadingOffset: CGFloat, size: CGSize,
+                pixelsPerPoint: CGFloat = 1) throws {
+        guard let mode = pages.first?.writingMode, leadingOffset.isFinite else {
+            throw EBookError.invalidConfiguration
+        }
+        var cursor: CGFloat = 0
+        var placements: [Placement] = []
+        placements.reserveCapacity(pages.count)
+        for page in pages {
+            try Task.checkCancellation()
+            let crop = page.crop
+            let origin: CGPoint
+            switch mode {
+            case .horizontal:
+                origin = CGPoint(x: -crop.minX, y: cursor - crop.minY)
+                cursor += crop.height
+            case .verticalLeftToRight:
+                origin = CGPoint(x: cursor - crop.minX, y: -crop.minY)
+                cursor += crop.width
+            case .verticalRightToLeft:
+                origin = CGPoint(x: -cursor - crop.maxX, y: -crop.minY)
+                cursor += crop.width
+            }
+            placements.append(Placement(page: page, origin: origin))
+        }
+        let start: CGPoint = switch mode {
+        case .horizontal: CGPoint(x: 0, y: leadingOffset)
+        case .verticalLeftToRight: CGPoint(x: leadingOffset, y: 0)
+        case .verticalRightToLeft: CGPoint(x: -leadingOffset - size.width, y: 0)
+        }
+        try self.init(placements: placements, viewport: CGRect(origin: start, size: size), pixelsPerPoint: pixelsPerPoint)
+    }
+
     /// Pass all pages that can enter this visible region, in reading order.
     /// The input page crops must not overlap along the scroll axis.
     public init(placements: [Placement], viewport: CGRect, pixelsPerPoint: CGFloat = 1) throws {

@@ -1883,6 +1883,11 @@ public final class EBookLayout {
         guard index == pages.count - 1, page.fixedDrawing == nil, page.image == nil else { return sheet }
         var content = page.table?.frame ?? .null
         for column in page.columns {
+            // A short horizontal line still occupies its entire fitted block in the vertical stack.
+            if mode != .horizontal, writingMode == mode, !text.horizontalBlocks.isEmpty,
+               column.lines.first?.mode == .horizontal {
+                content = content.union(column.bounds.applying(column.transform).intersection(column.clipInPage ?? sheet))
+            }
             for line in column.lines {
                 let frame = line.bounds.applying(column.transform)
                 content = content.union(frame.intersection(column.clipInPage ?? sheet))
