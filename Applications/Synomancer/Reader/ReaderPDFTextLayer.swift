@@ -19,16 +19,10 @@ struct ReaderPDFInsertedPages {
         let view: String
     }
 
-    fileprivate struct OutlineLink {
-        let target: Int
-        let view: String
-    }
-
     private var fields: [Int: [Name]] = [:]
     fileprivate private(set) var links: [Int: [Link]] = [:]
-    fileprivate private(set) var outlineLinks: [IndexPath: OutlineLink] = [:]
 
-    fileprivate var hasDestinationsToRestore: Bool { !links.isEmpty || !outlineLinks.isEmpty }
+    fileprivate var hasDestinationsToRestore: Bool { !links.isEmpty }
 
     init() {}
 
@@ -61,10 +55,6 @@ struct ReaderPDFInsertedPages {
                                                   includingFit: false)
             if !destinations.isEmpty { links[index] = destinations }
         }
-    }
-
-    mutating func recordOutline(at path: IndexPath, target: Int, view: String) {
-        outlineLinks[path] = OutlineLink(target: target, view: view)
     }
 
     func name(on page: Int, at index: Int, bounds: CGRect) -> String? {
@@ -513,7 +503,6 @@ enum ReaderPDFExportData {
             output.normalizePDFKitAnnotations()
         }
         if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
-        if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
         let result = output.hasChanges ? try output.finish() : bytes
         if let calculation {
@@ -2972,38 +2961,6 @@ private struct IncrementalPDF {
                 appended[pages[index].reference] = serialize(fields)
             }
         }
-    }
-
-    fileprivate mutating func restoreMergedOutlineLinks(_ links: [IndexPath: ReaderPDFInsertedPages.OutlineLink]) throws {
-        guard let root = trailer["Root"], let outline = try dictionary(root)["Outlines"],
-              let first = try dictionary(outline)["First"] else { throw ReaderFailure.unsupportedPDFEdit }
-        let pages = try pages()
-        var remaining = links
-        var visited = Set<PDFObjectReference>()
-        var work = [(first: first, parent: IndexPath())]
-        while let level = work.popLast() {
-            try Task.checkCancellation()
-            var current: PDFValue? = level.first
-            var index = 0
-            while let entry = current {
-                guard case .reference(let reference) = entry.kind, visited.insert(reference).inserted
-                else { throw ReaderFailure.unsupportedPDFEdit }
-                let path = level.parent.appending(index)
-                let fields = try dictionary(entry)
-                if let nextLevel = fields["First"] { work.append((nextLevel, path)) }
-                current = fields["Next"]
-                index += 1
-                guard let link = remaining.removeValue(forKey: path) else { continue }
-                guard pages.indices.contains(link.target), let destination = fields["Dest"],
-                      case .array(let coordinates) = try resolved(destination).kind,
-                      let first = coordinates.first, case .reference(let target) = first.kind,
-                      target == pages[link.target].reference else { throw ReaderFailure.unsupportedPDFEdit }
-                var updated = fields.mapValues(raw)
-                updated["Dest"] = Data("[\(target.token) \(link.view)]".utf8)
-                appended[reference] = serialize(updated)
-            }
-        }
-        guard remaining.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
     static func appearanceBytes(_ name: String) -> [UInt8]? {

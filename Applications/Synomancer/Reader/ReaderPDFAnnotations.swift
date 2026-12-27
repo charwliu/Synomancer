@@ -1838,6 +1838,9 @@ enum ReaderPDFAnnotations {
         candidate.createdAt = mark.createdAt
         candidate.modifiedAt = mark.modifiedAt
         candidate.author = mark.author
+        candidate.completed = mark.completed
+        candidate.reviewer = mark.reviewer
+        candidate.reviewedAt = mark.reviewedAt
         guard candidate == mark else { return nil }
         return .init(page: page, original: record, identifier: mark.id, delta: delta,
                      comment: old.contents == mark.contents ? nil : mark.contents,

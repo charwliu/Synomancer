@@ -7,6 +7,43 @@ import PDFObjectStore
 extension PDFEditingDocument {
     /// Insert the complete second document after a one-based page in the first.
     public static func inserting(_ incoming: Data, into data: Data, after page: Int) throws -> Data {
+        try inserting(incoming, into: data, after: page, group: nil)
+    }
+
+    /// Preserve the first document's catalog and group each book's original
+    /// navigation under a named destination at the first page of that book.
+    public static func merging(_ sources: [(title: String, data: Data)]) throws -> Data {
+        guard sources.count >= 2, let first = sources.first else { throw PDFUnsupported("merge sources") }
+        var data = first.data
+        var total = try open(data).numberOfPages
+        var starts = [1]
+        for (i, book) in sources.dropFirst().enumerated() {
+            try Task.checkCancellation()
+            starts.append(total + 1)
+            data = try inserting(book.data, into: data, after: total,
+                                 group: (i == 0 ? first.title : nil, book.title))
+            total = try open(data).numberOfPages
+        }
+        data = try PDFObjectStore(data).mergedCopy()
+        let reopened = try open(data)
+        guard reopened.numberOfPages == total, try PDFObjectStore(data).pages.count == total,
+              try PDFCatalogInspection(reopened).allowsEditing else { throw PDFUnsupported("merged file") }
+        var item = dict(try require(dict(require(reopened.catalog), "Outlines")), "First")
+        for (i, book) in sources.enumerated() {
+            let entry = try require(item)
+            let dest = try require(list(entry, "Dest"))
+            var page: Dict?
+            guard string(entry, "Title", limit: 1024) == book.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                  CGPDFArrayGetDictionary(dest, 0, &page), let page,
+                  page == reopened.page(at: starts[i])?.dictionary else { throw PDFUnsupported("merged outline") }
+            item = dict(entry, "Next")
+        }
+        guard item == nil else { throw PDFUnsupported("unexpected merge group") }
+        return data
+    }
+
+    private static func inserting(_ incoming: Data, into data: Data, after page: Int,
+                                  group: (String?, String)?) throws -> Data {
         let host = try open(data)
         let other = try open(incoming)
         guard (1...host.numberOfPages).contains(page), host.numberOfPages + other.numberOfPages <= 100_000,
@@ -25,8 +62,14 @@ extension PDFEditingDocument {
         }
         let labels = try PDFPageLabels.read(pageCount: total) { original($0 + 1) }
         let entries = labels.map { ($0.index, Data($0.rule.pdfDictionary.utf8)) }
+        let outline: PDFObjectStore.OutlineBuilder? = group.map { titles in
+            { added, copy in
+                try mergeOutline(host: host, store: store, first: titles.0, incoming: other, source: source,
+                                 title: titles.1, added: added, copy: copy)
+            }
+        }
         let order = try store.insert(source, after: page - 1, labels: entries,
-                                     fieldNames: renamedRoots(host, other))
+                                     fieldNames: renamedRoots(host, other), outline: outline)
         try store.repairShadowedDestinations(in: order)
         let candidate = try store.export()
         let reopened = try open(candidate)

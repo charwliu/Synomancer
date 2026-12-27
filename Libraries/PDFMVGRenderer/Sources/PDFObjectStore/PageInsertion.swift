@@ -1,10 +1,49 @@
 import Foundation
 
 extension PDFObjectStore {
+    /// A merged export is a new file. Do not carry previous revisions or
+    /// unreachable objects (including deleted annotations) from the first book.
+    package func mergedCopy() throws -> Data {
+        guard let root = trailer["Root"] else { throw PDFObjectError.invalid }
+        let copier = PageImporter(source: self, destination: self, standalone: true)
+        try copier.readDestinations(dictionary(root))
+        var fields = [String: Data]()
+        for key in ["Root", "Info", "ID"] {
+            if let value = trailer[key] { fields[key] = try copier.copy(value) }
+        }
+        var data = Data("%PDF-1.7\n%".utf8)
+        data.append(contentsOf: [0xE2, 0xE3, 0xCF, 0xD3, 10])
+        var offsets = [Int: Int]()
+        try copier.finish { ref, bytes in
+            guard bytes.count <= (1 << 30) - data.count - 64 else { throw PDFObjectError.limit }
+            offsets[ref.number] = data.count
+            data.append(Data("\(ref.number) 0 obj\n".utf8))
+            data.append(bytes)
+            data.append(Data("\nendobj\n".utf8))
+        }
+        let start = data.count
+        let size = offsets.count + 1
+        data.append(Data("xref\n0 \(size)\n0000000000 65535 f \n".utf8))
+        for id in 1..<size {
+            if id.isMultiple(of: 512) { try Task.checkCancellation() }
+            guard let offset = offsets[id] else { throw PDFObjectError.invalid }
+            data.append(Data(String(format: "%010d 00000 n \n", offset).utf8))
+        }
+        fields["Size"] = Data(String(size).utf8)
+        data.append(Data("trailer\n".utf8))
+        data.append(try Self.encode([:], replacing: fields))
+        data.append(Data("\nstartxref\n\(start)\n%%EOF\n".utf8))
+        return data
+    }
+
+    /// The outline builder shares the page importer's reference map. Its
+    /// second argument copies values, resolving local named destinations first.
+    package typealias OutlineBuilder = ([PDFObjectReference], (PDFValue, Bool) throws -> Data) throws -> PDFObjectReference
+
     /// Insert only the source page graph. Catalog actions and outlines from
     /// the other file must not replace the resident document's navigation.
     package func insert(_ other: PDFObjectStore, after index: Int, labels: [(Int, Data)],
-                        fieldNames: [Int: Data]) throws -> [PDFObjectReference] {
+                        fieldNames: [Int: Data], outline: OutlineBuilder? = nil) throws -> [PDFObjectReference] {
         guard pages.indices.contains(index), pages.count + other.pages.count <= 100_000,
               let root = trailer["Root"], let catalogID = root.reference,
               let incoming = other.trailer["Root"],
@@ -21,6 +60,12 @@ extension PDFObjectStore {
             patch["AcroForm"] = try copier.mergeForm(form, resident: catalog["AcroForm"], names: fieldNames)
         }
         for page in other.pages { try copier.copyPage(page, parent: parent) }
+        if let outline {
+            let root = try outline(added) { value, destination in
+                try copier.copy(destination ? copier.explicit(value) : value)
+            }
+            patch["Outlines"] = Data(root.token.utf8)
+        }
         try copier.finish()
         var cursor: Ref? = parent
         var seen = Set<Ref>()
@@ -48,6 +93,7 @@ private final class PageImporter {
     typealias Ref = PDFObjectReference
     let source: PDFObjectStore
     let destination: PDFObjectStore
+    let standalone: Bool
     var mapping = [Ref: Ref]()
     let pages: Set<Ref>
     var pending = [Ref]()
@@ -56,7 +102,8 @@ private final class PageImporter {
     var legacy = PDFDictionary()
     var budget = 2_000_000
 
-    init(source: PDFObjectStore, destination: PDFObjectStore) {
+    init(source: PDFObjectStore, destination: PDFObjectStore, standalone: Bool = false) {
+        self.standalone = standalone
         pages = Set(source.pages)
         self.source = source
         self.destination = destination
@@ -65,7 +112,7 @@ private final class PageImporter {
     func assign(_ ref: Ref) throws -> Ref {
         if let known = mapping[ref] { return known }
         guard mapping.count < 250_000 else { throw PDFObjectError.limit }
-        let result = try destination.allocate()
+        let result = try standalone ? Ref(number: mapping.count + 1, generation: 0) : destination.allocate()
         mapping[ref] = result
         return result
     }
@@ -176,7 +223,7 @@ private final class PageImporter {
         }
         for (key, value) in fields where updates[key] == nil {
             if localLink && key == "Dest" { continue }
-            if key == "D" && fields["S"]?.name == "GoTo" {
+            if (key == "D" && fields["S"]?.name == "GoTo") || (standalone && key == "Dest" && fields["Title"] != nil) {
                 updates[key] = try copy(explicit(value))
             } else { updates[key] = try copy(value) }
         }
@@ -205,13 +252,13 @@ private final class PageImporter {
         }
     }
 
-    func finish() throws {
+    func finish(write: ((Ref, Data) throws -> Void)? = nil) throws {
         while let ref = pending.popLast() {
             let value = try source.object(ref)
             guard let output = mapping[ref] else { throw PDFObjectError.invalid }
             var data: Data
             if let fields = value.dictionary {
-                if let type = fields["Type"]?.name, ["Pages", "Page", "Catalog"].contains(type) {
+                if !standalone, let type = fields["Type"]?.name, ["Pages", "Page", "Catalog"].contains(type) {
                     throw PDFObjectError.unsupported
                 }
                 var patch = [String: Data]()
@@ -225,7 +272,8 @@ private final class PageImporter {
                     data.append(Data("\nendstream".utf8))
                 }
             } else { data = try copy(value) }
-            try destination.replace(output, with: data)
+            if let write { try write(output, data) }
+            else { try destination.replace(output, with: data) }
         }
     }
 }

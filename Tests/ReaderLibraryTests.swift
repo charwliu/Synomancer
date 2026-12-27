@@ -7441,7 +7441,7 @@ struct ReaderLibraryTests {
         }
         let merged = PDFDocument(data: combined)!
         let mergedReview = ReaderPDFAnnotations.reviewReplies(on: merged.page(at: 1)!)
-        precondition(mergedReview.states.count == 1 && mergedReview.states.values.first?.completed == true)
+        precondition(mergedReview.states.count == 1 && mergedReview.states.values.first == .init(completed: true, author: square.reviewer, date: date))
         print("PDF review replies preserved completed and reopened states, including after merging")
     }
 
@@ -38755,6 +38755,7 @@ struct ReaderLibraryTests {
         let bytes = try await library.mergePDFs([first.generation, second.generation]) { _ in
             preconditionFailure("Both merge sources are available offline")
         }
+        precondition(!bytes.starts(with: before))
         guard let merged = PDFDocument(data: bytes), let notePage = merged.page(at: 1),
               let firstChapter = merged.page(at: 2), let chapterEnd = merged.page(at: 4),
               let outline = merged.outlineRoot else { preconditionFailure("Could not reopen merged PDF") }
@@ -38857,8 +38858,8 @@ struct ReaderLibraryTests {
         let revision = try await library.file(for: saved.revision)
         try verify(PDFDocument(url: revision), first: 1, target: 2)
 
-        let merged = try ReaderPDFEditing.mergePreparedCopies([
-            ("Host", PDFDocument(url: host)!), ("Source", PDFDocument(url: inserted)!)
+        let merged = try PDFEditingDocument.merging([
+            ("Host", Data(contentsOf: host)), ("Source", Data(contentsOf: inserted))
         ])
         try verify(PDFDocument(data: merged), first: 2, target: 3)
         let original = try Data(contentsOf: inserted)
@@ -39100,8 +39101,8 @@ struct ReaderLibraryTests {
             precondition(original == source)
         }
 
-        let combined = try ReaderPDFEditing.mergePreparedCopies([
-            ("Name tree", PDFDocument(data: modern)!), ("Catalog names", PDFDocument(data: legacy)!)
+        let combined = try PDFEditingDocument.merging([
+            ("Name tree", modern), ("Catalog names", legacy)
         ])
         let merged = PDFDocument(data: combined)!
         try verifyLinks(merged, source: 0, north: 1, south: 2, top: 410)
@@ -39193,8 +39194,8 @@ struct ReaderLibraryTests {
         try verify(PDFDocument(data: bytes)!, from: 0, toMiddle: nil, toLast: 1)
         try verify(PDFDocument(data: earlier)!, from: 0, toMiddle: 1, toLast: nil)
 
-        let merged = try ReaderPDFEditing.mergePreparedCopies([
-            ("First", PDFDocument(data: source)!), ("Second", PDFDocument(data: source)!)
+        let merged = try PDFEditingDocument.merging([
+            ("First", source), ("Second", source)
         ])
         try merged.write(to: root.appending(path: "Merged.pdf"))
         let output = PDFDocument(data: merged)!
@@ -39948,10 +39949,10 @@ struct ReaderLibraryTests {
         precondition(addedFields.map(\.buttonWidgetState) == [.offState, .onState, .offState])
         print("Inserted PDF forms kept independent checkbox and radio groups across reopen and export")
 
-        let assembled = try ReaderPDFEditing.mergePreparedCopies([
-            (title: "Completed form", document: PDFDocument(url: reorderedURL)!),
-            (title: "Unfilled form", document: PDFDocument(data: source)!),
-            (title: "Text field", document: PDFDocument(data: textCopy)!),
+        let assembled = try PDFEditingDocument.merging([
+            (title: "Completed form", data: Data(contentsOf: reorderedURL)),
+            (title: "Unfilled form", data: source),
+            (title: "Text field", data: textCopy),
         ])
         checkFormTree(assembled, expectedWidgets: 7)
         let joinedForms = PDFDocument(data: assembled)!

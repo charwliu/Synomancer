@@ -6,6 +6,29 @@ import PDFPageProgram
 @main struct Check {
     static func main() async throws {
         guard CommandLine.arguments.count > 1 else { throw PDFUnsupported("expected PDF paths") }
+        if CommandLine.arguments.count > 2, let output = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+            let books = try CommandLine.arguments.dropFirst().map { path in
+                let file = URL(fileURLWithPath: path)
+                return (title: file.deletingPathExtension().lastPathComponent, data: try Data(contentsOf: file))
+            }
+            let url = URL(fileURLWithPath: output).appendingPathComponent("merged-books.pdf")
+            try PDFEditingDocument.merging(books).write(to: url, options: .atomic)
+            let merged = try PDFReadingDocument(data: Data(contentsOf: url))
+            let groups = try await merged.outline().filter { $0.level == 0 }
+            guard groups.map(\.title) == books.map(\.title) else { throw PDFUnsupported("merge titles") }
+            var offset = 0
+            for (group, book) in zip(groups, books) {
+                let source = try PDFReadingSnapshot(data: book.data)
+                guard group.link == .page(offset + 1) else { throw PDFUnsupported("merge group target") }
+                for n in 1...source.count {
+                    let page = try await merged.text(offset + n)
+                    guard try page.text == source.text(n).text else { throw PDFUnsupported("merged page text") }
+                }
+                offset += source.count
+            }
+            guard offset == merged.count else { throw PDFUnsupported("merged page count") }
+            print("Verified merged books and text on", offset, "pages")
+        }
         for path in CommandLine.arguments.dropFirst() {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let doc = try PDFReadingDocument(data: data)

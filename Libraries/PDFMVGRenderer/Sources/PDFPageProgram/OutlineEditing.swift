@@ -120,6 +120,50 @@ private func readOutline(_ store: PDFObjectStore, catalog: PDFDictionary, docume
 }
 
 extension PDFEditingDocument {
+    static func mergeOutline(host: CGPDFDocument, store: PDFObjectStore, first: String?,
+                             incoming: CGPDFDocument, source: PDFObjectStore, title: String,
+                             added: [PDFObjectReference], copy: (PDFValue, Bool) throws -> Data) throws -> PDFObjectReference {
+        func read(_ store: PDFObjectStore, _ document: CGPDFDocument) throws -> OutlineNode? {
+            let catalog = try require(store.object(require(store.catalogReference)).dictionary)
+            return try readOutline(store, catalog: catalog, document: document)
+        }
+        func group(_ title: String, page: PDFObjectReference) throws -> OutlineNode {
+            let node = try OutlineNode(store.allocate())
+            try node.rename(title)
+            node.patch["Dest"] = Data("[\(page.token) /Fit]".utf8)
+            return node
+        }
+        // Rebuild tree links in the destination. Copy authored view parameters,
+        // styling and actions through the same importer as page annotations.
+        func transplant(_ node: OutlineNode) throws -> OutlineNode {
+            try Task.checkCancellation()
+            let result = try OutlineNode(store.allocate(), title: node.title, closed: node.closed)
+            for (key, value) in node.fields {
+                switch key {
+                case "Parent", "Prev", "Next", "First", "Last", "Count": continue
+                default: result.patch[key] = try copy(value, key == "Dest")
+                }
+            }
+            result.children = try node.children.map(transplant)
+            return result
+        }
+        let resident = try read(store, host)
+        let root = try resident ?? OutlineNode(store.allocate())
+        if resident == nil { root.patch["Type"] = Data("/Outlines".utf8) }
+        if let first {
+            let cover = try group(first, page: require(store.pages.first))
+            cover.children = root.children
+            root.children = [cover]
+        }
+        let book = try group(title, page: require(added.first))
+        if let outline = try read(source, incoming) {
+            book.children = try outline.children.map(transplant)
+        }
+        root.children.append(book)
+        _ = try root.write(store)
+        return root.id
+    }
+
     public static func editingOutline(_ data: Data, edit: PDFOutlineEdit) throws -> Data {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }

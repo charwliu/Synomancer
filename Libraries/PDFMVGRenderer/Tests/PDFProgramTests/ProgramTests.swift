@@ -604,6 +604,32 @@ final class ProgramTests: XCTestCase {
         } catch {}
     }
 
+    @MainActor func testMergeRemapsNamedOutlineDestinationsAndKeepsGroups() async throws {
+        let book = fixture("", annotation: "/Annots [<< /Subtype /Link /Dest /last /Rect [12 12 44 44] >>]",
+            second: "", catalog: """
+            /Dests << /last [10 0 R /FitH 42] >>
+            /Names << /Dests << /Names [(first) [3 0 R /XYZ null 52 1.5]] >> >>
+            /Outlines << /First << /Title (Top) /Dest /last /Count -1
+                /First << /Title (Child) /A << /S /GoTo /D (first) >> >> >> >>
+            """)
+        let last = fixture("", rotation: 90)
+        let merged = try PDFEditingDocument.merging([("一", book), ("二", book), ("三", last)])
+        XCTAssertFalse(merged.starts(with: book))
+        let pdf = try PDFReadingDocument(data: merged)
+        XCTAssertEqual(pdf.count, 5)
+        let entries = try await pdf.outline()
+        XCTAssertEqual(entries.map(\.title), ["一", "Top", "Child", "二", "Top", "Child", "三"])
+        XCTAssertEqual(entries.map(\.level), [0, 1, 2, 0, 1, 2, 0])
+        XCTAssertEqual(entries.map(\.link), [.page(1), .page(2), .page(1), .page(3), .page(4), .page(3), .page(5)])
+        let link = try await pdf.annotations(3).first
+        XCTAssertEqual(link?.link, .page(4))
+        let saved = try PDFEditingDocument.editingOutline(merged, edit: .rename(path: [1, 0], expected: "Top", title: "改"))
+        let revised = try await PDFReadingDocument(data: saved).outline()
+        XCTAssertEqual(revised.map(\.title), ["一", "Top", "Child", "二", "改", "Child", "三"])
+        XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book)]))
+        XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
+    }
+
     @MainActor func testInsertPageGraphWithCollidingNamesAndBinaryContent() async throws {
         let host = fixture("", second: "", catalog: "/Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >>")
         let source = fixture("BT /F 10 Tf 12 22 Td (A) Tj ET", rotation: 90,
@@ -1176,6 +1202,34 @@ final class ProgramTests: XCTestCase {
             native: [.init(page: 1, original: parent, identifier: nil)])) { error in
                 XCTAssertTrue(error is PDFNativeSnapshot.LinkedAnnotation)
             }
+    }
+
+    func testMergeRemovesObsoleteReviewObjectsAndKeepsLiveState() throws {
+        let data = fixture("", annotation: "/Annots [10 0 R 11 0 R 12 0 R]", extraObjects: [
+            "<< /Subtype /Text /Contents (parent) /Rect [14 16 28 30] >>",
+            "<< /Subtype /Text /Rect [0 0 1 1] /IRT 10 0 R /StateModel (Review) /State (Completed) /T (OLD-REVIEWER) >>",
+            "<< /Subtype /Text /Rect [0 0 1 1] /IRT 11 0 R /StateModel (Review) /State (None) >>"
+        ])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func records(_ bytes: Data) throws -> [PDFCatalogAnnotation] {
+            try bytes.write(to: url, options: .atomic)
+            var marks = [PDFCatalogAnnotation]()
+            try XCTUnwrap(PDFCatalogSource(url: url)).forEachAnnotation(on: 1) { record, _ in marks.append(record) }
+            return marks
+        }
+        let mark = try XCTUnwrap(records(data).first)
+        XCTAssertEqual(mark.review?.completed, false)
+        let state = PDFCatalogAnnotation.Review(completed: true, author: "审阅者", date: Date(timeIntervalSince1970: 1_797_000_000))
+        let saved = try PDFEditingDocument.snapshotting(data, removing: [:], adding: [],
+            native: [.init(page: 1, original: mark, identifier: "reviewed")], reviews: ["reviewed": state])
+        let merged = try PDFEditingDocument.merging([("A", saved), ("B", fixture(""))])
+        XCTAssertNil(merged.range(of: Data("OLD-REVIEWER".utf8)))
+        let result = try records(merged)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.first?.review, state)
+        let removed = try PDFEditingDocument.snapshotting(merged, removing: ["reviewed": 1], adding: [], reviews: [:])
+        XCTAssertTrue(try records(removed).isEmpty)
     }
 
     @MainActor func testSnapshotReplacementPreservesPendingAndUnrelatedEntries() async throws {

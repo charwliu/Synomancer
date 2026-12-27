@@ -434,9 +434,13 @@ import PDF
 
 书库的[目录编辑](../PDFMVGRenderer/Sources/PDFPageProgram/OutlineEditing.swift)使用编辑前的路径、预期标题和插入位置，支持同级插入、改名、删除子树、指定目标页或位置、上移、下移、缩进、减少缩进和跨层拖放。原始对象保留命名目标、动作、显示参数和样式，内嵌目录项在需要引用时分配对象编号。写入时重建父子和兄弟引用，按展开状态计算可见条目数，保存重开后核对页对象、标题、目录结构和目标字段。拒绝过期路径、循环引用、将节点拖入自身子树，以及深度超过 128 或总数超过 50,000 的目录。删除保留历史字节。
 
-所有书库编辑命令的重放已脱离 PDFKit。入队前的部分窗口快照、复杂批注合并、部分内容编辑和合并导出仍依赖旧实现。运行 `bash Tests/run-reader-library-tests.sh --pdf-outline output/pdf/*.pdf` 检查目录编辑、队列恢复和两个阅读器的重开结果。独立样书检查还会对原文件追加目录并改名，逐项核对原目录。
+所有书库编辑命令的重放已脱离 PDFKit。入队前的部分窗口快照、复杂批注合并和部分内容编辑仍依赖旧实现。运行 `bash Tests/run-reader-library-tests.sh --pdf-outline output/pdf/*.pdf` 检查目录编辑、队列恢复和两个阅读器的重开结果。独立样书检查还会对原文件追加目录并改名，逐项核对原目录。
 
-书库的跨文档插页使用 [PageInsertion](../PDFMVGRenderer/Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。结构树、文章线程及外部文件流等不支持的结构会限制插入。书库合并导出和旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
+书库合并导出由 [PDFEditingDocument.merging](../PDFMVGRenderer/Sources/PDFPageProgram/PageInsertion.swift) 完成。按选定修订读取各书的批注快照，核对页序、权限和清单，再按顺序追加页面。每本书的目录归到同名分组，分组跳转到对应的首页。导入目录与链接共享页面映射，同名目标按来源文档解析，保留嵌套结构、折叠状态和视图参数。首本文档提供目录以外的主文档设置。导出时从当前 Root、Info 和 ID 遍历对象并重新编号，写入全新的交叉引用表，排除旧修订和不可达对象。仍被引用的元数据及附件会保留，合并不提供脱敏保证。合并沿用插页的对象及资源限制，不支持的文档或批注快照会明确报错。
+
+审阅状态通过指向批注的 IRT 回复保存。替换批注时将原审阅链合并为最新状态，保留审阅者和时间，删除批注时同步移除审阅链。未修改的云端快照继续保留原回复，普通讨论回复和弹窗仍受关联检查保护。运行 `bash Tests/run-pdf-independent.sh` 验证样书合并、重开后逐页文字和目录分组，运行 `bash Tests/run-reader-library-tests.sh --pdf-journal output/pdf/*.pdf` 检查修订选择和合并期间的版本变更。
+
+书库的跨文档插页使用 [PageInsertion](../PDFMVGRenderer/Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。结构树、文章线程及外部文件流等不支持的结构会限制插入。旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
 
 [PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
 

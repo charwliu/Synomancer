@@ -2418,7 +2418,12 @@ actor ReaderLibrary {
         if removing.isEmpty && adding.isEmpty && native.isEmpty { return (manifest, nil) }
         let input = try Data(contentsOf: url)
         let result: Data
-        do { result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding, native: native) }
+        let reviews = ReaderPDFAnnotations.reviewsForExport(presentation.marks, order: order, defaults: [:])
+            .values.reduce(into: [String: ReaderPDFAnnotations.Review]()) { $0.merge($1) { current, _ in current } }
+        do {
+            result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding,
+                                                         native: native, reviews: reviews)
+        }
         catch is CancellationError { throw CancellationError() }
         catch is PDFNativeSnapshot.LinkedAnnotation { return nil }
         catch is PDFNativeSnapshot.UnsupportedText { return nil }
@@ -3016,10 +3021,10 @@ actor ReaderLibrary {
             return current
         }
         let database = try store()
-        var reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]
-        var pageOffset = 0
+        var total = 0
         let copies = try database.transaction {
-            try selected.map { book in
+            try selected.map { book -> (title: String, data: Data) in
+                try Task.checkCancellation()
                 let current = try confirmSelection(book)
                 let revision: ReaderPDFRevision?
                 if let id = current.pdfRevisionID {
@@ -3029,45 +3034,27 @@ actor ReaderLibrary {
                     revision = nil
                 }
                 let url = try revision.map { try file(for: $0) } ?? file(for: current)
-                guard let document = PDFDocument(url: url), document.pageCount > 0,
-                      document.allowsDocumentAssembly, !ReaderPDFEditing.isProtected(document)
+                guard let source = PDFCatalogSource(url: url), source.pageCount > 0,
+                      source.pageCount <= ReaderPDFRevision.maximumPages - total else {
+                    throw ReaderFailure.unsupportedPDFEdit
+                }
+                let pages = revision?.pages ?? ReaderPDFAnchor.originalPages(count: source.pageCount)
+                let fallback = revision?.embeddedAnnotations ?? []
+                try Self.checkEditableSnapshot(url, pages: pages, manifest: fallback)
+                let original = revision == nil && current.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion
+                    && current.nativePDFDrawingAnnotationsAdopted == true && current.nativePDFInkGeometryAdopted == true
+                    && current.nativePDFShapeGeometryAdopted == true
+                guard let snapshot = try snapshotPDFMarks(at: url, order: ReaderPDFPageOrder(pages), scope: current.generation,
+                                                          fallback: fallback, database: database, originalInput: original)
                 else { throw ReaderFailure.unsupportedPDFEdit }
-                let pages = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
-                guard document.pageCount == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
-
-                let includesDrawingAnnotations = current.nativePDFDrawingAnnotationsAdopted == true
-                let original = revision != nil || includesDrawingAnnotations
-                    ? (try? file(for: current)).flatMap { PDFDocument(url: $0) } : nil
-                var originalReviews: (states: [String: ReaderPDFAnnotations.Review], replies: Set<String>) = ([:], [])
-                if current.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion, document.allowsCommenting {
-                    originalReviews = ReaderPDFAnnotations.originalReviewMetadata(in: original ?? document, scope: book.generation)
-                    if revision == nil {
-                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
-                                                             includesDrawingAnnotations: includesDrawingAnnotations,
-                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true,
-                                                             includesShapeGeometry: current.nativePDFShapeGeometryAdopted == true)
-                    } else if let original {
-                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
-                                                             original: original, includesDrawingAnnotations: includesDrawingAnnotations,
-                                                             recoversInkOutsideBounds: current.nativePDFInkGeometryAdopted == true,
-                                                             includesShapeGeometry: current.nativePDFShapeGeometryAdopted == true)
-                    }
-                }
-                let order = ReaderPDFPageOrder(pages)
-                var marks: [ReaderPDFMark] = []
-                _ = try embedPDFAnnotations(in: document, order: order, scope: book.generation,
-                                            fallback: revision?.embeddedAnnotations ?? [], database: database,
-                                            original: original, excluding: originalReviews.replies) {
-                    marks.append($0)
-                }
-                for (page, states) in ReaderPDFAnnotations.reviewsForExport(marks, order: order, defaults: originalReviews.states) {
-                    reviews[pageOffset + page] = states
-                }
-                pageOffset += pages.count
-                return (title: book.title, document: document)
+                total += pages.count
+                return (book.title, try snapshot.bytes ?? Data(contentsOf: url, options: .mappedIfSafe))
             }
         }
-        let data = try ReaderPDFEditing.mergePreparedCopies(copies, reviews: reviews)
+        let data: Data
+        do { data = try PDFEditingDocument.merging(copies) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ReaderFailure.unsupportedPDFEdit }
         for book in selected { _ = try confirmSelection(book) }
         return data
     }
