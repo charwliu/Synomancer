@@ -14,6 +14,18 @@ public struct EBookPDFTextContours {
         self.glyphs = glyphs
     }
 
+    /// Resolve each visual line independently. A union of line bounds can
+    /// include unrelated glyphs between columns or inside a bend.
+    public static func highlight(lines: [CGRect], contours: Self?) -> (ink: CGPath?, boxes: [CGRect]) {
+        let ink = CGMutablePath()
+        var boxes: [CGRect] = []
+        for line in lines {
+            if let path = contours?.highlight(in: line) { ink.addPath(path) }
+            else { boxes.append(line) }
+        }
+        return (ink.isEmpty ? nil : ink, boxes)
+    }
+
     /// PDFKit returns the height of the whole line even for a single letter.
     /// Use the ink center to avoid picking up neighboring overhangs.
     public func highlight(in selection: CGRect) -> CGPath? {

@@ -757,6 +757,7 @@ struct ReaderPDFView: View {
     @State private var formModified = false
     #endif
     @State private var matches: [PDFSelection] = []
+    @State private var boundarySearch: Task<Void, Never>?
     @State private var isSearching = false
     @State private var textIndex = ReaderSearchSession()
     @State private var localSidebarSection: ReaderSidebarSection?
@@ -2056,6 +2057,7 @@ struct ReaderPDFView: View {
             revisionLoad = nil
             speech.stopReading(for: speechID)
             document?.cancelFindString()
+            cancelBoundarySearch()
             textIndex.stop()
             ocrTask?.cancel()
             clearOCRSearchResults()
@@ -6517,7 +6519,7 @@ struct ReaderPDFView: View {
     #endif
 
     private var searchInProgress: Bool {
-        isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingJump?.isSearch == true
+        isSearching || boundarySearch != nil || textIndex.isWorking || ocrSearchTask != nil || pendingJump?.isSearch == true
     }
 
     private func cancelPDFSearch() {
@@ -6525,6 +6527,7 @@ struct ReaderPDFView: View {
         document?.cancelFindString()
         isSearching = false
         textIndex.cancel()
+        cancelBoundarySearch()
         ocrSearchEnabled = false
         ocrSearchTask?.cancel()
         ocrSearchTask = nil
@@ -6683,6 +6686,7 @@ struct ReaderPDFView: View {
         ocrQuery = ""
         ocrSearchEnabled = false
         clearOCRSearchResults()
+        cancelBoundarySearch()
         matches.removeAll()
         textIndex.search("")
         sidebarSection = .search
@@ -10207,6 +10211,7 @@ struct ReaderPDFView: View {
         pdfView.resetAnnotationSurface()
         #endif
         marks.removeAll()
+        cancelBoundarySearch()
         matches.removeAll()
         isSearching = false
         if !document.isEncrypted && document.allowsCopying {
@@ -10696,6 +10701,11 @@ struct ReaderPDFView: View {
         onLocation(location, userNavigation && pdfView.hasReachedReadingEnd, userNavigation)
     }
 
+    private func cancelBoundarySearch() {
+        boundarySearch?.cancel()
+        boundarySearch = nil
+    }
+
     private func search() {
         selectedSearchPage = nil
         cancelSearchJump()
@@ -10712,10 +10722,20 @@ struct ReaderPDFView: View {
         ocrSearchEnabled = !text.isEmpty
         searchRecognizedText()
         document?.cancelFindString()
+        cancelBoundarySearch()
         matches.removeAll()
         if textIndex.unitCount > 0 {
             isSearching = false
             textIndex.search(text, options: pdfSearchOptions)
+            if !text.isEmpty, let searchPages, let document {
+                let options = pdfSearchOptions
+                boundarySearch = Task {
+                    defer { if !Task.isCancelled { boundarySearch = nil } }
+                    guard let hits = try? await searchPages.boundaryMatches(text, options: options),
+                          !Task.isCancelled, self.document === document else { return }
+                    matches = hits.compactMap { $0.selection(in: document) }
+                }
+            }
         } else {
             isSearching = !text.isEmpty
             if !text.isEmpty { document?.beginFindString(text, withOptions: matchSearchCase ? [] : [.caseInsensitive]) }

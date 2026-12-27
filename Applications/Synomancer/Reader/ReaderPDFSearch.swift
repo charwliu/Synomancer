@@ -1,3 +1,4 @@
+import EBookLayout
 import Foundation
 import PDFKit
 
@@ -267,6 +268,25 @@ enum ReaderPDFNativeSearch {
     }
 }
 
+/// Only ranges cross the actor boundary. Revalidate them against the live
+/// document before composing a single copyable, multi-page selection.
+struct ReaderPDFBoundaryMatch: Sendable {
+    let firstPage: Int
+    let fragments: [ReaderPDFSearchFragment]
+
+    func selection(in document: PDFDocument) -> PDFSelection? {
+        let result = PDFSelection(document: document)
+        for (offset, fragment) in fragments.enumerated() {
+            guard let page = document.page(at: firstPage + offset),
+                  fragment.range.upperBound <= page.numberOfCharacters,
+                  let piece = page.selection(for: NSRange(fragment.range)),
+                  piece.string == fragment.text else { return nil }
+            result.add(piece)
+        }
+        return result
+    }
+}
+
 actor ReaderPDFSearchPages {
     private let file: URL
     private var document: PDFDocument?
@@ -284,6 +304,91 @@ actor ReaderPDFSearchPages {
         guard let page = try openDocument().page(at: index) else { throw ReaderFailure.missingBook }
         guard let text = page.string, !text.isEmpty else { return [] }
         return try ReaderPDFNativeSearch.passages(on: page, text: text)
+    }
+
+    private var curvedPages: IndexSet?
+
+    // The persistent index stores each page independently. Supplement it only
+    // for tagged books, without storing duplicate page text in the index.
+    func boundaryMatches(_ query: String, options: ReaderSearchOptions) async throws -> [ReaderPDFBoundaryMatch] {
+        let needle = ReaderSearchText.normalize(query)
+        guard needle.count > 1 else { return [] }
+        let pdf = try openDocument()
+        guard pdf.pageCount > 1, let catalog = pdf.page(at: 0)?.pageRef?.document?.catalog,
+              CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return [] }
+        if curvedPages == nil {
+            var pages = IndexSet()
+            for index in 0..<pdf.pageCount {
+                try Task.checkCancellation()
+                try await PDFRenderScheduler.shared.waitForForeground()
+                if let ref = pdf.page(at: index)?.pageRef, EBookPDFTextContours(page: ref) != nil {
+                    pages.insert(index)
+                }
+            }
+            curvedPages = pages
+        }
+        guard let curvedPages, !curvedPages.isEmpty else { return [] }
+        var results: [ReaderPDFBoundaryMatch] = []
+        var window: [(index: Int, text: String, length: Int)] = []
+        let length = needle.utf16.count
+        // Each nonempty page contributes at least one UTF-16 unit. Ignore
+        // pages too far away to take part, even for a multi-page phrase.
+        var candidates = IndexSet()
+        for run in curvedPages.rangeView {
+            candidates.insert(integersIn: max(0, run.lowerBound - length)..<min(pdf.pageCount, run.upperBound + length))
+        }
+        for index in candidates {
+            if let last = window.last, last.index + 1 != index { window.removeAll() }
+            try Task.checkCancellation()
+            try await PDFRenderScheduler.shared.waitForForeground()
+            guard let text = pdf.page(at: index)?.string, !text.isEmpty else {
+                window.removeAll()
+                continue
+            }
+            let count = ReaderSearchText.normalize(text).utf16.count
+            guard count > 0 else { window.removeAll(); continue }
+            window.append((index, text, count))
+            if let first = window.first, first.index < index, curvedPages.intersects(integersIn: first.index...index) {
+                var joined = ""
+                var spans: [ReaderPDFSearchGeometry.Span] = []
+                for page in window {
+                    let trimmed = page.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let source = (page.text as NSString).range(of: trimmed, options: .literal)
+                    // Include a character of context for whole-word checks.
+                    let slice: Substring
+                    if page.index == first.index { slice = trimmed.suffix(length + 1) }
+                    else if page.index == index { slice = trimmed.prefix(length + 1) }
+                    else { slice = trimmed[...] }
+                    if let left = joined.last, let right = slice.first,
+                       !ReaderTranslationText.isCJK(left) || !ReaderTranslationText.isCJK(right) {
+                        joined.append("\n")
+                    }
+                    let offset = source.location + slice.startIndex.utf16Offset(in: trimmed)
+                    let start = joined.utf16.count
+                    joined += slice
+                    spans.append(.init(local: start..<joined.utf16.count, page: offset..<(offset + slice.utf16.count),
+                                       followsInterleaving: page.index == index))
+                }
+                let hits = ReaderSearchText.hits(in: joined, normalizedQuery: needle, unit: index, passage: 0,
+                                                 limit: 1, pdfGeometry: .init(spans: spans), options: options)
+                if let hit = hits.first {
+                    let start = index + 1 - hit.pdfFragments.count
+                    if curvedPages.intersects(integersIn: start...index) {
+                        results.append(.init(firstPage: start, fragments: hit.pdfFragments))
+                    }
+                }
+            }
+            // Keep only pages needed to reach the next boundary.
+            var remaining = length
+            for page in window.reversed() {
+                remaining -= page.length
+                if remaining <= 0 {
+                    window.removeAll { $0.index < page.index }
+                    break
+                }
+            }
+        }
+        return results
     }
 
     func recognizedPassages(_ cache: [String: [ReaderPDFRecognizedLine]], pageIDs: [String])

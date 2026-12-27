@@ -374,7 +374,6 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
             context.setFillColor(CGColor(red: 1, green: 0.79, blue: 0.05, alpha: 0.42))
             context.addPath(contour)
             context.drawPath(using: .fillStroke)
-            return
         }
         if cursor {
             context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
@@ -1371,17 +1370,16 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
         #endif
         return overlay
     }()
-    private var curvedSearch: (page: PDFPage, range: NSRange, path: CGPath)?
+    private struct SearchOverlay {
+        let page: PDFPage
+        let ranges: [NSRange]
+        let ink: CGPath?
+        let boxes: [CGRect]
+        let view: ReaderPDFOCRHighlightView
+    }
+    private var searchOverlays: [SearchOverlay] = []
     private weak var contourPage: PDFPage?
     private var searchContours: EBookPDFTextContours?
-    private lazy var curvedSearchView: ReaderPDFOCRHighlightView = {
-        let overlay = ReaderPDFOCRHighlightView(frame: .zero)
-        #if os(iOS)
-        overlay.isUserInteractionEnabled = false
-        overlay.backgroundColor = .clear
-        #endif
-        return overlay
-    }()
     private lazy var narrationHighlightView: ReaderPDFOCRHighlightView = {
         let overlay = ReaderPDFOCRHighlightView(frame: .zero)
         overlay.narration = true
@@ -1865,48 +1863,65 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
         if !copySelectedReaderText() { super.copy(sender) }
     }
 
+    private func clearSearchOverlays() {
+        for overlay in searchOverlays { overlay.view.removeFromSuperview() }
+        searchOverlays.removeAll()
+    }
+
     func showSearchSelection(_ selection: PDFSelection) {
-        curvedSearch = nil
-        curvedSearchView.removeFromSuperview()
-        guard selection.pages.count == 1, let page = selection.pages.first, page.document === document,
-              selection.numberOfTextRanges(on: page) == 1, selection.selectionsByLine().count == 1,
-              let ref = page.pageRef else {
-            setCurrentSelection(selection, animate: false)
-            return
+        clearSearchOverlays()
+        let lines = selection.selectionsByLine()
+        var overlays: [SearchOverlay] = []
+        for page in selection.pages {
+            guard page.document === document, let ref = page.pageRef else { break }
+            if contourPage !== page {
+                contourPage = page
+                searchContours = EBookPDFTextContours(page: ref)
+            }
+            let regions = lines.filter { $0.pages.first === page }.map { $0.bounds(for: page) }
+            guard !regions.isEmpty, regions.allSatisfy({ !$0.isEmpty && !$0.isInfinite }) else { break }
+            let highlight = EBookPDFTextContours.highlight(lines: regions, contours: searchContours)
+            let view = ReaderPDFOCRHighlightView(frame: .zero)
+            #if os(iOS)
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+            #endif
+            let ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
+            overlays.append(SearchOverlay(page: page, ranges: ranges, ink: highlight.ink, boxes: highlight.boxes, view: view))
         }
-        if contourPage !== page {
-            contourPage = page
-            searchContours = EBookPDFTextContours(page: ref)
-        }
-        guard let path = searchContours?.highlight(in: selection.bounds(for: page)),
+        // PDFKit applies one color to the whole selection. Only suppress it if
+        // every page is covered, including ordinary lines in mixed matches.
+        guard overlays.count == selection.pages.count, overlays.contains(where: { $0.ink != nil }),
               let copy = selection.copy() as? PDFSelection else {
             setCurrentSelection(selection, animate: false)
             return
         }
-        // Retain the real PDF selection for copying and accessibility. Only its
-        // rectangular background is replaced, without modifying the search result.
         copy.color = .clear
         setCurrentSelection(copy, animate: false)
-        curvedSearch = (page, selection.range(at: 0, on: page), path)
+        searchOverlays = overlays
         updateCurvedSearch()
     }
 
     private func updateCurvedSearch() {
-        guard let hit = curvedSearch else { return }
-        guard hit.page.document === document, let selection = currentSelection,
-              selection.pages.count == 1, selection.pages.first === hit.page,
-              selection.numberOfTextRanges(on: hit.page) == 1,
-              selection.range(at: 0, on: hit.page) == hit.range else {
-            curvedSearch = nil
-            curvedSearchView.removeFromSuperview()
+        guard !searchOverlays.isEmpty else { return }
+        guard let selection = currentSelection, selection.pages.count == searchOverlays.count,
+              zip(selection.pages, searchOverlays).allSatisfy({ page, hit in
+                  page === hit.page && page.document === document &&
+                  selection.numberOfTextRanges(on: page) == hit.ranges.count &&
+                  hit.ranges.indices.allSatisfy { selection.range(at: $0, on: page) == hit.ranges[$0] }
+              }) else {
+            clearSearchOverlays()
             return
         }
-        guard let host = documentView, currentPage === hit.page || visiblePages.contains(hit.page) else {
-            curvedSearchView.removeFromSuperview()
-            return
+        let visible = visiblePages
+        for hit in searchOverlays {
+            guard let host = documentView, currentPage === hit.page || visible.contains(hit.page) else {
+                hit.view.removeFromSuperview()
+                continue
+            }
+            let boxes = hit.boxes.map { convert($0, from: hit.page) }
+            placeTextOverlay(hit.view, in: host, rects: boxes, contour: hit.ink.map { (hit.page, $0) })
         }
-        let rect = convert(hit.path.boundingBoxOfPath, from: hit.page)
-        placeTextOverlay(curvedSearchView, in: host, rects: [rect], contour: (hit.page, hit.path))
     }
 
     func showOCRHighlights(_ pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {
@@ -2083,7 +2098,8 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
                                   contour: (PDFPage, CGPath)? = nil) {
         let hostRects = rects.map { host.convert($0, from: self) }
         let hostHandles = handles.map { host.convert($0, from: self) }
-        let frame = (hostRects + hostHandles).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: -6)
+        let ink = contour.map { host.convert(convert($0.1.boundingBoxOfPath, from: $0.0), from: self) }
+        let frame = (hostRects + hostHandles).reduce(ink ?? CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: -6)
         guard !frame.isNull, !frame.isEmpty, !frame.isInfinite else {
             overlay.removeFromSuperview()
             return
@@ -2110,7 +2126,8 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
             let origin = point(0, 0), x = point(1, 0), y = point(0, 1)
             var map = CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x,
                                         d: y.y - origin.y, tx: origin.x, ty: origin.y)
-            overlay.setRegions([], selecting: false, handles: [], contour: path.copy(using: &map))
+            overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: false,
+                               handles: [], contour: path.copy(using: &map))
         } else {
             overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: selecting,
                                handles: hostHandles.map { overlay.convert($0, from: host) })

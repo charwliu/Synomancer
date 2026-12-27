@@ -3803,16 +3803,18 @@ extension LayoutTests {
 }
 
 extension LayoutTests {
-    private func renderedPDF(_ layout: EBookLayout, size: CGSize) throws -> PDFDocument {
+    private func renderedPDF(_ layout: EBookLayout, size: CGSize, copies: Int = 1) throws -> PDFDocument {
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: size)
         let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
         let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &mediaBox, nil))
-        pdf.beginPDFPage(nil)
-        pdf.translateBy(x: 0, y: size.height)
-        pdf.scaleBy(x: 1, y: -1)
-        SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: pdf)
-        pdf.endPDFPage()
+        for _ in 0..<copies {
+            pdf.beginPDFPage(nil)
+            pdf.translateBy(x: 0, y: size.height)
+            pdf.scaleBy(x: 1, y: -1)
+            SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: pdf)
+            pdf.endPDFPage()
+        }
         pdf.closePDF()
         return try XCTUnwrap(PDFDocument(data: data as Data))
     }
@@ -3856,6 +3858,31 @@ extension LayoutTests {
         let lines = layout.pages[0].columns.flatMap(\.lines)
         XCTAssertFalse(lines.isEmpty)
         XCTAssertTrue(lines.allSatisfy { $0.textBackend == .harfBuzz })
+        let spread = try renderedPDF(layout, size: size, copies: 3)
+        let selection = PDFSelection(document: spread)
+        for index in 0..<3 {
+            let page = try XCTUnwrap(spread.page(at: index))
+            let range = [NSRange(location: 9, length: 9), NSRange(location: 0, length: 18),
+                         NSRange(location: 0, length: 5)][index]
+            selection.add(try XCTUnwrap(page.selection(for: range)))
+        }
+        XCTAssertEqual(selection.pages.count, 3)
+        for (index, page) in selection.pages.enumerated() {
+            let contours = try XCTUnwrap(EBookPDFTextContours(page: XCTUnwrap(page.pageRef)))
+            let lines = selection.selectionsByLine().filter { $0.pages.first === page }.map { $0.bounds(for: page) }
+            XCTAssertEqual(lines.count, [2, 3, 1][index])
+            let extra = CGRect(x: 10, y: 5, width: 30, height: 12)
+            let highlight = EBookPDFTextContours.highlight(lines: lines + [extra], contours: contours)
+            XCTAssertEqual(highlight.boxes, [extra])
+            let ink = try XCTUnwrap(highlight.ink)
+            let expected = CGMutablePath()
+            for word in [["Wave", "Bend"], ["River 中文", "Wave", "Bend"], ["River"]][index] {
+                let match = try XCTUnwrap(spread.findString(word, withOptions: []).first { $0.pages.first === page })
+                expected.addPath(try XCTUnwrap(contours.highlight(in: match.bounds(for: page))))
+            }
+            XCTAssertEqual(ink, expected)
+        }
+
         let document = try renderedPDF(layout, size: size)
         let page = try XCTUnwrap(document.page(at: 0))
         let width = Int(size.width), height = Int(size.height)

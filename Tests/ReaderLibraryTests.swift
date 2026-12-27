@@ -3945,6 +3945,51 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkCurvedPDFSearch(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="400" height="260">
+          <g font-family="Helvetica" font-size="26">
+            <text><textPath path="M15 140 Q195 -20 375 140" method="stretch" startOffset="25%">River 中文</textPath></text>
+            <text><textPath path="M10 152 Q150 230 300 152" method="stretch" startOffset="20%">Wave</textPath></text>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Curved search", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let book = try EPUBPackage(file: file)
+        var box = CGRect(x: 0, y: 0, width: 400, height: 260)
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                     configuration: .init(viewport: box.size, appearance: .init(textBackend: .harfBuzz)))
+        let url = root.appending(path: "Curved search.pdf")
+        let context = CGContext(url as CFURL, mediaBox: &box, nil)!
+        for _ in 0..<3 {
+            context.beginPDFPage(nil)
+            context.translateBy(x: 0, y: box.height)
+            context.scaleBy(x: 1, y: -1)
+            layout.draw(page: 0, in: context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let document = PDFDocument(url: url)!
+        let pages = ReaderPDFSearchPages(file: url)
+        let pair = try await pages.boundaryMatches("wave river", options: .init(wholeWords: true))
+        precondition(pair.map(\.firstPage) == [0, 1])
+        let query = "Wave River 中文 Wave River"
+        let hits = try await pages.boundaryMatches(query, options: .init())
+        precondition(hits.count == 1)
+        let selection = hits[0].selection(in: document)!
+        precondition(selection.pages.count == 3 && ReaderSearchText.normalize(selection.string!) == ReaderSearchText.normalize(query))
+        let view = ReaderPDFNavigationView(frame: box)
+        view.document = document
+        view.showSearchSelection(selection)
+        precondition(view.currentSelection?.string == selection.string && view.currentSelection?.color?.alphaComponent == 0)
+        view.clearSelection()
+        view.updateReaderWord()
+        let local = try await pages.boundaryMatches("River 中文", options: .init())
+        let wrongCase = try await pages.boundaryMatches("wave river", options: .init(caseSensitiveQuery: "wave river"))
+        precondition(local.isEmpty && wrongCase.isEmpty)
+    }
+
+    @MainActor
     private static func checkPDFSearchWrap(in root: URL) async throws {
         // Compare against the navigation rules even if a new query removed the selected page.
         for hits in [[], [3], [1, 3, 7, 9]] as [[Int]] {
@@ -3963,6 +4008,7 @@ struct ReaderLibraryTests {
 
         _ = NSApplication.shared
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try await checkCurvedPDFSearch(in: root)
         let url = root.appending(path: "Search Wrap.pdf")
         var paper = CGRect(x: 0, y: 0, width: 600, height: 800)
         guard let context = CGContext(url as CFURL, mediaBox: &paper, nil) else { throw CocoaError(.fileWriteUnknown) }
