@@ -350,7 +350,7 @@ import PDF
 
 ### P2 与 P4 的文件编辑会话
 
-[PDFViewer](../PDFMVGRenderer/Sources/PDFMVGRenderer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。绘制失败直接报告错误，不调用 Quartz 的页面绘制接口。
+[PDFViewer](../PDFMVGRenderer/Sources/PDFMVGRenderer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。屏幕绘制失败直接报告错误，不调用 Quartz 的页面绘制接口。
 
 [PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 解析页码树，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开 MVG 缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
 
@@ -362,9 +362,15 @@ import PDF
 
 独立阅读器可用 Identity-H、ToUnicode 和字体描述符读取未嵌入字形的 CIDFontType2 隐藏 OCR 层。不可见文字参与搜索与选择，绘制时仅推进文字矩阵。缺失轮廓的可见文字仍报告错误。
 
-OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
+独立阅读器的“识别当前页”使用 MVG 生成不含批注的页面位图，按当前修订的原生词框去重。[OCR 写入器](../PDFMVGRenderer/Sources/PDFPageProgram/OCRTextLayer.swift) 按未旋转的 PDF 坐标追加隐藏文字，保留原有资源和批注。重开验证后才进入撤销记录。加密只读会话不提供写入。
 
-[PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。宿主的引用、朗读、打印等功能仍使用 PDFKit。
+原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
+
+[PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。原阅读器的引用、朗读和打印等功能仍使用 PDFKit。
+
+[独立阅读器打印](../PDFMVGRenderer/Sources/PDFMVGRenderer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。缺少所需外观或无法安全合并时报告错误。
+
+加密文档先检查打印权限，允许打印时使用 MVG 逐页生成最高 150 dpi 的图像，长边最多 4096 像素，每页最多约 1200 万像素。打印用的 PDF 缓存在内存中，按页检查 256 MiB 上限。屏幕、打印和识别的批注规则分别参与 MVG 缓存匹配。禁止打印时不提供命令，准备阶段也会拒绝。
 
 [PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
 
@@ -375,7 +381,7 @@ OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会
 - 支持旋转、相邻移动、插入空白页、复制简单页面和受限删除。跨分支移动保留页对象标识并固定继承的资源、页面框和方向。遇到可能悬空的目录、表单或链接等引用时拒绝删除。
 - 增量保存保留旧字节。删除不提供安全擦除或脱敏。加密、签名、XFA、复杂表单、混合交叉引用和未支持的编码会限制编辑。页面内容和字体仍受解释器支持范围约束，尚未实现 P3 的独立内容解码。
 
-在仓库根目录运行 `bash Tests/run-pdf-independent.sh`。脚本读取 `output/pdf` 中的样书，在 `.build` 中创建副本并校验页序、目录、搜索、选择、批注和重开结果，运行 qpdf 结构检查及 macOS 窗口像素测试。链接和符号审计覆盖独立书目、阅读命令行程序与窗口测试客户端。使用 `bash Tests/run-reader-library-tests.sh --pdf-catalog output/pdf/*.pdf` 和 `--pdf-save` 分别检验书库导入与保存。样书测试不替代宿主集成、逐页绘制对照或完整 PDF 兼容性验证。
+在仓库根目录运行 `bash Tests/run-pdf-independent.sh`。脚本读取 `output/pdf` 中的样书，在 `.build` 中创建副本并校验页序、目录、搜索、选择、批注、OCR、打印稿尺寸和重开结果，运行 qpdf 结构检查及 macOS 窗口像素测试。链接和符号审计覆盖独立书目、阅读命令行程序与窗口测试客户端。使用 `bash Tests/run-reader-library-tests.sh --pdf-catalog output/pdf/*.pdf` 和 `--pdf-save` 分别检验书库导入与保存。样书测试不替代宿主集成、逐页绘制对照或完整 PDF 兼容性验证。
 
 ### P0 与 P1 的实现边界
 

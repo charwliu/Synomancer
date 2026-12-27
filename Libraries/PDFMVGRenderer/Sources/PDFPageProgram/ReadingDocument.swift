@@ -31,11 +31,13 @@ public actor PDFReadingDocument {
     private var recent = [PDFReadingPage]()
 
     public nonisolated let isEncrypted: Bool
+    public nonisolated let allowsPrinting: Bool
     public nonisolated let allowsCopying: Bool
 
     public init(data: Data, password: String? = nil) throws {
         let source = try openReadingSource(data, password: password)
         isEncrypted = source.isEncrypted
+        allowsPrinting = source.allowsPrinting
         allowsCopying = source.allowsCopying
         document = source
         count = source.numberOfPages

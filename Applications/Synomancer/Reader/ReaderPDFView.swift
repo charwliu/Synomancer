@@ -1587,6 +1587,9 @@ struct ReaderPDFView: View {
     }
 
     private var printCommand: ReaderPrintKey.Value? {
+        #if canImport(PDFMVGRenderer)
+        guard independentCopy == nil else { return nil }
+        #endif
         guard canPrint else { return nil }
         return { printPDF() }
     }
@@ -1844,6 +1847,9 @@ struct ReaderPDFView: View {
         .sheet(item: $independentCopy) { request in
             PDFViewer(file: request.source, initialPage: request.page,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in independentCopy = nil }
+                #if os(macOS)
+                .printCommand(\.readerPrint, active: isTabActive)
+                #endif
                 .interactiveDismissDisabled()
                 #if os(macOS)
                 .frame(minWidth: 720, idealWidth: 980, minHeight: 540, idealHeight: 820)

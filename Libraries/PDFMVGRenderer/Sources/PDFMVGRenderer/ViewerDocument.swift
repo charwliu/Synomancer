@@ -78,20 +78,21 @@ struct ViewerRevision: Sendable {
         let size = geometry.size
         let width = size.width * min(4, 2600 / max(size.width, size.height))
         let words = try await reader.words(page)
-        let bitmap = try await image(page, width: width, includeAnnotations: false)
+        let bitmap = try await image(page, width: width, annotations: .omitted)
         return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
     }
 
     // A presentation copy of the completed MVG texture. The page never goes
     // through a system PDF drawing context, including on unsupported content.
-    func image(_ number: Int, width: CGFloat, includeAnnotations: Bool = true) async throws -> CGImage {
+    func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen) async throws -> CGImage {
         let size = sizes[number - 1]
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
-        let w = max(1, Int(ceil(size.width * scale)))
-        let h = max(1, Int(ceil(size.height * scale)))
+        let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
+        let w = max(1, Int((size.width * scale).rounded(rounding)))
+        let h = max(1, Int((size.height * scale).rounded(rounding)))
         let tile = try await renderer.render(page: number, pixels: CGSize(width: w, height: h),
-                                             includeAnnotations: includeAnnotations)
+                                             annotations: annotations)
         try Task.checkCancellation()
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { raw in

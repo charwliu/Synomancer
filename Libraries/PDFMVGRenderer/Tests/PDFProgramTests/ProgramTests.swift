@@ -1024,3 +1024,156 @@ final class ProgramTests: XCTestCase {
         }
     }
 }
+
+extension ProgramTests {
+    @MainActor private func capturePrint(_ revision: ViewerRevision) async throws -> Data {
+        let pages = try await revision.preparePrint()
+        let result = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: result))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: nil, nil))
+        for (index, size) in pages.sizes.enumerated() {
+            var paper = CGRect(origin: .zero, size: size)
+            let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
+            context.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+            pages.draw(index, in: paper, context: context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return result as Data
+    }
+
+    @MainActor func testPrintFlagsAndUnsavedRevision() async throws {
+        let data = fixture("BT /F 10 Tf 10 48 Td (AB) Tj ET", rotation: 90,
+            form: "1 0 0 rg 0 0 10 10 re f", annotation: """
+            /Annots [
+            << /Subtype /Square /F 0 /Rect [12 12 22 22] /AP << /N 5 0 R >> >>
+            << /Subtype /Square /F 36 /Rect [24 24 34 34] /AP << /N << /Yes 5 0 R >> >> /AS /Yes >>
+            << /Subtype /Square /F 6 /Rect [36 36 46 46] /AP << /N 5 0 R >> >>
+            ]
+            """, second: "0 g 20 20 20 20 re f", baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: data)
+        try await editor.apply([.init(page: 1, action: .square(CGRect(x: 30, y: 48, width: 15, height: 20),
+                                                              width: 2, color: .red))], expected: editor.revision)
+        let revision = try await ViewerRevision.load(editor)
+        let before = try await revision.image(1, width: 120)
+        let printBitmap = try await revision.image(1, width: 120, annotations: .print)
+        let displayed = try await revision.image(1, width: 120)
+        func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
+        XCTAssertNotEqual(try pixels(before), try pixels(printBitmap))
+        XCTAssertEqual(try pixels(before), try pixels(displayed))
+        let vector = try await revision.printSource()
+        let flattened = try await ViewerRevision.load(PDFEditingDocument(data: vector))
+        let flattenedImage = try await flattened.image(1, width: 120)
+        XCTAssertEqual(try pixels(printBitmap), try pixels(flattenedImage))
+        let result = try await capturePrint(revision)
+        let doc = try PDFReadingDocument(data: result)
+        XCTAssertEqual(doc.count, 2)
+        let matches = try await doc.find("AB")
+        XCTAssertEqual(matches.count, 1)
+        let printed = try await ViewerRevision.load(PDFEditingDocument(data: result))
+        XCTAssertEqual(printed.sizes, revision.sizes)
+        let first = try await printed.image(1, width: 120)
+        let bytes = try pixels(first)
+        func red(_ x: Int, _ y: Int) -> Bool {
+            let pos = y * first.bytesPerRow + 4 * x
+            return bytes[pos + 2] > 160 && bytes[pos + 1] < 100
+        }
+        XCTAssertFalse(red(14, 18))
+        XCTAssertTrue(red(38, 42))
+        XCTAssertFalse(red(62, 66))
+        XCTAssertTrue(red(60, 112))
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, revision.copy.data)
+    }
+
+    @MainActor func testProtectedPrintPermissions() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for allowed in [false, true] {
+            let permissions: CGPDFAccessPermissions = allowed ? .allowsLowQualityPrinting : []
+            let options = [kCGPDFContextOwnerPassword: "owner", kCGPDFContextUserPassword: "user",
+                           kCGPDFContextAccessPermissions: NSNumber(value: permissions.rawValue)] as CFDictionary
+            var box = CGRect(x: 0, y: 0, width: 144, height: 72)
+            let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, options))
+            context.beginPDFPage(nil)
+            context.fill(CGRect(x: 10, y: 15, width: 80, height: 24))
+            context.endPDFPage()
+            context.closePDF()
+            let original = try Data(contentsOf: url)
+            let revision = try await ViewerRevision.open(url, password: "user")
+            XCTAssertEqual(revision.reader.allowsPrinting, allowed)
+            XCTAssertFalse(revision.reader.allowsCopying)
+            if allowed {
+                let printed = try await capturePrint(revision)
+                let result = try PDFReadingDocument(data: printed)
+                XCTAssertEqual(result.count, 1)
+                let words = try await result.words(1)
+                XCTAssertTrue(words.isEmpty)
+                XCTAssertNotNil(printed.range(of: Data("/Width 300".utf8)))
+                XCTAssertNotNil(printed.range(of: Data("/Height 150".utf8)))
+            } else {
+                do { _ = try await revision.printSource(); XCTFail("printed despite restrictions") }
+                catch is PDFUnsupported {}
+            }
+            XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
+    @MainActor func testPrintBooksWhenProvided() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let revision = try await ViewerRevision.open(file)
+            let data = try await capturePrint(revision)
+            let pages = try PrintPages(data, sizes: revision.sizes)
+            XCTAssertEqual(pages.sizes.count, revision.reader.count)
+            try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("print-" + file.lastPathComponent),
+                           options: .withoutOverwriting)
+            print("Verified print sizes", pages.sizes.count, file.lastPathComponent)
+        }
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+extension ProgramTests {
+    @MainActor func testPrintSheetSavesMultiplePages() throws {
+        _ = NSApplication.shared
+        let data = fixture("0 g 11 20 30 30 re f", second: "1 0 0 rg 10 10 25 25 re f")
+        let pages = try PrintPages(data, sizes: [CGSize(width: 80, height: 60), CGSize(width: 96, height: 80)])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info = NSPrintInfo(dictionary: [:])
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        let sheet = PrintSheet(pages, size: info.paperSize)
+        let operation = NSPrintOperation(view: sheet, printInfo: info)
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        guard operation.printInfo.jobDisposition == .save,
+              operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL == url else {
+            return XCTFail("test requires local PDF output")
+        }
+        XCTAssertTrue(operation.run())
+        let result = try XCTUnwrap(CGPDFDocument(url as CFURL))
+        XCTAssertEqual(result.numberOfPages, 2)
+        for i in 1...2 {
+            let page = try XCTUnwrap(result.page(at: i))
+            let image = try XCTUnwrap(CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8,
+                bytesPerRow: 4096, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            image.setFillColor(gray: 1, alpha: 1)
+            image.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+            image.drawPDFPage(page)
+            let bytes = try XCTUnwrap(image.data).assumingMemoryBound(to: UInt8.self)
+            let ink = stride(from: 0, to: 4096 * 1024, by: 4).filter { bytes[$0 + 1] < 60 }
+            XCTAssertGreaterThan(ink.count, 400)
+            XCTAssertTrue(ink.allSatisfy { (bytes[$0] > 160) == (i == 2) })
+        }
+    }
+}
+#endif

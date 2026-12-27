@@ -146,43 +146,59 @@ extension Interpreter {
 extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
-    func appearances(_ annotations: List, _ geometry: PageGeometry) throws {
+    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool) throws {
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
         commands.insert(.save, at: 0)
         commands.append(.restore)
         for i in 0..<CGPDFArrayGetCount(annotations) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            let flags = has(item, "F") ? try integer(item, "F") : 0
-            if flags & 0x22 != 0 { continue }
-            if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
-                try number(border, 2) == 0
-            {
-                continue
-            }
-            // Buttons often store one normal appearance per export state.
-            // Never guess the selected state or execute a widget action.
-            let ap = dict(item, "AP")
-            var selected = ap.flatMap { stream($0, "N") }
-            if selected == nil, let ap, let states = dict(ap, "N"), let key = name(item, "AS") {
-                selected = stream(states, key)
-            }
-            guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "CA"), !has(item, "BM"),
-                let normal = selected, let d = CGPDFStreamGetDictionary(normal),
-                name(d, "Subtype") == "Form"
-            else { throw PDFUnsupported("annotation appearance") }
-            let values = try numbers(list(item, "Rect"), 4)
-            let box = try numbers(list(d, "BBox"), 4)
-            let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
-                .standardized
-            let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
-            let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
-            guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
+            guard let appearance = try annotationAppearance(item, printing: printing) else { continue }
             state = State()
-            state.ctm = geometry.userToPage.translatedBy(x: rect.minX, y: rect.minY)
-                .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
-                .translatedBy(x: -mapped.minX, y: -mapped.minY)
-            try object(normal, nil, 0)
+            state.ctm = appearance.transform.concatenating(geometry.userToPage)
+            try object(appearance.normal, nil, 0)
         }
     }
+}
+
+struct AnnotationAppearance {
+    let normal: Stream
+    let state: String?
+    let transform: CGAffineTransform
+}
+
+func annotationAppearance(_ item: Dict, printing: Bool) throws -> AnnotationAppearance? {
+    let flags = has(item, "F") ? try integer(item, "F") : 0
+    if printing {
+        guard flags & 6 == 4 else { return nil }
+    } else if flags & 0x22 != 0 { return nil }
+    if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
+        try number(border, 2) == 0
+    {
+        return nil
+    }
+    // Buttons often store one normal appearance per export state.
+    // Never guess the selected state or execute a widget action.
+    let ap = dict(item, "AP")
+    var stateName: String?
+    var selected = ap.flatMap { stream($0, "N") }
+    if selected == nil, let ap, let states = dict(ap, "N"), let key = name(item, "AS") {
+        selected = stream(states, key)
+        stateName = key
+    }
+    guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "CA"), !has(item, "BM"),
+        let normal = selected, let d = CGPDFStreamGetDictionary(normal),
+        name(d, "Subtype") == "Form"
+    else { throw PDFUnsupported("annotation appearance") }
+    let values = try numbers(list(item, "Rect"), 4)
+    let box = try numbers(list(d, "BBox"), 4)
+    let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
+        .standardized
+    let t = has(d, "Matrix") ? try matrix(numbers(list(d, "Matrix"), 6)) : .identity
+    let mapped = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(t)
+    guard !rect.isEmpty, !mapped.isEmpty else { throw PDFUnsupported("appearance bounds") }
+    let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+        .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
+        .translatedBy(x: -mapped.minX, y: -mapped.minY)
+    return AnnotationAppearance(normal: normal, state: stateName, transform: transform)
 }

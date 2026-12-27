@@ -26,6 +26,8 @@ public struct PageGeometry: Sendable {
     }
 }
 
+package enum AnnotationMode: Sendable { case screen, omitted, print }
+
 public enum PageCommand: Sendable {
     case save, restore
     case clip([PathElement2D], FillRule)
@@ -59,12 +61,12 @@ public struct PageProgram: Sendable {
     }
 
     package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-                 includeAnnotations: Bool = true) throws {
+                 annotations: AnnotationMode = .screen) throws {
         self.geometry = geometry
         let engine = try Self.interpret(page, geometry, cache, pixels)
         let d = try require(page.dictionary)
-        if includeAnnotations, has(d, "Annots") {
-            try engine.appearances(require(list(d, "Annots")), geometry)
+        if annotations != .omitted, has(d, "Annots") {
+            try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print)
         }
         for (face, batch) in engine.batches {
             try batch.resolve(into: &engine.outlines.paths[face, default: [:]], segments: &engine.segments)

@@ -130,6 +130,9 @@ struct ReaderBookView: View {
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 independentCopy = false
             }
+            #if os(macOS)
+            .printCommand(\.readerPrint, active: isActive)
+            #endif
             .id(book.generation)
         } else {
             libraryPDF(file: file, book: book)

@@ -13,6 +13,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
+    @State private var printAnchor = PrintAnchor()
     @State private var model = ViewerModel()
     @State private var query = ""
     @State private var password = ""
@@ -42,6 +43,32 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
         self.onClose = onClose
     }
 
+    #if os(macOS)
+    private var printKey: WritableKeyPath<FocusedValues, (@MainActor () -> Void)?>?
+    private var printActive = true
+
+    /// Share the host's File menu without taking focus from another tab.
+    public func printCommand(_ key: WritableKeyPath<FocusedValues, (@MainActor () -> Void)?>, active: Bool) -> Self {
+        var viewer = self
+        viewer.printKey = key
+        viewer.printActive = active
+        return viewer
+    }
+    #endif
+
+    private func printRevision(_ revision: ViewerRevision) {
+        guard revision.reader.allowsPrinting, model.current?.id == revision.id, !model.operation else { return }
+        model.operation = true
+        Task {
+            defer { model.operation = false }
+            do {
+                let pages = try await revision.preparePrint()
+                guard model.current?.id == revision.id else { return }
+                try await printAnchor.present(pages, title: file.lastPathComponent)
+            } catch { model.error = String(describing: error) }
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -52,6 +79,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                 }.disabled(model.operation)
                 if let revision = model.current {
                     controls(revision).disabled(model.operation)
+                    if model.operation { ProgressView().controlSize(.small) }
                 }
             }.padding(8)
             Divider()
@@ -84,6 +112,16 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
             } else {
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
+        }
+        .background {
+            PrintAnchorView(anchor: printAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
+            #if os(macOS)
+            if let printKey, printActive, let revision = model.current, revision.reader.allowsPrinting, !model.operation {
+                PrintFocus(key: printKey, owner: scope, revision: revision.id) {
+                    printRevision(revision)
+                }.equatable()
+            }
+            #endif
         }
         .task(id: file) {
             unlockTask?.cancel()
@@ -229,6 +267,18 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
                     showAnnotations = true
                 } label: {
                     Label("Annotations", systemImage: "list.bullet")
+                }
+                if revision.reader.allowsPrinting {
+                    Button {
+                        printRevision(revision)
+                    } label: {
+                        Label("Print", systemImage: "printer")
+                    }
+                    #if os(macOS)
+                    .keyboardShortcut(printKey == nil ? KeyboardShortcut("p") : nil)
+                    #else
+                    .keyboardShortcut("p")
+                    #endif
                 }
                 if revision.editor != nil {
                     Button {

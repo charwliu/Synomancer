@@ -9,10 +9,11 @@ if (( ${#files[@]} == 0 )); then
     exit 1
 fi
 pkg=Libraries/PDFMVGRenderer
-swift test --package-path "$pkg" -c release --jobs 5
-swift build --package-path "$pkg" -c release --jobs 5
 mkdir -p .build/PDFReplayQA
 out=$(mktemp -d "$PWD/.build/PDFReplayQA/edits.XXXXXX")
+PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
+    swift test --package-path "$pkg" -c release --jobs 5
+swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
 # Compile the client independently of the Quartz/PDFKit comparison executable.
@@ -41,6 +42,9 @@ done
 "$bin/PDFCatalogCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
+for file in "${files[@]}"; do
+    test -s "$out/print-${file##*/}"
+done
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"
 done
