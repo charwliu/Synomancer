@@ -6287,6 +6287,88 @@ extension ComparisonTests {
         }
     }
 
+    func testOpacityOnAlignedStrokeAndFill() async throws {
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <rect x="30" y="30" width="140" height="140" fill="green" opacity=".5"
+                fill-opacity=".5" stroke="black" stroke-width="20"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "opacity-aligned-stroke")
+        for bytes in [try system(drawing, 500, 500), metal] {
+            var expected = [UInt8](repeating: 0, count: bytes.count)
+            for y in 50..<450 {
+                for x in 50..<450 {
+                    let fill = (100..<400).contains(x) && (100..<400).contains(y)
+                    let i = 4 * (500 * y + x)
+                    expected[i + 1] = fill ? 32 : 0
+                    expected[i + 3] = fill ? 64 : 128
+                }
+            }
+            XCTAssertEqual(zip(bytes, expected).filter { $0 != $1 }.count, 0)
+        }
+    }
+
+    func testRoundStrokeArcCoverage() async throws {
+        // The three windows are wholly within exposed sweeps of the start cap
+        // and the two joins of control-points-clamping-2, away from the body.
+        let curve = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <path fill="none" stroke="green" stroke-linecap="round" stroke-linejoin="round"
+                stroke-width="30" d="M170 30 L30.553378 99.048418
+                C30.563658 99.066835 30.546308 99.280724 30.557592 99.305282 L170 170"/>
+        </svg>
+        """)
+        let pixels = try await compare(curve, label: "round-stroke-arcs")
+        // Independently integrate horizontal slices of each ellipse over the
+        // pixel. No path flattening or renderer is used for the expected RGBA.
+        func check(_ bytes: [UInt8], width: Int, x: Range<Int>, y: Range<Int>,
+                   cx: Double, cy: Double, rx: Double, ry: Double) {
+            var peak = [Int](repeating: 0, count: 4)
+            var edgeCount = 0
+            for row in y {
+                for col in x {
+                    var sum = 0.0
+                    for sample in 0..<512 {
+                        let dy = (Double(row) + (Double(sample) + 0.5) / 512 - cy) / ry
+                        let half = rx * sqrt(max(0, 1 - dy * dy))
+                        sum += max(0, min(Double(col + 1), cx + half) - max(Double(col), cx - half))
+                    }
+                    let area = sum / 512
+                    if area > 0 && area < 1 { edgeCount += 1 }
+                    let farX = (abs(Double(col) + 0.5 - cx) + 0.5) / rx
+                    let farY = (abs(Double(row) + 0.5 - cy) + 0.5) / ry
+                    let interior = hypot(farX, farY) < 1 - 1 / (32 * min(rx, ry))
+                    let i = (row * width + col) * 4
+                    for (channel, value) in [0.0, 128, 0, 255].enumerated() {
+                        let delta = abs(Int(bytes[i + channel]) - Int((value * area).rounded()))
+                        if area == 0 || interior { XCTAssertEqual(delta, 0, "pixel (\(col),\(row))") }
+                        peak[channel] = max(peak[channel], delta)
+                    }
+                }
+            }
+            XCTAssertGreaterThan(edgeCount, 0)
+            // Maximum chord sagitta × pixel diagonal, plus byte rounding.
+            for (channel, value) in [0.0, 128, 0, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[channel], Int(ceil(value * sqrt(2.0) / 32)))
+            }
+        }
+        check(pixels, width: 500, x: 446..<464, y: 37..<113, cx: 425, cy: 75, rx: 37.5, ry: 37.5)
+        check(pixels, width: 500, x: 37..<48, y: 225..<242,
+              cx: 76.383445, cy: 247.621045, rx: 37.5, ry: 37.5)
+        check(pixels, width: 500, x: 37..<48, y: 255..<271,
+              cx: 76.39398, cy: 248.263205, rx: 37.5, ry: 37.5)
+
+        let stretched = try scene("""
+        <svg width="256" height="64">
+          <path transform="scale(6 1)" d="M14 32 H28" stroke="green" stroke-width="20" stroke-linecap="round"/>
+        </svg>
+        """)
+        let ellipse = try await compare(stretched, label: "stretched-caps")
+        check(ellipse, width: 256, x: 20..<84, y: 21..<43, cx: 84, cy: 32, rx: 60, ry: 10)
+        check(ellipse, width: 256, x: 168..<232, y: 21..<43, cx: 168, cy: 32, rx: 60, ry: 10)
+    }
+
     func testArcAndIndependentPointCapCoverage() async throws {
         let drawing = try scene("""
         <svg width="256" height="256" viewBox="32 40 64 64">

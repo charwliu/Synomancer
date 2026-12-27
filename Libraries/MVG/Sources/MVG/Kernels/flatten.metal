@@ -747,20 +747,26 @@ void flatten_arc(uint path_ix,
     float2 p0 = transform_apply(transform, begin);
     float2 r = begin - center;
 
-    constexpr float MIN_THETA = 0.0001f;
-    constexpr float tol = 0.25f; // Flattening tolerance
+    // Bound the sagitta in device pixels over the whole sweep. The
+    // transformed starting radius alone can be the short axis of an ellipse.
+    constexpr float tol = 0.03125f;
+    float4 m = transform.matrx;
+    float max_scale = 0.5f * (length(float2(m.x + m.w, m.y - m.z))
+                            + length(float2(m.x - m.w, m.y + m.z)));
+    float radius = max(tol, length(r) * max_scale);
+    // 1 - cos(theta / 2) = 2 sin²(theta / 4). Avoid cancellation for
+    // large radii and spread the residual angle evenly over all chords.
+    float step = max(0.0001f, 4.0f * asin(sqrt(0.5f * tol / radius)));
+    uint n_lines = max(1u, static_cast<uint>(ceil(angle / step)));
+    float theta = angle / float(n_lines);
 
-    float radius = max(tol, length(p0 - transform_apply(transform, center)));
-    float theta = max(MIN_THETA, 2.0 * acos(1.0 - (tol / radius)));
-    uint n_lines = max(1u, static_cast<uint>(ceil(angle / theta)));
-    float c = cos(theta);
-    float s = sin(theta);
-    float2x2 rot = float2x2(float2(c, -(s)), float2(s, c));
     uint line_ix = atomic_fetch_add_explicit(&bump.lines, n_lines, memory_order_relaxed);
 
     for (uint i = 0u; i < n_lines - 1u; ++i) {
-        r = rot * r;
-        float2 p1 = transform_apply(transform, center + r);
+        float a = theta * float(i + 1u);
+        float c = cos(a), s = sin(a);
+        float2 radial = float2(c * r.x + s * r.y, c * r.y - s * r.x);
+        float2 p1 = transform_apply(transform, center + radial);
         write_line(line_ix + i, path_ix, p0, p1, config, lines, bbox);
         p0 = p1;
     }
