@@ -416,7 +416,8 @@ public final class EBookLayout {
         /// @brief 底层 Core Text 排版行对象。
         fileprivate let line: CTLine?
         fileprivate var hb: HBLine? = nil
-        public var textBackend: LayoutAppearance.TextBackend { hb == nil ? .coreText : .harfBuzz }
+        fileprivate var hbCell: EBookHBText.SVGCell? = nil
+        public var textBackend: LayoutAppearance.TextBackend { hb == nil && hbCell == nil ? .coreText : .harfBuzz }
         /// @brief 标记该行是否属于浮动图注（用于在主文本流隐藏图注时仍允许命中与选区）。
         fileprivate var isFloatingCaption = false
         /// @brief 可选的行内局部索引到章节排版索引的投影映射。
@@ -443,6 +444,7 @@ public final class EBookLayout {
          */
         fileprivate func inlineOffset(at index: Int, affinity: TextAffinity = .after) -> CGFloat? {
             guard let raw = stringIndex(index, affinity: affinity) else { return nil }
+            if let hbCell { return hbCell.stops.first { $0.index == raw }?.offset }
             if let hb {
                 let stops = hb.mapping.carets.filter { $0.point.bounds.lowerBound == raw }
                 let match = stops.first { $0.affinity == (affinity == .before ? .upstream : .downstream) }
@@ -477,7 +479,7 @@ public final class EBookLayout {
          */
         func translated(x: CGFloat, y: CGFloat) -> Line {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
-                 layoutRange: layoutRange, mode: mode, line: line, hb: hb, isFloatingCaption: isFloatingCaption, projection: projection)
+                 layoutRange: layoutRange, mode: mode, line: line, hb: hb, hbCell: hbCell, isFloatingCaption: isFloatingCaption, projection: projection)
         }
     }
 
@@ -2409,6 +2411,15 @@ public final class EBookLayout {
      * @return 排版字符串偏移及可选强制亲和方向；未命中有效正文字符时返回 `nil`。
      */
     private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: TextAffinity?)? {
+        if let cell = line.hbCell, let stop = cell.stops.min(by: {
+            abs($0.offset - coordinate) < abs($1.offset - coordinate)
+        }) {
+            let affinity: TextAffinity = stop.index == cell.stops.last?.index ? .before : .after
+            if let projection = line.projection {
+                return projection.originalIndex(at: stop.index, affinity: affinity).map { ($0, affinity) }
+            }
+            return (stop.index, affinity)
+        }
         if let hb = line.hb {
             let point = line.mode == .horizontal ? CGPoint(x: coordinate, y: 0) : CGPoint(x: 0, y: coordinate)
             guard let hit = try? hb.hitTest(GraphicsCG.point(point), nearest: true) else { return nil }
@@ -3063,7 +3074,7 @@ public final class EBookLayout {
             guard let leading = line.inlineOffset(at: start), let trailing = line.inlineOffset(at: end, affinity: .before),
                   leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let query = NSMutableAttributedString(string: word)
-            if line.hb != nil {
+            if line.textBackend == .harfBuzz {
                 let styled = text.attributed.attributedSubstring(from: NSRange(start..<end))
                 let baseline = CGPoint(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
                 return DictionaryPresentation(string: styled, baseline: baseline)
@@ -3204,7 +3215,14 @@ public final class EBookLayout {
                 let combinations = combinedPlacements(on: line).filter { selection.overlaps($0.item.group.source) }
                 rectangles += combinations.flatMap { combinedSelection(selection, in: $0) }
                     .map { $0.intersection(column.bounds) }.filter { !$0.isEmpty }
-                if let hb = line.hb {
+                if line.hbCell != nil {
+                    let a = line.inlineOffset(at: max(start, line.layoutRange.lowerBound))
+                    let b = line.inlineOffset(at: min(end, line.layoutRange.upperBound), affinity: .before)
+                    if let a, let b {
+                        rectangles.append(CGRect(x: line.baseline.x + min(a, b), y: line.bounds.minY,
+                                                 width: abs(b - a), height: line.bounds.height))
+                    } else { rectangles.append(line.bounds) }
+                } else if let hb = line.hb {
                     let span = max(start, line.layoutRange.lowerBound)..<min(end, line.layoutRange.upperBound)
                     let local = line.projection.map { projection in
                         projection.spans.compactMap { part -> Range<Int>? in
@@ -5531,7 +5549,7 @@ public final class EBookLayout {
         lines.map { line in
             let range = projection.originalRange(for: line.layoutRange) ?? 0..<0
             return Line(bounds: line.bounds, baseline: line.baseline, layoutRange: range, mode: line.mode,
-                        line: line.line, hb: line.hb, projection: projection)
+                        line: line.line, hb: line.hb, hbCell: line.hbCell, projection: projection)
         }
     }
 
@@ -5605,11 +5623,9 @@ public final class EBookLayout {
             if case .positionedText(let text) = layer.content {
                 guard item.selectable, layer.svgVisible else { return }
                 let line: Line
-                if let hb = text.hb {
-                    line = hbLine(hb, baseline: text.baseline, mode: text.mode)
-                } else if let cluster = text.cluster {
+                if let cluster = text.cluster {
                     line = Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal,
-                         line: text.line, projection: cluster.projection)
+                         line: text.line, hbCell: cluster.hb, projection: cluster.projection)
                 } else {
                     guard let native = text.line else { return }
                     line = makeLine(native, baseline: text.baseline, mode: .horizontal)

@@ -1,5 +1,5 @@
 import GraphicsCore
-import GraphicsCoreHB
+@_spi(SVGLayout) import GraphicsCoreHB
 import XCTest
 
 final class LayoutTests: XCTestCase {
@@ -19,6 +19,18 @@ final class LayoutTests: XCTestCase {
             throw XCTSkip("Requires macOS Helvetica and SF Arabic font files")
         }
         return try HBFonts(files: urls)
+    }
+
+    func testSVGRowPreservesWhitespaceAndUTF16Offsets() throws {
+        let fonts = try fonts()
+        let input = try TextIndexMap("🙂 A B !").range(2..<7, in: .utf16)
+        let style = try HBTextStyle(font: request())
+        let row = try fonts.shapeLine(input, defaultStyle: style, spans: [])
+        XCTAssertEqual(row.mapping.coverage, input)
+        XCTAssertEqual(row.mapping.clusters.map { $0.source.bounds.lowerBound }, [2, 3, 4, 5, 6])
+        let justified = try fonts.shapeLine(input, defaultStyle: style, spans: [], justifiedTo: row.advance + 24)
+        XCTAssertEqual(justified.advance, row.advance + 24, accuracy: 0.01)
+        XCTAssertEqual(justified.mapping.coverage, input)
     }
 
     func testEmbeddedFontData() throws {

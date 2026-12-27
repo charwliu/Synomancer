@@ -6,6 +6,39 @@ public enum HBAlignment: Sendable {
 }
 
 extension HBFonts {
+    /// Shape an already delimited SVG row, retaining both edge spaces and source indices.
+    @_spi(SVGLayout)
+    public func shapeLine(_ input: GraphicsCore.TextRange, defaultStyle: HBTextStyle, spans: [HBSpan],
+                          justifiedTo width: Double? = nil) throws -> HBLine {
+        let styled = try StyledInput(input, base: defaultStyle, overrides: spans)
+        func shape(_ expansion: [Int: Double]) throws -> ComposedLine {
+            guard let row = try compose(input, styled: styled, paragraph: HBParagraphStyle(), expansion: expansion)
+            else { throw FontError.invalidRun }
+            return row
+        }
+        var row = try shape([:])
+        if let width, width.isFinite, width > row.advance, let mapping = row.blob.mapping {
+            let spaces = try mapping.clusters.filter { try $0.source.substring() == " " }
+            if !spaces.isEmpty {
+                let extra = (width - row.advance) / Double(spaces.count)
+                row = try shape(Dictionary(uniqueKeysWithValues: spaces.map { ($0.source.bounds.lowerBound, extra) }))
+            }
+        }
+        guard let mapping = row.blob.mapping else { throw FontError.invalidRun }
+        let vertical = defaultStyle.font.orientation != .horizontal
+        var ascent = 0.0, descent = 0.0
+        for fragment in row.fragments {
+            let box = fragment.bounds
+            let start = vertical ? box.origin.x : box.origin.y
+            ascent = max(ascent, -start)
+            descent = max(descent, start + (vertical ? box.size.width : box.size.height))
+        }
+        return HBLine(supplements: [], fragments: row.fragments, blob: row.blob, mapping: mapping,
+                      origin: Point2D(x: 0, y: 0), blockRange: 0..<(ascent + descent),
+                      advance: row.advance, ascent: ascent, descent: descent, leading: 0,
+                      consumed: input, vertical: vertical)
+    }
+
     /// Typeset a uniform style. The extent is width for rows and height for columns.
     /// Start/end refer to the low/high coordinate of the inline axis.
     public func layout(_ input: TextRange, request: FontRequest, extent: Double,

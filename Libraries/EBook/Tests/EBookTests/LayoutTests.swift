@@ -3406,6 +3406,110 @@ extension LayoutTests {
 
 extension LayoutTests {
     @MainActor
+    func testHBSVGPathRotationAndLength() async throws {
+        let size = CGSize(width: 320, height: 300)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="300">
+          <defs><path id="slope" d="M10 105 L290 35"/></defs>
+          <g font-family="Helvetica" font-size="24">
+            <text><textPath href="#slope" startOffset="30%">ABC</textPath></text>
+            <text><textPath path="M20 160 Q160 80 300 160" method="stretch" startOffset="42%">DEF</textPath></text>
+            <text x="35 125 210" y="200" rotate="0 90">III</text>
+            <text x="25" y="270" textLength="240" lengthAdjust="spacingAndGlyphs">Wide</text>
+          </g>
+        </svg>
+        """
+        let book = try LayoutBook([svg], fixed: size, standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let source = chapter.text.string as NSString
+        var reference: [CGRect] = []
+        for backend in [LayoutAppearance.TextBackend.coreText, .harfBuzz] {
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: size, appearance: .init(textBackend: backend)))
+            XCTAssertTrue(layout.pages[0].columns.flatMap(\.lines).allSatisfy { $0.textBackend == backend })
+            let pixels = try rgba(320, 300) { context in
+                context.translateBy(x: 0, y: 300)
+                context.scaleBy(x: 1, y: -1)
+                SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: context)
+            }
+            var cells: [CGRect] = []
+            for word in ["ABC", "DEF", "III", "Wide"] {
+                let range = try XCTUnwrap(Range(source.range(of: word)))
+                for i in range {
+                    let rect = try XCTUnwrap(layout.selectionRects(for: i..<(i + 1), onPage: 0).first, "\(backend) \(word)")
+                    cells.append(rect)
+                    let center = CGPoint(x: rect.midX, y: rect.midY)
+                    let hit = try XCTUnwrap(layout.hit(at: center, onPage: 0))
+                    XCTAssertTrue((i...i + 1).contains(hit.logicalOffset), "\(backend) \(word) \(i)")
+                    let box = rect.integral.intersection(CGRect(origin: .zero, size: size))
+                    XCTAssertFalse(box.isEmpty)
+                    guard !box.isEmpty else { continue }
+                    var ink = false
+                    for y in Int(box.minY)..<Int(box.maxY) {
+                        for x in Int(box.minX)..<Int(box.maxX) {
+                            let offset = (299 - y) * 320 + x
+                            if pixels[offset * 4 + 3] > 64 { ink = true }
+                        }
+                    }
+                    XCTAssertTrue(ink, "\(backend) \(word) \(rect)")
+                }
+            }
+            XCTAssertGreaterThan(cells[0].midX, 90)
+            XCTAssertLessThan(cells[2].midY, cells[0].midY)
+            XCTAssertGreaterThan(cells[3].midX, 120)
+            XCTAssertGreaterThan(cells[6].height, cells[6].width)
+            XCTAssertGreaterThan(cells[7].width, cells[7].height)
+            XCTAssertGreaterThan(cells[8].width, cells[8].height)
+            XCTAssertEqual(cells[9].union(cells[12]).width, 240, accuracy: 1)
+            if backend == .coreText { reference = cells }
+            for (actual, expected) in zip(cells, reference) {
+                XCTAssertEqual(actual.midX, expected.midX, accuracy: 2)
+                XCTAssertEqual(actual.midY, expected.midY, accuracy: 2)
+            }
+        }
+    }
+
+    @MainActor
+    func testHBSVGGradientVerticalAndPositionedLigature() async throws {
+        let size = CGSize(width: 260, height: 220)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="260" height="220">
+          <defs><linearGradient id="ink"><stop stop-color="red"/>
+            <stop offset="1" stop-color="blue"/></linearGradient></defs>
+          <text x="20 100 150" y="55" font-family="Times" font-size="36" fill="url(#ink)">fix</text>
+          <text x="215" y="20" writing-mode="vertical-rl" font-size="24">中A文</text>
+          <text x="15" y="105" font-size="20" style="inline-size:85px">first next last</text>
+        </svg>
+        """
+        let book = try LayoutBook([svg], fixed: size, standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: size, appearance: .init(textBackend: .harfBuzz)))
+        XCTAssertTrue(layout.pages[0].columns.flatMap(\.lines).allSatisfy { $0.textBackend == .harfBuzz })
+        func bounds(_ token: String) throws -> CGRect {
+            let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: token)))
+            let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            XCTAssertFalse(box.isEmpty, token)
+            return box
+        }
+        XCTAssertEqual(try bounds("i").minX, 100, accuracy: 1)
+        XCTAssertEqual(try bounds("x").minX, 150, accuracy: 1)
+        let top = try bounds("中"), middle = try bounds("A"), bottom = try bounds("文")
+        XCTAssertLessThan(top.midY, middle.midY)
+        XCTAssertLessThan(middle.midY, bottom.midY)
+        XCTAssertEqual(top.midX, bottom.midX, accuracy: 1)
+        XCTAssertGreaterThan(try bounds("last").midY, try bounds("first").midY + 10)
+        let pixels = try rgba(260, 220) { context in
+            context.translateBy(x: 0, y: 220)
+            context.scaleBy(x: 1, y: -1)
+            SystemPageRenderer().draw(EBookNativePage(layout: layout, index: 0), in: context)
+        }
+        let offsets = stride(from: 0, to: pixels.count, by: 4)
+        XCTAssertTrue(offsets.contains { pixels[$0] > 128 && pixels[$0 + 2] < 80 })
+        XCTAssertTrue(offsets.contains { pixels[$0 + 2] > 128 && pixels[$0] < 80 })
+    }
+
+    @MainActor
     func testHBFixedSVGText() async throws {
         let size = CGSize(width: 240, height: 240)
         let svg = """

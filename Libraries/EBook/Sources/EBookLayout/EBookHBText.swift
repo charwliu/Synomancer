@@ -2,7 +2,7 @@ import CoreText
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
-import GraphicsCoreHB
+@_spi(SVGLayout) import GraphicsCoreHB
 import PublicationCore
 
 /// Resolve publication and platform fonts once per chapter. The attributed string
@@ -219,8 +219,101 @@ extension NSAttributedString.Key {
 }
 
 extension EBookHBText {
-    static func draw(_ line: HBLine, at baseline: CGPoint, in context: CGContext) {
-        try? paint(line, at: baseline, bitmapContext: context) { path, ink in
+    struct SVGCell {
+        let row: HBLine
+        let runIndex: Int
+        let glyphRange: Range<Int>
+        let style: HBTextStyle
+        let underline: Rect2D?
+        let attributes: NSDictionary
+        let axis: CGAffineTransform
+        let stops: [(index: Int, offset: CGFloat)]
+    }
+
+    func svgRow(_ range: Range<Int>, nativeVertical: Bool = false, justifiedTo width: CGFloat? = nil) throws -> HBLine {
+        let (input, style, spans) = try input(range, extent: .greatestFiniteMagnitude,
+            mode: nativeVertical ? .verticalRightToLeft : .horizontal, alignment: 0)
+        return try fonts.shapeLine(input, defaultStyle: style, spans: spans, justifiedTo: width.map { Double($0) })
+    }
+
+    /// SVG uses a horizontal local inline axis even when the page axes turn it vertically.
+    func svgClusters(_ range: Range<Int>, text: NSAttributedString, vertical: Bool,
+                     justifiedTo width: CGFloat?) throws -> [EBookFixedPage.PositionedText.Cluster] {
+        var result: [EBookFixedPage.PositionedText.Cluster] = []
+        var start = range.lowerBound
+        var cursor: CGFloat = 0
+        while start < range.upperBound {
+            var segment = NSRange(start..<range.upperBound)
+            let native = vertical && text.attribute(.init(kCTVerticalFormsAttributeName as String), at: start,
+                longestEffectiveRange: &segment, in: NSRange(start..<range.upperBound)) as? Bool == true
+            let end = NSMaxRange(segment)
+            let row = try svgRow(start..<end, nativeVertical: native,
+                                 justifiedTo: segment == NSRange(range) ? width : nil)
+            var leading: [Int: CGFloat] = [:], trailing: [Int: CGFloat] = [:]
+            for caret in row.mapping.carets {
+                let x = cursor + (native ? caret.position.y : caret.position.x)
+                let index = caret.point.bounds.lowerBound
+                if caret.affinity == .upstream { trailing[index] = x } else { leading[index] = x }
+            }
+            let fragments = Dictionary(uniqueKeysWithValues: row.fragments.compactMap { fragment in
+                fragment.runIndex.map { ($0, fragment) }
+            })
+            for cluster in row.mapping.clusters {
+                try Task.checkCancellation()
+                let span = cluster.source.bounds
+                guard let fragment = fragments[cluster.runIndex],
+                      let a = leading[span.lowerBound], let b = trailing[span.upperBound] else { continue }
+                var stops: [(Int, CGFloat)] = [(span.lowerBound, a)]
+                for index in span.dropFirst() {
+                    if let x = leading[index] { stops.append((index, x)) }
+                }
+                stops.append((span.upperBound, b))
+                let attributes = text.attributes(at: span.lowerBound, effectiveRange: nil) as NSDictionary
+                let box = try GraphicsCG.rect(fragment.bounds)
+                var bounds = CGRect(x: min(a, b), y: box.minY, width: abs(b - a), height: box.height)
+                var axis = CGAffineTransform(translationX: cursor, y: 0)
+                var scale: CGFloat = 1
+                if vertical {
+                    if native {
+                        axis = axis.rotated(by: -.pi / 2)
+                        bounds.size.height = box.width
+                    } else if attributes[EBookTypography.svgUprightGlyph.rawValue] as? Bool == true {
+                        let center = bounds.midX
+                        let em = fragment.style.font.size
+                        if bounds.width > 0 { scale = em / bounds.width }
+                        axis = CGAffineTransform(translationX: center, y: 0).scaledBy(x: 1 / scale, y: 1)
+                            .rotated(by: -.pi / 2).translatedBy(x: cursor - center, y: -box.midY)
+                        bounds.size.height = max(em, bounds.width)
+                    } else {
+                        axis = axis.translatedBy(x: 0, y: -box.midY)
+                    }
+                    bounds.origin.y = -bounds.height / 2
+                }
+                // The run decoration must follow this cell alone through rotation or stretching.
+                let underline = try fragment.underlineBounds.map { value in
+                    var rect = try GraphicsCG.rect(value)
+                    if native {
+                        rect.origin.y = min(a, b) - cursor
+                        rect.size.height = abs(b - a)
+                    } else {
+                        rect.origin.x = min(a, b) - cursor
+                        rect.size.width = abs(b - a)
+                    }
+                    return try GraphicsCG.rect(rect)
+                }
+                let cell = SVGCell(row: row, runIndex: cluster.runIndex, glyphRange: cluster.glyphRange,
+                                   style: fragment.style, underline: underline, attributes: attributes,
+                                   axis: axis, stops: stops)
+                result.append(.init(range: span, bounds: bounds, runs: [], hb: cell, advanceScale: scale))
+            }
+            cursor += row.advance
+            start = end
+        }
+        return result.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    static func draw(_ line: HBLine, at baseline: CGPoint, in context: CGContext, cell: SVGCell? = nil) {
+        try? paint(line, at: baseline, bitmapContext: context, cell: cell) { path, ink in
             context.setFillColor(try GraphicsCG.color(ink))
             context.beginPath()
             context.addPath(path)
@@ -231,22 +324,38 @@ extension EBookHBText {
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
     /// Bitmap-only fonts require the system renderer if a snapshot cannot encode them.
     static func paint(_ line: HBLine, at baseline: CGPoint, bitmapContext: CGContext? = nil,
+                      cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
                       fill: (CGPath, SRGBA) throws -> Void) throws {
         func draw(_ blob: TextBlob, index: Int, at baseline: CGPoint, style: HBTextStyle,
                   underline: Rect2D? = nil) throws {
             let fonts = blob.fonts
             let run = blob.runs[index]
             let channels = style.foreground?.channels ?? SIMD4(0, 0, 0, 1)
-            guard channels.w > 0 else { return }
+            guard geometryOnly || channels.w > 0 else { return }
             let ink = try SRGBA(channels.x, channels.y, channels.z, channels.w)
             let path = CGMutablePath()
-            for glyph in run.glyphs {
+            for glyph in run.glyphs[cell?.glyphRange ?? run.glyphs.indices] {
                 let transform = CGAffineTransform(a: run.fontSize, b: 0, c: 0, d: run.fontSize,
                                                   tx: baseline.x + glyph.position.x, ty: baseline.y + glyph.position.y)
                 if let outline = try fonts.outline(glyph.id, in: run.font) {
                     path.addPath(try GraphicsCG.path(outline), transform: transform)
                 } else {
+                    if geometryOnly && !traceBitmap { continue }
                     let pixels = try fonts.bitmap(glyph.id, in: run.font, pixelsPerEm: min(128, run.fontSize))
+                    let rect = try GraphicsCG.rect(pixels.emBounds).applying(transform)
+                    if geometryOnly {
+                        guard pixels.format == .premultipliedSRGBA8 else { continue }
+                        let map = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+                            .scaledBy(x: rect.width / CGFloat(pixels.width), y: rect.height / CGFloat(pixels.height))
+                        try pixels.bytes.withUnsafeBufferPointer { buffer in
+                            guard let base = buffer.baseAddress else { return }
+                            if let outline = try EBookFixedPage.BitmapGlyphClips.traceAlpha(base, width: pixels.width,
+                                height: pixels.height, stride: pixels.width * 4, map: map) {
+                                path.addPath(outline)
+                            }
+                        }
+                        continue
+                    }
                     guard let context = bitmapContext, pixels.format == .premultipliedSRGBA8,
                           let space = CGColorSpace(name: CGColorSpace.sRGB),
                           let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
@@ -255,7 +364,6 @@ extension EBookHBText {
                             bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
                     else { throw EBookPageArtwork.ArtworkError.unsupported }
-                    let rect = try GraphicsCG.rect(pixels.emBounds).applying(transform)
                     context.saveGState()
                     context.translateBy(x: rect.minX, y: rect.maxY)
                     context.scaleBy(x: 1, y: -1)
@@ -268,6 +376,10 @@ extension EBookHBText {
                 let rect = try GraphicsCG.rect(underline).offsetBy(dx: baseline.x, dy: baseline.y)
                 try fill(CGPath(rect: rect, transform: nil), ink)
             }
+        }
+        if let cell {
+            try draw(line.blob, index: cell.runIndex, at: baseline, style: cell.style, underline: geometryOnly ? nil : cell.underline)
+            return
         }
         for fragment in line.fragments {
             guard let index = fragment.runIndex else { continue }
