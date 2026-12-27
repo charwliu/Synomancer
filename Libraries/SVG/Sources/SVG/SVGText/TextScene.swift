@@ -117,7 +117,7 @@ extension SceneBuilder {
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
-                  needsStroke: Bool, project: (Rect2D, Rect2D?, TextCellProjection?, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
+                  needsStroke: Bool, project: (Rect2D, Rect2D?, TextProjection, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
@@ -177,7 +177,7 @@ extension SceneBuilder {
                 return try style.opacity("opacity") < 1
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
-        func include(_ cells: Rect2D, for part: TextPart, projection: TextCellProjection? = nil) throws {
+        func include(_ cells: Rect2D, for part: TextPart, projection: TextProjection) throws {
             // Project each span before union and before visibility suppresses its ink.
             let radius = try needsStroke ? textStrokeRadius(cells, style: part.style, user: user) : 0
             let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: .init(radius, radius)) : nil
@@ -366,7 +366,7 @@ extension SceneBuilder {
             let projection = try TextCellProjection(layout, range: input)
             let cells = try layout.cellBounds ?? projection.bounds(in: .identity) { try gradients.charge($0) }
             if let cells {
-                try include(cells, for: part, projection: projection)
+                try include(cells, for: part, projection: .cells(projection))
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
@@ -376,7 +376,7 @@ extension SceneBuilder {
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
-                try include(measure.bounds, for: part)
+                try include(measure.bounds, for: part, projection: .outline(path))
             }
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds

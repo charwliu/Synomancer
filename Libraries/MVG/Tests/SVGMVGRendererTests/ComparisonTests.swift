@@ -1281,28 +1281,35 @@ final class ComparisonTests: XCTestCase {
         try await checkAffineTextClipBox(singleRun: true)
     }
 
-    // Expose exactly the same cells through the public TextGeometry contract.
+    // Keep shaping identical while optionally withholding selection contours.
     private struct SelectionProvider: SVGTextProvider {
+        var providesSelection = true
+
         struct Geometry: TextGeometry {
             let base: any TextGeometry
+            let providesSelection: Bool
             var mapping: TextMapping { base.mapping }
             func hitTest(_ point: Point2D, nearest: Bool) throws -> TextHit? {
                 try base.hitTest(point, nearest: nearest)
             }
             func carets(at point: GraphicsCore.TextRange) throws -> [TextCaret] { try base.carets(at: point) }
             func selection(_ range: GraphicsCore.TextRange) throws -> [TextSelectionGeometry] {
-                try base.selection(range)
+                providesSelection ? try base.selection(range) : []
             }
         }
 
         func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
             let layout = try SVGCoreTextProvider().layout(request)
-            return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry))
+            return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry, providesSelection: providesSelection))
         }
     }
 
     func testProviderTextClipBox() async throws {
         try await checkAffineTextClipBox(singleRun: true, provider: SelectionProvider())
+    }
+
+    func testOutlineTextClipBox() async throws {
+        try await checkAffineTextClipBox(singleRun: true, provider: SelectionProvider(providesSelection: false))
     }
 
     private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGCoreTextProvider()) async throws {

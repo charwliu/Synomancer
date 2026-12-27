@@ -960,8 +960,8 @@ final class SceneBuilder {
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
                                     needsStroke: needsStroke) { fill, stroke, projection, radius in
                 guard geometry != nil || clipAncestor != nil else { return }
-                let cells = projection.map { ClipProjection.text($0, radius: 0) }
-                let pen = projection.map { ClipProjection.text($0, radius: radius) }
+                let cells = ClipProjection.text(projection, radius: 0)
+                let pen = ClipProjection.text(projection, radius: radius)
                 try geometry?.include(projectBounds(stroke ?? fill, pen, in: world))
                 if let clipAncestor {
                     try includeClipBounds(fill, in: clipAncestor, fillProjection: cells,
@@ -1067,8 +1067,13 @@ final class SceneBuilder {
         }
     }
 
+    enum TextProjection {
+        case cells(TextCellProjection)
+        case outline([PathElement2D])
+    }
+
     private enum ClipProjection {
-        case text(TextCellProjection, radius: Double)
+        case text(TextProjection, radius: Double)
         case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
@@ -1113,12 +1118,20 @@ final class SceneBuilder {
         let rect: Rect2D
         switch projection {
         case .text(let projection, let radius)? where mixesAxes:
-            guard let cells = try projection.bounds(in: transform, charge: { try gradients.charge($0) }) else {
-                return try transform.enclosing(bounds)
+            let projected: Rect2D
+            switch projection {
+            case .cells(let cells):
+                projected = try cells.bounds(in: transform, charge: { try gradients.charge($0) })
+                    ?? transform.enclosing(bounds)
+            case .outline(let path):
+                // Without selection cells, project the ink itself, including curve extrema.
+                try gradients.charge(path.count)
+                projected = try PathMeasure.bounds(of: path, transformedBy: transform)
             }
             // Keep the same local square padding as the untransformed text box.
-            rect = try expandedStrokeBounds(cells, padding: .init(radius * (abs(transform.a) + abs(transform.c)),
-                                                                 radius * (abs(transform.b) + abs(transform.d))))
+            let padding = Point2D(radius * (abs(transform.a) + abs(transform.c)),
+                                  radius * (abs(transform.b) + abs(transform.d)))
+            rect = try expandedStrokeBounds(projected, padding: padding)
         case .geometry(let path)? where mixesAxes:
             try gradients.charge(path.count)
             rect = try PathMeasure.bounds(of: path, transformedBy: transform)
