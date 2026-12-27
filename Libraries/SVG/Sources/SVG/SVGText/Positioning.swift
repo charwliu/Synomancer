@@ -404,20 +404,36 @@ extension SVGTextRequest {
     }
 }
 
-extension SVGTextLayout {
-    // Project positioned cells directly, without rebuilding selection geometry
-    // or introducing the empty corners of a multi-glyph bounding rectangle.
-    func projectedCellBounds(in transform: Affine2D, charge: (Int) throws -> Void) throws -> Rect2D? {
-        guard let positioned = geometry as? PositionedGeometry else { return nil }
+// Borrow the built-in cells or retain the provider's selection for this span.
+// Local bounds and all ancestor projections must use the same contours.
+struct TextCellProjection {
+    private let cells: [Cell]
+    private let selections: [TextSelectionGeometry]
+
+    init(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws {
+        if let positioned = layout.geometry as? PositionedGeometry {
+            cells = positioned.cells
+            selections = []
+        } else {
+            cells = []
+            selections = try layout.geometry.selection(range)
+        }
+    }
+
+    func bounds(in transform: Affine2D, charge: (Int) throws -> Void) throws -> Rect2D? {
         var low = Point2D(.infinity, .infinity), high = Point2D(-.infinity, -.infinity)
-        for cell in positioned.cells {
-            try charge(cell.contour.count)
-            for vertex in cell.contour {
+        func include(_ contour: [Point2D]) throws {
+            try charge(contour.count)
+            for vertex in contour {
                 let point = transform.map(vertex)
                 guard point.x.isFinite, point.y.isFinite else { throw SVGError.invalidGeometry }
                 low = Point2D(min(low.x, point.x), min(low.y, point.y))
                 high = Point2D(max(high.x, point.x), max(high.y, point.y))
             }
+        }
+        for cell in cells { try include(cell.contour) }
+        for selection in selections {
+            for contour in selection.contours { try include(contour) }
         }
         guard low.x.isFinite else { return nil }
         return Rect2D(origin: low, size: .init(width: high.x - low.x, height: high.y - low.y))

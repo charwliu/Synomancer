@@ -16,9 +16,9 @@ final class ComparisonTests: XCTestCase {
     // A 3 × 3 synthetic PNG with distinct colors and alpha in both axes.
     private static let samplingPNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAJklEQVR4nGP4z8DQwPCf4QADw///YMQABEAqASTg8P///wVAEQUARaMRkj+lnKUAAAAASUVORK5CYII="
 
-    private func scene(_ xml: String, limits: SVGLimits? = nil) throws -> SVGScene {
+    private func scene(_ xml: String, limits: SVGLimits? = nil, provider: any SVGTextProvider = SVGCoreTextProvider()) throws -> SVGScene {
         let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: limits ?? SVGLimits())
-        return try doc.scene(text: SVGCoreTextProvider())
+        return try doc.scene(text: provider)
     }
 
     private func variableFont() throws -> URL {
@@ -1281,7 +1281,31 @@ final class ComparisonTests: XCTestCase {
         try await checkAffineTextClipBox(singleRun: true)
     }
 
-    private func checkAffineTextClipBox(singleRun: Bool) async throws {
+    // Expose exactly the same cells through the public TextGeometry contract.
+    private struct SelectionProvider: SVGTextProvider {
+        struct Geometry: TextGeometry {
+            let base: any TextGeometry
+            var mapping: TextMapping { base.mapping }
+            func hitTest(_ point: Point2D, nearest: Bool) throws -> TextHit? {
+                try base.hitTest(point, nearest: nearest)
+            }
+            func carets(at point: GraphicsCore.TextRange) throws -> [TextCaret] { try base.carets(at: point) }
+            func selection(_ range: GraphicsCore.TextRange) throws -> [TextSelectionGeometry] {
+                try base.selection(range)
+            }
+        }
+
+        func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+            let layout = try SVGCoreTextProvider().layout(request)
+            return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry))
+        }
+    }
+
+    func testProviderTextClipBox() async throws {
+        try await checkAffineTextClipBox(singleRun: true, provider: SelectionProvider())
+    }
+
+    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGCoreTextProvider()) async throws {
         let reference = try scene("""
         <svg width="80" height="80">
           <clipPath id="c"><circle cx="40" cy="40" r="20"/></clipPath>
@@ -1307,7 +1331,7 @@ final class ComparisonTests: XCTestCase {
                     \(text)
                   </g>
                 </svg>
-                """)
+                """, provider: provider)
                 let label = "affine-text-\(singleRun ? "single" : "spans")-\(name)-\(box)"
                 let quartz = try system(drawing, 80, 80)
                 let metal = try await compare(drawing, label: label)

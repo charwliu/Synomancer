@@ -117,7 +117,7 @@ extension SceneBuilder {
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
-                  needsStroke: Bool, project: (Rect2D, Rect2D?, SVGTextLayout?, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
+                  needsStroke: Bool, project: (Rect2D, Rect2D?, TextCellProjection?, Double) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
@@ -177,11 +177,11 @@ extension SceneBuilder {
                 return try style.opacity("opacity") < 1
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
-        func include(_ cells: Rect2D, for part: TextPart, layout: SVGTextLayout? = nil) throws {
+        func include(_ cells: Rect2D, for part: TextPart, projection: TextCellProjection? = nil) throws {
             // Project each span before union and before visibility suppresses its ink.
             let radius = try needsStroke ? textStrokeRadius(cells, style: part.style, user: user) : 0
             let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: .init(radius, radius)) : nil
-            try project(cells, stroke, layout, radius)
+            try project(cells, stroke, projection, radius)
             bounds = try bounds.map { try $0.union(cells) } ?? cells
             if let stroke {
                 strokeBounds = try strokeBounds.map { try $0.union(stroke) } ?? stroke
@@ -363,9 +363,10 @@ extension SceneBuilder {
                 cursor = cursor + (part.font.orientation == .horizontal ? Point2D(shift, 0) : Point2D(0, shift))
             }
             guard !layout.text.runs.isEmpty else { continue }
-            let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
+            let projection = try TextCellProjection(layout, range: input)
+            let cells = try layout.cellBounds ?? projection.bounds(in: .identity) { try gradients.charge($0) }
             if let cells {
-                try include(cells, for: part, layout: layout)
+                try include(cells, for: part, projection: projection)
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
@@ -398,21 +399,6 @@ extension SceneBuilder {
                                        role: "text", bounds: try world.enclosing(visibleInkBounds)))
         }
         return (bounds, strokeBounds)
-    }
-
-    private func glyphCellBounds(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws -> Rect2D? {
-        var low: Point2D?, high: Point2D?
-        for selection in try layout.geometry.selection(range) {
-            for contour in selection.contours {
-                try gradients.charge(contour.count)
-                for point in contour {
-                    low = low.map { Point2D(min($0.x, point.x), min($0.y, point.y)) } ?? point
-                    high = high.map { Point2D(max($0.x, point.x), max($0.y, point.y)) } ?? point
-                }
-            }
-        }
-        guard let low, let high else { return nil }
-        return Rect2D(origin: low, size: .init(width: high.x - low.x, height: high.y - low.y))
     }
 
     private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,

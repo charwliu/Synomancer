@@ -958,10 +958,10 @@ final class SceneBuilder {
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
             let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
-                                    needsStroke: needsStroke) { fill, stroke, layout, radius in
+                                    needsStroke: needsStroke) { fill, stroke, projection, radius in
                 guard geometry != nil || clipAncestor != nil else { return }
-                let cells = layout.map { ClipProjection.text($0, radius: 0) }
-                let pen = layout.map { ClipProjection.text($0, radius: radius) }
+                let cells = projection.map { ClipProjection.text($0, radius: 0) }
+                let pen = projection.map { ClipProjection.text($0, radius: radius) }
                 try geometry?.include(projectBounds(stroke ?? fill, pen, in: world))
                 if let clipAncestor {
                     try includeClipBounds(fill, in: clipAncestor, fillProjection: cells,
@@ -1068,7 +1068,7 @@ final class SceneBuilder {
     }
 
     private enum ClipProjection {
-        case text(SVGTextLayout, radius: Double)
+        case text(TextCellProjection, radius: Double)
         case geometry([PathElement2D])
         case segments(SegmentStroke)
         case straightContour(StraightContourStroke)
@@ -1112,8 +1112,8 @@ final class SceneBuilder {
         let mixesAxes = (transform.b != 0 || transform.c != 0) && (transform.a != 0 || transform.d != 0)
         let rect: Rect2D
         switch projection {
-        case .text(let layout, let radius)? where mixesAxes:
-            guard let cells = try layout.projectedCellBounds(in: transform, charge: { try gradients.charge($0) }) else {
+        case .text(let projection, let radius)? where mixesAxes:
+            guard let cells = try projection.bounds(in: transform, charge: { try gradients.charge($0) }) else {
                 return try transform.enclosing(bounds)
             }
             // Keep the same local square padding as the untransformed text box.

@@ -24,7 +24,31 @@ final class TextTests: XCTestCase {
         try checkAffineTextClipBox(singleRun: true)
     }
 
-    private func checkAffineTextClipBox(singleRun: Bool) throws {
+    // Expose exactly the same cells through the public TextGeometry contract.
+    private struct SelectionProvider: SVGTextProvider {
+        struct Geometry: TextGeometry {
+            let base: any TextGeometry
+            var mapping: TextMapping { base.mapping }
+            func hitTest(_ point: Point2D, nearest: Bool) throws -> TextHit? {
+                try base.hitTest(point, nearest: nearest)
+            }
+            func carets(at point: GraphicsCore.TextRange) throws -> [TextCaret] { try base.carets(at: point) }
+            func selection(_ range: GraphicsCore.TextRange) throws -> [TextSelectionGeometry] {
+                try base.selection(range)
+            }
+        }
+
+        func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+            let layout = try SVGCoreTextProvider().layout(request)
+            return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry))
+        }
+    }
+
+    func testProviderTextClipBox() throws {
+        try checkAffineTextClipBox(singleRun: true, provider: SelectionProvider())
+    }
+
+    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGCoreTextProvider()) throws {
         // Relative offsets preserve one run and the first glyph advance. Both cells
         // fit inside the visible rectangle, unlike the empty corners of their union.
         for (matrix, x, y) in [("1 0 -1 1", 40, 40), (".8 .6 -.6 .8", 24, 32)] {
@@ -41,7 +65,7 @@ final class TextTests: XCTestCase {
             \(text)
             """
             for box in ["fill-box", "stroke-box"] {
-                let drawing = try scene("<g clip-path='circle() \(box)'>\(content)</g>")
+                let drawing = try scene("<g clip-path='circle() \(box)'>\(content)</g>", provider: provider)
                 let paths = drawing.definitions.values.flatMap { $0 }.compactMap { command -> [PathElement2D]? in
                     guard case .path(let path, _, _) = command else { return nil }
                     return path
@@ -55,7 +79,7 @@ final class TextTests: XCTestCase {
                 let instance = try scene("""
                 <defs><g id="pair">\(content)</g></defs>
                 <use href="#pair" transform-box="\(box)" transform="scale(2 1)"/>
-                """)
+                """, provider: provider)
                 XCTAssertEqual(instance.accessibility.map(\.bounds), [
                     Rect2D(origin: .init(x: 20, y: 10), size: .init(width: 80, height: 60))
                 ])
