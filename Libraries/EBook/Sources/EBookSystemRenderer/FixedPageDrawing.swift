@@ -2,9 +2,14 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
+#if EBOOK_HB_ONLY
+import SVGHBRenderer
+@_spi(Reader) import EBookHB
+#else
 @_spi(EBook) import GraphicsCoreCT
 import SVGSystemRenderer
 @_spi(Reader) import EBook
+#endif
 
 @_spi(Reader) extension SystemPageRenderer {
     /// Produces a complete image in a private context. The caller receives no partial surface on failure.
@@ -112,7 +117,26 @@ import SVGSystemRenderer
                 canvas.fillPath()
             case .text(let text, let color):
                 canvas.setFillColor(try GraphicsCG.color(color))
+                #if EBOOK_HB_ONLY
+                let path = CGMutablePath()
+                for run in text.runs {
+                    for glyph in run.glyphs {
+                        guard let outline = try text.fonts.outline(glyph.id, in: run.font) else {
+                            throw EBookError.unsupportedFeature
+                        }
+                        let transform = CGAffineTransform(scaleX: run.fontSize, y: run.fontSize)
+                            .concatenating(try glyph.transform.map(GraphicsCG.transform) ?? .identity)
+                            .concatenating(.init(translationX: glyph.position.x, y: glyph.position.y))
+                            .concatenating(try GraphicsCG.transform(run.runToUser))
+                        path.addPath(try GraphicsCG.path(outline), transform: transform)
+                    }
+                }
+                canvas.beginPath()
+                canvas.addPath(path)
+                canvas.fillPath()
+                #else
                 try CoreTextFonts.drawPositioned(text, in: canvas)
+                #endif
             case .svg(let scene): try SVGSystemRenderer.draw(scene, in: canvas)
             case .image(let id, let rect):
                 let image: CGImage

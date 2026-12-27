@@ -4,7 +4,11 @@
  */
 
 import CoreGraphics
+#if EBOOK_HB_ONLY
+@_spi(Reader) import EBookHB
+#else
 @_spi(Reader) import EBook
+#endif
 
 /**
  * @brief 描述单页在目标图形上下文中的同步绘制位置与裁切区域。

@@ -4,11 +4,19 @@ import GraphicsCore
 import GraphicsCoreCG
 import Metal
 import os
+#if EBOOK_HB_ONLY
+@_spi(EBook) import MVGHB
+import SVGMVGRendererHB
+import EBookRendererHB
+import EBookLayoutHB
+@_spi(Reader) import EBookHB
+#else
 @_spi(EBook) import MVG
 import SVGMVGRenderer
 import EBookRenderer
 import EBookLayout
 @_spi(Reader) import EBook
+#endif
 
 /// Opt-in renderer for supported page snapshots. Completed linear HB textures
 /// can back a CGImage directly. The default reading path creates no device.
@@ -85,8 +93,12 @@ import EBookLayout
     }
 
     public static func makeDefault() throws -> Self {
+        try makeDefault(quantizeHB: true)
+    }
+
+    public static func makeDefault(quantizeHB: Bool) throws -> Self {
         guard let device = MTLCreateSystemDefaultDevice() else { throw EBookFallbackReason.gpu }
-        return try Self(renderer: MVGRenderer(device: device))
+        return try Self(renderer: MVGRenderer(device: device), quantizeHB: quantizeHB)
     }
 
     public init(renderer: MVGRenderer, listBudget: Int = 8 << 20, quantizeHB: Bool = true) {
@@ -95,8 +107,22 @@ import EBookLayout
         self.renderer = renderer
     }
 
+    private enum GlyphMode {
+        case paths, outlines
+        #if !EBOOK_HB_ONLY
+        case native
+        #endif
+
+        static func replay(_ surface: EBookArtworkSurface) -> Self {
+            #if !EBOOK_HB_ONLY
+            if surface.artwork.resources.fonts != nil { return .native }
+            #endif
+            return .paths
+        }
+    }
+
     public func render(_ snapshot: EBookFixedPageSnapshot) async throws -> CGImage {
-        try await render(viewport: snapshot.surface.viewport, nativeCoreText: false) { try record(snapshot.surface) }
+        try await render(viewport: snapshot.surface.viewport, mode: .paths) { try record(snapshot.surface) }
     }
 
     public func render(_ snapshot: EBookTextPageSnapshot) async throws -> CGImage {
@@ -104,7 +130,8 @@ import EBookLayout
     }
 
     public func render(_ snapshot: EBookTextSpreadSnapshot) async throws -> CGImage {
-        try await render(viewport: snapshot.viewport, nativeCoreText: true) {
+        let modes = [GlyphMode.replay(snapshot.leading.surface), .replay(snapshot.following.surface)]
+        return try await render(viewport: snapshot.viewport, mode: modes.first { $0 != .paths } ?? .paths) {
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
             let root = try viewportRecorder(crop: snapshot.crop)
             let identity = try GraphicsCG.transform(CGAffineTransform.identity)
@@ -115,7 +142,7 @@ import EBookLayout
     }
 
     public func render(_ snapshot: EBookFixedViewportSnapshot) async throws -> CGImage {
-        try await render(viewport: snapshot.viewport, nativeCoreText: false) {
+        try await render(viewport: snapshot.viewport, mode: .paths) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for item in snapshot.placements {
                 let placement = CGAffineTransform(translationX: item.origin.x - item.page.crop.minX,
@@ -133,7 +160,8 @@ import EBookLayout
     fileprivate func scrollOutput(_ snapshot: EBookTextViewportSnapshot,
                                   update: ScrollFrame.Update?) async throws -> Output {
         if let exact = update?.exact { return Output(image: exact.image, tile: nil, scroll: exact) }
-        return try await output(viewport: snapshot.viewport, nativeCoreText: true, update: update) {
+        let mode = snapshot.fragments.lazy.map { GlyphMode.replay($0.placement.page.surface) }.first { $0 != .paths }
+        return try await output(viewport: snapshot.viewport, mode: mode ?? .paths, update: update) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for fragment in snapshot.fragments {
                 let origin = fragment.originInViewport
@@ -257,14 +285,15 @@ import EBookLayout
 
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
         let atlas = page.surface.artwork.hbAtlas
-        return try await output(viewport: page.surface.viewport, nativeCoreText: true, hbAtlas: atlas != nil) {
+        let mode: GlyphMode = atlas == nil ? .replay(page.surface) : .outlines
+        return try await output(viewport: page.surface.viewport, mode: mode) {
             try record(page.surface, atlas: atlas)
         }
     }
 
-    private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
+    private func render(viewport: EBookArtworkSurface.Viewport, mode: GlyphMode,
                         record: () throws -> DisplayList) async throws -> CGImage {
-        try await output(viewport: viewport, nativeCoreText: nativeCoreText, record: record).image
+        try await output(viewport: viewport, mode: mode, record: record).image
     }
 
     // Retain the texture, including its MVG budget charge, until the last
@@ -289,8 +318,8 @@ import EBookLayout
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    private func output(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
-                        hbAtlas: Bool = false, update: ScrollFrame.Update? = nil,
+    private func output(viewport: EBookArtworkSurface.Viewport, mode: GlyphMode,
+                        update: ScrollFrame.Update? = nil,
                         record: () throws -> DisplayList) async throws -> Output {
         do {
             try Task.checkCancellation()
@@ -303,11 +332,14 @@ import EBookLayout
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))
             let request: RenderRequest
-            if hbAtlas {
+            switch mode {
+            case .outlines:
                 request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region, quantize: quantizeHB)
-            } else if nativeCoreText {
+            #if !EBOOK_HB_ONLY
+            case .native:
                 request = try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
-            } else {
+            #endif
+            case .paths:
                 request = try RenderRequest(pageToPixels: matrix, region: region)
             }
             let trace = MVGFrameTrace.current
@@ -319,7 +351,7 @@ import EBookLayout
             let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
             try Task.checkCancellation()
-            if hbAtlas, update == nil, let image = sharedImage(tile.texture) {
+            if mode == .outlines, update == nil, let image = sharedImage(tile.texture) {
                 cache.state.withLock { $0.stats.sharedImages += 1 }
                 trace?.mark(.image)
                 return Output(image: image, tile: tile, sharesImageStorage: true)

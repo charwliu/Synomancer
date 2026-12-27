@@ -178,9 +178,16 @@ final class PageReplay {
                 }
                 continue
             }
+            func canUseAtlas(_ run: RecordedRun) -> Bool {
+                #if MVG_HB_ONLY
+                options.textRasterization.usesOutlineAtlas
+                #else
+                options.textRasterization.usesOutlineAtlas || run.supportsNativeGlyphs
+                #endif
+            }
             if options.textRasterization.usesOutlineAtlas || options.textRasterization == .nativeBitmap {
                 if case .text(let run, let brush, let state) = command,
-                   options.textRasterization.usesOutlineAtlas || run.supportsNativeGlyphs {
+                   canUseAtlas(run) {
                     let group = plan.spatial.textGroups[index]
                     try MVGFrameTrace.measure(.glyphs) {
                         if pending == nil || group != previousGroup {

@@ -39,10 +39,12 @@ struct InstanceKey: Hashable {
     let aa: TextAntialiasing
 }
 
+#if !MVG_HB_ONLY
 private struct NativeKey: Hashable {
     let domain: UUID
     let glyph: GlyphKey
 }
+#endif
 
 /// Only accessed on the renderer's preparation executor. Prepared pages own
 /// immutable copies, so eviction never invalidates already submitted UVs.
@@ -52,8 +54,10 @@ final class GlyphAtlasCache {
     init(pool: ResourcePool) { self.pool = pool }
     private var stamps = [StampKey: Stamp]()
     fileprivate func contains(_ key: StampKey) -> Bool { stamps[key] != nil }
+    #if !MVG_HB_ONLY
     private var nativeLeases = [CPULease]()
     private var native = [NativeKey: NativeGlyph]()
+    #endif
     private var groups = [InstanceKey: ([AtlasPage], CPULease)]()
     private var groupOrder = [InstanceKey]()
     private var groupBytes = 0
@@ -61,6 +65,7 @@ final class GlyphAtlasCache {
     private(set) var queries = 0
     private var bytes = 0
 
+    #if !MVG_HB_ONLY
     func bounds(for key: GlyphKey, domain: UUID, run: RecordedRun) throws -> NativeGlyph {
         let id = NativeKey(domain: domain, glyph: key)
         if let cached = native[id] { return cached }
@@ -72,6 +77,7 @@ final class GlyphAtlasCache {
         }
         return glyph
     }
+    #endif
 
     func pages(for key: InstanceKey) -> [AtlasPage]? {
         guard let (pages, _) = groups[key] else { return nil }
@@ -98,8 +104,10 @@ final class GlyphAtlasCache {
     private(set) var generation = 0
 
     func clear() {
+        #if !MVG_HB_ONLY
         nativeLeases.removeAll()
         native.removeAll()
+        #endif
         groups.removeAll()
         groupOrder.removeAll()
         groupBytes = 0
@@ -221,11 +229,73 @@ extension PageReplay {
         textures.append(.atlas(page))
     }
 
+    private enum AtlasSource {
+        case outline(RecordedPath)
+        case bitmap(GlyphBitmap)
+        #if !MVG_HB_ONLY
+        case native(NativeGlyph)
+        #endif
+
+        var bounds: Rect2D {
+            switch self {
+            case .outline(let path): path.bounds
+            case .bitmap(let glyph): glyph.boundsInEm
+            #if !MVG_HB_ONLY
+            case .native(let glyph): glyph.bounds
+            #endif
+            }
+        }
+
+        var isColor: Bool {
+            switch self {
+            case .outline: false
+            case .bitmap(let glyph): glyph.isColor
+            #if !MVG_HB_ONLY
+            case .native(let glyph): glyph.color
+            #endif
+            }
+        }
+
+        func draw(in context: CGContext) throws {
+            switch self {
+            case .outline(let outline):
+                context.setFillColor(gray: 1, alpha: 1)
+                context.addPath(outline.cgPath)
+                context.fillPath()
+            case .bitmap(let bitmap):
+                let rect = bitmap.boundsInEm
+                context.translateBy(x: 0, y: rect.minY + rect.maxY)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(bitmap.image, in: try GraphicsCG.rect(rect))
+            #if !MVG_HB_ONLY
+            case .native(let glyph):
+                glyph.draw(in: context)
+            #endif
+            }
+        }
+    }
+
+    private func outlineSource(_ outline: RecordedPath?, key: GlyphKey, local: Affine2D,
+                               plan: PagePlan, run: RecordedRun) throws -> AtlasSource {
+        if let outline { return .outline(outline) }
+        let scale = max(hypot(local.a, local.b), hypot(local.c, local.d))
+        guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
+            throw MVGError.capacityExceeded
+        }
+        let value = try bitmap(key, size: em, plan: plan, fonts: run.lease)
+        guard value.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
+        return .bitmap(value)
+    }
+
     func atlasGlyphs(_ run: RecordedRun, brush: RasterBrush, state: GraphicsState, matrix: Affine2D,
                      plan: PagePlan, indices: [Int]?) throws {
         guard run.stroke == nil, case .solid(let ink) = brush, state.blend == .normal
         else { throw MVGError.unsupportedFeature }
+        #if MVG_HB_ONLY
+        let domain = plan.id
+        #else
         let domain = run.atlasDomain ?? plan.id
+        #endif
         for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
             let i = indices?[offset] ?? offset
@@ -245,25 +315,17 @@ extension PageReplay {
                                     raster: options.textRasterization, aa: options.textAntialiasing)
             let outline = plan.outlines[key]
             if outline?.path.isEmpty == true { continue }
-            let native = options.textRasterization == .nativeBitmap ? try atlasCache.bounds(for: key, domain: domain, run: run) : nil
-            let bitmap: GlyphBitmap?
-            let inkBox: Rect2D
-            if let native {
-                bitmap = nil
-                inkBox = native.bounds.applying(local)
-            } else if let outline {
-                bitmap = nil
-                inkBox = outline.bounds.applying(local)
+            let source: AtlasSource
+            #if !MVG_HB_ONLY
+            if options.textRasterization == .nativeBitmap {
+                source = .native(try atlasCache.bounds(for: key, domain: domain, run: run))
             } else {
-                let scale = max(hypot(local.a, local.b), hypot(local.c, local.d))
-                guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
-                    throw MVGError.capacityExceeded
-                }
-                let value = try self.bitmap(key, size: em, plan: plan, fonts: run.lease)
-                guard value.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
-                bitmap = value
-                inkBox = value.boundsInEm.applying(local)
+                source = try outlineSource(outline, key: key, local: local, plan: plan, run: run)
             }
+            #else
+            source = try outlineSource(outline, key: key, local: local, plan: plan, run: run)
+            #endif
+            let inkBox = source.bounds.applying(local)
             let box = inkBox.integral.insetBy(dx: -2, dy: -2)
             let dest = box.offsetBy(dx: origin.x, dy: origin.y)
             guard !dest.intersection(canvas).isEmpty else { continue }
@@ -278,20 +340,8 @@ extension PageReplay {
             }
             try flushOutlines()
             let stamp = try atlasCache.stamp(identity) {
-                try Stamp.rasterize(box: box, local: local, color: native?.color ?? (bitmap?.isColor == true)) { context in
-                    if let native {
-                        native.draw(in: context)
-                    } else if let outline {
-                        context.setFillColor(gray: 1, alpha: 1)
-                        context.addPath(outline.cgPath)
-                        context.fillPath()
-                    } else if let bitmap {
-                        let image = bitmap.image
-                        let rect = bitmap.boundsInEm
-                        context.translateBy(x: 0, y: rect.minY + rect.maxY)
-                        context.scaleBy(x: 1, y: -1)
-                        context.draw(image, in: try GraphicsCG.rect(rect))
-                    }
+                try Stamp.rasterize(box: box, local: local, color: source.isColor) { context in
+                    try source.draw(in: context)
                 }
             }
             try place(stamp, identity, dest, stamp.color ? SIMD4(repeating: state.fill) : coverage)
@@ -348,11 +398,11 @@ private extension Stamp {
         context.scaleBy(x: 1, y: -1)
         context.concatenate(try GraphicsCG.transform(local))
         try draw(context)
-        let source = UnsafeRawBufferPointer(start: data, count: w * h * 4)
+        let bytes = UnsafeRawBufferPointer(start: data, count: w * h * 4)
         // Keep Core Graphics rasterization identical. Only coverage is
         // sampled for tinted glyphs, so store its original byte in R8.
-        let pixels = color ? Array(source) : [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
-            for i in 0..<(w * h) { dst[i] = source[4 * i + 3] }
+        let pixels = color ? Array(bytes) : [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
+            for i in 0..<(w * h) { dst[i] = bytes[4 * i + 3] }
             count = w * h
         }
         return Stamp(box: box, pixels: pixels, color: color)

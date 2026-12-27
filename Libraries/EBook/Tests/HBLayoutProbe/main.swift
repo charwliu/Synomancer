@@ -32,6 +32,8 @@ private struct Book: LayoutPublication {
             <svg xmlns="http://www.w3.org/2000/svg" width="640" height="800">
               <text x="320" y="100" font-size="28" text-anchor="middle">Book</text>
               <text x="40" y="200" rotate="-10 0 10">日本語</text>
+              <text font-family="Helvetica" font-size="26"><textPath path="M30 450 Q270 290 550 450"
+                method="stretch" startOffset="30%">River</textPath></text>
             </svg>
             """.utf8)
         } else {
@@ -70,7 +72,7 @@ private struct Book: LayoutPublication {
     }
 }
 
-private func check(_ book: Book) throws {
+@MainActor private func check(_ book: Book) async throws {
     let size = CGSize(width: 640, height: 800)
     let chapter = try book.chapter(at: 0)
     let layout = try EBookLayout(package: book, chapter: chapter,
@@ -95,18 +97,21 @@ private func check(_ book: Book) throws {
               UnsafeRawBufferPointer(start: pixels, count: canvas.bytesPerRow * canvas.height).contains(where: { $0 != 0 })
         else { throw CocoaError(.fileReadCorruptFile) }
     }
+    #if HB_RENDER_PROBE
+    try await checkRendering(layout, name: book.path, fixed: book.fixed != nil)
+    #endif
     print("\(book.path) HB pages=\(layout.pages.count) lines=\(lines.count)")
 }
 
-try check(Book(archive: nil, path: "sample.xhtml", language: "en"))
-try check(Book(archive: nil, path: "fixed.svg", language: "ja", fixed: CGSize(width: 640, height: 800)))
+try await check(Book(archive: nil, path: "sample.xhtml", language: "en"))
+try await check(Book(archive: nil, path: "fixed.svg", language: "ja", fixed: CGSize(width: 640, height: 800)))
 if let root = ProcessInfo.processInfo.environment["EBOOK_REAL_PROFILE_DIR"] {
     for (name, path, language) in [("English", "text/part0002.html", "en"), ("Chinese", "OEBPS/Text/part0011.xhtml", "zh")] {
         let url = URL(fileURLWithPath: root).appendingPathComponent(name + ".epub")
-        try check(Book(archive: EPUBArchive(file: url), path: path, language: language))
+        try await check(Book(archive: EPUBArchive(file: url), path: path, language: language))
     }
 }
 if let root = ProcessInfo.processInfo.environment["EBOOK_WHERE_MONEY_IS_FIXTURE"] {
-    try check(Book(archive: nil, path: "e9781982185169/xhtml/index.xhtml", language: "en",
+    try await check(Book(archive: nil, path: "e9781982185169/xhtml/index.xhtml", language: "en",
                    directory: URL(fileURLWithPath: root, isDirectory: true)))
 }

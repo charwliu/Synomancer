@@ -448,6 +448,7 @@ public protocol TextLayoutEngine: Sendable {
     func layout(_ text: any StyledText, constraints: LayoutConstraints) throws -> TextFrame
 }
 
+#if !MVG_HB_ONLY
 import CoreText
 
 public protocol CoreTextLayoutAdapter {
@@ -459,3 +460,4 @@ public protocol CoreTextFontBridge: FontProvider {
     func fontID(for actualFont: CTFont) throws -> FontID
     func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
 }
+#endif

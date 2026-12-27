@@ -53,11 +53,14 @@ public struct RenderRequest: Sendable {
                       output: output, pageAtlas: nil)
     }
 
+    #if !MVG_HB_ONLY
     /// Rasterize positioned Core Text glyphs at the final device phase, then composite them on Metal.
     @_spi(EBook) public static func coreTextPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
         try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
                           output: .sRGB, pageAtlas: .coreText)
     }
+
+    #endif
 
     /// Rasterize positioned outline glyphs into the atlas without native font lookup.
     @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion, quantize: Bool = false) throws -> RenderRequest {

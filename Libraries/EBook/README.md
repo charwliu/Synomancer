@@ -20,12 +20,17 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 `Sources/EBookLayoutHB` 是指向 `EBookLayout` 的相对符号链接。两个目标共用源文件，独立目标用 `EBOOK_HB_ONLY` 在编译时排除原生字体、排字器、字形提取器和 AppKit 词典接口。数学表达式模型来自 `SwiftMathCore`，不引入 `SwiftMath` 的原生字体加载器。两个模块的排版类型分别编译，宿主应按需选择一个产品。
 
+需要系统绘制或 PDF 导出时，依赖 `EBookSystemRendererHB`，用 `try SystemPageRenderer().pdfData(for: layout)` 导出章节，或传入从零开始的半开页码范围 `pages:`。导出直接重放排版页面，保留可提取的文字层，不需要 PDFKit。Metal 绘制使用 `EBookMVGRendererHB`。同时使用两种绘制器时可选动态库 `EBookRenderingHB`。独立产品共用 `EBookHB` 页面模型和 `EBookLayoutHB` 类型，MVGHB 在编译时排除 Core Text 适配器。各 HB 目标用相对符号链接共享实现。
+
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 
 ```sh
 swift build --product EBookLayoutHB
 Tests/verify-hb-layout.sh release
+Tests/verify-hb-renderers.sh release
 ```
+
+绘制验证需要 Metal 设备和 Poppler 的 `pdftotext`，逐页比较系统绘制与 Metal 精确字形位置模式（`quantizeHB: false`），并检查 PDF 页数、页面尺寸和正文、曲线路径文字的提取。阅读器沿用默认的字形位置量化。
 
 脚本默认运行多语言正文、Ruby、公式和固定版式 SVG 用例。设置 `EBOOK_REAL_PROFILE_DIR` 可追加该目录中 `English.epub` 和 `Chinese.epub` 的指定样章。设置 `EBOOK_WHERE_MONEY_IS_FIXTURE` 可追加解包样书的索引章节。未配置样书时只运行内置用例。
 

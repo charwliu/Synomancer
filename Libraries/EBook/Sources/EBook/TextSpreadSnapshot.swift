@@ -1,5 +1,9 @@
 import CoreGraphics
+#if EBOOK_HB_ONLY
+import EBookLayoutHB
+#else
 import EBookLayout
+#endif
 
 /// The two leaves of a previously laid-out chapter continuation, in reading order.
 /// Rendering and hit geometry share one spread crop. Neither leaf retains its layout.

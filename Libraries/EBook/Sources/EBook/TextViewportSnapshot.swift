@@ -1,5 +1,9 @@
 import CoreGraphics
+#if EBOOK_HB_ONLY
+import EBookLayoutHB
+#else
 import EBookLayout
+#endif
 
 /// One visible region of a text scroll stack. Page captures can be
 /// reused across viewport moves. Coordinates are in scroll content points.

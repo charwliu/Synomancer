@@ -1,5 +1,9 @@
 import struct GraphicsCore.Point2D
+#if MVG_HB_ONLY
+import MVGHB
+#else
 import MVG
+#endif
 @_spi(MVG) import SVG
 
 extension VectorPath {

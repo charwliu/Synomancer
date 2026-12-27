@@ -8,10 +8,18 @@ let layoutDependencies: [Target.Dependency] = [
     .product(name: "GraphicsCoreHB", package: "GraphicsCore")
 ]
 
+let bookDependencies: [Target.Dependency] = [
+    "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI"
+]
+let hbSettings: [SwiftSetting] = [.define("EBOOK_HB_ONLY")]
+
 let package = Package(
     name: "EBook",
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
+        .library(name: "EBookSystemRendererHB", targets: ["EBookSystemRendererHB"]),
+        .library(name: "EBookMVGRendererHB", targets: ["EBookMVGRendererHB"]),
+        .library(name: "EBookRenderingHB", type: .dynamic, targets: ["EBookSystemRendererHB", "EBookMVGRendererHB"]),
         .library(name: "EBookLayoutHB", type: .dynamic, targets: ["EBookLayoutHB"]),
         .library(name: "EBook", targets: ["EBook"]),
         .library(name: "EBookSystemRenderer", targets: ["EBookSystemRenderer"]),
@@ -30,15 +38,29 @@ let package = Package(
         .target(name: "KindleKF8", dependencies: ["PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
         // Sources/EBookLayoutHB points to the shared layout sources.
-        .target(name: "EBookLayoutHB", dependencies: layoutDependencies, swiftSettings: [.define("EBOOK_HB_ONLY")]),
+        .target(name: "EBookLayoutHB", dependencies: layoutDependencies, swiftSettings: hbSettings),
         .target(name: "EBookLayout", dependencies: layoutDependencies + [
             .product(name: "GraphicsCoreCT", package: "GraphicsCore")
         ]),
         .executableTarget(name: "HBLayoutProbe", dependencies: ["EBookLayoutHB", "EPUBCore", "EBookStyles", "PublicationCore"],
                           path: "Tests/HBLayoutProbe"),
-        .target(name: "EBook", dependencies: [
-            "PublicationCore", "EPUBCore", "KindleCore", "EBookStyles", "KindleKF8", "KindleMOBI", "EBookLayout"
-        ]),
+        .executableTarget(name: "HBRenderProbe", dependencies: [
+            "EBookLayoutHB", "EPUBCore", "EBookStyles", "PublicationCore", "EBookHB",
+            "EBookSystemRendererHB", "EBookMVGRendererHB"
+        ], path: "Tests/HBRenderProbe", swiftSettings: [.define("HB_RENDER_PROBE")]),
+        .target(name: "EBook", dependencies: bookDependencies + ["EBookLayout"]),
+        .target(name: "EBookHB", dependencies: bookDependencies + ["EBookLayoutHB"], swiftSettings: hbSettings),
+        .target(name: "EBookRendererHB", dependencies: ["EBookHB"], swiftSettings: hbSettings),
+        .target(name: "EBookSystemRendererHB", dependencies: [
+            "EBookHB", "EBookLayoutHB", "EBookStyles", "PublicationCore", "GraphicsCore",
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "SVGHBRenderer", package: "SVG")
+        ], swiftSettings: hbSettings),
+        .target(name: "EBookMVGRendererHB", dependencies: [
+            "EBookHB", "EBookLayoutHB", "EBookRendererHB", "GraphicsCore",
+            .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "MVGHB", package: "MVG"), .product(name: "SVGMVGRendererHB", package: "MVG")
+        ], swiftSettings: hbSettings),
         .target(name: "EBookSystemRenderer", dependencies: [
             "EBook", "EBookLayout", "EBookStyles", "PublicationCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),

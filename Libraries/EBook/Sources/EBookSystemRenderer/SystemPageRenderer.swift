@@ -4,7 +4,11 @@
  */
 
 import CoreGraphics
+#if EBOOK_HB_ONLY
+import EBookHB
+#else
 import EBook
+#endif
 
 /**
  * @brief 将不可变页面快照绘制到 Core Graphics 上下文的协议。

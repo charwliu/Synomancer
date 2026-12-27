@@ -5,11 +5,19 @@ let package = Package(
     name: "MVG",
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
+        .library(name: "MVGHB", targets: ["MVGHB"]),
+        .library(name: "SVGMVGRendererHB", targets: ["SVGMVGRendererHB"]),
         .library(name: "MVG", targets: ["MVG"]),
         .library(name: "SVGMVGRenderer", targets: ["SVGMVGRenderer"])
     ],
     dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
+        .target(name: "MVGHB", dependencies: [
+            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore")
+        ], exclude: ["CoreTextAdapter.swift", "CoreTextFonts.swift", "Text.swift"],
+           resources: [.copy("Kernels")], swiftSettings: [.define("MVG_HB_ONLY")]),
+        .target(name: "SVGMVGRendererHB", dependencies: ["MVGHB", "SVG", "GraphicsCore"],
+                swiftSettings: [.define("MVG_HB_ONLY")]),
         .target(name: "MVG", dependencies: [
             "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreCT", package: "GraphicsCore")
