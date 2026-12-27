@@ -7,7 +7,7 @@ import XCTest
 
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil
+    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -34,6 +34,13 @@ private func fixture(
         objects[1] = objects[1].replacingOccurrences(of: "[3 0 R] /Count 1", with: "[3 0 R 10 0 R] /Count 2")
         objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /Contents 11 0 R >>")
         objects.append(stream(second))
+        if branches {
+            objects[1] = "<< /Type /Pages /Count 2 /Kids [12 0 R 13 0 R] >>"
+            objects[2] = "<< /Type /Page /Parent 12 0 R /Contents 4 0 R >>"
+            objects[9] = "<< /Type /Page /Parent 13 0 R /Contents 11 0 R >>"
+            objects.append("<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [3 0 R] /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate 90 /Resources <<>> >>")
+            objects.append("<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [10 0 R] /MediaBox [0 0 96 80] /Resources <<>> >>")
+        }
     }
     var pdf = "%PDF-1.7\n"
     var xref = "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
@@ -358,6 +365,52 @@ final class ProgramTests: XCTestCase {
             try await editor.apply([.init(page:1,action:.setText(index:0,value:"123456789"))],expected:editor.revision)
             XCTFail("field length")
         } catch {}
+    }
+
+    @MainActor func testPageOrganization() async throws {
+        let data = fixture("0 g 10 10 6 6 re f", rotation:90, second:"")
+        let editor = try PDFEditingDocument(data:data)
+        func sizes() async throws -> [CGSize] {
+            let reader = try PDFReadingDocument(data:await editor.data)
+            var result = [CGSize]()
+            for n in 1...reader.count { result.append(try await reader.geometry(n).size) }
+            return result
+        }
+        let a = CGSize(width:60,height:80), b = CGSize(width:96,height:80)
+        try await editor.organize(.moveLater,page:1,expected:editor.revision)
+        let moved = try await sizes()
+        XCTAssertEqual(moved,[b,a])
+        try await editor.organize(.duplicate,page:2,expected:editor.revision)
+        try await editor.organize(.insertBlank,page:1,expected:editor.revision)
+        let inserted = try await sizes()
+        XCTAssertEqual(inserted,[b,b,a,a])
+        let blank = try PDFMetalDocument(data:await editor.data)
+        _ = try await blank.render(page:2,pixels:b)
+        try await editor.organize(.delete,page:1,expected:editor.revision)
+        let deleted = try await sizes()
+        XCTAssertEqual(deleted,[b,a,a])
+        await editor.undo()
+        let undone = try await sizes()
+        XCTAssertEqual(undone,inserted)
+        await editor.redo()
+        let redone = try await sizes()
+        XCTAssertEqual(redone,deleted)
+        let nested = try PDFEditingDocument(data:fixture("", second:"", branches:true))
+        try await nested.organize(.moveEarlier,page:2,expected:nested.revision)
+        try await nested.organize(.insertBlank,page:2,expected:nested.revision)
+        let checked = try PDFReadingDocument(data:await nested.data)
+        let first = try await checked.geometry(1).size
+        let last = try await checked.geometry(3).size
+        XCTAssertEqual(first,b)
+        XCTAssertEqual(last,a)
+        let protected = fixture("",annotation:"/Annots [<< /Subtype /Link /Dest [10 0 R /Fit] >>]",second:"")
+        let linked = try PDFEditingDocument(data:protected)
+        do {
+            try await linked.organize(.delete,page:2,expected:linked.revision)
+            XCTFail("dangling link")
+        } catch {}
+        let unchanged = await linked.data
+        XCTAssertEqual(unchanged,protected)
     }
 
     func testStrictRejection() {

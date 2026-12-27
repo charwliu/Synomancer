@@ -46,17 +46,25 @@ import PDFPageProgram
                 let page = try await doc.text(hit.start.page)
                 let fragment = try await doc.selection(from: hit.start, to: hit.end)[0]
                 let old = try await doc.annotations(page.number)
+                if doc.count > 1 {
+                    let before = try await doc.text(1)
+                    try await editor.organize(.moveLater, page: 1, expected: editor.revision)
+                    let moved = try PDFReadingDocument(data: await editor.data)
+                    guard try await moved.text(2).text == before.text else { throw PDFUnsupported("reordered text") }
+                    try await editor.organize(.moveEarlier, page: 2, expected: editor.revision)
+                }
                 let actions: [PDFPageEdit] = [
                     .markup(.highlight, quads: fragment.quads, color: .yellow),
                     .note(at: CGPoint(x: 40, y: 40), text: "初稿", color: .yellow),
                     .ink(paths: [[CGPoint(x: 15, y: 15), CGPoint(x: 70, y: 42)]], width: 2, color: .red),
+                    .freeText(in: CGRect(x: 25, y: 85, width: 145, height: 40), text: "注释 PDF", size: 12, color: .red),
                     .square(CGRect(x: 25, y: 25, width: 100, height: 40), width: 1, color: .red),
                 ]
                 try await editor.apply(
                     actions.map { PDFEdit(page: page.number, action: $0) }, expected: editor.revision)
                 let initial = try PDFReadingDocument(data: await editor.data)
                 let items = try await initial.annotations(page.number)
-                guard items.count == old.count + 4, items[old.count + 1].contents == "初稿" else {
+                guard items.count == old.count + 5, items[old.count + 1].contents == "初稿" else {
                     throw PDFUnsupported("initial annotations")
                 }
                 try await editor.apply(
@@ -73,10 +81,10 @@ import PDFPageProgram
                 try await editor.save(to: dest, expected: editor.revision)
                 let edited = try PDFReadingDocument(data: Data(contentsOf: dest))
                 let updated = try await edited.annotations(page.number)
-                guard updated.count == old.count + 3, updated[old.count + 1].contents == "复核 ✓",
+                guard updated.count == old.count + 4, updated.last?.contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
                     try await edited.text(page.number).text == page.text
                 else { throw PDFUnsupported("saved edit") }
-                print("verified two revisions", page.number)
+                print("verified page order and saved annotations", page.number)
             }
             print(
                 "pages", doc.count, "textPages", pages, "clusters", clusters, "unmapped", missing, "hits", hits.count,

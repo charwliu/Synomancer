@@ -119,7 +119,7 @@ struct ViewerRevision: Sendable {
         } catch is CancellationError {} catch { self.error = String(describing: error) }
     }
 
-    func change(_ action: @Sendable @escaping (ViewerRevision) async throws -> Void) {
+    func change(target: Int? = nil, _ action: @Sendable @escaping (ViewerRevision) async throws -> Void) {
         guard let old = current, !operation else { return }
         cancel()
         operation = true
@@ -133,8 +133,21 @@ struct ViewerRevision: Sendable {
                 hits = []
                 current = updated
                 dirty = true
+                displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 jump = displayPage
             } catch { self.error = String(describing: error) }
+        }
+    }
+
+    func organize(_ operation: PDFPageOperation) {
+        let page = displayPage
+        let target = switch operation {
+        case .moveEarlier: page - 1
+        case .moveLater, .insertBlank, .duplicate: page + 1
+        case .delete: page
+        }
+        change(target: target) { revision in
+            try await revision.editor.organize(operation, page: page, expected: revision.id)
         }
     }
 

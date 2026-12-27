@@ -146,6 +146,16 @@ import UniformTypeIdentifiers
                 } label: {
                     Label("Rotate", systemImage: "rotate.right")
                 }
+                Menu {
+                    Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
+                    Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
+                    Button("Duplicate page") { model.organize(.duplicate) }
+                    Button("Insert blank page after") { model.organize(.insertBlank) }
+                    Button("Delete page", role: .destructive) { model.organize(.delete) }
+                        .disabled(revision.reader.count <= 1)
+                } label: {
+                    Label("Organize pages", systemImage: "rectangle.stack")
+                }
                 Button {
                     model.change { await $0.editor.undo() }
                 } label: {

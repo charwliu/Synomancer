@@ -181,6 +181,10 @@ private struct AnnotationWriter {
     }
 }
 
+public enum PDFPageOperation: Sendable {
+    case moveEarlier, moveLater, duplicate, insertBlank, delete
+}
+
 /// Each apply is an all-or-nothing revision. Saving preserves the original
 /// objects and appends a revision, so this must never be used for redaction.
 public actor PDFEditingDocument {
@@ -323,6 +327,47 @@ public actor PDFEditingDocument {
                 throw PDFUnsupported("reopen page edit")
             }
         }
+        try publish(candidate)
+    }
+
+    public func organize(_ operation: PDFPageOperation, page: Int, expected: UUID) throws {
+        guard revision == expected else { throw PDFUnsupported("stale edit") }
+        let store = try PDFObjectStore(source)
+        let doc = try Self.open(source)
+        guard doc.numberOfPages == store.pages.count, (1...doc.numberOfPages).contains(page),
+            let original = doc.page(at: page) else { throw PDFUnsupported("organize page") }
+        let index = page - 1
+        let order: [PDFObjectReference]
+        switch operation {
+        case .moveEarlier, .moveLater:
+            let target = index + (operation == .moveEarlier ? -1 : 1)
+            guard store.pages.indices.contains(target) else { throw PDFUnsupported("move destination") }
+            order = try store.exchange(index, target)
+        case .insertBlank:
+            let size = try PageGeometry(original).size
+            let box = try "[0 0 \(numberString(size.width)) \(numberString(size.height))]"
+            order = try store.resizeTree(at: index, blank: Data(box.utf8), delete: false)
+        case .duplicate, .delete:
+            order = try store.resizeTree(at: index, blank: nil, delete: operation == .delete)
+        }
+        let candidate = try store.export()
+        let reopened = try Self.open(candidate)
+        guard reopened.numberOfPages == order.count, try PDFObjectStore(candidate).pages == order else {
+            throw PDFUnsupported("reopen page order")
+        }
+        let prior = Dictionary(uniqueKeysWithValues: store.pages.enumerated().map { ($0.element, $0.offset + 1) })
+        for (offset, id) in order.enumerated() where prior[id] != offset + 1 || offset == index {
+            try Task.checkCancellation()
+            let old = try require(doc.page(at: prior[id] ?? page))
+            let new = try require(reopened.page(at: offset + 1))
+            guard try PageGeometry(old).size == PageGeometry(new).size else {
+                throw PDFUnsupported("reopen geometry")
+            }
+        }
+        try publish(candidate)
+    }
+
+    private func publish(_ candidate: Data) throws {
         try Task.checkCancellation()
         while let oldest = history.first, history.count >= 64 || source.count - oldest > 64 << 20 {
             history.removeFirst()

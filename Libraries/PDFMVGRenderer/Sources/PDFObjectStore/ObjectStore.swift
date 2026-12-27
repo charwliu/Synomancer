@@ -43,7 +43,7 @@ package final class PDFObjectStore {
     private var groups = [Int: (Data, [(Int, Int)])]()
     private var budget = 128 << 20
     private var remainingEntries = 2_000_000
-    private var trailer = PDFDictionary()
+    private(set) var trailer = PDFDictionary()
     package let source: Data
     private let previous: Int
     private var next = 0
