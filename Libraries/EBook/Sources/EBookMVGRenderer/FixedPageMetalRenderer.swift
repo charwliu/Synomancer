@@ -258,3 +258,107 @@ import EBookLayout
 }
 
 @_spi(Reader) public typealias FixedPageMetalRenderer = EBookMetalPageRenderer
+
+/// One owner per reader window. Only immutable captures cross into the render task.
+@_spi(Reader) @MainActor public final class EBookMetalWindow {
+    public enum Frame: Sendable {
+        case page(EBookTextPageSnapshot)
+        case spread(EBookTextSpreadSnapshot)
+        case viewport(EBookTextViewportSnapshot)
+        case fixed(EBookFixedViewportSnapshot)
+
+        fileprivate func draw(_ renderer: EBookMetalPageRenderer) async throws -> CGImage {
+            switch self {
+            case .page(let page): try await renderer.render(page)
+            case .spread(let spread): try await renderer.render(spread)
+            case .viewport(let viewport): try await renderer.render(viewport)
+            case .fixed(let viewport): try await renderer.render(viewport)
+            }
+        }
+    }
+
+    private var engine: EBookMetalPageRenderer?
+    private var pending: Task<CGImage, Error>?
+    private var speculative: Task<CGImage, Error>?
+    // Cancelling a task does not drain the underlying GPU submission.
+    // Keep superseded requests until they have actually exited.
+    private var active: [UUID: Task<CGImage, Error>] = [:]
+
+    private func submit(_ frame: Frame, on renderer: EBookMetalPageRenderer,
+                        priority: TaskPriority? = nil) -> Task<CGImage, Error> {
+        let id = UUID()
+        let task = Task(priority: priority) { [weak self] in
+            defer { self?.active[id] = nil }
+            try Task.checkCancellation()
+            return try await frame.draw(renderer)
+        }
+        active[id] = task
+        return task
+    }
+    public private(set) var generation: UInt64 = 0
+    public private(set) var path = EBookRenderPath.system
+
+    public init(renderer: EBookMetalPageRenderer? = nil) { engine = renderer }
+
+    public func invalidate() {
+        generation &+= 1
+        pending?.cancel()
+        pending = nil
+        speculative?.cancel()
+        speculative = nil
+        path = .system
+    }
+
+    /// Detach immediately so a reopened book can start with a fresh renderer.
+    /// The returned barrier completes after all work on the previous renderer drains.
+    @discardableResult
+    public func releaseResources() -> Task<Void, Never> {
+        invalidate()
+        let old = engine
+        engine = nil
+        let outstanding = Array(active.values)
+        active.removeAll()
+        return Task {
+            for request in outstanding { _ = await request.result }
+            await old?.trim()
+        }
+    }
+
+    public func prefetch(_ frame: Frame) {
+        speculative?.cancel()
+        guard let engine, pending == nil else { return }
+        let task = submit(frame, on: engine, priority: .utility)
+        speculative = task
+        Task { [weak self] in
+            _ = await task.result
+            if self?.speculative == task { self?.speculative = nil }
+        }
+    }
+
+    /// The host keeps native content visible until a complete replacement is ready.
+    public func display(_ frame: Frame) async throws -> CGImage {
+        try Task.checkCancellation()
+        invalidate()
+        let token = generation
+        defer { if token == generation { pending = nil } }
+        do {
+            let renderer = try engine ?? EBookMetalPageRenderer.makeDefault()
+            engine = renderer
+            let task = submit(frame, on: renderer)
+            pending = task
+            let image = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
+            try Task.checkCancellation()
+            guard token == generation else { throw CancellationError() }
+            path = .mvg
+            return image
+        } catch {
+            guard token == generation, !Task.isCancelled, !(error is CancellationError) else {
+                throw CancellationError()
+            }
+            path = .fallback(error as? EBookFallbackReason ?? .gpu)
+            throw error
+        }
+    }
+}

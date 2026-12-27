@@ -3,6 +3,7 @@
 @_spi(Reader) import EBookMVGRenderer
 @testable import EBookLayout
 import Metal
+import QuartzCore
 import MVG
 import SVG
 import SVGSystemRenderer
@@ -1804,6 +1805,95 @@ extension LayoutTests {
         XCTAssertEqual(solo.locate(.zero)?.pagePoint, CGPoint(x: 16, y: 14))
         XCTAssertNil(solo.locate(CGPoint(x: 100, y: 10)))
         assertFixedPixels(try rgba(system.render(solo)), try await rgba(metal.render(solo)), label: "fixed panel")
+    }
+
+    @MainActor
+    func testRenderWindowLifetime() async throws {
+        let system = SystemPageRenderer()
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: engine)
+        let size = CGSize(width: 340, height: 290)
+        func pages(_ name: String, scrolling: Bool) throws -> [EBookTextPageSnapshot] {
+            let book = try LayoutBook(["<p>" + String(repeating: name + " harbor, sea and sky. ", count: 100) + "</p>"])
+            var appearance = LayoutAppearance(columns: .single)
+            if scrolling { appearance.flow = .scrolled }
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                                         configuration: .init(viewport: size, appearance: appearance))
+            XCTAssertGreaterThan(layout.pages.count, 2)
+            return try [0, 1, 2, 0].enumerated().map { n, index in
+                let input = EBookNativePage(layout: layout, index: index, selection: n == 3 ? 0..<3 : nil)
+                return try XCTUnwrap(scrolling ? EBookTextPageSnapshot(continuous: input, pixelsPerPoint: 2)
+                                               : EBookTextPageSnapshot(input, pixelsPerPoint: 2))
+            }
+        }
+        let sheets = try pages("North", scrolling: false)
+        let scroll = try pages("South", scrolling: true)
+        func timed(_ operation: () async throws -> CGImage) async throws -> (CGImage, Double) {
+            let start = CACurrentMediaTime()
+            let image = try await operation()
+            return (image, (CACurrentMediaTime() - start) * 1000)
+        }
+        func summarize(_ label: String, _ values: [Double]) {
+            let sorted = values.sorted()
+            print("EBook timing \(label) n=\(values.count) medianMs=\(sorted[sorted.count / 2]) p95Ms=\(sorted[Int(Double(sorted.count - 1) * 0.95)])")
+        }
+        var turns = [Double](), cpuTurns = [Double](), moves = [Double](), cpuMoves = [Double]()
+        for (i, index) in [0,1,2,3,1,0,2,1,2,0,3,0,1].enumerated() {
+            let page = sheets[index]
+            let (reference, cpu) = try await timed { try system.render(page) }
+            let (output, gpu) = try await timed { try await window.display(.page(page)) }
+            assertFixedPixels(try rgba(reference), try rgba(output), label: "turn \(i)")
+            if i == 0 { print("EBook cold frame systemMs=\(cpu) metalMs=\(gpu)") }
+            else { turns.append(gpu); cpuTurns.append(cpu) }
+            if i == 3 { XCTAssertEqual(engine.statistics.hits, 1) }
+        }
+        for i in [0,1,2,3,2,1,0,3,1,2,1,0] {
+            let viewport = try EBookTextViewportSnapshot(pages: Array(scroll.prefix(3)),
+                leadingOffset: CGFloat(i) * 80.5, size: size, pixelsPerPoint: 2)
+            let (reference, cpu) = try await timed { try system.render(viewport) }
+            let (output, gpu) = try await timed { try await window.display(.viewport(viewport)) }
+            assertFixedPixels(try rgba(reference), try rgba(output), label: "reverse \(i)")
+            moves.append(gpu); cpuMoves.append(cpu)
+        }
+        summarize("turn system", cpuTurns)
+        summarize("turn metal", turns)
+        summarize("scroll system", cpuMoves)
+        summarize("scroll metal", moves)
+        let stats = engine.statistics
+        let usage = await engine.usage()
+        print("EBook lists \(stats) peakGPU=\(usage.peakGPUBytes) peakCPU=\(usage.peakCPUBytes)")
+        XCTAssertGreaterThan(stats.hits, 10)
+        XCTAssertEqual(stats.readbacks, 25)
+        XCTAssertLessThanOrEqual(stats.peakBytes, 8 << 20)
+
+        let token = window.generation
+        let pending = Task { try await window.display(.page(sheets[1])) }
+        let startDeadline = ContinuousClock.now + .seconds(5)
+        while window.generation == token && ContinuousClock.now < startDeadline { await Task.yield() }
+        XCTAssertNotEqual(window.generation, token)
+        window.invalidate()
+        do { _ = try await pending.value; XCTFail("Published stale page") } catch is CancellationError {}
+        let hits = engine.statistics.hits
+        window.prefetch(.page(sheets[2]))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while engine.statistics.hits == hits && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertGreaterThan(engine.statistics.hits, hits, "Prefetch must reach the renderer before pressure")
+        let drained = window.releaseResources()
+        let reopened = try pages("North", scrolling: false)[0]
+        let fresh = try await window.display(.page(reopened))
+        await drained.value
+        XCTAssertEqual(engine.statistics.bytes, 0)
+        let after = await engine.usage()
+        print("EBook after trim cpu=\(after.cpuBytes) gpu=\(after.gpuBytes) inFlight=\(after.inFlight)")
+        XCTAssertEqual(after.inFlight, 0)
+        XCTAssertEqual(after.gpuBytes, 0)
+        XCTAssertEqual(after.cpuBytes, 0)
+        guard case .mvg = window.path else { return XCTFail("Old cleanup interfered with reopened reader") }
+        assertFixedPixels(try rgba(system.render(reopened)), try rgba(fresh), label: "reopened")
+        let uncached = EBookMetalPageRenderer(renderer: try MVGRenderer(), listBudget: 1)
+        _ = try await uncached.render(reopened)
+        XCTAssertEqual(uncached.statistics.bytes, 0)
+        await window.releaseResources().value
     }
 
     @MainActor
@@ -4057,3 +4147,77 @@ extension LayoutTests {
         XCTAssertGreaterThanOrEqual(rect.minY, placed.exclusion.maxY - 1)
     }
 }
+
+#if os(iOS)
+// Exercise the window owner without requiring the OS to exhaust physical memory.
+@MainActor
+private final class QAWarningReceiver: NSObject {
+    let window: EBookMetalWindow
+    var barrier: Task<Void, Never>?
+    var published: CGImage?
+    init(_ renderer: EBookMetalPageRenderer) {
+        window = EBookMetalWindow(renderer: renderer)
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(warning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+    @objc func warning() {
+        published = nil
+        barrier = window.releaseResources()
+    }
+}
+
+extension LayoutTests {
+    @MainActor
+    func testDeviceWarningCancellationAndReopen() async throws {
+        let size = CGSize(width: 420, height: 330)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "horizontal-text", withExtension: "epub", subdirectory: "Fixtures"))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let system = SystemPageRenderer()
+        func reopen() throws -> EBookTextPageSnapshot {
+            let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
+            let chapter = try book.chapter(at: 0)
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: .init()))
+            let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "office opens at dawn.")))
+            return try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, selection: range), pixelsPerPoint: 2))
+        }
+        let sheet = try reopen()
+        let reference = try rgba(system.render(sheet))
+        let low = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device, budget: MVGBudget(cpuBytes: 8 << 20, gpuBytes: 1024, inFlight: 1)))
+        let fallback = try await EBookTextPageRenderer(system: { try system.render($0) }, mvg: low.render).render(sheet)
+        guard case .fallback(.budget) = fallback.path else { return XCTFail("Failed to fall back") }
+        XCTAssertTrue(try rgba(fallback.output) == reference)
+        print("QA GPU budget 1024 fallback exact")
+        for cycle in 1...16 {
+            let budget = try MVGBudget(cpuBytes: 16 << 20, gpuBytes: 16 << 20, inFlight: 1)
+            let engine = try EBookMetalPageRenderer(renderer: MVGRenderer(device: device, budget: budget),
+                                                    listBudget: 512 << 10)
+            let host = QAWarningReceiver(engine)
+            defer { NotificationCenter.default.removeObserver(host) }
+            let window = host.window
+            host.published = try await window.display(.page(sheet))
+            let baseline = engine.statistics.hits
+            let obsolete = Task { try await window.display(.page(sheet)) }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while engine.statistics.hits == baseline && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertGreaterThan(engine.statistics.hits, baseline)
+            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: UIApplication.shared)
+            XCTAssertNil(host.published)
+            let drain = try XCTUnwrap(host.barrier)
+            let next = try reopen()
+            XCTAssertEqual(sheet.selectionCFI, next.selectionCFI)
+            let restored = try await window.display(.page(next))
+            do { _ = try await obsolete.value; XCTFail("obsolete output") } catch is CancellationError {}
+            await drain.value
+            let after = await engine.usage()
+            XCTAssertEqual(after.inFlight, 0)
+            XCTAssertEqual(after.cpuBytes, 0)
+            XCTAssertEqual(after.gpuBytes, 0)
+            XCTAssertEqual(engine.statistics.bytes, 0)
+            guard case .mvg = window.path else { return XCTFail("reopen not Metal") }
+            assertFixedPixels(reference, try rgba(restored), label: "warning/reopen \(cycle)")
+            await window.releaseResources().value
+            print("QA pressure \(cycle) peakGPU=\(after.peakGPUBytes) peakCPU=\(after.peakCPUBytes) drained=\(after.cpuBytes)/\(after.gpuBytes)/\(after.inFlight) deviceAllocated=\(device.currentAllocatedSize)")
+        }
+    }
+}
+#endif
