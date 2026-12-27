@@ -1864,7 +1864,7 @@ public final class EBookLayout {
     /**
      * @brief 计算指定页面在连续滚动模式下应占用的有效内容矩形。
      *
-     * 对固定版式去除居中留白以紧凑拼接纸张；对流式章节的最后一页按实际排版内容裁剪末尾空白。
+     * 对固定版式去除居中留白以紧凑拼接纸张；对流式章节末页和竖排独立表格分片按实际内容裁剪末尾空白。
      *
      * @param index 页面零基索引。
      * @param mode 当前连续滚动所遵循的书写方向模式。
@@ -1881,7 +1881,11 @@ public final class EBookLayout {
             }
             return CGRect(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
         }
-        guard index == pages.count - 1, page.fixedDrawing == nil, page.image == nil else { return sheet }
+        // A vertical table can break early to keep a row group together. Retain the
+        // page margins, but do not scroll through the unused width of every fragment.
+        let verticalTable = mode != .horizontal && mode == writingMode && page.table != nil
+            && configuration.appearance.flow == .scrolled
+        guard index == pages.count - 1 || verticalTable, page.fixedDrawing == nil, page.image == nil else { return sheet }
         var content = page.table?.frame ?? .null
         for column in page.columns {
             // A short horizontal line still occupies its entire fitted block in the vertical stack.
@@ -2254,8 +2258,20 @@ public final class EBookLayout {
     public func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
-        if page.table != nil {
+        if let table = page.table {
             if let offset = firstVisibleTextOffset(onPage: index, in: rect, tableOffset: tableOffset) { return offset }
+            // A sliver of trailing cell padding must not win over text on the next
+            // fragment. A leading edge or repeated header still represents this page.
+            if writingMode != .horizontal, configuration.appearance.flow == .scrolled, !table.needsScroll {
+                let visible = rect.intersection(table.frame)
+                guard !visible.isEmpty else { return nil }
+                let atStart = writingMode == .verticalRightToLeft
+                    ? visible.maxX >= table.frame.maxX : visible.minX <= table.frame.minX
+                let local = visible.offsetBy(dx: -table.frame.minX, dy: -table.frame.minY)
+                if !atStart && !table.fragment.cells.contains(where: { $0.repeatHeading && $0.rect.intersects(local) }) {
+                    return nil
+                }
+            }
         } else if let offset = firstVisibleOffset(onPage: index, in: rect) { return offset }
         let hasVisibleMedia = [page.table?.frame, page.image?.rect, page.fixedDrawing?.rect]
             .compactMap { $0 }.contains(where: rect.intersects)

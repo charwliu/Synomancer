@@ -1076,7 +1076,7 @@ extension LayoutTests {
                                configuration: .init(viewport: CGSize(width: 480, height: 285), appearance: appearance))
     }
 
-    private func verticalTableLayout(_ mode: String) throws -> EBookLayout {
+    private func verticalTableLayout(_ mode: String, flow: LayoutAppearance.Flow = .paginated) throws -> EBookLayout {
         let rows = (1...26).map { index in
             let number = String(format: "%02d", index)
             let pair = index % 2 == 1 ? "<td rowspan='2'>批次\(number)</td>" : ""
@@ -1098,6 +1098,7 @@ extension LayoutTests {
         """
         let book = try LayoutBook([markup], standalone: true)
         var appearance = LayoutAppearance(columns: .single)
+        appearance.flow = flow
         appearance.theme = .paper
         return try EBookLayout(package: book, chapter: book.chapter(at: 0),
                                configuration: .init(viewport: CGSize(width: 340, height: 480), appearance: appearance))
@@ -1754,6 +1755,104 @@ extension LayoutTests {
             XCTAssertEqual(rtl ? captured[1].crop.maxX - visible.maxX : visible.minX - captured[1].crop.minX,
                            0.5, accuracy: 0.001)
             try await checkScrollingPixels(initial, next, partial, advanced, silent, direction: "mixed " + direction)
+        }
+    }
+
+    @MainActor
+    func testVerticalTableContinuousViewportSnapshots() async throws {
+        for direction in ["vertical-rl", "vertical-lr"] {
+            let layout = try verticalTableLayout(direction, flow: .scrolled)
+            let rtl = direction == "vertical-rl"
+            let mode = layout.writingMode
+            XCTAssertEqual(mode, rtl ? .verticalRightToLeft : .verticalLeftToRight)
+            let indices = layout.pages.indices.filter { layout.pages[$0].table != nil }
+            XCTAssertGreaterThan(indices.count, 2)
+            let first = try XCTUnwrap(indices.first)
+            let inline = try XCTUnwrap(layout.pages.firstIndex { !$0.inlineTables.isEmpty })
+            let chapter = layout.chapter
+            var compact = false
+            for index in indices {
+                let table = try XCTUnwrap(layout.pages[index].table)
+                let crop = layout.continuousFrame(onPage: index, mode: mode)
+                XCTAssertTrue(crop.contains(table.frame))
+                XCTAssertEqual(crop.width, table.frame.width + 64, accuracy: 0.01)
+                compact = compact || crop.width < layout.pages[index].size.width
+                let edge = rtl ? table.frame.minX : table.frame.maxX - 0.25
+                let padding = CGRect(x: edge, y: table.frame.minY, width: 0.25, height: table.frame.height)
+                XCTAssertNil(layout.continuousAnchorOffset(onPage: index, in: padding))
+                if index != first {
+                    let header = try XCTUnwrap(table.fragment.cells.first { $0.repeatHeading })
+                    let rect = header.rect.offsetBy(dx: table.frame.minX, dy: table.frame.minY)
+                    let start = try XCTUnwrap(layout.logicalRange(onPage: index)).lowerBound
+                    XCTAssertGreaterThan(start, header.source.range.upperBound)
+                    XCTAssertEqual(layout.continuousAnchorOffset(onPage: index, in: rect), start)
+                    let cfi = try XCTUnwrap(chapter.pointSelector(at: start, affinity: .after))
+                    XCTAssertEqual(layout.pageIndex(forSelector: cfi), index)
+                }
+            }
+            XCTAssertTrue(compact)
+            let stack = [inline] + indices
+            for (a, b) in zip(stack, stack.dropFirst()) {
+                XCTAssertEqual(a + 1, b)
+                let left = layout.pages[a], right = layout.pages[b]
+                let before = try XCTUnwrap(left.table ?? left.inlineTables.first)
+                let after = try XCTUnwrap(right.table)
+                func dock(_ cell: EBookTableLayout.PlacedCell) -> Bool {
+                    !cell.repeatHeading && cell.source.id?.hasPrefix("dock-") == true
+                }
+                let last = try XCTUnwrap(a == inline
+                    ? before.fragment.cells.first { layout.tableCellText($0).hasSuffix("罗盘") }
+                    : before.fragment.cells.last(where: dock))
+                let next = try XCTUnwrap(after.fragment.cells.first(where: dock))
+                let selection = last.source.range.lowerBound..<next.source.range.upperBound
+                func capture(_ spoken: Int?) throws -> [EBookTextPageSnapshot] {
+                    try [a, b].map { index in
+                        let range = index == a ? last.source.range : next.source.range
+                        let marks: [EBookLayout.Highlight] = spoken == index
+                            ? [.init(markID: nil, range: range, color: .blue)] : []
+                        let native = EBookNativePage(layout: layout, index: index, selection: selection, highlights: marks)
+                        return try XCTUnwrap(EBookTextPageSnapshot(continuous: native))
+                    }
+                }
+                let pages = try capture(a)
+                let size = CGSize(width: pages[0].crop.width + pages[1].crop.width - 80, height: left.size.height)
+                let initial = try EBookTextViewportSnapshot(pages: pages, leadingOffset: 40, size: size)
+                let advancedSpeech = try EBookTextViewportSnapshot(pages: capture(b), leadingOffset: 40, size: size)
+                let silent = try EBookTextViewportSnapshot(pages: capture(nil), leadingOffset: 40, size: size)
+                for (index, view, cell) in [(a, initial, last), (b, advancedSpeech, next)] {
+                    XCTAssertEqual(view.fragments.map(\.placement.page.pageIndex), [a, b])
+                    let fragment = try XCTUnwrap(view.fragments.first { $0.placement.page.pageIndex == index })
+                    let page = fragment.placement.page
+                    XCTAssertEqual(fragment.frame.minX == 0, (index == b) == rtl)
+                    XCTAssertEqual(chapter.logicalRange(for: try XCTUnwrap(page.selectionCFI)), selection)
+                    XCTAssertEqual(layout.pageIndex(forSelector: try XCTUnwrap(page.pageStartCFI)), index)
+                    let mark = try XCTUnwrap(fragment.highlightRects.first?.first)
+                    let point = CGPoint(x: mark.midX, y: mark.midY)
+                    XCTAssertTrue(fragment.selectionRects.contains { $0.contains(point) })
+                    let position = try XCTUnwrap(view.locate(point))
+                    XCTAssertEqual(position.page.pageIndex, index)
+                    let hit = try XCTUnwrap(layout.hit(at: position.pagePoint, onPage: index))
+                    XCTAssertTrue(cell.source.range.contains(hit.logicalOffset))
+                    let glyph = try XCTUnwrap(layout.selectionRects(for: hit.logicalOffset..<(hit.logicalOffset + 1),
+                                                                    onPage: index).first)
+                    let visible = glyph.insetBy(dx: glyph.width / 4, dy: glyph.height / 4)
+                    let saved = try XCTUnwrap(layout.continuousAnchorOffset(onPage: index, in: visible))
+                    XCTAssertEqual(saved, hit.logicalOffset)
+                    let cfi = try XCTUnwrap(chapter.pointSelector(at: saved, affinity: .after))
+                    XCTAssertEqual(layout.pageIndex(forSelector: cfi), index)
+                    let restored = try XCTUnwrap(chapter.logicalPoint(for: cfi, affinity: .after))
+                    let inset = try XCTUnwrap(layout.continuousLeadingOffset(forLogicalOffset: restored, onPage: index, mode: mode))
+                    XCTAssertEqual(inset, rtl ? page.crop.maxX - glyph.maxX : glyph.minX - page.crop.minX, accuracy: 0.01)
+                }
+                let partial = try EBookTextViewportSnapshot(pages: pages, leadingOffset: 47.5, size: size, pixelsPerPoint: 2)
+                let advanced = try EBookTextViewportSnapshot(pages: pages, leadingOffset: pages[0].crop.width + 0.5,
+                    size: CGSize(width: pages[1].crop.width - 1, height: size.height), pixelsPerPoint: 2)
+                XCTAssertEqual(advanced.fragments.map(\.placement.page.pageIndex), [b])
+                let visible = try XCTUnwrap(advanced.fragments.first).visiblePageRect
+                XCTAssertEqual(visible.minX, pages[1].crop.minX + 0.5, accuracy: 0.01)
+                try await checkScrollingPixels(initial, advancedSpeech, partial, advanced, silent,
+                                               direction: "table \(direction) \(a)-\(b)")
+            }
         }
     }
 
