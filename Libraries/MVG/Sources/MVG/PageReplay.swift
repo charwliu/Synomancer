@@ -287,6 +287,17 @@ final class PageReplay {
         case .solid(let color):
             paint = .solid(color.faded(opacity))
             if stroke == nil { local = matrix; placement = .identity }
+            else if stroke?.join == .round {
+                // Keep the same pen coordinates for every crop. Large page
+                // coordinates still need the viewport-relative Float origin.
+                let x = max(abs(shape.bounds.minX), abs(shape.bounds.maxX))
+                let y = max(abs(shape.bounds.minY), abs(shape.bounds.maxY))
+                if abs(matrix.a) * x + abs(matrix.c) * y + abs(matrix.tx) <= 16384,
+                   abs(matrix.b) * x + abs(matrix.d) * y + abs(matrix.ty) <= 16384 {
+                    local = .identity
+                    placement = matrix
+                }
+            }
         case .linear(let gradient, let start, let end):
             paint = .linear(gradient.faded(opacity), from: Point(start - origin), to: Point(end - origin))
         case .radial(let gradient, let center, let radius):

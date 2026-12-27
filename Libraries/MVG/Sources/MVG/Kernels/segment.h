@@ -15,7 +15,7 @@ struct Segment {
 
 struct LineSoup {
     uint path_ix;
-    char _pad1[4];
+    uint local_intersection; // Reuses padding; LineSoup stride stays 24 bytes.
     float2 p0;
     float2 p1;
 };

@@ -453,10 +453,10 @@ void write_line(uint line_ix,
                 float2 p1,
                 const device Config& config,
                 device LineSoup* lines,
-                thread float4& bbox) {
+                thread float4& bbox, bool local_intersection = false) {
     bbox = float4(min(bbox.xy, min(p0, p1)), max(bbox.zw, max(p0, p1)));
     if (line_ix < config.lines_size) {
-        lines[line_ix] = {path_ix, {}, p0, p1};
+        lines[line_ix] = {path_ix, uint(local_intersection), p0, p1};
     }
 }
 
@@ -470,10 +470,10 @@ void write_line_with_transform(uint line_ix,
                                Transform t,
                                const device Config& config,
                                device LineSoup* lines,
-                               thread float4& bbox) {
+                               thread float4& bbox, bool local_intersection = false) {
     float2 tp0 = transform_apply(t, p0);
     float2 tp1 = transform_apply(t, p1);
-    write_line(line_ix, path_ix, tp0, tp1, config, lines, bbox);
+    write_line(line_ix, path_ix, tp0, tp1, config, lines, bbox, local_intersection);
     return;
 }
 
@@ -1064,7 +1064,7 @@ void output_line(uint path_ix,
  * @brief 读取相邻路径段的信息，用于计算描边连接。
  * @return 包含是否需要连接以及切线信息的 NeighboringSegment 结构。
  */
-NeighboringSegment read_neighboring_segment(uint ix,
+NeighboringSegment read_neighboring_segment(uint ix, bool round_join,
                                             const device Config& config,
                                             const device uint* scene,
                                             const device TagMonoid* tag_monoids,
@@ -1075,7 +1075,7 @@ NeighboringSegment read_neighboring_segment(uint ix,
     bool is_stroke_cap_marker_1 = (tag.tag_byte & PATH_TAG_SUBPATH_END) != 0u;
     bool do_join = !(is_stroke_cap_marker_1) || is_closed;
     float2 tangent = pts.p3 - pts.p0;
-    if (!(is_stroke_cap_marker_1)) {
+    if (!is_stroke_cap_marker_1 && !(round_join && is_closed)) {
         tangent = cubic_start_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
     }
     return {do_join, {}, tangent};
@@ -1172,12 +1172,16 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             }
         } else {
             // 绘制路径段主体和连接/结束线帽
-            NeighboringSegment neighbor = read_neighboring_segment(ix + 1u, config, scene, tag_monoids, pathdata_base);
-            float2 tan_start = cubic_start_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
+            // Lines are elevated to cubics when decoding the stream. Recover
+            // their exact tangent from the endpoints, including at the join.
+            bool round_join = (style_flags & STYLE_FLAGS_JOIN_MASK) == STYLE_FLAGS_JOIN_ROUND;
+            bool round_line = round_join && (tag.tag_byte & PATH_TAG_SEG_TYPE) == PATH_TAG_LINETO;
+            NeighboringSegment neighbor = read_neighboring_segment(ix + 1u, round_join, config, scene, tag_monoids, pathdata_base);
+            float2 tan_start = round_line ? pts.p3 - pts.p0 : cubic_start_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
             if (dot(tan_start, tan_start) < TANGENT_THRESH * TANGENT_THRESH) {
                 tan_start = float2(TANGENT_THRESH, 0.0);
             }
-            float2 tan_prev = cubic_end_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
+            float2 tan_prev = round_line ? pts.p3 - pts.p0 : cubic_end_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
 
             if (dot(tan_prev, tan_prev) < TANGENT_THRESH * TANGENT_THRESH) {
                 tan_prev = float2(TANGENT_THRESH, 0.0);
@@ -1193,10 +1197,20 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             float2 n_prev = offset_tangent.yx * float2(-1.0, 1.0);
 
             float2 n_next = (offset * normalize(tan_next).yx) * float2(-1.0, 1.0);
-            flatten_euler(
-                pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox);
-            flatten_euler(
-                pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox);
+            if (round_line && any(pts.p0 != pts.p3)) {
+                // A straight offset has exactly two sides. Only these sides
+                // need tile-relative clipping, not the adjacent arc chords.
+                uint first = atomic_fetch_add_explicit(&bump.lines, 2u, memory_order_relaxed);
+                write_line_with_transform(first, path_ix, pts.p0 + n_start, pts.p3 + n_prev,
+                                          transform, config, lines, bbox, true);
+                write_line_with_transform(first + 1u, path_ix, pts.p3 - n_prev, pts.p0 - n_start,
+                                          transform, config, lines, bbox, true);
+            } else {
+                flatten_euler(
+                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox);
+                flatten_euler(
+                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox);
+            }
             if (neighbor.do_join) {
                 draw_join(path_ix,
                           style_flags,

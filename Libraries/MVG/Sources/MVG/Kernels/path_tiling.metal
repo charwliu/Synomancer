@@ -96,11 +96,12 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
     // --- 将原始线段裁剪到当前瓦片的边界内 ---
     float2 tile_xy = float2(static_cast<float>(x) * static_cast<float>(TILE_WIDTH),
                             static_cast<float>(y) * static_cast<float>(TILE_HEIGHT));
-    // Intersect short edges in tile coordinates so the viewport offset
-    // does not change the precision of the intersection.
+    // Long offset lines can straddle a byte rounding boundary if the
+    // tile intersection is rounded in viewport coordinates first.
     float2 extent = abs(xy1 - xy0);
-    if (count > 1u && all(extent > 0.0f) && all(extent <= float2(TILE_WIDTH, TILE_HEIGHT))
-        && all(xy0 == floor(xy0)) && all(xy1 == floor(xy1))) {
+    bool shortIntegerEdge = all(extent <= float2(TILE_WIDTH, TILE_HEIGHT))
+        && all(xy0 == floor(xy0)) && all(xy1 == floor(xy1));
+    if (count > 1u && all(extent > 0.0f) && (line.local_intersection || shortIntegerEdge)) {
         xy0 -= tile_xy;
         xy1 -= tile_xy;
         tile_xy = float2(0);

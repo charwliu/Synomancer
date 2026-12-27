@@ -6319,7 +6319,35 @@ extension ComparisonTests {
                 C30.563658 99.066835 30.546308 99.280724 30.557592 99.305282 L170 170"/>
         </svg>
         """)
-        let pixels = try await compare(curve, label: "round-stroke-arcs")
+        let pixels = try await compare(curve, label: "round-stroke-arcs", replayRegions: [
+            PixelRegion(x: 125, y: 125, width: 250, height: 250),
+            PixelRegion(x: 21, y: 19, width: 456, height: 450),
+            PixelRegion(x: 32, y: 208, width: 72, height: 80),
+            PixelRegion(x: 387, y: 32, width: 80, height: 90)
+        ])
+        // The central crop crosses the outgoing straight side. Integrate
+        // its lower boundary over one pixel, independently of tessellation.
+        let slope = (425.0 - 248.263205) / (425.0 - 76.39398)
+        let offset = 37.5 * hypot(1, slope)
+        func ramp(_ t: Double) -> Double {
+            let positive = max(0, t)
+            return positive * positive / 2
+        }
+        func checkSide(_ x: Int, _ y: Int) {
+            let t = 425 + (Double(x) - 425) * slope + offset - Double(y)
+            let area = (ramp(t + slope) - ramp(t) - ramp(t + slope - 1) + ramp(t - 1)) / slope
+            let i = 4 * (500 * y + x)
+            let expected: [UInt8] = [0, UInt8((128 * area).rounded()), 0, UInt8((255 * area).rounded())]
+            XCTAssertEqual(Array(pixels[i..<(i + 4)]), expected, "straight side (\(x),\(y))")
+        }
+        checkSide(223, 365)
+        checkSide(139, 322)
+        checkSide(149, 327)
+        checkSide(278, 392)
+        checkSide(327, 417)
+        checkSide(374, 441)
+        checkSide(381, 445)
+
         // Independently integrate horizontal slices of each ellipse over the
         // pixel. No path flattening or renderer is used for the expected RGBA.
         func check(_ bytes: [UInt8], width: Int, x: Range<Int>, y: Range<Int>,
