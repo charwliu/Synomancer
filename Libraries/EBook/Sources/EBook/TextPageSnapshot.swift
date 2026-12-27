@@ -42,7 +42,6 @@ import enum GraphicsCore.TextIndexError
     init?(_ page: EBookNativePage, crop: CGRect?, pixelsPerPoint: CGFloat, pairedChapter: Bool) throws {
         try Task.checkCancellation()
         guard page.isValid else { throw EBookError.invalidIndex }
-        guard page.rubyMatch == nil else { return nil }
         let layout = page.layout
         let bounds = CGRect(origin: .zero, size: layout.pages[page.index].size)
         let artworkBounds: CGRect
@@ -58,7 +57,8 @@ import enum GraphicsCore.TextIndexError
         let capture: (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]])
         do {
             capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
-                                             highlights: page.highlights, fillsPaper: page.fillsPaper && !page.tableOnly,
+                                             highlights: page.highlights, rubyMatch: page.rubyMatch,
+                                             fillsPaper: page.fillsPaper && !page.tableOnly,
                                              pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil)
         } catch is EBookPageArtwork.ArtworkError {
             return nil

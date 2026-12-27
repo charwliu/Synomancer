@@ -3263,7 +3263,7 @@ public final class EBookLayout {
     }
 
     package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
-                             fillsPaper: Bool, pairedChapter: Bool, tableContent: CGRect?) throws
+                             rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool, tableContent: CGRect?) throws
         -> (artwork: EBookPageArtwork, selectedRects: [CGRect], highlightRects: [[CGRect]]) {
         try Task.checkCancellation()
         typealias ArtworkError = EBookPageArtwork.ArtworkError
@@ -3281,6 +3281,7 @@ public final class EBookLayout {
               !page.columns.isEmpty || !tables.isEmpty,
               page.continuation == nil || (pairedChapter && page.continuation?.isChapterOpening == true),
               writingMode == .horizontal || allowsVertical,
+              rubyMatch == nil || verticalProse,
               flowBoxFragments(onPage: index).isEmpty else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
@@ -3318,13 +3319,34 @@ public final class EBookLayout {
         }
         let extractor = artworkFonts.makeExtractor()
         var fontIDs = Set<FontID>()
+        // Ruby has its own CTLine and UTF-16 indices. Only the base text belongs to the chapter selection.
+        func appendLine(_ line: CTLine, baseline: CGPoint, vertical: Bool, scale: CGFloat,
+                        source: TextIndexMap, inlineOffsets: Set<Int>) throws {
+            let paints = try Self.artworkRunInks(line, inlineOffsets: inlineOffsets, vertical: vertical)
+            guard !paints.isEmpty else { return }
+            let transform = vertical
+                ? Affine2D(a: 0, b: scale, c: scale, d: 0, tx: baseline.x, ty: baseline.y)
+                : Affine2D(a: scale, b: 0, c: 0, d: -scale, tx: baseline.x, ty: baseline.y)
+            let blob = try extractor.extract(line, lineToUser: transform, source: source, unit: .utf16)
+            guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
+            fontIDs.formUnion(blob.runs.map(\.font))
+            if let first = paints.first, paints.allSatisfy({ $0 == first }) {
+                builder.commands.append(.text(blob, first))
+            } else {
+                for (run, ink) in zip(blob.runs, paints) {
+                    builder.commands.append(.text(try TextBlob(drawingOnly: [run], fonts: blob.fonts), ink))
+                }
+            }
+        }
+
+        lazy var layoutString = text.attributed.string as NSString
         var hasInlineObjects = false
         for column in columns {
             guard column.transform.isIdentity, column.clipInPage == nil, column.clipPathInPage == nil,
                   column.warp == nil else { throw ArtworkError.unsupported }
             builder.commands.append(.save)
             try builder.clip(CGPath(rect: column.bounds, transform: nil))
-            var inlineObjects: [(formulas: [FormulaPlacement], images: [ImagePlacement])] = []
+            var inlineObjects: [(rubies: [RubyPlacement], formulas: [FormulaPlacement], images: [ImagePlacement])] = []
             for line in column.lines {
                 try Task.checkCancellation()
                 let vertical = line.mode != .horizontal
@@ -3334,36 +3356,38 @@ public final class EBookLayout {
                 }
                 var inlineOffsets = Set<Int>()
                 if text.hasInlineDrawings {
-                    guard rubyPlacements(on: line).isEmpty, combinedPlacements(on: line).isEmpty
-                    else { throw ArtworkError.unsupported }
+                    let marks = text.rubies(in: line.layoutRange)
+                    let rubies = marks.isEmpty ? [] : rubyPlacements(on: line)
+                    guard combinedPlacements(on: line).isEmpty, marks.isEmpty || verticalProse,
+                          marks.count == rubies.count else { throw ArtworkError.unsupported }
+                    // Core Text may include the following word joiner in the zero-width delegate run.
+                    for mark in marks {
+                        inlineOffsets.insert(mark.layoutOffset)
+                        let next = mark.layoutOffset + 1
+                        if next < line.layoutRange.upperBound,
+                           layoutString.character(at: next) == 0x2060 {
+                            inlineOffsets.insert(next)
+                        }
+                    }
                     let formulas = formulaPlacements(on: line)
                     let attachments = text.attachments(in: line.layoutRange)
                     inlineOffsets.formUnion(formulas.map(\.item.layoutOffset))
                     inlineOffsets.formUnion(attachments.map(\.layoutOffset))
                     if !inlineOffsets.isEmpty {
                         let images = attachments.map { ImagePlacement(reference: $0.reference, rect: inlineImageRect($0, on: line)) }
-                        inlineObjects.append((formulas, images))
+                        inlineObjects.append((rubies, formulas, images))
                     }
                 }
-                let paints = try Self.artworkRunInks(line.line, inlineOffsets: inlineOffsets, vertical: vertical)
-                guard !paints.isEmpty else { continue }
-                // Match the quarter turn used by drawText for vertical Core Text lines.
-                let transform = vertical
-                    ? Affine2D(a: 0, b: 1, c: 1, d: 0, tx: line.baseline.x, ty: line.baseline.y)
-                    : Affine2D(a: 1, b: 0, c: 0, d: -1, tx: line.baseline.x, ty: line.baseline.y)
-                let blob = try extractor.extract(line.line, lineToUser: transform, source: artworkTextIndex, unit: .utf16)
-                guard blob.runs.count == paints.count else { throw ArtworkError.unsupported }
-                fontIDs.formUnion(blob.runs.map(\.font))
-                if let first = paints.first, paints.allSatisfy({ $0 == first }) {
-                    builder.commands.append(.text(blob, first))
-                } else {
-                    for (run, ink) in zip(blob.runs, paints) {
-                        builder.commands.append(.text(try TextBlob(drawingOnly: [run], fonts: blob.fonts), ink))
-                    }
-                }
+                try appendLine(line.line, baseline: line.baseline, vertical: vertical, scale: 1,
+                               source: artworkTextIndex, inlineOffsets: inlineOffsets)
             }
-            // Match native column stacking: all text, then each line's formulas and pictures.
+            // Match native column stacking: all text, then each line's ruby, formulas and pictures.
             for row in inlineObjects {
+                for note in row.rubies {
+                    try Task.checkCancellation()
+                    try appendLine(note.group.line, baseline: note.baseline, vertical: true, scale: note.scale,
+                                   source: TextIndexMap(note.group.reading.string), inlineOffsets: [])
+                }
                 for placement in row.formulas {
                     let item = placement.item
                     builder.commands += [.save, .transform(placement.transform)]
@@ -3385,6 +3409,11 @@ public final class EBookLayout {
             builder.commands.append(.restore)
         }
         if dedicated != nil { builder.commands.append(.restore) }
+        if let rubyMatch {
+            for rect in rubySearchRects(for: rubyMatch, onPage: index) {
+                try builder.fill(LayoutDecoration.selectionInk, in: rect)
+            }
+        }
         guard !fontIDs.isEmpty || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
         let fonts = fontIDs.isEmpty ? nil : try artworkFonts.freeze(fontIDs)
         let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: fonts)
