@@ -173,28 +173,44 @@ extension SceneBuilder {
         let effectStyles = try output.clipping || output.useGeometry != nil ? [:] :
             content.styles.filter { node, style in
                 guard node != id else { return false }
+                if (style["clip-path"]?.tokens ?? "none") != "none" { return true }
                 if (style["filter"]?.tokens ?? "none") != "none" { return true }
                 guard style["opacity"] != nil else { return false }
                 return try style.opacity("opacity") < 1
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
+        let strokeOwners = Set(effectStyles.keys.filter {
+            projectedClipBox(effectStyles[$0]?["clip-path"]?.tokens) == .stroke
+        })
+        var inlineStrokeBounds: [Int: Rect2D] = [:]
         func include(_ cells: Rect2D, for part: TextPart, projection: TextProjection) throws {
             // Project each span before union and before visibility suppresses its ink.
-            let pen = try needsStroke ? textPen(cells, style: part.style, user: user, world: world) : nil
-            let stroke = try needsStroke ? expandedStrokeBounds(cells, padding: textPadding(pen, in: .identity)) : nil
+            var pen: TextPen?
+            var stroke: Rect2D?
+            func measuredStroke() throws -> Rect2D {
+                if let stroke { return stroke }
+                pen = try textPen(cells, style: part.style, user: user, world: world)
+                let box = try expandedStrokeBounds(cells, padding: textPadding(pen, in: .identity))
+                stroke = box
+                return box
+            }
+            if needsStroke { _ = try measuredStroke() }
             try project(cells, stroke, projection, pen)
             bounds = try bounds.map { try $0.union(cells) } ?? cells
             if let stroke {
                 strokeBounds = try strokeBounds.map { try $0.union(stroke) } ?? stroke
             }
-            try accumulateBounds(cells, for: part.node)
-        }
-        func accumulateBounds(_ bounds: Rect2D, for node: Int) throws {
+            // Inline clips share a single local box across all positioned runs
+            // and descendants. Filters and pattern units still use the fill box.
             guard !boundsOwners.isEmpty else { return }
-            var ancestor: Int? = node
+            var ancestor: Int? = part.node
             while let current = ancestor {
                 if boundsOwners.contains(current) {
-                    objectBounds[current] = try objectBounds[current].map { try $0.union(bounds) } ?? bounds
+                    objectBounds[current] = try objectBounds[current].map { try $0.union(cells) } ?? cells
+                    if strokeOwners.contains(current) {
+                        let box = try measuredStroke()
+                        inlineStrokeBounds[current] = try inlineStrokeBounds[current].map { try $0.union(box) } ?? box
+                    }
                 }
                 ancestor = current == id ? nil : document.nodes[current].parent
             }
@@ -216,7 +232,7 @@ extension SceneBuilder {
                 guard let style = effectStyles[group.node] else { throw SVGError.invalidDocument }
                 try finishGroup(group.index, style: style, bounds: objectBounds[group.node], user: user, world: world,
                                 start: group.regionStart, commandStart: group.commandStart, referenceViewport: viewport,
-                                element: group.node)
+                                clipBounds: inlineStrokeBounds[group.node], element: group.node)
             }
             for owner in owners.dropFirst(shared) {
                 let commandStart = output.commands.count

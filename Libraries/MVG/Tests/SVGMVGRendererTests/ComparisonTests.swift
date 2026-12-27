@@ -1352,6 +1352,41 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testInlineTextClipBox() async throws {
+        // The left half-plane retains the first H and excludes the second.
+        // A sibling outside the clipped span must remain visible.
+        let reference = try scene("""
+        <svg width="80" height="80"><text font-size="20" fill="red"><tspan x="8" y="30">H</tspan><tspan
+          x="52" y="65">H</tspan></text></svg>
+        """)
+        let quartzReference = try system(reference, 80, 80)
+        let metalReference = try await compare(reference, label: "inline-clip-reference")
+        let drawing = try scene("""
+        <svg width="80" height="80">
+          <clipPath id="left"><rect width="40" height="80"/></clipPath>
+          <text font-size="20" fill="red"><tspan clip-path="url(#left)"><tspan x="8" y="30">H</tspan><tspan
+            x="52" y="30">H</tspan></tspan><tspan x="52" y="65">H</tspan></text>
+        </svg>
+        """)
+        XCTAssertNotNil(drawing.hitTest(.init(x: 14, y: 24)))
+        XCTAssertNil(drawing.hitTest(.init(x: 58, y: 24)))
+        XCTAssertNotNil(drawing.hitTest(.init(x: 58, y: 59)))
+        let quartz = try system(drawing, 80, 80)
+        let metal = try await compare(drawing, label: "inline-clip-descendants")
+        XCTAssertTrue(quartz == quartzReference)
+        XCTAssertTrue(metal == metalReference)
+        for pixels in [quartz, metal] {
+            func alpha(_ x: Int, _ y: Int) -> Int {
+                (y..<(y + 20)).reduce(0) { sum, row in
+                    sum + (x..<(x + 20)).reduce(0) { $0 + Int(pixels[4 * (row * 80 + $1) + 3]) }
+                }
+            }
+            XCTAssertGreaterThan(alpha(8, 10), 0)
+            XCTAssertEqual(alpha(52, 10), 0)
+            XCTAssertGreaterThan(alpha(52, 45), 0)
+        }
+    }
+
     func testFixedTextClipBox() async throws {
         // A fixed 80-unit pen covers the square even when the text is shrunk.
         for transform in ["scale(.25)", "matrix(.25 .125 -.125 .25 0 0)", "scale(-.25 .5)"] {

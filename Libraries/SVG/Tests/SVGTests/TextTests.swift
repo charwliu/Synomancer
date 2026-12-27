@@ -94,6 +94,30 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testInlineTextClipBox() throws {
+        func circle(_ box: String, nested: Bool, fixed: Bool) throws -> Rect2D {
+            let glyph = nested ? "<tspan>H</tspan>" : "H"
+            let effect = fixed ? "vector-effect='non-scaling-stroke'" : ""
+            let drawing = try scene("""
+            <text transform="scale(2)" font-size="16"><tspan x="10 40" y="30" clip-path="circle() \(box)"
+              stroke="blue" stroke-width="8" \(effect)>\(glyph)\(glyph)</tspan></text>
+            """)
+            let paths = drawing.definitions.values.flatMap { $0 }.compactMap { command -> [PathElement2D]? in
+                guard case .path(let path, _, _) = command else { return nil }
+                return path
+            }
+            XCTAssertEqual(paths.count, 1)
+            return try PathMeasure(XCTUnwrap(paths.first), tolerance: 0.05).bounds
+        }
+        let fill = try circle("fill-box", nested: false, fixed: false)
+        for nested in [true, false] {
+            let diameter = nested ? 8.0 : 4.0
+            let box = try circle("stroke-box", nested: nested, fixed: !nested)
+            XCTAssertEqual(box.origin.x, fill.origin.x - diameter / 2, accuracy: 1e-8)
+            XCTAssertEqual(box.size.width, fill.size.width + diameter, accuracy: 1e-8)
+        }
+    }
+
     func testFixedTextClipBox() throws {
         func circle(_ transform: String, stroke: String) throws -> Rect2D {
             let drawing = try scene("""
