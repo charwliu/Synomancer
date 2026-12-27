@@ -1369,6 +1369,43 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testShearedUnitImage() async throws {
+        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        // x' = x + y/2. The row centers shift by 1/4 and 3/4.
+        // The edge trapezoids cover (3/4, 1/4) then (1/4, 3/4).
+        // Center pixels interpolate the two premultiplied row colors.
+        let rows: [[UInt8]] = [
+            [96, 0, 0, 96], [32, 191, 0, 223], [0, 64, 0, 64],
+            [0, 0, 64, 64], [64, 64, 255, 255], [191, 191, 191, 191]
+        ]
+        for vertical in [false, true] {
+            let transform = vertical ? "matrix(1 .5 0 1 8 8)" : "matrix(1 0 .5 1 8 8)"
+            var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+            for (index, pixel) in rows.enumerated() {
+                // Transposing the source interchanges the green and blue texels.
+                let x = 8 + (vertical ? index / 3 : index % 3)
+                let y = 8 + (vertical ? index % 3 : index / 3)
+                let start = (y * 48 + x) * 4
+                expected.replaceSubrange(start..<start + 4, with: pixel)
+                if vertical { expected.swapAt(start + 1, start + 2) }
+            }
+            let placement = "x='0' y='0' width='2' height='2' href='\(bitmap)'"
+            for filtered in [false, true] {
+                let label = "unit-shear-\(vertical)-\(filtered)"
+                let element = filtered ? "<rect width='2' height='2' filter='url(#f)'/>" : "<image \(placement)/>"
+                let drawing = try scene("""
+                <svg width="48" height="48">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="-2" y="-2" width="6" height="6">
+                    <feImage \(placement)/>
+                  </filter>
+                  <g transform="\(transform)">\(element)</g>
+                </svg>
+                """)
+                try await checkImagePixels(drawing, label: label, expected: expected)
+            }
+        }
+    }
+
     private func checkImageFrame(stretchX: Bool, stretchY: Bool, dx: Double, dy: Double) async throws {
         let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(stretchX ? 32 : 2)' height='\(stretchY ? 32 : 2)'"
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
@@ -1408,17 +1445,21 @@ final class ComparisonTests: XCTestCase {
               \(element)
             </svg>
             """)
-            // The default central tile misses the 2×2 image near (8, 8).
-            let metal = try await compare(drawing, label: label, replayRegions: [
-                PixelRegion(x: 12, y: 12, width: 24, height: 24),
-                PixelRegion(x: 7, y: 7, width: 6, height: 6)
-            ])
-            let quartz = try system(drawing, 48, 48)
-            for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
-                let differences = bytes.indices.filter { bytes[$0] != expected[$0] }
-                if let k = differences.first {
-                    XCTFail("\(name) \(label): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(expected[k])")
-                }
+            try await checkImagePixels(drawing, label: label, expected: expected)
+        }
+    }
+
+    private func checkImagePixels(_ drawing: SVGScene, label: String, expected: [UInt8]) async throws {
+        // The default central tile misses the 2×2 image near (8, 8).
+        let metal = try await compare(drawing, label: label, replayRegions: [
+            PixelRegion(x: 12, y: 12, width: 24, height: 24),
+            PixelRegion(x: 7, y: 7, width: 6, height: 6)
+        ])
+        let quartz = try system(drawing, 48, 48)
+        for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
+            let differences = bytes.indices.filter { bytes[$0] != expected[$0] }
+            if let k = differences.first {
+                XCTFail("\(name) \(label): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(expected[k])")
             }
         }
     }

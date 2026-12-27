@@ -178,8 +178,12 @@ extension Planner {
         // At 1:1 only an integral, axis-aligned frame can bypass both
         // linear interpolation and fractional edge coverage.
         if fx == 1 && fy == 1 && aligned && bounds == bounds.integral { return false }
-        guard fx <= 1, fy <= 1,
-              map.a * map.d != map.b * map.c,
+        // A shear can widen an inverse footprint even when the texel
+        // loses neither area nor edge length in device space.
+        let areaScale = abs(map.a * map.d - map.b * map.c)
+        let preservesTexel = areaScale >= 1 && hypot(map.a, map.b) >= 1 && hypot(map.c, map.d) >= 1
+        guard (fx <= 1 && fy <= 1) || preservesTexel,
+              areaScale > 0, areaScale.isFinite, fx.isFinite, fy.isFinite,
               inverse.tx.isFinite, inverse.ty.isFinite else { return false }
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
         guard let w = Int(exactly: pixels.width), let h = Int(exactly: pixels.height),
@@ -188,7 +192,7 @@ extension Planner {
         let buffer = try deviceSurface(pixels, transform: .identity)
         guard let output = buffer.data else { throw SVGError.limitExceeded }
         func weight(_ t: Double, _ footprint: Double) -> Double {
-            t + (t * t * (3 - 2 * t) - t) * (1 - footprint)
+            t + (t * t * (3 - 2 * t) - t) * max(0, 1 - footprint)
         }
         try image.bytes.withUnsafeBytes { bytes in
             func sample(_ i: Int, _ j: Int) -> SIMD4<Double> {
