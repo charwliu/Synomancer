@@ -630,7 +630,7 @@ extension LayoutTests {
             let marks: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
             return .init(layout: native.layout, index: native.index, selection: native.selection,
                          highlights: marks, fillsPaper: native.fillsPaper,
-                         tableOffset: native.tableViewport?.offset ?? 0)
+                         tableOffset: Double(native.tableViewport?.offset ?? 0))
         }
         let readingFirst = page(leading, speaking: leadingSpeech)
         let readingNext = page(following, speaking: followingSpeech)

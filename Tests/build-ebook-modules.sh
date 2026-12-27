@@ -53,7 +53,7 @@ build_ebook_modules() {
         build_reader_module "$out" "$package" "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done
-    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookSystemRenderer EBookRenderer; do
+    for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookRenderer EBookSystemRenderer; do
         build_reader_module "$out" EBook "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done

@@ -72,7 +72,7 @@ import EBookLayout
         let companion = EBookNativePage(layout: following.layout, index: following.index,
                                          selection: following.selection, highlights: following.highlights,
                                          rubyMatch: following.rubyMatch, fillsPaper: false,
-                                         tableOffset: following.tableViewport?.offset ?? 0)
+                                         tableOffset: Double(following.tableViewport?.offset ?? 0))
         guard let first = try EBookTextPageSnapshot(leading, crop: nil, pixelsPerPoint: pixelsPerPoint,
                                                    pairedChapter: true, spreadOrigin: viewport.crop.origin),
               let next = try EBookTextPageSnapshot(companion, crop: secondFrame, pixelsPerPoint: pixelsPerPoint,

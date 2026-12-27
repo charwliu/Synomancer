@@ -3,7 +3,6 @@
  * @brief 定义异步页面渲染路径协调器、绘制操作别名及回退原因。
  */
 
-import CoreGraphics
 @_spi(Reader) import EBook
 
 /**
@@ -75,14 +74,8 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
     }
 }
 
-@_spi(Reader) public typealias EBookFixedViewportRenderer = EBookArtworkRenderer<EBookFixedViewportSnapshot>
-@_spi(Reader) public typealias EBookFixedPageRenderer = EBookArtworkRenderer<EBookFixedPageSnapshot>
-@_spi(Reader) public typealias EBookTextPageRenderer = EBookArtworkRenderer<EBookTextPageSnapshot>
-@_spi(Reader) public typealias EBookTextSpreadRenderer = EBookArtworkRenderer<EBookTextSpreadSnapshot>
-@_spi(Reader) public typealias EBookTextViewportRenderer = EBookArtworkRenderer<EBookTextViewportSnapshot>
-
-@_spi(Reader) public struct EBookArtworkRenderer<Snapshot: Sendable>: Sendable {
-    public typealias Draw = @Sendable (Snapshot) async throws -> CGImage
+@_spi(Reader) public struct EBookArtworkRenderer<Snapshot: Sendable, Output: Sendable>: Sendable {
+    public typealias Draw = @Sendable (Snapshot) async throws -> Output
     private let system: Draw
     private let mvg: Draw?
 
@@ -91,7 +84,7 @@ public struct EBookRenderCoordinator<Output: Sendable>: Sendable {
         self.mvg = mvg
     }
 
-    public func render(_ snapshot: Snapshot) async throws -> (output: CGImage, path: EBookRenderPath) {
+    public func render(_ snapshot: Snapshot) async throws -> (output: Output, path: EBookRenderPath) {
         try await renderPage(snapshot, system: system, mvg: mvg)
     }
 }
