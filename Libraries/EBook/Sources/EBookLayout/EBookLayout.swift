@@ -1106,7 +1106,7 @@ public final class EBookLayout {
             func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
                 if mixed {
                     return try Self.paginateMixedWritingModes(layoutText, bounds: bounds, mode: typography.writingMode,
-                                                              viewport: size, range: range)
+                                                              viewport: size, range: range, openingLeaf: openingLeaf)
                 }
                 if tables.isEmpty {
                     return try Self.paginate(layoutText, bounds: bounds, mode: typography.writingMode, viewport: size,
@@ -1130,7 +1130,7 @@ public final class EBookLayout {
                 lower = upper
             }
             var rendered = prefix + fragments
-            if paged, !mixed, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
+            if paged, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
                openingLeaf == nil || index > 0 {
                 if writingMode == .horizontal {
                     Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
@@ -4541,16 +4541,20 @@ public final class EBookLayout {
      * @param mode 章节主导竖排模式。
      * @param viewport 页面画布尺寸。
      * @param range 待分页的排版字符串范围。
+     * @param openingLeaf 跨章开篇时首个片段可用的空闲页，后续片段恢复完整双页。
      * @return 分页生成的 `Page` 数组。
      * @throws PublicationReadError 超出 120,000 行上限、无法推进进度或任务取消时抛出。
      */
     private static func paginateMixedWritingModes(_ text: EBookLayoutText, bounds: [CGRect], mode: EBookWritingMode,
-                                                   viewport: CGSize, range: Range<Int>) throws -> [Page] {
+                                                   viewport: CGSize, range: Range<Int>, openingLeaf: CGRect? = nil) throws -> [Page] {
         let setter = CTFramesetterCreateWithAttributedString(text.flowText)
         let string = text.attributed.string as NSString
         let start = range.lowerBound
         let end = range.upperBound
         let rightToLeft = mode == .verticalRightToLeft
+        // The first range alone can share the preceding chapter's last spread.
+        // Keep block widths and the exact layout offset when returning to full spreads.
+        let firstBounds = openingLeaf.map { [$0] } ?? bounds
         var widths: [Int: CGFloat] = [:]
         var offset = start
         var blockIndex = lowerBound(text.horizontalBlocks.count) { text.horizontalBlocks[$0].range.upperBound > start }
@@ -4570,7 +4574,7 @@ public final class EBookLayout {
             try Task.checkCancellation()
             let pageStart = offset
             var rendered: [Column] = []
-            for rect in bounds where offset < end {
+            for rect in (pageStart == 0 ? firstBounds : bounds) where offset < end {
                 var remaining = rect
                 while offset < end, remaining.width > 0.5 {
                     try Task.checkCancellation()
