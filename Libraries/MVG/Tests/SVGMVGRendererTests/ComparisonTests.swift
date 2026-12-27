@@ -1382,7 +1382,44 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing("url(#expected)")
             let label = "bezier-point-\(cap)-\(effect)"
             let quartz = try system(actual, 128, 100)
-            let metal = try await compare(actual, label: label)
+            let regions = try [
+                PixelRegion(x: 32, y: 25, width: 64, height: 50),
+                PixelRegion(x: 32, y: 0, width: 64, height: 100),
+                PixelRegion(x: 0, y: 25, width: 128, height: 50),
+                PixelRegion(x: 17, y: 19, width: 92, height: 61),
+            ]
+            let metal = try await compare(actual, label: label, replayRegions: regions)
+            if cap == "square", effect == "none" {
+                let bare = try await compare(drawing("none"), label: label + "-unclipped", replayRegions: regions)
+                // Rotate (±5, ±5) around the projected point (64, 60).
+                // The curve cannot reach this window beneath the clip center.
+                let polygon = try scene("""
+                <svg width="128" height="100">
+                  <polygon points="65,53 57,59 63,67 71,61" fill="blue"/>
+                </svg>
+                """)
+                let reference = try await compare(polygon, label: label + "-polygon", replayRegions: regions)
+                let clippedPolygon = try scene("""
+                <svg width="128" height="100">
+                  <clipPath id="c"><circle cx="64" cy="50" r="17"/></clipPath>
+                  <polygon clip-path="url(#c)" points="65,53 57,59 63,67 71,61" fill="blue"/>
+                </svg>
+                """)
+                let clipped = try await compare(clippedPolygon, label: label + "-clipped-polygon",
+                                                replayRegions: regions)
+                for y in 53...67 {
+                    let row = 4 * (y * 128 + 55)..<4 * (y * 128 + 73)
+                    XCTAssertEqual(bare[row], reference[row], "unclipped row \(y)")
+                    XCTAssertEqual(metal[row], clipped[row], "clipped row \(y)")
+                }
+                // The upper edge rises 4/3 per column. Its first two partial
+                // pixels in column 66 cover 1/6 and 5/6 of a blue pixel.
+                for (y, sixths) in [(54, 1.0), (55, 5.0)] {
+                    let alpha = UInt8((255 * sixths / 6).rounded(.toNearestOrEven))
+                    let i = 4 * (128 * y + 66)
+                    XCTAssertEqual(Array(metal[i..<i+4]), [0, 0, alpha, alpha])
+                }
+            }
             let explicitMetal = try await compare(expected, label: label + "-reference")
             XCTAssertTrue(quartz == (try system(expected, 128, 100)), label)
             XCTAssertTrue(metal == explicitMetal, label)

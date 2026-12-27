@@ -3493,6 +3493,19 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 [子路径几何对照](Tests/SVGTests/EffectTests.swift) ·
 [系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 
+#### MVG 第一百八十九阶段 旋转方端局部重放
+
+独立零长度三次段的方端在画笔空间内为以 `(8,6)` 为中心、半边长为 5 的正方形。
+沿用上一阶段的旋转和平移，四角依次映射到 `(65,53)`、`(57,59)`、`(63,67)`、
+`(71,61)`。在整图和局部重放中，分别用显式多边形和叠加半径 17 的显式裁剪圆
+核对 Metal 方端区域的预乘 RGBA。第 66 列第 54、55 行的覆盖率为 1/6、5/6，
+乘以 255 后按最近偶数取整，蓝色与 Alpha 均应为 42、212。
+
+系统与 Metal 各自保留组合路径对显式裁剪圆的整图逐字节验证。Quartz 单独填充
+多边形与组合轮廓在第 53、57 行各有一个边缘像素相差 1 LSB，独立多边形的
+逐字节断言用于 Metal。局部重放覆盖居中、横移、纵移和双轴非对齐四个窗口。
+[旋转方端与显式多边形对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+
 ## 实施进展
 
 [本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。

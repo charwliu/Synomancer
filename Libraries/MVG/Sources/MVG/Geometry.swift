@@ -210,6 +210,20 @@ extension RecordedPath {
         return segment && !moved
     }
 
+    // A directionless square needs pen-space axes. Resolve it before a tile's
+    // Float translation can give coincident cubic controls a spurious tangent.
+    func squarePointOutline(_ style: StrokeStyle) throws -> RecordedPath? {
+        guard style.startCap == .square, style.endCap == .square, style.dash.isEmpty,
+              hasPointContour else { return nil }
+        do {
+            guard let outline = try GraphicsCG.strokeWithSquarePointCaps(
+                cgPath, style: style, join: style.outlineJoin) else { return nil }
+            return try Self.convert(outline)
+        } catch ResourceError.limitExceeded {
+            throw MVGError.capacityExceeded
+        }
+    }
+
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
         let centerline = try dashed(style)
         if centerline.path.isEmpty { return centerline }

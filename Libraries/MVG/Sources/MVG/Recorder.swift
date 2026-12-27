@@ -219,12 +219,13 @@ public final class MVGRecorder: MVGContext {
         let geometry = try RecordedPath(path)
         // Preserve the two joined stroke contours of an affine rectangle across tile replays.
         let requiresOutline = outlineRectangle && geometry.path == geometry.bounds.mvgPath
-        if style.dash.isEmpty && style.outlineJoin == nil && !requiresOutline {
+        let pointOutline = try geometry.squarePointOutline(style)
+        if style.dash.isEmpty && style.outlineJoin == nil && !requiresOutline && pointOutline == nil {
             commands.append(.shape(geometry, paint, .nonZero, style, state))
         } else {
             var fill = state
             fill.fill = state.stroke
-            commands.append(.shape(try geometry.stroked(style), paint, .nonZero, nil, fill))
+            commands.append(.shape(try pointOutline ?? geometry.stroked(style), paint, .nonZero, nil, fill))
         }
     }
 
