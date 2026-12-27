@@ -549,13 +549,13 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                         float4 fg_rgba = mix(mix(a, b, uv_frac.y), mix(c, d, uv_frac.y), uv_frac.x);
 
                         float coverage = area[i];
-                        bool mixed = !wide && image.quality == IMAGE_QUALITY_HIGH
-                            && min(footprint.x, footprint.y) < 1.0f && max(footprint.x, footprint.y) > 1.0f;
+                        bool minifying = !wide && image.quality == IMAGE_QUALITY_HIGH
+                            && max(footprint.x, footprint.y) > 1.0f;
                         // Integer endpoints in path_tiling move by 1e-6 per edge.
                         // Restore full coverage before resolving half-byte ties.
-                        if (mixed && coverage >= 1.0f - 2e-6f) coverage = 1.0f;
+                        if (minifying && coverage >= 1.0f - 2e-6f) coverage = 1.0f;
                         float4 fg_i = pixel_format((fg_rgba * coverage) * image.alpha, image.format);
-                        if (mixed && coverage == 1.0f) {
+                        if (minifying && coverage == 1.0f) {
                             // Match Quartz half-up without rounding the intermediate
                             // color to bytes before compositing. Advance ties by one ULP.
                             float4 next = as_type<float4>(as_type<uint4>(fg_i) + 1u);

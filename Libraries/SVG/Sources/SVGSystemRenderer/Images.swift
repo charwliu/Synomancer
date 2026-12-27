@@ -159,7 +159,7 @@ private func imageCoverage(_ p: CGPoint, _ inverse: CGAffineTransform, _ size: C
 
 extension Planner {
     // Use the same center samples and monotone magnification weights as MVG.
-    func drawMagnifiedImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
+    func drawResampledImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
         let device = ctx.ctm
         guard image.format == .premultipliedRGBA8,
               rect.width > 0, rect.height > 0 else { return false }
@@ -182,10 +182,9 @@ extension Planner {
         // loses neither area nor edge length in device space.
         let areaScale = abs(map.a * map.d - map.b * map.c)
         let preservesTexel = areaScale >= 1 && hypot(map.a, map.b) >= 1 && hypot(map.c, map.d) >= 1
-        // Keep the magnified axis on its cubic kernel when the other
-        // footprint still fits the two linear taps (squared length ≤ 4).
-        let mixedScale = min(fx, fy) < 1 && max(fx, fy) <= 4
-        guard (fx <= 1 && fy <= 1) || preservesTexel || mixedScale,
+        // Each axis uses two neighboring texels. Leave stronger
+        // minification to Quartz unless the apparent spread is shear.
+        guard (fx <= 4 && fy <= 4) || preservesTexel,
               areaScale > 0, areaScale.isFinite, fx.isFinite, fy.isFinite,
               inverse.tx.isFinite, inverse.ty.isFinite else { return false }
         let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral

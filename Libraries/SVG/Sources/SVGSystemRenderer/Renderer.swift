@@ -157,7 +157,7 @@ final class Planner {
                 let rect = try GraphicsCG.rect(frame)
                 let nearest = scene.nearestImages.contains(id)
                 draw = { ctx in
-                    if !nearest, try self.drawMagnifiedImage(item, in: rect, to: ctx) { return }
+                    if !nearest, try self.drawResampledImage(item, in: rect, to: ctx) { return }
                     if nearest { ctx.saveGState(); ctx.interpolationQuality = .none }
                     blit(image, in: rect, to: ctx)
                     if nearest { ctx.restoreGState() }

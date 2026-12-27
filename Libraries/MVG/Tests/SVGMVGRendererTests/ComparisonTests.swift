@@ -1357,7 +1357,7 @@ final class ComparisonTests: XCTestCase {
         // quarter-pixel placement. The other axis stretches 16 times.
         for horizontal in [true, false] {
             for shift in [0.0, 0.25] {
-                try await checkImageFrame(stretchX: horizontal, stretchY: !horizontal,
+                try await checkImageFrame(width: horizontal ? 32 : 2, height: horizontal ? 2 : 32,
                                           dx: horizontal ? 0 : shift, dy: horizontal ? shift : 0)
             }
         }
@@ -1365,7 +1365,7 @@ final class ComparisonTests: XCTestCase {
 
     func testFractionalUnitImage() async throws {
         for (dx, dy) in [(0.25, 0.0), (0.0, 0.25), (0.25, 0.75)] {
-            try await checkImageFrame(stretchX: false, stretchY: false, dx: dx, dy: dy)
+            try await checkImageFrame(width: 2, height: 2, dx: dx, dy: dy)
         }
     }
 
@@ -1410,24 +1410,30 @@ final class ComparisonTests: XCTestCase {
         // Magnify one axis 16× and compress the other to half size.
         for horizontal in [true, false] {
             for shift in [0.0, 0.125] {
-                try await checkImageFrame(stretchX: horizontal, stretchY: !horizontal,
-                                          dx: horizontal ? 0 : shift, dy: horizontal ? shift : 0,
-                                          compressShortAxis: true)
+                try await checkImageFrame(width: horizontal ? 32 : 1, height: horizontal ? 1 : 32,
+                                          dx: horizontal ? 0 : shift, dy: horizontal ? shift : 0)
             }
         }
     }
 
-    private func checkImageFrame(stretchX: Bool, stretchY: Bool, dx: Double, dy: Double,
-                                 compressShortAxis: Bool = false) async throws {
-        let shortSide = compressShortAxis ? 1 : 2
-        let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(stretchX ? 32 : shortSide)' height='\(stretchY ? 32 : shortSide)'"
+    func testReducedImage() async throws {
+        for (width, height) in [(1, 2), (2, 1), (1, 1)] {
+            for shift in [0.0, 0.125] {
+                try await checkImageFrame(width: width, height: height,
+                                          dx: width == 1 ? shift : 0, dy: height == 1 ? shift : 0)
+            }
+        }
+    }
+
+    private func checkImageFrame(width: Int, height: Int, dx: Double, dy: Double) async throws {
+        let frame = "x='\(8 + dx)' y='\(8 + dy)' width='\(width)' height='\(height)'"
         let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
-        func sample(_ i: Int, stretched: Bool, shift: Double) -> (weight: Double, coverage: Double) {
-            if stretched {
+        func sample(_ i: Int, length: Int, shift: Double) -> (weight: Double, coverage: Double) {
+            if length == 32 {
                 let t = max(0, min(1, (Double(i) + 0.5 - 16) / 16))
                 return ((t + 255 * t * t * (3 - 2 * t)) / 256, 1)
             }
-            if compressShortAxis {
+            if length == 1 {
                 // The two centers are at 8.25+s and 8.75+s. The next
                 // pixel samples the clamped far edge of the bitmap.
                 switch i {
@@ -1446,12 +1452,12 @@ final class ComparisonTests: XCTestCase {
         var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
         for y in 8..<40 {
             for x in 8..<40 {
-                let (u, width) = sample(x, stretched: stretchX, shift: dx)
-                let (v, height) = sample(y, stretched: stretchY, shift: dy)
+                let (u, coveredX) = sample(x, length: width, shift: dx)
+                let (v, coveredY) = sample(y, length: height, shift: dy)
                 let red = 128 * (1 - u) * (1 - v) + 255 * u * v
                 let alpha = 255 - 127 * (1 - u) * (1 - v)
                 for (channel, value) in [red, 255 * u, 255 * v, alpha].enumerated() {
-                    expected[(y * 48 + x) * 4 + channel] = UInt8((value * width * height).rounded())
+                    expected[(y * 48 + x) * 4 + channel] = UInt8((value * coveredX * coveredY).rounded())
                 }
             }
         }
