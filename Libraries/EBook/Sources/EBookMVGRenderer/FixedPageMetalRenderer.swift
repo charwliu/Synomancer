@@ -344,6 +344,7 @@ import EBookLayout
             }
             let trace = MVGFrameTrace.current
             trace?.mark(.dispatch)
+            if mode == .outlines, update == nil { renderer.startOutlineQueue() }
             let list = try record()
             trace?.mark(.record)
             let compiled = try await renderer.compile(list)

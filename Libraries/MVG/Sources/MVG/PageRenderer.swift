@@ -99,6 +99,10 @@ public actor MVGRenderer {
         atlas = GlyphAtlasCache(pool: metal.pool)
     }
 
+    @_spi(EBook) public nonisolated func startOutlineQueue() {
+        backend.startOutlineQueue()
+    }
+
     public func compile(_ list: DisplayList) async throws -> CompiledScene {
         do { return try compiler.compile(list) }
         catch MVGError.busy {

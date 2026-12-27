@@ -8,10 +8,14 @@ import os
     public enum Stage: String, CaseIterable, Sendable {
         case dispatch, record, compile, prepare, allocation, admission, resources, encode, wait, pixels, readback, image
         case gpu, glyphs, packing, warm, upload
+        case commitCPU, submitToGPU, gpuToCallback, resume
     }
 
     private struct State {
         var direct = 0
+        var queueStarts = 0
+        var commitTime: Double?
+        var callbackTime: Double?
         var overflowMasks = [UInt32]()
         var retryGPU = 0.0
         var last = DispatchTime.now().uptimeNanoseconds
@@ -27,6 +31,10 @@ import os
         state.withLock {
             let now = DispatchTime.now().uptimeNanoseconds
             $0.milliseconds[stage, default: 0] += Double(now - $0.last) / 1e6
+            if stage == .wait, let callback = $0.callbackTime {
+                $0.milliseconds[.resume, default: 0] += max(0, Double(now) / 1e9 - callback) * 1000
+                $0.callbackTime = nil
+            }
             $0.last = now
         }
     }
@@ -41,9 +49,24 @@ import os
         return try body()
     }
 
+    // MTLCommandBuffer timestamps use the system uptime clock. Only internal
+    // submissions have a known commit boundary. commitCPU overlaps submitToGPU.
+    func committing() {
+        state.withLock { $0.commitTime = Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+    }
+
     func completed(start: Double, end: Double, overflow: UInt32) {
         state.withLock {
             $0.submissions += 1
+            if let commit = $0.commitTime {
+                let callback = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+                $0.commitTime = nil
+                $0.callbackTime = callback
+                if start >= commit, end > start, end <= callback {
+                    $0.milliseconds[.submitToGPU, default: 0] += (start - commit) * 1000
+                    $0.milliseconds[.gpuToCallback, default: 0] += (callback - end) * 1000
+                }
+            }
             if overflow != 0 { $0.overflowMasks.append(overflow) }
             if start > 0 && end > start {
                 let elapsed = (end - start) * 1000
@@ -85,6 +108,10 @@ import os
     public var reuseCounters: (compiled: Int, plans: Int, prepared: Int, groups: Int) {
         state.withLock { ($0.compiled, $0.reusedPlans, $0.prepared, $0.reusedGroups) }
     }
+
+    // Queue initialization is independent of page submissions and retries.
+    func queueStarted() { state.withLock { $0.queueStarts += 1 } }
+    public var queueStarts: Int { state.withLock { $0.queueStarts } }
 
     func directDraws(_ count: Int) { state.withLock { $0.direct = count } }
     public var directGlyphBatches: Int { state.withLock { $0.direct } }

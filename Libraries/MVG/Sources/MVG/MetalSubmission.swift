@@ -29,6 +29,43 @@ final class MetalSubmission: @unchecked Sendable {
         self.queue = queue
     }
 
+    private var started = false
+
+    // An empty command buffer does not initialize the render path. Overlap
+    // the first render pass with outline recording, without sharing queues,
+    // glyph caches or page outputs between independent readers.
+    func startOutlineQueue() {
+        guard !Task.isCancelled, pool.budget.inFlight > 1 else { return }
+        let first = lock.withLock {
+            guard !started else { return false }
+            started = true
+            return true
+        }
+        guard first else { return }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+            width: 1, height: 1, mipmapped: false)
+        descriptor.usage = .renderTarget
+        descriptor.storageMode = .private
+        let bytes = device.heapTextureSizeAndAlign(descriptor: descriptor).size
+        guard bytes > 0, (try? pool.external(bytes)) != nil else { return }
+        var submitted = false
+        defer { if !submitted { pool.finish(bytes, submitted: false) } }
+        guard let target = device.makeTexture(descriptor: descriptor), target.allocatedSize <= bytes,
+              let command = queue.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.endEncoding()
+        guard !Task.isCancelled else { return }
+        command.addCompletedHandler { [pool] _ in pool.finish(bytes, submitted: true) }
+        pool.submitted(bytes)
+        submitted = true
+        MVGFrameTrace.current?.queueStarted()
+        command.commit()
+    }
+
     func warm(_ plan: RasterPlan) throws {
         try lock.withLock {
             if pipelines == nil { pipelines = try Pipelines(device: device, glyphOnly: plan.textPass != nil) }
@@ -129,8 +166,10 @@ final class MetalSubmission: @unchecked Sendable {
                 record.invalidate()
                 return (record, output)
             }
+            lock.withLock { started = true }
             MVGFrameTrace.current?.mark(.encode)
-            command.commit()
+            MVGFrameTrace.current?.committing()
+            MVGFrameTrace.measure(.commitCPU) { command.commit() }
             record.submitted()
             return (record, output)
         } catch {
