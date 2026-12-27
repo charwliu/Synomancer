@@ -3367,3 +3367,27 @@ iPad 模拟器通过 29 项专项。macOS 默认 MVG 共 334 项，零失败，�
 第 206 阶段逐项一致，每组 825 个严格用例通过，171 张重绘图摘要不变。每后端
 Core Text 保留 92 个差异、HarfBuzz 保留 94 个差异，其中滤镜均占 53 个。
 Core Text 环境缺少 NotoColorEmoji.ttf。未调整参考图和阈值。
+
+### 第二百零八阶段 · 隐藏描边与祖先圆形裁剪
+
+从 `masking/clipPath/circle-shorthand-with-stroke-box.svg` 的既有固定图差异出发，
+联合核查 `painting/visibility/bbox-impact-1.svg` 和 `bbox-impact-2.svg`。
+新增[隐藏图元与祖先描边裁剪框](../SVG/DESIGN.md#mvg-第二百零八阶段-隐藏图元与祖先描边裁剪框)
+对照。原先场景构建在可见性检查处跳过隐藏图元的描边，两种隐藏方式均造成角部
+点击丢失，Quartz 和 Metal 共四条整图 RGBA 断言失败。
+
+`testHiddenStrokeClipBox` 将 20×20 的矩形实例放大两倍，继承宿主蓝色画笔，
+保持线宽 24。描边框为 [8,72] × [8,72]，内切圆半径 32，大于红色正方形
+半对角线 20√2。故 80×80 画布中仅 [20,60) × [20,60) 应为不透明红色，
+其余像素四通道均为零。手算期望值独立于两个后端的裁剪和抗锯齿实现。
+
+隔离验证基于 `3e391919` 和本阶段改动。macOS、iPad 模拟器各通过 222 项 SVG 测试，
+两端两种可见性下系统和 Metal 整图与手算 RGBA 一致，Metal 局部重放误差为零。
+iPad 模拟器通过 30 项专项。macOS 默认 MVG 335 项零失败，跳过 3 项，其中 resvg
+单独执行，Paris 和 Noto Serif CJK 可变字体夹具未提供。
+
+两端 Core Text 和 HarfBuzz 各运行 1,679 个 resvg 用例，系统和 Metal 合计 13,432 条
+结果与第 207 阶段逐条一致。每组 825 个严格用例通过，171 张重绘图摘要不变。
+两例 bbox-impact 匹配，stroke-box 简写仍与固定图不同，显式圆形对照通过。
+每后端固定图差异仍为 Core Text 92 例、HarfBuzz 94 例，Core Text 环境缺少
+NotoColorEmoji.ttf。未更改参考图或比较阈值。

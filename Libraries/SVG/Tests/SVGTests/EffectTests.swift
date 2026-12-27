@@ -1164,6 +1164,30 @@ final class EffectTests: XCTestCase {
         XCTAssertNotNil(result.hitTest(.init(x: 105, y: 5)))
     }
 
+    func testHiddenStrokeClipBox() throws {
+        for (attributes, expands) in [
+            ("visibility='hidden' stroke='blue'", true),
+            ("visibility='collapse' stroke='blue'", true),
+            ("visibility='hidden' stroke='none'", false),
+            ("display='none' stroke='blue'", false)
+        ] {
+            let drawing = try scene("""
+            <g clip-path="circle() stroke-box">
+              <rect id="ink" x="20" y="20" width="40" height="40"/>
+              <rect x="20" y="20" width="40" height="40" stroke-width="12"
+                    aria-label="Hidden" \(attributes)/>
+            </g>
+            """)
+            // Distances from (40,40) are 17√2 and 19√2. Only the first
+            // is inside r=26, and both are outside the fill-only r=20.
+            XCTAssertEqual(drawing.hitTest(.init(x: 23, y: 23))?.instance.node,
+                           expands ? "ink" : nil, attributes)
+            XCTAssertNil(drawing.hitTest(.init(x: 21, y: 21)), attributes)
+            XCTAssertEqual(drawing.hitTest(.init(x: 40, y: 40))?.instance.node, "ink")
+            XCTAssertTrue(drawing.accessibility.isEmpty)
+        }
+    }
+
     func testHiddenGeometryAffectsObjectBoundsWithoutContributingClipInkOrHits() throws {
         for visibility in ["hidden", "collapse"] {
             let result = try scene("""

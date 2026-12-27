@@ -1016,14 +1016,20 @@ final class SceneBuilder {
                 // Different ancestors can request fill and stroke boxes for the same path.
                 fillProjection = .geometry(path)
             }
-            guard visible else { break }
-            let paint = try draw(path, style: style, viewport: referenceViewport, measure: measure,
-                                 world: world, node: node, id: id, shared: shared)
-            if clipBox == .stroke || clipAncestor?.needsStroke == true, let stroke = paint?.style {
-                (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure, cornerRadii: cornerRadii,
-                    stroke: stroke, world: world, nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke",
-                    needsLocalBox: clipBox == .stroke)
+            let paint = try visible ? draw(path, style: style, viewport: referenceViewport, measure: measure,
+                                           world: world, node: node, id: id, shared: shared) : nil
+            if clipBox == .stroke || clipAncestor?.needsStroke == true {
+                // Visibility suppresses ink and hits, but an ancestor's stroke box
+                // still includes the undashed pen. Avoid emitting hidden effects.
+                let stroke = try visible ? paint?.style : originStroke(style, user: user, bounds: measure.bounds)
+                if let stroke {
+                    (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
+                        cornerRadii: cornerRadii, stroke: stroke, world: world,
+                        nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke",
+                        needsLocalBox: clipBox == .stroke)
+                }
             }
+            guard visible else { break }
             if let paint, paint.fill != nil, output.clipping || style["pointer-events"]?.tokens != "none" {
                 output.regions.append(.init(inverse: inverse, measure: measure, rule: paint.rule,
                                             hit: .init(instance: instance, link: link, text: nil)))

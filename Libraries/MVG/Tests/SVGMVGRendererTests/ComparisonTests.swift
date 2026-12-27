@@ -1261,6 +1261,36 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
+    func testHiddenStrokeClipBox() async throws {
+        // The hidden outline expands the box to [8,72]². Its inscribed circle
+        // covers all four corners of the visible square (20√2 < 32).
+        var expected = [UInt8](repeating: 0, count: 80 * 80 * 4)
+        for y in 20..<60 {
+            for x in 20..<60 {
+                let i = 4 * (80 * y + x)
+                expected[i] = 255
+                expected[i + 3] = 255
+            }
+        }
+        for visibility in ["hidden", "collapse"] {
+            let drawing = try scene("""
+            <svg width="80" height="80">
+              <defs><rect id="box" width="20" height="20" stroke="context-stroke"
+                          stroke-width="24" vector-effect="non-scaling-stroke"/></defs>
+              <g clip-path="circle() stroke-box">
+                <rect x="20" y="20" width="40" height="40" fill="red"/>
+                <use href="#box" transform="translate(20 20) scale(2)" stroke="blue"
+                     visibility="\(visibility)"/>
+              </g>
+            </svg>
+            """)
+            let quartz = try system(drawing, 80, 80)
+            let metal = try await compare(drawing, label: "stroke-box-\(visibility)")
+            XCTAssertTrue(quartz == expected, "Quartz \(visibility)")
+            XCTAssertTrue(metal == expected, "Metal \(visibility)")
+        }
+    }
+
     func testContextStrokeLineOrigin() async throws {
         // The second, unpainted rectangle gives the host height, even though
         // the recipient line alone has an empty object bounding box.
