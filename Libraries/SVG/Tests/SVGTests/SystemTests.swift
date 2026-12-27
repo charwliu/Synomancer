@@ -1,6 +1,5 @@
 import Foundation
 import CoreGraphics
-import CoreText
 import ImageIO
 import GraphicsCore
 import SVG
@@ -9,7 +8,7 @@ import XCTest
 
 @MainActor
 final class SystemTests: XCTestCase {
-    private let provider = SVGCoreTextProvider()
+    private let provider = SVGHarfBuzzProvider()
 
     private func document(_ body: String, pixels: Int = 4096, surface: Int = 1 << 20) throws -> SVGDocument {
         let xml = "<svg width='64' height='32'>\(body)</svg>"
@@ -118,9 +117,7 @@ final class SystemTests: XCTestCase {
     }
 
     func testHarfBuzzSharesFontAndImageScope() throws {
-        let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
-        let file = try XCTUnwrap(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
-        let text = try SVGHarfBuzzProvider(fontFiles: [file])
+        let text = SVGHarfBuzzProvider()
         let encoded = try image().base64EncodedString()
         let doc = try document("""
             <image href="data:image/png;base64,\(encoded)" width="16" height="8"/>

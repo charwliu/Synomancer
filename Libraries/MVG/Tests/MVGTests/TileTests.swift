@@ -31,7 +31,7 @@ final class TileTests: XCTestCase {
             try root.draw(list: child.finish(), transform: .identity, opacity: 1)
         }
         let list = try root.finish()
-        for mode in [TextRasterization.automatic, .nativeBitmap] {
+        for mode in [TextRasterization.automatic, .glyphAtlas] {
             let options = RenderOptions(canvas: .init(x: 0, y: 0, width: 6400, height: 64),
                                         pageToPixels: .identity,
                                         region: .init(x: 4000, y: 0, width: 64, height: 64),
@@ -117,7 +117,7 @@ final class TileTests: XCTestCase {
         let list = try recorder.finish()
         let compiled = try await renderer.compile(list)
         let plan = try XCTUnwrap(compiled.storage as? PagePlan)
-        let selected = try plan.spatial.query(Rect2D(x: 128, y: 0, width: 10, height: 10), nativeBitmap: false)
+        let selected = try plan.spatial.query(Rect2D(x: 128, y: 0, width: 10, height: 10))
         XCTAssertEqual(selected.commands, [0, 1, 10, 2050, 2051])
         XCTAssertLessThanOrEqual(selected.testedLeaves, 16)
         for i in 0..<100 {
@@ -203,7 +203,7 @@ extension TileTests {
         let list = try recorder.finish()
         let plan = try await renderer.compile(list)
         let index = try XCTUnwrap(plan.storage as? PagePlan).spatial
-        let selected = try index.query(Rect2D(x: 4000, y: 0, width: 64, height: 64), nativeBitmap: false)
+        let selected = try index.query(Rect2D(x: 4000, y: 0, width: 64, height: 64))
         XCTAssertEqual(selected.commands, [50, 80])
         XCTAssertEqual(selected.glyphs[80], [50])
         let tile = RenderOptions(canvas: .init(x: 0, y: 0, width: 8192, height: 64), pageToPixels: .identity,

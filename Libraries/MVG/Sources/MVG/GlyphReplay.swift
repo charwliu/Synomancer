@@ -22,9 +22,9 @@ extension PageReplay {
             let glyph = run.glyphs[i].id.value
             let toUser = try run.placement(at: i)
             let path = plan.outlines[GlyphKey(font: run.font, glyph: glyph)]
-            // Spacing glyphs carry advance only, even in native bitmap mode.
+            // Spacing glyphs carry advance only.
             if path?.path.isEmpty == true { continue }
-            if options.textRasterization != .nativeBitmap, let outline = path {
+            if let outline = path {
                 let shape = try outline.applying(toUser)
                 if let stroke = run.stroke, stroke.outlineJoin != nil || !stroke.dash.isEmpty || brush.isImage {
                     var fill = state

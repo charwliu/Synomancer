@@ -337,7 +337,7 @@ import EBookLayout
                 request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region, quantize: quantizeHB)
             #if !EBOOK_HB_ONLY
             case .native:
-                request = try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
+                request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region)
             #endif
             case .paths:
                 request = try RenderRequest(pageToPixels: matrix, region: region)

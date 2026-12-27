@@ -140,8 +140,7 @@ final class PageReplay {
         let selection: ReplaySelection?
         if indexed {
             let query = try canvas.insetBy(dx: -2, dy: -2).applying(transform.inverted())
-            selection = try plan.spatial.query(query.validMVGRect ? query : plan.bounds,
-                                               nativeBitmap: options.textRasterization == .nativeBitmap)
+            selection = try plan.spatial.query(query.validMVGRect ? query : plan.bounds)
         } else {
             selection = nil
         }
@@ -177,16 +176,8 @@ final class PageReplay {
                 }
                 continue
             }
-            func canUseAtlas(_ run: RecordedRun) -> Bool {
-                #if MVG_HB_ONLY
-                options.textRasterization.usesOutlineAtlas
-                #else
-                options.textRasterization.usesOutlineAtlas || run.supportsNativeGlyphs
-                #endif
-            }
-            if options.textRasterization.usesOutlineAtlas || options.textRasterization == .nativeBitmap {
-                if case .text(let run, let brush, let state) = command,
-                   canUseAtlas(run) {
+            if options.textRasterization.usesOutlineAtlas {
+                if case .text(let run, let brush, let state) = command {
                     let group = plan.spatial.textGroups[index]
                     try MVGFrameTrace.measure(.glyphs) {
                         if pending == nil || group != previousGroup {

@@ -44,7 +44,7 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
-    enum PageAtlas: Sendable { case coreText, outlines, quarterPixelOutlines }
+    enum PageAtlas: Sendable { case outlines, quarterPixelOutlines }
     let pageAtlas: PageAtlas?
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
@@ -52,15 +52,6 @@ public struct RenderRequest: Sendable {
         try self.init(pageToPixels: pageToPixels, region: region, sampling: sampling, text: text,
                       output: output, pageAtlas: nil)
     }
-
-    #if !MVG_HB_ONLY
-    /// Rasterize positioned Core Text glyphs at the final device phase, then composite them on Metal.
-    @_spi(EBook) public static func coreTextPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
-        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
-                          output: .sRGB, pageAtlas: .coreText)
-    }
-
-    #endif
 
     /// Rasterize positioned outline glyphs into the atlas without native font lookup.
     @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion, quantize: Bool = false) throws -> RenderRequest {
@@ -85,9 +76,7 @@ public struct RenderRequest: Sendable {
         let area = PixelRect(x: 0, y: 0, width: region.width, height: region.height)
         let shift = Affine2D(translationX: -Double(region.x), y: -Double(region.y))
         let mode: TextRasterization
-        if pageAtlas == .coreText {
-            mode = .nativeBitmap
-        } else if pageAtlas == .quarterPixelOutlines {
+        if pageAtlas == .quarterPixelOutlines {
             mode = .quarterPixelAtlas
         } else {
             mode = switch text {
@@ -105,7 +94,7 @@ extension CompiledScene {
     public func intersecting(_ bounds: Rect2D) throws -> [Int] {
         guard bounds.validMVGRect else { throw MVGError.invalidGeometry }
         guard let plan = storage as? PagePlan else { throw MVGError.invalidState }
-        let hits = try plan.spatial.query(bounds, nativeBitmap: false).commands
+        let hits = try plan.spatial.query(bounds).commands
         // Mask lowering replaces the group body with one effect. Report its
         // original command span conservatively; never expose synthetic ends.
         if let ranges = plan.recording.sourceRanges {

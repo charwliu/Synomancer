@@ -1,4 +1,3 @@
-import CoreText
 import ImageIO
 import Metal
 import XCTest

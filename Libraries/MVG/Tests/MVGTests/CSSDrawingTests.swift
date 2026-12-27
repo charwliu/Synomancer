@@ -1,7 +1,8 @@
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Affine2D
 import struct GraphicsCore.Rect2D
-import CoreText
+import GraphicsCoreHB
+import struct GraphicsCore.ResourceTable
 import Foundation
 import ImageIO
 import Metal
@@ -143,18 +144,10 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
         XCTAssertLessThanOrEqual(peak, 1)
     }
 
-    func testFixedPageTableWithCoreTextAndSelection() async throws {
-        let fonts = CoreTextFontProvider()
-        let font = CTFontCreateWithName("Helvetica" as CFString, 15, nil)
-        let rows = try ["Table", "表格", "Cell 1", "Cell 2"].enumerated().map { i, string in
-            let x = Double(i % 2 * 96 + 12), y = Double(i / 2 * 72 + 36)
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: string,
-                attributes: [.init(kCTFontAttributeName as String): font]))
-            let result = try fonts.makeLayoutAdapter().extract(line,
-                lineToUser: Affine2D(a: 1, b: 0, c: 0, d: -1, tx: x, ty: y))
-            return (x, y, result.shaped.runs)
-        }
-        let r = try MVGRecorder(bounds: rect, resources: fonts.resources(for: rows.flatMap { $0.2 }))
+    func testFixedPageTableWithHarfBuzzAndSelection() async throws {
+        let fonts = try HBSystemFonts.shared.fonts(for: "Table表格Cell 12", families: ["Helvetica"])
+        let resources = try ResourceTable(scope: fonts.scope, images: [], fonts: fonts, maxImageBytes: 0)
+        let r = try MVGRecorder(bounds: rect, resources: resources)
         let border = CSSBorder(width: 2, color: blue)
         let hidden = CSSBorder(width: 0, style: .hidden, color: .clear)
         for i in 0..<4 {
@@ -164,9 +157,15 @@ final class CSSDrawingTests: XCTestCase, @unchecked Sendable {
             try r.drawCSSBox(.init(bounds: cell, borders: sides, color: .white))
         }
         try r.fill(Rect2D(x: 8, y: 16, width: 72, height: 28).mvgPath, paint: .solid(green), rule: .nonZero)
-        for (x, y, runs) in rows {
-            let lease = try fonts.snapshot(for: Set(runs.map(\.font)))
-            try r.draw(text: .init(drawingOnly: runs, fonts: lease), paint: .init(fill: .solid(.init(0, 0, 0))))
+        for (i, string) in ["Table", "表格", "Cell 1", "Cell 2"].enumerated() {
+            let x = Double(i % 2 * 96 + 12), y = Double(i / 2 * 72 + 36)
+            // Shaping can instantiate a variable fallback face absent from the base catalog.
+            let blob = try hbText(string, size: 15, fonts: fonts)
+            let lease = try ResourceTable(scope: fonts.scope, images: [], fonts: blob.fonts, maxImageBytes: 0)
+            let cell = try MVGRecorder(bounds: rect, resources: lease)
+            try cell.concat(.init(translationX: x, y: y))
+            try cell.draw(text: blob, paint: .init(fill: .solid(.init(0, 0, 0))))
+            try r.draw(list: cell.finish(), transform: .identity, opacity: 1)
             try r.drawCSSTextDecoration(.init(start: .init(x, y), end: .init(x + 64, y),
                                                offset: 5, thickness: 2, color: red))
         }

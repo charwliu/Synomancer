@@ -39,8 +39,8 @@ MODULES = {
     "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("PDF", "PDFRenderer Metal QuartzCore"),
-    "MVG": ("MVG", "Foundation CoreGraphics CoreText Metal GraphicsCore"),
-    "SVGMVGRenderer": ("MVG", "MVG SVG GraphicsCore"),
+    "MVG": ("MVG", "Foundation CoreGraphics GraphicsCoreHB Metal GraphicsCore"),
+    "SVGMVGRenderer": ("MVG", "MVG SVG SVGHBRenderer GraphicsCore"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
     "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGMVGRenderer MathMVGRenderer"),
@@ -49,7 +49,7 @@ MODULES = {
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
     "MVG": {"GraphicsCoreCG"},
-    "SVGSystemRenderer": {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT"},
+    "SVGSystemRenderer": {"GraphicsCore", "GraphicsCoreCG"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
@@ -270,6 +270,14 @@ def verify_mvg(work, sdk_dir, target, cmd):
     subprocess.run(["swift", "build", *flags], check=True)
     product = Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
     paths = [product, product / "Modules"]
+    # Both interface models use the shipped HarfBuzz types and their Clang imports.
+    clang = work / "hb-imports"
+    clang.mkdir()
+    for name in ("CHarfBuzz", "CTextBoundary"):
+        header = LIB / "GraphicsCore" / "Sources" / name / "include" / f"{name}.h"
+        (clang / name).mkdir()
+        (clang / name / "module.modulemap").write_text(f'module {name} {{ header "{header}" export * }}\n')
+    paths.append(clang)
     model = work / "mvg-model"
     model.mkdir()
 
@@ -283,10 +291,10 @@ def verify_mvg(work, sdk_dir, target, cmd):
         return read_mvg_graph(directory, name)
 
     for name in ("MVG", "SVGMVGRenderer"):
-        subprocess.run([*cmd, "-I", work, "-I", model, "-emit-module", "-module-name", name, "-package-name", "MVG",
+        subprocess.run([*cmd, "-I", model, "-I", work, *[arg for folder in paths for arg in ("-I", folder)], "-emit-module", "-module-name", name, "-package-name", "MVG",
                         "-emit-module-path", model / f"{name}.swiftmodule", work / f"{name}.swift"],
                        cwd=work, check=True)
-        expected = extract_graph(name, "contract", [model, work])
+        expected = extract_graph(name, "contract", [model, work, *paths])
         actual = extract_graph(name, "product", paths)
         compare_mvg(f"{target}: {name}", expected, actual)
         print(f"{target}: {name} matched {len(actual[0])} public symbols and {len(actual[1])} relationships",

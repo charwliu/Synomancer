@@ -1,5 +1,4 @@
 import Foundation
-import CoreText
 import Metal
 import ImageIO
 import GraphicsCore
@@ -16,7 +15,7 @@ final class ComparisonTests: XCTestCase {
     // A 3 × 3 synthetic PNG with distinct colors and alpha in both axes.
     private static let samplingPNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAJklEQVR4nGP4z8DQwPCf4QADw///YMQABEAqASTg8P///wVAEQUARaMRkj+lnKUAAAAASUVORK5CYII="
 
-    private func scene(_ xml: String, limits: SVGLimits? = nil, provider: any SVGTextProvider = SVGCoreTextProvider()) throws -> SVGScene {
+    private func scene(_ xml: String, limits: SVGLimits? = nil, provider: any SVGTextProvider = SVGHarfBuzzProvider()) throws -> SVGScene {
         let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: limits ?? SVGLimits())
         return try doc.scene(text: provider)
     }
@@ -83,8 +82,9 @@ final class ComparisonTests: XCTestCase {
     }
 
     func testHarfBuzzVariableAxesPreserveStaticFallback() throws {
-        let staticFont = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
-        let file = try XCTUnwrap(CTFontCopyAttribute(staticFont, kCTFontURLAttribute) as? URL)
+        let file = try XCTUnwrap(HBSystemFonts.shared.files.first {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == "helvetica"
+        })
         let fonts = try HBFonts(files: [variableFont(), file])
         let source = TextIndexMap("AΩ")
         let range = try source.range(0..<source.text.utf8.count, in: .utf8)
@@ -1299,7 +1299,7 @@ final class ComparisonTests: XCTestCase {
         }
 
         func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
-            let layout = try SVGCoreTextProvider().layout(request)
+            let layout = try SVGHarfBuzzProvider().layout(request)
             return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry, providesSelection: providesSelection))
         }
     }
@@ -1312,7 +1312,7 @@ final class ComparisonTests: XCTestCase {
         try await checkAffineTextClipBox(singleRun: true, provider: SelectionProvider(providesSelection: false))
     }
 
-    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGCoreTextProvider()) async throws {
+    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGHarfBuzzProvider()) async throws {
         let reference = try scene("""
         <svg width="80" height="80">
           <clipPath id="c"><circle cx="40" cy="40" r="20"/></clipPath>
@@ -6424,17 +6424,18 @@ extension ComparisonTests {
             y="150" direction="rtl" fill="blue">C</tspan></text>
         </svg>
         """)
-        let font = CTFontCreateWithName("Helvetica" as CFString, 32, nil)
-        let letters = Array("AC".utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: letters.count)
-        XCTAssertTrue(CTFontGetGlyphsForCharacters(font, letters, &glyphs, letters.count))
-        var advances = [CGSize](repeating: .zero, count: letters.count)
-        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        let source = TextIndexMap("AC")
+        let fonts = try HBSystemFonts.shared.fonts(for: "AC", families: ["Helvetica"])
+        let measured = try fonts.shape(source.range(0..<2, in: .utf8), request: FontRequest(
+            descriptor: .init(families: ["Helvetica"]), size: 32, style: .normal, language: nil,
+            script: nil, features: FontFeatures(["kern": 0]), orientation: .horizontal))
+        let advances = measured.runs.flatMap(\.glyphs).map(\.advance)
+        guard advances.count == 2 else { return XCTFail("Expected two Helvetica glyphs") }
         let expected = try scene("""
         <svg width="\(width)" height="\(height)" font-family="Helvetica" font-size="32" writing-mode="vertical-rl">
           <text x="100" y="70">A</text>
-          <text x="100" y="\(70 + advances[0].width)" fill="red">B</text>
-          <text x="100" y="\(150 - advances[1].width)" fill="blue">C</text>
+          <text x="100" y="\(70 + advances[0].x)" fill="red">B</text>
+          <text x="100" y="\(150 - advances[1].x)" fill="blue">C</text>
         </svg>
         """)
         XCTAssertEqual(try system(actual, width, height), try system(expected, width, height))

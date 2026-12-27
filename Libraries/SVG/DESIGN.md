@@ -21,7 +21,8 @@
 | Target / 产品 | 直接依赖 | 负责 |
 | --- | --- | --- |
 | SVG | GraphicsCore、[CSS](../CSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGSystemRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB、CoreGraphics、CoreText、ImageIO、Accelerate | 同步系统绘制和平台资源解析 |
+| SVGHBRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CoreGraphics、ImageIO、Accelerate | HarfBuzz 塑形、图片解码和显式系统绘制 |
+| SVGSystemRenderer | SVGHBRenderer | 导出同一套接口，供系统绘制对照使用 |
 
 SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGText（文字收集、定位和轮廓）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[MVG](../MVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
 
@@ -119,11 +120,11 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 ## 文字与交互几何
 
-通过 `import SVG` 与 `import SVGSystemRenderer` 引入文字适配器。一个文档复用一个 [SVGCoreTextProvider](Sources/SVGSystemRenderer/SVGCoreTextProvider.swift)，调用 `try document.scene(text: provider)`。可在初始化时传入已登记书内字体的 CoreTextFontRegistry。SVG 核心继续只依赖 CSS 和 GraphicsCore。现有阅读器保持原入口。
+默认用 `SVGMVGDocument(document:)` 创建 Metal 文档。需要自行构建场景时，从 `SVGHBRenderer` 引入 [SVGHarfBuzzProvider](Sources/SVGSystemRenderer/SVGHarfBuzzProvider.swift)，调用 `try document.scene(text: provider)`。默认按文字、字体族和语言从共享 OpenType 目录选择字面。显式传入字体文件可将回退范围限定在指定集合内。
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、tref、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
 - [文字引用](Sources/SVG/SVGText/TextReference.swift) 按文档顺序复制目标 SVG 元素子树的字符数据。引用位置的样式、定位属性、空白处理和可见性决定排版。目标端的样式及链接不参与布局，引用端的直接文字与子节点不参与绘制。展开只读取原始字符片段，目标子树中的 `tref` 不触发下一次引用。缺失、无效或无文字的目标不占用字符位置。跨文档引用只接受宿主已供给的相对 `.svg` 资源，预取清单列出文件部分，查找采用资源自身的 ID 索引。解析和展开计入场景资源字节及访问配额。[SVG 1.1 tref](https://www.w3.org/TR/SVG11/text.html#TRefElement)
-- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreCT 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset。沿路径采样簇中心，中心在路径外的簇不绘制、不命中。外部路径暂不支持。
+- [定位](Sources/SVG/SVGText/Positioning.swift) 使用 GraphicsCoreHB 塑形与字体回退。沿用实际字体、视觉字形顺序、逻辑簇及双向光标。水平布局处理 x、y、dx、dy、rotate 及 start、middle、end。跨样式锚定共用同一段的推进宽度。支持同文档 path、路径变换、长度或百分比 startOffset。沿路径采样簇中心，中心在路径外的簇不绘制、不命中。外部路径暂不支持。
 - SVG 的 `font` 表现属性按简写展开。字号接受用户单位，字体长写和样式表继续参与层叠。数值型 `font-size-adjust` 按实际塑形字面的 x 高比例调节字号、推进量、插入符和选区。回退字面独立计算，缺少有效 x 高时使用原字号，零值保留文字位置和后代的重置能力。计算字号与 `em` 保持原值，字体度量单位使用调整后的度量。[SVG 字体属性](https://www.w3.org/TR/SVG11/text.html#FontPropertiesUsedBySVG) · [CSS 字号调整](https://www.w3.org/TR/css-fonts-4/#font-size-adjust-prop)
 - [文字长度](Sources/SVG/SVGText/TextLength.swift)在塑形后解析 `text`、`tspan` 和 `textPath` 的长度约束。`spacing` 调整视觉字形簇之间的推进量，单簇保持自然宽度。`spacingAndGlyphs` 同时缩放推进量与行内方向的字形、光标和选区。绝对定位与路径切换保留已有分块，间距不跨块。先处理内层长度，再将其调整后的度量计入外层，不重复拉伸内层字形。锚定、竖排、路径位置和文字装饰沿用调整后的推进量。百分比按当前视口的行内轴计算。负值和无法解析的长度按自然推进量处理，零长度保留两种调整模式各自的语义。[SVG 2 文字长度](https://www.w3.org/TR/SVG2/text.html#TextElementTextLengthAttribute)
 - 常规文字与路径文字共用逐簇字距计算。相邻簇各贡献一半字距，样式片段间继续推进，绝对定位或路径切换产生的分块边界不加字距，首尾保留自然字形宽度。常规文字检测包含连写字符的塑形运行，保留这些运行的连接。[CSS 字距](https://www.w3.org/TR/css-text-3/#letter-spacing-property)
@@ -134,7 +135,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 - `textPath` 默认的 `align` 保持字形刚性。使用 `method="stretch"` 时，[轮廓映射](Sources/SVG/SVGText/TextWarp.swift)将塑形后的横坐标视为路径弧长，纵坐标视为法向偏移。以局部弦方向平滑折线采样的法线，越过端点的墨迹沿端点切线延伸。引导路径容差为 0.001 除以视口放大倍率。直线及闭合边按横向跨度细分，二次和三次曲线按控制点估算速度上界，所有倍率下限为 1。
 - 拉伸产生的字形、装饰线和选区边界共同消耗路径元素预算。插入符也经相同映射，按曲边多边形判定命中，逻辑簇和源文本保持不变。系统绘制和 Metal 重放共享场景路径。当前要求引导线为单个子路径、文字服务提供原始塑形数据、字形有矢量轮廓。多子路径、仅有位图的字形和只提供最终布局的服务显式报错。
 - 竖排以 text 元素的 writing-mode 为准，支持 vertical-rl、vertical-lr、tb、tb-rl。先校验字素边界，按首标量的 Unicode Vertical_Orientation 属性拆分直立和侧转片段。R 使用水平塑形并侧转，U、Tu、Tr 向当前塑形器请求竖排字形。各片段共享原文索引，锚定和 `textLength` 使用相同的行内推进量。当前处理单行定位，列间换行与双向段落重排未在此实现。
-- CSS 将 tb 和 tb-rl 都映射为 vertical-rl。两者使用相同的字面基线、缺表回退和列坐标。无显式基线时，竖排优先使用字面的中央基线，缺失时直立字取 em 中心，侧转字取升部与降部的中点。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。直立字形从原生竖排坐标变换到行内坐标后只应用一次路径方向。Core Text 的首字形横向偏移为零时以半个 em 补偿原点。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。[CSS 书写模式别名](https://www.w3.org/TR/css-writing-modes-3/#svg-writing-mode)
+- CSS 将 tb 和 tb-rl 都映射为 vertical-rl。两者使用相同的字面基线、缺表回退和列坐标。无显式基线时，竖排优先使用字面的中央基线，缺失时直立字取 em 中心，侧转字取升部与降部的中点。竖排行内轴沿 y，路径上 y 与 dy 给出弧长，dx 沿法线反向偏移。直立字形从原生竖排坐标变换到行内坐标后只应用一次路径方向。HarfBuzz 原生竖排行程按各字体运行的起点计算，保留字形原点偏移。光标和选区使用行内坐标，装饰线单独保留基线方向。[CSS 书写模式别名](https://www.w3.org/TR/css-writing-modes-3/#svg-writing-mode)
 - 文本子元素的数值与长度型 `baseline-shift` 沿祖先链叠加。百分比以声明所在片段的字号为基准，`baseline` 的本级偏移为零。水平文字向上、竖排沿书写模式的块轴反向、路径文字沿法线应用偏移。字形、光标和交互区域一起移动，下一片段仍从原基线推进。
 - 横排和竖排的 `dominant-baseline` 为文字及其子片段提供默认基线，显式 `alignment-baseline` 可以覆盖。优先使用塑形字面的 `BASE` 度量，再与 `baseline-shift` 一起应用于横排高度、竖排横向位置或路径法线。旧式 `no-change` 和 `reset-size` 分别沿用或重设基线度量的字号。`use-script` 使用字面的脚本默认基线，缺失时按声明覆盖范围的主导文字系统合成。[CSS Inline 基线对齐](https://www.w3.org/TR/css-inline-3/#baseline-alignment)
 - [路径文字](Sources/SVG/SVGText/TextScene.swift) 优先采用 textPath 的内联 path。空路径或语法错误可以回到文档内路径引用，限额错误直接上报。内联数据沿用普通路径的解析与场景段数预算。弧长在局部坐标计算，以世界变换最大奇异值收紧采样容差，避免小坐标放大后出现切向跳动。
@@ -147,7 +148,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 ### 文字与样式适配
 
-SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreCT 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextBlob 与 Paint。
+SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段共用 TextIndexMap，保留 XML 节点到文本的映射。positions 用同域同单位的空范围标出可寻址字符起点，按逻辑序绑定绝对基线位置。服务通过 TextMapping 将它们映射到簇并应用一次，禁止用字形序号消费位置数组。跨簇定位无法等价表达时报告 unsupported。链接与选区通过 sources 反查并扩展到字素边界，保留双向亲和性。切片取局部字符串交给平台时只回加一次起点。SVG 负责生成请求，不能再次累加已应用的位置。tspan 共用连续逻辑域，textPath 以 startOffset 和已定位推进量采样，路径越界部分不命中，选区轮廓使用相同变换。系统产品可使用 GraphicsCoreHB 实现服务，已排版的书内文字通过同一作用域提取。核心只接收值与字体租约。一个场景内的文字使用同一注册作用域。画刷按用户坐标绑定到路径或文字命令，不能改变快照中的字形序列。透明度组、marker 和滤镜保留场景级顺序。录制端直接使用 SVGScene、TextBlob 与 Paint。
 
 ## 图片和系统绘制
 
@@ -156,7 +157,7 @@ SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段�
 宿主先预取文档 references 对应的书内资源。图片与字体共用一个注册作用域，只有图片的文档也要传入系统服务。context 采用左上原点、Y 轴向下，倍率由宿主设置。
 
 ```swift-example
-let provider = SVGCoreTextProvider()
+let provider = SVGHarfBuzzProvider()
 let scene = try document.scene(resources: bookResources, text: provider)
 try SVGSystemRenderer.draw(scene, in: context)
 ```
@@ -332,7 +333,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 #### 三个用例的验收矩阵
 
-以下规则适用于 macOS 和 iPad 模拟器。系统后端指 Core Graphics，字体后端 Core Text 和 HarfBuzz 可以分别配合两种渲染后端使用。
+以下规则适用于 macOS 和 iPad 模拟器。当前仅使用 HarfBuzz，系统绘制仅用于显式对照。下表中其他字体后端数据为历史记录。
 
 | 样例 | 字体后端与配置 | 系统 | Metal |
 | --- | --- | --- | --- |
@@ -3954,7 +3955,7 @@ RGBA，并分别检查三个区域的 Alpha 和命中。
 
 ## 实施进展
 
-[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGCoreTextProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
+[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGHarfBuzzProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
 
 ### 解析、样式、特效、文字和图片
 
@@ -3995,9 +3996,9 @@ MVG 单页适配和 EBook 书内场景接入已完成。书内可重放的范围
 SVG 调用方可以把 `SVGHarfBuzzProvider(fontFiles:genericFamilies:)` 传给
 `SVGDocument.scene(text:)`。字体从调用方提供的文件加载，无需系统字体注册。
 HarfBuzz 负责 OpenType 塑形和字形提取。ImageIO 解码内嵌 PNG，字体资源通过
-`FontResources` 交给系统和 MVG 渲染器。现有 `SVGCoreTextProvider` 继续用于对照。
+`FontResources` 交给系统和 MVG 渲染器。
 
-HarfBuzz 后端的回退范围为传入的字体文件。当前按字素选择回退字体，并按连续字体段塑形。
+当前按字素选择回退字体，并按连续字体段塑形。
 完整的混合方向分段和无 PNG 的彩色绘制格式仍需补充。
 对于可变字体，HarfBuzz 将字体请求中的字重、字宽和字形风格映射到可用的
 OpenType 轴。SVG 的 `font-weight`、`font-stretch` 和 `font-style` 可通过 CSS 或
@@ -4007,11 +4008,10 @@ SVG 的 `font-family` 候选项可以使用命名实例的 PostScript 名称，�
 塑形、度量和绘制使用保存在 `TextBlob` 中的同一个字体实例。
 [可变字体专项](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
 检查轴坐标、命名实例、度量和轮廓，并对照系统与 Metal 的整页及局部绘制。
-旧式竖排的侧转文字使用 OpenType x-height，和默认 Core Text 路径共享 SVG 基线定位逻辑。
-`SVGHarfBuzzProvider` 随 SwiftPM 提供，暂未纳入冻结接口。独立编译且仅引入 Core Text 的阅读器测试继续使用 `SVGCoreTextProvider`。
+旧式竖排的侧转文字使用 OpenType x-height，使用 SVG 基线定位逻辑。
+`SVGHarfBuzzProvider()` 使用共享字体目录，`init(fontFiles:genericFamilies:)` 使用独立资源域。
 
-同一套 resvg 参考图可以使用 `Tests/run-resvg.py --survey --text-backend harfbuzz`
-或 `--text-backend coretext` 运行。加 `--prefix text/` 可只看文本样例。
+运行 `Tests/run-resvg.py --survey` 对照参考图。加 `--prefix text/` 可只看文本样例。
 加 `--ipad <Simulator-UDID>` 可在 iPad 模拟器运行。
 
 CJK 对照可以通过可重复的 `--font` 参数加入本地字体。字体集合中的每个字面
@@ -4036,3 +4036,6 @@ python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=j
 系统与 Metal 渲染器的 594 个严格用例。1,679 个全量用例的逐例判定保持一致，
 系统和 Metal 分别匹配 1,467 和 1,468 张参考图。两端也通过 3 个
 `font-stretch` 用例及上面的日文回退用例。
+
+当前常规与专用入口共用 HarfBuzz。Metal 是文档绘制路径，Quartz 仍可供宿主显式绘制及参考图对照。
+详见 [MVG 双端验证记录](../MVG/DESIGN.md#harfbuzz-与-metal-统一入口)。

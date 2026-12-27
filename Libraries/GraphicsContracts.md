@@ -16,18 +16,18 @@
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS、GraphicsCore 和 SVG。GraphicsCore 已提供纯 Swift 核心、GraphicsCoreCG 和 GraphicsCoreCT，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜、标记和文字场景命令。SVGSystemRenderer 已提供 Core Text 服务、PNG/JPEG 解码及 Core Graphics 系统绘制。MVG 包中的 SVGMVGRenderer 已接入同一场景的录制与 Metal 重放。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS、GraphicsCore 和 SVG。GraphicsCore 已提供纯 Swift 核心、GraphicsCoreCG 和 GraphicsCoreCT，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜、标记和文字场景命令。SVGHBRenderer 已提供 HarfBuzz 塑形、PNG/JPEG 解码及 Core Graphics 系统绘制。MVG 包中的 SVGMVGRenderer 已接入同一场景的录制与 Metal 重放。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
 | GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB | 无 |
 | CSS | CSS | GraphicsCore |
-| SVG | SVG、SVGSystemRenderer | CSS、GraphicsCore |
+| SVG | SVG、SVGHBRenderer、SVGSystemRenderer | CSS、GraphicsCore |
 | SwiftMath | SwiftMath | 无 |
 | PDF | PDF | 无 |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
 | EBook | EBook、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
-| MVG | MVG、SVGMVGRenderer | GraphicsCore、SVG |
+| MVG | MVG、MVGHB、SVGMVGRenderer、SVGMVGRendererHB | GraphicsCore、SVG |
 | SwiftText | SwiftText、SwiftTextPDF、SwiftTextEBook、SwiftTextMarkdown | EBook |
 
 ## 边界与冻结范围

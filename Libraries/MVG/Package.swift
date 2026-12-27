@@ -13,21 +13,21 @@ let package = Package(
     dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
         .target(name: "MVGHB", dependencies: [
-            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore")
-        ], exclude: ["CoreTextAdapter.swift", "CoreTextFonts.swift", "Text.swift"],
-           resources: [.copy("Kernels")], swiftSettings: [.define("MVG_HB_ONLY")]),
-        .target(name: "SVGMVGRendererHB", dependencies: ["MVGHB", "SVG", "GraphicsCore"],
+            "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"), .product(name: "GraphicsCoreHB", package: "GraphicsCore")
+        ],
+           resources: [.copy("Kernels")]),
+        .target(name: "SVGMVGRendererHB", dependencies: ["MVGHB", "SVG", "GraphicsCore", .product(name: "SVGHBRenderer", package: "SVG")],
                 swiftSettings: [.define("MVG_HB_ONLY")]),
         .target(name: "MVG", dependencies: [
             "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
-            .product(name: "GraphicsCoreCT", package: "GraphicsCore")
+            .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.copy("Kernels")]),
-        .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore"]),
+        .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore", .product(name: "SVGHBRenderer", package: "SVG")]),
         .testTarget(name: "SVGMVGRendererTests", dependencies: [
             "SVGMVGRenderer", "MVG", "SVG", "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
             .product(name: "SVGSystemRenderer", package: "SVG")
         ], resources: [.copy("Fixtures")]),
-        .testTarget(name: "MVGTests", dependencies: ["MVG", "GraphicsCore"]),
+        .testTarget(name: "MVGTests", dependencies: ["MVG", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore")]),
     ]
 )

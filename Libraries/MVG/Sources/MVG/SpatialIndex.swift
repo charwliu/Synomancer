@@ -50,7 +50,7 @@ struct SpatialIndex: Sendable {
     private var leaves = [Leaf]()
     private var parents = [Int]()
     private var ends = [Int: Int]()
-    private var bitmapRuns = [(Int, Rect2D)]()
+    private var hasText = false
     private(set) var textGroups = [Int]()
 
     init(bounds: Rect2D, commands: [Command], outlines: [GlyphKey: RecordedPath]) throws {
@@ -93,8 +93,7 @@ struct SpatialIndex: Sendable {
             case .child(let list, let placement, _, _):
                 add(list.bounds.applying(placement))
             case .text(let run, _, let state):
-                // Forced native bitmaps can have different bearings at every scale.
-                bitmapRuns.append((index, clip))
+                hasText = true
                 let stroke = run.stroke
                 for i in run.glyphs.indices {
                     try Task.checkCancellation()
@@ -156,13 +155,13 @@ struct SpatialIndex: Sendable {
 
     var storageBytes: Int {
         let tree = nodes.storageBytes + leaves.storageBytes + parents.storageBytes
-        return tree + textGroups.storageBytes + bitmapRuns.storageBytes + ends.capacity * 2 * MemoryLayout<Int>.stride
+        return tree + textGroups.storageBytes + ends.capacity * 2 * MemoryLayout<Int>.stride
     }
 
-    func query(_ rect: Rect2D, nativeBitmap: Bool) throws -> ReplaySelection {
+    func query(_ rect: Rect2D) throws -> ReplaySelection {
         // A whole-page map query visits almost every leaf. Emit command
         // order directly instead of hashing and sorting tens of thousands of IDs.
-        if parents.count >= 1024, bitmapRuns.isEmpty, ends.isEmpty,
+        if parents.count >= 1024, !hasText, ends.isEmpty,
            let root = nodes.last, rect.contains(root.bounds) {
             var visible = [Bool](repeating: false, count: parents.count)
             for (i, leaf) in leaves.enumerated() {
@@ -195,16 +194,12 @@ struct SpatialIndex: Sendable {
             tested += node.range.count
             for leaf in leaves[node.range] where leaf.bounds.intersects(rect) {
                 if let glyph = leaf.glyph {
-                    if nativeBitmap { continue }
                     glyphs[leaf.command, default: []].append(glyph)
                 }
                 include(leaf.command)
             }
         }
         if !nodes.isEmpty { try visit(nodes.count - 1) }
-        if nativeBitmap {
-            for (index, clip) in bitmapRuns where clip.intersects(rect) { include(index) }
-        }
         for key in Array(glyphs.keys) { glyphs[key]?.sort() }
         return ReplaySelection(commands: chosen.sorted(), glyphs: glyphs, testedLeaves: tested)
     }

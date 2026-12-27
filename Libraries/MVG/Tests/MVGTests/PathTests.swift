@@ -1,4 +1,3 @@
-import CoreText
 import ImageIO
 import Metal
 import XCTest
@@ -7,8 +6,7 @@ import XCTest
 
 final class PathTests: XCTestCase {
     func testText() throws {
-        let font = CTFontCreateWithName("Helvetica" as CFString, 32, nil)
-        let glyphs = VectorPath.text("Metal 中文", font: font)
+        let glyphs = try VectorPath.text("Metal 中文", request: hbRequest(32))
         XCTAssertFalse(glyphs.commands.isEmpty)
         var scene = Scene()
         scene.fill(glyphs, with: .solid(.white), transform: .translation(2, 38))

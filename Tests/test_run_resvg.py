@@ -55,18 +55,18 @@ class ResvgAcceptanceTests(unittest.TestCase):
 
     def test_expected_status_by_backend_and_fonts(self):
         expected = self.rules["expected_pixel_status"]
-        for text_backend in ("coretext", "harfbuzz"):
-            for backend in ("system", "metal"):
-                with self.subTest(text_backend=text_backend, backend=backend):
-                    self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
+        text_backend = "harfbuzz"
+        for backend in ("system", "metal"):
+            with self.subTest(text_backend=text_backend, backend=backend):
+                self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
+                                 "match")
+                self.assertEqual(expected(self.rules["EMOJIS"], backend, text_backend, "suite-default"),
+                                 "match")
+                self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, "suite-default"),
+                                 "difference")
+                for profile in ("apple-cjk", "custom"):
+                    self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, profile),
                                      "match")
-                    self.assertEqual(expected(self.rules["EMOJIS"], backend, text_backend, "suite-default"),
-                                     "match")
-                    self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, "suite-default"),
-                                     "difference" if text_backend == "harfbuzz" else "match")
-                    for profile in ("apple-cjk", "custom"):
-                        self.assertEqual(expected(self.rules["JAPANESE_FALLBACK"], backend, text_backend, profile),
-                                         "match")
 
     def test_known_difference_keeps_raw_status_and_rejects_errors(self):
         annotate = self.rules["annotate_acceptance"]
@@ -90,7 +90,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
                     for key, status in (("COLOR_DODGE", "match"), ("EXTERNAL_USE", "difference"),
                                         ("ICC_FALLBACK", "difference"), ("BACKGROUND_INHERIT", "difference"))
                 ]
-                self.assertEqual(annotate(rows, {row["name"] for row in rows}, "coretext", "suite-default", False),
+                self.assertEqual(annotate(rows, {row["name"] for row in rows}, "harfbuzz", "suite-default", False),
                                  {"match": 1, "knownDifference": 3} if equivalent else {"unexpected": 4})
 
     def test_survey_classifies_named_cases_and_leaves_other_cases_unclassified(self):
@@ -108,7 +108,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         case = self.rules["COINCIDENT_RADIAL"]
         for equivalent, verdict in ((True, "knownDifference"), (False, "unexpected")):
             rows = [{"name": case, "backend": "metal", "status": "difference", "equivalentPixels": equivalent}]
-            self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", True), {verdict: 1})
+            self.assertEqual(annotate(rows, {case}, "harfbuzz", "suite-default", True), {verdict: 1})
             self.assertEqual(rows[0]["referenceKind"], "resvg-redraw")
 
     def test_redraw_scope_excludes_font_and_offline_resource_cases(self):
@@ -126,7 +126,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         for alpha, verdict in (([0, 255], "match"), ([0, 128], "unexpected")):
             rows = [{"name": case, "backend": "system", "status": "match", "equivalentPixels": True,
                      "filterAlphaSamples": alpha, "referenceAlphaSamples": [0, 255]}]
-            self.assertEqual(annotate(rows, {case}, "coretext", "suite-default", False), {verdict: 1})
+            self.assertEqual(annotate(rows, {case}, "harfbuzz", "suite-default", False), {verdict: 1})
             self.assertEqual(rows[0]["referenceKind"], "resvg-redraw")
 
     def test_redraw_fails_on_unpinned_renderer(self):
@@ -167,11 +167,11 @@ class ResvgAcceptanceTests(unittest.TestCase):
         annotate = self.rules["annotate_acceptance"]
         cases = self.rules["GEOMETRY_REFERENCE_DIFFERENCES"]
         font_cases = self.rules["FONT_METRIC_GEOMETRY_CASES"]
-        self.assertFalse(font_cases & self.rules["equivalent_cases"]("coretext", "custom"))
+        self.assertFalse(font_cases & self.rules["equivalent_cases"]("harfbuzz", "custom"))
         for equivalent in (True, False):
             rows = [{"name": case, "backend": "system", "status": "difference", "equivalentPixels": equivalent}
                     for case in sorted(cases)]
-            self.assertEqual(annotate(rows, cases, "coretext", "suite-default", False),
+            self.assertEqual(annotate(rows, cases, "harfbuzz", "suite-default", False),
                              {"knownDifference" if equivalent else "unexpected": len(cases)})
 
     def test_coordinate_cases_require_controls_even_when_fixed_reference_matches(self):

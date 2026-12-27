@@ -52,7 +52,7 @@ public struct VectorPath: Sendable {
     public mutating func close() { commands.append(.close) }
     public mutating func append(_ path: Self) { commands += path.commands }
 
-    /// Copy a Quartz path (including Core Text glyph outlines) without rasterizing it.
+    /// Copy a Quartz path without rasterizing it.
     public init(_ path: CGPath) {
         self.init()
         path.applyWithBlock { element in

@@ -51,7 +51,7 @@ extension GlyphCluster {
 
 extension GlyphRun {
     func inlineAdvance(of glyph: PositionedGlyph) -> Double {
-        // Core Text stores inline advances on x even for upright runs.
+        // Custom shapers may express inline advances on x for upright runs.
         // HarfBuzz supplies upright advances in the native downwards y axis.
         orientation != .horizontal && glyph.advance.x == 0 ? glyph.advance.y : glyph.advance.x
     }

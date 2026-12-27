@@ -11,9 +11,9 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | 参与方 | 负责 | 交付物或边界 |
 | --- | --- | --- |
 | [GraphicsCore](../GraphicsCore/DESIGN.md) | 双精度几何、颜色、画刷、描边、字体与资源作用域、文本映射 | 不可变值、字体租约和已定位字形 |
-| GraphicsCoreCG、GraphicsCoreCT | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
+| GraphicsCoreCG、GraphicsCoreHB | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
 | [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
-| [SVGMVGRenderer](Sources/SVGMVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
+| [SVGMVGRenderer](Sources/SVGMVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBRenderer、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
 | 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
 
 [CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的 Metal 呈现有自己的调度与资源管理，不能把它的性能结果算作 MVG 的验收结果。
@@ -71,7 +71,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 [资源表实现](Sources/MVG/ResourceTable.swift) 在封存时检查所有直接引用。录制时直接展开为轮廓的文字描边在展开前检查字体租约，完成后无需保留该字体引用。作用域不符或资源缺失返回 `invalidResource`，同键但所请求的修订不存在返回 `staleResource`。只有经过验证的图片才会转换为绘制资源。发布的 `DisplayList.resources` 只保留直接使用的图片，按原始行跨度计费，无文字引用时不保留字体租约。外部字体租约作为不可拆分的整体持有。资源表字节数只统计源图片和色彩配置，不含平台图片、字形缓存与 GPU 分配。
 
-[Core Text 桥接](Sources/MVG/CoreTextFonts.swift) 在一次打开时分配作用域，也允许宿主指定与图片相同的作用域。完成回退、注音与横竖混排后，调用 `snapshot(for:)` 固定全部实际字体实例。编译通过该租约获取轮廓，位图按重放计划、字形和目标字号缓存。内建桥接只在同一字体注册表及实例内复用图集。外部租约按列表身份隔离，防止同一作用域的不同快照共用字形印模。
+[HarfBuzz](../GraphicsCore/Sources/GraphicsCoreHB/HBFonts.swift) 按字体目录或显式文件集分配作用域。塑形结果保留实际字体实例，录制使用同一作用域内的字体和图片。重放直接读取轮廓或内嵌位图，无需重新选字。
 
 父列表仅替换某一子列表时，重录包含替换位置的祖先，复用其余不变子树。编译缓存按内容身份区分版本，不能以文件路径、页号或命令数量推断内容相同。
 
@@ -121,7 +121,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 宿主负责选字、回退、分行、双向排序、连字、注音及竖排。MVG 消费 TextBlob 中的 runs 和 fonts，不接收字符串重新排版。仅绘制时可通过 `TextBlob(drawingOnly:fonts:)` 省略文本映射。需要选区、搜索或朗读时，由宿主保留原文域、索引单位、字素边界和字形簇的映射。不得将字形编号、数组偏移或某一种编码的长度当作原文位置。
 
-`draw(text:paint:)` 校验所有实际字体已在页面资源域登记，并检查运行与逐字形变换可逆。录制命令共享 `PositionedGlyph` 数组，持有 `text.fonts` 提供的租约，用于后续轮廓解析、原生栅格化或位图读取。页面与文本绘制对象中同一 FontID 必须表示同一字体实例。录制器不复制原文映射。Core Text 适配器和 SVG 均使用共享运行，前者的 UTF-16 簇与插入点信息仅属于宿主侧。
+`draw(text:paint:)` 校验所有实际字体已在页面资源域登记，并检查运行与逐字形变换可逆。录制命令共享 `PositionedGlyph` 数组，持有 `text.fonts` 提供的租约，用于后续轮廓解析或位图读取。页面与文本绘制对象中同一 FontID 必须表示同一字体实例。录制器不复制原文映射。SVG 和 MVG 使用同一份 HarfBuzz 字形位置与资源。
 
 填充和描边可有独立画刷变换。先对全部运行填充，再对全部运行描边。画刷有变换时在用户空间展开描边轮廓，再转换到画刷空间。任一运行录制失败都撤销整次文字绘制并恢复原状态。封存时从保留的路径和文字命令收集图案引用，按正向图片尺寸将单位平铺单元转换成纹理坐标。不同字形、运行和瓦片沿用同一用户空间原点。
 
@@ -144,11 +144,11 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 
 [轮廓准备](Sources/MVG/GlyphCompute.swift) 在设备坐标下将二次和三次曲线细分为有向边，省略水平边，并闭合各个子路径。单字形限制为 1024 × 1024 像素、65,536 条边。精确相位和四分之一像素相位使用同一个 [Metal 核函数](Sources/MVG/Kernels/glyph_atlas.metal)。每组 32 × 4 个线程处理一个槽的四行，在宽度为 32 的 SIMD 组内共享扫描线交点。每个像素累加裁到该像素的有向梯形面积，取绝对值后限幅写入 R8。字形有重叠轮廓时，面积累加与精确求轮廓并集可能有差异。已有位图字形按图像绘制，包含这种图像的文字组不复用整组实例。
 
-[常驻图集](Sources/MVG/ResidentGlyphCache.swift) 由每个 Metal 后端独立持有，按最近使用顺序淘汰，最多 24 张，纹理目标上限为 24 MiB 和 GPU 预算四分之一中的较小值。轮廓图集用 GPU 私有纹理。显式选择原生位图时，单色取 Alpha 字节存为 R8，彩色保留预乘 RGBA8。每个 CPU 字形样本带唯一标识，准备好的批次只记录样本和实例索引。提交时先查找全部命中的图集，再试排缺失字形，全部放得下才写入对应矩形并生成实例纹理坐标。不同批次可共享只读图集，禁止写入仍被在途命令持有的纹理。
+[常驻图集](Sources/MVG/ResidentGlyphCache.swift) 由每个 Metal 后端独立持有，按最近使用顺序淘汰，最多 24 张，纹理目标上限为 24 MiB 和 GPU 预算四分之一中的较小值。轮廓图集用 GPU 私有纹理。使用字体位图时，单色取 Alpha 字节存为 R8，彩色保留预乘 RGBA8。每个 CPU 字形样本带唯一标识，准备好的批次只记录样本和实例索引。提交时先查找全部命中的图集，再试排缺失字形，全部放得下才写入对应矩形并生成实例纹理坐标。不同批次可共享只读图集，禁止写入仍被在途命令持有的纹理。
 
 每张图集最多 4096 个槽，独立计入 CPU 元数据与 GPU 纹理预算，单张纹理最多占 GPU 预算的八分之一。准入时保留单帧纹理的回退空间，命中后释放未使用的预留。清理缓存只移除持有关系，最后一个提交释放引用时归还预算。常驻和临时图集均在采样前用同一命令缓冲区生成缺失的覆盖率，按最坏情况预留任务头和有向边缓冲。写入中的图集在命令完成后才对其他提交可见，取消或失败的写入不发布。跟踪中的 hits、misses 统计 CPU 字形缓存，computedGlyphs 统计编码到 GPU 的槽数，atlasBytes 仅统计从 CPU 上传的位图字节，不含轮廓和实例缓冲。
 
-字体实例保存不可变度量。原生字形按字体资源域、字体实例和字形编号缓存未旋转边界及缩放，最多 4096 项。两个 Core Text 注册表的冻结字面具有唯一实例身份，其他提供方仍以显示列表隔离修订。竖排方向由原始字形变换决定。字形样本表轮换与定位结果分开，单色、彩色样本合计最多 32768 项，有向边和像素合计上限为 24 MiB 和 CPU 预算八分之一中的较小值。
+字体实例保存不可变度量。HarfBuzz 字面按作用域和实例共享图集，其他提供方按显示列表隔离修订。竖排方向由原始字形变换决定。字形样本表轮换与定位结果分开，单色、彩色样本合计最多 32768 项，有向边和像素合计上限为 24 MiB 和 CPU 预算八分之一中的较小值。
 
 同一不可变列表中连续文字命令按首条选中命令、完整变换、画布、索引方式、栅格策略和文字抗锯齿方式复用实例，不跨裁切或非文字命令，不舍入亚像素相位。最多 64 组，含所引用字形按保守值计费，不超过 32 MiB 和 CPU 预算八分之一中的较小值。每张图集独立保存最多 32 个实例缓冲（不超过 1 MiB 和 GPU 预算的 1/32），键为冻结批次标识。换图集需要重新解析纹理坐标；在途提交保留旧缓冲和预算租约。预算不足时使用已预留的单帧缓冲，清理时释放缓存持有的引用。
 
@@ -445,7 +445,7 @@ SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证
 | 索引与复用 | 对同一页完整扫描和索引重放，覆盖旋转、斜切、负坐标、裁剪、虚线、图案与透明组。预热后两个倍率交替查询 100 个瓦片，新增解析、布局和编译次数均为 0 |
 | 有序分批 | 63、64、65、129 张独立纹理与跨界裁剪组，和等价参考图逐通道差 ≤ 1。不可切分的超限组发布数为 0 |
 | SVG 对照 | 同一场景分别检查系统与 Metal 整页和中央半宽半高区域。8 位通道平均绝对误差 < 3，任一通道差超过 32 的像素占比 < 5.5%。Metal 局部与自身整页对应区平均误差 < 0.5。另查内部采样点与外部虎图的已知几何 |
-| 文字与字体 | 与 Core Text 原生输出核对中英文、阿拉伯文、连字、组合符、竖排、注音和 Emoji。两书同名字体交替 100 次，错误命中为 0。强制图集淘汰并维持三帧在途，检查槽位和颜色 |
+| 文字与字体 | 使用 HarfBuzz 字面和独立几何对照核对中英文、阿拉伯文、连字、组合符、竖排、注音和 Emoji。两书同名字体交替 100 次，错误命中为 0。强制图集淘汰并维持三帧在途，检查槽位和颜色 |
 | 封存与关书 | 模拟关闭与封存竞争、缺图、失效修订、不同作用域同名资源、重复子树和环。失败不得留下半成品，成功快照在文档关闭且设备缓存淘汰后仍能重放 |
 | 并发与资源 | 三窗口，三个在途名额，1,000 次提交。覆盖错误设备、提交前后取消、等待者退出、乱序完成、GPU 失败及有界溢出重试。CPU、GPU 峰值各自不越预算，释放结果并排空后在途数和未归还租约数均为 0 |
 | 阅读交互 | 跨章双页、RTL、图片页和表格局部坐标往返误差 ≤ 0.01 逻辑点。页界、原文域、合法插入点和书签往返保持一致。静态层可独立复用时更新高亮 100 次，正文不重编码，无旧标记残留 |
@@ -455,7 +455,7 @@ SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证
 
 ### 验证入口
 
-- [整页](Tests/MVGTests/WholePageTests.swift)、[瓦片](Tests/MVGTests/TileTests.swift)、[多样本](Tests/MVGTests/MSAATests.swift)、[文字](Tests/MVGTests/CoreTextTests.swift)、[CSS](Tests/MVGTests/CSSDrawingTests.swift)和[提交](Tests/MVGTests/SubmissionTests.swift)分别验证录制、重放和资源生命周期。
+- [整页](Tests/MVGTests/WholePageTests.swift)、[瓦片](Tests/MVGTests/TileTests.swift)、[多样本](Tests/MVGTests/MSAATests.swift)、[文字](Tests/MVGTests/HarfBuzzTests.swift)、[CSS](Tests/MVGTests/CSSDrawingTests.swift)和[提交](Tests/MVGTests/SubmissionTests.swift)分别验证录制、重放和资源生命周期。
 - [SVG 对照](Tests/SVGMVGRendererTests/ComparisonTests.swift)、[场景](Tests/SVGMVGRendererTests/SVGTests.swift)和[路径](Tests/SVGMVGRendererTests/SVGPathTests.swift)验证系统与 Metal 输出。外部 tiger.svg 由宿主提供，缺少时显式记录跳过。
 - [resvg 上游参考图](../SVG/DESIGN.md#resvg-参考图对照)分开核对系统和 Metal 输出。用 `python3 Tests/run-resvg.py --survey --prefix masking/` 调查蒙版与裁剪，去掉 `--survey` 后对选定范围严格断言。
 - 在包目录运行下列命令。模拟器样本应随测试资源提供或通过可访问的测试路径传入。九包脚本在仓库根目录运行，检查接口指纹、依赖和客户端边界，不能代替 Metal 像素测试。
@@ -482,7 +482,7 @@ import GraphicsCore
 import Metal
 import Foundation
 import CoreGraphics
-import CoreText
+import GraphicsCoreHB
 
 public typealias Point = SIMD2<Float>
 public struct RGBA: Sendable, Hashable {
@@ -639,7 +639,7 @@ public struct VectorPath: Sendable {
     public static func rect(_ x: Float, _ y: Float, _ width: Float, _ height: Float,
         radius: Float = 0) -> VectorPath { fatalError() }
     public static func ellipse(center: Point, radii: Point) -> VectorPath { fatalError() }
-    public static func text(_ string: String, font: CTFont) -> VectorPath { fatalError() }
+    public static func text(_ string: String, request: FontRequest, fonts: HBFonts? = nil) throws -> VectorPath { fatalError() }
 }
 public struct Stroke: Sendable, Equatable {
     public enum Join: UInt32, Sendable { case bevel, miter, round }
@@ -775,151 +775,13 @@ public struct CSSTextDecoration: Sendable {
         style: CSSTextDecoration.Style = .solid, color: RGBA) { fatalError() }
 }
 
-// MARK: - 字体与排版适配
-public struct FontDescriptor: Sendable {
-    public let family: String
-    public let face: String?
-    public let variations: [String : Double]
-    public init(family: String, face: String?, variations: [String : Double]) { fatalError() }
-}
-public struct FontMetrics: Sendable {
-    public let unitsPerEm: Int
-    public let ascent: Double
-    public let descent: Double
-    public let leading: Double
-    public let capHeight: Double?
-    public let xHeight: Double?
-    public init(unitsPerEm: Int, ascent: Double, descent: Double, leading: Double, capHeight: Double?,
-        xHeight: Double?) { fatalError() }
-}
-public protocol FontProvider: Sendable {
-    var scope: SIMD2<UInt64> { get }
-    func snapshot(for ids: Set<FontID>) throws -> any FontResources
-    func register(data: Data, faceIndex: Int) throws -> FontID
-    func resolve(_ descriptor: FontDescriptor) throws -> FontID
-    func metrics(for font: FontID) throws -> FontMetrics
-}
-public protocol StyledText: Sendable {
-    var string: String { get }
-    var spans: [TextSpan] { get }
-    var attachments: [InlineObject] { get }
-}
-public struct TextSpan: Sendable {
-    public let sourceUTF16: Range<Int>
-    public let preferredFonts: [FontID]
-    public let fontSize: Double
-    public let language: String?
-    public let script: String?
-    public let rightToLeft: Bool?
-    public let features: [String : Int]
-    public init(sourceUTF16: Range<Int>, preferredFonts: [FontID], fontSize: Double, language: String?,
-        script: String?, rightToLeft: Bool?, features: [String : Int]) { fatalError() }
-}
-public struct CoreTextGlyphCluster: Sendable {
-    public let sourceUTF16: Range<Int>
-    public let runIndex: Int
-    public let glyphRange: Range<Int>
-    public init(sourceUTF16: Range<Int>, runIndex: Int, glyphRange: Range<Int>) { fatalError() }
-}
-public enum CaretAffinity: Sendable {
-    case upstream, downstream
-}
-public struct CaretStop: Sendable {
-    public let sourceUTF16: Int
-    public let position: Point2D
-    public let affinity: CaretAffinity
-    public init(sourceUTF16: Int, position: Point2D, affinity: CaretAffinity) { fatalError() }
-}
-public struct ShapedText: Sendable {
-    public let runs: [GlyphRun]
-    public let clusters: [CoreTextGlyphCluster]
-    public let caretStops: [CaretStop]
-    public init(runs: [GlyphRun], clusters: [CoreTextGlyphCluster], caretStops: [CaretStop]) { fatalError() }
-}
-public enum LineBreakMode: Sendable {
-    case word, character, clip
-}
-public enum TextAlignment: Sendable {
-    case leading, trailing, center, justified
-}
-public struct LayoutConstraints: Sendable {
-    public let bounds: Rect2D
-    public let orientation: WritingOrientation
-    public let alignment: TextAlignment
-    public let lineBreak: LineBreakMode
-    public let firstLineIndent: Double
-    public let lineSpacing: Double
-    public let paragraphBefore: Double
-    public let paragraphAfter: Double
-    public init(bounds: Rect2D, orientation: WritingOrientation, alignment: TextAlignment,
-        lineBreak: LineBreakMode, firstLineIndent: Double, lineSpacing: Double, paragraphBefore: Double,
-        paragraphAfter: Double) { fatalError() }
-}
-public struct InlineObject: Sendable {
-    public let id: UUID
-    public let sourceUTF16: Range<Int>
-    public let advance: Double
-    public let ascent: Double
-    public let descent: Double
-    public let baselineOffset: Double
-    public init(id: UUID, sourceUTF16: Range<Int>, advance: Double, ascent: Double, descent: Double,
-        baselineOffset: Double) { fatalError() }
-}
-public struct PlacedInlineObject: Sendable {
-    public let object: InlineObject
-    public let bounds: Rect2D
-    public init(object: InlineObject, bounds: Rect2D) { fatalError() }
-}
-public struct TextLine: Sendable {
-    public let sourceUTF16: Range<Int>
-    public let baseline: Point2D
-    public let ascent: Double
-    public let descent: Double
-    public let leading: Double
-    public let typographicBounds: Rect2D
-    public let inkBounds: Rect2D
-    public let shaped: ShapedText
-    public let attachments: [PlacedInlineObject]
-    public init(sourceUTF16: Range<Int>, baseline: Point2D, ascent: Double, descent: Double, leading: Double,
-        typographicBounds: Rect2D, inkBounds: Rect2D, shaped: ShapedText,
-        attachments: [PlacedInlineObject]) { fatalError() }
-}
-public struct TextFrame: Sendable {
-    public let lines: [TextLine]
-    public let consumedUTF16: Range<Int>
-    public init(lines: [TextLine], consumedUTF16: Range<Int>) { fatalError() }
-}
-public protocol TextShaper: Sendable {
-    func shape(_ text: any StyledText, orientation: WritingOrientation) throws -> ShapedText
-}
-public protocol TextLayoutEngine: Sendable {
-    func layout(_ text: any StyledText, constraints: LayoutConstraints) throws -> TextFrame
-}
-public protocol CoreTextLayoutAdapter {
-    func extract(_ line: CTLine, lineToUser: Affine2D) throws -> TextLine
-    func extract(_ frame: CTFrame, frameToUser: Affine2D) throws -> TextFrame
-}
-public protocol CoreTextFontBridge: FontProvider {
-    func fontID(for actualFont: CTFont) throws -> FontID
-    func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter
-}
-public final class CoreTextFontProvider: CoreTextFontBridge, @unchecked Sendable {
-    public let scope: SIMD2<UInt64>
-    public init(scope: SIMD2<UInt64>? = nil) { fatalError() }
-    public func fontID(for actualFont: CTFont) throws -> FontID { fatalError() }
-    public func register(data: Data, faceIndex: Int) throws -> FontID { fatalError() }
-    public func resolve(_ descriptor: FontDescriptor) throws -> FontID { fatalError() }
-    public func metrics(for font: FontID) throws -> FontMetrics { fatalError() }
-    public func outline(font: FontID, glyph: UInt32) throws -> [PathElement2D]? { fatalError() }
-    public func snapshot(for ids: Set<FontID>) throws -> any FontResources { fatalError() }
-    public func makeLayoutAdapter() throws -> any CoreTextLayoutAdapter { fatalError() }
-}
 ```
 
 ### SVGMVGRenderer
 
 ```swift
 // Module: SVGMVGRenderer
+import SVGHBRenderer
 import GraphicsCore
 import SVG
 import MVG
@@ -930,6 +792,7 @@ public enum SVGRecorder {
 public struct SVGMVGDocument: MVGDocument, MVGPage {
     public let pageCount: Int
     public var bounds: Rect2D { fatalError() }
+    public init(document: SVGDocument, viewport: Size2D? = nil, resources: [String: SVGResource] = [:], text: SVGHarfBuzzProvider = .init()) throws { fatalError() }
     public init(scene: SVGScene) throws { fatalError() }
     public func page(at index: Int) async throws -> any MVGPage { fatalError() }
     public func displayList() async throws -> DisplayList { fatalError() }
@@ -962,7 +825,7 @@ extension VectorPath {
 ### 实现与契约的差距
 
 - **资源**　字形支持 alpha8 和预乘 sRGBA8。alpha8 展开为预乘白色覆盖率，每张最多 16,777,216 像素。
-- **文字**　已有 Core Text 桥接、轮廓、图集与彩色位图。自动模式支持图案文字与位图覆盖边界描边。强制轮廓模式遇到无轮廓字形会报错。
+- **文字**　已有 HarfBuzz 塑形、轮廓、图集与彩色位图。自动模式支持图案文字与位图覆盖边界描边。强制轮廓模式遇到无轮廓字形会报错。
 - **设备输出**　已支持解析与四样本覆盖、BGRA8 和半精度输出。高精度路径保留输入可用的色域和精度，无法恢复源图片或字形本身已丢失的颜色。分段色带在 Float32 采样位置上区分相邻 Double 色标的左右关系。几何投影仍用 Float32，残差下溢或色段没有覆盖采样中心时，细节仍可能丢失。自定义 ICC 输出显式拒绝。
 - **提交与预算**　计费范围为引擎的逻辑资源。编码过程先检查各批命令流，编译和准备结束仍按最终容量准入，构建过程中的短期 Swift 分配、宿主原始列表、系统字体缓存和 Metal 驱动内部开销未计入。逻辑峰值不能代替进程物理内存或设备实测。
 
@@ -1015,7 +878,7 @@ macOS arm64 和 iPad Pro 13 英寸（M5）模拟器各通过 107 项核心和 30
 
 同一密集样本原表为 262156 字节，现减少 96.9%。ICC 样本重复使用相同颜色，转换缓存收益不代表所有 ICC 内容。不同设备的 GPU 时间不可由模拟器推算。
 
-[中文整页测试](Tests/MVGTests/CoreTextTests.swift)使用八段合成正文、中文标题和英文斜体副标题，共 689 个字符、27 行、4 个字体实例。页面 768 × 1024 点，2 倍输出，默认文字策略。计时从已构造的富文本开始，到离屏 GPU 工作完成为止，不含文件读取、屏幕呈现、像素读回和 PNG 编码。设置环境变量 `MVG_BOOK_PNG` 或模拟器的 `TEST_RUNNER_MVG_BOOK_PNG` 为文件名可选导出临时 PNG。下表为 Release 预热后重复同一页 20 次的 P50 / P95（毫秒）。
+[中文整页测试](Tests/MVGTests/HarfBuzzTests.swift)使用八段合成正文、中文标题和英文斜体副标题，共 689 个字符、27 行、4 个字体实例。页面 768 × 1024 点，2 倍输出，默认文字策略。计时从已构造的富文本开始，到离屏 GPU 工作完成为止，不含文件读取、屏幕呈现、像素读回和 PNG 编码。设置环境变量 `MVG_BOOK_PNG` 或模拟器的 `TEST_RUNNER_MVG_BOOK_PNG` 为文件名可选导出临时 PNG。下表为 Release 预热后重复同一页 20 次的 P50 / P95（毫秒）。
 
 | 测量范围 | Mac | iPad 模拟器 |
 | --- | ---: | ---: |
@@ -4120,3 +3983,14 @@ macOS 与 iPad 模拟器的 12 组整图均与独立 RGBA 逐字节相同，Meta
 采样修复。每组 825 例严格检查无意外结果，171 张重绘图摘要不变。
 每后端仍有 Core Text 92 例、HarfBuzz 94 例已知差异，Core Text 缺
 NotoColorEmoji.ttf。未修改参考图或放宽阈值。
+
+### HarfBuzz 与 Metal 统一入口
+
+MVG 和 MVGHB 共用 GraphicsCoreHB 字形租约、轮廓及 Metal 图集。
+SVGMVGDocument 可直接接收 SVGDocument，默认用共享字体目录塑形，也可指定独立字体文件集。
+常规入口不再注册系统字体或请求平台文字栅格化。历史记录中的 Core Text 数据仅供追溯。
+
+macOS 和 iPad 模拟器各通过 231 项 SVG 测试和 367 项 MVG 包测试。包测试另有
+3 项依赖外部输入，resvg 单独执行，未运行 Paris 30k 和 Noto Serif CJK 可变字体专项。
+两端均通过 825 例严格检查。每个绘制后端的 1,679 例中，1,585 例匹配、94 例为已知差异。
+逐例比较第 233 阶段 HarfBuzz 结果，状态、均差、超差像素比例和独立对照判定均未改变。

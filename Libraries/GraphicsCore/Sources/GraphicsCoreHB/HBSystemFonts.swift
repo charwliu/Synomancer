@@ -20,7 +20,7 @@ public final class HBSystemFonts: Sendable {
         return roots.map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
-    private let scope: SIMD2<UInt64>
+    public let scope: SIMD2<UInt64>
     private let faces: [OpenTypeFace]
     private let index: [String: [OpenTypeFace]]
     public let files: [URL]

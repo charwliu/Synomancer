@@ -1,9 +1,13 @@
 import struct GraphicsCore.Affine2D
-import GraphicsCoreCG
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Point2D
 import CoreGraphics
 import Foundation
+import GraphicsCoreHB
+
+// HB face IDs include an immutable resource scope and instance. Custom
+// snapshots may recycle IDs, so they stay isolated by recording.
+private let hbAtlasDomain = UUID()
 
 /// Offset-independent glyph identity. Integral scrolling reuses the same
 /// coverage. Phase is exact or quantized according to the raster mode,
@@ -24,7 +28,7 @@ struct Stamp: Sendable {
     let box: Rect2D
     let pixels: [UInt8]
     let color: Bool
-    // A native bitmap always has at least one byte. A degenerate
+    // A font bitmap always has at least one byte. A degenerate
     // outline may have no edges and must still clear its entire slot.
     var edges: [SIMD4<Float>] = []
     var needsCompute: Bool { pixels.isEmpty }
@@ -43,13 +47,6 @@ struct InstanceKey: Hashable {
     let aa: TextAntialiasing
 }
 
-#if !MVG_HB_ONLY
-private struct NativeKey: Hashable {
-    let domain: UUID
-    let glyph: GlyphKey
-}
-#endif
-
 /// Only accessed on the renderer's preparation executor. Prepared pages own
 /// immutable copies, so eviction never invalidates already submitted UVs.
 final class GlyphAtlasCache {
@@ -57,10 +54,6 @@ final class GlyphAtlasCache {
     private var leases = [CPULease]()
     init(pool: ResourcePool) { self.pool = pool }
     private var stamps = [StampKey: Stamp]()
-    #if !MVG_HB_ONLY
-    private var nativeLeases = [CPULease]()
-    private var native = [NativeKey: NativeGlyph]()
-    #endif
     private var groups = [InstanceKey: ([AtlasPage], CPULease)]()
     private var groupOrder = [InstanceKey]()
     private var groupBytes = 0
@@ -68,19 +61,6 @@ final class GlyphAtlasCache {
     private(set) var queries = 0
     private var bytes = 0
 
-    #if !MVG_HB_ONLY
-    func bounds(for key: GlyphKey, domain: UUID, run: RecordedRun) throws -> NativeGlyph {
-        let id = NativeKey(domain: domain, glyph: key)
-        if let cached = native[id] { return cached }
-        queries += 1
-        let glyph = try run.nativeGlyph(key)
-        if native.count < 4096, let lease = try? pool.retainCPU(MemoryLayout<(NativeKey, NativeGlyph)>.stride) {
-            nativeLeases.append(lease)
-            native[id] = glyph
-        }
-        return glyph
-    }
-    #endif
 
     func pages(for key: InstanceKey) -> [AtlasPage]? {
         guard let (pages, _) = groups[key] else { return nil }
@@ -107,10 +87,6 @@ final class GlyphAtlasCache {
     private(set) var generation = 0
 
     func clear() {
-        #if !MVG_HB_ONLY
-        nativeLeases.removeAll()
-        native.removeAll()
-        #endif
         groups.removeAll()
         groupOrder.removeAll()
         groupBytes = 0
@@ -240,11 +216,7 @@ extension PageReplay {
                      plan: PagePlan, indices: [Int]?) throws {
         guard run.stroke == nil, case .solid(let ink) = brush, state.blend == .normal
         else { throw MVGError.unsupportedFeature }
-        #if MVG_HB_ONLY
-        let domain = plan.id
-        #else
-        let domain = run.atlasDomain ?? plan.id
-        #endif
+        let domain = run.lease is HBFonts ? hbAtlasDomain : plan.id
         for offset in 0..<(indices?.count ?? run.glyphs.count) {
             try Task.checkCancellation()
             let i = indices?[offset] ?? offset
@@ -266,19 +238,6 @@ extension PageReplay {
             if outline?.path.isEmpty == true { continue }
             let alpha = state.fill * ink.value.w
             let tint = SIMD4(ink.value.x * alpha, ink.value.y * alpha, ink.value.z * alpha, alpha)
-            #if !MVG_HB_ONLY
-            if options.textRasterization == .nativeBitmap {
-                let glyph = try atlasCache.bounds(for: key, domain: domain, run: run)
-                let box = glyph.bounds.applying(local).integral.insetBy(dx: -2, dy: -2)
-                let dest = box.offsetBy(dx: origin.x, dy: origin.y)
-                guard !dest.intersection(canvas).isEmpty else { continue }
-                let stamp = try atlasCache.stamp(identity) {
-                    try Stamp.rasterize(box: box, local: local, color: glyph.color) { glyph.draw(in: $0) }
-                }
-                try place(stamp, identity, dest, stamp.color ? SIMD4(repeating: state.fill) : tint)
-                continue
-            }
-            #endif
             guard let outline else {
                 // Embedded strikes are images already. Keep their draw in
                 // paint order, even if a previous group owns the image slot.
@@ -306,30 +265,3 @@ extension PageReplay {
         }
     }
 }
-
-#if !MVG_HB_ONLY
-private extension Stamp {
-    static func rasterize(box: Rect2D, local: Affine2D, color: Bool,
-                          draw: (CGContext) throws -> Void) throws -> Stamp {
-        guard let w = Int(exactly: box.width), let h = Int(exactly: box.height),
-              (1...1024).contains(w), (1...1024).contains(h),
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { throw MVGError.capacityExceeded }
-        context.translateBy(x: -box.minX, y: box.maxY)
-        context.scaleBy(x: 1, y: -1)
-        context.concatenate(try GraphicsCG.transform(local))
-        try draw(context)
-        let bytes = UnsafeRawBufferPointer(start: data, count: w * h * 4)
-        // Keep Core Graphics rasterization identical. Only coverage is
-        // sampled for tinted glyphs, so store its original byte in R8.
-        let pixels = color ? Array(bytes) : [UInt8](unsafeUninitializedCapacity: w * h) { dst, count in
-            for i in 0..<(w * h) { dst[i] = bytes[4 * i + 3] }
-            count = w * h
-        }
-        return Stamp(box: box, pixels: pixels, color: color)
-    }
-}
-#endif

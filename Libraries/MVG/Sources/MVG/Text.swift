@@ -1,28 +1,21 @@
-import CoreText
-import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+import GraphicsCoreHB
 
 extension VectorPath {
-    /// Shape one line with Core Text. The returned outlines are in top-down
-    /// coordinates, anchored at the baseline. Bitmap-only glyphs have no path.
-    public static func text(_ string: String, font: CTFont) -> VectorPath {
-        let key = NSAttributedString.Key(kCTFontAttributeName as String)
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: string, attributes: [key: font]))
+    /// Baseline-relative outlines. Record the TextBlob instead to preserve bitmap glyphs.
+    public static func text(_ string: String, request: FontRequest, fonts: HBFonts? = nil) throws -> VectorPath {
+        let source = TextIndexMap(string)
+        let selected = try fonts ?? HBSystemFonts.shared.fonts(for: string, families: request.descriptor.families,
+                                                              languages: request.language.map { [$0] } ?? [])
+        let blob = try selected.shape(source.range(0..<string.utf8.count, in: .utf8), request: request)
         var result = VectorPath()
-        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-            let attributes = CTRunGetAttributes(run) as NSDictionary
-            let face = attributes[kCTFontAttributeName] as! CTFont
-            let count = CTRunGetGlyphCount(run)
-            guard count > 0 else { continue }
-            var glyphs = [CGGlyph](repeating: 0, count: count)
-            var positions = [CGPoint](repeating: .zero, count: count)
-            let range = CFRange(location: 0, length: count)
-            CTRunGetGlyphs(run, range, &glyphs)
-            CTRunGetPositions(run, range, &positions)
-            for (glyph, p) in zip(glyphs, positions) {
-                var t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: p.x, ty: -p.y)
-                if let outline = CTFontCreatePathForGlyph(face, glyph, &t) {
-                    result.append(VectorPath(outline))
+        for run in blob.runs {
+            let recorded = RecordedRun(run, lease: blob.fonts, placement: .identity, stroke: nil)
+            for (index, glyph) in run.glyphs.enumerated() {
+                if let path = try blob.fonts.outline(glyph.id, in: run.font) {
+                    let placed = try path.transformed(by: recorded.placement(at: index))
+                    result.append(VectorPath(try GraphicsCG.path(placed)))
                 }
             }
         }

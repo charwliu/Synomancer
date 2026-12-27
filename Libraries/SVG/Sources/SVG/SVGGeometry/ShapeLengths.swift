@@ -27,7 +27,7 @@ final class ShapeFontLengths {
                 do {
                     let blob = try shaper.shape(text.range(0..<1, in: .unicodeScalar), font: request)
                     if let run = blob.runs.first, let glyph = run.glyphs.first, glyph.id.value != 0 {
-                        // Core Text and HarfBuzz represent vertical inline advances on different axes.
+                        // Measure along either axis for horizontal and vertical runs.
                         result.advance = hypot(glyph.advance.x, glyph.advance.y)
                         result.metrics = try blob.fonts.face(run.font).metrics
                     }

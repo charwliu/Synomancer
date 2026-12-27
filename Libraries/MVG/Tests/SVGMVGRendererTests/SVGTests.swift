@@ -1,5 +1,4 @@
 import Foundation
-import CoreText
 import Metal
 import ImageIO
 import XCTest
@@ -12,7 +11,7 @@ import GraphicsCoreHB
 
 private func viewport(_ data: Data, viewport: Size2D? = nil) throws -> SVGMVGDocument {
     let document = try SVGDocument(data: data, source: "fixture.svg", limits: SVGLimits())
-    return try SVGMVGDocument(scene: document.scene(viewport: viewport, text: SVGCoreTextProvider()))
+    return try SVGMVGDocument(document: document, viewport: viewport)
 }
 
 private func imageBytes(_ texture: any MTLTexture) -> [UInt8] {
@@ -261,9 +260,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testInlineTextOpacityCompositesOnceAcrossPositionedChunks() async throws {
         let file = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
-        XCTAssertTrue(CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil))
-        defer { CTFontManagerUnregisterFontsForURL(file as CFURL, .process, nil) }
-        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [file])]
+        let providers: [any SVGTextProvider] = [try SVGHarfBuzzProvider(fontFiles: [file])]
         let cases = [
             (#"<text y="52"><tspan x="20 20" opacity=".5">AA</tspan></text>"#,
              #"<g opacity=".5"><text x="20 20" y="52">AA</text></g>"#),
@@ -313,9 +310,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testOpenTypeBASEMatchesExplicitHorizontalAndVerticalPositions() async throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
-        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
-        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
-        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        let providers: [any SVGTextProvider] = [try SVGHarfBuzzProvider(fontFiles: [font])]
         let cases = [
             ("horizontal-tb", "A", "hanging", 120.0, 88.0),
             ("vertical-rl", "水", "ideographic", 135, 60),
@@ -350,9 +345,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testDominantScriptKeepsOneBASEScriptAcrossMixedRuns() async throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
-        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
-        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
-        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        let providers: [any SVGTextProvider] = [try SVGHarfBuzzProvider(fontFiles: [font])]
         // The fixture's Han row defaults to -160 units/em and the Latin row to 0.
         let cases = [
             (#"<text x="20 65 115" y="60" dominant-baseline="use-script">水A水</text>"#,
@@ -395,9 +388,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
     func testLegacyVerticalRotatedTextLengthMatchesExplicitTransform() async throws {
         let font = try XCTUnwrap(Bundle.module.url(forResource: "BaselineMetrics", withExtension: "ttf",
                                                    subdirectory: "Fixtures"))
-        XCTAssertTrue(CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil))
-        defer { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) }
-        let providers: [any SVGTextProvider] = [SVGCoreTextProvider(), try SVGHarfBuzzProvider(fontFiles: [font])]
+        let providers: [any SVGTextProvider] = [try SVGHarfBuzzProvider(fontFiles: [font])]
         for provider in providers {
             func scene(_ attributes: String) throws -> SVGScene {
                 let xml = """
@@ -437,7 +428,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             </svg>
             """
             return try SVGDocument(data: Data(xml.utf8), source: "seam.svg", limits: SVGLimits())
-                .scene(text: SVGCoreTextProvider())
+                .scene(text: SVGHarfBuzzProvider())
         }
 
         for method in ["align", "stretch"] {
@@ -1553,7 +1544,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             </svg>
             """
             let document = try SVGDocument(data: Data(xml.utf8), source: "hidden-bounds.svg", limits: SVGLimits())
-            return try document.scene(text: SVGCoreTextProvider())
+            return try document.scene(text: SVGHarfBuzzProvider())
         }
         let hidden = try scene(visibility: #"visibility="hidden""#)
         let reference = try scene(visibility: #"opacity="0""#)

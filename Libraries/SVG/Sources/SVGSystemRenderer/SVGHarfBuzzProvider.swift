@@ -1,4 +1,3 @@
-#if canImport(GraphicsCoreHB)
 import Foundation
 import GraphicsCore
 import GraphicsCoreHB
@@ -6,9 +5,16 @@ import SVG
 
 /// SVG text layout using application-supplied fonts and HarfBuzz's native OpenType backend.
 public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
-    package var imageScope: SIMD2<UInt64> { fonts.scope }
-    private let fonts: HBFonts
+    package var imageScope: SIMD2<UInt64> { fonts?.scope ?? HBSystemFonts.shared.scope }
+    private let fonts: HBFonts?
     private let genericFamilies: [String: String]
+
+    /// Resolve only the requested faces and grapheme fallbacks from the shared catalog.
+    public init() {
+        fonts = nil
+        genericFamilies = ["serif": "Times New Roman", "sans-serif": "Helvetica",
+                           "monospace": "Courier New", "system-ui": "Helvetica"]
+    }
 
     public init(fontFiles: [URL], genericFamilies: [String: String] = [:]) throws {
         fonts = try HBFonts(files: fontFiles)
@@ -23,8 +29,16 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
         let spec = font.descriptor
         let descriptor = try FontDescriptor(families: spec.families.map { genericFamilies[$0.lowercased()] ?? $0 },
             face: spec.face, weight: spec.weight, width: spec.width, variations: spec.variations)
-        return try fonts.shape(input, request: FontRequest(descriptor: descriptor, size: font.size, style: font.style,
+        let selected: HBFonts
+        if let fonts {
+            selected = fonts
+        } else {
+            let bytes = try input.source.convert(input, to: .utf8).bounds
+            let text = String(decoding: input.source.text.utf8.dropFirst(bytes.lowerBound).prefix(bytes.count), as: UTF8.self)
+            selected = try HBSystemFonts.shared.fonts(for: text, families: descriptor.families,
+                                                      languages: font.language.map { [$0] } ?? [])
+        }
+        return try selected.shape(input, request: FontRequest(descriptor: descriptor, size: font.size, style: font.style,
             language: font.language, script: font.script, features: font.features, orientation: font.orientation))
     }
 }
-#endif

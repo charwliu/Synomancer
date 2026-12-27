@@ -1,10 +1,5 @@
-import struct GraphicsCore.GlyphRun
-import struct GraphicsCore.TextBlob
-import struct GraphicsCore.ResourceTable
-import struct GraphicsCore.Affine2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Point2D
-import CoreText
+import GraphicsCore
+import GraphicsCoreHB
 import Foundation
 import ImageIO
 import Metal
@@ -13,25 +8,26 @@ import XCTest
 
 private let canvas = PixelRect(x: 0, y: 0, width: 384, height: 80)
 private let bounds = Rect2D(x: 0, y: 0, width: 384, height: 80)
-private let baseline = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 8, ty: 48)
-
 private func request(_ mode: TextRasterization = .glyphAtlas) -> RenderOptions {
     RenderOptions(canvas: canvas, pageToPixels: .identity, region: canvas, textRasterization: mode)
 }
 
-private func text(_ string: String, size: CGFloat = 24) -> CTLine {
-    let font = CTFontCreateWithName("TimesNewRomanPSMT" as CFString, size, nil)
-    return CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: [
-        .init(kCTFontAttributeName as String): font, .init(kCTLigatureAttributeName as String): 1
-    ]))
+func hbRequest(_ size: Double, family: String = "Helvetica") throws -> FontRequest {
+    try FontRequest(descriptor: .init(families: [family]), size: size, style: .normal,
+                    language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
 }
 
-private func recordLine(_ line: CTLine, provider: CoreTextFontProvider, color: RGBA = .white,
-                    transform: Affine2D = baseline) throws -> DisplayList {
-    let result = try provider.makeLayoutAdapter().extract(line, lineToUser: transform)
-    let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: result.shaped.runs))
-    let runs = result.shaped.runs
-    let blob = try TextBlob(drawingOnly: runs, fonts: provider.snapshot(for: Set(runs.map(\.font))))
+func hbText(_ string: String, size: Double = 24, fonts: HBFonts? = nil) throws -> TextBlob {
+    let source = TextIndexMap(string)
+    let fonts = try fonts ?? HBSystemFonts.shared.fonts(for: string, families: ["Helvetica"])
+    return try fonts.shape(source.range(0..<string.utf8.count, in: .utf8), request: hbRequest(size))
+}
+
+private func recordLine(_ string: String, color: RGBA = .white) throws -> DisplayList {
+    let blob = try hbText(string)
+    let resources = try ResourceTable(scope: HBSystemFonts.shared.scope, images: [], fonts: blob.fonts, maxImageBytes: 0)
+    let recorder = try MVGRecorder(bounds: bounds, resources: resources)
+    try recorder.concat(.init(translationX: 8, y: 48))
     let rgba = SIMD4<Double>(color.value)
     try recorder.draw(text: blob, paint: .init(fill: .solid(.init(rgba.x, rgba.y, rgba.z, rgba.w))))
     return try recorder.finish()
@@ -46,17 +42,43 @@ private func pixels(_ texture: any MTLTexture) -> [UInt8] {
     return data
 }
 
-private func reference(_ line: CTLine) throws -> [UInt8] {
-    let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 80, bitsPerComponent: 8,
-                                         bytesPerRow: 1536, space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    context.setShouldSmoothFonts(false)
-    context.textPosition = CGPoint(x: 8, y: 32)
-    CTLineDraw(line, context)
-    return Array(UnsafeRawBufferPointer(start: context.data, count: 1536 * 80))
-}
+final class HarfBuzzTests: XCTestCase, @unchecked Sendable {
+    func testMixedScriptsAndVerticalGlyphsSurviveRecording() async throws {
+        let string = "A中e\u{301}سلام"
+        let source = TextIndexMap(string)
+        let input = try source.range(0..<string.utf8.count, in: .utf8)
+        let renderer = try MVGRenderer()
+        for orientation in [WritingOrientation.horizontal, .verticalRightToLeft] {
+            let fonts = try HBSystemFonts.shared.fonts(for: string, families: ["Helvetica"])
+            let spec = try FontRequest(descriptor: .init(families: ["Helvetica"]), size: 14,
+                style: .normal, language: nil, script: nil, features: FontFeatures([:]), orientation: orientation)
+            let blob = try fonts.shape(input, request: spec)
+            let mapping = try XCTUnwrap(blob.mapping)
+            XCTAssertEqual(mapping.coverage, input)
+            XCTAssertFalse(mapping.clusters.contains { $0.source.bounds.lowerBound == 5 })
+            XCTAssertGreaterThan(Set(blob.runs.map(\.font)).count, 1)
+            let table = try ResourceTable(scope: fonts.scope, images: [], fonts: blob.fonts, maxImageBytes: 0)
+            let recorder = try MVGRecorder(bounds: bounds, resources: table)
+            try recorder.concat(.init(translationX: 28, y: 20))
+            try recorder.draw(text: blob, paint: .init(fill: .solid(.init(1, 1, 1))))
+            let tile = try await renderer.renderOutput(recorder.finish(), options: request(), indexed: true)
+            XCTAssertTrue(pixels(tile.texture).contains { $0 > 0 })
+        }
+    }
 
-final class CoreTextTests: XCTestCase, @unchecked Sendable {
+    func testFontFilesHaveIndependentAtlasIdentities() throws {
+        let file = try XCTUnwrap(HBSystemFonts.shared.files.first {
+            $0.deletingPathExtension().lastPathComponent.lowercased() == "helvetica"
+        })
+        let a = try hbText("A", fonts: HBFonts(files: [file]))
+        let b = try hbText("A", fonts: HBFonts(files: [file]))
+        let face = try XCTUnwrap(a.runs.first?.font)
+        XCTAssertNotEqual(face.scope, b.runs.first?.font.scope)
+        XCTAssertThrowsError(try b.fonts.face(face))
+        let glyph = try XCTUnwrap(a.runs.first?.glyphs.first?.id)
+        XCTAssertFalse(try XCTUnwrap(a.fonts.outline(glyph, in: face)).isEmpty)
+    }
+
     func testAtlasOnlyFirstPageDefersVectorKernels() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
         var pipelines = try Pipelines(device: device, glyphOnly: true)
@@ -69,8 +91,8 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
 
     func testBookTextScissorAndFractionalFallback() async throws {
         let renderer = try MVGRenderer()
-        let child = try recordLine(text("Ordinary paragraph"), provider: CoreTextFontProvider())
-        let page = try RenderRequest.coreTextPage(pageToPixels: .identity,
+        let child = try recordLine("Ordinary paragraph")
+        let page = try RenderRequest.outlinePage(pageToPixels: .identity,
             region: .init(x: 0, y: 0, width: 384, height: 80))
         func render(_ left: Double, opacity: Double = 1) async throws -> ([UInt8], Int) {
             let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
@@ -102,199 +124,6 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(translucent.1, 0)
     }
 
-    func testDocumentScopeAndFrozenOutlineCache() throws {
-        let ct = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
-        let a = CoreTextFontProvider(), b = CoreTextFontProvider()
-        let first = try a.fontID(for: ct), second = try b.fontID(for: ct)
-        XCTAssertNotEqual(first, second)
-        let descriptor = FontDescriptor(family: "Helvetica", face: nil, variations: [:])
-        let resolved = try a.resolve(descriptor)
-        for _ in 0..<100 {
-            XCTAssertEqual(try a.fontID(for: ct), first)
-            XCTAssertEqual(try b.fontID(for: ct), second)
-            XCTAssertEqual(try a.resolve(descriptor), resolved)
-            XCTAssertThrowsError(try b.outline(font: first, glyph: 2))
-        }
-        let metrics = try a.metrics(for: first)
-        XCTAssertEqual(metrics.ascent, CTFontGetAscent(ct) / 24, accuracy: 0.00001)
-        XCTAssertThrowsError(try a.resolve(.init(family: "Missing-MVG-Face-123", face: nil, variations: [:])))
-        XCTAssertThrowsError(try a.resolve(.init(family: "Helvetica", face: nil, variations: ["xxxx": 1])))
-        XCTAssertThrowsError(try a.register(data: Data(), faceIndex: 0))
-        XCTAssertThrowsError(try a.register(data: Data([1, 2, 3]), faceIndex: 0))
-        let url = try XCTUnwrap(CTFontCopyAttribute(ct, kCTFontURLAttribute) as? URL)
-        let data = try Data(contentsOf: url)
-        let privateID = try a.register(data: data, faceIndex: 0)
-        XCTAssertEqual(try a.register(data: data, faceIndex: 0), privateID)
-        XCTAssertNotEqual(try b.register(data: data, faceIndex: 0), privateID)
-        XCTAssertThrowsError(try a.register(data: data, faceIndex: Int.max))
-        let snapshot = try a.snapshot(for: [first])
-        var c: UniChar = 65, g = CGGlyph()
-        XCTAssertTrue(CTFontGetGlyphsForCharacters(ct, &c, &g, 1))
-        for _ in 0..<100 { XCTAssertFalse(try XCTUnwrap(snapshot.outline(.init(UInt32(g)), in: first)).isEmpty) }
-        XCTAssertEqual(try a.conversions(first), 1)
-    }
-
-    func testFontScopeAndAtlasRebuildAfterClose() async throws {
-        let line = text("ABC😀")
-        let list: DisplayList
-        weak var closed: CoreTextFontProvider?
-        do {
-            let owner = CoreTextFontProvider()
-            closed = owner
-            let runs = try owner.makeLayoutAdapter().extract(line, lineToUser: baseline).shaped.runs
-            let ids = Set(runs.map(\.font))
-            let lease = try owner.snapshot(for: ids)
-            let other = CoreTextFontProvider()
-            XCTAssertThrowsError(try other.snapshot(for: ids))
-            XCTAssertThrowsError(try ResourceTable(scope: other.scope, images: [], fonts: lease, maxImageBytes: 0))
-            let foreign = try MVGRecorder(bounds: bounds, resources: other.resources(for: []))
-            let text = try TextBlob(drawingOnly: runs, fonts: lease)
-            XCTAssertThrowsError(try foreign.draw(text: text, paint: .init(fill: .solid(.init(1, 1, 1))))) {
-                XCTAssertEqual($0 as? MVGError, .invalidResource)
-            }
-            list = try recordLine(line, provider: owner)
-            XCTAssertEqual(list.resources.scope, owner.scope)
-            XCTAssertEqual(list.resources.fonts?.fonts, ids)
-        }
-        XCTAssertNil(closed)
-        let renderer = try MVGRenderer()
-        let first = try await renderer.renderOutput(list, options: request())
-        let expected = pixels(first.texture)
-        XCTAssertTrue(expected.contains { $0 != 0 })
-        await renderer.evictAtlas()
-        let rebuilt = try await renderer.renderOutput(list, options: request())
-        XCTAssertEqual(pixels(rebuilt.texture), expected)
-    }
-
-    func testActualRunsClustersAndFrame() throws {
-        let provider = CoreTextFontProvider()
-        let adapter = try provider.makeLayoutAdapter()
-        let string = "office e\u{301} 中文 مرحبا 😀"
-        let line = text(string)
-        let result = try adapter.extract(line, lineToUser: baseline)
-        XCTAssertEqual(result.sourceUTF16, 0..<string.utf16.count)
-        XCTAssertEqual(result.baseline, Point2D(8, 48))
-        let native = CTLineGetGlyphRuns(line) as! [CTRun]
-        XCTAssertEqual(result.shaped.runs.count, native.count)
-        XCTAssertGreaterThan(Set(result.shaped.runs.map(\.font)).count, 1)
-        for (run, source) in zip(result.shaped.runs, native) {
-            let attrs = CTRunGetAttributes(source) as NSDictionary
-            XCTAssertEqual(run.font, try provider.fontID(for: attrs[kCTFontAttributeName] as! CTFont))
-            var points = [CGPoint](repeating: .zero, count: run.glyphs.count)
-            CTRunGetPositions(source, CFRange(location: 0, length: points.count), &points)
-            for (p, raw) in zip(run.glyphs, points) {
-                XCTAssertEqual(run.runToUser.mapPoint(p.position), baseline.mapPoint(.init(raw.x, raw.y)))
-            }
-        }
-        XCTAssertFalse(result.shaped.caretStops.isEmpty)
-        let boundaries = Set(string.indices.map { $0.utf16Offset(in: string) } + [string.utf16.count])
-        for stop in result.shaped.caretStops { XCTAssertTrue(boundaries.contains(stop.sourceUTF16), "caret \(stop.sourceUTF16)") }
-        for cluster in result.shaped.clusters {
-            let run = result.shaped.runs[cluster.runIndex]
-            XCTAssertLessThanOrEqual(cluster.glyphRange.upperBound, run.glyphs.count)
-        }
-        let attributed = NSAttributedString(string: String(repeating: string, count: 8))
-        let setter = CTFramesetterCreateWithAttributedString(attributed)
-        let frame = CTFramesetterCreateFrame(setter, .init(location: 0, length: 0),
-                                             CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height), transform: nil), nil)
-        let snapshot = try adapter.extract(frame, frameToUser: baseline)
-        XCTAssertEqual(snapshot.lines.count, CFArrayGetCount(CTFrameGetLines(frame)))
-        XCTAssertEqual(snapshot.consumedUTF16.count, CTFrameGetVisibleStringRange(frame).length)
-    }
-
-    func testVerticalFrame() async throws {
-        let provider = CoreTextFontProvider()
-        let string = NSAttributedString(string: "中文AB天地", attributes: [
-            .init(kCTFontAttributeName as String): CTFontCreateWithName("PingFangSC-Regular" as CFString, 18, nil),
-            .init(kCTVerticalFormsAttributeName as String): true
-        ])
-        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(string),
-            .init(location: 0, length: 0), CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height), transform: nil),
-            [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary)
-        let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: bounds.height)
-        let result = try provider.makeLayoutAdapter().extract(frame, frameToUser: transform)
-        XCTAssertEqual(result.consumedUTF16.count, string.length)
-        var runs = [GlyphRun]()
-        for line in result.lines {
-            for run in line.shaped.runs {
-                XCTAssertEqual(run.orientation, .verticalRightToLeft)
-                runs.append(run)
-            }
-        }
-        let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 80, bitsPerComponent: 8,
-                                             bytesPerRow: 1536, space: CGColorSpaceCreateDeviceRGB(),
-                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setShouldSmoothFonts(false)
-        CTFrameDraw(frame, context)
-        // The host supplies separately positioned horizontal digits and
-        // ruby lines. Neither may be rotated with the vertical frame.
-        for (label, size, x, y) in [("12", 15, 338, 40), ("てん", 9, 359, 64)] {
-            let line = text(label, size: CGFloat(size))
-            context.textMatrix = .identity
-            context.textPosition = CGPoint(x: x, y: y)
-            CTLineDraw(line, context)
-            let extracted = try provider.makeLayoutAdapter().extract(line,
-                lineToUser: transform.translatedBy(x: CGFloat(x), y: CGFloat(y)))
-            runs.append(contentsOf: extracted.shaped.runs)
-        }
-        let recorder = try MVGRecorder(bounds: bounds, resources: provider.resources(for: runs))
-        let lease = try provider.snapshot(for: Set(runs.map(\.font)))
-        try recorder.draw(text: .init(drawingOnly: runs, fonts: lease), paint: .init(fill: .solid(.init(1, 1, 1))))
-        let expected = Array(UnsafeRawBufferPointer(start: context.data, count: 1536 * 80))
-        let renderer = try MVGRenderer()
-        let list = try recorder.finish()
-        for mode in [TextRasterization.automatic, .glyphAtlas, .nativeBitmap] {
-            let output = try await renderer.renderOutput(list, options: request(mode))
-            let data = pixels(output.texture)
-            if mode == .nativeBitmap {
-                let trace = MVGFrameTrace()
-                let warm = try await MVGFrameTrace.$current.withValue(trace) {
-                    try await renderer.renderOutput(list, options: request(mode))
-                }
-                XCTAssertGreaterThan(trace.instanceCounters.buffered, 0)
-                XCTAssertTrue(data == pixels(warm.texture))
-            }
-            var difference = 0, ink = 0
-            for i in stride(from: 3, to: data.count, by: 4) {
-                ink += Int(expected[i])
-                difference += abs(Int(expected[i]) - Int(data[i]))
-            }
-            XCTAssertGreaterThan(ink, 0)
-            XCTAssertLessThan(Double(difference) / Double(max(ink, 1)), 0.45)
-        }
-    }
-
-    func testRealLinePixelsAndReleasedProvider() async throws {
-        let renderer = try MVGRenderer()
-        for (string, size) in [("office e\u{301}", 24), ("中文测试", 26), ("مرحبا", 24), ("Small print", 12), ("😀", 32)] {
-            let line = text(string, size: CGFloat(size))
-            weak var released: CoreTextFontProvider?
-            let list: DisplayList
-            do {
-                let provider = CoreTextFontProvider()
-                released = provider
-                list = try recordLine(line, provider: provider)
-            }
-            XCTAssertNil(released)
-            let expected = try reference(line)
-            for mode in [TextRasterization.automatic, .glyphAtlas, .nativeBitmap] {
-                let output = try await renderer.renderOutput(list, options: request(mode))
-                let data = pixels(output.texture)
-                var difference = 0, ink = 0, color = 0
-                for i in stride(from: 0, to: data.count, by: 4) {
-                    ink += Int(expected[i + 3])
-                    difference += abs(Int(expected[i + 3]) - Int(data[i + 3]))
-                    if data[i] != data[i + 1] { color += 1 }
-                }
-                XCTAssertGreaterThan(ink, 0)
-                let ratio = Double(difference) / Double(max(ink, 1))
-                print("CoreText coverage", string, mode, ratio)
-                XCTAssertLessThan(ratio, mode == .nativeBitmap ? 0.05 : 0.45, "\(string) \(mode)")
-                if string == "😀" { XCTAssertGreaterThan(color, 0) }
-            }
-        }
-    }
-
     func testOversizedStampBypassesCacheWithoutEvictingSmallGlyphs() throws {
         let pool = try ResourcePool(.init(cpuBytes: 8192, gpuBytes: 1 << 20, inFlight: 1))
         let cache = GlyphAtlasCache(pool: pool)
@@ -302,7 +131,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         func stamp(_ side: Int) -> Stamp {
             let key = StampKey(domain: domain, glyph: .init(font: .init(scope: .zero, instance: .zero), glyph: 1),
                                linear: .init(Double(side), 0, 0, Double(side)), phase: .init(0, 0),
-                               raster: .nativeBitmap, aa: .automatic)
+                               raster: .glyphAtlas, aa: .automatic)
             return cache.stamp(key) {
                 Stamp(box: .init(x: 0, y: 0, width: Double(side), height: Double(side)),
                       pixels: Array(repeating: 255, count: side * side), color: false)
@@ -316,41 +145,9 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(stamp(16).id, small.id)
     }
 
-    func testNativeInstanceCacheRespectsPhaseAndLifetime() async throws {
-        let renderer = try MVGRenderer()
-        let list = try recordLine(text("office e\u{301} 中😀"), provider: CoreTextFontProvider())
-        func draw(_ x: Double) async throws -> ([UInt8], MVGFrameTrace) {
-            let trace = MVGFrameTrace()
-            let options = RenderOptions(canvas: canvas, pageToPixels: .init(translationX: x, y: 0.5),
-                                        region: canvas, textRasterization: .nativeBitmap)
-            let output = try await MVGFrameTrace.$current.withValue(trace) {
-                try await renderer.renderOutput(list, options: options)
-            }
-            return (pixels(output.texture), trace)
-        }
-        let first = try await draw(0.25)
-        let second = try await draw(0.25)
-        XCTAssertGreaterThan(first.1.instanceCounters.boundsQueries, 0)
-        XCTAssertEqual(second.1.instanceCounters.boundsQueries, 0)
-        XCTAssertGreaterThan(second.1.instanceCounters.positioned, 0)
-        XCTAssertGreaterThan(second.1.instanceCounters.buffered, 0)
-        XCTAssertTrue(first.0 == second.0)
-        XCTAssertTrue(stride(from: 0, to: first.0.count, by: 4).contains { first.0[$0] != first.0[$0 + 1] })
-        let shifted = try await draw(0.75)
-        XCTAssertEqual(shifted.1.instanceCounters.boundsQueries, 0)
-        XCTAssertEqual(shifted.1.instanceCounters.positioned, 0)
-        XCTAssertEqual(shifted.1.instanceCounters.buffered, 0)
-        XCTAssertFalse(first.0 == shifted.0)
-        await renderer.trim()
-        XCTAssertEqual(renderer.backend.pool.usage.resident, 0)
-        let rebuilt = try await draw(0.75)
-        XCTAssertGreaterThan(rebuilt.1.instanceCounters.boundsQueries, 0)
-        XCTAssertTrue(shifted.0 == rebuilt.0)
-    }
-
     func testAtlasTilePhaseAndReuse() async throws {
         let renderer = try MVGRenderer()
-        let list = try recordLine(text("裁剪 abc 中文 123"), provider: CoreTextFontProvider())
+        let list = try recordLine("裁剪 abc 中文 123")
         let matrix = Affine2D(a: 1.25, b: 0, c: 0, d: 1.25, tx: 0.25, ty: 0.5)
         let region = PixelRect(x: 23, y: 13, width: 120, height: 54)
         let full = try await renderer.renderOutput(list, options: .init(canvas: canvas, pageToPixels: matrix,
@@ -383,9 +180,8 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
 
     func testResidentAtlasIncrementalComputeAndTrim() async throws {
         let renderer = try MVGRenderer()
-        let provider = CoreTextFontProvider()
         func draw(_ word: String) async throws -> (Int, [UInt8]) {
-            let list = try recordLine(text(word), provider: provider)
+            let list = try recordLine(word)
             let trace = MVGFrameTrace()
             let output = try await MVGFrameTrace.$current.withValue(trace) {
                 try await renderer.renderOutput(list, options: request())
@@ -411,7 +207,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let renderer = try MVGRenderer(device: device)
-        let list = try recordLine(text("Book"), provider: CoreTextFontProvider())
+        let list = try recordLine("Book")
         let compiled = try await renderer.compile(list)
         let prepared = try await renderer.prepare(compiled, options: request())
         let work = try XCTUnwrap(prepared.storage as? PreparedWork)
@@ -433,7 +229,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         // The per-sheet allowance is below 1 MiB. Both the coverage and
         // color runs must still render using the admitted transient surfaces.
         let limited = try MVGRenderer(device: device, budget: .init(gpuBytes: 6 << 20, inFlight: 1, maxRetries: 2))
-        let list = try recordLine(text("ABC😀中文"), provider: CoreTextFontProvider())
+        let list = try recordLine("ABC😀中文")
         let expected = try await renderer.renderOutput(list, options: request())
         for _ in 0..<2 {
             let output = try await limited.renderOutput(list, options: request())
@@ -448,8 +244,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let gate = try XCTUnwrap(device.makeSharedEvent())
         let renderer = try MVGRenderer(device: device)
-        let provider = CoreTextFontProvider()
-        let line = text("AAAAAA")
+        let line = "AAAAAA"
         var tickets = [EncodedRender]()
         var targets = [any MTLTexture]()
         var pages = Set<UUID>()
@@ -457,7 +252,7 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
         for i in 0..<3 {
             var tint = SIMD4<Float>(0, 0, 0, 1)
             tint[i] = 1
-            let list = try recordLine(line, provider: provider, color: RGBA(tint.x, tint.y, tint.z, 1))
+            let list = try recordLine(line, color: RGBA(tint.x, tint.y, tint.z, 1))
             let compiled = try await renderer.compile(list)
             let prepared = try await renderer.prepare(compiled, options: request())
             _ = try await renderer.prepare(compiled, options: request())
@@ -490,21 +285,13 @@ final class CoreTextTests: XCTestCase, @unchecked Sendable {
     }
 }
 
-extension CoreTextFontProvider {
-    func resources(for runs: [GlyphRun]) throws -> ResourceTable {
-        try ResourceTable(scope: scope, images: [], fonts: snapshot(for: Set(runs.map(\.font))), maxImageBytes: 0)
-    }
-}
-
-extension CoreTextTests {
+extension HarfBuzzTests {
     func testMixedChineseBookPage() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let page = Rect2D(x: 0, y: 0, width: 768, height: 1024)
-        let content = NSMutableAttributedString(string: "")
-        func append(_ string: String, _ name: String, _ size: CGFloat) {
-            content.append(NSAttributedString(string: string, attributes: [
-                .init(kCTFontAttributeName as String): CTFontCreateWithName(name as CFString, size, nil)
-            ]))
+        var paragraphsToShape = [(String, String, Double)]()
+        func append(_ string: String, _ name: String, _ size: Double) {
+            paragraphsToShape.append((string, name, size))
         }
         append("第三章　河流与城市的边界\n", "PingFangSC-Semibold", 32)
         append("River and City   /   1924–2024\n\n", "TimesNewRomanPS-ItalicMT", 18)
@@ -526,23 +313,31 @@ extension CoreTextTests {
         func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
         let start = now()
         let renderer = try MVGRenderer(device: device)
-        let provider = CoreTextFontProvider()
+        let content = paragraphsToShape.map { $0.0 }.joined()
         func makePage() throws -> (DisplayList, Double, Int, Int, Int, Int) {
-            let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(content),
-                .init(location: 0, length: 0), CGPath(rect: CGRect(x: 0, y: 0, width: 672, height: 928),
-                                                     transform: nil), nil)
-            let layout = try provider.makeLayoutAdapter().extract(frame, frameToUser:
-                .init(a: 1, b: 0, c: 0, d: -1, tx: 48, ty: 976))
-            let runs = layout.lines.flatMap { $0.shaped.runs }
-            let ids = Set(runs.map(\.font))
+            let fonts = try HBSystemFonts.shared.fonts(for: content, families: paragraphsToShape.map { $0.1 })
+            var lines = [HBLine]()
+            for (string, family, size) in paragraphsToShape {
+                let map = TextIndexMap(string)
+                lines += try fonts.layout(map.range(0..<string.utf8.count, in: .utf8),
+                                          request: hbRequest(size, family: family), extent: 672)
+            }
             let laidOut = now()
-            let recorder = try MVGRecorder(bounds: page, resources: provider.resources(for: runs))
+            let resources = try ResourceTable(scope: fonts.scope, images: [], fonts: fonts, maxImageBytes: 0)
+            let recorder = try MVGRecorder(bounds: page, resources: resources)
             try recorder.draw(path: page.mvgPath, paint: .init(fill: .solid(.init(1, 1, 1))))
-            let blob = try TextBlob(drawingOnly: runs, fonts: provider.snapshot(for: ids))
-            try recorder.draw(text: blob, paint: .init(fill: .solid(.init(0, 0, 0))))
-            let list = try recorder.finish()
-            return (list, laidOut, layout.consumedUTF16.count, layout.lines.count, ids.count,
-                    runs.reduce(0) { $0 + $1.glyphs.count })
+            var y = 48.0
+            for line in lines {
+                y += line.ascent
+                try recorder.save()
+                try recorder.concat(.init(translationX: 48, y: y))
+                try recorder.draw(text: line.blob, paint: .init(fill: .solid(.init(0, 0, 0))))
+                try recorder.restore()
+                y += line.descent + line.leading
+            }
+            let runs = lines.flatMap { $0.blob.runs }
+            return (try recorder.finish(), laidOut, lines.reduce(0) { $0 + $1.consumed.bounds.count },
+                    lines.count, Set(runs.map(\.font)).count, runs.reduce(0) { $0 + $1.glyphs.count })
         }
         let (list, laidOut, consumed, lines, fonts, glyphs) = try makePage()
         let recorded = now()
@@ -552,7 +347,7 @@ extension CoreTextTests {
         let ready = now()
         let tile = try await renderer.submit(first).result()
         let end = now()
-        XCTAssertEqual(consumed, content.length)
+        XCTAssertEqual(consumed, content.utf8.count)
         XCTAssertGreaterThanOrEqual(fonts, 3)
         let bytes = pixels(tile.texture)
         for region in [100..<180, 1200..<1400] {
@@ -560,7 +355,7 @@ extension CoreTextTests {
                 (96..<1440).contains { x in bytes[(1536 * y + x) * 4] < 100 }
             })
         }
-        print("MVG book chars=\(content.string.count) glyphs=\(glyphs) lines=\(lines) fonts=\(fonts)")
+        print("MVG book chars=\(content.count) glyphs=\(glyphs) lines=\(lines) fonts=\(fonts)")
         print("MVG book first_ms=\(end-start) setup_layout=\(laidOut-start) record=\(recorded-laidOut) compile=\(compiled-recorded) prepare=\(ready-compiled) submit_wait=\(end-ready)")
         var full = [Double](), redraw = [Double](), replay = [Double](), gpu = [Double]()
         let queue = try XCTUnwrap(device.makeCommandQueue())

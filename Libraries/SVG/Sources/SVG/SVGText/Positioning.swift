@@ -321,7 +321,7 @@ extension SVGTextRequest {
                 let rotate = Affine2D(a: cos(rotation), b: sin(rotation), c: -sin(rotation), d: cos(rotation), tx: 0, ty: 0)
                 glyphFrame = try Geometry64.compose(inline, rotate)
             }
-            // Express Core Text vertical coordinates in the inline/normal
+            // Express vertical glyph coordinates in the inline/normal
             // frame. Carets lie on the baseline, independent of glyph bearings.
             let offset = upright
                 ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: 0)

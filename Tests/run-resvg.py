@@ -1080,7 +1080,7 @@ def expected_pixel_status(case, backend, text_backend, profile):
     if case in REDRAW_CASES:
         return "difference" if "difference" in REDRAW_CASES[case] else "match"
     if profile == "suite-default" and case in TEXT_EQUIVALENCE_CASES:
-        if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS or (case == FONT_SHORTHAND and text_backend == "coretext"):
+        if case in TEXT_PATH_CONTINUATION_CASES or case == EMOJIS:
             return "match"
         return "difference"
     if case in WHITE_MATTE_CASES or case in FALLBACK_REFERENCE_DIFFERENCES or case in {HSLA_SPECULAR, COINCIDENT_RADIAL}:
@@ -1170,7 +1170,7 @@ def main():
     parser.add_argument("--prefix", help="select by case path prefix relative to tests/ (default: smoke, or all in survey)")
     parser.add_argument("--resvg", type=Path,
                         help=f"path to the resvg {RESVG_VERSION} executable (default: search PATH)")
-    parser.add_argument("--text-backend", choices=["coretext", "harfbuzz"], default="coretext")
+    parser.add_argument("--text-backend", choices=["harfbuzz"], default="harfbuzz")
     parser.add_argument("--font", type=Path, action="append", default=[],
                         help="include a local TTF, OTF, TTC or OTC font file (repeatable)")
     args = parser.parse_args()

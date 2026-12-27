@@ -1,4 +1,3 @@
-import CoreText
 import Foundation
 import GraphicsCore
 @_spi(FontTables) import GraphicsCoreHB
@@ -6,7 +5,7 @@ import ImageIO
 import Metal
 import MVG
 @_spi(Testing) import SVG
-@_spi(AdditionalFonts) import SVGSystemRenderer
+import SVGSystemRenderer
 import SVGMVGRenderer
 import XCTest
 
@@ -259,7 +258,7 @@ final class ResvgSuiteTests: XCTestCase {
         """)
     }
 
-    private func equivalentSVG(_ data: Data, name: String, resources: [String: SVGResource], usingCoreText: Bool,
+    private func equivalentSVG(_ data: Data, name: String, resources: [String: SVGResource],
                                explicitBoldItalic: Bool) throws -> Data {
         if name.hasPrefix("painting/marker/"), Self.markerOutlines.contains(URL(fileURLWithPath: name).lastPathComponent) {
             return try explicitMarkerSVG(data, caseName: URL(fileURLWithPath: name).lastPathComponent)
@@ -618,10 +617,7 @@ final class ResvgSuiteTests: XCTestCase {
             // Noto Sans Regular descends 293 units per 1,000 em. The
             // alphabetic origin is 100 - 36 × 293 / 1,000 = 89.452.
             let keyword = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
-            let font = usingCoreText ? CTFontCreateWithName("NotoSans-Regular" as CFString, 36, nil) : nil
-            // Core Text quantizes its scaled metrics. Use the native
-            // descent in the explicit coordinate to keep pixel equality exact.
-            let y = font.map { 100 - Double(CTFontGetDescent($0)) } ?? 89.452
+            let y = 89.452
             replacements = [("alignment-baseline=\"\(keyword)\"", ""),
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/alignment-baseline/baseline.svg":
@@ -629,7 +625,7 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/direction/rtl-with-vertical-writing-mode.svg":
             // The 1,920-unit Latin run advances downwards to y=150.
             // Place a horizontal run directly, without the SVG anchor path.
-            let x = 100 - notoSansColumnOffset(size: 64, usingCoreText: usingCoreText)
+            let x = 100 - notoSansColumnOffset(size: 64)
             let y = 150 - 64 * 1.920
             replacements = [(#"x="100" y="150" writing-mode="tb" direction="rtl""#,
                              "transform=\"translate(\(x) \(y)) rotate(90)\"")]
@@ -638,8 +634,7 @@ final class ResvgSuiteTests: XCTestCase {
         case "text/dominant-baseline/use-script.svg":
             // The Devanagari face ascends 896 units per 1,000 em. The
             // synthesized hanging baseline displaces the origin by 25.8048.
-            let font = usingCoreText ? CTFontCreateWithName("NotoSansDevanagari-Regular" as CFString, 36, nil) : nil
-            let y = font.map { 100 + Double(CTFontGetAscent($0)) * 0.8 } ?? 125.8048
+            let y = 125.8048
             replacements = [(#"dominant-baseline="use-script""#, ""),
                             (#"id="text1" x="100" y="100""#, "id=\"text1\" x=\"100\" y=\"\(y)\"")]
         case "text/font-size/negative-size.svg":
@@ -662,7 +657,7 @@ final class ResvgSuiteTests: XCTestCase {
         case Self.verticalLength:
             // The natural kerned advance is 1,920 font units. Map the
             // unadjusted horizontal run into the column with an explicit transform.
-            let x = 120 - notoSansColumnOffset(size: 48, usingCoreText: usingCoreText)
+            let x = 120 - notoSansColumnOffset(size: 48)
             let scale = 150 / (1.920 * 48)
             replacements = [(#"x="120" y="30""#, "x=\"0\" y=\"0\" transform=\"translate(\(x) 30) rotate(90) scale(\(scale) 1)\""),
                             (#"textLength="150" lengthAdjust="spacingAndGlyphs""#, ""),
@@ -671,7 +666,7 @@ final class ResvgSuiteTests: XCTestCase {
              "text/writing-mode/tb-with-alignment.svg", "text/writing-mode/tb-with-dx-on-second-tspan.svg":
             let twoColumns = name.hasSuffix("tb-with-dx-on-second-tspan.svg")
             let fontSize = twoColumns ? 48.0 : 64.0
-            let columnOffset = notoSansColumnOffset(size: fontSize, usingCoreText: usingCoreText)
+            let columnOffset = notoSansColumnOffset(size: fontSize)
             if twoColumns {
                 // The second span has an absolute inline origin of 30 and
                 // moves the cross-axis origin from 125 to 75 via dx=-50.
@@ -976,11 +971,7 @@ final class ResvgSuiteTests: XCTestCase {
         """.utf8)
     }
 
-    private func notoSansColumnOffset(size: Double, usingCoreText: Bool) -> Double {
-        if usingCoreText {
-            let font = CTFontCreateWithName("NotoSans-Regular" as CFString, size, nil)
-            return Double(CTFontGetAscent(font) - CTFontGetDescent(font)) / 2
-        }
+    private func notoSansColumnOffset(size: Double) -> Double {
         // The pinned font has ascender 1069 and descender -293 at 1000 units/em.
         return size * (1069.0 - 293.0) / 2000
     }
@@ -1512,7 +1503,7 @@ final class ResvgSuiteTests: XCTestCase {
 
     private func check(_ name: String, root: URL, referenceImagePath: String?, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
-                       checkEquivalence: Bool, usingCoreText: Bool, explicitBoldItalic: Bool,
+                       checkEquivalence: Bool, explicitBoldItalic: Bool,
                        appleCJKFonts: [URL]?,
                        filterAlphaProbes: [FilterAlphaProbe]) async throws -> [Result] {
         let url = root.appendingPathComponent("tests/" + name)
@@ -1566,7 +1557,7 @@ final class ResvgSuiteTests: XCTestCase {
             } else if [Self.coordinateAnchor, Self.negativeLetterSpacing, Self.negativeWordSpacing].contains(name) {
                 control = try positionedTextReference(data, name: name, resources: resources, text: text, actual: scene)
             } else {
-                control = try equivalentSVG(data, name: name, resources: resources, usingCoreText: usingCoreText,
+                control = try equivalentSVG(data, name: name, resources: resources,
                                             explicitBoldItalic: explicitBoldItalic)
             }
             let document = try SVGDocument(data: control,
@@ -1667,7 +1658,7 @@ final class ResvgSuiteTests: XCTestCase {
         XCTAssertNotEqual(requested.runs.first?.font, face)
     }
 
-    private func checkSupplementaryColorFont(_ text: SVGCoreTextProvider, renderer: MVGRenderer) async throws {
+    private func checkSupplementaryColorFont(_ text: SVGHarfBuzzProvider, renderer: MVGRenderer) async throws {
         let width = 220, height = 80
         let xml = """
         <svg width="\(width)" height="\(height)" font-size="20">
@@ -1750,8 +1741,6 @@ final class ResvgSuiteTests: XCTestCase {
         for file in try fm.contentsOfDirectory(at: root.appendingPathComponent("resources"), includingPropertiesForKeys: nil) {
             resources["resources/" + file.lastPathComponent] = SVGResource(bytes: try Data(contentsOf: file), revision: "pinned")
         }
-        var registered = [URL]()
-        defer { for font in registered { CTFontManagerUnregisterFontsForURL(font as CFURL, .process, nil) } }
         let formats: Set<String> = ["ttf", "otf", "ttc", "otc"]
         let suiteFonts = try fm.contentsOfDirectory(at: root.appendingPathComponent("fonts"), includingPropertiesForKeys: nil)
             .filter { formats.contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -1760,34 +1749,20 @@ final class ResvgSuiteTests: XCTestCase {
         let appleCJKFonts = selection.fontProfile == "apple-cjk" ? supplementalFonts : nil
         let explicitBoldItalic = selection.textBackend == "harfbuzz" && selection.fontProfile == "noto-bold-italic"
         let renderer = try MVGRenderer()
-        let text: any SVGTextProvider
-        if selection.textBackend == "harfbuzz" {
-            if selection.cases.contains(Self.fontShorthand),
-               explicitBoldItalic || selection.fontFiles?.isEmpty != false {
-                try checkHarfBuzzBoldItalic(files, hasRealFace: explicitBoldItalic)
-            }
-            if appleCJKFonts != nil, selection.equivalentCases?.contains(Self.japaneseFallback) == true {
-                try checkHarfBuzzJapaneseFallback(files)
-            }
-            text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [
-                "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono",
-                "system-ui": "Noto Sans"
-            ])
-        } else {
-            var supplementary = [URL]()
-            for font in files {
-                if CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil) { registered.append(font) }
-                else {
-                    supplementary.append(font)
-                    print("RESVG_FONT_UNAVAILABLE " + font.lastPathComponent)
-                }
-            }
-            let provider = try SVGCoreTextProvider(supplementaryFontFiles: supplementary)
-            if selection.equivalentCases?.contains(Self.emojis) == true,
-               supplementary.contains(where: { $0.lastPathComponent == "NotoColorEmoji.ttf" }) {
-                try await checkSupplementaryColorFont(provider, renderer: renderer)
-            }
-            text = provider
+        guard selection.textBackend == "harfbuzz" else { return XCTFail("Expected HarfBuzz manifest") }
+        if selection.cases.contains(Self.fontShorthand),
+           explicitBoldItalic || selection.fontFiles?.isEmpty != false {
+            try checkHarfBuzzBoldItalic(files, hasRealFace: explicitBoldItalic)
+        }
+        if appleCJKFonts != nil, selection.equivalentCases?.contains(Self.japaneseFallback) == true {
+            try checkHarfBuzzJapaneseFallback(files)
+        }
+        let text = try SVGHarfBuzzProvider(fontFiles: files, genericFamilies: [
+            "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono",
+            "system-ui": "Noto Sans"
+        ])
+        if selection.equivalentCases?.contains(Self.emojis) == true {
+            try await checkSupplementaryColorFont(text, renderer: renderer)
         }
         if selection.fontProfile == "suite-default", selection.equivalentCases?.contains(Self.verticalLength) == true {
             try await checkFontRelativeTextLengths(text, renderer: renderer)
@@ -1798,7 +1773,7 @@ final class ResvgSuiteTests: XCTestCase {
             let alphaProbes = selection.filterAlphaProbes?[name] ?? []
             let rows = try await check(name, root: root, referenceImagePath: selection.referenceImages?[name],
                                        resources: resources, renderer: renderer, text: text,
-                                       checkEquivalence: checkEquivalence, usingCoreText: selection.textBackend != "harfbuzz",
+                                       checkEquivalence: checkEquivalence,
                                        explicitBoldItalic: explicitBoldItalic,
                                        appleCJKFonts: appleCJKFonts,
                                        filterAlphaProbes: alphaProbes)

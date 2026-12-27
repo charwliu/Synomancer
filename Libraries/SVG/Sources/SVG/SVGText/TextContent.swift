@@ -479,7 +479,7 @@ private extension FontRequest {
 
 extension TextContent {
     /// Split at grapheme boundaries before shaping. Unicode R uses horizontal
-    /// metrics turned sideways. U, Tu and Tr request Core Text vertical forms.
+    /// metrics turned sideways. U, Tu and Tr request OpenType vertical forms.
     func splitVerticalRuns() throws {
         guard parts.contains(where: { $0.font.orientation != .horizontal }) else { return }
         let rotated = try NSRegularExpression(pattern: #"^\p{vo=R}"#)

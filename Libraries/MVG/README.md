@@ -87,7 +87,7 @@ let texture = try renderer.render(scene, width: 160, height: 120)
 let image = try VectorRenderer.snapshot(texture)
 ```
 
-坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:font:)` 获取单行 Core Text 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGMVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
+坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:request:fonts:)` 获取单行 HarfBuzz 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGMVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
 
 首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。VectorRenderer 同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
@@ -123,48 +123,44 @@ xcodebuild -scheme MVG -configuration Release -destination 'generic/platform=iOS
     -derivedDataPath "$PWD/.build/iOS" CODE_SIGNING_ALLOWED=NO build
 ```
 
-## Core Text 与字形图集
+## HarfBuzz 与 Metal 字形图集
 
-每个文档复用一个 `CoreTextFontProvider`。在持有 CTLine 的线程提取字形，传入从行基线到页面的完整变换。下例使用向下为正的页面坐标，输入为单色正文。
+用同一个字体目录解析字体请求。把塑形结果的字体租约交给录制器，确保可变字面和回退字形都能在重放时解析。
 
 ```swift
-import CoreText
-import struct GraphicsCore.TextBlob
-import struct GraphicsCore.ResourceTable
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
+import GraphicsCoreHB
 import MVG
 
-func recordText(_ line: CTLine, fonts: CoreTextFontProvider, bounds: Rect2D,
-                baseline: CGPoint) throws -> DisplayList {
-    let transform = Affine2D(a: 1, b: 0, c: 0, d: -1, tx: baseline.x, ty: baseline.y)
-    let text = try fonts.makeLayoutAdapter().extract(line, lineToUser: transform)
-    let lease = try fonts.snapshot(for: Set(text.shaped.runs.map(\.font)))
-    let table = try ResourceTable(scope: fonts.scope, images: [], fonts: lease, maxImageBytes: 0)
+func recordText(_ string: String, request: FontRequest, bounds: Rect2D,
+                baseline: Point2D) throws -> DisplayList {
+    let source = TextIndexMap(string)
+    let fonts = try HBSystemFonts.shared.fonts(for: string, families: request.descriptor.families,
+                                               languages: request.language.map { [$0] } ?? [])
+    let text = try fonts.shape(source.range(0..<string.utf8.count, in: .utf8), request: request)
+    let table = try ResourceTable(scope: fonts.scope, images: [], fonts: text.fonts, maxImageBytes: 0)
     let recorder = try MVGRecorder(bounds: bounds, resources: table)
-    let positioned = try TextBlob(drawingOnly: text.shaped.runs, fonts: lease)
-    try recorder.draw(text: positioned, paint: .init(fill: .solid(.init(0, 0, 0))))
+    try recorder.concat(.init(translationX: baseline.x, y: baseline.y))
+    try recorder.draw(text: text, paint: .init(fill: .solid(.init(0, 0, 0))))
     return try recorder.finish()
 }
 ```
 
-对 CTFrame 使用 `extract(_:frameToUser:)`，返回的 run 已包含行原点。将 `RenderRequest.text` 设为 `.atlas` 可按像素相位缓存覆盖率并在 Metal 批量绘制。`.outlines` 强制使用轮廓，`.automatic` 在缺少轮廓时可用字形位图。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。
+将 `RenderRequest.text` 设为 `.atlas` 可按像素相位缓存覆盖率并在 Metal 批量绘制。`.outlines` 强制使用轮廓，`.automatic` 在缺少轮廓时可用字形位图。图集支持普通混合的纯色填充，单字含留边最多 1024 × 1024 像素。大倍率、描边或渐变文字使用轮廓路径。
 
 ## 静态 SVG
 
-宿主添加本地包 SVG、MVG，链接 SVG、SVGSystemRenderer、MVG、SVGMVGRenderer。SVGDocument 接受静态 XML。宿主传入视口、资源和文字服务构建 SVGScene。单页客户端用 SVGMVGDocument 封存列表，直接录制可用 SVGRecorder.record(scene)。以下示例使用系统文字和图片服务，在 Metal 绘制。
+宿主添加本地包 SVG、MVG，链接 SVG、MVG、SVGMVGRenderer。SVGDocument 接受静态 XML。宿主传入视口、资源和文字服务构建 SVGScene。单页客户端用 SVGMVGDocument 封存列表，直接录制可用 SVGRecorder.record(scene)。以下示例使用 HarfBuzz 和图片解码服务，在 Metal 绘制。
 
 ```swift
 import Foundation
 import SVG
-import SVGSystemRenderer
 import MVG
 import SVGMVGRenderer
 
 func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
     let document = try SVGDocument(data: data, source: "art.svg", limits: SVGLimits())
-    let svg = try document.scene(viewport: .init(width: 800, height: 600), text: SVGCoreTextProvider())
-    let page = try SVGMVGDocument(scene: svg)
+    let page = try SVGMVGDocument(document: document, viewport: .init(width: 800, height: 600))
     let list = try await page.displayList()
     let scene = try await renderer.compile(list)
     let request = try RenderRequest(pageToPixels: .init(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0),

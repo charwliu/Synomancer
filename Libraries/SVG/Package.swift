@@ -16,11 +16,8 @@ let package = Package(
             "SVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], path: "Sources/SVGSystemRenderer"),
-        .target(name: "SVGSystemRenderer", dependencies: [
-            "SVGHBRenderer", "SVG", "GraphicsCore",
-            .product(name: "GraphicsCoreCT", package: "GraphicsCore"),
-            .product(name: "GraphicsCoreHB", package: "GraphicsCore")
-        ], path: "Sources/SVGSystemRendererCT"),
-        .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGSystemRenderer", "GraphicsCore", "CSS"], resources: [.copy("Fixtures")])
+        .target(name: "SVGSystemRenderer", dependencies: ["SVGHBRenderer"],
+                path: "Sources/SVGReference"),
+        .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGSystemRenderer", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore"), "CSS"], resources: [.copy("Fixtures")])
     ]
 )

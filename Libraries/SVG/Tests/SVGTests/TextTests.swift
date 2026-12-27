@@ -1,4 +1,5 @@
 import Foundation
+import GraphicsCoreHB
 import GraphicsCore
 @_spi(Testing) import SVG
 import SVGSystemRenderer
@@ -6,7 +7,7 @@ import XCTest
 
 @MainActor
 final class TextTests: XCTestCase {
-    private func scene(_ body: String, provider: any SVGTextProvider = SVGCoreTextProvider()) throws -> SVGScene {
+    private func scene(_ body: String, provider: any SVGTextProvider = SVGHarfBuzzProvider()) throws -> SVGScene {
         let xml = "<svg width='400' height='240'>\(body)</svg>"
         let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
         return try doc.scene(text: provider)
@@ -42,7 +43,7 @@ final class TextTests: XCTestCase {
         }
 
         func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
-            let layout = try SVGCoreTextProvider().layout(request)
+            let layout = try SVGHarfBuzzProvider().layout(request)
             return try SVGTextLayout(text: layout.text, geometry: Geometry(base: layout.geometry, providesSelection: providesSelection))
         }
     }
@@ -55,7 +56,7 @@ final class TextTests: XCTestCase {
         try checkAffineTextClipBox(singleRun: true, provider: SelectionProvider(providesSelection: false))
     }
 
-    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGCoreTextProvider()) throws {
+    private func checkAffineTextClipBox(singleRun: Bool, provider: any SVGTextProvider = SVGHarfBuzzProvider()) throws {
         // Relative offsets preserve one run and the first glyph advance. Both cells
         // fit inside the visible rectangle, unlike the empty corners of their union.
         for (matrix, x, y) in [("1 0 -1 1", 40, 40), (".8 .6 -.6 .8", 24, 32)] {
@@ -509,7 +510,7 @@ final class TextTests: XCTestCase {
 
             func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
                 XCTAssertEqual(request.font.language, expected)
-                return try SVGCoreTextProvider().layout(request)
+                return try SVGHarfBuzzProvider().layout(request)
             }
         }
 
@@ -541,8 +542,8 @@ final class TextTests: XCTestCase {
           systemLanguage="ru-RU" fill="red">X</tspan><tref requiredExtensions="urn:unsupported"/>B</text></svg>
         """
         let doc = try SVGDocument(data: Data(xml.utf8), source: "text.svg", limits: SVGLimits())
-        let english = try doc.scene(text: SVGCoreTextProvider(), preferredLanguages: ["en"])
-        let russian = try doc.scene(text: SVGCoreTextProvider(), preferredLanguages: ["ru"])
+        let english = try doc.scene(text: SVGHarfBuzzProvider(), preferredLanguages: ["en"])
+        let russian = try doc.scene(text: SVGHarfBuzzProvider(), preferredLanguages: ["ru"])
         XCTAssertEqual(layouts(english).first?.geometry.mapping.coverage.source.text, "AB")
         XCTAssertEqual(layouts(russian).first?.geometry.mapping.coverage.source.text, "AXB")
         XCTAssertEqual(english.hitTest(.init(x: 65, y: 24))?.text?.sources.first?.bounds, 1..<2)
@@ -587,7 +588,7 @@ final class TextTests: XCTestCase {
         </svg>
         """##
         let doc = try SVGDocument(data: Data(xml.utf8), source: "refs.svg", limits: SVGLimits())
-        let result = try doc.scene(text: SVGCoreTextProvider())
+        let result = try doc.scene(text: SVGHarfBuzzProvider())
         XCTAssertEqual(result.accessibility.map(\.label), ["XYZ"])
         for (index, x) in [15.0, 65, 105].enumerated() {
             XCTAssertEqual(result.hitTest(.init(x: x, y: 30))?.text?.sources.first?.bounds, index..<(index + 1))
@@ -606,7 +607,7 @@ final class TextTests: XCTestCase {
         <svg><g id="label">远<tspan>程</tspan><tref href="missing.svg#ignore"/></g><text id="tail">T</text></svg>
         """
         let resources = ["assets/words.svg": SVGResource(bytes: Data(source.utf8), revision: "1")]
-        let provider = SVGCoreTextProvider()
+        let provider = SVGHarfBuzzProvider()
         XCTAssertEqual(try doc.scene(resources: resources, text: provider).accessibility.map(\.label), ["远程-T"])
         XCTAssertEqual(try doc.scene(text: provider).accessibility.map(\.label), ["-"])
         let oversized = SVGResource(bytes: Data(repeating: 32, count: 513), revision: "2")
@@ -623,7 +624,7 @@ final class TextTests: XCTestCase {
         let refs = String(repeating: "<tref href='#source'/>", count: 4)
         let xml = "<svg><defs><text id='source'>\(spaces)</text></defs><text>\(refs)X</text></svg>"
         let doc = try SVGDocument(data: Data(xml.utf8), source: "refs.svg", limits: SVGLimits(visits: 64))
-        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+        XCTAssertThrowsError(try doc.scene(text: SVGHarfBuzzProvider())) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
     }
@@ -1078,7 +1079,7 @@ extension TextTests {
         XCTAssertFalse(result.definitions.isEmpty)
         XCTAssertNotNil(result.hitTest(.init(x: 26, y: 40)))
         let doc = try SVGDocument(data: Data("<svg>\(xml)</svg>".utf8), source: "", limits: SVGLimits(decodedPixels: 0))
-        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+        XCTAssertThrowsError(try doc.scene(text: SVGHarfBuzzProvider())) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
         }
     }
@@ -1088,7 +1089,10 @@ extension TextTests {
     func testScopeValidationAndGraphemeRecovery() throws {
         struct NewRegistryEachTime: SVGTextProvider {
             func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
-                try SVGCoreTextProvider().layout(request)
+                let file = try XCTUnwrap(HBSystemFonts.shared.files.first {
+                    $0.deletingPathExtension().lastPathComponent.lowercased() == "helvetica"
+                })
+                return try SVGHarfBuzzProvider(fontFiles: [file]).layout(request)
             }
         }
         XCTAssertThrowsError(try scene("<text>A<tspan>B</tspan></text>", provider: NewRegistryEachTime())) {
@@ -1457,7 +1461,7 @@ extension TextTests {
         XCTAssertEqual(paths.count, 4)
         let limits = try SVGLimits(inputBytes: 2048, pathElements: 16)
         let doc = try SVGDocument(data: Data("<svg>\(body)</svg>".utf8), source: "quota.svg", limits: limits)
-        XCTAssertThrowsError(try doc.scene(text: SVGCoreTextProvider())) {
+        XCTAssertThrowsError(try doc.scene(text: SVGHarfBuzzProvider())) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
         }
         XCTAssertThrowsError(try scene("<text><textPath path='M0 0H10M80 0H100' method='stretch'>A</textPath></text>"))
