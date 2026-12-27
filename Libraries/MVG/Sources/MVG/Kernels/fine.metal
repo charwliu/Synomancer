@@ -287,7 +287,14 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                               : unpack_unorm4x8_to_float(blend_spill[local_blend_start + i]);
                 }
 
-                float4 fg = rgba[i] * area[i] * end_clip.alpha;
+                // Match the premultiplied UNORM8 surface used by an offscreen
+                // source before applying group opacity. Keep clip coverage and
+                // floating-point output at their original precision.
+                float4 source = rgba[i];
+                if (!wide && end_clip.alpha < 1.0f && end_clip.blend == COMPOSE_SRC_OVER) {
+                    source = unpack_unorm4x8_to_float(pack_float_to_unorm4x8(source));
+                }
+                float4 fg = source * area[i] * end_clip.alpha;
                 // 处理特殊的亮度蒙版混合模式。
                 if (end_clip.blend == LUMINANCE_MASK_LAYER) {
                     if (area[i] == 0.0) {

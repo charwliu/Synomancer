@@ -1352,6 +1352,33 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testGroupOpacityQuantization() async throws {
+        // Full, 3/4 and 1/4 pixel coverage at half opacity, in premultiplied RGBA.
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for y in 8..<24 {
+            for x in 18...42 {
+                let alpha: UInt8 = x == 18 ? 96 : x == 42 ? 32 : 128
+                let i = 4 * (y * 64 + x)
+                expected[i + 2] = alpha
+                expected[i + 3] = alpha
+            }
+        }
+        for filtered in [false, true] {
+            let x = filtered ? "2.25" : "18.25"
+            let effect = filtered ? "filter='url(#shift)'" : ""
+            let drawing = try scene("""
+            <svg width="64" height="32">
+              <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+                <feOffset dx="16"/>
+              </filter>
+              <g opacity=".5"><rect x="\(x)" y="8" width="24" height="16" fill="blue" \(effect)/></g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "half-opacity-\(filtered)")
+            XCTAssertEqual(zip(pixels, expected).filter { $0 != $1 }.count, 0)
+        }
+    }
+
     func testInlineTextBackdrop() async throws {
         // An isolated span sees the first H, but not the blue rectangle outside it.
         for (input, color) in [("BackgroundImage", "lime"), ("BackgroundAlpha", "black")] {
@@ -1403,8 +1430,9 @@ final class ComparisonTests: XCTestCase {
         </svg>
         """)
         let output = try await compare(source, label: "inline-backdrop-opacity")
-        // Match the number of offscreen passes for exact Metal comparison.
-        // A direct vector edge and a filtered edge quantize at different steps.
+        let direct = try await compare(copy, label: "inline-copy-opacity")
+        XCTAssertEqual(zip(output, direct).filter { $0 != $1 }.count, 0)
+        XCTAssertEqual(direct[(6 * 96 + 57) * 4 + 3], 128)
         XCTAssertEqual(output[(6 * 96 + 54) * 4 + 3], 128)
         let explicitFilter = try scene("""
         <svg width="96" height="48">
