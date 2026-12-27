@@ -17,8 +17,8 @@ if [[ ${2:-} == --matched ]]; then
     cp "$books/Bench.otf" "$qa/Fixtures/"
     testName=testCaptureMatchedProse
 fi
-cat "$src/Review.swift" "$src/Host.swift" > "$qa/Host.swift"
-cat "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
+cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host.swift" > "$qa/Host.swift"
+cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
     ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device" build-for-testing
