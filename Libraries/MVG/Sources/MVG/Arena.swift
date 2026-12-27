@@ -29,7 +29,8 @@ struct Arena {
 
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
-        capacityHint: ScratchCapacity = .init(), antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
+        capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false,
+        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
     ) throws {
         let w = (width + 15) / 16
         let h = (height + 15) / 16
@@ -55,7 +56,9 @@ struct Arena {
         // and segment slots sit idle. Start at two slots per point beyond
         // 256k points. Doubling still reaches the original allocation.
         let dense = e.points.count > (1 << 19)
-        let capacity = e.points.count * (dense ? 1 : 4)
+        // PDF text already lives in the atlas. Most remaining coordinates
+        // are short line segments. Keep the full reservation on any retry.
+        let capacity = e.points.count * (dense || (compactPDF && growth == 1) ? 1 : 4)
         let lines = max(4096, capacity) * growth
         let bins = max(4096, paths * min(16, columns * rows)) * growth
         let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * growth)

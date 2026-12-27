@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import Metal
+import os
 import GraphicsCore
 import GraphicsCoreCG
 @_spi(PDFReplay) @_spi(PDFImage) import MVG
@@ -9,6 +11,38 @@ public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
 
 /// One immutable document revision per renderer. Page numbers start at one.
 public actor PDFMetalDocument {
+    // Device discovery is serialized on a background worker, never under
+    // the handoff lock. A failed discovery can be retried by a later open.
+    private static let device = OSAllocatedUnfairLock(initialState: nil as (any MTLDevice)?)
+    private static let standby = OSAllocatedUnfairLock(initialState: nil as Task<MVGRenderer, Error>?)
+
+    private static func makeDriver() -> Task<MVGRenderer, Error> {
+        Task.detached(priority: .userInitiated) {
+            let metal = try device.withLock { cached -> any MTLDevice in
+                if let cached { return cached }
+                guard let found = MTLCreateSystemDefaultDevice() else { throw MVGError.deviceMismatch }
+                cached = found
+                return found
+            }
+            try Task.checkCancellation()
+            let driver = try MVGRenderer(device: metal)
+            driver.startPDFQueue()
+            return driver
+        }
+    }
+
+    /// Start at backend selection, before PDFKit opens the file. Only one
+    /// unclaimed renderer may be retained. It has no document or page data.
+    public static func prewarm() {
+        standby.withLock { if $0 == nil { $0 = makeDriver() } }
+    }
+
+    package static func waitForPrewarm() async throws {
+        prewarm()
+        let task = standby.withLock { $0 }
+        if let task { try await task.value.waitForPDFPipelines() }
+    }
+
     private let document: CGPDFDocument
     private let startup: Task<MVGRenderer, Error>
     private let fonts = PageFontCache()
@@ -29,11 +63,9 @@ public actor PDFMetalDocument {
             throw PDFUnsupported("locked or invalid document")
         }
         document = doc
-        startup = Task.detached(priority: .userInitiated) {
-            let driver = try MVGRenderer()
-            try Task.checkCancellation()
-            driver.startPDFQueue()
-            return driver
+        startup = Self.standby.withLock { slot in
+            defer { slot = nil }
+            return slot ?? Self.makeDriver()
         }
     }
 
@@ -80,7 +112,7 @@ public actor PDFMetalDocument {
                 try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels), pixels: pixels)
             }
             try Task.checkCancellation()
-            scene = try await startup.value.compile(list)
+            scene = try await startup.value.compilePDF(list)
             try Task.checkCancellation()
         }
         let work = try await startup.value.prepare(scene, request: request)

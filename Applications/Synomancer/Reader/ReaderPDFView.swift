@@ -2121,7 +2121,8 @@ struct ReaderPDFView: View {
     private var pdfSurface: some View {
         let surface = platformPDFView
             #if canImport(PDFMVGRenderer)
-            .onChange(of: drawingBackend, initial: true) { _, choice in
+            .onChange(of: drawingBackend, initial: true) { prior, choice in
+                if prior != choice && choice == .mvg { PDFMetalDocument.prewarm() }
                 pdfView.usesPDFReplay = choice == .mvg
             }
             .overlay {
@@ -10166,6 +10167,9 @@ struct ReaderPDFView: View {
     }
 
     private func load(selectedBook: ReaderBook? = nil) {
+        #if canImport(PDFMVGRenderer)
+        if drawingBackend == .mvg { PDFMetalDocument.prewarm() }
+        #endif
         guard let value = PDFDocument(url: file) else { loadFailed = true; return }
         loadFailed = false
         document = value

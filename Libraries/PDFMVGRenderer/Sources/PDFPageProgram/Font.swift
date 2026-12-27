@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import GraphicsCore
 @_spi(PDFText) import GraphicsCoreHB
 
@@ -11,7 +12,8 @@ final class PageFont {
     let simple: Bool
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
-    var ids: [Int: Int]?
+    private var cffIDs: [UInt16: UInt16]?
+    private var cidMap: Data?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
     let metrics: FontMetrics
@@ -71,21 +73,20 @@ final class PageFont {
             let d = CGPDFStreamGetDictionary(s), name(d, "Subtype") == "CIDFontType0C"
         {
             var cff = CIDFont(data: try decoded(s))
-            (bytes, ids) = try cff.unpack()
+            (bytes, cffIDs) = try cff.unpack()
         } else {
             guard simple || name(font, "Subtype") == "CIDFontType2" else { throw PDFUnsupported("CID font format") }
             bytes = try decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
             if let s = stream(font, "CIDToGIDMap") {
                 let m = try decoded(s)
                 guard m.count <= 131072, m.count % 2 == 0 else { throw PDFUnsupported("CIDToGIDMap length") }
-                var indices = [Int: Int]()
-                for j in 0..<(m.count / 2) { indices[j] = Int(m[j * 2]) * 256 + Int(m[j * 2 + 1]) }
-                ids = indices
+                // A dense CID map already is a big-endian lookup table.
+                cidMap = m
             } else if has(font, "CIDToGIDMap"), name(font, "CIDToGIDMap") != "Identity" {
                 throw PDFUnsupported("CIDToGIDMap")
             }
         }
-        byteCount = bytes.count
+        byteCount = bytes.count + (cidMap?.count ?? 0)
         fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.
@@ -106,27 +107,104 @@ final class PageFont {
         }
     }
 
-    func glyph(_ code: Int, darken: Bool) throws -> (GlyphID, [PathElement2D]) {
+    func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?) throws -> (GlyphID, [PathElement2D]?) {
         // Both simple codes and Identity-H CIDs fit in the low 16 bits.
         let key = darken ? code | (1 << 16) : code
         if let result = outlines[key] { return result }
+        if let batch, let slot = batch.slots[key] {
+            batch.entries[slot].uses += 1
+            return (batch.entries[slot].glyph, nil)
+        }
         var scalar: Unicode.Scalar?
         if simple {
             guard widths[code] != nil else { throw PDFUnsupported("missing width") }
             scalar = try require(
                 String(data: Data([UInt8(code)]), encoding: encoding)?.unicodeScalars.first, "encoding")
         }
-        let index = try ids.map { try require($0[code], "unmapped CID") } ?? code
+        let index: Int
+        if let cidMap {
+            let offset = code * 2
+            guard offset + 1 < cidMap.count else { throw PDFUnsupported("unmapped CID") }
+            index = Int(cidMap[offset]) * 256 + Int(cidMap[offset + 1])
+        } else if let cffIDs {
+            index = Int(try require(cffIDs[UInt16(code)], "unmapped CID"))
+        } else {
+            index = code
+        }
         let glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))
+        if let batch {
+            batch.slots[key] = batch.entries.count
+            batch.entries.append(.init(key: key, glyph: glyph))
+            return (glyph, nil)
+        }
         let source = darken ? try require(darkened) : fonts
         let id = darken ? try require(darkFace) : face
         let outline = try require(source.outline(glyph, in: id), "glyph outline")
+        store(key, glyph, outline)
+        return (glyph, outline)
+    }
+
+    func store(_ key: Int, _ glyph: GlyphID, _ outline: [PathElement2D]) {
         let cost = outline.count * MemoryLayout<PathElement2D>.stride + 64
-        if outlineBytes + cost <= 2 << 20 {
+        if outlineBytes + cost <= 1 << 20, outlines[key] == nil {
             outlineBytes += cost
             outlines[key] = (glyph, outline)
         }
-        return (glyph, outline)
+    }
+}
+
+/// Deduplicate misses within a page, even when the cross-page cache is full.
+/// Workers share only an immutable HB face and glyph IDs. The interpreter
+/// owns all cache mutations and charges repeated glyphs individually.
+final class OutlineBatch {
+    struct Entry: Sendable {
+        let key: Int
+        let glyph: GlyphID
+        var uses = 1
+    }
+
+    let font: PageFont
+    let darken: Bool
+    var slots = [Int: Int]()
+    var entries = [Entry]()
+
+    init(_ font: PageFont, darken: Bool) {
+        self.font = font
+        self.darken = darken
+    }
+
+    func resolve(into paths: inout [GlyphID: [PathElement2D]], segments: inout Int) throws {
+        guard !entries.isEmpty else { return }
+        let source = darken ? try require(font.darkened) : font.fonts
+        let face = darken ? try require(font.darkFace) : font.face
+        let jobs = entries
+        typealias Chunk = Result<[[PathElement2D]], Error>
+        for start in stride(from: 0, to: jobs.count, by: 256) {
+            try Task.checkCancellation()
+            let count = min(256, jobs.count - start)
+            let lanes = min(8, max(1, count / 12))
+            let chunks = OSAllocatedUnfairLock(initialState: [Int: Chunk]())
+            DispatchQueue.concurrentPerform(iterations: lanes) { lane in
+                let lo = start + lane * count / lanes
+                let hi = start + (lane + 1) * count / lanes
+                let result = Chunk {
+                    try jobs[lo..<hi].map { try require(source.outline($0.glyph, in: face), "glyph outline") }
+                }
+                chunks.withLock { $0[lane] = result }
+            }
+            let results = chunks.withLock { $0 }
+            var index = start
+            for lane in 0..<lanes {
+                for outline in try require(results[lane]).get() {
+                    let entry = jobs[index]
+                    index += 1
+                    segments += outline.count * entry.uses
+                    guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
+                    paths[entry.glyph] = outline
+                    font.store(entry.key, entry.glyph, outline)
+                }
+            }
+        }
     }
 }
 

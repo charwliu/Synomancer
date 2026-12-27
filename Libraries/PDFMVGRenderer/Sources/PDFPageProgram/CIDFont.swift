@@ -10,7 +10,9 @@ struct CIDFont {
             throw PDFUnsupported("CFF offset")
         }
         defer { offset += length }
-        return data[offset..<(offset + length)].reduce(0) { $0 << 8 | Int($1) }
+        var result = 0
+        for i in offset..<(offset + length) { result = (result << 8) | Int(data[i]) }
+        return result
     }
     mutating func singleIndex() throws -> Range<Int> {
         guard try read(2) == 1 else { throw PDFUnsupported("CFF INDEX") }
@@ -21,7 +23,7 @@ struct CIDFont {
         defer { offset += length }
         return offset..<(offset + length)
     }
-    mutating func unpack() throws -> (Data, [Int: Int]) {
+    mutating func unpack() throws -> (Data, [UInt16: UInt16]) {
         guard try read() == 1 else { throw PDFUnsupported("CFF version") }
         offset = 2
         offset = try read()
@@ -61,14 +63,15 @@ struct CIDFont {
         offset = charset
         let format = try read()
         guard format <= 2, count > 0 else { throw PDFUnsupported("CFF range") }
-        var map = [0: 0]
+        var map: [UInt16: UInt16] = [0: 0]
+        map.reserveCapacity(count)
         while map.count < count {
             let first = try read(2)
             let left = format == 0 ? 0 : try read(format)
             guard first + left <= 65535, map.count + left < count else { throw PDFUnsupported("CFF range length") }
             for code in first...(first + left) {
-                guard map[code] == nil else { throw PDFUnsupported("duplicate CID") }
-                map[code] = map.count
+                guard map[UInt16(code)] == nil else { throw PDFUnsupported("duplicate CID") }
+                map[UInt16(code)] = UInt16(map.count)
             }
         }
         var out = Data(repeating: 0, count: 60)

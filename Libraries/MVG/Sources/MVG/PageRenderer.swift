@@ -108,15 +108,27 @@ public actor MVGRenderer {
         backend.startPDF()
     }
 
+    @_spi(PDFReplay) public func compilePDF(_ list: DisplayList) throws -> CompiledScene {
+        try compileList(list, pageLocal: true)
+    }
+
+    @_spi(PDFReplay) public func waitForPDFPipelines() throws {
+        _ = try Pipelines.pdf(device: backend.device, glyphOnly: false)
+    }
+
     @_spi(EBook) public nonisolated func startOutlineQueue() {
         backend.startOutlineQueue()
     }
 
     public func compile(_ list: DisplayList) async throws -> CompiledScene {
-        do { return try compiler.compile(list) }
+        try compileList(list, pageLocal: false)
+    }
+
+    private func compileList(_ list: DisplayList, pageLocal: Bool) throws -> CompiledScene {
+        do { return try compiler.compile(list, pageLocal: pageLocal) }
         catch MVGError.busy {
             trim()
-            return try compiler.compile(list)
+            return try compiler.compile(list, pageLocal: pageLocal)
         }
     }
 

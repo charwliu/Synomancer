@@ -38,6 +38,11 @@ import PDFMVGRenderer
         guard !pages.isEmpty, pages.allSatisfy({ $0 > 0 && $0 <= doc.numberOfPages }) else {
             throw PDFUnsupported("page list")
         }
+        if backend == .mvg, ProcessInfo.processInfo.environment["PDF_BENCH_PREWARM"] == "1" {
+            let warm = now()
+            try await PDFMetalDocument.waitForPrewarm()
+            print("prewarm", now() - warm)
+        }
         let start = now()
         let renderer = backend == .mvg ? try PDFMetalDocument(data: data) : nil
         print("setup", now() - start)

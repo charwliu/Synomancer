@@ -1,4 +1,7 @@
 import OSLog
+#if canImport(PDFMVGRenderer)
+import PDFMVGRenderer
+#endif
 import SwiftUI
 
 struct ReaderHandoffRequest: Identifiable {
@@ -387,6 +390,10 @@ struct ReaderBookView: View {
     }
 
     private func load(keepingEdition: Bool = false) async {
+        #if canImport(PDFMVGRenderer)
+        let prepareMetal = UserDefaults.standard.string(forKey: "reader.pdf.drawingBackend") == PDFDrawingBackend.mvg.rawValue
+        if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
+        #endif
         let expected = cloud.libraryRevision
         let keepOpen = keepingEdition && loadedRevision == expected && book?.format == .azw3
         if !keepOpen {
@@ -424,6 +431,9 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
+                #if canImport(PDFMVGRenderer)
+                if prepareMetal && target.format == .pdf { PDFMetalDocument.prewarm() }
+                #endif
                 if resolvedLibrary.opensExternalFile { return try await resolvedLibrary.originalForReading(target) }
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)

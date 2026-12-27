@@ -43,6 +43,7 @@ final class Interpreter {
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
     var outlines = PageOutlines()
+    var batches = [FontID: OutlineBatch]()
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
@@ -91,6 +92,14 @@ final class Interpreter {
             // Reuse that unique scope as the instance within this page.
             let instance = darken ? try require(font.darkFace).instance : font.fonts.scope
             let face = FontID(scope: scope, instance: instance)
+            let visible = state.visible && state.size != 0 && state.horizontal != 0
+            let batch: OutlineBatch?
+            if visible, scale != nil, !font.simple {
+                if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
+                batch = batches[face]
+            } else {
+                batch = nil
+            }
             let toPage = text.concatenating(state.ctm)
             let linear = Affine2D(a: basis.a, b: basis.b, c: basis.c, d: basis.d, tx: 0, ty: 0)
             var ink = [PositionedGlyph]()
@@ -102,8 +111,8 @@ final class Interpreter {
                     guard bytes.count % step == 0 else { throw PDFUnsupported("CID length") }
                     for i in stride(from: 0, to: bytes.count, by: step) {
                         let code = font.simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
-                        let (id, outline) = try font.glyph(code, darken: darken)
-                        segments += outline.count
+                        let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
+                        segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                         if glyphs.count % 256 == 0 { try Task.checkCancellation() }
                         let t = CGAffineTransform(
@@ -116,8 +125,8 @@ final class Interpreter {
                         let advance =
                             (font.widths[code] ?? font.defaultWidth) * state.size / 1000 + state.spacing
                             + (step == 1 && code == 32 ? state.word : 0)
-                        if state.visible && !outline.isEmpty && state.size != 0 && state.horizontal != 0 {
-                            outlines.paths[face, default: [:]][id] = outline
+                        if visible && outline?.isEmpty != true {
+                            if let outline { outlines.paths[face, default: [:]][id] = outline }
                             // Quantize only the raster origin in absolute page pixels.
                             // Never feed it into TJ advancement, selection or tile origins.
                             var position = Point2D(x: t.tx, y: t.ty)

@@ -37,10 +37,11 @@ final class PagePlan: Sendable {
     let outlines: [GlyphKey: RecordedPath]
 
     init(pool: ResourcePool, list: DisplayList, recording: Recording, children: [UUID: PagePlan],
-         outlines: [GlyphKey: RecordedPath]) throws {
+         outlines: [GlyphKey: RecordedPath], pageLocal: Bool) throws {
         id = list.id
         commandCount = list.commandCount
-        spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines)
+        spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines,
+                                   pageLocal: pageLocal)
         var bytes = MemoryLayout<SpatialIndex>.stride + spatial.storageBytes
         bytes += children.capacity * MemoryLayout<(UUID, PagePlan)>.stride
         bytes += outlines.capacity * MemoryLayout<(GlyphKey, RecordedPath)>.stride
@@ -65,12 +66,12 @@ struct Compiler {
     private var recent: [UUID] = []
     private(set) var compilationCount = 0
 
-    mutating func compile(_ list: DisplayList) throws -> CompiledScene {
+    mutating func compile(_ list: DisplayList, pageLocal: Bool = false) throws -> CompiledScene {
         var local = [UUID: PagePlan]()
         var visiting = Set<UUID>()
         // Publish the new subplans and LRU order together only after the root succeeds.
         var pending = self
-        let plan = try pending.build(list, local: &local, visiting: &visiting)
+        let plan = try pending.build(list, local: &local, visiting: &visiting, pageLocal: pageLocal)
         try Task.checkCancellation()
         let built = pending.compilationCount - compilationCount
         MVGFrameTrace.current?.reuse(compiled: built, plans: local.count - built)
@@ -79,7 +80,7 @@ struct Compiler {
     }
 
     private mutating func build(_ list: DisplayList, local: inout [UUID: PagePlan],
-                                visiting: inout Set<UUID>) throws -> PagePlan {
+                                visiting: inout Set<UUID>, pageLocal: Bool = false) throws -> PagePlan {
         try Task.checkCancellation()
         if let plan = local[list.id] { return plan }
         if let plan = cache[list.id] {
@@ -109,7 +110,8 @@ struct Compiler {
             }
         }
         try Task.checkCancellation()
-        let plan = try PagePlan(pool: pool, list: list, recording: recording, children: children, outlines: outlines)
+        let plan = try PagePlan(pool: pool, list: list, recording: recording, children: children, outlines: outlines,
+                                pageLocal: pageLocal)
         local[list.id] = plan
         compilationCount += 1
         if recent.count >= 16 { cache.removeValue(forKey: recent.removeFirst()) }

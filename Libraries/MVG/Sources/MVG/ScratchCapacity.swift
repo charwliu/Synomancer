@@ -22,6 +22,14 @@ struct ScratchCapacity: Sendable {
             wide = e.wide
         }
 
+        // A PDF page commonly has paper, a background image, text and
+        // nested clips. Decorative paths can cover more tiles than their
+        // count suggests. Cap speculation at three extra page layers.
+        var pdfTiles: Int {
+            let layers = min(draws - clips / 2, depth + 3 + min(3, draws / 128))
+            return columns * rows * layers
+        }
+
         var estimate: ScratchCapacity {
             guard depth > 0 else { return .init() }
             // A nested viewport typically covers the active clip chain, paper

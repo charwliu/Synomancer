@@ -83,12 +83,20 @@ extension Interpreter {
                 // The default Decode maps each 8-bit component to itself.
                 try withExtendedLifetime(samples) {
                     let bytes = try require(CFDataGetBytePtr(samples), "image samples")
-                    if !has(d, "Decode") {
+                    if !has(d, "Decode"), channels == 3 {
+                        try rgba.withUnsafeMutableBytes { ptr in
+                            var input = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: bytes),
+                                height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 3)
+                            var output = vImage_Buffer(data: ptr.baseAddress, height: input.height,
+                                width: input.width, rowBytes: w * 4)
+                            guard vImageConvert_RGB888toRGBA8888(&input, nil, 255, &output, false, 0) == kvImageNoError
+                            else { throw PDFUnsupported("RGB expansion") }
+                        }
+                    } else if !has(d, "Decode") {
                         for i in 0..<(w * h) {
-                            let j = i * channels
-                            rgba[4 * i] = bytes[j]
-                            rgba[4 * i + 1] = bytes[channels == 1 ? j : j + 1]
-                            rgba[4 * i + 2] = bytes[j + channels - 1]
+                            rgba[4 * i] = bytes[i]
+                            rgba[4 * i + 1] = bytes[i]
+                            rgba[4 * i + 2] = bytes[i]
                         }
                     } else {
                         for i in 0..<(w * h) {

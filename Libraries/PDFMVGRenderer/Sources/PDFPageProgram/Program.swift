@@ -89,8 +89,24 @@ public struct PageProgram: Sendable {
         if has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry)
         }
+        for (face, batch) in engine.batches {
+            try batch.resolve(into: &engine.outlines.paths[face, default: [:]], segments: &engine.segments)
+        }
         spans = engine.spans
-        commands = engine.commands
+        // A deferred empty outline (usually a space) advances the text
+        // matrix but must not introduce a draw or break an atlas group.
+        let emptyFaces = Set(engine.batches.keys.filter { face in
+            engine.outlines.paths[face]?.values.contains(where: { $0.isEmpty }) == true
+        })
+        commands = try emptyFaces.isEmpty ? engine.commands : engine.commands.compactMap { command in
+            guard case .text(let run, let paint) = command, emptyFaces.contains(run.font),
+                  let paths = engine.outlines.paths[run.font] else { return command }
+            let glyphs = run.glyphs.filter { paths[$0.id]?.isEmpty != true }
+            if glyphs.isEmpty { return nil }
+            if glyphs.count == run.glyphs.count { return command }
+            return .text(try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: glyphs,
+                                      orientation: run.orientation, runToUser: run.runToUser), paint)
+        }
         glyphs = engine.glyphs
         resources = try ResourceTable(
             scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: 64 << 20)

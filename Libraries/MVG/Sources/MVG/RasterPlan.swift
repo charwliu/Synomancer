@@ -95,9 +95,9 @@ struct RasterBatch: Sendable {
     let target: Int
     let rect: PixelRect
 
-    func arena(growth: Int, capacityHint: ScratchCapacity = .init()) throws -> Arena {
+    func arena(growth: Int, capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false) throws -> Arena {
         try Arena(encoding, width: rect.width, height: rect.height, background: background,
-                  growth: growth, capacityHint: capacityHint, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y)
+                  growth: growth, capacityHint: capacityHint, compactPDF: compactPDF, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y)
     }
 }
 

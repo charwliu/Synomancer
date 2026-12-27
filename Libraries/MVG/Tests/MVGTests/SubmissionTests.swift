@@ -9,7 +9,7 @@ import enum GraphicsCore.PathElement2D
 import CoreGraphics
 import Metal
 import XCTest
-@testable import MVG
+@_spi(PDFReplay) @testable import MVG
 
 private func options(_ size: Int = 32) -> RenderOptions {
     let rect = PixelRect(x: 0, y: 0, width: size, height: size)
@@ -121,6 +121,23 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         await expect(.capacityExceeded) {
             _ = try await renderer.render(makeList(256, count: 17), options: options(256))
         }
+    }
+
+    func testPDFCoverReservesEnoughTilesOnFirstSubmission() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 32 << 20, inFlight: 1, maxRetries: 0))
+        // Full-page clip, paper, background and foreground need four tile layers.
+        let list = try makeList(640, count: 3)
+        let compiled = try await renderer.compilePDF(list)
+        let request = try RenderRequest.pdfPage(pageToPixels: .identity,
+                                               region: .init(x: 0, y: 0, width: 640, height: 640))
+        let prepared = try await renderer.prepare(compiled, request: request)
+        let batch = try XCTUnwrap(prepared.work.plan.batches.first)
+        let shape = ScratchCapacity.Shape(batch)
+        XCTAssertEqual(shape.pdfTiles, 4 * 40 * 40)
+        XCTAssertLessThan(shape.estimate.tiles, shape.pdfTiles)
+        let output = try await renderer.submit(prepared).result()
+        XCTAssertEqual(pixels(output.texture)[320 * 640 + 320], 0xffffffff)
     }
 
     func testNestedClipEstimateHonorsTightBudget() async throws {

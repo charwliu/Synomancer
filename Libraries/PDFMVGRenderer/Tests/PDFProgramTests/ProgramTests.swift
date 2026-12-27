@@ -7,7 +7,7 @@ import XCTest
 
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = "", rgb: Bool = false
+    mask: String = "", rgb: Bool = false, cid: Bool = false
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -20,7 +20,9 @@ private func fixture(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
         stream(content),
         stream(form, "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [1 0 0 1 8 10]"),
-        "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
+        cid
+        ? "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 /DW 600 /FontDescriptor << /FontFile2 7 0 R >> >>] >>"
+        : "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
         stream(encoded, "/Filter /ASCIIHexDecode"),
         stream(
             rgb ? "123456ABCDEF>" : "00FF>",
@@ -47,6 +49,33 @@ private func program(_ data: Data) throws -> PageProgram {
 
 final class ProgramTests: XCTestCase {
     #if os(macOS)
+        func testCIDBatchMatchesSerialGlyphsAcrossChunksAndCacheHits() throws {
+            let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
+            let codes = (1...300).map { String(format: "%04X", $0) }.joined()
+            let data = fixture("BT /F 10 Tf 10 40 Td <\(codes)\(codes)> Tj 3 Tr <0024> Tj ET",
+                               font: try Data(contentsOf: url), cid: true)
+            let pdf = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(pdf.page(at: 1))
+            let geometry = try PageGeometry(page)
+            let reference = try PageProgram(page: page, geometry: geometry)
+            let cache = PageFontCache()
+            func drawn(_ program: PageProgram) -> [UInt32] {
+                program.commands.flatMap { command -> [UInt32] in
+                    guard case .text(let run, _) = command else { return [] }
+                    return run.glyphs.map { $0.id.value }
+                }
+            }
+            XCTAssertEqual(reference.glyphs.count, 601)
+            XCTAssertFalse(drawn(reference).isEmpty)
+            for _ in 0..<2 {
+                let page = try PageProgram(page: page, geometry: geometry, cache: cache, pixels: geometry.size)
+                XCTAssertEqual(page.glyphs.map(\.code), reference.glyphs.map(\.code))
+                XCTAssertEqual(page.glyphs.map(\.transform), reference.glyphs.map(\.transform))
+                XCTAssertEqual(drawn(page), drawn(reference))
+            }
+        }
+
         func testEmbeddedAdvancesAndInvisibleText() throws {
             let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
             guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
@@ -189,6 +218,9 @@ final class ProgramTests: XCTestCase {
     }
 
     @MainActor func testConcurrentDocumentStartupAndDirectOutput() async throws {
+        PDFMetalDocument.prewarm()
+        PDFMetalDocument.prewarm()
+        try await PDFMetalDocument.waitForPrewarm()
         let red = try PDFMetalDocument(data: fixture("1 0 0 rg 8 10 80 60 re f"))
         let blue = try PDFMetalDocument(data: fixture("0 0 1 rg 8 10 80 60 re f"))
         let size = CGSize(width: 80, height: 60)
@@ -196,6 +228,7 @@ final class ProgramTests: XCTestCase {
         async let right = blue.render(page: 1, pixels: size)
         let (a, b) = try await (left, right)
         XCTAssertFalse(a.texture === b.texture)
+        XCTAssertTrue(a.texture.device === b.texture.device)
         func sample(_ tile: PDFReplayTile) -> [UInt8] {
             let t = tile.texture
             XCTAssertEqual(t.pixelFormat, .bgra8Unorm)

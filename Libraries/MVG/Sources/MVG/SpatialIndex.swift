@@ -66,7 +66,7 @@ struct SpatialIndex: Sendable {
     private var hasText = false
     private(set) var textGroups = [Int]()
 
-    init(bounds: Rect2D, commands: [Command], outlines: [GlyphKey: RecordedPath]) throws {
+    init(bounds: Rect2D, commands: [Command], outlines: [GlyphKey: RecordedPath], pageLocal: Bool = false) throws {
         var enclosing = -1
         var clip = bounds
         var saved = [Rect2D]()
@@ -120,6 +120,9 @@ struct SpatialIndex: Sendable {
         }
         guard enclosing < 0 else { throw MVGError.invalidState }
         textGroups = groups
+        // A short PDF text page is usually queried once at full size. Keep
+        // its leaves in paint order and avoid building a median-split tree.
+        if pageLocal && hasText && leaves.count <= 4096 && parents.count <= 4096 { return }
         if !leaves.isEmpty { _ = try build(leaves.indices) }
     }
 
@@ -172,6 +175,21 @@ struct SpatialIndex: Sendable {
     }
 
     func query(_ rect: Rect2D) throws -> ReplaySelection {
+        if nodes.isEmpty && !leaves.isEmpty {
+            var visible = [Bool](repeating: false, count: parents.count)
+            var glyphs = [Int: [Int]]()
+            for leaf in leaves where leaf.bounds.intersects(rect) {
+                if let glyph = leaf.glyph { glyphs[leaf.command, default: []].append(glyph) }
+                var index = leaf.command
+                while index >= 0 && !visible[index] {
+                    visible[index] = true
+                    if let end = ends[index] { visible[end] = true }
+                    index = parents[index]
+                }
+            }
+            return ReplaySelection(commands: visible.indices.filter { visible[$0] },
+                                   glyphs: glyphs, testedLeaves: leaves.count)
+        }
         // A whole-page map query visits almost every leaf. Emit command
         // order directly instead of hashing and sorting tens of thousands of IDs.
         if parents.count >= 1024, !hasText, ends.isEmpty,

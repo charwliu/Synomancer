@@ -101,8 +101,11 @@ struct AllocationPlan {
         var scratch = [Arena]()
         var tables = [Surface]()
         for batch in plan.batches {
-            let estimate = history?.capacity(for: .init(batch)) ?? .init()
-            let arena = try batch.arena(growth: growth, capacityHint: estimate)
+            let shape = ScratchCapacity.Shape(batch)
+            var estimate = history?.capacity(for: shape) ?? .init()
+            let pdf = directPDF && history != nil
+            if pdf { estimate.tiles = max(estimate.tiles, shape.pdfTiles) }
+            let arena = try batch.arena(growth: growth, capacityHint: estimate, compactPDF: pdf)
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
             let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
             try add(pageAlignedAllocation(bytes))

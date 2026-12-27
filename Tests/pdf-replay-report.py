@@ -9,6 +9,7 @@ for folder in sorted(Path(sys.argv[1]).glob("*.pdf/[12]")):
     baseline = {}
     for backend in ("quartz", "mvg"):
         rows = {}
+        prewarm = None
         setup = None
         first = None
         for line in (folder / (backend + ".log")).read_text().splitlines():
@@ -18,6 +19,8 @@ for folder in sorted(Path(sys.argv[1]).glob("*.pdf/[12]")):
                 if first is None:
                     first = float(fields[4])
             else:
+                if fields[0] == "prewarm":
+                    prewarm = float(fields[1])
                 if fields[0] == "setup":
                     setup = float(fields[1])
                 print(backend, line)
@@ -25,6 +28,8 @@ for folder in sorted(Path(sys.argv[1]).glob("*.pdf/[12]")):
         # intervals together regardless of where the renderer waits for it.
         if setup is not None and first is not None:
             print(backend, "setup + first successful draw ms", round(setup + first, 3))
+            if prewarm is not None:
+                print(backend, "prewarm + setup + first successful draw ms", round(prewarm + setup + first, 3))
         if backend == "quartz":
             baseline = rows
     matched = sorted(baseline.keys() & rows.keys())
