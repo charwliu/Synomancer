@@ -1,9 +1,7 @@
 import Foundation
 import GraphicsCoreHB
-import CoreGraphics
 import EBookStyles
 import GraphicsCore
-import GraphicsCoreCG
 
 extension EBookMathLayout {
     private static func mathInk(_ color: RGBColor) -> SRGBA {
@@ -19,16 +17,16 @@ extension EBookMathLayout {
     /**
      * @brief 在指定基线原点与缩放倍率下将公式绘制到图形上下文中。
      *
-     * @param context 目标 Core Graphics 绘制上下文（需使用 Y 轴向下的坐标系）。
+     * @param context 目标 `BookCanvas` 绘制上下文（需使用 Y 轴向下的坐标系）。
      * @param baseline 公式基线左端点的绘制原点。
      * @param scale 整体缩放因子，默认为 `1`。
      */
-    public func draw(in context: CGContext, baseline: CGPoint, scale: CGFloat = 1) {
+    package func draw(in context: any BookCanvas, baseline: Point2D, scale: Double = 1) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: baseline.x, y: baseline.y)
         context.scaleBy(x: scale, y: scale)
-        guard let color = try? GraphicsCG.color(color) else { return }
+        let color = RGBColor(color)
         context.setFillColor(color)
         context.setStrokeColor(color)
         for item in drawing { draw(item, in: context) }
@@ -40,18 +38,18 @@ extension EBookMathLayout {
      * @param item 待绘制的图元。
      * @param context 当前图形上下文。
      */
-    private func draw(_ item: Drawing, in context: CGContext) {
+    private func draw(_ item: Drawing, in context: any BookCanvas) {
         switch item {
         case let .shaped(line, baseline): EBookHBText.draw(line, at: baseline, in: context)
         case .rule(let rect):
-            if let box = try? GraphicsCG.rect(rect) { context.fill(box) }
+            context.fill(rect)
         case let .stroke(points, thickness):
             guard let first = points.first else { return }
             context.beginPath()
-            context.move(to: CGPoint(x: first.x, y: first.y))
-            for point in points.dropFirst() { context.addLine(to: CGPoint(x: point.x, y: point.y)) }
+            context.move(to: Point2D(x: first.x, y: first.y))
+            for point in points.dropFirst() { context.addLine(to: Point2D(x: point.x, y: point.y)) }
             context.setLineWidth(thickness)
-            context.setLineJoin(.round)
+            context.roundJoins()
             context.strokePath()
         case let .group(items, offset):
             context.saveGState()
@@ -59,7 +57,7 @@ extension EBookMathLayout {
             for child in items { draw(child, in: context) }
             context.restoreGState()
         case let .transform(items, transform):
-            guard let map = try? GraphicsCG.transform(transform) else { return }
+            let map = transform
             context.saveGState()
             context.concatenate(map)
             for child in items { draw(child, in: context) }

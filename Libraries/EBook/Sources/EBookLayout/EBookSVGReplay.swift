@@ -1,19 +1,18 @@
+import Foundation
 /**
  * @file EBookSVGReplay.swift
  * @brief 定义静态 SVG 矢量场景的构建、路径转换及同步重放任务局部回调。
  */
 
-import CoreGraphics
 import GraphicsCore
-import GraphicsCoreCG
 @_spi(EBook) import SVG
 
 /**
  * @brief 管理单次同步页面绘制（含嵌套表格与内联图像）作用域内的共享 `SVGScene` 重放与构建。
  */
 package enum EBookSVGReplay {
-    /// @brief 将 `SVGScene` 绘制到目标 Core Graphics 上下文的回调类型。
-    package typealias Draw = @Sendable (SVGScene, CGContext) throws -> Void
+    /// @brief 将 `SVGScene` 绘制到目标 `BookCanvas` 上下文的回调类型。
+    package typealias Draw = @Sendable (SVGScene, any BookCanvas) throws -> Void
 
     /// @brief 绑定到当前同步页面绘制任务局部作用域的 SVG 重放回调；未设置时回退到原生路径。
     @TaskLocal package static var draw: Draw?
@@ -22,10 +21,10 @@ package enum EBookSVGReplay {
      * @brief 使用当前任务局部的 `draw` 回调重放给定的 `SVGScene`。
      *
      * @param scene 待重放的共享矢量场景；为 `nil` 时直接返回 `false`。
-     * @param context 目标 Core Graphics 绘制上下文。
+     * @param context 目标 `BookCanvas` 绘制上下文。
      * @return 成功重放或因任务取消中止时返回 `true`；无回调、无场景或后端准备失败需回退时返回 `false`。
      */
-    static func replay(_ scene: SVGScene?, in context: CGContext) -> Bool {
+    static func replay(_ scene: SVGScene?, in context: any BookCanvas) -> Bool {
         guard let scene, let draw else { return false }
         do {
             try draw(scene, context)
@@ -51,7 +50,7 @@ package enum EBookSVGReplay {
     }
 
     /**
-     * @brief 将 SVG `d` 路径数据字符串解析并转换为 Core Graphics `BookPath`。
+     * @brief 将 SVG `d` 路径数据字符串解析并转换为 `BookPath`。
      *
      * @param data SVG 路径数据文本。
      * @return 转换生成的 `BookPath`。

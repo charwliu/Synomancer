@@ -1,3 +1,4 @@
+import class GraphicsCore.RasterPixels
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.RGBColor
 @testable import PDF
@@ -16594,7 +16595,7 @@ struct ReaderLibraryTests {
         let blocks = spread.accessibilityBlocks(onPage: 0, in: .init(origin: .zero, size: spread.pages[0].size))
         precondition(blocks.map(\.label) == ["Text before the illustration.", "Balance sheet"]
                      && blocks.last?.id == .followingIllustration(1))
-        let decoded = await preview?.load()
+        let decoded = await preview?.load()?.systemImage
         precondition(decoded?.width == 80 && decoded?.height == 160)
         precondition(spread.hit(at: point.bookPoint, onPage: 0) == nil)
         let continuation = spread.followingContinuation!
@@ -17450,7 +17451,7 @@ struct ReaderLibraryTests {
         bitmap.setFillColor(CGColor(gray: 0.99, alpha: 1))
         bitmap.fill(CGRect(x: 5, y: 3, width: 1, height: 1))
         let original = bitmap.makeImage()!
-        let themed = EBookLayout.withTransparentWhiteBackground(original)
+        let themed = EBookLayout.withTransparentWhiteBackground(RasterPixels(systemImage: original)!).systemImage!
 
         func centerRow(_ image: CGImage) -> [[UInt8]] {
             bitmap.clear(bounds)
@@ -17502,7 +17503,7 @@ struct ReaderLibraryTests {
         precondition(paper.edge == paper.paper && paper.edge != light.edge)
         precondition(paper.gray == light.gray && paper.center == paper.paper && light.center == [255, 255, 255])
         precondition(dark.paper != light.paper && dark.edge == light.edge && dark.center == light.center && dark.gray == light.gray)
-        let preview = await paper.preview.load()!
+        let preview = await paper.preview.load()!.systemImage!
         precondition(centerRow(preview) == sourcePixels)
         print("EPUB body image replaces white only in the paper theme and its preview preserves the source")
     }
@@ -35890,7 +35891,7 @@ struct ReaderLibraryTests {
             let image = layout.imagePreview(at: point(150,76).bookPoint, onPage: 0)
             precondition(image?.reference.path == imagePath)
             if mode == .actualSize {
-                let preview = await image?.load()
+                let preview = await image?.load()?.systemImage
                 precondition(preview?.width == 2048 && preview?.height == 1024)
             }
             precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "wide")!) != nil)
@@ -36058,8 +36059,8 @@ struct ReaderLibraryTests {
             precondition(layout.graphicalLink(at: project(60, 60).bookPoint, onPage: 0) == target)
             precondition(layout.graphicalLink(at: project(60, 30).bookPoint, onPage: 0) == nil)
             precondition(layout.graphicalLink(at: project(50, 318).bookPoint, onPage: 0) == nil)
-            let rasterPreview = await layout.imagePreview(at: project(60, 60).bookPoint, onPage: 0)?.load()
-            let vectorPreview = await layout.imagePreview(at: project(514, 55).bookPoint, onPage: 0)?.load()
+            let rasterPreview = await layout.imagePreview(at: project(60, 60).bookPoint, onPage: 0)?.load()?.systemImage
+            let vectorPreview = await layout.imagePreview(at: project(514, 55).bookPoint, onPage: 0)?.load()?.systemImage
             precondition(rasterPreview?.width == 16 && vectorPreview != nil)
             precondition(layout.imagePreview(at: project(50, 175).bookPoint, onPage: 0) == nil)
             precondition(layout.imagePreview(at: project(50, 240).bookPoint, onPage: 0) == nil)
@@ -36443,7 +36444,7 @@ struct ReaderLibraryTests {
             precondition(layout.visibleText(onPage: 0).contains("Atlas image views"))
             if let preview = layout.imagePreview(at: point(205, 75).bookPoint, onPage: 0) {
                 precondition(preview.reference.fragment == "mountains")
-                guard let image = await preview.load() else { preconditionFailure("SVG view preview failed") }
+                guard let image = await preview.load()?.systemImage else { preconditionFailure("SVG view preview failed") }
                 precondition(image.width == image.height)
                 let bitmap = FormulaBitmap.make(size: .init(width: 10, height: 10), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
                 bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 10, height: 10))
@@ -36778,7 +36779,7 @@ struct ReaderLibraryTests {
             check(77, 287, color: [0, 255, 0])
             let preview = layout.imagePreview(at: point(80, 57).bookPoint, onPage: 0)!
             precondition(preview.reference == reference && preview.description == "Green illustration")
-            let image = await preview.load()
+            let image = await preview.load()?.systemImage
             precondition(image != nil)
             let target = layout.fixedGraphicPoint(for: chapter.element(withFragment: "primary")!)!
             precondition(abs(target.x - 84.0 / 600) < 0.01 && abs(target.y - 57.0 / 420) < 0.01)
@@ -36967,7 +36968,7 @@ struct ReaderLibraryTests {
         }
         let tap = CGPoint(x: artwork.x + 133, y: artwork.y + 36)
         precondition(layout.graphicalLink(at: tap.bookPoint, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
-        let preview = await layout.imagePreview(at: tap.bookPoint, onPage: 0)?.load()
+        let preview = await layout.imagePreview(at: tap.bookPoint, onPage: 0)?.load()?.systemImage
         let bitmap = preview!
         let previewData = bitmap.dataProvider!.data!
         let bytes = CFDataGetBytePtr(previewData)!

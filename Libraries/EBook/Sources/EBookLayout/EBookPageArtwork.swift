@@ -1,8 +1,6 @@
-import CoreGraphics
 import EBookStyles
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 import SVG
 
 package struct EBookPageArtwork: Sendable {
@@ -168,23 +166,20 @@ package struct EBookPageArtwork: Sendable {
             commands.append(.image(id, rect))
         }
 
-        mutating func image(_ source: CGImage, request: EBookDecodedImages.Request) throws -> ImageID {
+        mutating func image(_ source: RasterPixels, request: EBookDecodedImages.Request) throws -> ImageID {
             if let existing = images[request] { return existing.id }
             try Task.checkCancellation()
             guard source.width > 0, source.height > 0,
                   source.width <= remainingImageBytes / 4 / source.height,
-                  let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let bitmap = CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8,
-                                         bytesPerRow: source.width * 4, space: space, bitmapInfo: Self.rgbaBitmapInfo),
-                  let data = bitmap.data else { throw ArtworkError.capacity }
-            let byteCount = source.width * source.height * 4
-            bitmap.draw(source, in: Rect2D(x: 0, y: 0, width: Double(source.width), height: Double(source.height)))
+                  source.space == .sRGB, !source.isMask else { throw ArtworkError.capacity }
+            let byteCount = source.bytesPerRow * source.height
+            guard byteCount <= remainingImageBytes else { throw ArtworkError.capacity }
             try Task.checkCancellation()
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
             images[request] = try ImageResource(id: id, width: source.width, height: source.height,
-                                                rowBytes: source.width * 4, format: .premultipliedRGBA8,
+                                                rowBytes: source.bytesPerRow, format: .premultipliedRGBA8,
                                                 space: .sRGB, orientation: .up,
-                                                bytes: Array(UnsafeRawBufferPointer(start: data, count: byteCount)))
+                                                bytes: Array(source.bytes.prefix(byteCount)))
             remainingImageBytes -= byteCount
             return id
         }
@@ -196,8 +191,7 @@ package struct EBookPageArtwork: Sendable {
                                     body: body, commands: commands, resources: resources, hits: hits)
         }
 
-        private static let rgbaBitmapInfo =
-            CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+
     }
 
     package enum ArtworkError: Error { case unsupported, capacity }

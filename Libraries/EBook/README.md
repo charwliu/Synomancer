@@ -19,12 +19,18 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 正文和固定页统一使用 GraphicsCoreHB。调用 `try SystemPageRenderer().pdfData(for: layout)` 可导出章节 PDF。Metal 与 Core Graphics 共用分页、字形和命中几何。
 
+公开几何参数使用 GraphicsCore 的 `Point2D`、`Size2D`、`Rect2D` 和 `Affine2D`。正文和 CSS 颜色使用 `RGBColor`，图像缓存使用 `RasterPixels`。需要系统图像或颜色时，导入 `EBookSystemRenderer`，使用 `systemImage` 和 `systemColor` 转换。SVG 预览和 PDF 导出也由该模块提供。
+
+独立构建通过 CBookRaster 解码 PNG、JPEG、GIF 和 BMP。该模块内置 [stb_image 2.30](Sources/CBookRaster/stb_image.h)，许可文本保留在文件末尾。解码器读取 JPEG 的 EXIF 方向，缩略图使用预乘 RGBA，暂不转换嵌入的 ICC 配置。Reader 宿主另用 `SystemRaster` 处理 WebP、TIFF 等格式。
+
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 
 ```sh
 swift build --product EBookLayoutDynamic
 Tests/verify-hb-layout.sh release
 Tests/verify-hb-renderers.sh release
+swift test --scratch-path .build/unified -c release
+bash Tests/audit-graphics-dependencies.sh
 ```
 
 绘制验证需要 Metal 设备和 Poppler 的 `pdftotext`，逐页比较系统绘制与 Metal 默认字形位置量化模式，检查 PDF 页数和页面尺寸，并验证中文、阿拉伯语整词和曲线路径文字的提取。HB 轮廓图集在两个轴上都按 1/4 设备像素取整，单轴误差最多为 1/8 像素。传入 `quantizeHB: false` 可保留精确位置。

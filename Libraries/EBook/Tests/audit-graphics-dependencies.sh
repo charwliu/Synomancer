@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 bin=${EBOOK_BIN_DIR:-.build/unified/release}
 pattern='CoreGraphics|GraphicsCore(CG|HBCG)|So[0-9]+CG[A-Z]|_k?CG[A-Z]'
 failure=0
-for module in BookCompression PublicationCore EPUBCore KindleCore KindleMOBI KindleKF8 EBookStyles \
+for module in CBookRaster BookCompression PublicationCore EPUBCore KindleCore KindleMOBI KindleKF8 EBookStyles \
               EBookRenderer EBookMVGRenderer GraphicsCore GraphicsCoreHB SwiftMathCore CSS SVG SVGHBText EBook EBookLayout MVG SVGMVGRenderer; do
     symbols=$(nm -u "$bin/$module.o")
     count=$(awk -v re="$pattern" '$0 ~ re {seen[$0]=1} END {print length(seen)}' <<< "$symbols")
@@ -19,11 +19,16 @@ for module in BookCompression PublicationCore EPUBCore KindleCore KindleMOBI Kin
         failure=1
     fi
 done
-binary="$bin/libEBookLayoutDynamic.dylib"
-links=$(otool -L "$binary")
-if grep -E 'CoreGraphics' <<< "$links"; then
-    echo 'Layout still links Core Graphics.' >&2
-    failure=1
-fi
-if grep -E 'CoreText' <<< "$links"; then failure=1; fi
+for binary in "$bin/libEBookLayoutDynamic.dylib" "$bin/HBLayoutProbe"; do
+    links=$(otool -L "$binary")
+    if grep -E 'CoreGraphics|CoreText' <<< "$links"; then
+        echo "$binary still links a platform graphics framework." >&2
+        failure=1
+    fi
+    symbols=$(nm -u "$binary")
+    if grep -E "$pattern|CoreText|GraphicsCoreCT|_k?CT[A-Z]" <<< "$symbols"; then
+        echo "$binary still contains platform graphics references." >&2
+        failure=1
+    fi
+done
 exit "$failure"

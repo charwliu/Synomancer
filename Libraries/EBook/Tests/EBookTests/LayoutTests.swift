@@ -1,5 +1,5 @@
 @_spi(Reader) import EBookRenderer
-@_spi(Reader) import EBookSystemRenderer
+@testable @_spi(Reader) import EBookSystemRenderer
 @_spi(Reader) import EBookMVGRenderer
 @testable import EBookLayout
 import Metal
@@ -4154,7 +4154,8 @@ private final class SceneProbe: @unchecked Sendable {
     private var recorded: [SVGScene] = []
     var scenes: [SVGScene] { lock.withLock { recorded } }
 
-    func render(_ scene: SVGScene, in context: CGContext) throws {
+    func render(_ scene: SVGScene, in canvas: any BookCanvas) throws {
+        guard let context = (canvas as? SystemCanvas)?.raw else { throw SVGError.unsupported("canvas") }
         try SVGSystemRenderer.draw(scene, in: context)
         lock.withLock { recorded.append(scene) }
     }
@@ -4214,7 +4215,7 @@ extension LayoutTests {
         EBookSVGReplay.$draw.withValue(probe.render) {
             for width in [100, 200, 100] {
                 XCTAssertTrue(images.draw(.init(path: "art.svg"), in: .init(x: 10, y: 20, width: Double(width), height: 100),
-                                          context: context, svgImageElement: false))
+                                          context: SystemCanvas(context), svgImageElement: false))
             }
         }
         XCTAssertEqual(probe.scenes.map { $0.bounds.size.width }, [100, 200, 100])
@@ -4272,11 +4273,11 @@ extension LayoutTests {
             let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
             EBookSVGReplay.$draw.withValue(probe.render) {
                 XCTAssertTrue(images.draw(.init(path: "same.svg"), in: .init(x: 0, y: 0, width: 200, height: 100),
-                                          context: context, svgImageElement: false))
+                                          context: SystemCanvas(context), svgImageElement: false))
                 XCTAssertEqual(bytes[20 * 960 + 20 * 4 + (color == "red" ? 0 : 2)], 255)
                 XCTAssertTrue(images.draw(.init(path: "same.svg", fragment: "right"),
                                           in: .init(x: 0, y: 0, width: 100, height: 100),
-                                          context: context, svgImageElement: false))
+                                          context: SystemCanvas(context), svgImageElement: false))
                 XCTAssertEqual(bytes[20 * 960 + 20 * 4 + 1], 255)
             }
         }
@@ -4923,7 +4924,7 @@ extension LayoutTests {
         func reopen() throws -> EBookTextPageSnapshot {
             let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
             let chapter = try book.chapter(at: 0)
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: .init()))
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: .init(viewport: size.bookSize, appearance: .init()))
             let range = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: "office opens at dawn.")))
             return try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, selection: range), pixelsPerPoint: 2))
         }
@@ -4990,4 +4991,23 @@ extension Point2D {
 }
 extension Size2D {
     var platformSize: CGSize { .init(width: width, height: height) }
+}
+
+extension LayoutTests {
+    func testPortableRasterDecodingAndWhiteReplacement() throws {
+        // Two pixels, opaque white and half-transparent red.
+        let data = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4DwIMDA0AHmsFfJfpfoQAAAAASUVORK5CYII="))
+        let info = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: nil))
+        XCTAssertEqual(info.size, .init(width: 2, height: 1))
+        XCTAssertNil(info.pixels)
+        XCTAssertNil(LayoutBook.decodeBookRaster(data, format: .jpeg, maxSize: 2))
+        XCTAssertNil(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 0))
+        XCTAssertNil(LayoutBook.decodeBookRaster(data.prefix(8), format: .png, maxSize: 1))
+        let source = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 2)?.pixels)
+        let themed = EBookLayout.withTransparentWhiteBackground(source)
+        XCTAssertEqual(Array(themed.bytes), [0, 0, 0, 0, 128, 0, 0, 128])
+        XCTAssertEqual(Array(source.bytes), [255, 255, 255, 255, 128, 0, 0, 128])
+        let small = try XCTUnwrap(LayoutBook.decodeBookRaster(data, format: .png, maxSize: 1)?.pixels)
+        XCTAssertEqual(Array(small.bytes), [192, 128, 128, 192])
+    }
 }

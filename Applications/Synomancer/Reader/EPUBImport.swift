@@ -1,3 +1,4 @@
+import EBookSystemRenderer
 import EBookLayout
 import CoreGraphics
 import Foundation
@@ -43,9 +44,9 @@ enum EPUBImport {
 
     private static func preview(_ reference: EBookReference, in package: EPUBPackage) -> Data? {
         if package.isSVGImage(reference) {
-            return EBookSVGImages(publication: package).preview(reference,
+            let pixels = EBookSVGImages(publication: package).preview(reference,
                 fitting: ReaderPublicationMetadata.maximumCoverSize.bookSize, background: .init(gray: 1, alpha: 1))
-                .flatMap(ReaderPublicationMetadata.encodeCoverPreview)
+            return pixels?.systemImage.flatMap(ReaderPublicationMetadata.encodeCoverPreview)
         }
         if let document = package.resources.values.first(where: {
             $0.reference?.path == reference.path && ["application/xhtml+xml", "text/html"].contains($0.mediaType)

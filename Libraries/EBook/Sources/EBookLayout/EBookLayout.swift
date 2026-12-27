@@ -1,16 +1,14 @@
+import class GraphicsCore.RasterPixels
 import struct GraphicsCore.RGBColor
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Size2D
 /**
  * @file EBookLayout.swift
- * @brief 电子书章节排版引擎，负责分页、图文混排、固定版式、命中测试、选区几何、无障碍块生成与 Core Graphics 绘制。
+ * @brief 电子书章节排版引擎，负责分页、图文混排、固定版式、命中测试、选区几何、无障碍块生成与 `BookCanvas` 绘制。
  */
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
-import ImageIO
-import UniformTypeIdentifiers
 import Foundation
 @_spi(Rendering) import struct GraphicsCore.PathMeasure
 import struct GraphicsCore.Affine2D
@@ -19,7 +17,6 @@ import struct GraphicsCore.FontID
 import struct GraphicsCore.SRGBA
 import struct GraphicsCore.TextBlob
 import class GraphicsCore.TextIndexMap
-import GraphicsCoreCG
 import GraphicsCoreHB
 import os
 
@@ -53,8 +50,8 @@ public final class EBookDecodedImages: Sendable {
      * @note `NSCache` 本身支持跨线程的查找、插入与自动淘汰。
      */
     private final class Storage: @unchecked Sendable {
-        /// @brief 按请求键缓存的 `CGImage` 表。
-        let images = NSCache<NSString, CGImage>()
+        /// @brief 按请求键缓存的 `RasterPixels` 表。
+        let images = NSCache<NSString, RasterPixels>()
 
         /**
          * @brief 初始化缓存并设置 48 MB 的总内存开销上限。
@@ -75,9 +72,9 @@ public final class EBookDecodedImages: Sendable {
      *
      * @param request 插图解码请求（包含资源引用、目标尺寸上限及是否去白底）。
      * @param package 提供原始图像数据的出版物对象。
-     * @return 解码后的 `CGImage`；若资源不可读或解码失败则返回 `nil`。
+     * @return 解码后的 `RasterPixels`；若资源不可读或解码失败则返回 `nil`。
      */
-    public func image(_ request: Request, in package: any LayoutPublication) -> CGImage? {
+    public func image(_ request: Request, in package: any LayoutPublication) -> RasterPixels? {
         let key = "\(request.reference.path):\(request.maxSize):\(request.removesWhite)" as NSString
         if let cached = storage.images.object(forKey: key) { return cached }
         guard let decoded = EBookLayout.decodedImage(request.reference, in: package,
@@ -209,7 +206,7 @@ public final class EBookChapterOpenings: Sendable {
  *
  * 负责将章节内容排版为分页或连续滚动页面，支持横排/竖排及混排、表格分页与行内表格、
  * 浮动插图与跨栏插图、数学公式、注音（Ruby）、纵中横（Tate-chu-yoko）及固定版式（Fixed Layout / SVG）。
- * 同时提供坐标命中测试、选区与高亮几何计算、无障碍朗读块构建以及 Core Graphics 绘制能力。
+ * 同时提供坐标命中测试、选区与高亮几何计算、无障碍朗读块构建以及 `BookCanvas` 绘制能力。
  *
  * @note 所有公开几何坐标均以逻辑点（pt）为单位，原点位于页面左上角，Y 轴向下递增。
  */
@@ -474,7 +471,7 @@ public final class EBookLayout {
             let value = horizontal ? point.y : point.x
             guard scale.isFinite, scale != 0, value.isFinite else { return self }
             // Resolve half-pixel ties in the same reading-space direction
-            // on a flipped Quartz canvas and a top-down Metal surface.
+            // on a flipped system canvas and a top-down Metal surface.
             let target = scale < 0 ? ceil(value - 0.5) : floor(value + 0.5)
             let delta = (target - value) / scale
             guard delta != 0, delta.isFinite else { return self }
@@ -872,19 +869,7 @@ public final class EBookLayout {
         /// @brief 插图的替代文本或无障碍说明。
         public let description: String
         /// @brief 提供图像原始数据的出版物引用。
-        fileprivate let package: any LayoutPublication
-
-        /**
-         * @brief 在并发执行器上异步解码并返回高分辨率预览位图（最大边长 4096 像素）。
-         *
-         * @return 解码或渲染后的 `CGImage`；失败时返回 `nil`。
-         */
-        @concurrent public func load() async -> CGImage? {
-            if package.isSVGImage(reference) {
-                return EBookSVGImages(publication: package).preview(reference)
-            }
-            return EBookLayout.decodedImage(reference, in: package, maxSize: 4096)
-        }
+        package let package: any LayoutPublication
     }
 
     /**
@@ -893,33 +878,31 @@ public final class EBookLayout {
      * @param image 原始位图。
      * @return 处理后的透明背景位图；若未发现近白像素、任务被取消或上下文创建失败则返回原图。
      */
-    public nonisolated static func withTransparentWhiteBackground(_ image: CGImage) -> CGImage {
+    public nonisolated static func withTransparentWhiteBackground(_ image: RasterPixels) -> RasterPixels {
         let width = image.width
         let height = image.height
-        let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
-        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                     bytesPerRow: width * 4, space: colorSpace, bitmapInfo: format),
-              let data = bitmap.data else { return image }
-        bitmap.draw(image, in: Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)))
-        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
-
+        guard !image.isMask else { return image }
+        var bytes = image.bytes
         var removedWhite = false
         for row in 0..<height {
             if Task.isCancelled { return image }
-            let rowBytes = bytes.advanced(by: row * bitmap.bytesPerRow)
-            for column in 0..<width {
-                let pixel = rowBytes.advanced(by: column * 4)
-                let alpha = pixel[3]
-                // Round the 250/255 white threshold up for premultiplied RGB.
-                let white = UInt8((Int(alpha) * 250 + 254) / 255)
-                if alpha > 0, pixel[0] >= white, pixel[1] >= white, pixel[2] >= white {
-                    pixel.update(repeating: 0, count: 4)
-                    removedWhite = true
+            let stride = image.bytesPerRow
+            bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+                let rowBytes = raw.baseAddress!.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self)
+                for column in 0..<width {
+                    let pixel = rowBytes.advanced(by: column * 4)
+                    let alpha = pixel[3]
+                    let white = UInt8((Int(alpha) * 250 + 254) / 255)
+                    if alpha > 0, pixel[0] >= white, pixel[1] >= white, pixel[2] >= white {
+                        pixel.update(repeating: 0, count: 4)
+                        removedWhite = true
+                    }
                 }
             }
         }
-        return removedWhite ? bitmap.makeImage() ?? image : image
+        guard removedWhite else { return image }
+        return RasterPixels(width: width, height: height, bytesPerRow: image.bytesPerRow,
+                            space: image.space, bytes: bytes) ?? image
     }
 
     /**
@@ -3245,10 +3228,10 @@ public final class EBookLayout {
      * @param index 页面零基索引。
      * @param table 是否按独立表格局部坐标系填充。
      * @param underline 是否按下划线样式而非整块选区样式填充。
-     * @param context 原点位于左上角、Y 轴向下的目标 Core Graphics 上下文。
+     * @param context 原点位于左上角、Y 轴向下的目标 `BookCanvas` 上下文。
      */
     package func fillRange(_ range: Range<Int>, onPage index: Int, table: Bool, underline: Bool,
-                           in context: CGContext) {
+                           in context: any BookCanvas) {
         // Selection paths may be warped, clipped or local to a scrollable table.
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= chapter.text.length else { return }
         if let fixed = pages[index].fixedDrawing {
@@ -3280,10 +3263,10 @@ public final class EBookLayout {
      * @brief 若目标页为固定版式页，将其全部图层内容绘制到指定图形上下文中。
      *
      * @param index 页面零基索引。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      * @return 目标页包含固定版式内容并完成绘制时返回 `true`，否则返回 `false`。
      */
-    package func drawFixedContent(onPage index: Int, in context: CGContext) -> Bool {
+    package func drawFixedContent(onPage index: Int, in context: any BookCanvas) -> Bool {
         guard let fixed = pages[index].fixedDrawing else { return false }
         drawFixed(fixed, in: context)
         return true
@@ -3612,9 +3595,9 @@ public final class EBookLayout {
      *
      * @param index 页面零基索引。
      * @param following 为 `true` 时绘制尾页吸纳的后续插图，为 `false` 时绘制纯图页主图像。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    package func drawPageImage(onPage index: Int, following: Bool, in context: CGContext) {
+    package func drawPageImage(onPage index: Int, following: Bool, in context: any BookCanvas) {
         let page = pages[index]
         if let image = following ? page.followingIllustration?.placement : page.image {
             drawImage(image, in: context)
@@ -3626,9 +3609,9 @@ public final class EBookLayout {
      *
      * @param reference 插图资源引用。
      * @param rect 目标绘制矩形。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    package func drawIllustration(_ reference: EBookReference, in rect: Rect2D, context: CGContext) {
+    package func drawIllustration(_ reference: EBookReference, in rect: Rect2D, context: any BookCanvas) {
         drawImage(.init(reference: reference, rect: rect), in: context)
     }
 
@@ -3636,9 +3619,9 @@ public final class EBookLayout {
      * @brief 绘制表格分片中与当前裁切区域相交的所有单元格文本、公式、注音与行内插图。
      *
      * @param fragment 待绘制的表格分片。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: CGContext, screen: Bool = false) {
+    package func drawTableText(_ fragment: EBookTableLayout.Fragment, in context: any BookCanvas, screen: Bool = false) {
         let visible = context.bookClip
         for cell in fragment.cells where cell.rect.intersects(visible) {
             for line in cell.lines {
@@ -3715,7 +3698,7 @@ public final class EBookLayout {
         }
     }
 
-    package func drawFlowBoxes(onPage index: Int, in context: CGContext) {
+    package func drawFlowBoxes(onPage index: Int, in context: any BookCanvas) {
         for fragment in flowBoxFragments(onPage: index) {
             if let background = fragment.background {
                 context.setFillColor(background)
@@ -3734,9 +3717,9 @@ public final class EBookLayout {
      *
      * @param column 待绘制的文本栏。
      * @param pageHeight 所属页面或表格分片的高度（用于 绘制 Y 轴翻转）。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    package func drawColumn(_ column: Column, pageHeight: Double, in context: CGContext, screen: Bool = false) {
+    package func drawColumn(_ column: Column, pageHeight: Double, in context: any BookCanvas, screen: Bool = false) {
         let pixels = screen ? context.bookMatrix : nil
         drawText(column, pageHeight: pageHeight, in: context, screenTransform: pixels)
         guard text.hasInlineDrawings else { return }
@@ -3850,12 +3833,12 @@ public final class EBookLayout {
      * @brief 按指定缩放比例绘制单个嵌入式公式（原生数学矢量或回退图像），坐标原点位于公式外框左上角。
      *
      * @param item 待绘制的嵌入式公式模型。
-     * @param context 已平移旋转就绪的目标 Core Graphics 上下文。
+     * @param context 已平移旋转就绪的目标 `BookCanvas` 上下文。
      * @param scale 绘制缩放因子。
      */
-    package func drawFormulaFragment(_ item: EmbeddedFormula, in context: CGContext, scale: Double) {
+    package func drawFormulaFragment(_ item: EmbeddedFormula, in context: any BookCanvas, scale: Double) {
         switch item.drawing {
-        case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
+        case .math(let math): math.draw(in: context, baseline: Point2D(x: 0, y: item.ascent * scale), scale: scale)
         case .image(let reference):
             let size = Size2D(width: item.width * scale, height: item.size.height * scale)
             drawImage(.init(reference: reference, rect: Rect2D(origin: .zero, size: size)), in: context, followsTheme: false)
@@ -3866,9 +3849,9 @@ public final class EBookLayout {
      * @brief 填充固定版式白纸底色并按作者图层顺序渲染文本层与图像层。
      *
      * @param fixed 固定版式绘制上下文。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    private func drawFixed(_ fixed: FixedDrawing, in context: CGContext) {
+    private func drawFixed(_ fixed: FixedDrawing, in context: any BookCanvas) {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: fixed.rect)
@@ -3979,9 +3962,9 @@ public final class EBookLayout {
      * @brief 在图形上下文中按纵中横的横向压缩比例绘制组合文本行。
      *
      * @param placement 纵中横定位信息。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    private func drawCombinedText(_ placement: CombinedPlacement, in context: CGContext) {
+    private func drawCombinedText(_ placement: CombinedPlacement, in context: any BookCanvas) {
         let group = placement.item.group
         context.saveGState()
         defer { context.restoreGState() }
@@ -3995,9 +3978,9 @@ public final class EBookLayout {
      *
      * @param note 注音定位与缩放信息。
      * @param mode 所在行的书写方向模式。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    private func drawRuby(_ note: RubyPlacement, mode: EBookWritingMode, in context: CGContext) {
+    private func drawRuby(_ note: RubyPlacement, mode: EBookWritingMode, in context: any BookCanvas) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: note.baseline.x, y: note.baseline.y)
@@ -4010,9 +3993,9 @@ public final class EBookLayout {
      *
      * @param column 待绘制的文本栏。
      * @param pageHeight 所属页面或表格分片的高度。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    private func drawText(_ column: Column, pageHeight: Double, in context: CGContext, screenTransform: Affine2D?) {
+    private func drawText(_ column: Column, pageHeight: Double, in context: any BookCanvas, screenTransform: Affine2D?) {
         if column.lines.first?.hb != nil {
             context.saveGState()
             defer { context.restoreGState() }
@@ -4029,13 +4012,13 @@ public final class EBookLayout {
      * @brief 绘制单个插图（自动分派 SVG 矢量绘制或带缓存的位图解码绘制，并按纸张主题去白底）。
      *
      * @param placement 插图资源引用与目标绘制矩形。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      * @param decodeSize 可选的显式解码参考边长；为 `nil` 时取目标矩形长边。
      * @param followsTheme 是否随纸张主题执行白底透明化处理，默认为 `true`。
      * @param svgImageElement 是否处于 SVG `<image>` 元素语义下绘制，默认为 `false`。
      * @param sampling 位图采样与插值策略，默认为 `.auto`。
      */
-    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: Double? = nil,
+    private func drawImage(_ placement: ImagePlacement, in context: any BookCanvas, decodeSize: Double? = nil,
                            followsTheme: Bool = true, svgImageElement: Bool = false,
                            sampling: EBookImageSampling = .auto) {
         guard imageDimensions[placement.reference] != .pending else { return }
@@ -5055,23 +5038,7 @@ public final class EBookLayout {
      * @throws PublicationReadError 读取底层数据失败时抛出。
      */
     static func rasterSize(_ reference: EBookReference, in package: any LayoutPublication) throws -> Size2D? {
-        guard let source = try imageSource(reference, in: package) else { return nil }
-        return rasterSize(of: source)
-    }
-
-    /**
-     * @brief 从 `CGImageSource` 元数据提取合法范围内的光栅尺寸（单边 `1...32768`、总像素不超过 3200 万，并按 EXIF 5–8 旋转对调宽高）。
-     *
-     * @param source ImageIO 图像源对象。
-     * @return 合法的逻辑尺寸；缺失属性或超出安全阈值时返回 `nil`。
-     */
-    private static func rasterSize(of source: CGImageSource) -> Size2D? {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 32_000_000 else { return nil }
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? Size2D(width: Double(height), height: Double(width)) : Size2D(width: Double(width), height: Double(height))
+        try package.raster(reference, maxSize: nil)?.size
     }
 
     /**
@@ -5089,67 +5056,27 @@ public final class EBookLayout {
     }
 
     /**
-     * @brief 从出版物加载指定图像字节流并创建不自动缓存的 `CGImageSource`（对内联 data URI 校验格式与完整性）。
-     *
-     * @param reference 图像资源引用。
-     * @param package 所属出版物对象。
-     * @return 有效的 `CGImageSource`；数据缺失或内联格式校验不通过时返回 `nil`。
-     * @throws PublicationReadError 读取图像数据失败时抛出。
-     */
-    private static func imageSource(_ reference: EBookReference, in package: any LayoutPublication) throws -> CGImageSource? {
-        guard let data = try package.imageData(for: reference),
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-        else { return nil }
-        if let inline = reference.inlineImage {
-            guard CGImageSourceGetType(source) as String? == inline.format.imageType.identifier,
-                  CGImageSourceGetStatus(source) == .statusComplete else { return nil }
-        }
-        return source
-    }
-
-    /**
-     * @brief 按最大边长限制将出版物中的光栅图像解码为带方向变换的 `CGImage` 缩略图。
+     * @brief 按最大边长限制将出版物中的光栅图像解码为带方向变换的 `RasterPixels` 缩略图。
      *
      * @param reference 图像资源引用。
      * @param package 所属出版物对象。
      * @param maxSize 解码允许的最大像素边长。
-     * @return 解码后的 `CGImage`；加载或解码失败时返回 `nil`。
+     * @return 解码后的 `RasterPixels`；加载或解码失败时返回 `nil`。
      */
-    nonisolated static func decodedImage(_ reference: EBookReference, in package: any LayoutPublication,
-                                         maxSize: Int) -> CGImage? {
-        guard let source = try? imageSource(reference, in: package),
-              reference.inlineImage == nil || rasterSize(of: source) != nil else { return nil }
-        return thumbnail(source, maxSize: maxSize)
+    package nonisolated static func decodedImage(_ reference: EBookReference, in package: any LayoutPublication,
+                                         maxSize: Int) -> RasterPixels? {
+        try? package.raster(reference, maxSize: maxSize)?.pixels
     }
 
     /**
-     * @brief 校验指定引用是否指向一张可被 ImageIO 完整解码且尺寸合规的独立光栅图像。
+     * @brief 校验指定引用是否指向一张可被 图像解码器 完整解码且尺寸合规的独立光栅图像。
      *
      * @param reference 待验证的图像资源引用。
      * @param package 所属出版物对象。
      * @return 可正常解码时返回 `true`，否则返回 `false`。
      */
     public static func isDecodableRasterImage(_ reference: EBookReference, in package: any LayoutPublication) -> Bool {
-        guard reference.fragment == nil, let source = try? imageSource(reference, in: package),
-              let identifier = CGImageSourceGetType(source) as String?, UTType(identifier)?.conforms(to: .image) == true,
-              CGImageSourceGetStatus(source) == .statusComplete, rasterSize(of: source) != nil else { return false }
-        return thumbnail(source, maxSize: 1) != nil
-    }
-
-    /**
-     * @brief 使用 ImageIO 从图像源立即解码指定最大像素边长且应用 EXIF 方向变换的缩略图。
-     *
-     * @param source ImageIO 图像源。
-     * @param maxSize 最大像素边长。
-     * @return 生成的 `CGImage`；解码失败时返回 `nil`。
-     */
-    private static func thumbnail(_ source: CGImageSource, maxSize: Int) -> CGImage? {
-        CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxSize
-        ] as CFDictionary)
+        reference.fragment == nil && (try? package.raster(reference, maxSize: 1)?.pixels) != nil
     }
 
     /**
@@ -6801,7 +6728,7 @@ extension EBookLayout.Line {
 }
 
 extension EBookLayout.Line {
-    func drawEmbeddedText(in context: CGContext) {
+    func drawEmbeddedText(in context: any BookCanvas) {
         if let hb { EBookHBText.draw(hb, at: baseline, in: context) }
     }
 }

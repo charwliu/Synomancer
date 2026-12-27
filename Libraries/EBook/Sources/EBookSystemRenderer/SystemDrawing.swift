@@ -43,12 +43,12 @@ extension EBookLayout {
             drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch, screen: screen)
             return
         }
-        if drawFixedContent(onPage: index, in: context) {
+        if drawFixedContent(onPage: index, in: SystemCanvas(context)) {
             drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
             drawRubyMatch(rubyMatch, page: index, in: context)
             return
         }
-        drawFlowBoxes(onPage: index, in: context)
+        drawFlowBoxes(onPage: index, in: SystemCanvas(context))
         for table in page.inlineTables {
             context.saveGState()
             context.clip(to: table.frame.cg)
@@ -56,12 +56,12 @@ extension EBookLayout {
             drawTableGrid(table.fragment, in: context)
             context.restoreGState()
         }
-        for image in page.floatingImages { drawIllustration(image.reference, in: image.rect, context: context) }
+        for image in page.floatingImages { drawIllustration(image.reference, in: image.rect, context: SystemCanvas(context)) }
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
-        drawPageImage(onPage: index, following: false, in: context)
-        for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context, screen: screen) }
-        for image in page.spanningImages { drawIllustration(image.reference, in: image.rect, context: context) }
-        drawPageImage(onPage: index, following: true, in: context)
+        drawPageImage(onPage: index, following: false, in: SystemCanvas(context))
+        for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: SystemCanvas(context), screen: screen) }
+        for image in page.spanningImages { drawIllustration(image.reference, in: image.rect, context: SystemCanvas(context)) }
+        drawPageImage(onPage: index, following: true, in: SystemCanvas(context))
         drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
@@ -79,11 +79,11 @@ extension EBookLayout {
         for highlight in highlights {
             let underline = highlight.style == .underline
             context.setFillColor(highlight.ink)
-            fillRange(highlight.range, onPage: index, table: table, underline: underline, in: context)
+            fillRange(highlight.range, onPage: index, table: table, underline: underline, in: SystemCanvas(context))
         }
         if let selection {
             context.setFillColor(LayoutDecoration.selectionInk)
-            fillRange(selection, onPage: index, table: table, underline: false, in: context)
+            fillRange(selection, onPage: index, table: table, underline: false, in: SystemCanvas(context))
         }
     }
 
@@ -103,7 +103,7 @@ extension EBookLayout {
         defer { context.restoreGState() }
         drawTableGrid(table.fragment, in: context)
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights, table: true)
-        drawTableText(table.fragment, in: context, screen: screen)
+        drawTableText(table.fragment, in: SystemCanvas(context), screen: screen)
         drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
@@ -119,7 +119,7 @@ extension EBookLayout {
         context.saveGState()
         defer { context.restoreGState() }
         drawTableGrid(fragment, in: context, insetOuterBorder: true)
-        drawTableText(fragment, in: context)
+        SystemCanvas.withSurfaces { drawTableText(fragment, in: SystemCanvas(context)) }
     }
 
     /**
@@ -168,7 +168,7 @@ extension EBookLayout {
      * @param scale 公式绘制缩放比例。
      */
     @_spi(Reader) public func drawFormula(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
-        drawFormulaFragment(item, in: context, scale: scale)
+        SystemCanvas.withSurfaces { drawFormulaFragment(item, in: SystemCanvas(context), scale: scale) }
     }
 }
 
@@ -182,18 +182,21 @@ extension EBookLayout {
      * @param context 目标 Core Graphics 绘制上下文。
      */
     public func draw(_ page: EBookNativePage, in context: CGContext) {
-        PDFText.withRecording(in: context) {
-            EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
-                try SVGSystemRenderer.draw(scene, in: target)
-            }) {
-                let screen = page.isScreen || context.width > 0
-                if page.tableOnly {
-                    page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
-                                          highlights: page.highlights, rubyMatch: page.rubyMatch, screen: screen)
-                } else {
-                    page.layout.draw(page: page.index, in: context, selection: page.selection,
-                                     highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
-                                     tableViewport: page.tableViewport, screen: screen)
+        SystemCanvas.withSurfaces {
+            PDFText.withRecording(in: context) {
+                EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
+                    guard let canvas = target as? SystemCanvas else { return }
+                    try SVGSystemRenderer.draw(scene, in: canvas.raw)
+                }) {
+                    let screen = page.isScreen || context.width > 0
+                    if page.tableOnly {
+                        page.layout.drawTable(onPage: page.index, in: context, selection: page.selection,
+                                              highlights: page.highlights, rubyMatch: page.rubyMatch, screen: screen)
+                    } else {
+                        page.layout.draw(page: page.index, in: context, selection: page.selection,
+                                         highlights: page.highlights, rubyMatch: page.rubyMatch, fillsPaper: page.fillsPaper,
+                                         tableViewport: page.tableViewport, screen: screen)
+                    }
                 }
             }
         }

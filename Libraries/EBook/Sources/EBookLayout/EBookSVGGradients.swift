@@ -1,23 +1,18 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
 /**
  * @file EBookSVGGradients.swift
- * @brief 解析阅读文档及打包 SVG 资源中的线性与径向渐变绘制服务器，生成 Core Graphics 渐变着色与相切径向光栅回退绘制。
+ * @brief 解析阅读文档及打包 SVG 资源中的线性与径向渐变绘制服务器，生成 `BookCanvas` 渐变着色与相切径向光栅回退绘制。
  */
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
  * @brief SVG 渐变（`<linearGradient>` 与 `<radialGradient>`）绘制服务器解析器。
  *
  * 从阅读文档及其打包的外部 SVG 资源中解析渐变定义、模板继承链与色标列表。
- * 渐变坐标始终保留在渐变自身坐标系中，直到 Core Graphics 在应用路径变换后统一绘制。
+ * 渐变坐标始终保留在渐变自身坐标系中，直到 `BookCanvas` 在应用路径变换后统一绘制。
  */
 final class EBookSVGGradients {
     /// @brief 矢量绘制源类型别名。
@@ -56,7 +51,7 @@ final class EBookSVGGradients {
         /// @brief 继承合并后的几何与变换属性字典。
         let attributes: [String: String]
         /// @brief 渐变插值所使用的色彩空间（sRGB 或线性 sRGB）。
-        let space: CGColorSpace
+        let space: RGBColor.Space
         /// @brief 解析并转换到 `space` 的色标序列。
         let stops: [Stop]
         /// @brief 渐变变换等特性是否受当前渲染管线支持。
@@ -105,7 +100,7 @@ final class EBookSVGGradients {
     fileprivate final class Ramp {
         /// @brief 已排序的渐变色标数组。
         let stops: [Stop]
-        /// @brief 将 `CGFunction` 的 `[0, 1]` 定义域映射到的实际参数区间。
+        /// @brief 将 `BookShading.Sample` 的 `[0, 1]` 定义域映射到的实际参数区间。
         let interval: ClosedRange<Double>
         /// @brief 渐变扩散方式。
         let spread: Spread
@@ -128,26 +123,12 @@ final class EBookSVGGradients {
         }
 
         /**
-         * @brief 构造供 `CGShading` 使用的一维到四维（RGBA）`CGFunction` 回调对象。
+         * @brief 构造供 `BookShading` 使用的一维到四维（RGBA）`BookShading.Sample` 回调对象。
          *
-         * @return 构造成功的 `CGFunction`；失败时返回 `nil`。
+         * @return 构造成功的 `BookShading.Sample`；失败时返回 `nil`。
          */
-        func function() -> CGFunction? {
-            let info = Unmanaged.passRetained(self).toOpaque()
-            var callbacks = CGFunctionCallbacks(version: 0, evaluate: { info, input, output in
-                let ramp = Unmanaged<Ramp>.fromOpaque(info!).takeUnretainedValue()
-                let position = ramp.interval.lowerBound + input[0] * (ramp.interval.upperBound - ramp.interval.lowerBound)
-                let sample = ramp.color(at: position)
-                for component in 0..<4 { output[component] = Double(sample[component]) }
-            }, releaseInfo: { info in
-                Unmanaged<Ramp>.fromOpaque(info!).release()
-            })
-            guard let function = CGFunction(info: info, domainDimension: 1, domain: [0, 1], rangeDimension: 4,
-                                            range: [0, 1, 0, 1, 0, 1, 0, 1], callbacks: &callbacks) else {
-                Unmanaged<Ramp>.fromOpaque(info).release()
-                return nil
-            }
-            return function
+        func function() -> BookShading.Sample? {
+            { [self] t in color(at: interval.lowerBound + t * (interval.upperBound - interval.lowerBound)) }
         }
 
         /**
@@ -198,7 +179,7 @@ final class EBookSVGGradients {
      * @brief 焦点圆与外圆内切的重复/反射径向渐变光栅绘制器。
      *
      * 当径向渐变的半径扩张速率恰好等于圆心漂移距离且扩散模式非 `.pad` 时，
-     * `CGShading` 无法解析相切奇点附近无穷循环的同切圆族，因此由该类型逐像素解析并渲染为位图。
+     * `BookShading` 无法解析相切奇点附近无穷循环的同切圆族，因此由该类型逐像素解析并渲染为位图。
      */
     struct TangentRadial {
         /// @brief 所有同切圆族的公共切点（顶点）。
@@ -212,17 +193,17 @@ final class EBookSVGGradients {
         /// @brief 从渐变局部空间映射到目标绘制坐标系的仿射变换。
         let transform: Affine2D
         /// @brief 渲染位图所使用的色彩空间。
-        let space: CGColorSpace
+        let space: RGBColor.Space
         /// @brief 用于逐像素颜色采样的色带对象。
         fileprivate let ramp: Ramp
 
         /**
          * @brief 在当前裁切区域内逐像素光栅化相切径向渐变并绘制到图形上下文。
          *
-         * @param context 目标 Core Graphics 绘制上下文。
+         * @param context 目标 `BookCanvas` 绘制上下文。
          * @param pixelLimit 可选的最大离屏光栅像素预算；未指定时默认上限为 1,048,576 像素。
          */
-        func draw(in context: CGContext, pixelLimit: Int?) {
+        func draw(in context: any BookCanvas, pixelLimit: Int?) {
             let bounds = context.bookClip
             let device = context.bookDevice
             let width = bounds.width * hypot(device.a, device.b)
@@ -233,9 +214,7 @@ final class EBookSVGGradients {
             let reduction = min(1, dimension / width, dimension / height, sqrt(limit / width / height))
             let columns = max(1, Int((width * reduction).rounded(.down)))
             let rows = max(1, Int((height * reduction).rounded(.down)))
-            guard let raster = CGContext(data: nil, width: columns, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
-                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
-                                            CGBitmapInfo.byteOrder32Big.rawValue),
+            guard let raster = BookSurfaces.bitmap(columns, rows, space: space),
                   let bytes = raster.data?.assumingMemoryBound(to: UInt8.self) else { return }
 
             let inverse = transform.inverted()
@@ -331,7 +310,7 @@ final class EBookSVGGradients {
      * @param viewport 当前 SVG 视口尺寸。
      * @param opacity 叠加到渐变上的绘制不透明度。
      * @param transform 目标图形坐标系到页面绘制坐标系的仿射变换。
-     * @return 解析生成的 `Paint`（纯色、空绘制、相切径向光栅或 `CGShading`）；引用无效或不受支持时返回 `nil`。
+     * @return 解析生成的 `Paint`（纯色、空绘制、相切径向光栅或 `BookShading`）；引用无效或不受支持时返回 `nil`。
      */
     func paint(for address: String, bounds: Rect2D, paintBounds: Rect2D, viewport: Size2D, opacity: Double,
                transform: Affine2D) -> Paint? {
@@ -343,7 +322,7 @@ final class EBookSVGGradients {
         func lastColor() -> Paint {
             var components = last.components
             components.w *= Double(opacity)
-            return RGBColor(components, in: definition.space.name == CGColorSpace.linearSRGB ? .linearSRGB : .sRGB)
+            return RGBColor(components, in: definition.space)
                 .map(Paint.color) ?? .empty
         }
         if definition.stops.count == 1 { return lastColor() }
@@ -357,14 +336,14 @@ final class EBookSVGGradients {
         let corners = [Point2D(x: localBounds.minX, y: localBounds.minY), Point2D(x: localBounds.maxX, y: localBounds.minY),
                        Point2D(x: localBounds.minX, y: localBounds.maxY), Point2D(x: localBounds.maxX, y: localBounds.maxY)]
         let spread = definition.spread
-        func interpolate(_ start: Point2D, _ end: Point2D, at fraction: Double) -> CGPoint {
-            CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
+        func interpolate(_ start: Point2D, _ end: Point2D, at fraction: Double) -> Point2D {
+            Point2D(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
         }
-        func function(_ interval: ClosedRange<Double>) -> CGFunction? {
+        func function(_ interval: ClosedRange<Double>) -> BookShading.Sample? {
             Ramp(stops: definition.stops, interval: interval, spread: spread, opacity: opacity).function()
         }
         let extends = spread == .pad
-        let shading: CGShading?
+        let shading: BookShading?
         if definition.radial {
             let (focus, focalRadius, center, radius) = definition.circles(in: coordinateSize)
             guard radius >= 0, focalRadius >= 0 else { return nil }
@@ -401,7 +380,7 @@ final class EBookSVGGradients {
                 }
             }
             guard let function = function(interval) else { return nil }
-            shading = CGShading(radialSpace: definition.space, start: interpolate(focus, center, at: interval.lowerBound),
+            shading = BookShading(radialSpace: definition.space, start: interpolate(focus, center, at: interval.lowerBound),
                                 startRadius: max(0, focalRadius + (radius - focalRadius) * interval.lowerBound),
                                 end: interpolate(focus, center, at: interval.upperBound),
                                 endRadius: max(0, focalRadius + (radius - focalRadius) * interval.upperBound),
@@ -419,7 +398,7 @@ final class EBookSVGGradients {
                 interval = min(0, parameters.min() ?? 0)...max(1, parameters.max() ?? 1)
             }
             guard let function = function(interval) else { return nil }
-            shading = CGShading(axialSpace: definition.space, start: interpolate(start, end, at: interval.lowerBound),
+            shading = BookShading(axialSpace: definition.space, start: interpolate(start, end, at: interval.lowerBound),
                                 end: interpolate(start, end, at: interval.upperBound), function: function,
                                 extendStart: extends, extendEnd: extends)
         }
@@ -485,7 +464,7 @@ final class EBookSVGGradients {
         }
         let inherited = colorStyle(at: root.path, in: rootScope)
         let linear = inherited["color-interpolation"]?.lowercased() == "linearrgb"
-        let space = CGColorSpace(name: linear ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
+        let space = RGBColor.Space(linear)
         var offset: Double = 0
         let colors = stops.map { stop -> Stop in
             let root = clonesStops ? stop.path : nil

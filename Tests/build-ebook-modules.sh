@@ -30,6 +30,10 @@ build_reader_hb_dependencies() {
         printf 'module %s { header "%s" export * }\n' "$module" "$root/$module/include/$module.h" \
             > "$out/$module/module.modulemap"
     done
+    local raster="$PWD/Libraries/EBook/Sources/CBookRaster"
+    mkdir -p "$out/CBookRaster"
+    printf 'module CBookRaster { header "%s" export * }\n' "$raster/include/BookRaster.h" > "$out/CBookRaster/module.modulemap"
+    xcrun clang "${flags[@]}" -I "$raster/include" -c "$raster/BookRaster.c" -o "$out/CBookRaster.o"
     xcrun clang++ "${flags[@]}" -std=c++17 -I "$root/CHarfBuzz/include" \
         -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
     xcrun clang "${flags[@]}" -I "$root/CTextBoundary/include" \
@@ -41,7 +45,7 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     build_reader_hb_dependencies "$out" "$@"
-    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" -lc++ -licucore)
+    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/CBookRaster.o" -lc++ -licucore)
     local package
     for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText SVGHBRenderer; do
         case "$module" in

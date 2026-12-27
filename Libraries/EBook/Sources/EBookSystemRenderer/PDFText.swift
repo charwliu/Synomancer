@@ -10,11 +10,13 @@ enum PDFText {
     static func withRecording(in context: CGContext, _ body: () -> Void) {
         guard context.width == 0 else { return body() }
         LayoutTextRecording.$emit.withValue({ blob, index, range, origin, matrix, target in
+            guard let target = (target as? SystemCanvas)?.raw else { return }
             guard let baseline = try? GraphicsCG.point(origin), let transform = try? GraphicsCG.transform(matrix) else { return }
             recordText(blob, run: index, glyphRange: range, at: baseline,
                        transform: transform, in: target)
         }) {
             LayoutTextRecording.$span.withValue({ target, begin in
+                guard let target = (target as? SystemCanvas)?.raw else { return }
                 if begin { CGPDFContextBeginTag(target, .span, [:] as CFDictionary) }
                 else { CGPDFContextEndTag(target) }
             }, operation: body)

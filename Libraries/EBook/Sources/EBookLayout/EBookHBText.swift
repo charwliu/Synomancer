@@ -1,15 +1,13 @@
-import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 @_spi(SVGLayout) import GraphicsCoreHB
 import PublicationCore
 
 /// Scoped to a synchronous export. Bitmap replay has no recording sink.
 package enum LayoutTextRecording {
-    package typealias Emit = @Sendable (TextBlob, Int, Range<Int>, Point2D, Affine2D, CGContext) -> Void
+    package typealias Emit = @Sendable (TextBlob, Int, Range<Int>, Point2D, Affine2D, any BookCanvas) -> Void
     @TaskLocal package static var emit: Emit?
-    @TaskLocal package static var span: (@Sendable (CGContext, Bool) -> Void)?
+    @TaskLocal package static var span: (@Sendable (any BookCanvas, Bool) -> Void)?
 }
 
 extension NSAttributedString.Key {
@@ -281,9 +279,9 @@ extension EBookHBText {
         return result.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
-    static func draw(_ line: HBLine, at baseline: Point2D, in context: CGContext, cell: SVGCell? = nil) {
+    static func draw(_ line: HBLine, at baseline: Point2D, in context: any BookCanvas, cell: SVGCell? = nil) {
         try? paint(line, at: baseline, bitmapContext: context, cell: cell) { path, ink in
-            context.setFillColor(try GraphicsCG.color(ink))
+            context.setFillColor(RGBColor(ink))
             context.beginPath()
             context.addPath(BookPath(path))
             context.fillPath()
@@ -291,13 +289,13 @@ extension EBookHBText {
     }
 
     static func recordText(_ blob: TextBlob, run index: Int, glyphRange: Range<Int>,
-                           at baseline: Point2D, transform: Affine2D = .identity, in context: CGContext) {
+                           at baseline: Point2D, transform: Affine2D = .identity, in context: any BookCanvas) {
         guard let emit = LayoutTextRecording.emit, context.width == 0 else { return }
         emit(blob, index, glyphRange, baseline, transform, context)
     }
 
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
-    static func paint(_ line: HBLine, at baseline: Point2D, bitmapContext: CGContext? = nil,
+    static func paint(_ line: HBLine, at baseline: Point2D, bitmapContext: (any BookCanvas)? = nil,
                       cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
                       bitmap: (GlyphImage, Rect2D) throws -> Void = { _, _ in throw EBookPageArtwork.ArtworkError.unsupported },
                       positioned: (TextBlob, Int, Point2D) -> Void = { _, _, _ in },
@@ -347,12 +345,8 @@ extension EBookHBText {
                         continue
                     }
                     guard let context = bitmapContext, pixels.format == .premultipliedSRGBA8,
-                          let space = CGColorSpace(name: CGColorSpace.sRGB),
-                          let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
-                          let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
-                            bitsPerPixel: 32, bytesPerRow: pixels.width * 4, space: space,
-                            bitmapInfo: .init(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                          let image = RasterPixels(width: pixels.width, height: pixels.height, bytesPerRow: pixels.width * 4,
+                                                   bytes: Data(pixels.bytes))
                     else { throw EBookPageArtwork.ArtworkError.unsupported }
                     context.saveGState()
                     context.translateBy(x: rect.minX, y: rect.maxY)

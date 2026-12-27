@@ -1,8 +1,4 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
 /**
  * @file EBookSVGMasks.swift
  * @brief 实现 SVG 与 CSS 遮罩的解析、瓦片平铺计算以及基于位图覆盖率的合成裁剪。
@@ -10,14 +6,13 @@ import struct GraphicsCore.Affine2D
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
  * @brief 表示可应用于绘制上下文的多层 SVG/CSS 遮罩。
  *
  * 负责将多个遮罩层按指定合成模式光栅化为单通道灰度覆盖率位图，
- * 并在像素预算约束下裁剪目标 `CGContext`。
+ * 并在像素预算约束下裁剪目标 `BookCanvas`。
  */
 struct EBookSVGMask {
     /**
@@ -160,18 +155,18 @@ struct EBookSVGMask {
      * @brief 将当前多层遮罩光栅化为灰度掩码并应用到目标图形上下文。
      *
      * 所有遮罩层共享同一光栅网格与临时位图，按从底到顶的顺序累积单通道覆盖率，
-     * 最终通过 `CGContext.clip(to:mask:)` 裁切上下文。
+     * 最终通过 `any BookCanvas.clip(to:mask:)` 裁切上下文。
      *
-     * @param context 待应用遮罩的目标 Core Graphics 上下文。
+     * @param context 待应用遮罩的目标 `BookCanvas` 上下文。
      * @param source 被遮罩元素在页面坐标系下的可见边界矩形。
      * @param pixelLimit 可选的外部像素数上限；为 `nil` 时按嵌套深度和遍数自动计算预算。
      * @param drawSVG 绘制 SVG 遮罩图层的回调，参数依次为图层列表、位图上下文、缩放倍率与像素预算。
      * @param drawImage 绘制位图或外部图像遮罩的回调，参数依次为资源引用、目标矩形、位图上下文与解码尺寸。
      * @return 成功应用遮罩时返回 `true`；若有效交集为空或无法分配位图则返回 `false`。
      */
-    func apply(in context: CGContext, within source: Rect2D, pixelLimit: Int?,
-               drawSVG: ([EBookFixedPage.Layer], CGContext, Double, Int) -> Void,
-               drawImage: (EBookReference, Rect2D, CGContext, Double) -> Void) -> Bool {
+    func apply(in context: any BookCanvas, within source: Rect2D, pixelLimit: Int?,
+               drawSVG: ([EBookFixedPage.Layer], any BookCanvas, Double, Int) -> Void,
+               drawImage: (EBookReference, Rect2D, any BookCanvas, Double) -> Void) -> Bool {
         let rect = source.intersection(bounds).intersection(context.bookClip)
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite else { return false }
         let transform = context.bookDevice
@@ -185,10 +180,7 @@ struct EBookSVGMask {
                         sqrt(Double(limit) / targetWidth / targetHeight))
         let width = max(1, Int((targetWidth * scale).rounded(.down)))
         let height = max(1, Int((targetHeight * scale).rounded(.down)))
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                     space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                         | CGBitmapInfo.byteOrder32Big.rawValue),
+        guard let bitmap = BookSurfaces.bitmap(width, height),
               let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
         var coverage = Data(count: width * height)
         let single = sources.count == 1
@@ -237,11 +229,7 @@ struct EBookSVGMask {
                 }
             }
         }
-        guard let provider = CGDataProvider(data: coverage as CFData),
-              let mask = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
-                                 bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
-                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        guard let mask = RasterPixels(width: width, height: height, bytesPerRow: width, bytes: coverage, isMask: true)
         else { return false }
         context.clip(to: rect, mask: mask)
         if single, let content = sources.first?.content {
@@ -659,7 +647,7 @@ struct EBookMaskImage {
     /**
      * @brief 表示已解算的遮罩图像平铺几何及绘制器。
      *
-     * 需要重复平铺的图像会在局部坐标系下光栅化一次，再交由 Core Graphics 平铺绘制。
+     * 需要重复平铺的图像会在局部坐标系下光栅化一次，再交由 `BookCanvas` 平铺绘制。
      */
     struct Tiles {
         /// @brief 首个瓦片在元素局部坐标系中的位置与尺寸。
@@ -692,11 +680,11 @@ struct EBookMaskImage {
         /**
          * @brief 在目标图形上下文中绘制单个瓦片或平铺重复图案。
          *
-         * @param context 目标 Core Graphics 上下文。
+         * @param context 目标 `BookCanvas` 上下文。
          * @param limit 单次离屏瓦片光栅化允许的最大像素预算。
          * @param paint 实际绘制单个瓦片内容的回调，参数依次为绘制矩形、目标上下文与建议解码尺寸。
          */
-        func draw(in context: CGContext, limit: Int, paint: (Rect2D, CGContext, Double) -> Void) {
+        func draw(in context: any BookCanvas, limit: Int, paint: (Rect2D, any BookCanvas, Double) -> Void) {
             context.saveGState()
             defer { context.restoreGState() }
             context.concatenate(transform)
@@ -719,10 +707,7 @@ struct EBookMaskImage {
                              sqrt(Double(limit) / targetWidth / targetHeight))
             let width = max(1, Int((targetWidth * factor).rounded(.down)))
             let height = max(1, Int((targetHeight * factor).rounded(.down)))
-            guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
-                  let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                         bytesPerRow: 0, space: sRGB,
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            guard let bitmap = BookSurfaces.bitmap(width, height) else { return }
             bitmap.translateBy(x: 0, y: Double(height))
             bitmap.scaleBy(x: Double(width) / period.width, y: -Double(height) / period.height)
             let sampleX = period.width / tileSize.width

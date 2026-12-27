@@ -1,5 +1,4 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Rect2D
+import GraphicsCore
 /**
  * @file EBookCSSBackground.swift
  * @brief 实现多图层 CSS 背景属性与 `background` 简写的解析、校验及平铺绘制。
@@ -7,7 +6,6 @@ import struct GraphicsCore.Rect2D
 
 @_spi(Parsing) import CSS
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -73,8 +71,8 @@ struct EBookCSSBackground {
         let placement: EBookMaskImage
         /// @brief 是否使用 `background-attachment: fixed` 相对页面视口固定。
         let fixedToPage: Bool
-        /// @brief 图层合成使用的 Core Graphics 混合模式。
-        let blendMode: CGBlendMode
+        /// @brief 图层合成使用的 `BookCanvas` 混合模式。
+        let blendMode: BookBlend
     }
 
     /**
@@ -93,11 +91,11 @@ struct EBookCSSBackground {
         /**
          * @brief 将当前背景图层的全部可见平铺瓦片绘制到上下文中。
          *
-         * @param context 目标 Core Graphics 绘制上下文。
+         * @param context 目标 `BookCanvas` 绘制上下文。
          * @param limit 可选的像素绘制预算上限（最大钳制为 2,097,152 像素）。
          * @param drawImage 绘制位图或矢量引用图像的回调，依次传入资源引用、目标矩形、上下文和建议解码尺寸。
          */
-        func draw(in context: CGContext, limit: Int?, drawImage: (EBookReference, Rect2D, CGContext, Double) -> Void) {
+        func draw(in context: any BookCanvas, limit: Int?, drawImage: (EBookReference, Rect2D, any BookCanvas, Double) -> Void) {
             let budget = min(limit ?? 2_097_152, 2_097_152)
             guard budget > 0 else { return }
             context.saveGState()

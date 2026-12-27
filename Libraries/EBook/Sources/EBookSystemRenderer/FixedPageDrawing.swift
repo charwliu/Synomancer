@@ -161,7 +161,7 @@ import SVGHBRenderer
             case .beginGroup(let bounds, let opacity, let blend):
                 canvas.saveGState()
                 canvas.setAlpha(opacity)
-                canvas.setBlendMode(blend.drawingMode)
+                SystemCanvas(canvas).setBlendMode(blend.drawingMode)
                 canvas.beginTransparencyLayer(in: try GraphicsCG.rect(bounds), auxiliaryInfo: nil)
             case .endGroup:
                 canvas.endTransparencyLayer()

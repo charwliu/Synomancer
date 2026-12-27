@@ -1,13 +1,10 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
+import GraphicsCore
 /**
  * @file EBookSVGImages.swift
  * @brief 以独立视口和样式作用域解析、缓存并绘制作为图像引用的 SVG 文档及其嵌套光栅采样。
  */
 
 import EBookStyles
-import CoreGraphics
 import Foundation
 import SVG
 
@@ -78,8 +75,8 @@ public final class EBookSVGImages {
     private let layouts = NSCache<NSString, Layout>()
     /// @brief 按资源路径缓存的嵌套光栅图像尺寸。
     private let rasterSizes = NSCache<NSString, RasterSize>()
-    /// @brief 按路径与解码上限缓存的嵌套光栅 `CGImage`。
-    private let rasters = NSCache<NSString, CGImage>()
+    /// @brief 按路径与解码上限缓存的嵌套光栅 `RasterPixels`。
+    private let rasters = NSCache<NSString, RasterPixels>()
 
     /**
      * @brief 使用指定出版物初始化 SVG 图像渲染管理器。
@@ -146,12 +143,12 @@ public final class EBookSVGImages {
      *
      * @param reference 目标 SVG 资源引用。
      * @param rect 上下文坐标系下的绘制矩形。
-     * @param context 目标 Core Graphics 绘制上下文。
+     * @param context 目标 `BookCanvas` 绘制上下文。
      * @param svgImageElement 是否由 SVG `<image>` 元素直接发起绘制（影响视图适配与样式语义）。
      * @return 成功完成绘制返回 `true`；资源无效、不可见或任务取消返回 `false`。
      */
     @discardableResult
-    func draw(_ reference: EBookReference, in rect: Rect2D, context: CGContext, svgImageElement: Bool) -> Bool {
+    func draw(_ reference: EBookReference, in rect: Rect2D, context: any BookCanvas, svgImageElement: Bool) -> Bool {
         drawSVG(reference, in: rect, context: context, svgImageElement: svgImageElement, traversal: ImageTraversal())
     }
 
@@ -166,7 +163,7 @@ public final class EBookSVGImages {
      * @return 成功绘制返回 `true`，被循环保护、裁切剔除或加载失败拦截时返回 `false`。
      */
     @discardableResult
-    private func drawSVG(_ reference: EBookReference, in rect: Rect2D, context: CGContext,
+    private func drawSVG(_ reference: EBookReference, in rect: Rect2D, context: any BookCanvas,
                          svgImageElement: Bool, traversal: ImageTraversal) -> Bool {
         guard !Task.isCancelled, rect.intersects(context.bookClip), traversal.active.count < 16,
               traversal.active.insert(reference.path).inserted else { return false }
@@ -211,10 +208,10 @@ public final class EBookSVGImages {
     /**
      * @brief 计算图形上下文当前变换矩阵（CTM）下的最大轴向像素密度。
      *
-     * @param context Core Graphics 上下文。
+     * @param context `BookCanvas` 上下文。
      * @return X/Y 两轴基向量长度中的较大值。
      */
-    private static func density(in context: CGContext) -> Double {
+    private static func density(in context: any BookCanvas) -> Double {
         let transform = context.bookMatrix
         return max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
     }
@@ -242,7 +239,7 @@ public final class EBookSVGImages {
      * @param context 目标图形上下文。
      * @param sampling 图像缩放采样策略。
      */
-    private func drawRaster(_ reference: EBookReference, in rect: Rect2D, context: CGContext,
+    private func drawRaster(_ reference: EBookReference, in rect: Rect2D, context: any BookCanvas,
                             sampling: EBookImageSampling) {
         guard let size = rasterSize(reference) else { return }
         let pixels = max(rect.width, rect.height) * Self.density(in: context)
@@ -250,7 +247,7 @@ public final class EBookSVGImages {
         let decodeSize = sampling.preservesSourcePixels ? 4096 : max(1, pixels.rounded(.up))
         let maximum = Int(min(max(size.width, size.height), decodeSize, 4096))
         let key = "\(reference.path):\(maximum)" as NSString
-        let image: CGImage
+        let image: RasterPixels
         if let cached = rasters.object(forKey: key) {
             image = cached
         } else {
@@ -262,23 +259,21 @@ public final class EBookSVGImages {
     }
 
     /**
-     * @brief 将指定 SVG 图像渲染为适配给定尺寸上限的离线预览 `CGImage`。
+     * @brief 将指定 SVG 图像渲染为适配给定尺寸上限的离线预览 `RasterPixels`。
      *
      * @param reference 目标 SVG 资源引用。
      * @param limit 输出位图的最大宽高限制，默认为 `2048 × 2048`。
      * @param background 可选的背景填充色；为 `nil` 时保留透明背景。
      * @return 渲染生成的预览位图；若资源不可用、尺寸非法或任务已取消则返回 `nil`。
      */
-    public func preview(_ reference: EBookReference, fitting limit: Size2D = Size2D(width: 2048, height: 2048),
-                 background: RGBColor? = nil) -> CGImage? {
+    package func renderPreview(_ reference: EBookReference, fitting limit: Size2D = Size2D(width: 2048, height: 2048),
+                 background: RGBColor? = nil) -> RasterPixels? {
         guard let size = size(of: reference), size.width > 0, size.height > 0 else { return nil }
         let scale = min(limit.width / size.width, limit.height / size.height)
         guard scale.isFinite, scale > 0 else { return nil }
         let width = max(1, Int(min(limit.width, ceil(size.width * scale))))
         let height = max(1, Int(min(limit.height, ceil(size.height * scale))))
-        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
-              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                     space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let bitmap = BookSurfaces.bitmap(width, height) else { return nil }
         if let background {
             bitmap.setFillColor(background)
             bitmap.fill(Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)))
@@ -377,11 +372,11 @@ enum EBookImageSampling: String {
     /**
      * @brief 按当前采样策略在翻转后的图像坐标系中绘制位图。
      *
-     * @param image 待绘制的源 `CGImage`。
+     * @param image 待绘制的源 `RasterPixels`。
      * @param rect 目标绘制矩形（上原点坐标系）。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    func draw(_ image: CGImage, in rect: Rect2D, context: CGContext) {
+    func draw(_ image: RasterPixels, in rect: Rect2D, context: any BookCanvas) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: rect.minX, y: rect.maxY)
@@ -404,9 +399,9 @@ enum EBookImageSampling: String {
      *
      * @param image 待绘制的源位图。
      * @param target 已翻转坐标系下的目标矩形。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      */
-    private func drawPixelated(_ image: CGImage, in target: Rect2D, context: CGContext) {
+    private func drawPixelated(_ image: RasterPixels, in target: Rect2D, context: any BookCanvas) {
         let transform = context.bookMatrix
         let width = target.width * hypot(transform.a, transform.b)
         let height = target.height * hypot(transform.c, transform.d)
@@ -425,10 +420,8 @@ enum EBookImageSampling: String {
             context.draw(image, in: target)
             return
         }
-        let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let intermediate = CGContext(data: nil, width: Int(stepWidth), height: Int(stepHeight),
-            bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        let colorSpace = image.space
+        guard let intermediate = BookSurfaces.bitmap(Int(stepWidth), Int(stepHeight), space: colorSpace) else {
             context.interpolationQuality = .none
             context.draw(image, in: target)
             return

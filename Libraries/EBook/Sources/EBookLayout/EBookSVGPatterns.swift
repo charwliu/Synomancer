@@ -1,7 +1,4 @@
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
 /**
  * @file EBookSVGPatterns.swift
  * @brief 解析 SVG `<pattern>` 重复图案绘制服务器并执行光栅化平铺绘制。
@@ -9,7 +6,6 @@ import struct GraphicsCore.Affine2D
 
 import PublicationCore
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -124,11 +120,11 @@ final class EBookSVGPatterns {
         /**
          * @brief 将图案单元按当前设备像素密度光栅化并在裁切区域内平铺绘制。
          *
-         * @param context 目标 Core Graphics 绘制上下文。
+         * @param context 目标 `BookCanvas` 绘制上下文。
          * @param pixelLimit 可选的离屏单元格位图像素预算上限；未指定时默认上限为 1,048,576 像素。
          * @param drawImage 绘制图案内部嵌入图像时使用的回调闭包。
          */
-        func draw(in context: CGContext, pixelLimit: Int?,
+        func draw(in context: any BookCanvas, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             guard !layers.isEmpty, opacity > 0 else { return }
             let device = transform.concatenating(context.bookDevice)
@@ -142,10 +138,7 @@ final class EBookSVGPatterns {
             let reduction = min(1, 2048 / targetWidth, 2048 / targetHeight, sqrt(Double(limit) / targetWidth / targetHeight))
             let width = max(1, Int((targetWidth * reduction).rounded(.down)))
             let height = max(1, Int((targetHeight * reduction).rounded(.down)))
-            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                  let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                         space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                             | CGBitmapInfo.byteOrder32Big.rawValue) else { return }
+            guard let bitmap = BookSurfaces.bitmap(width, height) else { return }
             bitmap.translateBy(x: 0, y: Double(height))
             bitmap.scaleBy(x: Double(width) / rect.width, y: -Double(height) / rect.height)
             EBookFixedPage.drawLayers(layers, in: bitmap, scale: max(Double(width) / rect.width, Double(height) / rect.height),
@@ -165,13 +158,13 @@ final class EBookSVGPatterns {
          * @brief 使用已光栅化的图案单元位图覆盖当前裁切可见区域。
          *
          * 对高密度重复自动合并为像素对齐的图集（atlas）以减少绘制调用，
-         * 在极端重复次数下回退为 Core Graphics 原生平铺接口，其余场景按精确坐标逐格绘制以避免累积漂移。
+         * 在极端重复次数下回退为 `BookCanvas` 原生平铺接口，其余场景按精确坐标逐格绘制以避免累积漂移。
          *
          * @param image 光栅化后的单个图案单元位图。
          * @param step 逻辑坐标系中的水平与垂直重复步长。
          * @param context 已设置图案变换与不透明度的目标上下文。
          */
-        private func fill(with image: CGImage, step: Size2D, in context: CGContext) {
+        private func fill(with image: RasterPixels, step: Size2D, in context: any BookCanvas) {
             let visible = context.bookClip
             guard !visible.isEmpty, [visible.minX, visible.minY, visible.maxX, visible.maxY].allSatisfy(\.isFinite) else { return }
             var tile = image
@@ -185,10 +178,7 @@ final class EBookSVGPatterns {
                 let cellWidth = min(image.width, 1024 / across)
                 let cellHeight = min(image.height, 1024 / down)
                 let cell = Rect2D(x: 0, y: 0, width: Double(cellWidth), height: Double(cellHeight))
-                if let atlas = CGContext(data: nil, width: cellWidth * across, height: cellHeight * down,
-                                         bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                             | CGBitmapInfo.byteOrder32Big.rawValue) {
+                if let atlas = BookSurfaces.bitmap(cellWidth * across, cellHeight * down) {
                     atlas.draw(image, in: cell, byTiling: true)
                     if let shelf = atlas.makeImage() {
                         tile = shelf

@@ -2382,7 +2382,7 @@ private struct EBookImageDetail: View, Identifiable {
         }
         .preferredColorScheme(isFullScreen ? .dark : .light)
         .task {
-            image = await preview.load()
+            image = await preview.load()?.systemImage
             finished = true
         }
         #if os(iOS)

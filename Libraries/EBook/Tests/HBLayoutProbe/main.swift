@@ -1,5 +1,10 @@
 import struct GraphicsCore.Rect2D
+import struct GraphicsCore.Size2D
+#if HB_RENDER_PROBE
 import CoreGraphics
+@_spi(Reader) import EBook
+@_spi(Reader) import EBookSystemRenderer
+#endif
 import EBookLayout
 import EBookStyles
 import EPUBCore
@@ -14,7 +19,7 @@ private struct Book: LayoutPublication {
     let archive: EPUBArchive?
     let path: String
     let language: String?
-    var fixed: CGSize? = nil
+    var fixed: Size2D? = nil
     var directory: URL? = nil
     let readingDirection: String? = nil
     let spine = [ChapterModel.SpineItem.kindle(index: 0, id: "sample", mediaType: "application/xhtml+xml", isLinear: true)]
@@ -75,14 +80,12 @@ private struct Book: LayoutPublication {
 }
 
 @MainActor private func check(_ book: Book) async throws {
-    let size = CGSize(width: 640, height: 800)
+    let size = Size2D(width: 640, height: 800)
     let chapter = try book.chapter(at: 0)
     let layout = try EBookLayout(package: book, chapter: chapter,
         configuration: .init(viewport: .init(width: size.width, height: size.height), appearance: .init(columns: .single)))
     let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
-    guard layout.textBackend == .harfBuzz, !lines.isEmpty, lines.allSatisfy({ $0.textBackend == .harfBuzz }),
-          let canvas = CGContext(data: nil, width: 640, height: 800, bitsPerComponent: 8, bytesPerRow: 2560,
-                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    guard layout.textBackend == .harfBuzz, !lines.isEmpty, lines.allSatisfy({ $0.textBackend == .harfBuzz })
     else { throw PublicationReadError.resourceLimit }
     if book.fixed != nil {
         let rect = layout.selectionRects(for: 0..<4, onPage: 0).reduce(Rect2D.null) { $0.union($1) }
@@ -90,23 +93,23 @@ private struct Book: LayoutPublication {
               let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0),
               (0..<4).contains(hit.logicalOffset) else { throw CocoaError(.fileReadCorruptFile) }
     }
+    #if HB_RENDER_PROBE
+    guard let canvas = CGContext(data: nil, width: 640, height: 800, bitsPerComponent: 8, bytesPerRow: 2560,
+                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PublicationReadError.resourceLimit }
     for (index, page) in layout.pages.enumerated() where !page.columns.isEmpty {
-        canvas.clear(CGRect(origin: .zero, size: size))
-        if !layout.drawFixedContent(onPage: index, in: canvas) {
-            for column in page.columns { layout.drawColumn(column, pageHeight: size.height, in: canvas) }
-        }
+        canvas.clear(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        SystemPageRenderer().draw(EBookNativePage(layout: layout, index: index, fillsPaper: false), in: canvas)
         guard let pixels = canvas.data,
               UnsafeRawBufferPointer(start: pixels, count: canvas.bytesPerRow * canvas.height).contains(where: { $0 != 0 })
         else { throw CocoaError(.fileReadCorruptFile) }
     }
-    #if HB_RENDER_PROBE
     try await checkRendering(layout, name: book.path, fixed: book.fixed != nil)
     #endif
     print("\(book.path) HB pages=\(layout.pages.count) lines=\(lines.count)")
 }
 
 try await check(Book(archive: nil, path: "sample.xhtml", language: "en"))
-try await check(Book(archive: nil, path: "fixed.svg", language: "ja", fixed: CGSize(width: 640, height: 800)))
+try await check(Book(archive: nil, path: "fixed.svg", language: "ja", fixed: Size2D(width: 640, height: 800)))
 if let root = ProcessInfo.processInfo.environment["EBOOK_REAL_PROFILE_DIR"] {
     for (name, path, language) in [("English", "text/part0002.html", "en"), ("Chinese", "OEBPS/Text/part0011.xhtml", "zh")] {
         let url = URL(fileURLWithPath: root).appendingPathComponent(name + ".epub")

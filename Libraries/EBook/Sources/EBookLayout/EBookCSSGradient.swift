@@ -1,7 +1,4 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
+import GraphicsCore
 /**
  * @file EBookCSSGradient.swift
  * @brief 实现 CSS 线性、径向与圆锥渐变（含重复模式与现代色彩空间插值）的解析及原生绘制。
@@ -9,7 +6,6 @@ import struct GraphicsCore.Rect2D
 
 @_spi(Values) @_spi(Parsing) import CSS
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -197,13 +193,13 @@ struct EBookCSSGradient {
             }
         }
 
-        /// @brief 最终传递给 Core Graphics 着色或位图渲染的输出色彩空间。
-        var outputSpace: CGColorSpace {
+        /// @brief 最终传递给 `BookCanvas` 着色或位图渲染的输出色彩空间。
+        var outputSpace: RGBColor.Space {
             switch self {
-            case .srgb: return CGColorSpace(name: CGColorSpace.sRGB)!
-            case .linearSRGB: return CGColorSpace(name: CGColorSpace.linearSRGB)!
-            case .linearP3: return CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
-            case .p3, .oklab, .oklch: return CGColorSpace(name: CGColorSpace.displayP3)!
+            case .srgb: return .sRGB
+            case .linearSRGB: return .linearSRGB
+            case .linearP3: return .linearP3
+            case .p3, .oklab, .oklch: return .displayP3
             }
         }
 
@@ -584,9 +580,9 @@ struct EBookCSSGradient {
             return segment(low - 1, fraction: (position - a.position) / (b.position - a.position))
         }
 
-        // Core Graphics takes unassociated color components for a shading function.
+        // The shading sampler returns unassociated color components for a shading function.
         /**
-         * @brief 将预乘 RGBA 分量解预乘并钳制为 Core Graphics 着色回调所需的非关联 RGBA 数组。
+         * @brief 将预乘 RGBA 分量解预乘并钳制为 `BookCanvas` 着色回调所需的非关联 RGBA 数组。
          *
          * @param color 预乘 RGBA 分量向量。
          * @return 长度为 4 的非关联 `[R, G, B, A]` 数组。
@@ -600,12 +596,12 @@ struct EBookCSSGradient {
     }
 
     /**
-     * @brief 桥接 `Ramp` 与 `CGFunction` 回调生命周期的托管上下文封装。
+     * @brief 桥接 `Ramp` 与 `BookShading.Sample` 回调生命周期的托管上下文封装。
      */
     private final class ShadingFunction {
         /// @brief 底层渐变色带求值器。
         let ramp: Ramp
-        /// @brief 映射 `CGFunction` 输入域 `[0, 1]` 所需的渐变轴跨度倍率。
+        /// @brief 映射 `BookShading.Sample` 输入域 `[0, 1]` 所需的渐变轴跨度倍率。
         let extent: Double
 
         /**
@@ -620,25 +616,12 @@ struct EBookCSSGradient {
         }
 
         /**
-         * @brief 构造供 `CGShading` 使用的一维输入、四维输出 `CGFunction`。
+         * @brief 构造供 `BookShading` 使用的一维输入、四维输出 `BookShading.Sample`。
          *
-         * @return 创建成功的 `CGFunction`；底层创建失败时自动释放引用并返回 `nil`。
+         * @return 创建成功的 `BookShading.Sample`；底层创建失败时自动释放引用并返回 `nil`。
          */
-        func make() -> CGFunction? {
-            let info = Unmanaged.passRetained(self).toOpaque()
-            var callbacks = CGFunctionCallbacks(version: 0, evaluate: { info, input, output in
-                let callback = Unmanaged<ShadingFunction>.fromOpaque(info!).takeUnretainedValue()
-                let color = Ramp.unassociated(callback.ramp.sample(at: input[0] * callback.extent))
-                for index in 0..<4 { output[index] = color[index] }
-            }, releaseInfo: { info in
-                Unmanaged<ShadingFunction>.fromOpaque(info!).release()
-            })
-            guard let function = CGFunction(info: info, domainDimension: 1, domain: [0, 1], rangeDimension: 4,
-                                            range: [0, 1, 0, 1, 0, 1, 0, 1], callbacks: &callbacks) else {
-                Unmanaged<ShadingFunction>.fromOpaque(info).release()
-                return nil
-            }
-            return function
+        func make() -> BookShading.Sample? {
+            { [self] t in SIMD4(Ramp.unassociated(ramp.sample(at: t * extent))) }
         }
     }
 
@@ -670,16 +653,16 @@ struct EBookCSSGradient {
     /**
      * @brief 在给定目标瓦片矩形内将渐变绘制到图形上下文中。
      *
-     * 线性与径向渐变优先使用原生 `CGShading` 矢量着色，圆锥渐变则在像素预算内光栅化绘制；
+     * 线性与径向渐变优先使用原生 `BookShading` 矢量着色，圆锥渐变则在像素预算内光栅化绘制；
      * 当重复渐变在设备像素下的周期小于半像素时，按规范退化为平均色纯色填充。
      *
-     * @param context 目标 Core Graphics 绘制上下文。
+     * @param context 目标 `BookCanvas` 绘制上下文。
      * @param rect 渐变参考盒矩形。
      * @param em 当前字体 `em` 基准尺寸。
      * @param currentColor 当前元素的 `currentcolor`。
      * @param pixelLimit 圆锥渐变光栅化允许的最大像素总数预算。
      */
-    func draw(in context: CGContext, rect: Rect2D, em: Double, currentColor: RGBColor, pixelLimit: Int) {
+    func draw(in context: any BookCanvas, rect: Rect2D, em: Double, currentColor: RGBColor, pixelLimit: Int) {
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite, !Task.isCancelled else { return }
         let space = interpolation.outputSpace
         context.saveGState()
@@ -693,7 +676,7 @@ struct EBookCSSGradient {
                     y: rect.minY + center.y.offset(freeSpace: rect.height, em: em))
         }
         func paint(_ color: SIMD4<Double>) {
-            guard let fill = CGColor(colorSpace: space, components: Ramp.unassociated(color).map { CGFloat($0) }) else { return }
+            guard let fill = RGBColor(SIMD4(Ramp.unassociated(color)), in: space) else { return }
             context.setFillColor(fill)
             context.fill(rect)
         }
@@ -718,8 +701,8 @@ struct EBookCSSGradient {
             let dx = direction.x * distance / 2
             let dy = direction.y * distance / 2
             if let function = ShadingFunction(ramp: ramp, extent: 1).make(),
-               let shading = CGShading(axialSpace: space, start: CGPoint(x: rect.midX - dx, y: rect.midY - dy),
-                    end: CGPoint(x: rect.midX + dx, y: rect.midY + dy), function: function, extendStart: true, extendEnd: true) {
+               let shading = BookShading(axialSpace: space, start: Point2D(x: rect.midX - dx, y: rect.midY - dy),
+                    end: Point2D(x: rect.midX + dx, y: rect.midY + dy), function: function, extendStart: true, extendEnd: true) {
                 context.drawShading(shading)
             }
         case let .radial(ending, circle, center):
@@ -737,7 +720,7 @@ struct EBookCSSGradient {
             let cornersY = [abs(rect.minY - focus.y), abs(rect.maxY - focus.y)]
             let extent = max(1, hypot(cornersX.max()! / rx, cornersY.max()! / ry))
             guard let function = ShadingFunction(ramp: ramp, extent: extent).make(),
-                  let shading = CGShading(radialSpace: space, start: .zero, startRadius: 0, end: .zero, endRadius: extent,
+                  let shading = BookShading(radialSpace: space, start: .zero, startRadius: 0, end: .zero, endRadius: extent,
                                           function: function, extendStart: false, extendEnd: true) else { return }
             context.translateBy(x: focus.x, y: focus.y)
             context.scaleBy(x: rx, y: ry)
@@ -795,13 +778,13 @@ struct EBookCSSGradient {
      * @param rect 实际可见的绘制矩形区域。
      * @param focus 圆锥渐变中心点坐标。
      * @param angle 渐变起始旋转角度（弧度）。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      * @param space 输出位图色彩空间。
      * @param deviceScale 当前上下文沿 X/Y 轴的设备缩放比例。
      * @param limit 允许分配的最大总像素数上限。
      */
-    private static func drawConic(_ ramp: Ramp, in rect: Rect2D, focus: Point2D, angle: Double, context: CGContext,
-                                  space: CGColorSpace, deviceScale: Size2D, limit: Int) {
+    private static func drawConic(_ ramp: Ramp, in rect: Rect2D, focus: Point2D, angle: Double, context: any BookCanvas,
+                                  space: RGBColor.Space, deviceScale: Size2D, limit: Int) {
         guard !rect.isEmpty else { return }
         let targetWidth = max(1, rect.width * deviceScale.width)
         let targetHeight = max(1, rect.height * deviceScale.height)
@@ -829,11 +812,8 @@ struct EBookCSSGradient {
                 }
             }
         }
-        guard let provider = CGDataProvider(data: bytes as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                                 space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-                                    .union(.byteOrder32Big), provider: provider, decode: nil,
-                                 shouldInterpolate: true, intent: .defaultIntent) else { return }
+        guard let image = RasterPixels(width: width, height: height, bytesPerRow: width * 4,
+                                        space: space, bytes: bytes) else { return }
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1, y: -1)
         context.draw(image, in: Rect2D(origin: .zero, size: rect.size))

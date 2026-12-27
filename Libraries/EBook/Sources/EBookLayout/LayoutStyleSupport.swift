@@ -7,7 +7,6 @@
 import EBookStyles
 import Foundation
 import GraphicsCore
-import CoreGraphics
 
 extension EBookCSS {
     /**
@@ -214,13 +213,13 @@ extension EBookChapter {
 }
 
 extension EBookCSS {
-    static func drawingBlendMode(_ value: String?) -> CGBlendMode? {
+    static func drawingBlendMode(_ value: String?) -> BookBlend? {
         blendMode(value)?.drawingMode
     }
 }
 
 package extension EBookCSS.BlendMode {
-    var drawingMode: CGBlendMode {
+    var drawingMode: BookBlend {
         switch self {
         case .normal: return .normal
         case .multiply: return .multiply

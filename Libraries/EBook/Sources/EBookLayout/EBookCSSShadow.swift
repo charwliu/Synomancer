@@ -1,13 +1,10 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
+import GraphicsCore
 /**
  * @file EBookCSSShadow.swift
  * @brief 实现 CSS `box-shadow` 声明的解析、几何裁切计算与高斯模糊渲染。
  */
 
 import EBookStyles
-import CoreGraphics
 import Foundation
 
 /**
@@ -164,10 +161,10 @@ struct EBookBoxShadow {
      *
      * 当 `deviation == 0` 时直接矢量填充，否则调用离屏高斯模糊滤镜渲染。
      *
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      * @param limit 可选的离屏模糊位图像素预算上限。
      */
-    func draw(in context: CGContext, limit: Int?) {
+    func draw(in context: any BookCanvas, limit: Int?) {
         let visible = bounds.intersection(context.bookClip)
         guard !visible.isEmpty, !visible.isInfinite else { return }
         context.saveGState()

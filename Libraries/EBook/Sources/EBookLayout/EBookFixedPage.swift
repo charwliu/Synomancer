@@ -1,11 +1,4 @@
-import struct GraphicsCore.RGBColor
-import enum GraphicsCore.LineJoin
-import enum GraphicsCore.LineCap
-import enum GraphicsCore.FillRule
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
 /**
  * @file EBookFixedPage.swift
  * @brief 实现固定版面电子书页面与内嵌 SVG 的解析、排版、图层合成、绘制、命中测试及无障碍内容提取。
@@ -14,9 +7,7 @@ import struct GraphicsCore.Affine2D
 import PublicationCore
 import SVG
 import EBookStyles
-import CoreGraphics
 import GraphicsCoreHB
-import GraphicsCoreCG
 import Foundation
 
 /**
@@ -233,8 +224,8 @@ public struct EBookFixedPage {
                 case empty
                 /// @brief 纯色填充。
                 case color(RGBColor)
-                /// @brief Core Graphics 渐变着色器及其变换矩阵。
-                case shading(CGShading, Affine2D)
+                /// @brief `BookCanvas` 渐变着色器及其变换矩阵。
+                case shading(BookShading, Affine2D)
                 /// @brief SVG `<pattern>` 图案平铺绘制器。
                 case pattern(EBookSVGPatterns.Paint)
                 /// @brief 焦点与外圆相切的径向渐变专用绘制器。
@@ -251,12 +242,12 @@ public struct EBookFixedPage {
             /**
              * @brief 使用指定填充规则在图形上下文中绘制当前路径颜料。
              *
-             * @param context 目标 Core Graphics 绘制上下文。
+             * @param context 目标 `BookCanvas` 绘制上下文。
              * @param rule 路径填充或裁切规则（winding 或 even-odd）。
              * @param pixelLimit 可选的离屏像素预算上限（用于图案和渐变采样）。
              * @param drawImage 绘制嵌套图像资源的回调闭包。
              */
-            func draw(in context: CGContext, using rule: FillRule, pixelLimit: Int?,
+            func draw(in context: any BookCanvas, using rule: FillRule, pixelLimit: Int?,
                       drawImage: EBookFixedPage.DrawImage?) {
                 if let antialiasesEdges {
                     context.saveGState()
@@ -320,7 +311,7 @@ public struct EBookFixedPage {
          * @param pixelLimit 可选的离屏位图像素上限。
          * @param drawImage 图像资源绘制回调。
          */
-        func draw(in context: CGContext, scale: Double, pixelLimit: Int?,
+        func draw(in context: any BookCanvas, scale: Double, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             for operation in order {
                 switch operation {
@@ -511,11 +502,11 @@ public struct EBookFixedPage {
         /**
          * @brief 将定位文本（依次为下层描边、自定义填充、正文或变形字形、上层描边）绘制到图形上下文。
          *
-         * @param context 目标 Core Graphics 绘制上下文。
+         * @param context 目标 `BookCanvas` 绘制上下文。
          * @param pixelLimit 可选的离屏像素预算上限。
          * @param drawImage 图案填充中绘制嵌套图像的回调。
          */
-        func draw(in context: CGContext, pixelLimit: Int?,
+        func draw(in context: any BookCanvas, pixelLimit: Int?,
                   drawImage: EBookFixedPage.DrawImage?) {
             for paint in strokesBelow + glyphFills {
                 paint.draw(in: context, using: .nonZero, pixelLimit: pixelLimit, drawImage: drawImage)
@@ -645,7 +636,7 @@ public struct EBookFixedPage {
             /// @brief 应用于合成组的可选 SVG/CSS 滤镜执行计划。
             let filter: EBookSVGFilters.Plan?
             /// @brief 合成组与背景合成使用的混合模式。
-            let blendMode: CGBlendMode
+            let blendMode: BookBlend
             /// @brief 是否必须开启独立的透明度隔离层。
             let isolated: Bool
             /// @brief 该合成组包含的连续图层数量（自起始图层向后计数）。
@@ -792,7 +783,7 @@ public struct EBookFixedPage {
          */
         fileprivate static func composite(_ opacity: Double, clip: BookPath? = nil, mask: EBookSVGMask? = nil,
                                           filter: EBookSVGFilters.Plan? = nil,
-                                          blendMode: CGBlendMode = .normal, isolate: Bool = false,
+                                          blendMode: BookBlend = .normal, isolate: Bool = false,
                                           layers: inout [Layer], in range: Range<Int>) {
             let isolated = isolate || opacity < 1 || mask != nil || filter != nil || blendMode != .normal
             guard !range.isEmpty, isolated || clip != nil else { return }
@@ -1215,9 +1206,9 @@ public struct EBookFixedPage {
     }
 
     /// @brief 绘制固定版面块级或行内正文图层的回调类型（依次传入图层地址、布局范围、矩形、书写模式与上下文）。
-    typealias DrawText = ([Int], Range<Int>, Rect2D, EBookWritingMode, CGContext) -> Void
+    typealias DrawText = ([Int], Range<Int>, Rect2D, EBookWritingMode, any BookCanvas) -> Void
     /// @brief 绘制图像资源的回调类型（依次传入资源引用、目标矩形、上下文、建议解码尺寸、是否已定位与采样模式）。
-    typealias DrawImage = (EBookReference, Rect2D, CGContext, Double?, Bool, EBookImageSampling) -> Void
+    typealias DrawImage = (EBookReference, Rect2D, any BookCanvas, Double?, Bool, EBookImageSampling) -> Void
 
     /// Captures the static subset of the same ordered layers used by native drawing.
     func appendArtwork(to builder: inout EBookPageArtwork.Builder, pageTransform: Affine2D,
@@ -1360,15 +1351,15 @@ public struct EBookFixedPage {
      * 若页面内任意图层使用了混合模式，则自动包裹一层与页面等大的隔离透明层，
      * 避免与阅读器外部纸张背景发生错误混合。
      *
-     * @param context 目标 Core Graphics 绘制上下文。
+     * @param context 目标 `BookCanvas` 绘制上下文。
      * @param scale 当前输出设备的点到像素缩放因子。
      * @param drawText 绘制正文文本图层的回调；不需要绘制正文时可传 `nil`。
      * @param drawImage 绘制图像资源的回调；不需要绘制图像时可传 `nil`。
      */
-    func draw(in context: CGContext, scale: Double,
+    func draw(in context: any BookCanvas, scale: Double,
               drawText: DrawText?, drawImage: DrawImage?) {
         // A book page or an SVG image has its own backdrop. The reader's paper and an image's host are outside it.
-        if usesBlending { context.beginTransparencyLayer(in: Rect2D(origin: .zero, size: size), auxiliaryInfo: nil) }
+        if usesBlending { context.beginTransparencyLayer(in: Rect2D(origin: .zero, size: size)) }
         Self.drawLayers(layers, in: context, scale: scale, drawText: drawText, drawImage: drawImage)
         if usesBlending { context.endTransparencyLayer() }
     }
@@ -1377,16 +1368,16 @@ public struct EBookFixedPage {
      * @brief 递归绘制一组固定版面图层及其嵌套的合成组、裁切、蒙版和滤镜效果。
      *
      * @param layers 待绘制的有序图层列表。
-     * @param context 目标 Core Graphics 绘制上下文。
+     * @param context 目标 `BookCanvas` 绘制上下文。
      * @param scale 当前绘制缩放因子，默认为 `1`。
      * @param maskPixels 可选的离屏蒙版/滤镜位图像素预算上限。
      * @param drawText 可选的正文绘制回调。
      * @param drawImage 可选的图像绘制回调。
      */
-    static func drawLayers(_ layers: [Layer], in context: CGContext, scale: Double = 1, maskPixels: Int? = nil,
+    static func drawLayers(_ layers: [Layer], in context: any BookCanvas, scale: Double = 1, maskPixels: Int? = nil,
                            drawText: DrawText? = nil,
                            drawImage: DrawImage? = nil) {
-        func drawLayer(_ layer: EBookFixedPage.Layer, at index: Int, in context: CGContext, scale: Double, limit: Int?) {
+        func drawLayer(_ layer: EBookFixedPage.Layer, at index: Int, in context: any BookCanvas, scale: Double, limit: Int?) {
             guard layer.svgVisible, !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
             context.clip(to: layer.clip)
@@ -1442,7 +1433,7 @@ public struct EBookFixedPage {
             }
             context.restoreGState()
         }
-        func draw(_ range: Range<Int>, in context: CGContext, scale: Double, limit: Int?, skipping firstGroups: Int = 0) {
+        func draw(_ range: Range<Int>, in context: any BookCanvas, scale: Double, limit: Int?, skipping firstGroups: Int = 0) {
             var index = range.lowerBound
             while index < range.upperBound {
                 let layer = layers[index]
@@ -1470,7 +1461,7 @@ public struct EBookFixedPage {
                 if group.isolated {
                     context.setAlpha(group.opacity)
                     context.setBlendMode(group.blendMode)
-                    context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
+                    context.beginTransparencyLayer(in: group.bounds)
                 }
                 if let filter = group.filter {
                     filter.draw(in: context, limit: limit, drawImage: drawImage) { bitmap, density, budget in
@@ -8790,7 +8781,7 @@ public struct EBookFixedPage {
     }
 
     /**
-     * @brief 将 SVG 椭圆弧端点参数转换为经仿射变换的 Core Graphics 圆弧段并追加到目标路径。
+     * @brief 将 SVG 椭圆弧端点参数转换为经仿射变换的 `BookCanvas` 圆弧段并追加到目标路径。
      *
      * 按 SVG 规范自动放大不足以连接起终点的半径，当任一半径为零时退化为直线段，
      * 并在提供 `markers` 时补充计算起终点切线方向角。

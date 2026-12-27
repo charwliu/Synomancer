@@ -22,6 +22,7 @@ public enum LayoutResourceLimit {
  * 图像/字体字节读取以及章节加载接口。
  */
 public protocol LayoutPublication: ChapterResources {
+    func decodeRaster(_ bytes: Data, format: EBookReference.InlineImage.Format?, maxSize: Int?) -> RasterInput?
     /// @brief 出版物的书脊章节条目列表。
     var spine: [ChapterModel.SpineItem] { get }
     /// @brief 出版物主语言标识（BCP 47）；未声明时为 `nil`。

@@ -11,10 +11,10 @@ bin=$(swift build -c "$configuration" --scratch-path "$scratch" --show-bin-path)
 for binary in "$bin/libEBookLayoutDynamic.dylib" "$bin/HBLayoutProbe"; do
     dependencies=$(otool -L "$binary")
     symbols=$(nm -u "$binary")
-    if grep -E 'CoreText|GraphicsCoreCT|_k?CT[A-Z]' <<< "$dependencies$symbols"; then
-        echo "Unexpected Core Text dependency in $binary" >&2
+    if grep -E 'CoreGraphics|CoreText|GraphicsCore(CG|HBCG|CT)|So[0-9]+CG[A-Z]|_k?C[GT][A-Z]' <<< "$dependencies$symbols"; then
+        echo "Unexpected Core Graphics or Core Text dependency in $binary" >&2
         exit 1
     fi
-    echo "No Core Text linkage or undefined symbols in $binary"
+    echo "No Core Graphics or Core Text linkage or undefined symbols in $binary"
 done
 "$bin/HBLayoutProbe"

@@ -1,8 +1,4 @@
-import struct GraphicsCore.RGBColor
-import struct GraphicsCore.Point2D
-import struct GraphicsCore.Size2D
-import struct GraphicsCore.Rect2D
-import struct GraphicsCore.Affine2D
+import GraphicsCore
 /**
  * @file EBookSVGFilters.swift
  * @brief 实现 SVG 滤镜图元链与 CSS 滤镜函数的解析、执行计划生成以及离屏光栅化求值。
@@ -11,7 +7,6 @@ import struct GraphicsCore.Affine2D
 import PublicationCore
 import EBookStyles
 import Accelerate
-import CoreGraphics
 import Foundation
 import simd
 
@@ -70,12 +65,12 @@ final class EBookSVGFilters {
         /**
          * @brief 将当前 `feImage` 载体绘制到指定的离屏位图上下文中。
          *
-         * @param context 目标 Core Graphics 上下文。
+         * @param context 目标 `BookCanvas` 上下文。
          * @param scale 当前光栅网格相对逻辑坐标的缩放倍率。
          * @param budget 内部嵌套遮罩允许使用的最大像素预算。
          * @param drawImage 绘制图像资源的回调闭包。
          */
-        func draw(in context: CGContext, scale: Double, budget: Int, drawImage: EBookFixedPage.DrawImage?) {
+        func draw(in context: any BookCanvas, scale: Double, budget: Int, drawImage: EBookFixedPage.DrawImage?) {
             switch self {
             case let .resource(reference, frame):
                 drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true, .auto)
@@ -119,7 +114,7 @@ final class EBookSVGFilters {
         /// @brief SVG `feTile` 区域平铺。
         case tile
         /// @brief SVG `feComposite`（Porter-Duff 模式）与 `feBlend` 混合。
-        case composite(CGBlendMode)
+        case composite(BookBlend)
         /// @brief SVG `feComposite` 的 `arithmetic` 算术合成系数 `(k1, k2, k3, k4)`。
         case arithmetic(SIMD4<Float>)
         /// @brief SVG `feColorMatrix` 或等效 CSS 色彩矩阵变换（含偏移向量）。
@@ -704,13 +699,13 @@ final class EBookSVGFilters {
         /**
          * @brief 光栅化源内容、依次执行所有滤镜阶段并将结果绘制回目标图形上下文。
          *
-         * @param context 目标页面 Core Graphics 上下文。
+         * @param context 目标页面 `BookCanvas` 上下文。
          * @param limit 可选的外部离屏像素预算上限。
          * @param drawImage 绘制图像资源的回调闭包。
          * @param source 在离屏位图上绘制原始被滤镜元素的回调（参数为位图上下文、缩放倍率与像素预算）。
          */
-        func draw(in context: CGContext, limit: Int?, drawImage: EBookFixedPage.DrawImage?,
-                  source: (CGContext, Double, Int) -> Void) {
+        func draw(in context: any BookCanvas, limit: Int?, drawImage: EBookFixedPage.DrawImage?,
+                  source: (any BookCanvas, Double, Int) -> Void) {
             guard !bounds.isEmpty, bounds.intersects(context.bookClip), let first = passes.first else { return }
             let device = transform.concatenating(context.bookDevice)
             // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
@@ -749,7 +744,7 @@ final class EBookSVGFilters {
         private func evaluate(_ pass: Pass, source: Raster, in raster: RasterGrid, budget: Int,
                               drawImage: EBookFixedPage.DrawImage?) -> Raster {
             let sourceGrid = raster.workingSpace(linearRGB: pass.linearRGB)
-            let input: CGImage?
+            let input: RasterPixels?
             if pass.region.contains(source.region) || source.image == nil {
                 input = source.image
             } else {
@@ -780,7 +775,7 @@ final class EBookSVGFilters {
                 }
                 let primitive = step.region(defaultRegion)
                 let output = primitive.intersection(pass.region)
-                let image: CGImage?
+                let image: RasterPixels?
                 if let artwork = step.artwork {
                     // feImage imports color samples. Subsequent primitives choose their own processing space.
                     let grid = raster.workingSpace(linearRGB: false)
@@ -802,7 +797,7 @@ final class EBookSVGFilters {
      */
     private struct Raster {
         /// @brief 光栅化结果位图；区域为空或输出透明时为 `nil`。
-        let image: CGImage?
+        let image: RasterPixels?
         /// @brief 该光栅图像对应的有效局部坐标矩形。
         let region: Rect2D
     }
@@ -813,11 +808,11 @@ final class EBookSVGFilters {
      * @param path 待填充并模糊的矢量路径。
      * @param color 路径填充颜色。
      * @param deviation 水平与垂直方向共用的模糊标准差。
-     * @param context 目标 Core Graphics 上下文。
+     * @param context 目标 `BookCanvas` 上下文。
      * @param region 离屏光栅化覆盖的局部坐标区域。
      * @param limit 可选的外部离屏像素预算上限。
      */
-    static func drawBlurredShape(_ path: BookPath, color: RGBColor, deviation: Double, in context: CGContext,
+    static func drawBlurredShape(_ path: BookPath, color: RGBColor, deviation: Double, in context: any BookCanvas,
                                  region: Rect2D, limit: Int?) {
         let budget = min(limit ?? 2_097_152, 2_097_152)
         guard let raster = RasterGrid.bounded(region: region, device: context.bookDevice,
@@ -849,9 +844,9 @@ final class EBookSVGFilters {
         var scaleY: Double { Double(height) / region.height }
         /// @brief 像素空间下的完整位图矩形 `(0, 0, width, height)`。
         private var pixels: Rect2D { Rect2D(x: 0, y: 0, width: Double(width), height: Double(height)) }
-        /// @brief 与 `linearRGB` 对应的 Core Graphics 工作色彩空间。
-        private var colorSpace: CGColorSpace {
-            CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
+        /// @brief 与 `linearRGB` 对应的 `BookCanvas` 工作色彩空间。
+        private var colorSpace: RGBColor.Space {
+            RGBColor.Space(linearRGB)
         }
 
         /**
@@ -885,12 +880,10 @@ final class EBookSVGFilters {
         /**
          * @brief 分配一块 8 位预乘 RGBA 大端序离屏位图上下文。
          *
-         * @return 新建的 `CGContext`，内存不足或参数非法时返回 `nil`。
+         * @return 新建的 `BookCanvas`，内存不足或参数非法时返回 `nil`。
          */
-        private func bitmap() -> CGContext? {
-            return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                             space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                 | CGBitmapInfo.byteOrder32Big.rawValue)
+        private func bitmap() -> (any BookCanvas)? {
+            return BookSurfaces.bitmap(width, height, space: colorSpace)
         }
 
         /**
@@ -898,9 +891,9 @@ final class EBookSVGFilters {
          *
          * @param output 局部坐标系下的输出裁剪矩形。
          * @param content 在配置好变换的位图上下文中执行的绘制闭包。
-         * @return 绘制生成的 `CGImage`；区域为空或无法分配位图时返回 `nil`。
+         * @return 绘制生成的 `RasterPixels`；区域为空或无法分配位图时返回 `nil`。
          */
-        func render(in output: Rect2D, _ content: (CGContext) -> Void) -> CGImage? {
+        func render(in output: Rect2D, _ content: (any BookCanvas) -> Void) -> RasterPixels? {
             guard !output.isEmpty, let bitmap = bitmap() else { return nil }
             bitmap.translateBy(x: 0, y: Double(height))
             bitmap.scaleBy(x: scaleX, y: -scaleY)
@@ -914,10 +907,10 @@ final class EBookSVGFilters {
          * @brief 将与网格对齐的位图按 Y 轴翻转规则绘制到局部坐标系上下文中。
          *
          * @param image 待绘制的光栅图像；为 `nil` 时直接返回。
-         * @param context 目标 Core Graphics 上下文。
+         * @param context 目标 `BookCanvas` 上下文。
          * @param offset 可选的局部坐标系平移偏移量。
          */
-        func draw(_ image: CGImage?, in context: CGContext, offset: Size2D = .zero) {
+        func draw(_ image: RasterPixels?, in context: any BookCanvas, offset: Size2D = .zero) {
             guard let image else { return }
             context.saveGState()
             context.translateBy(x: region.minX + offset.width, y: region.maxY + offset.height)
@@ -931,9 +924,9 @@ final class EBookSVGFilters {
          *
          * @param input 输入光栅图像。
          * @param color 剪影填充颜色。
-         * @return 着色后的剪影 `CGImage`；输入图像为空时返回 `nil`。
+         * @return 着色后的剪影 `RasterPixels`；输入图像为空时返回 `nil`。
          */
-        func silhouette(of input: Raster, color: RGBColor) -> CGImage? {
+        func silhouette(of input: Raster, color: RGBColor) -> RasterPixels? {
             guard input.image != nil else { return nil }
             return render(in: input.region) { context in
                 draw(input.image, in: context)
@@ -950,9 +943,9 @@ final class EBookSVGFilters {
          * @param inputs 已准备好的输入光栅数组。
          * @param output 与滤镜总区域求交后的输出裁剪矩形。
          * @param primitive 图元自身声明的完整子区域（供湍流平铺等使用）。
-         * @return 求值生成的 `CGImage`；无输出时返回 `nil`。
+         * @return 求值生成的 `RasterPixels`；无输出时返回 `nil`。
          */
-        func evaluate(_ operation: Operation, inputs: [Raster], output: Rect2D, primitive: Rect2D) -> CGImage? {
+        func evaluate(_ operation: Operation, inputs: [Raster], output: Rect2D, primitive: Rect2D) -> RasterPixels? {
             switch operation {
             case .passthrough:
                 return render(in: output) { draw(inputs[0].image, in: $0) }
@@ -1035,9 +1028,9 @@ final class EBookSVGFilters {
          * @param input 输入光栅图像。
          * @param output 输出裁剪矩形。
          * @param adjust 接收非预乘 RGBA 向量并返回变换后向量的闭包。
-         * @return 颜色调整后的 `CGImage`。
+         * @return 颜色调整后的 `RasterPixels`。
          */
-        private func adjustColor(_ input: Raster, output: Rect2D, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
+        private func adjustColor(_ input: Raster, output: Rect2D, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> RasterPixels? {
             mapPixels(input.image, output: output) { premultiplied, _ in
                 // SVG color transforms take straight channel values. Transparent samples have no color.
                 let alpha = premultiplied.w
@@ -1059,8 +1052,8 @@ final class EBookSVGFilters {
          * @param transform 逐像素变换函数，输入两个归一化预乘 RGBA 向量并返回输出向量。
          * @return 生成的位图图像；分配失败或输出为空时返回 `nil`。
          */
-        private func mapPixels(_ first: CGImage?, second: CGImage? = nil, output: Rect2D,
-                               _ transform: (SIMD4<Float>, SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
+        private func mapPixels(_ first: RasterPixels?, second: RasterPixels? = nil, output: Rect2D,
+                               _ transform: (SIMD4<Float>, SIMD4<Float>) -> SIMD4<Float>) -> RasterPixels? {
             guard !output.isEmpty, let target = bitmap(), let data = target.data else { return nil }
             if let first { target.draw(first, in: pixels) }
             let other = second.flatMap { _ in bitmap() }
@@ -1122,7 +1115,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 卷积后的位图图像；无法分配或区域为空时返回 `nil`。
          */
-        private func convolve(_ input: Raster, kernel: Convolution, output: Rect2D) -> CGImage? {
+        private func convolve(_ input: Raster, kernel: Convolution, output: Rect2D) -> RasterPixels? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
                   let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -1246,7 +1239,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 光照着色生成的位图图像。
          */
-        private func illuminate(_ input: Raster, light: Lighting, output: Rect2D) -> CGImage? {
+        private func illuminate(_ input: Raster, light: Lighting, output: Rect2D) -> RasterPixels? {
             guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
                   let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self),
@@ -1347,7 +1340,7 @@ final class EBookSVGFilters {
          * @param tile 无缝拼接计算所依据的图元子区域。
          * @return 生成的噪声位图图像。
          */
-        private func texture(_ noise: Noise, output: Rect2D, tile: Rect2D) -> CGImage? {
+        private func texture(_ noise: Noise, output: Rect2D, tile: Rect2D) -> RasterPixels? {
             guard !output.isEmpty, let bitmap = bitmap(),
                   let buffer = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
             let extent = pixelRect(output)
@@ -1383,7 +1376,7 @@ final class EBookSVGFilters {
          * @param output 目标填充区域矩形。
          * @return 平铺后的位图图像。
          */
-        private func tile(_ input: Raster, output: Rect2D) -> CGImage? {
+        private func tile(_ input: Raster, output: Rect2D) -> RasterPixels? {
             guard !input.region.isEmpty, !output.isEmpty, let image = input.image,
                   let source = bitmap(), let target = bitmap(),
                   let sourcePixels = source.data?.assumingMemoryBound(to: UInt32.self),
@@ -1433,7 +1426,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 形态学处理后的位图图像。
          */
-        private func morphology(_ image: CGImage?, radius: Size2D, dilates: Bool, output: Rect2D) -> CGImage? {
+        private func morphology(_ image: RasterPixels?, radius: Size2D, dilates: Bool, output: Rect2D) -> RasterPixels? {
             guard let image, !output.isEmpty else { return nil }
             let horizontal = Int(min(Double(width - 1), floor(max(0, radius.width) * scaleX)))
             let vertical = Int(min(Double(height - 1), floor(max(0, radius.height) * scaleY)))
@@ -1472,11 +1465,11 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 置换重采样后的位图图像。
          */
-        private func displace(_ image: CGImage?, using map: CGImage?, scale: Size2D,
-                              horizontal: Channel, vertical: Channel, output: Rect2D) -> CGImage? {
+        private func displace(_ image: RasterPixels?, using map: RasterPixels?, scale: Size2D,
+                              horizontal: Channel, vertical: Channel, output: Rect2D) -> RasterPixels? {
             guard let image, !output.isEmpty else { return nil }
             // Only the displacement map uses color-interpolation-filters. Preserve the artwork's samples.
-            let sourceGrid = workingSpace(linearRGB: image.colorSpace?.name == CGColorSpace.linearSRGB)
+            let sourceGrid = workingSpace(linearRGB: image.space == .linearSRGB)
             guard scale != .zero else { return sourceGrid.render(in: output) { sourceGrid.draw(image, in: $0) } }
             guard let source = sourceGrid.bitmap(), let target = sourceGrid.bitmap(),
                   let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
@@ -1643,7 +1636,7 @@ final class EBookSVGFilters {
          * @param output 输出裁剪矩形。
          * @return 模糊后的位图图像。
          */
-        private func gaussianBlur(_ input: Raster, deviation: Size2D, edge: RasterEdge, output: Rect2D) -> CGImage? {
+        private func gaussianBlur(_ input: Raster, deviation: Size2D, edge: RasterEdge, output: Rect2D) -> RasterPixels? {
             guard let image = input.image, !input.region.isEmpty, !output.isEmpty else { return nil }
             if deviation == .zero { return render(in: output) { draw(image, in: $0) } }
             let sourceBounds = pixelBounds(input.region).intersection(pixels)
@@ -1697,7 +1690,7 @@ final class EBookSVGFilters {
          * @param deviation 局部坐标系下的水平与垂直模糊标准差。
          * @return 模糊后的位图图像；无需模糊时直接返回原图。
          */
-        func blur(_ image: CGImage?, deviation: Size2D) -> CGImage? {
+        func blur(_ image: RasterPixels?, deviation: Size2D) -> RasterPixels? {
             guard let image else { return nil }
             // The drop shadow and CSS blur operate on the full filter canvas.
             let horizontal = Self.blurBoxWidths(deviation.width * scaleX)
@@ -2258,7 +2251,7 @@ final class EBookSVGFilters {
                     guard let offset = Self.offset(values, defaultValue: 0) else { return nil }
                     operation = .offset(offset)
                 case "fecomposite":
-                    let modes: [String: CGBlendMode] = ["over": .normal, "in": .sourceIn, "out": .sourceOut,
+                    let modes: [String: BookBlend] = ["over": .normal, "in": .sourceIn, "out": .sourceOut,
                                                         "atop": .sourceAtop, "xor": .xor, "lighter": .plusLighter]
                     guard let other = input(values["in2"]) else { return nil }
                     inputs.append(other)
