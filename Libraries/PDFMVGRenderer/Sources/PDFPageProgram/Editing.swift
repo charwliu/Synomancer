@@ -309,6 +309,22 @@ public actor PDFEditingDocument {
     public func apply(_ commands: [PDFEdit], expected: UUID) throws {
         guard expected == revision else { throw PDFUnsupported("stale edit") }
         guard (1...4096).contains(commands.count) else { throw PDFUnsupported("transaction size") }
+        try publish(Self.applying(commands, to: source, calculation: calculation))
+    }
+
+    /// Synchronous journal replay must not suspend inside a library transaction.
+    /// Page numbers are one-based and a batch publishes a single incremental update.
+    public static func rotating(_ data: Data, pages: [Int], quarterTurns: Int) throws -> Data {
+        let document = try open(data)
+        guard !pages.isEmpty, pages.count <= document.numberOfPages,
+              Set(pages).count == pages.count, quarterTurns == 1 || quarterTurns == -1,
+              try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
+        let edits = pages.map { PDFEdit(page: $0, action: .rotate(quarterTurns: quarterTurns)) }
+        return try applying(edits, to: data.startIndex == 0 ? data : Data(data), calculation: nil)
+    }
+
+    private static func applying(_ commands: [PDFEdit], to source: Data,
+                                 calculation: PDFFormCalculation?) throws -> Data {
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
@@ -318,6 +334,7 @@ public actor PDFEditingDocument {
         let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
         for (number, edits) in Dictionary(grouping: commands, by: \.page) {
+            try Task.checkCancellation()
             guard (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
                 throw PDFUnsupported("edit page")
             }
@@ -469,7 +486,8 @@ public actor PDFEditingDocument {
                 throw PDFUnsupported("reopen calculated fields")
             }
         }
-        try publish(candidate)
+        try Task.checkCancellation()
+        return candidate
     }
 
     public func organize(_ operation: PDFPageOperation, page: Int, expected: UUID) throws {

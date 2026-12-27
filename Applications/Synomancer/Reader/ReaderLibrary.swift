@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import PDFPageProgram
 import class PDFMVGRenderer.PDFMetalDocument
 import Synchronization
 import UniformTypeIdentifiers
@@ -2143,11 +2144,11 @@ actor ReaderLibrary {
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
                          expectedGeneration: Int = 0)
         throws -> ReaderPDFRevision {
-        _ = try Self.editablePDF(at: source, pages: pages)
         let directory = try revisionDirectory()
         let stage = directory.appending(path: ".\(UUID().uuidString).revision")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
+        try Self.checkEditableSnapshot(stage, pages: pages)
         let file = ReaderFileIdentity(fingerprint: fingerprint, bytes: size)
         let target = try revisionFile(for: file)
         let database = try store()
@@ -2220,33 +2221,41 @@ actor ReaderLibrary {
                 if let expectedInput, expectedInput != ReaderFileIdentity(fingerprint: hash, bytes: length) {
                     throw ReaderFailure.externalBookChanged
                 }
-                let document = try Self.editablePDF(at: inputTarget, pages: pages, command: command)
-                let original = book.nativePDFDrawingAnnotationsAdopted == true
-                    ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
-                if let original, book.nativePDFDrawingAnnotationsAdopted == true {
-                    ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope,
-                                                         original: original, drawingsOnly: true,
-                                                         recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true,
-                                                         includesShapeGeometry: book.nativePDFShapeGeometryAdopted == true)
-                }
-                let manifest = try embedPDFAnnotations(in: document, order: order, scope: scope,
-                                                       fallback: fallback, database: database, original: original)
+                let manifest: [ReaderPDFEmbeddedAnnotation]
                 var identity: ReaderFileIdentity
-                if manifest.isEmpty && fallback.isEmpty {
+                if command.usesIndependentReplay {
+                    try Self.checkEditableSnapshot(inputTarget, pages: pages)
+                }
+                if command.usesIndependentReplay, fallback.isEmpty, try pdfMarks(for: scope, database: database).isEmpty {
+                    manifest = []
                     identity = .init(fingerprint: hash, bytes: length)
                 } else {
-                    let annotated = directory.appending(path: "Annotated Input.pdf")
-                    try withExtendedLifetime(original) {
-                        try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, order: order, manifest: manifest)
+                    let document = try Self.editablePDF(at: inputTarget, pages: pages, command: command)
+                    let original = book.nativePDFDrawingAnnotationsAdopted == true
+                        ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
+                    if let original, book.nativePDFDrawingAnnotationsAdopted == true {
+                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope,
+                                                             original: original, drawingsOnly: true,
+                                                             recoversInkOutsideBounds: book.nativePDFInkGeometryAdopted == true,
+                                                             includesShapeGeometry: book.nativePDFShapeGeometryAdopted == true)
                     }
-                    try Self.syncPDFEditFile(annotated)
-                    try FileManager.default.removeItem(at: inputTarget)
-                    try FileManager.default.moveItem(at: annotated, to: inputTarget)
-                    let (digest, size) = try Self.hashBookFile(inputTarget)
-                    identity = .init(fingerprint: digest, bytes: size)
+                    manifest = try embedPDFAnnotations(in: document, order: order, scope: scope,
+                                                       fallback: fallback, database: database, original: original)
+                    if manifest.isEmpty && fallback.isEmpty {
+                        identity = .init(fingerprint: hash, bytes: length)
+                    } else {
+                        let annotated = directory.appending(path: "Annotated Input.pdf")
+                        try withExtendedLifetime(original) {
+                            try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, order: order, manifest: manifest)
+                        }
+                        try Self.syncPDFEditFile(annotated)
+                        try FileManager.default.removeItem(at: inputTarget)
+                        try FileManager.default.moveItem(at: annotated, to: inputTarget)
+                        let (digest, size) = try Self.hashBookFile(inputTarget)
+                        identity = .init(fingerprint: digest, bytes: size)
+                    }
                 }
                 if command.hasPreparedPageContent {
-                    guard document.allowsDocumentChanges else { throw ReaderFailure.unsupportedPDFEdit }
                     switch command {
                     case .resize(let ids, let size):
                         try ReaderPDFExportData.resizePages(ids, in: pages, to: size, file: inputTarget)
@@ -2430,6 +2439,52 @@ actor ReaderLibrary {
         if FileManager.default.fileExists(atPath: output.path) { try FileManager.default.removeItem(at: output) }
         let input = directory.appending(path: ReaderPendingPDFEdit.inputName)
         try Self.checkPDFEditFile(input, identity: edit.input)
+        let pages: [String]
+        let manifest: [ReaderPDFEmbeddedAnnotation]
+        if edit.command.usesIndependentReplay {
+            guard edit.inserted == nil else { throw ReaderFailure.unsupportedPDFEdit }
+            pages = edit.pages
+            manifest = edit.embeddedAnnotations ?? []
+            if case .rotate(let selected, let degrees) = edit.command {
+                guard degrees == 90 || degrees == -90, !selected.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
+                let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
+                guard numbers.count == selected.count else { throw ReaderFailure.unsupportedPDFEdit }
+                let bytes = try Data(contentsOf: input)
+                let rotated: Data
+                do { rotated = try PDFEditingDocument.rotating(bytes, pages: numbers, quarterTurns: degrees / 90) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw ReaderFailure.unsupportedPDFEdit }
+                try rotated.write(to: output, options: .atomic)
+            } else {
+                try FileManager.default.copyItem(at: input, to: output)
+            }
+            try Self.checkEditableSnapshot(output, pages: pages, manifest: manifest)
+        } else {
+            (pages, manifest) = try replayPDFStructure(edit, input: input, output: output, directory: directory)
+        }
+        let (hash, size) = try Self.hashBookFile(output)
+        try Self.syncPDFEditFile(output)
+        let revision = ReaderPDFRevision(id: edit.id.uuidString, bookID: edit.scope.bookID, parentID: edit.parentID,
+                                 file: .init(fingerprint: hash, bytes: size), pages: pages,
+                                 createdAt: edit.createdAt,
+                                 libraryGeneration: edit.scope.number > 0 ? edit.scope.number : nil,
+                                 embeddedAnnotations: manifest.isEmpty ? nil : manifest)
+        let data = try JSONEncoder().encode(revision)
+        try ReaderCloudMerge.decode(.init(kind: .pdfRevision, id: revision.id, version: revision.id, payload: data))
+        return revision
+    }
+
+    private static func checkEditableSnapshot(_ url: URL, pages: [String],
+                                              manifest: [ReaderPDFEmbeddedAnnotation] = []) throws {
+        guard !pages.isEmpty, pages.count <= ReaderPDFRevision.maximumPages,
+              pages.allSatisfy(ReaderPDFAnchor.valid), Set(pages).count == pages.count,
+              let source = PDFCatalogSource(url: url), source.pageCount == pages.count,
+              try source.inspection().allowsEditing else { throw ReaderFailure.unsupportedPDFEdit }
+        guard try verifiesManifest(manifest, pages: pages, source: source) else { throw ReaderFailure.unsupportedPDFEdit }
+    }
+
+    private func replayPDFStructure(_ edit: ReaderPendingPDFEdit, input: URL, output: URL, directory: URL)
+        throws -> ([String], [ReaderPDFEmbeddedAnnotation]) {
         let document = try Self.editablePDF(at: input, pages: edit.pages, command: edit.command)
         let inserted = try edit.inserted.map { file in
             let url = directory.appending(path: ReaderPendingPDFEdit.insertedName)
@@ -2491,8 +2546,6 @@ actor ReaderLibrary {
            let data = try? ReaderPDFExportData.insertingOutline(in: input, title: label.trimmingCharacters(in: .whitespacesAndNewlines),
                                                                pageIndex: index, after: after, expected: outlineEntries) {
             try data.write(to: output, options: .atomic)
-        } else if edit.command.hasPreparedPageContent {
-            try FileManager.default.copyItem(at: input, to: output)
         } else {
             try withExtendedLifetime(inserted) {
                 try ReaderPDFAnnotations.writeSnapshot(document, to: output, order: order, manifest: manifest,
@@ -2506,16 +2559,7 @@ actor ReaderLibrary {
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order),
               ReaderPDFAnnotations.detachSnapshot(manifest, from: reopened, order: order).count == manifest.count
         else { throw ReaderFailure.unsupportedPDFEdit }
-        let (hash, size) = try Self.hashBookFile(output)
-        try Self.syncPDFEditFile(output)
-        let revision = ReaderPDFRevision(id: edit.id.uuidString, bookID: edit.scope.bookID, parentID: edit.parentID,
-                                 file: .init(fingerprint: hash, bytes: size), pages: pages,
-                                 createdAt: edit.createdAt,
-                                 libraryGeneration: edit.scope.number > 0 ? edit.scope.number : nil,
-                                 embeddedAnnotations: manifest.isEmpty ? nil : manifest)
-        let data = try JSONEncoder().encode(revision)
-        try ReaderCloudMerge.decode(.init(kind: .pdfRevision, id: revision.id, version: revision.id, payload: data))
-        return revision
+        return (pages, manifest)
     }
 
     private static func installPreparedRevision(from source: URL, to destination: URL) throws {
@@ -2729,9 +2773,13 @@ actor ReaderLibrary {
     private static func matchesRevisionPDF(_ file: URL, revision: ReaderPDFRevision) throws -> Bool {
         guard let source = PDFCatalogSource(url: file), !source.isEncrypted, !source.isLocked,
               source.pageCount == revision.pages.count else { return false }
-        let manifest = revision.embeddedAnnotations ?? []
+        return try verifiesManifest(revision.embeddedAnnotations ?? [], pages: revision.pages, source: source)
+    }
+
+    private static func verifiesManifest(_ manifest: [ReaderPDFEmbeddedAnnotation], pages: [String],
+                                         source: PDFCatalogSource) throws -> Bool {
         guard !manifest.isEmpty else { return true }
-        let order = ReaderPDFPageOrder(revision.pages)
+        let order = ReaderPDFPageOrder(pages)
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order) else { return false }
         var pagesByName = [String: Int]()
         for entry in manifest {

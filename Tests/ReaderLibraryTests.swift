@@ -19,6 +19,7 @@ import ImageIO
 import PDFKit
 import class PDFPageProgram.PDFEditingDocument
 import class PDFPageProgram.PDFReadingDocument
+import class PDFPageProgram.PDFReadingSnapshot
 import SQLite3
 import SwiftUI
 import Synchronization
@@ -624,6 +625,21 @@ struct ReaderLibraryTests {
                 print("PDF body text test failed: \(error)")
                 exit(EXIT_FAILURE)
             }
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-journal" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for file in pdfFixtureArguments {
+                try await checkIncrementalRotation(in: root, sample: URL(fileURLWithPath: file))
+            }
+            let first = try makeSourcePDF(in: root, "First.pdf", text: "First", more: ["Second"])
+            let second = try makeSourcePDF(in: root, "Second.pdf", text: "Third", more: ["Fourth", "Fifth"])
+            try await checkPDFEditRecovery(root: root.appending(path: "Recovery"), first: first, second: second)
+            try await checkPDFLibraryMerge(root: root.appending(path: "Merge"))
+            try await checkPDFGridLibrary(in: root.appending(path: "Grid"))
+            print("Verified journal recovery, publication retry, branching, merge and resize")
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-save" {
@@ -13237,6 +13253,41 @@ struct ReaderLibraryTests {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
         print("Protected PDF printing preserved crop, rotation and printable ink at 150 DPI and honored printing permissions")
+    }
+
+    @MainActor
+    private static func checkIncrementalRotation(in root: URL, sample: URL) async throws {
+        let directory = root.appending(path: UUID().uuidString)
+        let library = ReaderLibrary(root: directory)
+        let book = try await library.importBook(from: sample)
+        let input = try await library.file(for: book)
+        let bytes = try Data(contentsOf: input)
+        let original = try PDFReadingSnapshot(data: bytes)
+        let pages = ReaderPDFAnchor.originalPages(count: original.count)
+        let selected = Set([pages[0], pages[pages.count - 1]])
+        let edit = try await library.queuePDFEdit(.rotate(selected, -90), input: input, inserted: nil,
+                                                  scope: book.generation, expectedParent: nil, pages: pages)
+        let reopened = ReaderLibrary(root: directory)
+        let result = try await reopened.commitPDFEdit(edit)
+        precondition(result.selected && result.revision.pages == pages)
+        let output = try await reopened.file(for: result.revision)
+        let updated = try Data(contentsOf: output)
+        let unchanged = try Data(contentsOf: input)
+        precondition(bytes == unchanged && updated.starts(with: bytes) && updated.count > bytes.count)
+        let reader = try PDFReadingSnapshot(data: updated)
+        precondition(reader.count == original.count)
+        for (index, id) in pages.enumerated() {
+            let before = try original.geometry(index + 1)
+            let after = try reader.geometry(index + 1)
+            precondition(after.rotation == (before.rotation + (selected.contains(id) ? 270 : 0)) % 360)
+            precondition(before.userBounds == after.userBounds)
+        }
+        let replay = try await reopened.commitPDFEdit(edit)
+        precondition(replay.revision == result.revision)
+        if let output = ProcessInfo.processInfo.environment["PDF_ROTATION_OUTPUT"] {
+            try updated.write(to: URL(fileURLWithPath: output).appending(path: sample.lastPathComponent))
+        }
+        print("Verified incremental rotation", pages.count, "pages, appended", updated.count - bytes.count, sample.lastPathComponent)
     }
 
     @MainActor

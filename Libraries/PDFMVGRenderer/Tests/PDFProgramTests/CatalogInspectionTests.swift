@@ -5,6 +5,23 @@ import Foundation
 import XCTest
 
 extension ProgramTests {
+    func testJournalRotationPreservesOriginalRevisionAndRejectsBadRequests() throws {
+        let bytes = fixture("0 0 1 rg 15 15 5 5 re f")
+        let rotated = try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: -1)
+        XCTAssertTrue(rotated.starts(with: bytes))
+        let original = try PDFReadingSnapshot(data: bytes).geometry(1)
+        let result = try PDFReadingSnapshot(data: rotated).geometry(1)
+        XCTAssertEqual(result.rotation, (original.rotation + 270) % 360)
+        XCTAssertEqual(result.userBounds, original.userBounds)
+        let restored = try PDFEditingDocument.rotating(rotated, pages: [1], quarterTurns: 1)
+        XCTAssertTrue(restored.starts(with: rotated))
+        XCTAssertEqual(try PDFReadingSnapshot(data: restored).geometry(1).rotation, original.rotation)
+        for pages in [[], [0], [2], [1, 1]] {
+            XCTAssertThrowsError(try PDFEditingDocument.rotating(bytes, pages: pages, quarterTurns: 1))
+        }
+        XCTAssertThrowsError(try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: 0))
+    }
+
     @MainActor func testProtectedFormsRemainReadableAndPrintable() async throws {
         let field = "<< /FT /Tx /T (first) /V (visible) /Subtype /Widget /Rect [10 40 86 68] /F 4 >>"
         let second = "<< /FT /Tx /T (other) /AA << /C << /S /JavaScript /JS () >> >> >>"
@@ -26,6 +43,7 @@ extension ProgramTests {
         for (catalog, objects) in cases {
             let bytes = fixture("0 0 1 rg 15 15 5 5 re f", annotation: "/Annots [10 0 R]",
                                 catalog: catalog, extraObjects: objects)
+            XCTAssertThrowsError(try PDFEditingDocument.rotating(bytes, pages: [1], quarterTurns: 1), catalog)
             XCTAssertThrowsError(try PDFEditingDocument(data: bytes), catalog) { error in
                 XCTAssertTrue(error is PDFReadOnly, catalog)
             }

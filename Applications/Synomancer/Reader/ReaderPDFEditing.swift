@@ -183,6 +183,11 @@ enum ReaderPDFEditing {
             }
         }
 
+        var usesIndependentReplay: Bool {
+            if case .rotate = self { return true }
+            return hasPreparedPageContent
+        }
+
         var needsInsertedDocument: Bool {
             if case .insert = self { return true }
             return false
